@@ -1,0 +1,142 @@
+# Fake coding agents
+
+Deterministic, offline stand-ins for MonoCode's Claude stream-JSON and Codex
+app-server protocols. Node 20+; no package dependencies or real shell commands.
+
+## Use in MonoCode
+
+In Settings → Providers, set the provider's **CLI path** to the absolute path of
+`tests/fake-agent/fake-claude.mjs` or `tests/fake-agent/fake-codex.mjs`, save, and
+restart MonoCode (binary paths are read at startup). Start a fresh conversation
+with that provider. The scripts are executable and accept the app's CLI arguments.
+Node must be on the app process's `PATH` for the `/usr/bin/env node` shebang.
+
+Send `[[fake:tool secs=240]]` to exercise a four-minute tool, or choose any scenario
+below. There is no three-minute cutoff. Restore the original CLI path and restart
+when finished. No app source changes are needed.
+
+Environment options must be inherited by the app process. To set them with a GUI
+launch, configure a small executable wrapper as the CLI path, for example:
+
+```sh
+#!/bin/sh
+export FAKE_AGENT_HOME=/tmp/monocode-fake-sessions
+export FAKE_AGENT_LOG=/tmp/monocode-fake-claude.jsonl
+export FAKE_AGENT_SPEED=1
+exec /absolute/path/tests/fake-agent/fake-claude.mjs "$@"
+```
+
+Use a separate log for Codex. Create the log's parent directory first.
+
+## Scenarios
+
+The first `[[fake:NAME key=value ...]]` token anywhere in the user's text wins;
+otherwise `FAKE_AGENT_SCENARIO`, otherwise `reply`. Environment values accept
+either `tool secs=2` or the full `[[fake:tool secs=2]]` form. Options can be quoted:
+`[[fake:edit path="nested/a file.txt"]]`. `secs` accepts any finite, non-negative
+number. Unknown scenarios or invalid durations fail explicitly.
+
+| Scenario     | Options and behavior                                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `reply`      | Short streamed Markdown reply in about one second, followed by usage and turn completion.                                                                                                              |
+| `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
+| `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
+| `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
+| `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request.                                                                                          |
+| `question`   | Asks “Which color?” with Red/Blue options; quotes the selected or custom answer. Skipped answers become `"skipped"`.                                                                                   |
+| `slow-start` | `secs=8`: with the environment selector, delays **all initialization output**. A message token delays that turn's first output; it cannot retroactively delay an initialization that already happened. |
+| `crash`      | Streams `Before crash.`, writes `fake-agent: scripted crash` to stderr, exits 1.                                                                                                                       |
+| `hang`       | Starts a turn and streams one text delta, then waits indefinitely for interruption.                                                                                                                    |
+| `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports the job's completion after this delay.                                                             |
+| `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
+
+`edit` really writes the selected file, including an absolute path if supplied.
+All other tools are scripted; shell commands are displayed but never executed.
+The only other writes are transcripts and the optional wire log.
+
+## Timing, persistence, and controls
+
+| Setting               | Default and effect                                                                                                                                                                  |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FAKE_AGENT_SCENARIO` | `reply`; default scenario for each user message.                                                                                                                                    |
+| `FAKE_AGENT_SPEED`    | `1`; multiplies every delay, including startup and background jobs (`0.05` is 20× faster, `0` yields without waiting).                                                              |
+| `FAKE_AGENT_HOME`     | `os.tmpdir()/fake-agent`; JSON transcripts separated by provider, keyed by a hash of session/thread ID.                                                                             |
+| `FAKE_AGENT_LOG`      | Unset; append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
+
+- Claude accepts `--session-id`, `--resume`, `--model`, `--effort`,
+  `--permission-mode`, and `--dangerously-skip-permissions`; other args are ignored.
+- Claude acknowledges `initialize`, `list_models`, `interrupt`, `stop_task`, `set_model`, and
+  `set_permission_mode`. Questions use `can_use_tool` for `AskUserQuestion` and the
+  app's `updatedInput.answers` response. Permission bypass never skips questions.
+- Codex accepts `app-server`; model/effort defaults can be passed as `--model`,
+  `--effort`, or `-c model='"name"' -c model_reasoning_effort='"high"'`.
+  Thread/turn params and collaboration settings override defaults. `initialize`,
+  `thread/start`, `thread/resume`, `turn/start`, `turn/steer`, `turn/interrupt`, and
+  server-request responses are supported; unsupported RPC methods return errors.
+- Claude full access means `bypassPermissions` or `--dangerously-skip-permissions`.
+  Codex skips shell approval for `approvalPolicy: "never"` or the app's
+  `sandboxPolicy: { type: "dangerFullAccess" }`.
+- Interruption cancels pending timers, permissions, and questions promptly,
+  acknowledges the request, and emits an interrupted terminal frame with usage.
+  Claude also cancels outstanding background jobs on interrupt; `stop_task`
+  cancels the specified job before acknowledging it.
+- Claude queues mid-turn messages as separate turns, including behind a stopped
+  turn. Codex steers join the running turn; an overlapping start or stale steer
+  returns an explicit error rather than discarding input.
+- Resume opens a saved transcript in a new process and adds `resumed, N earlier
+turns` to replies. Each terminal turn (including failed/interrupted turns)
+  counts once; steers count as part of their turn. A crashed turn is not saved.
+- Replies include `model=X effort=Y`. Usage is fixed per terminal turn: Claude
+  input/output/cache read/cache write = 100/20/40/10; Codex = 140/20/40/10, with
+  cumulative thread totals. Context window is 200,000. No usage costs money.
+
+Claude background completion uses the app's existing
+`system/background_tasks_changed` (`local_bash`) and `system/task_notification`
+handlers. It emits no unsolicited second assistant turn. The app can keep its
+visible turn busy after the foreground `result` until the background list clears.
+
+## Run and verify
+
+```sh
+tests/fake-agent/fake-claude.mjs --version
+tests/fake-agent/fake-codex.mjs --version
+
+FAKE_AGENT_SPEED=0.05 tests/fake-agent/fake-claude.mjs <<'JSONL'
+{"type":"control_request","request_id":"init","request":{"subtype":"initialize"}}
+{"type":"user","session_id":"","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"text","text":"[[fake:reply]] hello"}]}}
+JSONL
+
+npx vitest run tests/fake-agent
+npx tsc --noEmit
+```
+
+For a sandbox with read-only shared `node_modules`, avoid Vite's config-bundle and
+cache writes with `npx vitest run tests/fake-agent --configLoader runner --no-cache`.
+Tests spawn real executable children, copy requests through the app's builders,
+and feed responses to the real Claude/Codex parsers and question-response builders.
+
+## Contract limits and assumptions
+
+These are scripted protocol fixtures, derived from the checked-in provider code
+and its real-frame tests; they do not claim complete CLI implementations.
+
+- Codex overlapping-start/stale-steer errors use `-32600` and descriptive text;
+  this repo has no captured real-server rejection to establish exact wording.
+- Startup response ordering, synthetic versions/model metadata, fixed usage,
+  IDs, reset timestamps, and shell/file text are fixture choices. Interrupt uses
+  the terminal shapes the parsers recognize, without reproducing every internal
+  tool-cleanup frame emitted by a particular CLI version.
+- Transcript storage and counting terminal failed/interrupted turns are local
+  fixture conventions, not the real CLIs' on-disk formats. Text and usage are
+  deterministic; generated session IDs, log times, and filesystem paths vary.
+- Codex steer acknowledgement is a scripted text response within the same turn;
+  it does not change an in-flight tool or release a pending approval/question.
+- A background shell's completion delay starts after the foreground result,
+  making the after-turn timing deterministic even at `secs=0`.
+- The app maps Codex full access to `on-request` plus `dangerFullAccess`, rather
+  than `never`; both representations are accepted here to exercise no-prompt mode.
+- `mapCodexNotification` emits an agentMessage's final snapshot even when deltas
+  were streamed. `codex.ts` deduplicates those snapshots; tests use the small real
+  mapper directly and assert content without assuming concatenation is unique.
+- `tsconfig.json` excludes tests, as it does existing `src` tests; the requested
+  `tsc --noEmit` checks app code, while Vitest compiles and executes these tests.
