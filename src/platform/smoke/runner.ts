@@ -25,10 +25,15 @@ async function recordFailure(
   name: string,
 ): Promise<string | null> {
   if (deps.pageText) {
-    await deps.invoke("smoke_write", {
-      name: `${name}.txt`,
-      contents: deps.pageText().slice(0, 100_000),
-    });
+    // Diagnostics only: a failed write must not stop the result and exit.
+    try {
+      await deps.invoke("smoke_write", {
+        name: `${name}.txt`,
+        contents: deps.pageText().slice(0, 100_000),
+      });
+    } catch (error) {
+      console.warn("smoke: could not save page text", error);
+    }
   }
   return writeSnapshot(deps.invoke, name);
 }

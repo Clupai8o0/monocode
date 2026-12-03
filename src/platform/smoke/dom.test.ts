@@ -37,6 +37,16 @@ describe("findSmallestByText", () => {
     expect(textPresent("Error")).toBe(false);
   });
 
+  it("finds visible text inside a visibility-hidden parent", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 100,
+      height: 20,
+    } as DOMRect);
+    document.body.innerHTML = `<div style="visibility:hidden">Gone<span style="visibility:visible">Shown</span></div>`;
+    expect(textPresent("Shown")).toBe(true);
+    expect(textPresent("Gone")).toBe(false);
+  });
+
   it("clicks the closest button to matched text", () => {
     const click = vi.fn();
     document.body.innerHTML = `

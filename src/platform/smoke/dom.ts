@@ -3,9 +3,8 @@ const CLICKABLE = "button, [role=button], a, label";
 /** Hidden for its whole subtree: nothing inside can be on screen. */
 function hidesSubtree(el: Element): boolean {
   if (!(el instanceof HTMLElement)) return false;
-  if (el.hidden) return true;
-  const style = getComputedStyle(el);
-  return style.display === "none" || style.visibility === "hidden";
+  // Not visibility: a child can set visibility: visible and still show.
+  return el.hidden || getComputedStyle(el).display === "none";
 }
 
 /**
@@ -17,10 +16,13 @@ function visibleTexts(root: ParentNode): Map<Element, string> {
   const texts = new Map<Element, string>();
   const walk = (el: Element): string => {
     if (hidesSubtree(el)) return "";
+    // visibility is inherited, so each element's computed value covers its
+    // own text nodes; children are judged on their own.
+    const ownTextShows = getComputedStyle(el).visibility !== "hidden";
     let text = "";
     for (const child of el.childNodes) {
       if (child.nodeType === Node.TEXT_NODE) {
-        text += child.nodeValue ?? "";
+        if (ownTextShows) text += child.nodeValue ?? "";
       } else if (child instanceof Element) {
         text += walk(child);
       }
