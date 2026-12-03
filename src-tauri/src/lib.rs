@@ -281,7 +281,10 @@ pub fn run() {
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())
         .setup(|app| {
-            error_log::init(app.handle())?;
+            // Losing the error log must never stop the app from starting.
+            if let Err(error) = error_log::init(app.handle()) {
+                eprintln!("[monocode] error log unavailable: {error}");
+            }
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
             control::init(app.handle())?;
