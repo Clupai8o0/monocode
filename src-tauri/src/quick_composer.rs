@@ -194,6 +194,9 @@ pub fn quick_composer_set_enabled(
     enabled: bool,
     shortcut: Option<String>,
 ) -> Result<(), String> {
+    if crate::smoke::is_enabled(&app) {
+        return Ok(());
+    }
     let next = parse_shortcut(shortcut.as_deref().unwrap_or(DEFAULT_SHORTCUT))?;
     let shortcuts = app.global_shortcut();
     let state = app.state::<QuickComposerState>();
