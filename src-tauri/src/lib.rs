@@ -53,6 +53,7 @@ mod resources;
 mod search;
 mod session_store;
 mod skills;
+mod smoke;
 pub mod ssh_askpass;
 mod tool_detail;
 #[cfg(target_os = "macos")]
@@ -238,6 +239,7 @@ fn should_request_quit(code: Option<i32>) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let smoke = smoke::SmokeState::capture();
     let context = tauri::generate_context!();
     #[cfg(all(debug_assertions, target_os = "macos"))]
     {
@@ -249,7 +251,9 @@ pub fn run() {
             .bundle_version
             .as_deref()
             .unwrap_or(&version);
-        macos::ensure_dev_bundle(&version, bundle_version);
+        if context.config().identifier != "com.monocode.smoke" {
+            macos::ensure_dev_bundle(&version, bundle_version);
+        }
     }
     #[cfg(target_os = "macos")]
     macos::register_spellcheck_default();
@@ -280,6 +284,7 @@ pub fn run() {
         .manage(pty::PtyHost::new())
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())
+        .manage(smoke)
         .setup(|app| {
             // Losing the error log must never stop the app from starting.
             if let Err(error) = error_log::init(app.handle()) {
@@ -293,7 +298,9 @@ pub fn run() {
             checkpoint::init(app.handle())?;
             menu::install(app.handle())?;
             #[cfg(target_os = "windows")]
-            tray::install(app.handle())?;
+            if !smoke::is_enabled(app.handle()) {
+                tray::install(app.handle())?;
+            }
             #[cfg(target_os = "macos")]
             {
                 quick_composer::init(app.handle())?;
@@ -316,6 +323,11 @@ pub fn run() {
             menu::dispatch(app, event.id().as_ref());
         })
         .invoke_handler(tauri::generate_handler![
+            smoke::smoke_config,
+            smoke::smoke_snapshot,
+            smoke::smoke_write,
+            smoke::smoke_exit,
+            smoke::smoke_rss,
             error_log::error_log_append,
             mobile_access::mobile_status,
             mobile_access::mobile_configure,

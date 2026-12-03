@@ -174,6 +174,9 @@ struct MonoChatState(Mutex<Inner>);
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     app.manage(MonoChatState::default());
+    if crate::smoke::is_enabled(app) {
+        return Ok(());
+    }
     let mut tray = TrayIconBuilder::with_id(TRAY)
         .tooltip("Chat with a Mono")
         .menu(&menu(app, &[], &[])?)
