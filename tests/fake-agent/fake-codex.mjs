@@ -330,7 +330,7 @@ async function run(thread, turn) {
               id: "color",
               header: "Color",
               question: QUESTION,
-              isOther: false,
+              isOther: true,
               isSecret: false,
               options: OPTIONS,
             },
@@ -353,7 +353,9 @@ async function run(thread, turn) {
       error = { message: caught.message };
     }
     if (turn.item) {
-      finishItem(turn.item, status);
+      // Codex reports a cancelled tool item as failed; the turn itself stays
+      // interrupted. The app maps any other item status to completed.
+      finishItem(turn.item, "failed");
     }
   }
   if (status === "limit") {

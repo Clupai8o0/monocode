@@ -740,6 +740,30 @@ it("Codex rejects a steer received in the same chunk as interrupt", async () => 
   expect(a.ends()[0].status).toBe("interrupted");
 });
 
+it("Codex marks an interrupted tool item failed, not completed", async () => {
+  const a = await launch("codex");
+  const opened = await a.start("[[fake:tool secs=240]]");
+  await a.wait(() =>
+    a.frames.find(
+      (f) =>
+        f.method === "item/started" &&
+        f.params.item.type === "commandExecution",
+    ),
+  );
+  await a.rpc("turn/interrupt", {
+    threadId: a.threadId,
+    turnId: opened!.result.turn.id,
+  });
+  await a.wait(() => a.ends().length === 1);
+  expect(a.ends()[0].status).toBe("interrupted");
+  const done = a.frames.find(
+    (f) =>
+      f.method === "item/completed" &&
+      f.params.item.type === "commandExecution",
+  );
+  expect(done.params.item.status).toBe("failed");
+});
+
 it("Codex answers an interrupt even while initialization is delayed", async () => {
   const a = await launch("codex", {
     initialize: false,
