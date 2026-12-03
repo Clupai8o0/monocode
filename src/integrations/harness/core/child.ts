@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { report } from "../../../platform/errors/report";
 import { listen as tauriListen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   runtimeProviderBinaryPath,
@@ -374,6 +375,9 @@ export async function spawnChild(
     binaryPath,
     ...(codexStore ? { codexStore } : {}),
     ...(devinAskEdits ? { devinAskEdits } : {}),
+  }).catch((error: unknown) => {
+    report(error, "harness:spawn", { sessionId, command });
+    throw error;
   });
   if (typeof pid !== "number" || pid <= 0) return;
   livePid.set(sessionId, pid);

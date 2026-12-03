@@ -1,5 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { ErrorBoundary } from "../../platform/errors/ErrorBoundary";
+import { installGlobalErrorCapture } from "../../platform/errors/report";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IS_MAC } from "../../platform/tauri/platform";
 import { installNativeContextMenuGuard } from "../../shared/lib/nativeContextMenu";
@@ -17,6 +19,11 @@ import {
 import { QuickGitPopup } from "./ui/QuickGitPopup";
 import { QuickComposer } from "./ui/QuickComposer";
 import "../../styles/index.css";
+
+const uninstallErrorCapture = installGlobalErrorCapture();
+if (import.meta.hot) {
+  import.meta.hot.dispose(uninstallErrorCapture);
+}
 
 /**
  * Only the theme, not the workspace's glass, backgrounds, or scale: the panel
@@ -41,10 +48,12 @@ installNativeContextMenuGuard();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {new URLSearchParams(window.location.search).get("popup") === "git" ? (
-      <QuickGitPopup onShown={applyAppearance} />
-    ) : (
-      <QuickComposer onShown={applyAppearance} />
-    )}
+    <ErrorBoundary>
+      {new URLSearchParams(window.location.search).get("popup") === "git" ? (
+        <QuickGitPopup onShown={applyAppearance} />
+      ) : (
+        <QuickComposer onShown={applyAppearance} />
+      )}
+    </ErrorBoundary>
   </React.StrictMode>,
 );

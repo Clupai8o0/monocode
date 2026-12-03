@@ -13,6 +13,7 @@ pub mod control_cli;
 mod cursor_store;
 mod devin_config;
 mod devin_usage;
+mod error_log;
 mod external_editor;
 mod fs;
 mod gitlab;
@@ -280,6 +281,7 @@ pub fn run() {
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())
         .setup(|app| {
+            error_log::init(app.handle())?;
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
             control::init(app.handle())?;
@@ -311,6 +313,7 @@ pub fn run() {
             menu::dispatch(app, event.id().as_ref());
         })
         .invoke_handler(tauri::generate_handler![
+            error_log::error_log_append,
             mobile_access::mobile_status,
             mobile_access::mobile_configure,
             mobile_access::mobile_invite,

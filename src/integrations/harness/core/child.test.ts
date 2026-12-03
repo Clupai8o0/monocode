@@ -4,10 +4,12 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: { payload: never }) => void>(),
   invoke: vi.fn(),
+  report: vi.fn(),
   listen: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("../../../platform/errors/report", () => ({ report: mocks.report }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
 type Deferred<T> = {
@@ -48,6 +50,7 @@ async function flush() {
 afterEach(() => {
   mocks.handlers.clear();
   mocks.invoke.mockReset();
+  mocks.report.mockReset();
   mocks.listen.mockReset();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -64,6 +67,18 @@ describe("isCurrentChildExit", () => {
 });
 
 describe("child bridge", () => {
+  it("reports spawn failure before rethrowing the original value", async () => {
+    const child = await loadChild();
+    const failure = { code: "ENOENT" };
+    mocks.invoke.mockRejectedValue(failure);
+    await expect(
+      child.spawnChild("session", "missing-agent", [], "/tmp"),
+    ).rejects.toBe(failure);
+    expect(mocks.report).toHaveBeenCalledWith(failure, "harness:spawn", {
+      sessionId: "session",
+      command: "missing-agent",
+    });
+  });
   it("waits until every listener is installed", async () => {
     const pending = deferred<UnlistenFn>();
     mocks.listen.mockImplementation(

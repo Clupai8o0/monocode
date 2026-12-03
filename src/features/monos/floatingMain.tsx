@@ -1,5 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
+import { ErrorBoundary } from "../../platform/errors/ErrorBoundary";
+import { installGlobalErrorCapture } from "../../platform/errors/report";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   applyAccentColor,
@@ -25,6 +27,11 @@ import { homeDir } from "../../platform/tauri/fs";
 import { setHomeDir } from "../../shared/lib/paths";
 import { installNativeContextMenuGuard } from "../../shared/lib/nativeContextMenu";
 import "../../styles/index.css";
+
+const uninstallErrorCapture = installGlobalErrorCapture();
+if (import.meta.hot) {
+  import.meta.hot.dispose(uninstallErrorCapture);
+}
 
 let appearanceKey = "";
 function applyFloatingAppearance() {
@@ -63,6 +70,8 @@ void homeDir()
   .catch(() => undefined);
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    <FloatingMonoChat onShown={applyFloatingAppearance} />
+    <ErrorBoundary>
+      <FloatingMonoChat onShown={applyFloatingAppearance} />
+    </ErrorBoundary>
   </React.StrictMode>,
 );

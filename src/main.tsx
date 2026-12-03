@@ -1,5 +1,7 @@
 import React, { useLayoutEffect } from "react";
 import ReactDOM from "react-dom/client";
+import { ErrorBoundary } from "./platform/errors/ErrorBoundary";
+import { installGlobalErrorCapture } from "./platform/errors/report";
 // TEMPORARY: remove with src/debugMonoScroll.ts.
 if (import.meta.env.DEV) void import("./debugMonoScroll");
 import { listen } from "@tauri-apps/api/event";
@@ -24,6 +26,11 @@ import { initializeProviderBinaryPaths } from "./features/providers/model/provid
 // Lets file commands reach a connected machine for `remote://` paths.
 import "./features/connections/model/remoteCommands";
 import "./styles/index.css";
+
+const uninstallErrorCapture = installGlobalErrorCapture();
+if (import.meta.hot) {
+  import.meta.hot.dispose(uninstallErrorCapture);
+}
 
 performance.mark("monocode:bootstrap");
 // Let local boot IPC overlap loading/evaluating the workspace UI.
@@ -108,13 +115,15 @@ void Promise.all([
     ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
       <React.StrictMode>
         <BootGate>
-          <App
-            windowTransfer={windowTransfer}
-            resumed={resumed}
-            installedUpdate={installedUpdate}
-            history={history}
-            historyCwd={historyCwd}
-          />
+          <ErrorBoundary>
+            <App
+              windowTransfer={windowTransfer}
+              resumed={resumed}
+              installedUpdate={installedUpdate}
+              history={history}
+              historyCwd={historyCwd}
+            />
+          </ErrorBoundary>
         </BootGate>
       </React.StrictMode>,
     );
