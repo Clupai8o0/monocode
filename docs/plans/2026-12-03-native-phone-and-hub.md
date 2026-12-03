@@ -1,5 +1,7 @@
 # Native phone app and the Vivobook hub: plan (3 Dec 2026)
 
+**Status (3 Dec 2026): parked until the MonoCode reset reaches it (slot 7).**
+
 **In one line:** make the 24/7 Vivobook the hub every device talks to. The Mac becomes one worker that reports to it.
 A new Kotlin app talks only to the hub. iOS comes later on the same shared core.
 
@@ -34,7 +36,7 @@ Phone (Kotlin) ── HTTPS + live stream ──▶  VIVOBOOK HUB  ◀── out
 - **One owner per session, with a generation number.** The hub sends commands only to the owner. A machine that
   wakes up checks the generation before it runs anything, so two copies never write.
 - **The Mac checkpoints after every turn** (code and chat), so the Vivobook can carry on with the Mac shut.
-- **Nothing from client work other than Panoptic leaves the Mac**: no list rows, no chat, no checkpoints. The Mac
+- **Nothing from client work leaves the Mac**: no list rows, no chat, no checkpoints. The Mac
   filters every outbound channel, and the hub checks again.
 
 ## Why it will be fast
@@ -132,7 +134,7 @@ Each phase ends with tests, the speed budget on the real phone, a Codex review, 
 - It publishes its session list and watched chats with the phone-protocol code it already has (`src/features/mobile`),
   and runs the commands the hub forwards.
 - **The project allow list filters everything that leaves the Mac (Codex):** list rows, chat, asks, checkpoints and
-  context. Client projects other than Panoptic are never on it, and the hub refuses them again on arrival.
+  context. Client projects are never on it (one approved exception, set on the Mac), and the hub refuses them again on arrival.
 - The Mac's credential has scope `node`: it publishes and takes commands for its own sessions only.
 - The hub keeps the Mac's last list and recent chat, so the phone still shows Mac sessions ("Mac asleep since 10:42")
   when the Mac is off.
