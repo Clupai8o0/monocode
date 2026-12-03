@@ -2,17 +2,19 @@ import type { ReactNode } from "react";
 import {
   featureDef,
   featuresByGroup,
+  isFeatureOn,
   resetFeature,
   setFeatureOn,
-  useFeature,
+  usePendingFeature,
   type FeatureId,
 } from "../model/featureSwitches";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 
 function FeatureRow({ id }: { id: FeatureId }) {
   const def = featureDef(id);
-  const on = useFeature(id);
+  const on = usePendingFeature(id);
   const differs = on !== def.defaultOn;
+  const awaitingRestart = on !== isFeatureOn(id);
 
   return (
     <InputRow
@@ -20,7 +22,7 @@ function FeatureRow({ id }: { id: FeatureId }) {
       label={def.label}
       description={def.description}
     >
-      {differs && def.needsRestart ? (
+      {awaitingRestart ? (
         <span className="text-[11px] text-amber-600/90 dark:text-amber-400/90">
           Restart to apply
         </span>

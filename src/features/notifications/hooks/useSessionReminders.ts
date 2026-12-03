@@ -6,14 +6,15 @@ import {
   loadNotificationsEnabled,
   NOTIFICATIONS_CHANGE_EVENT,
 } from "../model/notifications";
-import { loadSoundsEnabled, SOUNDS_CHANGE_EVENT } from "../../settings/model/sounds";
+import {
+  loadSoundsEnabled,
+  SOUNDS_CHANGE_EVENT,
+} from "../../settings/model/sounds";
 import {
   getProjectNotificationRule,
   subscribeNotificationPreferences,
 } from "../model/notificationPreferences";
-import {
-  knownNotificationProject,
-} from "../model/notificationProjects";
+import { knownNotificationProject } from "../model/notificationProjects";
 import {
   clearReminders,
   listReminders,
@@ -150,7 +151,17 @@ export function useSessionReminders(
   );
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      // Reminders scheduled before the switch went off must not fire natively.
+      void invoke("reminder_configure", {
+        preferences: {
+          notificationsEnabled: false,
+          sound: false,
+          projectRules: {},
+        },
+      }).catch((error) => setError(String(error)));
+      return;
+    }
     let disposed = false;
     const subscriptions: Array<() => void> = [];
     const configureCurrent = () => {

@@ -4,6 +4,7 @@ import {
   clearFeatureSwitchTestOverride,
   forceAllFeaturesOn,
   isFeatureOn,
+  pendingFeatureOn,
   resetFeature,
   setFeatureOn,
   subscribeFeatures,
@@ -41,10 +42,20 @@ describe("featureSwitches", () => {
   it("persists overrides and resets to default", () => {
     clearFeatureSwitchTestOverride();
     setFeatureOn("inbox", false);
-    expect(isFeatureOn("inbox")).toBe(false);
+    expect(pendingFeatureOn("inbox")).toBe(false);
     expect(storage.get("monocode.features")).toContain("inbox");
     resetFeature("inbox");
+    expect(pendingFeatureOn("inbox")).toBe(true);
+  });
+
+  it("keeps the launch value until the next launch", () => {
+    clearFeatureSwitchTestOverride();
     expect(isFeatureOn("inbox")).toBe(true);
+    setFeatureOn("inbox", false);
+    expect(isFeatureOn("inbox")).toBe(true);
+    expect(pendingFeatureOn("inbox")).toBe(false);
+    clearFeatureSwitchTestOverride(); // stands in for a relaunch
+    expect(isFeatureOn("inbox")).toBe(false);
   });
 
   it("ignores unknown ids and warns on corrupt JSON", () => {
@@ -52,6 +63,7 @@ describe("featureSwitches", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     storage.set("monocode.features", "{not-json");
     expect(isFeatureOn("inbox")).toBe(true);
+    clearFeatureSwitchTestOverride();
     storage.set("monocode.features", '{"bogus":true,"inbox":1}');
     expect(isFeatureOn("inbox")).toBe(true);
     expect(warn).toHaveBeenCalled();
@@ -62,7 +74,7 @@ describe("featureSwitches", () => {
     forceAllFeaturesOn(false);
     const seen: boolean[] = [];
     const stop = subscribeFeatures(() => {
-      seen.push(isFeatureOn("notes"));
+      seen.push(pendingFeatureOn("notes"));
     });
     setFeatureOn("notes", false);
     forceAllFeaturesOn(true);

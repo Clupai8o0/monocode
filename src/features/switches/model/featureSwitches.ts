@@ -77,7 +77,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Jira Cloud issues in Inbox and settings.",
     group: "Integrations",
     defaultOn: false,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "integration.linear",
@@ -85,7 +85,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Linear issues in Inbox and settings.",
     group: "Integrations",
     defaultOn: false,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "integration.gitlab",
@@ -93,7 +93,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "GitLab merge requests and issues in Inbox.",
     group: "Integrations",
     defaultOn: false,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "integration.azureDevops",
@@ -101,7 +101,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "ADO pull requests and work items in Inbox.",
     group: "Integrations",
     defaultOn: false,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "reminders",
@@ -109,7 +109,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Session reminders in the sidebar and native notifications.",
     group: "Workspace",
     defaultOn: false,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "automations",
@@ -117,7 +117,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Scheduled and inbox-triggered agent automations.",
     group: "Workspace",
     defaultOn: true,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "inbox",
@@ -125,7 +125,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Cross-repo work items and inbox background refresh.",
     group: "Workspace",
     defaultOn: true,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "notes",
@@ -133,7 +133,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Project notes on the rail and in the composer.",
     group: "Workspace",
     defaultOn: true,
-    needsRestart: false,
+    needsRestart: true,
   },
 ];
 
@@ -222,7 +222,22 @@ function defaultFor(id: FeatureId): boolean {
   return FEATURE_BY_ID[id].defaultOn;
 }
 
+// A switch takes effect at the next launch: the value read first in this run
+// stays fixed, so turning a feature off never leaves it half running.
+const launchValues = new Map<FeatureId, boolean>();
+
+/** Whether the feature runs in this app session. */
 export function isFeatureOn(id: FeatureId): boolean {
+  if (testForceAll !== null) return testForceAll;
+  const launched = launchValues.get(id);
+  if (launched !== undefined) return launched;
+  const value = pendingFeatureOn(id);
+  launchValues.set(id, value);
+  return value;
+}
+
+/** What the feature will be after the next launch (what Settings shows). */
+export function pendingFeatureOn(id: FeatureId): boolean {
   if (testForceAll !== null) return testForceAll;
   return overrides()[id] ?? defaultFor(id);
 }
@@ -265,6 +280,14 @@ export function useFeature(id: FeatureId): boolean {
   );
 }
 
+export function usePendingFeature(id: FeatureId): boolean {
+  return useSyncExternalStore(
+    subscribeFeatures,
+    () => pendingFeatureOn(id),
+    () => defaultFor(id),
+  );
+}
+
 /** Tests only: when set, every feature reads as `on` or `off`. */
 export function forceAllFeaturesOn(on: boolean): void {
   testForceAll = on;
@@ -275,6 +298,7 @@ export function forceAllFeaturesOn(on: boolean): void {
 export function clearFeatureSwitchTestOverride(): void {
   testForceAll = null;
   cachedOverrides = null;
+  launchValues.clear();
   notify();
 }
 

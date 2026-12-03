@@ -14,8 +14,7 @@ import {
   shortcutTokens,
 } from "../../quick-composer/model/quickComposerShortcut";
 import { readFlag, writeFlag } from "./storageFlags";
-import { isFeatureOn } from "../../switches/model/featureSwitches";
-import { FEATURES } from "../../switches/model/featureSwitches";
+import { FEATURES, isFeatureOn } from "../../switches/model/featureSwitches";
 
 const SECTION_KEY = "monocode.settingsSection";
 
@@ -860,6 +859,7 @@ export const NOTES_ENABLED_DEFAULT = true;
 export const NOTES_ENABLED_CHANGE_EVENT = "monocode:notes-enabled-change";
 
 export function loadNotesEnabled(): boolean {
+  if (!isFeatureOn("notes")) return false;
   return readFlag(NOTES_ENABLED_KEY) ?? NOTES_ENABLED_DEFAULT;
 }
 
