@@ -14,7 +14,23 @@ import {
   shortcutTokens,
 } from "../../quick-composer/model/quickComposerShortcut";
 import { readFlag, writeFlag } from "./storageFlags";
-import { FEATURES, isFeatureOn } from "../../switches/model/featureSwitches";
+import {
+  FEATURES,
+  isFeatureOn,
+  isInboxIntegrationEnabled,
+} from "../../switches/model/featureSwitches";
+import type { InboxProvider } from "../../inbox/model/githubTasks";
+
+const SWITCHED_INBOX_PROVIDERS: readonly string[] = [
+  "jira",
+  "linear",
+  "gitlab",
+  "azuredevops",
+];
+
+function isInboxProviderId(id: string): id is InboxProvider {
+  return SWITCHED_INBOX_PROVIDERS.includes(id);
+}
 
 const SECTION_KEY = "monocode.settingsSection";
 
@@ -598,6 +614,8 @@ export function searchSettings(
 
   for (const entry of SETTINGS_INDEX) {
     if (hidden.has(entry.id)) continue;
+    if (isInboxProviderId(entry.id) && !isInboxIntegrationEnabled(entry.id))
+      continue;
     const score = matchScore(needle, entry.label, entry.keywords);
     if (score == null) continue;
     scored.push({

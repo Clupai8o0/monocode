@@ -12464,7 +12464,8 @@ function Workspace({
     const returnView = settingsReturnViewRef.current;
     setSearchViewOpen(returnView.search);
     setInboxViewOpen(returnView.inbox);
-    setNotesViewOpen(returnView.notes && notesUiEnabled && loadNotesEnabled());
+    // loadNotesEnabled() also checks the Notes feature switch.
+    setNotesViewOpen(returnView.notes && loadNotesEnabled());
     setAutomationsViewOpen(returnView.automations);
     setSettingsOpen(false);
   }, []);

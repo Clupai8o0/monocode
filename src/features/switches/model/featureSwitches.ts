@@ -226,12 +226,59 @@ function defaultFor(id: FeatureId): boolean {
 // stays fixed, so turning a feature off never leaves it half running.
 const launchValues = new Map<FeatureId, boolean>();
 
+const LAUNCH_KEY = "monocode.features.launch";
+let launchSnapshot: Partial<Record<FeatureId, boolean>> | null = null;
+
+// Side windows (Mono chat, quick composer) open later than the main window, so
+// they read the values the main window recorded at launch instead of the
+// pending ones; otherwise a window opened after a toggle would apply it early.
+function recordedLaunchValues(): Partial<Record<FeatureId, boolean>> {
+  if (launchSnapshot) return launchSnapshot;
+  launchSnapshot = {};
+  if (typeof localStorage === "undefined") return launchSnapshot;
+  try {
+    const raw = localStorage.getItem(LAUNCH_KEY);
+    const parsed: unknown = raw == null ? null : JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const [key, value] of Object.entries(parsed)) {
+        if (isKnownFeatureId(key) && typeof value === "boolean") {
+          launchSnapshot[key] = value;
+        }
+      }
+    }
+  } catch (error) {
+    console.warn("monocode.features: bad launch snapshot; ignoring", error);
+  }
+  return launchSnapshot;
+}
+
+/**
+ * Main window only, once at startup: fix every switch for this run and record
+ * the values for side windows.
+ */
+export function captureLaunchFeatures(): void {
+  launchValues.clear();
+  const snapshot: Partial<Record<FeatureId, boolean>> = {};
+  for (const feature of FEATURES) {
+    const value = pendingFeatureOn(feature.id);
+    launchValues.set(feature.id, value);
+    snapshot[feature.id] = value;
+  }
+  launchSnapshot = snapshot;
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(LAUNCH_KEY, JSON.stringify(snapshot));
+  } catch (error) {
+    console.warn("monocode.features: could not record launch values", error);
+  }
+}
+
 /** Whether the feature runs in this app session. */
 export function isFeatureOn(id: FeatureId): boolean {
   if (testForceAll !== null) return testForceAll;
   const launched = launchValues.get(id);
   if (launched !== undefined) return launched;
-  const value = pendingFeatureOn(id);
+  const value = recordedLaunchValues()[id] ?? pendingFeatureOn(id);
   launchValues.set(id, value);
   return value;
 }
@@ -298,6 +345,7 @@ export function forceAllFeaturesOn(on: boolean): void {
 export function clearFeatureSwitchTestOverride(): void {
   testForceAll = null;
   cachedOverrides = null;
+  launchSnapshot = null;
   launchValues.clear();
   notify();
 }

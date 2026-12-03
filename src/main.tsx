@@ -24,6 +24,10 @@ import { initializeProviderBinaryPaths } from "./features/providers/model/provid
 // Lets file commands reach a connected machine for `remote://` paths.
 import "./features/connections/model/remoteCommands";
 import "./styles/index.css";
+import { captureLaunchFeatures } from "./features/switches/model/featureSwitches";
+
+// Fix every feature switch for this run before anything reads one.
+captureLaunchFeatures();
 
 performance.mark("monocode:bootstrap");
 // Let local boot IPC overlap loading/evaluating the workspace UI.

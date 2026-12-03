@@ -3,6 +3,7 @@ import {
   FEATURES,
   clearFeatureSwitchTestOverride,
   forceAllFeaturesOn,
+  captureLaunchFeatures,
   isFeatureOn,
   pendingFeatureOn,
   resetFeature,
@@ -80,6 +81,17 @@ describe("featureSwitches", () => {
     forceAllFeaturesOn(true);
     expect(seen.length).toBeGreaterThanOrEqual(2);
     stop();
+  });
+
+  it("side windows use the main window's launch values", () => {
+    clearFeatureSwitchTestOverride();
+    captureLaunchFeatures(); // main window starts with inbox on
+    setFeatureOn("inbox", false);
+    clearFeatureSwitchTestOverride(); // a side window opens after the toggle
+    expect(isFeatureOn("inbox")).toBe(true);
+    expect(pendingFeatureOn("inbox")).toBe(false);
+    captureLaunchFeatures(); // next launch
+    expect(isFeatureOn("inbox")).toBe(false);
   });
 
   it("lists every feature with a unique id", () => {
