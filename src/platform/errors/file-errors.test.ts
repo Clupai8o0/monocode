@@ -156,6 +156,32 @@ describe("file-errors CLI", () => {
     expect(calls()).toHaveLength(2);
   });
 
+  it("counts an older entry that reaches the log after a newer one", () => {
+    writeLog([entry("a", "2026-12-03T00:00:00Z")]);
+    expect(run().status).toBe(0);
+    writeLog([
+      entry("a", "2026-12-03T00:00:00Z"),
+      entry("a", "2026-12-02T00:00:00Z"),
+    ]);
+    expect(run().status).toBe(0);
+    expect(calls()).toHaveLength(2);
+    expect(calls()[1].at(-1)).toContain("Count: 2");
+  });
+
+  it("refuses to run while another live run holds the lock", () => {
+    writeLog([entry()]);
+    writeFileSync(join(log, "filed.lock"), String(process.pid));
+    const blocked = run();
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toContain("another file-errors run");
+    expect(calls()).toHaveLength(0);
+    // A lock left by a dead process is taken over.
+    writeFileSync(join(log, "filed.lock"), "999999");
+    expect(run().status).toBe(0);
+    expect(calls()).toHaveLength(1);
+    expect(existsSync(join(log, "filed.lock"))).toBe(false);
+  });
+
   it("masks home everywhere, caps bodies and passes shell syntax literally", () => {
     const message =
       `${homedir()}/repo $(touch SHOULD_NOT_EXIST); \`whoami\` ` +

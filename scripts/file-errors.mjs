@@ -1,5 +1,13 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import {
+  closeSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -55,6 +63,7 @@ function readOptional(path) {
 
 function groupLogs(log) {
   const groups = new Map();
+  const occurrences = new Map();
   let bad = 0;
   for (const name of ["errors.1.jsonl", "errors.jsonl"]) {
     for (const line of (readOptional(join(log, name)) ?? "").split("\n")) {
@@ -89,13 +98,17 @@ function groupLogs(log) {
           versions: new Set(),
           stackTime: -Infinity,
           stack: "",
-          times: new Map(),
+          keys: [],
         };
         groups.set(entry.fingerprint, group);
       }
       group.count += 1;
-      const timestamp = Date.parse(entry.time);
-      group.times.set(timestamp, (group.times.get(timestamp) ?? 0) + 1);
+      // Identify each logged occurrence by its exact line, numbered when the
+      // same line repeats, so late or out-of-order entries still count once.
+      const hash = createHash("sha256").update(line).digest("hex").slice(0, 16);
+      const nth = occurrences.get(hash) ?? 0;
+      occurrences.set(hash, nth + 1);
+      group.keys.push(`${hash}#${nth}`);
       group.versions.add(entry.appVersion);
       if (Date.parse(entry.time) < Date.parse(group.first)) {
         group.first = entry.time;
@@ -138,9 +151,8 @@ function readFiled(path) {
           value.count < 0 ||
           typeof value.lastSeen !== "string" ||
           !Number.isFinite(Date.parse(value.lastSeen)) ||
-          (value.lastSeenCount !== undefined &&
-            (!Number.isSafeInteger(value.lastSeenCount) ||
-              value.lastSeenCount < 1)),
+          !Array.isArray(value.seen) ||
+          value.seen.some((key) => typeof key !== "string"),
       )
     ) {
       throw new Error("Invalid issue records");
@@ -190,28 +202,56 @@ function body(fingerprint, group) {
     .slice(0, 3000);
 }
 
+// One run at a time: overlapping runs could both file the same fingerprint.
+function acquireLock(log) {
+  const path = join(log, "filed.lock");
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = openSync(path, "wx", 0o600);
+      writeFileSync(fd, String(process.pid));
+      closeSync(fd);
+      return () => unlinkSync(path);
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        throw error;
+      }
+    }
+    const owner = Number(readOptional(path));
+    if (Number.isSafeInteger(owner) && owner > 0 && isAlive(owner)) {
+      throw new Error(`another file-errors run (pid ${owner}) is active`);
+    }
+    unlinkSync(path);
+  }
+  throw new Error("could not take the filed.lock");
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+}
+
 function main() {
   const { log, dryRun } = options(process.argv.slice(2));
+  const release = dryRun ? () => {} : acquireLock(log);
+  try {
+    fileGroups(log, dryRun);
+  } finally {
+    release();
+  }
+}
+
+function fileGroups(log, dryRun) {
   const groups = groupLogs(log);
   const path = join(log, "filed.json");
   const filed = readFiled(path);
   for (const [fingerprint, group] of groups) {
     const existing = filed[fingerprint];
-    let added = group.count;
-    if (existing) {
-      const cursor = Date.parse(existing.lastSeen);
-      added = [...group.times].reduce(
-        (sum, [time, count]) => sum + (time > cursor ? count : 0),
-        0,
-      );
-      const ties = group.times.get(cursor) ?? 0;
-      added +=
-        existing.lastSeenCount === undefined
-          ? added === 0
-            ? Math.max(0, group.count - existing.count)
-            : 0
-          : Math.max(0, ties - existing.lastSeenCount);
-    }
+    const seen = new Set(existing?.seen ?? []);
+    const added = group.keys.filter((key) => !seen.has(key)).length;
     if (existing && added === 0) {
       continue;
     }
@@ -259,7 +299,8 @@ function main() {
       url,
       count,
       lastSeen: group.last,
-      lastSeenCount: group.times.get(Date.parse(group.last)),
+      // Only keys still in the logs; rotated-out lines never come back.
+      seen: group.keys,
     };
     // Save after each successful operation, preserving progress if gh fails later.
     const temp = `${path}.${process.pid}.tmp`;
