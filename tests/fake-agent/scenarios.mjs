@@ -1,0 +1,317 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout } from "node:timers/promises";
+
+export const FILE_CONTENT = "Written by fake-agent.\n";
+export const SHELL_COMMAND = "printf 'fake shell finished\\n'";
+export const SHELL_OUTPUT = "fake shell finished\n";
+export const QUESTION = "Which color?";
+export const OPTIONS = [
+  { label: "Red", description: "Choose red" },
+  { label: "Blue", description: "Choose blue" },
+];
+export const CLAUDE_USAGE = {
+  input_tokens: 100,
+  output_tokens: 20,
+  cache_read_input_tokens: 40,
+  cache_creation_input_tokens: 10,
+};
+export const CODEX_USAGE = {
+  inputTokens: 140,
+  cachedInputTokens: 40,
+  cacheWriteInputTokens: 10,
+  outputTokens: 20,
+  reasoningOutputTokens: 0,
+  totalTokens: 160,
+};
+
+const names = new Set([
+  "reply",
+  "long",
+  "tool",
+  "edit",
+  "approval",
+  "question",
+  "slow-start",
+  "crash",
+  "hang",
+  "background",
+  "limit",
+]);
+const token = /\[\[fake:([\s\S]*?)\]\]/;
+const started = performance.now();
+
+function logLine(dir, line) {
+  if (process.env.FAKE_AGENT_LOG) {
+    appendFileSync(
+      process.env.FAKE_AGENT_LOG,
+      `${JSON.stringify({ t: Math.floor(performance.now() - started), dir, line })}\n`,
+    );
+  }
+}
+
+export function printVersion(version) {
+  logLine("out", version);
+  process.stdout.write(`${version}\n`);
+}
+
+export function uniqueId(prefix) {
+  return `${prefix}-${randomUUID()}`;
+}
+
+export function abortable(promise, signal) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    promise
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+export function scenarioFor(text = "") {
+  const match = text.match(token);
+  const source = match?.[1] ?? process.env.FAKE_AGENT_SCENARIO ?? "reply";
+  const body = source.match(token)?.[1] ?? source;
+  const words = body.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
+  const name = words.shift() ?? "reply";
+  if (!names.has(name)) {
+    throw new Error(`Unknown fake scenario: ${name}`);
+  }
+  const options = Object.fromEntries(
+    words.map((word) => {
+      const at = word.indexOf("=");
+      if (at < 1) {
+        throw new Error(`Expected key=value: ${word}`);
+      }
+      return [
+        word.slice(0, at),
+        word.slice(at + 1).replace(/^(["'])(.*)\1$/, "$2"),
+      ];
+    }),
+  );
+  const defaults = { long: 20, tool: 1, "slow-start": 8, background: 5 };
+  const secs = Number(options.secs ?? defaults[name] ?? 1);
+  if (!Number.isFinite(secs) || secs < 0) {
+    throw new Error("secs must be a finite non-negative number");
+  }
+  return {
+    name,
+    secs,
+    path: options.path ?? "fake-agent.txt",
+    explicit: !!match,
+  };
+}
+
+export function userText(content) {
+  if (typeof content === "string") {
+    return content;
+  }
+  return Array.isArray(content)
+    ? content
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .join("\n")
+    : "";
+}
+
+export function cleanPrompt(text) {
+  return text.replace(token, "").trim() || "hello";
+}
+
+export function argValue(args, name, fallback) {
+  const at = args.indexOf(name);
+  return at >= 0
+    ? (args[at + 1] ?? fallback)
+    : (args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ??
+        fallback);
+}
+
+export async function delay(seconds, signal) {
+  const speed = Number(process.env.FAKE_AGENT_SPEED ?? 1);
+  if (!Number.isFinite(speed) || speed < 0) {
+    throw new Error("FAKE_AGENT_SPEED must be a finite non-negative number");
+  }
+  // Keep very long scenarios cancellable without Node's 32-bit timer overflow.
+  let ms = seconds * 1000 * speed;
+  do {
+    const chunk = Math.min(ms, 2 ** 31 - 1);
+    await setTimeout(chunk, undefined, { signal });
+    ms -= chunk;
+  } while (ms > 0);
+}
+
+export async function stream(text, seconds, signal, emit) {
+  const pieces = text.match(/[\s\S]{1,24}/g) ?? [""];
+  for (const piece of pieces) {
+    signal.throwIfAborted();
+    emit(piece);
+    await delay(seconds / pieces.length, signal);
+  }
+}
+
+export async function longStream(seconds, signal, emit) {
+  const count = Math.max(1, Math.ceil(seconds / 0.25));
+  for (let i = 0; i < count; i++) {
+    signal.throwIfAborted();
+    emit(`Streaming step ${i + 1}.\n`);
+    await delay(seconds / count, signal);
+  }
+}
+
+export function waitForAbort(signal) {
+  return new Promise((_, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    signal.addEventListener("abort", () => reject(signal.reason), {
+      once: true,
+    });
+  });
+}
+
+export function createWire(handle) {
+  function emit(frame) {
+    const line = JSON.stringify(frame);
+    logLine("out", line);
+    process.stdout.write(`${line}\n`);
+  }
+  const input = createInterface({ input: process.stdin });
+  input.on("line", (line) => {
+    logLine("in", line);
+    try {
+      const frame = JSON.parse(line);
+      Promise.resolve(handle(frame)).catch(fatal);
+    } catch (error) {
+      fatal(error);
+    }
+  });
+  return emit;
+}
+
+export function fatal(error) {
+  process.stderr.write(`fake-agent: ${error.message ?? error}\n`, () =>
+    process.exit(1),
+  );
+}
+
+export class Transcript {
+  constructor(provider, id, resume = false) {
+    this.id = id || randomUUID();
+    const home = process.env.FAKE_AGENT_HOME || join(tmpdir(), "fake-agent");
+    const key = createHash("sha256").update(this.id).digest("hex");
+    this.path = join(home, provider, `${key}.json`);
+    this.turns = resume
+      ? JSON.parse(readFileSync(this.path, "utf8")).turns
+      : [];
+    this.resumed = resume;
+    if (!resume) {
+      this.persist();
+    }
+  }
+
+  describe(model, effort) {
+    return `model=${model} effort=${effort}${this.resumed ? `; resumed, ${this.turns.length} earlier turns` : ""}`;
+  }
+
+  save(turn) {
+    this.turns.push(turn);
+    this.persist();
+  }
+
+  persist() {
+    mkdirSync(dirname(this.path), { recursive: true });
+    const temporary = `${this.path}.${process.pid}.tmp`;
+    writeFileSync(
+      temporary,
+      `${JSON.stringify({ id: this.id, turns: this.turns }, null, 2)}\n`,
+    );
+    renameSync(temporary, this.path);
+  }
+}
+
+export function editFile(path) {
+  // This is the only scenario that writes outside the transcript/log store.
+  const file = resolve(process.cwd(), path);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, FILE_CONTENT);
+  return file;
+}
+
+/** Pending permissions/questions must be released by interruption, too. */
+export function pendingReply(pending, id, signal, send) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const abort = () => {
+      pending.delete(id);
+      reject(signal.reason);
+    };
+    pending.set(id, (value) => {
+      pending.delete(id);
+      signal.removeEventListener("abort", abort);
+      resolve(value);
+    });
+    signal.addEventListener("abort", abort, { once: true });
+    send();
+  });
+}
+
+/** Shared deterministic script, with provider-specific wire operations. */
+export async function play(scenario, driver) {
+  const { name, secs, path } = scenario;
+  if (name === "limit") {
+    return "limit";
+  }
+  if (name === "crash") {
+    await driver.say("Before crash.\n", 0.1);
+    fatal(new Error("scripted crash"));
+    await waitForAbort(driver.signal);
+  }
+  if (name === "hang") {
+    await driver.hang();
+  }
+  if (name === "long") {
+    await driver.long(secs);
+    await driver.say(`Long stream completed. ${driver.describe()}\n`, 0);
+    return "completed";
+  }
+  if (name === "tool") {
+    await driver.shell(secs);
+    await driver.say(`Shell completed. ${driver.describe()}\n`);
+  } else if (name === "edit") {
+    await driver.edit(path);
+    await driver.say(`Wrote ${path}. ${driver.describe()}\n`);
+  } else if (name === "approval") {
+    const allowed = driver.fullAccess() || (await driver.approve());
+    if (allowed) {
+      await driver.shell(1);
+    }
+    await driver.say(
+      `${allowed ? "Shell completed" : "Permission denied"}. ${driver.describe()}\n`,
+    );
+  } else if (name === "question") {
+    const answer = await driver.question();
+    await driver.say(
+      `You answered: ${JSON.stringify(answer)}. ${driver.describe()}\n`,
+    );
+  } else if (name === "background") {
+    await driver.background(secs);
+    await driver.say(`Background job started. ${driver.describe()}\n`, 0);
+  } else {
+    await driver.say(
+      `**Fake reply**\n\n${driver.describe()}\n\nYou said: ${cleanPrompt(driver.prompt)}\n`,
+    );
+  }
+  return "completed";
+}

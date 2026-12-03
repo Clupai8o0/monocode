@@ -1,0 +1,453 @@
+#!/usr/bin/env node
+import {
+  abortable,
+  argValue,
+  CLAUDE_USAGE,
+  createWire,
+  delay,
+  editFile,
+  fatal,
+  FILE_CONTENT,
+  longStream,
+  OPTIONS,
+  pendingReply,
+  play,
+  printVersion,
+  QUESTION,
+  scenarioFor,
+  SHELL_COMMAND,
+  SHELL_OUTPUT,
+  stream,
+  Transcript,
+  uniqueId,
+  userText,
+  waitForAbort,
+} from "./scenarios.mjs";
+
+const args = process.argv.slice(2);
+if (args.includes("--version") || args.includes("-v")) {
+  printVersion("2.1.999 (Claude Code fake-agent)");
+  process.exit(0);
+}
+
+let model = argValue(args, "--model", "fake-claude");
+let effort = argValue(args, "--effort", "medium");
+let mode = argValue(args, "--permission-mode", "default");
+const resume = argValue(args, "--resume");
+const transcript = new Transcript(
+  "claude",
+  resume || argValue(args, "--session-id"),
+  !!resume,
+);
+const session_id = transcript.id;
+let initialized = false;
+let active = null;
+const queue = [];
+const pending = new Map();
+const jobs = new Map();
+const startupScenario = scenarioFor();
+const startup =
+  startupScenario.name === "slow-start"
+    ? delay(startupScenario.secs)
+    : Promise.resolve();
+
+const emit = createWire(async (frame) => {
+  if (
+    frame.type !== "user" &&
+    !(
+      frame.type === "control_request" &&
+      ["interrupt", "stop_task"].includes(frame.request?.subtype)
+    )
+  ) {
+    await startup;
+  }
+  if (frame.type === "control_response") {
+    pending.get(frame.response?.request_id)?.(frame.response?.response ?? {});
+    return;
+  }
+  if (frame.type === "control_request") {
+    const request = frame.request ?? {};
+    let response = {};
+    if (request.subtype === "set_model") {
+      model = request.model ?? model;
+      effort = request.effort ?? effort;
+    } else if (request.subtype === "set_permission_mode") {
+      mode = request.mode ?? mode;
+    } else if (request.subtype === "stop_task") {
+      const controller = jobs.get(request.task_id);
+      if (controller) {
+        controller.abort();
+        jobs.delete(request.task_id);
+        emit({
+          type: "system",
+          subtype: "task_notification",
+          session_id,
+          task_id: request.task_id,
+          status: "stopped",
+          summary: "Fake background shell stopped",
+        });
+        backgroundList();
+      }
+    } else if (request.subtype === "interrupt") {
+      active?.controller.abort();
+      for (const controller of jobs.values()) {
+        controller.abort();
+      }
+      if (jobs.size) {
+        jobs.clear();
+        backgroundList();
+      }
+    } else if (
+      request.subtype === "initialize" ||
+      request.subtype === "list_models"
+    ) {
+      response = {
+        models: [
+          {
+            value: model,
+            displayName: model,
+            description: `Scripted agent; effort=${effort}`,
+          },
+        ],
+        model,
+        effort,
+      };
+    }
+    emit({
+      type: "control_response",
+      response: { subtype: "success", request_id: frame.request_id, response },
+    });
+    if (request.subtype === "initialize") {
+      init();
+    }
+    return;
+  }
+  if (frame.type === "user") {
+    queue.push(userText(frame.message?.content));
+    pump();
+    return;
+  }
+  emit({
+    type: "system",
+    subtype: "status",
+    session_id,
+    status: `Unsupported input: ${frame.type}`,
+  });
+});
+
+function init() {
+  if (initialized) {
+    return;
+  }
+  initialized = true;
+  emit({
+    type: "system",
+    subtype: "init",
+    session_id,
+    model,
+    effort,
+    permissionMode: mode,
+    tools: ["Bash", "Write", "AskUserQuestion"],
+    mcp_servers: [],
+    cwd: process.cwd(),
+  });
+}
+
+function event(event) {
+  emit({ type: "stream_event", session_id, parent_tool_use_id: null, event });
+}
+
+function assistant(content, id = uniqueId("message")) {
+  emit({
+    type: "assistant",
+    session_id,
+    parent_tool_use_id: null,
+    message: { id, role: "assistant", model, content, usage: CLAUDE_USAGE },
+  });
+}
+
+function tool(name, input) {
+  const id = uniqueId("tool");
+  const messageId = uniqueId("message");
+  const block = { type: "tool_use", id, name, input };
+  event({
+    type: "message_start",
+    message: { id: messageId, role: "assistant", model },
+  });
+  event({
+    type: "content_block_start",
+    index: 0,
+    content_block: { ...block, input: {} },
+  });
+  event({
+    type: "content_block_delta",
+    index: 0,
+    delta: { type: "input_json_delta", partial_json: JSON.stringify(input) },
+  });
+  event({ type: "content_block_stop", index: 0 });
+  assistant([block], messageId);
+  event({ type: "message_stop" });
+  return id;
+}
+
+function toolResult(id, content, is_error = false) {
+  emit({
+    type: "user",
+    session_id,
+    parent_tool_use_id: null,
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: id, content, is_error }],
+    },
+  });
+}
+
+function backgroundList() {
+  emit({
+    type: "system",
+    subtype: "background_tasks_changed",
+    session_id,
+    tasks: [...jobs.keys()].map((task_id) => ({
+      task_id,
+      task_type: "local_bash",
+      description: "Fake background shell",
+    })),
+  });
+}
+
+function pump() {
+  if (active || !queue.length) {
+    return;
+  }
+  const turn = {
+    prompt: queue.shift(),
+    controller: new AbortController(),
+    text: "",
+  };
+  active = turn;
+  void run(turn)
+    .catch(fatal)
+    .finally(() => {
+      active = null;
+      pump();
+    });
+}
+
+async function run(turn) {
+  const { signal } = turn.controller;
+  let status = "completed";
+  let error;
+  async function say(text, seconds = 1, longSeconds, hang = false) {
+    signal.throwIfAborted();
+    const id = uniqueId("message");
+    let complete = "";
+    event({ type: "message_start", message: { id, role: "assistant", model } });
+    event({
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "text", text: "" },
+    });
+    const delta = (text) => {
+      complete += text;
+      turn.text += text;
+      event({
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text },
+      });
+    };
+    if (longSeconds !== undefined) {
+      await longStream(longSeconds, signal, delta);
+    } else {
+      await stream(text, seconds, signal, delta);
+    }
+    if (hang) {
+      await waitForAbort(signal);
+    }
+    event({ type: "content_block_stop", index: 0 });
+    assistant([{ type: "text", text: complete }], id);
+    event({
+      type: "message_delta",
+      delta: { stop_reason: "end_turn" },
+      usage: CLAUDE_USAGE,
+    });
+    event({ type: "message_stop" });
+  }
+  async function ask(name, input) {
+    signal.throwIfAborted();
+    const tool_use_id = tool(name, input);
+    const request_id = uniqueId("permission");
+    const response = await pendingReply(pending, request_id, signal, () => {
+      emit({
+        type: "control_request",
+        request_id,
+        request: {
+          subtype: "can_use_tool",
+          tool_name: name,
+          tool_use_id,
+          input,
+        },
+      });
+    });
+    if (name === "Bash" && response.behavior === "allow") {
+      turn.approvedTool = tool_use_id;
+    } else {
+      toolResult(
+        tool_use_id,
+        response.behavior === "allow"
+          ? JSON.stringify(response.updatedInput ?? input)
+          : "Permission denied",
+        response.behavior !== "allow",
+      );
+    }
+    return response;
+  }
+  try {
+    await abortable(startup, signal);
+    const scenario = scenarioFor(turn.prompt);
+    if (scenario.name === "slow-start" && scenario.explicit) {
+      await delay(scenario.secs, signal);
+    }
+    init();
+    status = await play(scenario, {
+      signal,
+      prompt: turn.prompt,
+      describe: () => transcript.describe(model, effort),
+      fullAccess: () =>
+        mode === "bypassPermissions" ||
+        args.includes("--dangerously-skip-permissions"),
+      say,
+      hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
+      long: (secs) => say("", 0, secs),
+      shell: async (secs) => {
+        const id =
+          turn.approvedTool ??
+          tool("Bash", {
+            command: SHELL_COMMAND,
+            description: "Fake shell",
+            timeout: Math.max(1000, secs * 1000 + 1000),
+          });
+        await delay(secs, signal);
+        toolResult(id, SHELL_OUTPUT);
+      },
+      edit: async (path) => {
+        signal.throwIfAborted();
+        const id = tool("Write", { file_path: path, content: FILE_CONTENT });
+        const file = editFile(path);
+        toolResult(id, `File written: ${file}`);
+      },
+      approve: async () =>
+        (
+          await ask("Bash", {
+            command: SHELL_COMMAND,
+            description: "Fake shell",
+          })
+        ).behavior === "allow",
+      question: async () => {
+        const response = await ask("AskUserQuestion", {
+          questions: [
+            {
+              question: QUESTION,
+              header: "Color",
+              multiSelect: false,
+              options: OPTIONS,
+            },
+          ],
+        });
+        return response.updatedInput?.answers?.[QUESTION] ?? "skipped";
+      },
+      background: async (secs) => {
+        const tool_use_id = tool("Bash", {
+          command: SHELL_COMMAND,
+          run_in_background: true,
+          description: "Fake background shell",
+        });
+        const task_id = uniqueId("job");
+        const controller = new AbortController();
+        jobs.set(task_id, controller);
+        toolResult(
+          tool_use_id,
+          `Command running in background with ID: ${task_id}`,
+        );
+        backgroundList();
+        // Start the job's completion clock after this foreground result.
+        turn.background = () => {
+          void delay(secs, controller.signal)
+            .then(() => {
+              jobs.delete(task_id);
+              emit({
+                type: "system",
+                subtype: "task_notification",
+                session_id,
+                task_id,
+                tool_use_id,
+                status: "completed",
+                summary: SHELL_OUTPUT.trim(),
+              });
+              backgroundList();
+            })
+            .catch((error) => {
+              if (!controller.signal.aborted) {
+                fatal(error);
+              }
+            });
+        };
+      },
+    });
+  } catch (caught) {
+    status = signal.aborted ? "interrupted" : "failed";
+    error = caught.message;
+  }
+  const limited = status === "limit";
+  if (limited) {
+    emit({
+      type: "rate_limit_event",
+      session_id,
+      rate_limit_info: {
+        status: "rejected",
+        rateLimitType: "five_hour",
+        resetsAt: 4102444800,
+        isUsingOverage: false,
+      },
+    });
+    status = "failed";
+    error = "You've hit your usage limit";
+  }
+  transcript.save({
+    user: turn.prompt,
+    assistant: turn.text,
+    status,
+    model,
+    effort,
+  });
+  emit({
+    type: "result",
+    session_id,
+    subtype: status === "completed" ? "success" : "error_during_execution",
+    is_error: status !== "completed",
+    result: limited ? error : turn.text,
+    num_turns: 1,
+    ...(status === "interrupted"
+      ? {
+          terminal_reason: "aborted_streaming",
+          errors: ["Interrupted by user"],
+        }
+      : error
+        ? { errors: [error] }
+        : {}),
+    duration_ms: 1000,
+    duration_api_ms: 0,
+    total_cost_usd: 0,
+    usage: CLAUDE_USAGE,
+    modelUsage: {
+      [model]: {
+        contextWindow: 200000,
+        inputTokens: 100,
+        outputTokens: 20,
+        cacheReadInputTokens: 40,
+        costUSD: 0,
+      },
+    },
+  });
+  turn.background?.();
+}
