@@ -27,6 +27,7 @@ import { initializeProviderBinaryPaths } from "./features/providers/model/provid
 import "./features/connections/model/remoteCommands";
 import "./styles/index.css";
 import { captureLaunchFeatures } from "./features/switches/model/featureSwitches";
+import { startSmokeDriverIfEnabled } from "./platform/smoke/driver";
 
 // Fix every feature switch for this run before anything reads one.
 captureLaunchFeatures();
@@ -131,5 +132,6 @@ void Promise.all([
         </BootGate>
       </React.StrictMode>,
     );
+    void startSmokeDriverIfEnabled();
   },
 );

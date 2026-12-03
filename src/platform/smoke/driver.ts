@@ -1,0 +1,33 @@
+import { invoke } from "@tauri-apps/api/core";
+import { runSmokeScript, SMOKE_SEEDED_KEY } from "./runner";
+
+export async function startSmokeDriverIfEnabled(): Promise<void> {
+  let config: {
+    script: unknown;
+    outDir: string;
+    launchedAtMs: number;
+  } | null;
+
+  try {
+    config = await invoke<typeof config>("smoke_config");
+  } catch (error) {
+    console.warn("smoke_config unavailable", error);
+    return;
+  }
+
+  if (config == null) {
+    return;
+  }
+
+  await runSmokeScript(config, {
+    invoke: (command, args) =>
+      args ? invoke(command, args) : invoke(command),
+    now: () => Date.now(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    reload: () => location.reload(),
+    sessionStorage,
+    localStorage,
+    hasSeeded: () => sessionStorage.getItem(SMOKE_SEEDED_KEY) === "1",
+    markSeeded: () => sessionStorage.setItem(SMOKE_SEEDED_KEY, "1"),
+  });
+}

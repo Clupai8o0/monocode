@@ -1,0 +1,43 @@
+export type SmokeConfig = {
+  script: unknown;
+  outDir: string;
+  launchedAtMs: number;
+};
+
+export type SmokeScript = {
+  name: string;
+  timeoutMs: number;
+  seed?: { localStorage?: Record<string, string> };
+  steps: SmokeStep[];
+};
+
+export type SmokeStep =
+  | { do: "waitFor"; text: string; timeout?: number }
+  | { do: "expect"; text: string; timeout?: number }
+  | { do: "expectNot"; text: string; timeout?: number }
+  | { do: "click"; text?: string; selector?: string }
+  | { do: "type"; text: string; selector?: string }
+  | { do: "press"; key: string; selector?: string }
+  | { do: "snapshot"; name: string }
+  | { do: "wait"; ms: number }
+  | { do: "mark"; name: string }
+  | { do: "rss"; name: string }
+  | { do: "quit" };
+
+export type StepRecord = {
+  i: number;
+  do: SmokeStep["do"];
+  ok: boolean;
+  ms: number;
+  error?: string;
+};
+
+export type SmokeResult = {
+  name: string;
+  ok: boolean;
+  launchedAtMs: number;
+  marks: Record<string, number>;
+  rss: Record<string, number>;
+  steps: StepRecord[];
+  snapshots: string[];
+};

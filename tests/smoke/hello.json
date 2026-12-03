@@ -1,0 +1,15 @@
+{
+  "name": "hello",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "What should we work on?",
+      "timeout": 90000
+    },
+    { "do": "mark", "name": "ready" },
+    { "do": "snapshot", "name": "01-start" },
+    { "do": "rss", "name": "idle" },
+    { "do": "quit" }
+  ]
+}
