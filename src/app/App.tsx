@@ -802,6 +802,7 @@ import {
   type SettingsSectionId,
   type FollowUpBehavior,
 } from "../features/settings/model/settings";
+import { isFeatureOn, useFeature } from "../features/switches/model/featureSwitches";
 import {
   handleEditorFindKey,
   openFindInActiveEditor,
@@ -1351,6 +1352,11 @@ function Workspace({
     loadNotesEnabled,
     () => true,
   );
+  const inboxFeatureOn = useFeature("inbox");
+  const notesFeatureOn = useFeature("notes");
+  const automationsFeatureOn = useFeature("automations");
+  const remindersFeatureOn = useFeature("reminders");
+  const notesUiEnabled = notesFeatureOn && notesEnabled;
   const liveAgentsEnabled = useSyncExternalStore(
     subscribeLiveAgentsEnabled,
     loadLiveAgentsEnabled,
@@ -1738,8 +1744,8 @@ function Workspace({
   );
 
   useEffect(() => {
-    if (!notesEnabled) setNotesViewOpen(false);
-  }, [notesEnabled]);
+    if (!notesUiEnabled) setNotesViewOpen(false);
+  }, [notesUiEnabled]);
 
   useEffect(
     () =>
@@ -1748,9 +1754,9 @@ function Workspace({
         LinkedWorkItemPanel.preload,
         AutomationsView.preload,
         listAutomations,
-        ...(notesEnabled ? [NotesView.preload, loadNotes] : []),
+        ...(notesUiEnabled ? [NotesView.preload, loadNotes] : []),
       ]),
-    [notesEnabled],
+    [notesUiEnabled],
   );
 
   const projectReturnRef = useRef<ProjectReturnMemory>(
@@ -2242,7 +2248,7 @@ function Workspace({
       usageSource?.harness === "claude" ||
       usageSource?.harness === "codex" ||
       usageSource?.harness === "opencode" ||
-      usageSource?.harness === "devin"
+      (usageSource?.harness === "devin" && isFeatureOn("provider.devin"))
     ) {
       return [usageSource.harness];
     }
@@ -5349,6 +5355,7 @@ function Workspace({
     sessions
       .filter((session) => !session.inboxAsk)
       .map((session) => session.id),
+    remindersFeatureOn,
   );
 
   const dismissNoticesForContinuedSession = useCallback(
@@ -9215,6 +9222,7 @@ function Workspace({
   }, [launchAutomation]);
 
   useEffect(() => {
+    if (!automationsFeatureOn) return;
     let disposed = false;
     let evaluating = false;
     const evaluate = async () => {
@@ -9247,10 +9255,11 @@ function Workspace({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [ensureAutomationRecovery, launchAutomation]);
+  }, [automationsFeatureOn, ensureAutomationRecovery, launchAutomation]);
 
   const onInboxAppeared = useCallback(
     (items: Parameters<typeof claimInboxAutomationRuns>[0]) => {
+      if (!automationsFeatureOn) return;
       void ensureAutomationRecovery()
         .then(() => claimInboxAutomationRuns(items))
         .then((due) => {
@@ -9266,8 +9275,18 @@ function Workspace({
         })
         .catch(() => undefined);
     },
-    [ensureAutomationRecovery, launchAutomation],
+    [automationsFeatureOn, ensureAutomationRecovery, launchAutomation],
   );
+
+  useEffect(() => {
+    if (inboxFeatureOn) return;
+    setInboxViewOpen(false);
+  }, [inboxFeatureOn]);
+
+  useEffect(() => {
+    if (automationsFeatureOn) return;
+    setAutomationsViewOpen(false);
+  }, [automationsFeatureOn]);
 
   const onUpdatePlan = useCallback(
     (sessionId: string, blockId: string, text: string) => {
@@ -11925,7 +11944,9 @@ function Workspace({
       ),
       ...(insetLayout
         ? openAppViews
-            .filter((view) => view !== "notes" || notesEnabled)
+            .filter((view) => view !== "notes" || notesUiEnabled)
+            .filter((view) => view !== "inbox" || inboxFeatureOn)
+            .filter((view) => view !== "automations" || automationsFeatureOn)
             .map((view): TitleTab => ({
               id: appViewTabId(view),
               appView: view,
@@ -12201,6 +12222,7 @@ function Workspace({
   }, []);
 
   const onOpenInbox = useCallback(() => {
+    if (!inboxFeatureOn) return;
     workspaceNavigation.cancel();
     startTransition(() => {
       closeMonoView();
@@ -12212,7 +12234,7 @@ function Workspace({
       setAutomationsViewOpen(false);
       setInboxViewOpen(true);
     });
-  }, []);
+  }, [inboxFeatureOn]);
 
   const onOpenLinkedWorkItem = useCallback(
     (item: LinkedWorkItem, sessionId: string) => {
@@ -12319,7 +12341,7 @@ function Workspace({
 
   const onOpenNotes = useCallback(() => {
     workspaceNavigation.cancel();
-    if (!loadNotesEnabled()) return;
+    if (!notesUiEnabled || !loadNotesEnabled()) return;
     startTransition(() => {
       closeMonoView();
       rememberAppView("notes");
@@ -12330,13 +12352,14 @@ function Workspace({
       setAutomationsViewOpen(false);
       setNotesViewOpen(true);
     });
-  }, []);
+  }, [notesUiEnabled]);
 
   const onLeaveNotes = useCallback(() => {
     setNotesViewOpen(false);
   }, []);
 
   const onOpenAutomations = useCallback(() => {
+    if (!automationsFeatureOn) return;
     workspaceNavigation.cancel();
     startTransition(() => {
       closeMonoView();
@@ -12348,7 +12371,7 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(true);
     });
-  }, []);
+  }, [automationsFeatureOn]);
 
   const onLeaveAutomations = useCallback(() => {
     setAutomationsViewOpen(false);
@@ -12441,6 +12464,7 @@ function Workspace({
     const returnView = settingsReturnViewRef.current;
     setSearchViewOpen(returnView.search);
     setInboxViewOpen(returnView.inbox);
+    // loadNotesEnabled() also checks the Notes feature switch.
     setNotesViewOpen(returnView.notes && loadNotesEnabled());
     setAutomationsViewOpen(returnView.automations);
     setSettingsOpen(false);
@@ -13988,8 +14012,8 @@ function Workspace({
           : undefined
       }
       onOpenSettings={onOpenSettings}
-      onOpenInbox={onOpenInbox}
-      onOpenNotes={notesEnabled ? onOpenNotes : undefined}
+      onOpenInbox={inboxFeatureOn ? onOpenInbox : undefined}
+      onOpenNotes={notesUiEnabled ? onOpenNotes : undefined}
       onClose={onCloseDisplayedTab}
       onCloseMany={onCloseDisplayedTabs}
       onCloseAll={onCloseAllDisplayedTabs}
@@ -14053,9 +14077,13 @@ function Workspace({
       onPinSession={onPinHistorySession}
       onPinSessions={onPinHistorySessions}
       onSetSessionLinkedWorkItem={onSetHistorySessionLinkedWorkItem}
-      reminders={sessionReminders.reminders}
-      onSetReminders={sessionReminders.schedule}
-      onCancelReminders={sessionReminders.cancel}
+      reminders={remindersFeatureOn ? sessionReminders.reminders : []}
+      onSetReminders={
+        remindersFeatureOn ? sessionReminders.schedule : undefined
+      }
+      onCancelReminders={
+        remindersFeatureOn ? sessionReminders.cancel : undefined
+      }
       onDeleteSession={onDeleteHistorySession}
       onDeleteSessions={onDeleteHistorySessions}
       onOpenFile={onOpenFile}
@@ -14096,16 +14124,18 @@ function Workspace({
       openSessions={openProjectSessions}
       onNewTerminal={onNewTerminal}
       onSearch={onOpenSearch}
-      onOpenInbox={onOpenInbox}
+      onOpenInbox={inboxFeatureOn ? onOpenInbox : undefined}
       onOpenInboxItem={onOpenLinkedWorkItem}
-      onOpenNotes={notesEnabled ? onOpenNotes : undefined}
-      onOpenAutomations={onOpenAutomations}
+      onOpenNotes={notesUiEnabled ? onOpenNotes : undefined}
+      onOpenAutomations={
+        automationsFeatureOn ? onOpenAutomations : undefined
+      }
       onGoToFile={onGoToFile}
       searchActive={searchViewOpen}
       inboxActive={inboxViewOpen}
       notesActive={notesViewOpen}
       automationsActive={automationsViewOpen}
-      notesEnabled={notesEnabled}
+      notesEnabled={notesUiEnabled}
       // The inset layout has no project rail: the sidebar header's menu
       // switches projects.
       projectRailOpen={!insetLayout && projectRailOpen}
@@ -14566,8 +14596,9 @@ function Workspace({
                         );
                       })}
                   </div>
-                  {inboxViewOpen ||
-                  (insetLayout && openAppViews.includes("inbox")) ? (
+                  {inboxFeatureOn &&
+                  (inboxViewOpen ||
+                    (insetLayout && openAppViews.includes("inbox"))) ? (
                     <AppViewSurface active={inboxViewOpen}>
                       <InboxView
                         tabbed={insetLayout}
@@ -14593,8 +14624,9 @@ function Workspace({
                       />
                     </AppViewSurface>
                   ) : null}
-                  {notesViewOpen ||
-                  (insetLayout && notesEnabled && openAppViews.includes("notes")) ? (
+                  {notesUiEnabled &&
+                  (notesViewOpen ||
+                    (insetLayout && openAppViews.includes("notes"))) ? (
                     <AppViewSurface active={notesViewOpen}>
                       <NotesView
                         tabbed={insetLayout}
@@ -14611,8 +14643,9 @@ function Workspace({
                       />
                     </AppViewSurface>
                   ) : null}
-                  {automationsViewOpen ||
-                  (insetLayout && openAppViews.includes("automations")) ? (
+                  {automationsFeatureOn &&
+                  (automationsViewOpen ||
+                    (insetLayout && openAppViews.includes("automations"))) ? (
                     <AppViewSurface active={automationsViewOpen}>
                       <AutomationsView
                         tabbed={insetLayout}
@@ -14769,16 +14802,18 @@ function Workspace({
             onFocusSession={onOpenApprovalSession}
             onApproval={onApproval}
           />
-          <ReminderNotices
-            reminders={sessionReminders.due}
-            error={sessionReminders.error}
-            onOpen={sessionReminders.open}
-            onSnooze={sessionReminders.schedule}
-            onDismiss={sessionReminders.cancel}
-            onRetry={sessionReminders.refresh}
-            onOpenSettings={() => openSettings("general", "notifications")}
-            onHeightChange={setReminderNoticesHeight}
-          />
+          {remindersFeatureOn ? (
+            <ReminderNotices
+              reminders={sessionReminders.due}
+              error={sessionReminders.error}
+              onOpen={sessionReminders.open}
+              onSnooze={sessionReminders.schedule}
+              onDismiss={sessionReminders.cancel}
+              onRetry={sessionReminders.refresh}
+              onOpenSettings={() => openSettings("general", "notifications")}
+              onHeightChange={setReminderNoticesHeight}
+            />
+          ) : null}
           {whatsNewVersion ? (
             <WhatsNewDialog
               version={whatsNewVersion}

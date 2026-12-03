@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { isInboxIntegrationEnabled } from "../../switches/model/featureSwitches";
 import { clearKnownInboxItems } from "./inboxSeen";
 import {
   linearConnected,
@@ -773,7 +774,10 @@ async function fetchInboxItems(
   if (github.error && unique.length > 0) errors.github = github.error;
 
   let linearItems: InboxItem[] = [];
-  if ((await linearConnected()).connected) {
+  if (
+    isInboxIntegrationEnabled("linear") &&
+    (await linearConnected()).connected
+  ) {
     try {
       linearItems = await fetchLinearInboxItems(query);
     } catch (error) {
@@ -783,7 +787,10 @@ async function fetchInboxItems(
 
   let jiraItems: InboxItem[] = [];
   try {
-    if ((await jiraConnected()).connected) {
+    if (
+      isInboxIntegrationEnabled("jira") &&
+      (await jiraConnected()).connected
+    ) {
       jiraItems = await fetchJiraInboxItems(query);
     }
   } catch (error) {
@@ -791,7 +798,10 @@ async function fetchInboxItems(
   }
 
   let gitlabItems: InboxItem[] = [];
-  if ((await gitlabConnected()).connected) {
+  if (
+    isInboxIntegrationEnabled("gitlab") &&
+    (await gitlabConnected()).connected
+  ) {
     const gitlab = await fetchRepositoryInboxItems(
       "gitlab",
       unique,
@@ -803,7 +813,10 @@ async function fetchInboxItems(
   }
 
   let azureDevOpsItems: InboxItem[] = [];
-  if ((await azureDevOpsConnected()).connected) {
+  if (
+    isInboxIntegrationEnabled("azuredevops") &&
+    (await azureDevOpsConnected()).connected
+  ) {
     const azuredevops = await fetchRepositoryInboxItems(
       "azuredevops",
       unique,

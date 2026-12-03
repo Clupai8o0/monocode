@@ -6,14 +6,15 @@ import {
   loadNotificationsEnabled,
   NOTIFICATIONS_CHANGE_EVENT,
 } from "../model/notifications";
-import { loadSoundsEnabled, SOUNDS_CHANGE_EVENT } from "../../settings/model/sounds";
+import {
+  loadSoundsEnabled,
+  SOUNDS_CHANGE_EVENT,
+} from "../../settings/model/sounds";
 import {
   getProjectNotificationRule,
   subscribeNotificationPreferences,
 } from "../model/notificationPreferences";
-import {
-  knownNotificationProject,
-} from "../model/notificationProjects";
+import { knownNotificationProject } from "../model/notificationProjects";
 import {
   clearReminders,
   listReminders,
@@ -28,6 +29,7 @@ export function useSessionReminders(
   onOpenSession: (sessionId: string) => Promise<void>,
   ensureSaved: (sessionIds: readonly string[]) => Promise<void>,
   openSessionIds: readonly string[],
+  enabled = true,
 ) {
   const [reminders, setItems] = useState<SessionReminder[]>([]);
   const [now, setNow] = useState(Date.now);
@@ -98,6 +100,7 @@ export function useSessionReminders(
 
   const schedule = useCallback(
     async (ids: readonly string[], dueAt: number) => {
+      if (!enabled) return;
       try {
         await callbacks.current.ensureSaved(ids);
         await setReminders(ids, dueAt);
@@ -106,11 +109,12 @@ export function useSessionReminders(
         report(error);
       }
     },
-    [refresh],
+    [enabled, refresh],
   );
 
   const cancel = useCallback(
     async (ids: readonly string[], expectedDueAt?: number) => {
+      if (!enabled) return;
       try {
         await clearReminders(ids, expectedDueAt);
         await refresh();
@@ -118,7 +122,7 @@ export function useSessionReminders(
         report(error);
       }
     },
-    [refresh],
+    [enabled, refresh],
   );
 
   const dismissDue = useCallback(
@@ -147,6 +151,17 @@ export function useSessionReminders(
   );
 
   useEffect(() => {
+    if (!enabled) {
+      // Reminders scheduled before the switch went off must not fire natively.
+      void invoke("reminder_configure", {
+        preferences: {
+          notificationsEnabled: false,
+          sound: false,
+          projectRules: {},
+        },
+      }).catch((error) => setError(String(error)));
+      return;
+    }
     let disposed = false;
     const subscriptions: Array<() => void> = [];
     const configureCurrent = () => {
@@ -220,14 +235,15 @@ export function useSessionReminders(
       window.removeEventListener(SOUNDS_CHANGE_EVENT, configureCurrent);
       window.removeEventListener("storage", configureCurrent);
     };
-  }, [openHere, refresh, configure]);
+  }, [configure, enabled, openHere, refresh]);
 
   const sessionIdsKey = JSON.stringify(openSessionIds);
   useEffect(() => {
+    if (!enabled) return;
     void invoke("reminder_register_window", {
       sessionIds: JSON.parse(sessionIdsKey),
     }).catch((error) => setError(String(error)));
-  }, [sessionIdsKey]);
+  }, [enabled, sessionIdsKey]);
 
   const open = useCallback(async (reminder: ReminderTarget) => {
     try {

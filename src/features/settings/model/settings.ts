@@ -14,11 +14,29 @@ import {
   shortcutTokens,
 } from "../../quick-composer/model/quickComposerShortcut";
 import { readFlag, writeFlag } from "./storageFlags";
+import {
+  FEATURES,
+  isFeatureOn,
+  isInboxIntegrationEnabled,
+} from "../../switches/model/featureSwitches";
+import type { InboxProvider } from "../../inbox/model/githubTasks";
+
+const SWITCHED_INBOX_PROVIDERS: readonly string[] = [
+  "jira",
+  "linear",
+  "gitlab",
+  "azuredevops",
+];
+
+function isInboxProviderId(id: string): id is InboxProvider {
+  return SWITCHED_INBOX_PROVIDERS.includes(id);
+}
 
 const SECTION_KEY = "monocode.settingsSection";
 
 export type SettingsSectionId =
   | "general"
+  | "features"
   | "connections"
   | "appearance"
   | "keybindings"
@@ -57,6 +75,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "The build you are running, how MonoCode reaches you, and the panels it shows.",
     keywords: "version update sounds notifications notes rail",
+  },
+  {
+    id: "features",
+    group: "app",
+    label: "Features",
+    description:
+      "Turn optional providers, integrations, and workspace panels on or off without rebuilding.",
+    keywords:
+      "toggle switch provider integration inbox notes automations reminders devin",
   },
   {
     id: "connections",
@@ -152,6 +179,11 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   },
 ];
 
+function settingsSectionVisible(id: SettingsSectionId): boolean {
+  if (id === "inbox" && !isFeatureOn("inbox")) return false;
+  return true;
+}
+
 export function settingsSectionsByGroup(): {
   id: SettingsGroupId;
   label: string;
@@ -159,7 +191,10 @@ export function settingsSectionsByGroup(): {
 }[] {
   return SETTINGS_GROUPS.map((group) => ({
     ...group,
-    sections: SETTINGS_SECTIONS.filter((section) => section.group === group.id),
+    sections: SETTINGS_SECTIONS.filter(
+      (section) =>
+        section.group === group.id && settingsSectionVisible(section.id),
+    ),
   })).filter((group) => group.sections.length > 0);
 }
 
@@ -175,6 +210,12 @@ export type SettingsEntry = {
 };
 
 export const SETTINGS_INDEX: SettingsEntry[] = [
+  ...FEATURES.map((feature) => ({
+    id: `feature-${feature.id}`,
+    section: "features" as const,
+    label: feature.label,
+    keywords: `feature switch ${feature.group} ${feature.description}`,
+  })),
   {
     id: "mobile-access",
     section: "connections",
@@ -573,6 +614,8 @@ export function searchSettings(
 
   for (const entry of SETTINGS_INDEX) {
     if (hidden.has(entry.id)) continue;
+    if (isInboxProviderId(entry.id) && !isInboxIntegrationEnabled(entry.id))
+      continue;
     const score = matchScore(needle, entry.label, entry.keywords);
     if (score == null) continue;
     scored.push({
@@ -834,6 +877,7 @@ export const NOTES_ENABLED_DEFAULT = true;
 export const NOTES_ENABLED_CHANGE_EVENT = "monocode:notes-enabled-change";
 
 export function loadNotesEnabled(): boolean {
+  if (!isFeatureOn("notes")) return false;
   return readFlag(NOTES_ENABLED_KEY) ?? NOTES_ENABLED_DEFAULT;
 }
 

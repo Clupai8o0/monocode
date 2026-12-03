@@ -9,6 +9,7 @@ import { ensureOmpRegistered } from "../providers/omp/ompAdapter";
 import { ensurePiRegistered } from "../providers/pi/piAdapter";
 import { ensureAntigravityRegistered } from "../providers/antigravity/antigravityAdapter";
 import { ensureDevinRegistered } from "../providers/devin/devinAdapter";
+import { shouldRegisterHarness } from "../../../features/switches/model/featureSwitches";
 
 /** Register all known live harness adapters. Idempotent. */
 export function registerBuiltinHarnesses(): void {
@@ -17,10 +18,10 @@ export function registerBuiltinHarnesses(): void {
   ensureCodexRegistered();
   ensureGrokRegistered();
   ensureOpenCodeRegistered();
-  ensurePiRegistered();
-  ensureOmpRegistered();
-  ensureFxRegistered();
-  ensureHermesRegistered();
+  if (shouldRegisterHarness("pi")) ensurePiRegistered();
+  if (shouldRegisterHarness("omp")) ensureOmpRegistered();
+  if (shouldRegisterHarness("fx")) ensureFxRegistered();
+  if (shouldRegisterHarness("hermes")) ensureHermesRegistered();
   ensureAntigravityRegistered();
-  ensureDevinRegistered();
+  if (shouldRegisterHarness("devin")) ensureDevinRegistered();
 }

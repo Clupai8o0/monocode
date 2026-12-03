@@ -5,6 +5,7 @@ import {
   hasProbedHarnessAvailability,
   isHarnessAvailable,
 } from "../../../integrations/harness/core/availabilityState";
+import { isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
 
 export type ModelSettingChoice = {
   value: string;
@@ -758,6 +759,7 @@ export function showProviderInModelPicker(
   probed: boolean,
 ): boolean {
   if (!isPickerProviderVisible(id)) return false;
+  if (!isHarnessFeatureEnabled(id)) return false;
   return !probed || installed;
 }
 

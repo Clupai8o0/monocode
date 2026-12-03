@@ -127,6 +127,7 @@ import {
   useInboxSeenTick,
 } from "../model/inboxSeen";
 import { LIST_PAGE_SIZE, listWindowSize } from "../../../shared/lib/listWindow";
+import { isInboxIntegrationEnabled } from "../../switches/model/featureSwitches";
 import {
   LINEAR_CHANGE_EVENT,
   linearConnected,
@@ -608,10 +609,18 @@ export function InboxView({
       const generation = ++latest;
       void Promise.allSettled([
         githubStatus(),
-        linearConnected(),
-        jiraConnected(),
-        gitlabConnected(),
-        azureDevOpsConnected(),
+        isInboxIntegrationEnabled("linear")
+          ? linearConnected()
+          : Promise.resolve({ connected: false }),
+        isInboxIntegrationEnabled("jira")
+          ? jiraConnected()
+          : Promise.resolve({ connected: false }),
+        isInboxIntegrationEnabled("gitlab")
+          ? gitlabConnected()
+          : Promise.resolve({ connected: false }),
+        isInboxIntegrationEnabled("azuredevops")
+          ? azureDevOpsConnected()
+          : Promise.resolve({ connected: false }),
       ]).then(([github, linear, jira, gitlab, azuredevops]) => {
         if (cancelled || generation !== latest) return;
         setConnections((prev) => ({

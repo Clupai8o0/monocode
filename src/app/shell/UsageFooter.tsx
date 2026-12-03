@@ -45,6 +45,7 @@ import {
   ProviderSignInPanel,
   type ProviderSignInState,
 } from "../../features/sessions/ui/ProviderSignInPanel";
+import { isHarnessFeatureEnabled } from "../../features/switches/model/featureSwitches";
 import {
   newProviderAccount,
   providerAccountExists,
@@ -467,7 +468,7 @@ export function UsageChips({
       }
     : {};
 
-  if (session?.harness === "pi") {
+  if (session?.harness === "pi" && isHarnessFeatureEnabled("pi")) {
     return (
       <PiUsage
         key={`${session.id}:${session.model}`}
