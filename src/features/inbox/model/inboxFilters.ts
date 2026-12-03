@@ -7,6 +7,7 @@ import {
 } from "./githubTasks";
 import { normalizeProjectPath } from "../../projects/model/recents";
 import { timeFilterStart, type SessionTimeFilter } from "../../sessions/model/sessionFilters";
+import { isInboxIntegrationEnabled } from "../../switches/model/featureSwitches";
 
 export type InboxTimeFilter = SessionTimeFilter;
 
@@ -77,10 +78,21 @@ export function visibleInboxSources(
 ): InboxSource[] {
   const sources: InboxSource[] = [];
   if (connections.github !== false) sources.push("github");
-  if (connections.linear !== false) sources.push("linear");
-  if (connections.jira !== false) sources.push("jira");
-  if (connections.gitlab !== false) sources.push("gitlab");
-  if (connections.azuredevops !== false) sources.push("azuredevops");
+  if (isInboxIntegrationEnabled("linear") && connections.linear !== false) {
+    sources.push("linear");
+  }
+  if (isInboxIntegrationEnabled("jira") && connections.jira !== false) {
+    sources.push("jira");
+  }
+  if (isInboxIntegrationEnabled("gitlab") && connections.gitlab !== false) {
+    sources.push("gitlab");
+  }
+  if (
+    isInboxIntegrationEnabled("azuredevops") &&
+    connections.azuredevops !== false
+  ) {
+    sources.push("azuredevops");
+  }
   return sources;
 }
 
@@ -89,10 +101,21 @@ export function connectableInboxSources(
 ): ConnectableInboxSource[] {
   const sources: ConnectableInboxSource[] = [];
   if (connections.github === false) sources.push("github");
-  if (connections.linear === false) sources.push("linear");
-  if (connections.jira === false) sources.push("jira");
-  if (connections.gitlab === false) sources.push("gitlab");
-  if (connections.azuredevops === false) sources.push("azuredevops");
+  if (isInboxIntegrationEnabled("linear") && connections.linear === false) {
+    sources.push("linear");
+  }
+  if (isInboxIntegrationEnabled("jira") && connections.jira === false) {
+    sources.push("jira");
+  }
+  if (isInboxIntegrationEnabled("gitlab") && connections.gitlab === false) {
+    sources.push("gitlab");
+  }
+  if (
+    isInboxIntegrationEnabled("azuredevops") &&
+    connections.azuredevops === false
+  ) {
+    sources.push("azuredevops");
+  }
   return sources;
 }
 

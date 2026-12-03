@@ -426,6 +426,8 @@ import {
 } from "../../../app/model/updater";
 
 import { SkillsPage } from "../../skills/ui/SkillsPage";
+import { FeaturesSettings } from "../../switches/ui/FeaturesSettings";
+import { isFeatureOn, isHarnessFeatureEnabled } from "../../switches/model/featureSwitches";
 import { ProjectNotificationSettings } from "../../notifications/ui/ProjectNotificationSettings";
 import { WorktreesPage } from "../../source-control/ui/WorktreesPage";
 import {
@@ -644,6 +646,7 @@ export function SettingsView({
               {section === "general" ? (
                 <GeneralPage onOpenWhatsNew={onOpenWhatsNew} />
               ) : null}
+              {section === "features" ? <FeaturesSettings /> : null}
               {section === "connections" ? (
                 <div className="flex flex-col gap-10">
                   <ConnectionsSettings />
@@ -991,13 +994,15 @@ function GeneralPage({
             onChange={onTabAnimationsEnabled}
           />
         </Row>
-        <Row
-          id="notes"
-          label="Notes"
-          description="A global markdown notebook on the project rail. Save a finished turn from the transcript, then mention it later with @note or add it to chat."
-        >
-          <Toggle label="Notes" on={notesEnabled} onChange={onNotesEnabled} />
-        </Row>
+        {isFeatureOn("notes") ? (
+          <Row
+            id="notes"
+            label="Notes"
+            description="A global markdown notebook on the project rail. Save a finished turn from the transcript, then mention it later with @note or add it to chat."
+          >
+            <Toggle label="Notes" on={notesEnabled} onChange={onNotesEnabled} />
+          </Row>
+        ) : null}
         {IS_MAC && (
           <Row
             id="quick-composer"
@@ -1317,60 +1322,74 @@ function InboxPage({
         <GithubSettings />
       </Group>
 
-      <Group
-        id="gitlab"
-        title={
-          <span className="flex items-center gap-2">
-            <InboxProviderMark provider="gitlab" className="size-4 shrink-0" />
-            GitLab
-          </span>
-        }
-        description="Merge requests from GitLab.com or a self-managed instance."
-      >
-        <GitlabSettings />
-      </Group>
+      {isFeatureOn("integration.gitlab") ? (
+        <Group
+          id="gitlab"
+          title={
+            <span className="flex items-center gap-2">
+              <InboxProviderMark
+                provider="gitlab"
+                className="size-4 shrink-0"
+              />
+              GitLab
+            </span>
+          }
+          description="Merge requests from GitLab.com or a self-managed instance."
+        >
+          <GitlabSettings />
+        </Group>
+      ) : null}
 
-      <Group
-        id="azuredevops"
-        title={
-          <span className="flex items-center gap-2">
-            <InboxProviderMark
-              provider="azuredevops"
-              className="size-4 shrink-0"
-            />
-            ADO
-          </span>
-        }
-        description="Pull requests and Boards work items from your ADO organization."
-      >
-        <AzureDevOpsSettings />
-      </Group>
+      {isFeatureOn("integration.azureDevops") ? (
+        <Group
+          id="azuredevops"
+          title={
+            <span className="flex items-center gap-2">
+              <InboxProviderMark
+                provider="azuredevops"
+                className="size-4 shrink-0"
+              />
+              ADO
+            </span>
+          }
+          description="Pull requests and Boards work items from your ADO organization."
+        >
+          <AzureDevOpsSettings />
+        </Group>
+      ) : null}
 
-      <Group
-        id="jira"
-        title={
-          <span className="flex items-center gap-2">
-            <InboxProviderMark provider="jira" className="size-4 shrink-0" />
-            Jira
-          </span>
-        }
-        description="Jira Cloud issues from the projects you pick."
-      >
-        <JiraSettings />
-      </Group>
+      {isFeatureOn("integration.jira") ? (
+        <Group
+          id="jira"
+          title={
+            <span className="flex items-center gap-2">
+              <InboxProviderMark provider="jira" className="size-4 shrink-0" />
+              Jira
+            </span>
+          }
+          description="Jira Cloud issues from the projects you pick."
+        >
+          <JiraSettings />
+        </Group>
+      ) : null}
 
-      <Group
-        id="linear"
-        title={
-          <span className="flex items-center gap-2">
-            <InboxProviderMark provider="linear" className="size-4 shrink-0" />
-            Linear
-          </span>
-        }
-        description="Issues assigned to you, from the teams you pick."
-      >
-        <LinearSettings />
-      </Group>
+      {isFeatureOn("integration.linear") ? (
+        <Group
+          id="linear"
+          title={
+            <span className="flex items-center gap-2">
+              <InboxProviderMark
+                provider="linear"
+                className="size-4 shrink-0"
+              />
+              Linear
+            </span>
+          }
+          description="Issues assigned to you, from the teams you pick."
+        >
+          <LinearSettings />
+        </Group>
+      ) : null}
     </>
   );
 }
@@ -3512,7 +3531,8 @@ function ProvidersPage({
             : "A provider is listed as installed once its CLI is found on your PATH. Uninstalled CLIs stay listed but are left out of the model picker, as are installed ones with Show in picker off. The model beside a provider is what its new conversations start with; Use by default picks the provider itself. CLI paths are global for MonoCode and apply to every project."
         }
       >
-        {HARNESSES.map((harness) => {
+        {HARNESSES.filter((harness) => isHarnessFeatureEnabled(harness)).map(
+          (harness) => {
           const inPicker = project
             ? !(projectSettings.hidden ?? []).includes(harness) &&
               !hiddenGlobally.includes(harness)

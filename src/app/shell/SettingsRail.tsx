@@ -12,6 +12,7 @@ import {
   Palette,
   SlidersHorizontal,
   Sparkles,
+  AiIdea,
   type IconComponent,
 } from "../../shared/ui/icons";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
@@ -22,6 +23,7 @@ import {
 
 const SECTION_ICONS: Record<SettingsSectionId, IconComponent> = {
   general: SlidersHorizontal,
+  features: AiIdea,
   connections: Internet,
   appearance: Palette,
   keybindings: Keyboard,

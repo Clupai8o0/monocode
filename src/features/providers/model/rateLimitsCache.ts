@@ -12,6 +12,7 @@ import {
   fetchDevinRateLimits,
   fetchOpencodeGoRateLimits,
 } from "./rateLimitsFetch";
+import { isFeatureOn } from "../../switches/model/featureSwitches";
 
 const snapshots = new Map<string, ProviderRateLimits>();
 const pending = new Map<string, Promise<ProviderRateLimits>>();
@@ -93,6 +94,10 @@ export function loadRateLimits(
   const cached = snapshots.get(key);
   if (cached && !force) return Promise.resolve(cached);
 
+  if (provider === "devin" && !isFeatureOn("provider.devin")) {
+    publish(key, idle[provider]);
+    return Promise.resolve(idle[provider]);
+  }
   publish(key, fetchingRateLimits(provider, cached));
   const run = (async () => {
     try {

@@ -64,6 +64,7 @@ import {
   consumeInboxSelfActivity,
   subscribeInboxSelfActivity,
 } from "../model/inboxSelfActivity";
+import { isFeatureOn } from "../../switches/model/featureSwitches";
 
 const POLL_MS = 2 * 60_000;
 const HIDDEN_POLL_MS = 5 * 60_000;
@@ -174,6 +175,11 @@ export function useInboxActivity(
   );
 
   useEffect(() => {
+    if (!isFeatureOn("inbox")) {
+      entriesRef.current = [];
+      setUnseen(false);
+      return;
+    }
     const projects = inboxProjectsForRail(recents, cwd);
     if (projects.length === 0) {
       entriesRef.current = [];

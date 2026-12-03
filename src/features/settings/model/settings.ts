@@ -14,11 +14,13 @@ import {
   shortcutTokens,
 } from "../../quick-composer/model/quickComposerShortcut";
 import { readFlag, writeFlag } from "./storageFlags";
+import { isFeatureOn } from "../../switches/model/featureSwitches";
 
 const SECTION_KEY = "monocode.settingsSection";
 
 export type SettingsSectionId =
   | "general"
+  | "features"
   | "connections"
   | "appearance"
   | "keybindings"
@@ -57,6 +59,15 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "The build you are running, how MonoCode reaches you, and the panels it shows.",
     keywords: "version update sounds notifications notes rail",
+  },
+  {
+    id: "features",
+    group: "app",
+    label: "Features",
+    description:
+      "Turn optional providers, integrations, and workspace panels on or off without rebuilding.",
+    keywords:
+      "toggle switch provider integration inbox notes automations reminders devin",
   },
   {
     id: "connections",
@@ -152,6 +163,11 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   },
 ];
 
+function settingsSectionVisible(id: SettingsSectionId): boolean {
+  if (id === "inbox" && !isFeatureOn("inbox")) return false;
+  return true;
+}
+
 export function settingsSectionsByGroup(): {
   id: SettingsGroupId;
   label: string;
@@ -159,7 +175,10 @@ export function settingsSectionsByGroup(): {
 }[] {
   return SETTINGS_GROUPS.map((group) => ({
     ...group,
-    sections: SETTINGS_SECTIONS.filter((section) => section.group === group.id),
+    sections: SETTINGS_SECTIONS.filter(
+      (section) =>
+        section.group === group.id && settingsSectionVisible(section.id),
+    ),
   })).filter((group) => group.sections.length > 0);
 }
 
