@@ -1,13 +1,42 @@
 const CLICKABLE = "button, [role=button], a, label";
 
-function trimmedIncludes(el: Element, text: string): boolean {
-  return (el.textContent ?? "").trim().includes(text);
+/** Hidden for its whole subtree: nothing inside can be on screen. */
+function hidesSubtree(el: Element): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.hidden) return true;
+  const style = getComputedStyle(el);
+  return style.display === "none" || style.visibility === "hidden";
+}
+
+/**
+ * Text each element shows on screen: hidden descendants contribute nothing,
+ * so a hidden error message never satisfies `expect` or fails `expectNot`.
+ * Zero-size wrappers still pass their children's text through.
+ */
+function visibleTexts(root: ParentNode): Map<Element, string> {
+  const texts = new Map<Element, string>();
+  const walk = (el: Element): string => {
+    if (hidesSubtree(el)) return "";
+    let text = "";
+    for (const child of el.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        text += child.nodeValue ?? "";
+      } else if (child instanceof Element) {
+        text += walk(child);
+      }
+    }
+    texts.set(el, text);
+    return text;
+  };
+  for (const child of root.children) {
+    walk(child);
+  }
+  return texts;
 }
 
 export function isVisible(el: Element): boolean {
   if (!(el instanceof HTMLElement)) return false;
-  if (el.hidden) return false;
-  if (el.closest("[hidden], [aria-hidden='true']")) return false;
+  if (el.closest("[hidden]")) return false;
   const style = getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") return false;
   const rect = el.getBoundingClientRect();
@@ -18,13 +47,12 @@ export function findSmallestByText(
   text: string,
   root: ParentNode = document,
 ): Element | null {
-  const nodes = root.querySelectorAll("*");
   let best = null as Element | null;
   let bestScore = Number.POSITIVE_INFINITY;
 
-  for (const el of nodes) {
-    if (!isVisible(el) || !trimmedIncludes(el, text)) continue;
-    const content = (el.textContent ?? "").trim();
+  for (const [el, shown] of visibleTexts(root)) {
+    const content = shown.trim();
+    if (!content.includes(text) || !isVisible(el)) continue;
     const rect = el.getBoundingClientRect();
     const area = Math.max(1, rect.width * rect.height);
     const score = content.length * 1_000_000 + area;
@@ -39,9 +67,10 @@ export function findSmallestByText(
 }
 
 export function findBySelector(selector: string): Element | null {
-  const el = document.querySelector(selector);
-  if (!el || !isVisible(el)) return null;
-  return el;
+  for (const el of document.querySelectorAll(selector)) {
+    if (isVisible(el)) return el;
+  }
+  return null;
 }
 
 export function resolveStepTarget(
@@ -81,6 +110,8 @@ function setNativeValue(
 
 export function typeInto(el: Element, text: string): void {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    // Focus first so a later selectorless `press` reaches this field.
+    el.focus();
     setNativeValue(el, text);
     return;
   }

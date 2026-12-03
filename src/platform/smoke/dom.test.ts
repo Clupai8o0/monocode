@@ -27,6 +27,16 @@ describe("findSmallestByText", () => {
     expect(textPresent("What should we work on?")).toBe(true);
   });
 
+  it("ignores text inside hidden descendants", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 100,
+      height: 20,
+    } as DOMRect);
+    document.body.innerHTML = `<main><p>All good</p><span hidden>Error</span></main>`;
+    expect(textPresent("All good")).toBe(true);
+    expect(textPresent("Error")).toBe(false);
+  });
+
   it("clicks the closest button to matched text", () => {
     const click = vi.fn();
     document.body.innerHTML = `
@@ -48,6 +58,7 @@ describe("typeInto", () => {
     field.addEventListener("input", () => events.push("input"));
     typeInto(field, "hello");
     expect(field.value).toBe("hello");
+    expect(document.activeElement).toBe(field);
     expect(events).toEqual(["input"]);
   });
 });

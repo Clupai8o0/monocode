@@ -61,13 +61,16 @@ export function smokeTauriConfigOverride() {
   return JSON.stringify({
     identifier: SMOKE_BUNDLE_ID,
     productName: "MonoCode Smoke",
+    // Updater artifacts need the release signing key; smoke builds never ship.
+    bundle: { createUpdaterArtifacts: false },
   });
 }
 
 export function smokeAppPaths(root = process.cwd()) {
   const bundleRoot = join(
     root,
-    "src-tauri/target/debug/bundle/macos/MonoCode Smoke.app",
+    // The Cargo workspace puts build output in the repo-root target/.
+    "target/debug/bundle/macos/MonoCode Smoke.app",
   );
   return {
     appBundle: bundleRoot,

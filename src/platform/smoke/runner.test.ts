@@ -107,4 +107,34 @@ describe("runSmokeScript", () => {
     expect(result.rss.idle).toBe(1000);
     expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
   });
+
+  it("writes a failed result and exits when the script is invalid", async () => {
+    await runSmokeScript(
+      { launchedAtMs: 1, script: { name: "bad", steps: [{ do: "typo" }] } },
+      deps(),
+    );
+    const payload = invoke.mock.calls.find(
+      ([cmd]) => cmd === "smoke_write",
+    )?.[1]?.contents as string;
+    expect(JSON.parse(payload).ok).toBe(false);
+    expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 1 });
+  });
+
+  it("marks ui-ready and fails when the app never becomes ready", async () => {
+    session.setItem(SMOKE_SEEDED_KEY, "1");
+    const script = { name: "ready", steps: [{ do: "quit" }] };
+    await runSmokeScript(
+      { launchedAtMs: 1000, script },
+      deps({ uiReadyAt: async () => 2500 }),
+    );
+    const first = invoke.mock.calls.find(([cmd]) => cmd === "smoke_write")?.[1]
+      ?.contents as string;
+    expect(JSON.parse(first).marks["ui-ready"]).toBe(1500);
+    invoke.mockClear();
+    await runSmokeScript(
+      { launchedAtMs: 1000, script },
+      deps({ uiReadyAt: async () => null }),
+    );
+    expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 1 });
+  });
 });

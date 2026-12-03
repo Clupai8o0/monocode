@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { pollUntilNot } from "./poll";
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 describe("pollUntilNot", () => {
   it("waits until text disappears", async () => {

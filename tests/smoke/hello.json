@@ -4,8 +4,8 @@
   "steps": [
     {
       "do": "waitFor",
-      "text": "What should we work on?",
-      "timeout": 90000
+      "text": "New session",
+      "timeout": 15000
     },
     { "do": "mark", "name": "ready" },
     { "do": "snapshot", "name": "01-start" },

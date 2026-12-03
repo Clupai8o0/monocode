@@ -26,7 +26,8 @@ export type SmokeStep =
 
 export type StepRecord = {
   i: number;
-  do: SmokeStep["do"];
+  // "start": the script failed before its first step (invalid, or the app never got ready).
+  do: SmokeStep["do"] | "start";
   ok: boolean;
   ms: number;
   error?: string;

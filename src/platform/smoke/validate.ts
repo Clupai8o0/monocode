@@ -17,11 +17,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
 const DEFAULT_SCRIPT_TIMEOUT_MS = 120_000;
 const DEFAULT_STEP_TIMEOUT_MS = 5_000;
 
-function requireString(
-  value: unknown,
-  label: string,
-  index: number,
-): string {
+function requireString(value: unknown, label: string, index: number): string {
   if (typeof value !== "string" || value.length === 0) {
     throw new Error(`step ${index}: ${label} must be a non-empty string`);
   }
@@ -68,9 +64,13 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         throw new Error(`step ${index}: click needs text or selector`);
       }
       if (text && selector) {
-        throw new Error(`step ${index}: click accepts text or selector, not both`);
+        throw new Error(
+          `step ${index}: click accepts text or selector, not both`,
+        );
       }
-      return text ? { do: "click", text } : { do: "click", selector: selector! };
+      return text
+        ? { do: "click", text }
+        : { do: "click", selector: selector! };
     }
     case "type":
       return {
@@ -150,7 +150,11 @@ export function parseSmokeScript(raw: unknown): SmokeScript {
 
   let seed: SmokeScript["seed"];
   if (record.seed !== undefined) {
-    if (!record.seed || typeof record.seed !== "object" || Array.isArray(record.seed)) {
+    if (
+      !record.seed ||
+      typeof record.seed !== "object" ||
+      Array.isArray(record.seed)
+    ) {
       throw new Error("seed must be an object");
     }
     const seedRecord = record.seed as Record<string, unknown>;

@@ -122,6 +122,13 @@ export async function runSmokeStep(
         const target = step.selector
           ? resolveStepTarget({ selector: step.selector })
           : null;
+        if (step.selector && !target) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: `press target not found for selector: ${step.selector}`,
+          };
+        }
         pressKey(target, step.key);
         return { ok: true, ms: ctx.now() - started };
       }

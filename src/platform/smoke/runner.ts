@@ -14,7 +14,24 @@ export type SmokeRunnerDeps = {
   localStorage: Storage;
   hasSeeded: () => boolean;
   markSeeded: () => void;
+  /** Unix ms when the app's UI was first on screen; null if it never was. */
+  uiReadyAt?: () => Promise<number | null>;
+  /** What the page shows, saved beside a failure snapshot. */
+  pageText?: () => string;
 };
+
+async function recordFailure(
+  deps: SmokeRunnerDeps,
+  name: string,
+): Promise<string | null> {
+  if (deps.pageText) {
+    await deps.invoke("smoke_write", {
+      name: `${name}.txt`,
+      contents: deps.pageText().slice(0, 100_000),
+    });
+  }
+  return writeSnapshot(deps.invoke, name);
+}
 
 export function applySmokeSeed(
   script: SmokeScript,
@@ -56,17 +73,56 @@ async function finishSmokeRun(
   await invoke("smoke_exit", { code: exitCode });
 }
 
+async function failBeforeSteps(
+  invoke: StepInvoke,
+  name: string,
+  launchedAtMs: number,
+  error: unknown,
+): Promise<void> {
+  const tracker = createSmokeResult(name, launchedAtMs);
+  tracker.setOk(false);
+  tracker.addStep({
+    i: -1,
+    do: "start",
+    ok: false,
+    ms: 0,
+    error: error instanceof Error ? error.message : String(error),
+  });
+  await finishSmokeRun(invoke, 1, serializeSmokeResult(tracker.result));
+}
+
 export async function runSmokeScript(
   config: { script: unknown; launchedAtMs: number },
   deps: SmokeRunnerDeps,
 ): Promise<void> {
-  const script = parseSmokeScript(config.script);
+  let script: SmokeScript;
+  try {
+    script = parseSmokeScript(config.script);
+  } catch (error) {
+    await failBeforeSteps(deps.invoke, "invalid", config.launchedAtMs, error);
+    return;
+  }
   if (script.seed && !deps.hasSeeded()) {
     applySmokeSeed(script, deps);
     return;
   }
 
   const tracker = createSmokeResult(script.name, config.launchedAtMs);
+  // Steps start once the boot splash is gone, so nothing matches UI that is
+  // still covered; the wait also gives the start-time number.
+  if (deps.uiReadyAt) {
+    const ready = await deps.uiReadyAt();
+    if (ready === null) {
+      await failBeforeSteps(
+        deps.invoke,
+        script.name,
+        config.launchedAtMs,
+        new Error("the app never signalled monocode:ui-ready"),
+      );
+      return;
+    }
+    tracker.mark("ui-ready", ready - config.launchedAtMs);
+  }
   const ctx: StepContext = {
     launchedAtMs: config.launchedAtMs,
     now: deps.now,
@@ -87,7 +143,7 @@ export async function runSmokeScript(
         ms: 0,
         error: "script timeout",
       });
-      const failShot = await writeSnapshot(deps.invoke, `fail-${i}`);
+      const failShot = await recordFailure(deps, `fail-${i}`);
       if (failShot) tracker.addSnapshot(failShot);
       await finishSmokeRun(
         deps.invoke,
@@ -118,7 +174,7 @@ export async function runSmokeScript(
         ms: outcome.ms,
         error: outcome.error,
       });
-      const failShot = await writeSnapshot(deps.invoke, `fail-${i}`);
+      const failShot = await recordFailure(deps, `fail-${i}`);
       if (failShot) tracker.addSnapshot(failShot);
       await finishSmokeRun(
         deps.invoke,
