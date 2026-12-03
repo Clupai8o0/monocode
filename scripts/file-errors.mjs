@@ -4,6 +4,7 @@ import {
   openSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -217,8 +218,13 @@ function acquireLock(log) {
       }
     }
     const owner = Number(readOptional(path));
-    if (Number.isSafeInteger(owner) && owner > 0 && isAlive(owner)) {
-      throw new Error(`another file-errors run (pid ${owner}) is active`);
+    const valid = Number.isSafeInteger(owner) && owner > 0;
+    // A lock without a pid yet may be one another run has just created.
+    const fresh = Date.now() - statSync(path).mtimeMs < 10_000;
+    if (valid ? isAlive(owner) : fresh) {
+      throw new Error(
+        `another file-errors run (pid ${valid ? owner : "starting"}) is active`,
+      );
     }
     unlinkSync(path);
   }

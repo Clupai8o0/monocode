@@ -180,6 +180,9 @@ describe("file-errors CLI", () => {
     expect(run().status).toBe(0);
     expect(calls()).toHaveLength(1);
     expect(existsSync(join(log, "filed.lock"))).toBe(false);
+    // A lock another run has created but not yet stamped is still held.
+    writeFileSync(join(log, "filed.lock"), "");
+    expect(run().stderr).toContain("another file-errors run");
   });
 
   it("masks home everywhere, caps bodies and passes shell syntax literally", () => {
