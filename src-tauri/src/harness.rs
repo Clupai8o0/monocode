@@ -976,8 +976,11 @@ pub fn harness_spawn(
 
     crate::control::configure_child(&app, &session_id, &mut cmd);
 
-    let mut child =
-        spawn_managed(&mut cmd).map_err(|e| format!("Failed to start {command}: {e}"))?;
+    let mut child = spawn_managed(&mut cmd).map_err(|e| {
+        let message = format!("Failed to start {command}: {e}");
+        crate::error_log::report_rust("harness:spawn", &message);
+        message
+    })?;
     let pid = child.id();
 
     let stdin = child
