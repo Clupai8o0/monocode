@@ -621,6 +621,7 @@ describe("settings navigation", () => {
     ]);
     expect(groups.flatMap((group) => group.sections.map((s) => s.id))).toEqual([
       "general",
+      "features",
       "connections",
       "appearance",
       "keybindings",

@@ -15,6 +15,7 @@ import {
 } from "../../quick-composer/model/quickComposerShortcut";
 import { readFlag, writeFlag } from "./storageFlags";
 import { isFeatureOn } from "../../switches/model/featureSwitches";
+import { FEATURES } from "../../switches/model/featureSwitches";
 
 const SECTION_KEY = "monocode.settingsSection";
 
@@ -194,6 +195,12 @@ export type SettingsEntry = {
 };
 
 export const SETTINGS_INDEX: SettingsEntry[] = [
+  ...FEATURES.map((feature) => ({
+    id: `feature-${feature.id}`,
+    section: "features" as const,
+    label: feature.label,
+    keywords: `feature switch ${feature.group} ${feature.description}`,
+  })),
   {
     id: "mobile-access",
     section: "connections",

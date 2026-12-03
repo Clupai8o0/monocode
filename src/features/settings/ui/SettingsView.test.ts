@@ -916,6 +916,7 @@ describe("settings search", () => {
       "Notifications",
       "Project notifications",
       "Claude Code hooks",
+      "Reminders",
       "General",
       "Inbox",
     ]);
