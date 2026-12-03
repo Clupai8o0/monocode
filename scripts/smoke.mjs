@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { mkdir, readFile, rm } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  assertSmokeDataPath,
+  defaultOutDir,
+  killTimeoutMs,
+  parseSmokeArgs,
+  smokeAppPaths,
+  smokeDataPaths,
+  smokeTauriConfigOverride,
+} from "./smoke-lib.mjs";
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+function run(command, args, options = {}) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, {
+      stdio: "inherit",
+      ...options,
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolvePromise();
+      else reject(new Error(`${command} exited with code ${code}`));
+    });
+  });
+}
+
+async function loadScript(scriptPath) {
+  const raw = await readFile(scriptPath, "utf8");
+  const parsed = JSON.parse(raw);
+  if (!parsed?.name || typeof parsed.name !== "string") {
+    throw new Error("script must include a string name");
+  }
+  return parsed;
+}
+
+function summarizeResult(result) {
+  const lines = [`${result.name}: ${result.ok ? "PASS" : "FAIL"}`];
+  for (const step of result.steps ?? []) {
+    const detail = step.error ? ` — ${step.error}` : "";
+    lines.push(
+      `  step ${step.i} ${step.do}: ${step.ok ? "ok" : "fail"} (${step.ms} ms)${detail}`,
+    );
+  }
+  if (result.marks) {
+    for (const [name, ms] of Object.entries(result.marks)) {
+      lines.push(`  mark ${name}: ${ms} ms`);
+    }
+  }
+  if (result.rss) {
+    for (const [name, bytes] of Object.entries(result.rss)) {
+      lines.push(`  rss ${name}: ${bytes}`);
+    }
+  }
+  for (const shot of result.snapshots ?? []) {
+    lines.push(`  snapshot: ${shot}`);
+  }
+  return lines.join("\n");
+}
+
+async function main() {
+  const { scriptPath, outDir: outOverride, noBuild, keepData } = parseSmokeArgs(
+    process.argv.slice(2),
+  );
+  const absScript = resolve(scriptPath);
+  const script = await loadScript(absScript);
+  const outDir = resolve(
+    outOverride ?? defaultOutDir(script.name),
+  );
+  if (!isAbsolute(outDir)) {
+    throw new Error(`output directory must be absolute: ${outDir}`);
+  }
+  await mkdir(outDir, { recursive: true });
+
+  if (!noBuild) {
+    await run(
+      "npx",
+      [
+        "tauri",
+        "build",
+        "--debug",
+        "--bundles",
+        "app",
+        "--config",
+        smokeTauriConfigOverride(),
+      ],
+      { cwd: repoRoot },
+    );
+  }
+
+  if (!keepData) {
+    for (const path of smokeDataPaths()) {
+      assertSmokeDataPath(path);
+      await rm(path, { recursive: true, force: true });
+    }
+  }
+
+  const { executable } = smokeAppPaths(repoRoot);
+  const timeoutMs = Number(script.timeoutMs) > 0 ? Number(script.timeoutMs) : 120_000;
+  const env = {
+    ...process.env,
+    MONOCODE_SMOKE: absScript,
+    MONOCODE_SMOKE_OUT: outDir,
+  };
+
+  const exitCode = await new Promise((resolvePromise) => {
+    const child = spawn(executable, [], {
+      env,
+      stdio: "inherit",
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolvePromise(124);
+    }, killTimeoutMs(timeoutMs));
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (signal) resolvePromise(1);
+      else resolvePromise(code ?? 1);
+    });
+    child.on("error", () => {
+      clearTimeout(timer);
+      resolvePromise(1);
+    });
+  });
+
+  const resultPath = join(outDir, "result.json");
+  let summary = `smoke run finished with code ${exitCode}`;
+  try {
+    const result = JSON.parse(await readFile(resultPath, "utf8"));
+    summary = summarizeResult(result);
+  } catch {
+    summary += ` (no result at ${resultPath})`;
+  }
+  console.log(summary);
+  process.exit(exitCode);
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

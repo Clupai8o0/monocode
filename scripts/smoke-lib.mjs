@@ -1,0 +1,80 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export const SMOKE_BUNDLE_ID = "com.monocode.smoke";
+
+export function smokeDataPaths(home = homedir()) {
+  return [
+    join(home, "Library/Application Support", SMOKE_BUNDLE_ID),
+    join(home, "Library/WebKit", SMOKE_BUNDLE_ID),
+    join(home, "Library/Caches", SMOKE_BUNDLE_ID),
+  ];
+}
+
+export function assertSmokeDataPath(path) {
+  if (!path.endsWith(SMOKE_BUNDLE_ID)) {
+    throw new Error(`refusing unsafe data path: ${path}`);
+  }
+}
+
+export function parseSmokeArgs(argv) {
+  const args = [...argv];
+  const scriptPath = args.shift();
+  if (!scriptPath) {
+    throw new Error("usage: node scripts/smoke.mjs <script.json> [--out DIR] [--no-build] [--keep-data]");
+  }
+
+  let outDir;
+  let noBuild = false;
+  let keepData = false;
+
+  while (args.length > 0) {
+    const flag = args.shift();
+    if (flag === "--no-build") {
+      noBuild = true;
+      continue;
+    }
+    if (flag === "--keep-data") {
+      keepData = true;
+      continue;
+    }
+    if (flag === "--out") {
+      const value = args.shift();
+      if (!value) throw new Error("--out requires a directory");
+      outDir = value;
+      continue;
+    }
+    throw new Error(`unknown argument: ${flag}`);
+  }
+
+  return { scriptPath, outDir, noBuild, keepData };
+}
+
+export function defaultOutDir(scriptName, cwd = process.cwd()) {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return join(cwd, ".claude", "proof", scriptName, stamp);
+}
+
+export function smokeTauriConfigOverride() {
+  return JSON.stringify({
+    identifier: SMOKE_BUNDLE_ID,
+    productName: "MonoCode Smoke",
+  });
+}
+
+export function smokeAppPaths(root = process.cwd()) {
+  const bundleRoot = join(
+    root,
+    "src-tauri/target/debug/bundle/macos/MonoCode Smoke.app",
+  );
+  return {
+    appBundle: bundleRoot,
+    executable: join(bundleRoot, "Contents/MacOS/monocode"),
+  };
+}
+
+export function killTimeoutMs(timeoutMs) {
+  return timeoutMs + 30_000;
+}
