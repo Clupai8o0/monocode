@@ -15,15 +15,25 @@ function FeatureRow({ id }: { id: FeatureId }) {
   const differs = on !== def.defaultOn;
 
   return (
-    <InputRow id={`feature-${id}`} label={def.label} description={def.description}>
+    <InputRow
+      id={`feature-${id}`}
+      label={def.label}
+      description={def.description}
+    >
       {differs && def.needsRestart ? (
         <span className="text-[11px] text-amber-600/90 dark:text-amber-400/90">
           Restart to apply
         </span>
       ) : null}
-      <Toggle label={def.label} on={on} onChange={(next) => setFeatureOn(id, next)} />
+      <Toggle
+        label={def.label}
+        on={on}
+        onChange={(next) => setFeatureOn(id, next)}
+      />
       {differs ? (
-        <SecondaryButton onClick={() => resetFeature(id)}>Reset</SecondaryButton>
+        <SecondaryButton onClick={() => resetFeature(id)}>
+          Reset
+        </SecondaryButton>
       ) : null}
     </InputRow>
   );
@@ -105,7 +115,9 @@ function InputRow({
           {description}
         </p>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2">{children}</div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
+        {children}
+      </div>
     </div>
   );
 }

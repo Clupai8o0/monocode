@@ -183,7 +183,10 @@ function readStoredOverrides(): Partial<Record<FeatureId, boolean>> {
     }
     return out;
   } catch (error) {
-    console.warn("monocode.features: corrupt stored value; using defaults", error);
+    console.warn(
+      "monocode.features: corrupt stored value; using defaults",
+      error,
+    );
     return {};
   }
 }
@@ -192,9 +195,23 @@ function writeStoredOverrides(overrides: Partial<Record<FeatureId, boolean>>) {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(overrides));
-  } catch {
-    // private mode / quota
+  } catch (error) {
+    console.warn("monocode.features: could not save switches", error);
   }
+}
+
+// Parsed once and refreshed on every change, so render-time reads stay cheap
+// and a corrupt value warns once, not on every read.
+let cachedOverrides: Partial<Record<FeatureId, boolean>> | null = null;
+
+function overrides(): Partial<Record<FeatureId, boolean>> {
+  cachedOverrides ??= readStoredOverrides();
+  return cachedOverrides;
+}
+
+function saveOverrides(next: Partial<Record<FeatureId, boolean>>) {
+  cachedOverrides = next;
+  writeStoredOverrides(next);
 }
 
 function notify() {
@@ -207,21 +224,18 @@ function defaultFor(id: FeatureId): boolean {
 
 export function isFeatureOn(id: FeatureId): boolean {
   if (testForceAll !== null) return testForceAll;
-  const overrides = readStoredOverrides();
-  const value = overrides[id];
-  return value ?? defaultFor(id);
+  return overrides()[id] ?? defaultFor(id);
 }
 
 export function setFeatureOn(id: FeatureId, on: boolean): void {
-  const overrides = { ...readStoredOverrides(), [id]: on };
-  writeStoredOverrides(overrides);
+  saveOverrides({ ...overrides(), [id]: on });
   notify();
 }
 
 export function resetFeature(id: FeatureId): void {
-  const overrides = { ...readStoredOverrides() };
-  delete overrides[id];
-  writeStoredOverrides(overrides);
+  const next = { ...overrides() };
+  delete next[id];
+  saveOverrides(next);
   notify();
 }
 
@@ -229,6 +243,7 @@ export function subscribeFeatures(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
     if (event.key !== STORAGE_KEY && event.key !== null) return;
+    cachedOverrides = null;
     listener();
   };
   if (typeof window !== "undefined") {
@@ -259,6 +274,7 @@ export function forceAllFeaturesOn(on: boolean): void {
 /** Tests only: read defaults and stored overrides instead of force-all. */
 export function clearFeatureSwitchTestOverride(): void {
   testForceAll = null;
+  cachedOverrides = null;
   notify();
 }
 
