@@ -58,7 +58,7 @@ function logLine(dir, line) {
   if (process.env.FAKE_AGENT_LOG) {
     appendFileSync(
       process.env.FAKE_AGENT_LOG,
-      `${JSON.stringify({ t: Math.floor(performance.now() - started), at: Date.now(), dir, line })}\n`,
+      `${JSON.stringify({ t: Math.floor(performance.now() - started), at: Date.now(), pid: process.pid, dir, line })}\n`,
     );
   }
 }

@@ -72,8 +72,7 @@ export async function runTurn(
     await turnPromise;
   } catch (error) {
     if (live.cancelled) return;
-    // RPC/permission failures also end ownership of the old provider turn id.
-    finishActiveTurn(live);
+    endFailedTurn(live, interrupt);
     live.onEvent({
       type: "session.error",
       message: error instanceof Error ? error.message : String(error),
@@ -86,7 +85,27 @@ export async function runTurn(
   }
 }
 
-export async function runCompaction(live: Live): Promise<void> {
+/**
+ * An RPC or permission-reply failure ends our ownership of the provider turn.
+ * Codex may still be running it, so ask it to stop; and an early end this turn
+ * recorded must not settle the next one.
+ */
+function endFailedTurn(
+  live: Live,
+  interrupt: (turnId: string) => Promise<void>,
+): void {
+  const running = live.activeTurnId;
+  if (running && !live.rpc.isClosed) {
+    void interrupt(running);
+  }
+  finishActiveTurn(live);
+  live.turnEndPending = false;
+}
+
+export async function runCompaction(
+  live: Live,
+  interrupt: (turnId: string) => Promise<void>,
+): Promise<void> {
   live.emittedAssistantByItem.clear();
   live.emittedReasoningByItem.clear();
   live.emittedGeneratedImages.clear();
@@ -104,7 +123,7 @@ export async function runCompaction(live: Live): Promise<void> {
     settlePendingTurn(live);
     await turnPromise;
   } catch (error) {
-    finishActiveTurn(live);
+    endFailedTurn(live, interrupt);
     throw error;
   } finally {
     live.turnDone = null;

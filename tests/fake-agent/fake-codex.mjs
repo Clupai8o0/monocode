@@ -157,6 +157,9 @@ const emit = createWire(async (frame) => {
     respond({
       turn: { id: turn.id, status: "inProgress", items: [], error: null },
     });
+    for (const wake of thread.turnWaiters?.splice(0) ?? []) {
+      wake();
+    }
     void run(thread, turn)
       .catch(fatal)
       .finally(() => {
@@ -408,8 +411,13 @@ async function run(thread, turn) {
     turn: { id: turnId, status, error, items: [] },
   });
   if (scenario.name === "double-complete" || scenario.name === "late") {
-    // Detached: let the next turn start before delivering an obsolete frame.
-    void delay(0.2).then(() => {
+    // Detached: deliver the obsolete frame once the next turn has started
+    // (or after 1 s of real time when no next turn comes).
+    const nextTurn = new Promise((resolve) => {
+      (thread.turnWaiters ??= []).push(resolve);
+      setTimeout(resolve, 1000);
+    });
+    void nextTurn.then(() => {
       if (scenario.name === "double-complete") {
         notify("turn/completed", {
           threadId,

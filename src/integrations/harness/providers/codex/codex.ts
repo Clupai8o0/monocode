@@ -139,7 +139,7 @@ export async function compactCodexContext(
       live.cancelled = false;
       live.muteUpdates = false;
       try {
-        await runCompaction(live);
+        await runCompaction(live, (turnId) => interruptTurn(live, turnId));
       } catch (error) {
         if (live.cancelled) return;
         throw error;

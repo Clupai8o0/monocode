@@ -50,9 +50,9 @@ number. Unknown scenarios or invalid durations fail explicitly.
 | `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports the job's completion after this delay.                                                             |
 | `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
 | `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
-| `double-complete` | **Codex only**: repeats the terminal frame after a 0.2-second delay, allowing the next turn to start first. |
+| `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |
 | `deaf` | **Codex only**: hangs and acknowledges `turn/interrupt` without ending; requires the host's kill fallback. |
-| `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id 0.2 seconds after completion. |
+| `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
 `edit` really writes the selected file, including an absolute path if supplied.
 All other tools are scripted; shell commands are displayed but never executed.

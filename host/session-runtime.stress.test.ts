@@ -8,7 +8,7 @@ import {
 } from "./session-runtime.stress.testkit";
 
 describe("host SessionRuntime hostile Codex stress", () => {
-  const { make, wire, inputs } = stressHarness();
+  const { make, wire, inputs, accepted } = stressHarness();
 
   it("garbage preserves the reply and the following send", async () => {
     const h = make();
@@ -217,8 +217,8 @@ describe("host SessionRuntime hostile Codex stress", () => {
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       return Math.floor((seed / 4294967296) * max);
     };
-    const deadline = performance.now() + 20_000;
-    while (performance.now() < deadline) {
+    // A fixed step count (about 20 s), so a seed replays the same run.
+    for (let step = 0; step < 700; step++) {
       const h = all[pick(all.length)];
       const op = pick(3);
       if (op === 2) {
@@ -256,6 +256,8 @@ describe("host SessionRuntime hostile Codex stress", () => {
         ).toBe(true);
       }
       expect(rows.length, tag).toBeLessThanOrEqual(2);
+      // Two attempts are fine only when Codex refused one: never two deliveries.
+      expect(accepted(tag).length, tag).toBeLessThanOrEqual(1);
     }
   }, 40_000);
 });

@@ -29,6 +29,8 @@ import {
 } from "./codexTurnState";
 
 const completedTurns = new WeakMap<Live, Set<string>>();
+/** Old turn ids worth remembering: late frames only come from recent turns. */
+const COMPLETED_TURNS_KEPT = 32;
 
 function rememberCompleted(
   live: Live,
@@ -37,6 +39,10 @@ function rememberCompleted(
   if (!turnId) return;
   const completed = completedTurns.get(live) ?? new Set<string>();
   completed.add(turnId);
+  for (const oldest of completed) {
+    if (completed.size <= COMPLETED_TURNS_KEPT) break;
+    completed.delete(oldest);
+  }
   completedTurns.set(live, completed);
 }
 

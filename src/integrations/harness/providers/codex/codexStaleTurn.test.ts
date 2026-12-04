@@ -192,6 +192,12 @@ it.each(["turn", "compaction"] as const)(
       respondCodexApproval(config.sessionId, approval.requestId, "allow");
     }
     await expect(first).rejects.toThrow("Broken pipe");
+    // Codex may still be running the old turn: it is asked to stop.
+    expect(
+      child.sent.filter(
+        (f) => f.method === "turn/interrupt" && f.params?.turnId === "old",
+      ),
+    ).toHaveLength(1);
     events.length = 0;
     let finished = false;
     const second = sendCodexTurn({ ...config, text: "second" }).then(() => {
@@ -229,3 +235,51 @@ it.each(["turn", "compaction"] as const)(
     expect(events).toContainEqual({ type: "message.delta", text: "own reply" });
   },
 );
+
+it("a failed start reply after an early end does not settle the next turn", async () => {
+  const config = {
+    sessionId: "stale-test",
+    cwd: "/repo",
+    model: "codex:fake",
+    runtimeMode: "supervised" as const,
+    attachments: [],
+    onEvent: () => undefined,
+  };
+  const first = sendCodexTurn({ ...config, text: "first" });
+  void first.catch(() => undefined);
+  await vi.waitFor(() =>
+    expect(child.sent.filter((f) => f.method === "turn/start")).toHaveLength(1),
+  );
+  receive({
+    method: "turn/started",
+    params: { threadId: "thread", turn: { id: "early" } },
+  });
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { id: "early", status: "completed" } },
+  });
+  receive({
+    id: child.sent.find((f) => f.method === "turn/start")!.id,
+    error: { code: -32000, message: "start failed" },
+  });
+  await expect(first).rejects.toThrow("start failed");
+  let finished = false;
+  const second = sendCodexTurn({ ...config, text: "second" }).then(() => {
+    finished = true;
+  });
+  await vi.waitFor(() =>
+    expect(child.sent.filter((f) => f.method === "turn/start")).toHaveLength(2),
+  );
+  receive({
+    id: child.sent.filter((f) => f.method === "turn/start").at(-1)!.id,
+    result: { turn: { id: "new" } },
+  });
+  await tick();
+  expect(finished).toBe(false);
+  receive({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { id: "new", status: "completed" } },
+  });
+  await vi.waitFor(() => expect(finished).toBe(true), { timeout: 500 });
+  await second;
+});

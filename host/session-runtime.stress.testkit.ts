@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
@@ -39,6 +40,8 @@ export type WireFrame = {
   };
 };
 export type WireRow = {
+  /** The fake child that logged the row: JSON-RPC ids repeat across children. */
+  pid?: number;
   dir: "in" | "out";
   line: string;
   at: number;
@@ -85,7 +88,7 @@ export function stressHarness() {
   );
 
   beforeAll(async () => {
-    directory = mkdtempSync(join(process.cwd(), ".p1-stress-host-"));
+    directory = mkdtempSync(join(tmpdir(), "monocode-stress-host-"));
     logFile = join(directory, "wire.jsonl");
     writeFileSync(logFile, "");
     vi.stubEnv("FAKE_AGENT_HOME", join(directory, "transcripts"));
@@ -237,5 +240,20 @@ export function stressHarness() {
         (tag === undefined ||
           row.frame?.params?.input?.some((input) => input.text?.includes(tag))),
     );
-  return { make, wire, inputs };
+  /** Inputs carrying `tag` that Codex accepted (answered without an error). */
+  const accepted = (tag: string) => {
+    const rows = wire();
+    return inputs(tag).filter((attempt) => {
+      const reply = rows.find(
+        (row) =>
+          row.at >= attempt.at &&
+          row.pid === attempt.pid &&
+          row.dir === "out" &&
+          !row.frame?.method &&
+          row.frame?.id === attempt.frame?.id,
+      );
+      return reply !== undefined && !reply.frame?.error;
+    });
+  };
+  return { make, wire, inputs, accepted };
 }
