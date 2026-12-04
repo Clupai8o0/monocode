@@ -10849,8 +10849,13 @@ function Workspace({
             ? completeHandoff(stopped, buildDeterministicHandoff(stopped))
             : stopped;
           const ready = { ...completed, worktreePreparing: undefined };
-          // A runtime pauses its own queue.
-          return ready.queuedMessages?.length && !runtimeFor(sessionId)
+          // A runtime owns busy and the queue: the chat stays busy until the
+          // turn has really ended, so a send right after Stop is not mistaken
+          // for one into an idle chat.
+          if (runtimeFor(sessionId)) {
+            return { ...ready, busy: s.busy, turnReady: s.turnReady };
+          }
+          return ready.queuedMessages?.length
             ? { ...ready, queueStatus: "paused" }
             : ready;
         }),
