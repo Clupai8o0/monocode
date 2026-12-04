@@ -1931,6 +1931,9 @@ function Workspace({
 
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
+      // A new generation first: a provider switch waiting on the old runtime
+      // wakes when it is dropped and must see that its turn is over.
+      turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       await orchestrator.stopForSession(sessionId);
       await disposeRuntime(sessionId, true);
       const open = sessionsRef.current.find(
@@ -1938,7 +1941,6 @@ function Workspace({
       );
       if (!open?.busy) return open;
 
-      turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
       await Promise.all(
         sessionChildHarnesses(open).map(async (harness) => {

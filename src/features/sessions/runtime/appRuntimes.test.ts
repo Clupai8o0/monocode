@@ -337,4 +337,15 @@ describe("takeOverMovedQueue", () => {
     expect(next.queueStatus).toBe("paused");
     expect(takeOverMovedQueue(session, [], false)).toBe(session);
   });
+
+  it("keeps the edit lock on a row that is still queued, so Resume can't send its old text", () => {
+    const session = codexSession({
+      busy: true,
+      queuedMessages: [message("new-1"), message("q1")],
+      editingQueuedMessageId: "new-1",
+    });
+    expect(takeOverMovedQueue(session, [message("q1")], false).editingQueuedMessageId).toBe("new-1");
+    const outgoing = codexSession({ busy: true, queuedMessages: [message("gone")], editingQueuedMessageId: "gone" });
+    expect(takeOverMovedQueue(outgoing, [message("q1")], true).editingQueuedMessageId).toBeUndefined();
+  });
 });

@@ -133,6 +133,9 @@ export function takeOverMovedQueue(
   const have = session.queuedMessages ?? [];
   const queue = outgoing ? [...left] : [...have.filter((m) => !leftIds.has(m.id)), ...left];
   const sending = session.sendingQueuedMessageId;
+  // The open editor keeps its draft; its row stays locked while it is still queued.
+  const editing = session.editingQueuedMessageId;
+  const stillEditing = editing !== undefined && queue.some((m) => m.id === editing) ? editing : undefined;
   const patch: Partial<Session> = {
     ...(outgoing ? { busy: false, turnReady: false } : {}),
     ...(sending !== undefined && (outgoing || leftIds.has(sending))
@@ -142,7 +145,7 @@ export function takeOverMovedQueue(
       ? {
           queuedMessages: queue.length ? queue : undefined,
           queueStatus: queue.length ? (left.length ? "paused" : session.queueStatus) : undefined,
-          editingQueuedMessageId: undefined,
+          editingQueuedMessageId: stillEditing,
         }
       : {}),
   };
