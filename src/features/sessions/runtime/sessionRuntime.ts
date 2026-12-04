@@ -691,9 +691,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       },
       "restored after quit",
     );
-  } else if (state.heldIds.length) {
-    // Normalise the restored hold marks and the derived pause flag.
-    change({}, "restored held queue");
+  } else if (deps.restore && state.queue.length) {
+    // Even an idle save may contain a steer whose acknowledgement was pending.
+    change({ heldIds: state.queue.map((m) => m.id) }, "restored held queue");
   }
 
   return {
