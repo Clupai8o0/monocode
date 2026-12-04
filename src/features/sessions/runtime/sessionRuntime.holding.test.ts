@@ -1,0 +1,233 @@
+import { describe, expect, it, vi } from "vitest";
+import type { QueuedMessage } from "../model/session";
+import {
+  STOP_KILL_AFTER_MS,
+  TurnNotReadyError,
+  type PersistedRuntime,
+} from "./runtimeTypes";
+import { flush, message, refused, setup } from "./sessionRuntime.testkit";
+
+describe("SessionRuntime holding (review fixes)", () => {
+  it("a send while stopping runs right after the stop, once", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("before", "queue");
+    h.runtime.dispatch({ type: "stop" });
+    expect(h.runtime.snapshot()).toMatchObject({
+      queuePaused: true,
+      heldIds: ["before"],
+    });
+    h.send("after", "queue");
+    expect(h.ids()).toEqual(["after", "before"]);
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "after"]);
+    h.turns[1].sink.accepted();
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns).toHaveLength(2);
+    expect(h.ids()).toEqual(["before"]);
+    h.runtime.dispatch({ type: "queue.resume" });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "after", "before"]);
+  });
+
+  it("a failure with an empty queue holds nothing: follow-ups queued during Retry run", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].resolve({ status: "failed", error: "spawn" });
+    await flush();
+    expect(h.runtime.snapshot()).toMatchObject({ phase: "failed", queuePaused: false });
+    h.runtime.dispatch({ type: "retry" });
+    h.turns[1].sink.accepted();
+    h.send("b", "queue");
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "a", "b"]);
+  });
+
+  it("a failure holds what waited for the failed turn, not later sends", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("q", "queue");
+    h.turns[0].resolve({ status: "failed", error: "boom" });
+    await flush();
+    expect(h.runtime.snapshot()).toMatchObject({ phase: "failed", heldIds: ["q"] });
+    h.send("new");
+    expect(h.turns[1].request.id).toBe("new");
+    h.send("next", "queue");
+    expect(h.ids()).toEqual(["next", "q"]);
+    h.turns[1].sink.accepted();
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "new", "next"]);
+    expect(h.ids()).toEqual(["q"]);
+  });
+
+  it("after a quit, the restored queue is held but new follow-ups run", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "running",
+        turn: { seq: 3, request: message("a"), startedAt: 1 },
+        queue: [message("old")],
+        queuePaused: false,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({
+      phase: "interrupted",
+      heldIds: ["old"],
+      queuePaused: true,
+    });
+    h.send("continue");
+    h.turns[0].sink.accepted();
+    h.send("mine", "queue");
+    expect(h.ids()).toEqual(["mine", "old"]);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["continue", "mine"]);
+    expect(h.ids()).toEqual(["old"]);
+  });
+
+  it("after a quit with an empty queue, follow-ups run normally", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "starting",
+        turn: { seq: 3, request: message("a"), startedAt: 1 },
+        queue: [],
+        queuePaused: false,
+      },
+    });
+    h.send("a2");
+    h.turns[0].sink.accepted();
+    h.send("b", "queue");
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a2", "b"]);
+  });
+
+  it("a steer that misses a running turn after a quit runs next", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "running",
+        turn: { seq: 3, request: message("a"), startedAt: 1 },
+        queue: [],
+        queuePaused: false,
+      },
+    });
+    h.send("a2");
+    h.turns[0].sink.accepted();
+    h.send("st", "steer");
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.steers[0].reject(new TurnNotReadyError("ended"));
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a2", "st"]);
+  });
+
+  it("older saves with only the pause flag hold their whole queue", () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("x"), message("y")],
+        queuePaused: true,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({
+      heldIds: ["x", "y"],
+      queuePaused: true,
+    });
+    h.send("z");
+    expect(h.turns[0].request.id).toBe("z");
+  });
+
+  it("saves steers not yet confirmed, so a quit keeps them", () => {
+    const h = setup();
+    h.send("a");
+    h.send("pending", "steer");
+    expect(h.persist.mock.calls.at(-1)?.[0].queue.map((m: QueuedMessage) => m.id)).toEqual([
+      "pending",
+    ]);
+    h.turns[0].sink.accepted();
+    h.send("flying", "steer");
+    const saved = h.persist.mock.calls.at(-1)?.[0] as PersistedRuntime;
+    expect(saved.queue.map((m) => m.id)).toEqual(["pending", "flying"]);
+    const reopened = setup({ restore: saved });
+    expect(reopened.ids()).toEqual(["pending", "flying"]);
+    expect(reopened.runtime.snapshot().queuePaused).toBe(true);
+    h.steers[0].resolve();
+    h.steers[1].resolve();
+  });
+
+  it("a throwing persist or log hook never strands a steer or a start", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    let failNext = false;
+    const h = setup({
+      persist: () => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("quota");
+        }
+      },
+      log: () => {
+        throw new Error("log down");
+      },
+    });
+    h.send("a");
+    expect(h.turns).toHaveLength(1);
+    h.turns[0].sink.accepted();
+    failNext = true;
+    h.send("st", "steer");
+    expect(h.steers).toHaveLength(1);
+    h.steers[0].resolve();
+    await flush();
+    h.send("q", "queue");
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.runtime.snapshot().steeringIds).toEqual([]);
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "q"]);
+    expect(errors).toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it("dispose while stopping kills a hung provider", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.runtime.dispatch({ type: "stop" });
+    await h.runtime.dispose();
+    expect(h.port.kill).not.toHaveBeenCalled();
+    h.advance(STOP_KILL_AFTER_MS);
+    expect(h.port.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses answers while stopping: the provider dropped the request", () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.event({ type: "approval.requested", requestId: 7 } as never);
+    h.runtime.dispatch({ type: "stop" });
+    refused(
+      h.runtime.dispatch({ type: "approve", requestId: 7, decision: "allow" } as never),
+      "stale-request",
+    );
+    expect(h.port.respondApproval).not.toHaveBeenCalled();
+  });
+
+  it("a moved held message never blocks a free one behind it", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("held", "queue");
+    h.runtime.dispatch({ type: "stop" });
+    h.send("free", "queue");
+    h.runtime.dispatch({ type: "queue.move", id: "held", index: 0 });
+    expect(h.ids()).toEqual(["held", "free"]);
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "free"]);
+  });
+});

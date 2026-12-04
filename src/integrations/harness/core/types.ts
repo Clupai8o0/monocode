@@ -182,10 +182,18 @@ export type HarnessSessionInput = {
 };
 
 export type SendTurnInput = HarnessSessionInput & {
+  /** Cancel a queued start before the adapter submits it to the provider. */
+  signal?: AbortSignal;
   text: string;
   attachments?: Attachment[];
   /** Called once the provider has accepted the user turn. */
   onAccepted?: () => void;
+  /** Provider terminal status, distinct from recoverable diagnostic events.
+   * The send promise still owns when all turn processing has finished. */
+  onTurnResult?: (result: {
+    status: "completed" | "interrupted" | "cancelled" | "failed";
+    error?: string;
+  }) => void;
 };
 
 export type CompactContextInput = HarnessSessionInput;

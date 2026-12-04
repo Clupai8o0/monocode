@@ -123,9 +123,11 @@ export type RuntimeSnapshot = {
   turn?: RuntimeTurn;
   lastEnding?: TurnEnding;
   failure?: RuntimeFailure;
-  /** Waiting follow-ups, in send order. Head sends first. */
+  /** Waiting follow-ups. Free messages first (send order), then held ones. */
   queue: readonly QueuedMessage[];
-  /** Paused queues never auto-send. Stop and restore-after-quit pause it. */
+  /** Queued (or pending-steer) messages that wait for Resume (turn-end rule 5). */
+  heldIds: readonly string[];
+  /** True when a queued message is held: the chat shows "Queue paused". */
   queuePaused: boolean;
   /** Queue item being edited; while it is the head, auto-send waits. */
   editingId?: string;
@@ -151,22 +153,29 @@ export type FollowUpMode = "queue" | "steer";
  * 1. Drop events and callbacks from that turn from now on.
  * 2. Every open request is cleared (the provider dropped it with the turn).
  * 3. `pendingSteers` move to the FRONT of the queue, in order.
- * 4. Ending: completed → `completed`; stop requested → `stopped` and the queue
- *    pauses; failed → `failed` with `failure` (kind `start` if never accepted,
- *    `limit` if a `usage.limited` event came in the turn, else `crash`) and the
- *    queue pauses; `interrupted` without a stop → `stopped`, queue unchanged.
- * 5. Pump: if idle-like, the queue is not paused, and its head is not being
- *    edited, the head is removed and started as the next turn.
+ * 4. Ending: completed → `completed`; stop requested → `stopped`; failed →
+ *    `failed` with `failure` (kind `start` if never accepted, `limit` if a
+ *    `usage.limited` event came in the turn, else `crash`); `interrupted`
+ *    without a stop → `stopped`.
+ * 5. Holding: Stop holds every message waiting when it is pressed (queue and
+ *    `pendingSteers`); a failure holds every message waiting when the turn
+ *    fails; restore after a quit holds the restored queue. Held messages wait
+ *    for `queue.resume` or `queue.sendNow`. Messages sent later are not held:
+ *    they go before the held ones and run normally, so a held queue never
+ *    swallows a new send.
+ * 6. Pump: if idle-like, the first message that is not held is removed and
+ *    started as the next turn, unless it is being edited.
  */
 export type RuntimeCommand =
   /**
    * Send a message. Idle-like phases (idle/failed/interrupted): start a turn
-   * with it at once (a paused queue stays paused and is not sent; an unpaused
-   * non-empty queue gets it at the back and the head goes first). Busy:
-   * `queue` appends it; `steer` joins the running turn (or waits in
-   * `pendingSteers` while starting). Stopping: always appends to the queue.
-   * A steer that misses the turn (the turn ended first) goes to the FRONT of
-   * the queue and runs next, once. Nothing is ever dropped.
+   * with it at once (held messages stay held and are not sent; if free
+   * messages wait, it joins them and the first goes first). Busy: `queue`
+   * adds it before any held message; `steer` joins the running turn (or waits
+   * in `pendingSteers` while starting). Stopping: always queued, not held, so
+   * it runs as soon as the stop ends. A steer that misses a running turn (the
+   * turn ended first) goes to the FRONT of the queue and runs next, once; one
+   * cut off by Stop is held. Nothing is ever dropped.
    */
   | { type: "send"; message: QueuedMessage; mode?: FollowUpMode }
   /** Stop the running turn. Idle within `STOP_KILL_AFTER_MS` plus one tick. */
@@ -177,8 +186,9 @@ export type RuntimeCommand =
   | { type: "queue.move"; id: string; index: number }
   /** Mark (or clear with `id: undefined`) the message being edited. */
   | { type: "queue.editing"; id?: string }
+  /** Hold every queued message. */
   | { type: "queue.pause" }
-  /** Unpause; if idle-like, the head sends at once. */
+  /** Release every held message; if idle-like, the head sends at once. */
   | { type: "queue.resume" }
   /** Send this queued message now: steer it if a turn runs, else start it. */
   | { type: "queue.sendNow"; id: string }
@@ -244,7 +254,8 @@ export type TurnPort = {
   respondQuestion(requestId: number, reply: UserQuestionReply): void;
 };
 
-/** What survives a quit. Written on every change of these fields. */
+/** What survives a quit. Written on every change. Steers not yet confirmed
+ * by the provider are saved at the front of `queue`, so a quit never loses one. */
 export type PersistedRuntime = {
   sessionId: string;
   phase: RuntimePhase;
@@ -252,6 +263,8 @@ export type PersistedRuntime = {
   lastEnding?: TurnEnding;
   failure?: RuntimeFailure;
   queue: QueuedMessage[];
+  /** Held message ids. Missing in older saves: then `queuePaused` holds all. */
+  heldIds?: string[];
   queuePaused: boolean;
 };
 
@@ -266,7 +279,7 @@ export type RuntimeDeps = {
   log?: (entry: RuntimeLogEntry & { sessionId: string }) => void;
   /** Saved state from a previous run. A busy phase restores as `interrupted`
    * (reason "restored after quit", ending `{status:"interrupted", reason:"app-quit"}`),
-   * with the queue paused. */
+   * with the restored queue held. */
   restore?: PersistedRuntime;
   /** Injected clock and timers, for tests. Default `Date.now` / `setTimeout`. */
   now?: () => number;
@@ -282,7 +295,8 @@ export interface SessionRuntime {
   /** Listener runs synchronously after each change. Returns unsubscribe. */
   subscribe(listener: (snapshot: RuntimeSnapshot) => void): () => void;
   dispatch(command: RuntimeCommand): RuntimeReceipt;
-  /** Stop listening to the port; a running turn is cancelled. Later
-   * dispatches are refused with `disposed`. */
+  /** Stop listening to the port; a running turn is cancelled, and its child
+   * killed if it has not ended `STOP_KILL_AFTER_MS` later. Later dispatches
+   * are refused with `disposed`. */
   dispose(): Promise<void>;
 }

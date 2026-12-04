@@ -57,10 +57,12 @@ const {
   respondCodexQuestion,
   rewindCodexLastTurn,
   sendCodexTurn,
+  steerCodexTurn,
   stopCodexSession,
   __codexTestReset,
 } = await import("./codex");
-import type { HarnessEvent } from "../../core/types";
+const { TurnNotReadyError } = await import("../../core/types");
+import type { HarnessEvent, SendTurnInput } from "../../core/types";
 import {
   newSession,
   type RuntimeMode,
@@ -117,6 +119,9 @@ async function startTurn(
     expectResume?: boolean;
     beforeThreadReply?: () => Promise<void>;
     onAccepted?: () => void;
+    onTurnResult?: SendTurnInput["onTurnResult"];
+    signal?: AbortSignal;
+    beforeTurnReply?: () => void;
     controlsAgents?: boolean;
     ephemeral?: boolean;
     codexStore?: "mono";
@@ -145,6 +150,8 @@ async function startTurn(
     text: "summarize the changelog",
     attachments: [],
     onAccepted: options.onAccepted,
+    onTurnResult: options.onTurnResult,
+    signal: options.signal,
     onEvent: (event) => events.push(event),
   });
 
@@ -168,6 +175,7 @@ async function startTurn(
     () => parse().some((m) => m.method === "turn/start"),
     "turn/start",
   );
+  options.beforeTurnReply?.();
   reply(parse().find((m) => m.method === "turn/start")!.id as number, {
     turn: { id: "turn_1", status: "inProgress" },
   });
@@ -192,6 +200,259 @@ describe("codex live turn sequence", () => {
     vi.restoreAllMocks();
     await stopCodexSession("codex-live");
     __codexTestReset();
+  });
+
+  it("does not let cancellation of an idle warm child swallow the next send", async () => {
+    const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await first.turn;
+    await cancelCodexTurn("codex-live");
+    const next = sendCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      runtimeMode: "supervised",
+      text: "next",
+      onEvent: () => {},
+    });
+    await waitFor(
+      () => parse().filter((m) => m.method === "turn/start").length === 2,
+      "next turn start",
+    );
+    reply(parse().filter((m) => m.method === "turn/start")[1].id as number, {
+      turn: { id: "turn_2" },
+    });
+    notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+    await next;
+  });
+
+  it.each([
+    ["no active turn to steer", true],
+    ["expected active turn id `turn_1` but found `turn_2`", true],
+    ["Try again", false],
+  ])(
+    "classes a steer refused with %j before turn/completed (miss=%s)",
+    async (text, missed) => {
+      const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+      const steering = steerCodexTurn({
+        sessionId: "codex-live",
+        cwd: "/repo",
+        model: "codex:gpt-5.4",
+        text: "late follow-up",
+        attachments: [],
+      });
+      await waitFor(
+        () => parse().some((m) => m.method === "turn/steer"),
+        "turn/steer",
+      );
+      const steer = parse().find((m) => m.method === "turn/steer")!;
+      onLine!(
+        JSON.stringify({ id: steer.id, error: { code: -32600, message: text } }),
+      );
+      const error = await steering.then(
+        () => undefined,
+        (value: unknown) => value,
+      );
+      expect(error instanceof TurnNotReadyError).toBe(missed);
+      expect(error).toBeInstanceOf(Error);
+      notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+      await first.turn;
+    },
+  );
+
+  it("does not mark a next turn with the old id when a steer reply comes late", async () => {
+    const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+    const steering = steerCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      text: "follow-up",
+      attachments: [],
+    });
+    await waitFor(
+      () => parse().some((m) => m.method === "turn/steer"),
+      "turn/steer",
+    );
+    const steer = parse().find((m) => m.method === "turn/steer")!;
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await first.turn;
+    const nextEvents: HarnessEvent[] = [];
+    const next = sendCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      runtimeMode: "supervised",
+      text: "next",
+      onEvent: (event) => nextEvents.push(event),
+    });
+    await waitFor(
+      () => parse().filter((m) => m.method === "turn/start").length === 2,
+      "next turn start",
+    );
+    reply(steer.id as number, {});
+    await steering;
+    expect(nextEvents).not.toContainEqual({
+      type: "turn.started",
+      providerTurnId: "turn_1",
+    });
+    reply(parse().filter((m) => m.method === "turn/start")[1].id as number, {
+      turn: { id: "turn_2" },
+    });
+    notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+    await next;
+  });
+
+  it("forgets a cancel that came with no child and no start in flight", async () => {
+    await cancelCodexTurn("codex-live");
+    const { turn } = await startTurn("codex-live");
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+  });
+
+  it("still cancels a turn whose cold start is in flight", async () => {
+    const turn = sendCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      runtimeMode: "supervised",
+      text: "cancel me",
+      onEvent: () => {},
+    });
+    await waitFor(
+      () => parse().some((m) => m.method === "initialize"),
+      "initialize",
+    );
+    await cancelCodexTurn("codex-live");
+    reply(parse().find((m) => m.method === "initialize")!.id as number, {});
+    await waitFor(
+      () => parse().some((m) => m.method === "thread/start"),
+      "thread/start",
+    );
+    reply(parse().find((m) => m.method === "thread/start")!.id as number, {
+      thread: { id: "thr_1" },
+    });
+    await turn;
+    expect(parse().some((m) => m.method === "turn/start")).toBe(false);
+  });
+
+  it("settles a cancelled pending start on its terminal frame before the interrupt acknowledgement", async () => {
+    const controller = new AbortController();
+    const { turn } = await startTurn("codex-live", {
+      signal: controller.signal,
+      onTurnResult: vi.fn(),
+      beforeTurnReply: () => controller.abort(),
+    });
+    await waitFor(
+      () => parse().some((m) => m.method === "turn/interrupt"),
+      "interrupt request",
+    );
+    const interrupt = parse().find((m) => m.method === "turn/interrupt")!;
+    let completed = false;
+    void turn.then(() => {
+      completed = true;
+    });
+    try {
+      notify("turn/completed", {
+        turn: { id: "turn_1", status: "interrupted" },
+      });
+      await waitFor(
+        () => completed,
+        "settlement before interrupt acknowledgement",
+      );
+    } finally {
+      reply(interrupt.id as number, {});
+      await turn;
+    }
+  });
+
+  it("does not let an old interrupt acknowledgement settle a newer legacy turn", async () => {
+    const first = await startTurn("codex-live");
+    const cancelling = cancelCodexTurn("codex-live");
+    const interrupt = parse().find((m) => m.method === "turn/interrupt")!;
+    notify("turn/completed", { turn: { id: "turn_1", status: "interrupted" } });
+    await first.turn;
+    let completed = false;
+    const accepted = vi.fn();
+    const next = sendCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      runtimeMode: "supervised",
+      text: "next",
+      onEvent: () => {},
+      onAccepted: accepted,
+    }).then(() => {
+      completed = true;
+    });
+    await waitFor(
+      () => parse().filter((m) => m.method === "turn/start").length === 2,
+      "next turn start",
+    );
+    reply(parse().filter((m) => m.method === "turn/start")[1].id as number, {
+      turn: { id: "turn_2" },
+    });
+    await waitFor(() => accepted.mock.calls.length === 1, "next turn accepted");
+    reply(interrupt.id as number, {});
+    await cancelling;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(completed).toBe(false);
+    notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+    await next;
+  });
+
+  it("does not let a cancelled turn's pending image save block the next turn", async () => {
+    let release!: () => void;
+    saveGeneratedImage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = () =>
+            resolve({
+              path: "/app-data/generated-images/image.png",
+              mimeType: "image/png",
+              size: 8,
+            });
+        }),
+    );
+    const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+    try {
+      notify("item/completed", {
+        item: { id: "image_1", type: "imageGeneration", result: "aW1hZ2U=" },
+      });
+      const stopping = cancelCodexTurn("codex-live");
+      const interrupt = parse().find((m) => m.method === "turn/interrupt")!;
+      reply(interrupt.id as number, {});
+      await stopping;
+      notify("turn/completed", {
+        turn: { id: "turn_1", status: "interrupted" },
+      });
+      await first.turn;
+      let completed = false;
+      const next = sendCodexTurn({
+        sessionId: "codex-live",
+        cwd: "/repo",
+        model: "codex:gpt-5.4",
+        runtimeMode: "supervised",
+        text: "next",
+        onEvent: () => {},
+      }).then(() => {
+        completed = true;
+      });
+      await waitFor(
+        () => parse().filter((m) => m.method === "turn/start").length === 2,
+        "next turn start",
+      );
+      reply(parse().filter((m) => m.method === "turn/start")[1].id as number, {
+        turn: { id: "turn_2" },
+      });
+      notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+      await waitFor(
+        () => completed,
+        "next turn completion before old image finishes",
+      );
+      await next;
+    } finally {
+      release();
+    }
   });
 
   it("reports when the provider accepts a turn", async () => {
