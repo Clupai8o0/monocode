@@ -63,24 +63,47 @@ writeFileSync(
 
 const before = webkitPids();
 const { executable } = smokeAppPaths(repo);
+const appPids = () =>
+  new Set(
+    sh("pgrep", ["-f", `^${executable}$`])
+      .split("\n")
+      .filter(Boolean)
+      .map(Number),
+  );
+// A smoke app left by an earlier run must not be sampled as this one.
+const appsBefore = appPids();
 const run = spawn("node", ["scripts/smoke.mjs", scriptPath, "--no-build", "--out", outDir], {
   cwd: repo,
   stdio: ["ignore", "inherit", "inherit"],
 });
-const finished = new Promise((done) => run.on("close", done));
+let exited = false;
+const finished = new Promise((done) =>
+  run.on("close", (code) => {
+    exited = true;
+    done(code);
+  }),
+);
 
+// Wait as long as the smoke script itself may run: a seeded script boots twice,
+// and each boot may take its full UI-ready budget on a loaded machine.
 let appPid = null;
-const deadline = Date.now() + 60_000;
-while (Date.now() < deadline && !existsSync(join(outDir, "01-idle.png"))) {
-  if (!appPid) {
-    const found = sh("pgrep", ["-f", `^${executable}$`]).trim().split("\n")[0];
-    if (found) appPid = Number(found);
-  }
+const deadline = Date.now() + idleWaitMs + 105_000;
+while (Date.now() < deadline && !exited && !existsSync(join(outDir, "01-idle.png"))) {
+  const fresh = [...appPids()].filter((pid) => !appsBefore.has(pid));
+  if (fresh.length > 0) appPid = Math.max(...fresh);
   await sleep(250);
 }
 if (!appPid || !existsSync(join(outDir, "01-idle.png"))) {
   console.error("power-idle: app never reached the idle snapshot");
   run.kill("SIGTERM");
+  // smoke.mjs does not stop the app when it is killed, so stop it here by pid.
+  if (appPid) {
+    try {
+      process.kill(appPid, "SIGTERM");
+    } catch (error) {
+      console.error(`power-idle: could not stop app ${appPid}: ${error.message}`);
+    }
+  }
   process.exit(1);
 }
 await sleep(3000);

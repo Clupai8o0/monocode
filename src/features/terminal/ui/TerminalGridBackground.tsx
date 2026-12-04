@@ -163,6 +163,9 @@ export function TerminalGridBackground() {
   const slideAtRef = useRef(0);
   const [playing, setPlaying] = useState(false);
   const saving = usePowerSaving();
+  const savingRef = useRef(saving);
+  // Wakes the draw loop after power saving parked it (set by the canvas effect).
+  const startRef = useRef<(() => void) | null>(null);
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
   const [mode, setMode] = useState<ArcadeMode>("mid");
@@ -174,6 +177,7 @@ export function TerminalGridBackground() {
 
   indexRef.current = slide.index;
   playingRef.current = playing;
+  savingRef.current = saving;
 
   const game = GRID_GAMES[slide.index] ?? GRID_GAMES[0]!;
 
@@ -248,6 +252,7 @@ export function TerminalGridBackground() {
       lastFrame = 0;
       raf = requestAnimationFrame(draw);
     };
+    startRef.current = start;
 
     const layout = () => {
       const rect = root.getBoundingClientRect();
@@ -374,9 +379,12 @@ export function TerminalGridBackground() {
         raf = 0;
         return;
       }
-      raf = requestAnimationFrame(draw);
-      if (time - lastFrame < FRAME_MS) return;
-      const dt = lastFrame ? time - lastFrame : FRAME_MS;
+      // Power saving paints one still frame and parks the loop, unless you are
+      // playing; the effect on `saving` and `playing` wakes it again.
+      const still = savingRef.current && !playingRef.current;
+      raf = still ? 0 : requestAnimationFrame(draw);
+      if (!still && time - lastFrame < FRAME_MS) return;
+      const dt = lastFrame && !still ? time - lastFrame : FRAME_MS;
       lastFrame = time;
 
       const current = indexRef.current;
@@ -434,8 +442,13 @@ export function TerminalGridBackground() {
       resizeObserver.disconnect();
       themeObserver.disconnect();
       boardsRef.current = null;
+      startRef.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    startRef.current?.();
+  }, [saving, playing]);
 
   const takeControl = useCallback(() => {
     const board = boardsRef.current?.[indexRef.current];

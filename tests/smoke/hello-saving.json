@@ -1,0 +1,35 @@
+{
+  "name": "hello-saving",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "selector": "html[data-power=\"saving\"] body"
+    },
+    {
+      "do": "mark",
+      "name": "ready"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-start"
+    },
+    {
+      "do": "rss",
+      "name": "idle"
+    },
+    {
+      "do": "quit"
+    }
+  ],
+  "seed": {
+    "localStorage": {
+      "monocode.powerMode": "always"
+    }
+  }
+}

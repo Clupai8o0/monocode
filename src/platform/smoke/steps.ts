@@ -225,6 +225,12 @@ export async function runSmokeStep(
             [`${step.name}-frames`]: sample.frames,
             [`${step.name}-timers`]: sample.timers,
             [`${step.name}-animations`]: sample.animations,
+            ...Object.fromEntries(
+              Object.entries(sample.timersByDelay).map(([delay, count]) => [
+                `${step.name}-timers-${delay}ms`,
+                count,
+              ]),
+            ),
           },
         };
       }

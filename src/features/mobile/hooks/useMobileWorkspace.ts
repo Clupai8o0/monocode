@@ -22,6 +22,7 @@ import {
 } from "../model/mobileWatch";
 import type { RuntimeMode, Session } from "../../sessions/model/session";
 import { mobileAccountUsage } from "../model/mobileAccountUsage";
+import { powerInterval } from "../../power/model/powerMode";
 
 type Request = {
   id: string;
@@ -64,9 +65,9 @@ export function useMobileWorkspace(options: Options) {
   current.current = options;
   const wake = useRef<(() => void) | null>(null);
   /** The sessions a watch on a conversation has read from disk, if one is open. */
-  const savedFor = useRef<(conversationId: string) => Map<string, Session> | undefined>(
-    () => undefined,
-  );
+  const savedFor = useRef<
+    (conversationId: string) => Map<string, Session> | undefined
+  >(() => undefined);
   // Every session change, a streamed token included, may be news for a phone.
   useEffect(() => wake.current?.(), [options.sessions]);
   useEffect(() => {
@@ -162,7 +163,9 @@ export function useMobileWorkspace(options: Options) {
     };
     wake.current = schedule;
     savedFor.current = (conversationId) =>
-      [...watches.values()].find((watch) => watch.conversationId === conversationId)?.saved;
+      [...watches.values()].find(
+        (watch) => watch.conversationId === conversationId,
+      )?.saved;
     const listening = listen<WatchEvent>(
       "monocode-mobile-watch",
       ({ payload }) => {
@@ -225,7 +228,9 @@ export function useMobileWorkspace(options: Options) {
       } catch (error) {
         if (!disposed) console.error("Mobile workspace publish failed", error);
       }
-      if (!disposed) timer = setTimeout(() => void publish(), 3000);
+      // Power saving checks every 12 s instead of 3 s.
+      if (!disposed)
+        timer = setTimeout(() => void publish(), powerInterval(3000));
     };
     const listening = listen<Request>(
       "monocode-mobile-request",
@@ -240,7 +245,9 @@ export function useMobileWorkspace(options: Options) {
                 current.current.sessions,
               );
             } else if (payload.method === "conversation.older") {
-              const conversationId = String(payload.params.conversationId ?? "");
+              const conversationId = String(
+                payload.params.conversationId ?? "",
+              );
               // A watch on it has the session at hand already.
               let older = false;
               const conversation = await mobileConversation(
@@ -251,7 +258,10 @@ export function useMobileWorkspace(options: Options) {
                   const page = turnsBefore(
                     turnIds,
                     String(payload.params.before ?? ""),
-                    Math.min(MAX_PAGE, Math.max(1, Number(payload.params.limit) || DEFAULT_TAIL)),
+                    Math.min(
+                      MAX_PAGE,
+                      Math.max(1, Number(payload.params.limit) || DEFAULT_TAIL),
+                    ),
                   );
                   older = page.older;
                   return [page.start, page.end];
@@ -323,7 +333,9 @@ export function useMobileWorkspace(options: Options) {
               const signature = JSON.stringify(payload.params);
               let job = gitJobs.get(payload.commandId);
               if (job && job.signature !== signature)
-                throw new Error("Command ID was already used with different input");
+                throw new Error(
+                  "Command ID was already used with different input",
+                );
               if (!job) {
                 if (gitJobs.size >= 100) {
                   const oldest = gitJobs.keys().next().value;
@@ -345,7 +357,10 @@ export function useMobileWorkspace(options: Options) {
               result = await Promise.race([
                 job.result,
                 new Promise((resolve) => {
-                  timer = setTimeout(() => resolve({ pending: true }), GIT_ACTION_WAIT_MS);
+                  timer = setTimeout(
+                    () => resolve({ pending: true }),
+                    GIT_ACTION_WAIT_MS,
+                  );
                 }),
               ]).finally(() => clearTimeout(timer));
             } else if (payload.method === "project.worktrees") {

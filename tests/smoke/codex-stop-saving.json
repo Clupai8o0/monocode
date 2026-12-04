@@ -1,0 +1,804 @@
+{
+  "name": "codex-stop-saving",
+  "timeoutMs": 240000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.powerMode": "always"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "selector": "html[data-power=\"saving\"] body"
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "GPT-5.4"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-1",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-2"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-2",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-3"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-3",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-4"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-4",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-5"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-5",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-6"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-6",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-7"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-7",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-8"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-8",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-9"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-9",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-10"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-10",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-11"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-11",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-12"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-12",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-13"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-13",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-14"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-14",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-15"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-15",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-16"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-16",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-17"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-17",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-18"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-18",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-19"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-19",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-20"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "stop-to-idle-20",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "snapshot",
+      "name": "01-twenty-stops"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] stop-queue"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-stop"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Queue paused because you interrupted",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-stop",
+      "timeout": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-queue-paused"
+    },
+    {
+      "do": "click",
+      "text": "Resume"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-stop",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-resumed"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

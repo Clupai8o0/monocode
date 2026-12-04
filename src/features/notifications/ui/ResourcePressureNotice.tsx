@@ -8,6 +8,7 @@ import {
   Loader,
 } from "../../../shared/ui/icons";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
+import { powerClock, powerInterval } from "../../power/model/powerMode";
 import { Modal } from "../../../shared/ui/Modal";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 import {
@@ -75,6 +76,9 @@ export function ResourcePressureNotice({
     let lastPoll = lastTick;
     let state = emptyPressure();
     let polling = false;
+    // Power saving ticks every 5 s and reads usage every 12 s instead of 0.5 s
+    // and 3 s. Stalls are still measured against the gap this tick waited.
+    let gap = powerClock(500);
     const tick = () => {
       const now = performance.now();
       if (document.hidden) {
@@ -82,9 +86,9 @@ export function ResourcePressureNotice({
         lastPoll = now;
         state = { ...state, high: 0, low: 0 };
       } else {
-        const delay = now - lastTick - 500;
+        const delay = now - lastTick - gap;
         if (delay > 100) stalls += delay;
-        if (!polling && now - lastPoll >= 3_000) {
+        if (!polling && now - lastPoll >= powerInterval(3_000)) {
           const stallShare = Math.min(1, stalls / (now - lastPoll));
           stalls = 0;
           lastPoll = now;
@@ -108,9 +112,10 @@ export function ResourcePressureNotice({
         }
       }
       lastTick = now;
-      timer = window.setTimeout(tick, 500);
+      gap = powerClock(500);
+      timer = window.setTimeout(tick, gap);
     };
-    timer = window.setTimeout(tick, 500);
+    timer = window.setTimeout(tick, gap);
     return () => {
       alive = false;
       clearTimeout(timer);

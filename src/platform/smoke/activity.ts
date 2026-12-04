@@ -9,6 +9,8 @@ export type ActivitySample = {
   frames: number;
   timers: number;
   animations: number;
+  /** Timer fires by the delay they were set with, e.g. `{ "1000": 60 }`. */
+  timersByDelay: Record<string, number>;
 };
 
 export async function sampleActivity(ms: number): Promise<ActivitySample> {
@@ -19,10 +21,13 @@ export async function sampleActivity(ms: number): Promise<ActivitySample> {
   };
   const frameTimes = new Set<number>();
   let timers = 0;
+  const timersByDelay: Record<string, number> = {};
   const counted =
-    (callback: TimerHandler) =>
+    (callback: TimerHandler, delay: number | undefined) =>
     (...args: unknown[]) => {
       timers += 1;
+      const key = String(Math.round(delay ?? 0));
+      timersByDelay[key] = (timersByDelay[key] ?? 0) + 1;
       if (typeof callback === "function") {
         (callback as (...a: unknown[]) => void)(...args);
       }
@@ -40,7 +45,7 @@ export async function sampleActivity(ms: number): Promise<ActivitySample> {
   ) =>
     original.timeout.call(
       window,
-      counted(callback),
+      counted(callback, delay),
       delay,
       ...rest,
     )) as unknown as typeof window.setTimeout;
@@ -51,7 +56,7 @@ export async function sampleActivity(ms: number): Promise<ActivitySample> {
   ) =>
     original.interval.call(
       window,
-      counted(callback),
+      counted(callback, delay),
       delay,
       ...rest,
     )) as unknown as typeof window.setInterval;
@@ -70,5 +75,5 @@ export async function sampleActivity(ms: number): Promise<ActivitySample> {
           .getAnimations()
           .filter((animation) => animation.playState === "running").length
       : 0;
-  return { frames: frameTimes.size, timers, animations };
+  return { frames: frameTimes.size, timers, animations, timersByDelay };
 }

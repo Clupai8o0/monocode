@@ -26,12 +26,18 @@ describe("sampleActivity", () => {
     expect(ran).toBeGreaterThanOrEqual(3);
     expect(result.timers).toBeGreaterThanOrEqual(3);
     expect(result.frames).toBe(1);
+    expect(result.timersByDelay["10"]).toBe(1);
     expect(window.setTimeout).toBe(rawTimeout);
     expect(window.requestAnimationFrame).toBe(rawRaf);
   });
 
   it("counts nothing on an idle page", async () => {
     const result = await sampleActivity(50);
-    expect(result).toEqual({ frames: 0, timers: 0, animations: 0 });
+    expect(result).toEqual({
+      frames: 0,
+      timers: 0,
+      animations: 0,
+      timersByDelay: {},
+    });
   });
 });

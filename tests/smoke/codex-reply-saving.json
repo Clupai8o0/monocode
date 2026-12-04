@@ -1,0 +1,119 @@
+{
+  "name": "codex-reply-saving",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.powerMode": "always"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "selector": "html[data-power=\"saving\"] body"
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "GPT-5.4"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-new-codex-chat"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=0]] warm-up"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Long stream completed",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=0]] second-tag"
+    },
+    {
+      "do": "measure",
+      "name": "enter-to-bubble",
+      "in": "[data-transcript-content]",
+      "text": "second-tag",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      }
+    },
+    {
+      "do": "wait",
+      "ms": 1000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] third-tag"
+    },
+    {
+      "do": "mark",
+      "name": "third-enter"
+    },
+    {
+      "do": "measure",
+      "name": "enter-to-first-text",
+      "in": "[data-transcript-content]",
+      "text": "Fake reply",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: third-tag",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-replies"
+    },
+    {
+      "do": "rss",
+      "name": "after-chat"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
