@@ -24,6 +24,8 @@ type LiveTurn = {
   limited: boolean;
   /** The port's `start()` has settled (set even after dispose). */
   ended: boolean;
+  /** The turn ended in a failure: its late missed steers are held too. */
+  failed: boolean;
   resetsAt?: number;
   timer?: unknown;
 };
@@ -174,11 +176,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     return state.heldIds.includes(message.id);
   }
 
-  /** A new follow-up waits before held messages: those wait for Resume. */
+  /** A new follow-up goes after every free message and before the held ones
+   * behind them, so free messages keep send order and held ones wait. */
   function enqueue(message: QueuedMessage): QueuedMessage[] {
     const queue = [...state.queue];
-    const at = queue.findIndex(isHeld);
-    queue.splice(at < 0 ? queue.length : at, 0, message);
+    let at = queue.length;
+    while (at > 0 && isHeld(queue[at - 1])) at--;
+    queue.splice(at, 0, message);
     return queue;
   }
 
@@ -261,6 +265,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       !turn.stopping && result.status === "failed"
         ? failureFor(turn, result.error)
         : undefined;
+    turn.failed = failure !== undefined;
     // A failure holds everything that waited for the failed turn; a stop
     // already held the queue when it was pressed. Steers that never reached
     // the turn are held in both cases. Later sends stay free and go first.
@@ -315,9 +320,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         patch.queue = prepend([
           { ...message, ...(missed ? {} : { error: detail(error.value) }) },
         ]);
-        // A steer that missed a running turn runs next; one cut off by Stop,
-        // or refused with an error, waits for the user.
-        if (!missed || turn.stopping)
+        // A steer that missed a running turn runs next; one cut off by Stop
+        // or a failure, or refused with an error, waits for the user.
+        if (!missed || turn.stopping || turn.failed)
           patch.heldIds = [...state.heldIds, message.id];
         reason = missed
           ? "steer missed turn: queued at front"
@@ -449,6 +454,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       stopping: false,
       limited: false,
       ended: false,
+      failed: false,
     };
     active = turn;
     frontOrder.delete(request.id);
