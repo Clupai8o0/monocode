@@ -121,7 +121,8 @@ export function owningRuntime(sessionId: string, eligible: boolean): SessionRunt
  * since one still on its way may have reached the old turn. While the switch
  * is picked but not yet sent (`outgoing`), the chat still shows the old turn
  * and its queue; both are replaced here. Later, the chat's queue is the new
- * provider's, and what is left is added behind it.
+ * provider's, and what is left goes behind it in its own order (a copy the
+ * chat still shows from the old turn moves back into that order).
  */
 export function takeOverMovedQueue(
   session: Session,
@@ -130,8 +131,7 @@ export function takeOverMovedQueue(
 ): Session {
   const leftIds = new Set(left.map((m) => m.id));
   const have = session.queuedMessages ?? [];
-  const haveIds = new Set(have.map((m) => m.id));
-  const queue = outgoing ? [...left] : [...have, ...left.filter((m) => !haveIds.has(m.id))];
+  const queue = outgoing ? [...left] : [...have.filter((m) => !leftIds.has(m.id)), ...left];
   const sending = session.sendingQueuedMessageId;
   const patch: Partial<Session> = {
     ...(outgoing ? { busy: false, turnReady: false } : {}),

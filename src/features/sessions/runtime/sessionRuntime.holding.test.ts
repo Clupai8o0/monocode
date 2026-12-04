@@ -383,6 +383,16 @@ describe("SessionRuntime after the chat moved to another provider", () => {
     expect(h.runtime.snapshot().steeringIds).toEqual([]);
   });
 
+  it("lists what the provider has not confirmed, follow-ups on their way first", () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("queued", "queue");
+    h.send("late", "steer");
+    expect(h.runtime.unsent().map((m) => m.id)).toEqual(["late", "queued"]);
+    h.steers[0].resolve();
+  });
+
   it("starts the queue as usual while the chat stays", async () => {
     const h = setup({ canStart: () => true });
     h.send("a");

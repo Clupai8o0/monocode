@@ -11103,9 +11103,7 @@ function Workspace({
     )
       return;
     releasedRuntimes.current.add(runtime);
-    // What a quit would keep: saved synchronously after every change.
-    const left =
-      loadRuntimeState(sessionId)?.queue ?? runtime.snapshot().queue;
+    const left = runtime.unsent();
     // Only a switch away from this runtime's provider still shows its turn;
     // a later switch away from the provider the chat moved to does not.
     const pending = pendingComposerSwitch(current);

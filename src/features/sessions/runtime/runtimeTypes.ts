@@ -306,6 +306,9 @@ export type RuntimeDeps = {
 export interface SessionRuntime {
   readonly sessionId: string;
   snapshot(): RuntimeSnapshot;
+  /** Every message the provider has not confirmed, as a quit keeps them:
+   * follow-ups on their way to the turn first, then the queue. */
+  unsent(): QueuedMessage[];
   /** Listener runs synchronously after each change. Returns unsubscribe. */
   subscribe(listener: (snapshot: RuntimeSnapshot) => void): () => void;
   dispatch(command: RuntimeCommand): RuntimeReceipt;

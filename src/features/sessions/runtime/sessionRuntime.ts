@@ -740,6 +740,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   return {
     sessionId: deps.sessionId,
     snapshot: () => state,
+    unsent: () => persisted(state).queue,
     subscribe(listener) {
       if (!disposed) listeners.add(listener);
       return () => {

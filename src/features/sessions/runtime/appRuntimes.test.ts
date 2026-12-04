@@ -323,16 +323,17 @@ describe("takeOverMovedQueue", () => {
     expect(next.queueStatus).toBeUndefined();
   });
 
-  it("adds behind the new provider's queue and leaves its turn alone", () => {
+  it("adds behind the new provider's queue in its own order and leaves its turn alone", () => {
     const session = codexSession({
       busy: true,
-      queuedMessages: [message("new-1")],
+      // q1 is the copy the chat still shows from the old turn.
+      queuedMessages: [message("new-1"), message("q1")],
       sendingQueuedMessageId: "new-steer",
     });
-    const next = takeOverMovedQueue(session, [message("s"), message("new-1")], false);
+    const next = takeOverMovedQueue(session, [message("s"), message("q1")], false);
     expect(next.busy).toBe(true);
     expect(next.sendingQueuedMessageId).toBe("new-steer");
-    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["new-1", "s"]);
+    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["new-1", "s", "q1"]);
     expect(next.queueStatus).toBe("paused");
     expect(takeOverMovedQueue(session, [], false)).toBe(session);
   });
