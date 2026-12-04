@@ -21,6 +21,7 @@ import {
   uniqueId,
   userText,
   waitForAbort,
+  writeLine,
 } from "./scenarios.mjs";
 
 const args = process.argv.slice(2);
@@ -150,6 +151,7 @@ const emit = createWire(async (frame) => {
       text: "",
       steers: [],
       item: null,
+      deaf: scenarioFor(userText(params.input)).name === "deaf",
     };
     thread.active = turn;
     respond({
@@ -165,7 +167,9 @@ const emit = createWire(async (frame) => {
       reject("No matching active turn to interrupt");
       return;
     }
-    thread.active.controller.abort();
+    if (!thread.active.deaf) {
+      thread.active.controller.abort();
+    }
     respond({});
   } else if (frame.method === "turn/steer") {
     if (
@@ -192,6 +196,7 @@ async function run(thread, turn) {
   const turnId = turn.id;
   const { signal } = turn.controller;
   const base = { threadId, turnId };
+  const scenario = scenarioFor(turn.prompt);
   let status = "completed";
   let error = null;
   const describe = () =>
@@ -253,7 +258,6 @@ async function run(thread, turn) {
     );
   }
   try {
-    const scenario = scenarioFor(turn.prompt);
     if (scenario.name === "slow-start" && scenario.explicit) {
       await delay(scenario.secs, signal);
     }
@@ -261,7 +265,13 @@ async function run(thread, turn) {
       threadId,
       turn: { id: turnId, status: "inProgress", items: [], error: null },
     });
+    if (scenario.name === "garbage") {
+      await say("Before garbage.\n", 0);
+      writeLine("this is deliberately not JSON");
+      notify("unknown/fakeNotification", base);
+    }
     status = await play(scenario, {
+      codex: true,
       signal,
       prompt: turn.prompt,
       describe,
@@ -397,4 +407,21 @@ async function run(thread, turn) {
     threadId,
     turn: { id: turnId, status, error, items: [] },
   });
+  if (scenario.name === "double-complete" || scenario.name === "late") {
+    // Detached: let the next turn start before delivering an obsolete frame.
+    void delay(0.2).then(() => {
+      if (scenario.name === "double-complete") {
+        notify("turn/completed", {
+          threadId,
+          turn: { id: turnId, status, error, items: [] },
+        });
+      } else {
+        notify("item/agentMessage/delta", {
+          ...base,
+          itemId: `late-${turnId}`,
+          delta: "OLD TURN LATE TEXT",
+        });
+      }
+    }).catch(fatal);
+  }
 }
