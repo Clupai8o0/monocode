@@ -261,10 +261,14 @@ describe("retryOptions", () => {
       queuedMessageId: "queued-1",
       onSettled,
     });
-    expect(kept).toMatchObject({ intent: "build", planBlockId: "plan-1", ciContext: "CI failed" });
+    expect(kept).toMatchObject({
+      intent: "build",
+      planBlockId: "plan-1",
+      ciContext: "CI failed",
+      resendEdited: true,
+    });
+    expect(kept.onResendRejected).toBeTypeOf("function");
     expect(kept.draftBlockId).toBeUndefined();
-    expect(kept.resendEdited).toBeUndefined();
-    expect(kept.onResendRejected).toBeUndefined();
     expect(kept.queuedMessageId).toBeUndefined();
     expect(kept.onSettled).toBeUndefined();
   });

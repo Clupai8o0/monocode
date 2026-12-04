@@ -115,23 +115,20 @@ export function owningRuntime(sessionId: string, eligible: boolean): SessionRunt
 type RetryableOptions = {
   onSettled?: unknown;
   draftBlockId?: string;
-  resendEdited?: boolean;
-  onResendRejected?: unknown;
   queuedMessageId?: string;
 };
 
 /**
  * What a failed turn's send options keep for Retry: everything that says what
- * to send (a plan to build, CI context), but not the draft, edit or queue
- * entry the first send used up, nor its caller, who has had its answer.
+ * to send (a plan to build, CI context, an edit that replaces the last turn),
+ * but not the draft or queue entry the first send used up, nor its caller,
+ * who has had its answer.
  */
 export function retryOptions<T extends RetryableOptions>(options: T): T {
   return {
     ...options,
     onSettled: undefined,
     draftBlockId: undefined,
-    resendEdited: undefined,
-    onResendRejected: undefined,
     queuedMessageId: undefined,
   };
 }

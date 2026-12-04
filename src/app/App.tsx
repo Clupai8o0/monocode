@@ -7796,6 +7796,20 @@ function Workspace({
           )
         : undefined;
 
+      // A runtime-owned turn stops through its runtime, which kills a child
+      // that has not ended in time; the handoff waits for that. Stopping
+      // starts a new turn generation, so it goes before this turn takes one.
+      let outgoingStopped: Promise<void> | undefined;
+      if (pendingSwitch && current.busy) {
+        const outgoing = chatRuntime(sessionId, current);
+        if (outgoing) {
+          outgoing.dispatch({ type: "stop" });
+          outgoingStopped = runtimeIdle(outgoing);
+        } else {
+          void cancelHarnessTurn(pendingSwitch.from, sessionId);
+        }
+      }
+
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
       const proposalId =
@@ -7867,19 +7881,6 @@ function Workspace({
       const live = isLiveHarness(current.harness);
       const queuedHandoff =
         live && !pendingSwitch ? pendingHandoff(current) : null;
-
-      // A runtime-owned turn stops through its runtime, which kills a child
-      // that has not ended in time; the handoff waits for that.
-      let outgoingStopped: Promise<void> | undefined;
-      if (pendingSwitch && current.busy) {
-        const outgoing = chatRuntime(sessionId, current);
-        if (outgoing) {
-          outgoing.dispatch({ type: "stop" });
-          outgoingStopped = runtimeIdle(outgoing);
-        } else {
-          void cancelHarnessTurn(pendingSwitch.from, sessionId);
-        }
-      }
 
       dismissNoticesForContinuedSession(sessionId);
       const commitSubmittedTurn = () => {
