@@ -9,10 +9,12 @@ export function createSmokeResult(
   rss: (label: string, bytes: number) => void;
   addSnapshot: (fileName: string) => void;
   addStep: (step: StepRecord) => void;
+  addTimings: (partial: Record<string, number>) => void;
   setOk: (ok: boolean) => void;
 } {
   const marks: Record<string, number> = {};
   const rss: Record<string, number> = {};
+  const timings: Record<string, number> = {};
   const snapshots: string[] = [];
   const steps: StepRecord[] = [];
   const result: SmokeResult = {
@@ -21,6 +23,7 @@ export function createSmokeResult(
     launchedAtMs,
     marks,
     rss,
+    timings,
     steps,
     snapshots,
   };
@@ -38,6 +41,9 @@ export function createSmokeResult(
     },
     addStep(step) {
       steps.push(step);
+    },
+    addTimings(partial) {
+      Object.assign(timings, partial);
     },
     setOk(ok) {
       result.ok = ok;

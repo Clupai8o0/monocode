@@ -1,4 +1,4 @@
-import type { SmokeScript, SmokeStep } from "./types";
+import type { MeasureActionStep, SmokeScript, SmokeStep } from "./types";
 
 const STEP_KINDS = new Set<SmokeStep["do"]>([
   "waitFor",
@@ -11,7 +11,28 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "wait",
   "mark",
   "rss",
+  "measure",
+  "lag",
   "quit",
+]);
+
+const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
+  "click",
+  "type",
+  "press",
+]);
+
+const FORBIDDEN_MEASURE_ACTIONS = new Set([
+  "measure",
+  "lag",
+  "quit",
+  "wait",
+  "snapshot",
+  "mark",
+  "rss",
+  "waitFor",
+  "expect",
+  "expectNot",
 ]);
 
 const DEFAULT_SCRIPT_TIMEOUT_MS = 120_000;
@@ -30,6 +51,72 @@ function optionalTimeout(value: unknown, index: number): number | undefined {
     throw new Error(`step ${index}: timeout must be a non-negative number`);
   }
   return value;
+}
+
+function parseClickStep(
+  record: Record<string, unknown>,
+  index: number,
+  label: string,
+): { do: "click"; text?: string; selector?: string } {
+  const text =
+    record.text === undefined
+      ? undefined
+      : requireString(record.text, "text", index);
+  const selector =
+    record.selector === undefined
+      ? undefined
+      : requireString(record.selector, "selector", index);
+  if (!text && !selector) {
+    throw new Error(`step ${index}: ${label} needs text or selector`);
+  }
+  if (text && selector) {
+    throw new Error(
+      `step ${index}: ${label} accepts text or selector, not both`,
+    );
+  }
+  return text ? { do: "click", text } : { do: "click", selector: selector! };
+}
+
+function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`step ${index}: measure action must be an object`);
+  }
+  const record = raw as Record<string, unknown>;
+  const kind = record.do;
+  if (typeof kind !== "string") {
+    throw new Error(`step ${index}: measure action missing do`);
+  }
+  if (FORBIDDEN_MEASURE_ACTIONS.has(kind)) {
+    throw new Error(`step ${index}: measure action cannot be ${kind}`);
+  }
+  if (!MEASURE_ACTION_KINDS.has(kind as MeasureActionStep["do"])) {
+    throw new Error(`step ${index}: measure action must be click, type, or press`);
+  }
+
+  switch (kind) {
+    case "click":
+      return parseClickStep(record, index, "measure action click");
+    case "type":
+      return {
+        do: "type",
+        text: requireString(record.text, "text", index),
+        selector:
+          record.selector === undefined
+            ? undefined
+            : requireString(record.selector, "selector", index),
+      };
+    case "press":
+      return {
+        do: "press",
+        key: requireString(record.key, "key", index),
+        selector:
+          record.selector === undefined
+            ? undefined
+            : requireString(record.selector, "selector", index),
+      };
+    default:
+      throw new Error(`step ${index}: measure action must be click, type, or press`);
+  }
 }
 
 function parseStep(raw: unknown, index: number): SmokeStep {
@@ -51,27 +138,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         text: requireString(record.text, "text", index),
         timeout: optionalTimeout(record.timeout, index),
       };
-    case "click": {
-      const text =
-        record.text === undefined
-          ? undefined
-          : requireString(record.text, "text", index);
-      const selector =
-        record.selector === undefined
-          ? undefined
-          : requireString(record.selector, "selector", index);
-      if (!text && !selector) {
-        throw new Error(`step ${index}: click needs text or selector`);
-      }
-      if (text && selector) {
-        throw new Error(
-          `step ${index}: click accepts text or selector, not both`,
-        );
-      }
-      return text
-        ? { do: "click", text }
-        : { do: "click", selector: selector! };
-    }
+    case "click":
+      return parseClickStep(record, index, "click");
     case "type":
       return {
         do: "type",
@@ -115,8 +183,33 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         do: "rss",
         name: requireString(record.name, "name", index),
       };
+    case "measure":
+      return {
+        do: "measure",
+        name: requireString(record.name, "name", index),
+        text: requireString(record.text, "text", index),
+        action: parseMeasureAction(record.action, index),
+        timeout: optionalTimeout(record.timeout, index),
+      };
+    case "lag": {
+      if (
+        typeof record.ms !== "number" ||
+        !Number.isFinite(record.ms) ||
+        record.ms < 0
+      ) {
+        throw new Error(`step ${index}: ms must be a non-negative number`);
+      }
+      return {
+        do: "lag",
+        name: requireString(record.name, "name", index),
+        ms: record.ms,
+      };
+    }
     case "quit":
-      return { do: "quit" };
+      if (record.save !== undefined && typeof record.save !== "boolean") {
+        throw new Error(`step ${index}: save must be a boolean`);
+      }
+      return record.save ? { do: "quit", save: true } : { do: "quit" };
     default:
       throw new Error(`step ${index}: unsupported step`);
   }

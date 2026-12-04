@@ -78,6 +78,32 @@ describe("runSmokeScript", () => {
     expect(invoke).not.toHaveBeenCalledWith("smoke_exit", expect.anything());
   });
 
+  it("saves like a real quit before exiting when quit has save", async () => {
+    session.setItem(SMOKE_SEEDED_KEY, "1");
+    const saveForQuit = vi.fn(async () => true);
+    await runSmokeScript(
+      {
+        launchedAtMs: 1,
+        script: { name: "q", steps: [{ do: "quit", save: true }] },
+      },
+      deps({ saveForQuit }),
+    );
+    expect(saveForQuit).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
+  });
+
+  it("fails the run when the quit save fails", async () => {
+    session.setItem(SMOKE_SEEDED_KEY, "1");
+    await runSmokeScript(
+      {
+        launchedAtMs: 1,
+        script: { name: "q", steps: [{ do: "quit", save: true }] },
+      },
+      deps({ saveForQuit: async () => false }),
+    );
+    expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 1 });
+  });
+
   it("runs steps after the seed flag is set", async () => {
     session.setItem(SMOKE_SEEDED_KEY, "1");
     await runSmokeScript(
