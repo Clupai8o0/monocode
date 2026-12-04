@@ -233,6 +233,7 @@ import {
   projectProvidersRevision,
   setProjectDefaultModel,
   setProjectDefaultProvider,
+  setProjectFullAccess,
   setProjectProviderHidden,
   subscribeProjectProviders,
 } from "../../sessions/model/projectProviders";
@@ -3571,6 +3572,19 @@ function ProvidersPage({
             />
           );
         })}
+        {project ? (
+          <Row
+            id="project-full-access"
+            label="Full access for new chats"
+            description={`New chats in ${projectName(project)} run commands and change files without asking. Turn this off to approve each action yourself.`}
+          >
+            <Toggle
+              label="Full access for new chats"
+              on={!projectSettings.askForApprovals}
+              onChange={(on) => setProjectFullAccess(project, on)}
+            />
+          </Row>
+        ) : null}
       </Group>
 
       <Group title="Advanced">

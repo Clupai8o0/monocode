@@ -694,3 +694,37 @@ fn checkpoints_scope_nested_workspaces_and_repositories_without_head() {
     f.store.undo("unborn", cwd, None).unwrap();
     assert!(!unborn.join("new.txt").exists());
 }
+
+#[test]
+fn snapshot_seeded_from_the_repo_index_matches_one_read_from_head() {
+    let f = Fixture::new();
+    f.write(".gitignore", "ignored.txt\n");
+    f.write("ignored.txt", "forced\n");
+    run_git(&f.repo, &["add", "-f", "ignored.txt"]).unwrap();
+    f.write("a.txt", "staged\n");
+    f.write("staged-then-gone.txt", "x\n");
+    run_git(&f.repo, &["add", "a.txt", "staged-then-gone.txt"]).unwrap();
+    std::fs::remove_file(f.repo.join("staged-then-gone.txt")).unwrap();
+    f.write("a.txt", "worktree\n");
+    f.write("untracked.txt", "new\n");
+    std::fs::remove_file(f.repo.join("delete.txt")).unwrap();
+    let index = std::fs::read(f.repo.join(".git/index")).unwrap();
+    let root = std::fs::canonicalize(&f.repo).unwrap();
+
+    let commit = capture_workspace(&root, "refs/monocode/test-seeded").unwrap();
+    let seeded = run_git(&root, &["rev-parse", &format!("{commit}^{{tree}}")]).unwrap();
+
+    // The tree the old path built: a fresh index read from HEAD.
+    let fresh_index = f.dir.join("fresh-index");
+    let fresh = |args: &[&str]| {
+        checked_output(git_command(&root, args).env("GIT_INDEX_FILE", &fresh_index)).unwrap()
+    };
+    fresh(&["read-tree", "HEAD"]);
+    fresh(&["add", "-A", "--", "."]);
+    let expected = fresh(&["write-tree"]);
+    assert_eq!(
+        String::from_utf8(seeded).unwrap().trim(),
+        String::from_utf8(expected).unwrap().trim()
+    );
+    assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), index);
+}

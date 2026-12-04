@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clickTarget, findSmallestByText, textPresent, typeInto } from "./dom";
+import {
+  clickTarget,
+  findSmallestByText,
+  parseKeyChord,
+  textPresent,
+  textShown,
+  typeInto,
+} from "./dom";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -70,5 +77,36 @@ describe("typeInto", () => {
     expect(field.value).toBe("hello");
     expect(document.activeElement).toBe(field);
     expect(events).toEqual(["input"]);
+  });
+});
+
+describe("parseKeyChord", () => {
+  it("reads modifiers before the key", () => {
+    expect(parseKeyChord("Enter")).toMatchObject({ key: "Enter" });
+    expect(parseKeyChord("Meta+t")).toMatchObject({ key: "t", metaKey: true });
+    expect(parseKeyChord("Meta+Shift+t")).toMatchObject({
+      key: "t",
+      metaKey: true,
+      shiftKey: true,
+    });
+    expect(parseKeyChord("+")).toMatchObject({ key: "+" });
+    expect(parseKeyChord("Meta++")).toMatchObject({ key: "+", metaKey: true });
+  });
+});
+
+describe("textShown", () => {
+  it("only looks inside the given selector", () => {
+    document.body.innerHTML =
+      '<div class="composer"><span>draft-tag</span></div><div data-transcript-content><p>sent</p></div>';
+    for (const el of document.querySelectorAll("div, span, p")) {
+      vi.spyOn(el, "getBoundingClientRect").mockReturnValue({
+        width: 10,
+        height: 10,
+      } as DOMRect);
+    }
+    expect(textShown("draft-tag")).toBe(true);
+    expect(textShown("draft-tag", "[data-transcript-content]")).toBe(false);
+    expect(textShown("sent", "[data-transcript-content]")).toBe(true);
+    expect(textShown("sent", "[data-missing]")).toBe(false);
   });
 });

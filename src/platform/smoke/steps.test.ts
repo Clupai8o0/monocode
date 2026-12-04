@@ -95,7 +95,68 @@ describe("measure", () => {
     );
 
     expect(outcome.ok).toBe(false);
-    expect(outcome.error).toBe("text not found: hello");
+    expect(outcome.error).toBe("not found: hello");
+  });
+});
+
+describe("measure gone", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("times a selector disappearing after a click", async () => {
+    mockVisibleLayout();
+    vi.useFakeTimers();
+    const ctx = {
+      launchedAtMs: 0,
+      now: () => performance.now(),
+      sleep: async (ms: number) => {
+        await vi.advanceTimersByTimeAsync(ms);
+      },
+      invoke: vi.fn(),
+    };
+    document.body.innerHTML = `<button aria-label="Stop">x</button>`;
+    const stop = document.querySelector("button")!;
+    stop.addEventListener("click", () => {
+      setTimeout(() => stop.remove(), 40);
+    });
+
+    const pending = runSmokeStep(
+      {
+        do: "measure",
+        name: "stop-to-idle",
+        action: { do: "click", selector: 'button[aria-label="Stop"]' },
+        selector: 'button[aria-label="Stop"]',
+        gone: true,
+      },
+      ctx,
+    );
+    await vi.advanceTimersByTimeAsync(40);
+    const outcome = await pending;
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.timings?.["stop-to-idle"]).toBe(40);
+  });
+
+  it("fails when the target stays", async () => {
+    mockVisibleLayout();
+    const ctx = stepCtx();
+    document.body.innerHTML = `<button aria-label="Stop">x</button>`;
+    const outcome = await runSmokeStep(
+      {
+        do: "measure",
+        name: "stuck",
+        action: { do: "click", selector: "button" },
+        selector: "button",
+        gone: true,
+        timeout: 100,
+      },
+      ctx,
+    );
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toBe("still shown: selector button");
   });
 });
 

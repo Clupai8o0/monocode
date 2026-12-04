@@ -126,10 +126,29 @@ export function typeInto(el: Element, text: string): void {
   throw new Error("type target must be input, textarea, or contenteditable");
 }
 
+const MODIFIERS = {
+  Meta: "metaKey",
+  Control: "ctrlKey",
+  Alt: "altKey",
+  Shift: "shiftKey",
+} as const;
+
+const CHORD = /^((?:(?:Meta|Control|Alt|Shift)\+)*)(.+)$/;
+
+/** "Meta+Shift+t" → key "t" with those modifiers held; "+" stays a key. */
+export function parseKeyChord(chord: string): KeyboardEventInit {
+  const [, held = "", key = chord] = CHORD.exec(chord) ?? [];
+  const init: KeyboardEventInit = { key, bubbles: true, cancelable: true };
+  for (const name of held.split("+").filter(Boolean)) {
+    init[MODIFIERS[name as keyof typeof MODIFIERS]] = true;
+  }
+  return init;
+}
+
 export function pressKey(el: Element | null, key: string): void {
   const target =
     el instanceof HTMLElement ? el : (document.activeElement ?? document.body);
-  const init = { key, bubbles: true, cancelable: true };
+  const init = parseKeyChord(key);
   target.dispatchEvent(new KeyboardEvent("keydown", init));
   target.dispatchEvent(new KeyboardEvent("keypress", init));
   target.dispatchEvent(new KeyboardEvent("keyup", init));
@@ -137,4 +156,13 @@ export function pressKey(el: Element | null, key: string): void {
 
 export function textPresent(text: string, root?: ParentNode): boolean {
   return findSmallestByText(text, root) !== null;
+}
+
+/** `textPresent`, limited to elements matching `within` when it is given. */
+export function textShown(text: string, within?: string): boolean {
+  if (!within) return textPresent(text);
+  for (const root of document.querySelectorAll(within)) {
+    if (textPresent(text, root)) return true;
+  }
+  return false;
 }

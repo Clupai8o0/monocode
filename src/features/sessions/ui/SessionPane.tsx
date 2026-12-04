@@ -202,6 +202,11 @@ export type SessionPaneProps = {
   ) => void;
   onQueuedMessageEditingChange: (sessionId: string, messageId?: string) => void;
   onSteerQueuedMessage: (sessionId: string, messageId: string) => void;
+  onMoveQueuedMessage?: (
+    sessionId: string,
+    messageId: string,
+    index: number,
+  ) => void;
   onResumeQueue: (sessionId: string) => void;
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
@@ -339,6 +344,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onEditQueuedMessage,
   onQueuedMessageEditingChange,
   onSteerQueuedMessage,
+  onMoveQueuedMessage,
   onResumeQueue,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
@@ -769,6 +775,12 @@ const LocalSessionPane = memo(function LocalSessionPane({
       }
       onQueuedMessageEditingChange={(messageId) =>
         onQueuedMessageEditingChange(session.id, messageId)
+      }
+      onMoveQueuedMessage={
+        onMoveQueuedMessage
+          ? (messageId, index) =>
+              onMoveQueuedMessage(session.id, messageId, index)
+          : undefined
       }
       onSteerQueuedMessage={(messageId) =>
         onSteerQueuedMessage(session.id, messageId)

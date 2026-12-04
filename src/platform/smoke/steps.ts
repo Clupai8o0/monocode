@@ -1,8 +1,9 @@
 import {
   clickTarget,
+  findBySelector,
   pressKey,
   resolveStepTarget,
-  textPresent,
+  textShown,
   typeInto,
 } from "./dom";
 import {
@@ -12,7 +13,7 @@ import {
   type NowFn,
   type SleepFn,
 } from "./poll";
-import type { SmokeStep } from "./types";
+import type { ScreenTarget, SmokeStep } from "./types";
 import { stepTimeout } from "./validate";
 
 const POLL_INTERVAL_MS = 50;
@@ -41,6 +42,17 @@ export type StepOutcome = {
 };
 
 const LAG_TICK_MS = 16;
+
+function shown(target: ScreenTarget): boolean {
+  return target.selector !== undefined
+    ? findBySelector(target.selector) !== null
+    : textShown(target.text, target.in);
+}
+
+function describeTarget(target: ScreenTarget): string {
+  if (target.selector !== undefined) return `selector ${target.selector}`;
+  return target.in ? `${target.text} (in ${target.in})` : target.text;
+}
 
 function roundTimingMs(value: number): number {
   return Math.round(value * 10) / 10;
@@ -88,7 +100,7 @@ export async function runSmokeStep(
   try {
     switch (step.do) {
       case "waitFor": {
-        const wait = await pollUntil(() => textPresent(step.text), {
+        const wait = await pollUntil(() => shown(step), {
           intervalMs: POLL_INTERVAL_MS,
           timeoutMs: stepTimeout(step),
           sleep: ctx.sleep,
@@ -98,13 +110,13 @@ export async function runSmokeStep(
           return {
             ok: false,
             ms: wait.ms,
-            error: `text not found: ${step.text}`,
+            error: `not found: ${describeTarget(step)}`,
           };
         }
         return { ok: true, ms: wait.ms };
       }
       case "expect": {
-        const wait = await pollUntil(() => textPresent(step.text), {
+        const wait = await pollUntil(() => shown(step), {
           intervalMs: POLL_INTERVAL_MS,
           timeoutMs: stepTimeout(step),
           sleep: ctx.sleep,
@@ -114,13 +126,13 @@ export async function runSmokeStep(
           return {
             ok: false,
             ms: wait.ms,
-            error: `text not found: ${step.text}`,
+            error: `not found: ${describeTarget(step)}`,
           };
         }
         return { ok: true, ms: wait.ms };
       }
       case "expectNot": {
-        const wait = await pollUntilNot(() => textPresent(step.text), {
+        const wait = await pollUntilNot(() => shown(step), {
           intervalMs: POLL_INTERVAL_MS,
           timeoutMs: stepTimeout(step),
           sleep: ctx.sleep,
@@ -130,7 +142,7 @@ export async function runSmokeStep(
           return {
             ok: false,
             ms: wait.ms,
-            error: `text still present: ${step.text}`,
+            error: `still shown: ${describeTarget(step)}`,
           };
         }
         return { ok: true, ms: wait.ms };
@@ -224,7 +236,7 @@ export async function runSmokeStep(
             error: actionOutcome.error,
           };
         }
-        const wait = await waitUntilDom(() => textPresent(step.text), {
+        const wait = await waitUntilDom(() => shown(step) !== !!step.gone, {
           timeoutMs: stepTimeout(step),
           intervalMs: POLL_INTERVAL_MS,
           sleep: ctx.sleep,
@@ -234,7 +246,7 @@ export async function runSmokeStep(
           return {
             ok: false,
             ms: ctx.now() - started,
-            error: `text not found: ${step.text}`,
+            error: `${step.gone ? "still shown" : "not found"}: ${describeTarget(step)}`,
           };
         }
         return {

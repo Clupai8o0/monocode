@@ -1,0 +1,249 @@
+/**
+ * Desktop glue for SessionRuntime: one runtime per local Codex session, its
+ * saved state, and the projection of its snapshot onto the `Session` the UI
+ * draws. App.tsx supplies the turn pipeline through `AppTurnHooks`; it never
+ * decides queue, steer or stop itself for these sessions.
+ */
+import { report } from "../../../platform/errors/report";
+import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
+import type { QueuedMessage, Session } from "../model/session";
+import type { UserQuestionReply } from "../model/userQuestion";
+import { createSessionRuntime } from "./sessionRuntime";
+import {
+  BUSY_PHASES,
+  type PersistedRuntime,
+  type PortTurnResult,
+  type RuntimeSnapshot,
+  type SessionRuntime,
+  type TurnSink,
+} from "./runtimeTypes";
+
+/** The App's turn pipeline, read through a ref so closures stay current. */
+export type AppTurnHooks = {
+  startTurn(sessionId: string, request: QueuedMessage, sink: TurnSink): Promise<PortTurnResult>;
+  steerTurn(sessionId: string, message: QueuedMessage): Promise<void>;
+  cancelTurn(sessionId: string): Promise<void>;
+  killTurn(sessionId: string): Promise<void>;
+  respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
+  respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void;
+  /** Called synchronously after every runtime change. */
+  changed(sessionId: string, snapshot: RuntimeSnapshot, previous: RuntimeSnapshot | undefined): void;
+  /** Transcript events for the session (the App's batched reducer). */
+  event?(sessionId: string, event: HarnessEvent): void;
+};
+
+const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
+
+/** Slot 1 moves Codex onto the runtime; other providers keep the old path
+ * until their slot. Remote (host) sessions have their own owner. */
+export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {
+  return session.harness === "codex" && !remote;
+}
+
+export function loadRuntimeState(sessionId: string): PersistedRuntime | undefined {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(STORAGE_PREFIX + sessionId);
+  } catch (error) {
+    report(error, "sessionRuntime.load");
+    return undefined;
+  }
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(raw) as PersistedRuntime;
+    if (parsed?.sessionId !== sessionId || !Array.isArray(parsed.queue)) {
+      return undefined;
+    }
+    return parsed;
+  } catch (error) {
+    report(error, "sessionRuntime.parse");
+    return undefined;
+  }
+}
+
+function withoutLiveFields(message: QueuedMessage): QueuedMessage {
+  return {
+    ...message,
+    attachments: message.attachments.map(({ copyFromPath: _drop, ...rest }) => rest),
+  };
+}
+
+export function saveRuntimeState(state: PersistedRuntime): void {
+  const stored: PersistedRuntime = {
+    ...state,
+    queue: state.queue.map(withoutLiveFields),
+    ...(state.turn ? { turn: { ...state.turn, request: withoutLiveFields(state.turn.request) } } : {}),
+    ...(state.failure ? { failure: { ...state.failure, request: withoutLiveFields(state.failure.request) } } : {}),
+  };
+  try {
+    localStorage.setItem(STORAGE_PREFIX + state.sessionId, JSON.stringify(stored));
+  } catch (error) {
+    report(error, "sessionRuntime.save");
+  }
+}
+
+export function removeRuntimeState(sessionId: string): void {
+  try {
+    localStorage.removeItem(STORAGE_PREFIX + sessionId);
+  } catch (error) {
+    report(error, "sessionRuntime.remove");
+  }
+}
+
+const runtimes = new Map<string, SessionRuntime>();
+const registryListeners = new Set<() => void>();
+
+export function runtimeFor(sessionId: string): SessionRuntime | undefined {
+  return runtimes.get(sessionId);
+}
+
+/** Notified when a runtime is created or dropped (for React reads). */
+export function subscribeRuntimeRegistry(listener: () => void): () => void {
+  registryListeners.add(listener);
+  return () => registryListeners.delete(listener);
+}
+
+function registryChanged(): void {
+  for (const listener of [...registryListeners]) {
+    listener();
+  }
+}
+
+/**
+ * The session's runtime, created on first use. Restores the state saved
+ * before the last quit; without one, a queue restored by the session store
+ * is adopted (paused, as the store restores it).
+ */
+export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): SessionRuntime {
+  const existing = runtimes.get(session.id);
+  if (existing) {
+    return existing;
+  }
+  const sessionId = session.id;
+  const saved = loadRuntimeState(sessionId);
+  const restore: PersistedRuntime | undefined =
+    saved ??
+    (session.queuedMessages?.length
+      ? {
+          sessionId,
+          phase: "idle",
+          queue: session.queuedMessages,
+          queuePaused: session.queueStatus !== "active",
+        }
+      : undefined);
+  let previous: RuntimeSnapshot | undefined;
+  const runtime = createSessionRuntime({
+    sessionId,
+    restore,
+    port: {
+      start: (request, sink) => hooks().startTurn(sessionId, request, sink),
+      steer: (message) => hooks().steerTurn(sessionId, message),
+      cancel: () => hooks().cancelTurn(sessionId),
+      kill: () => hooks().killTurn(sessionId),
+      respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
+      respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
+    },
+    onEvent: (event) => hooks().event?.(sessionId, event),
+    persist: saveRuntimeState,
+    log: (entry) => {
+      console.debug(
+        `[runtime] ${entry.sessionId.slice(0, 8)} r${entry.revision} ${entry.from} → ${entry.to}: ${entry.reason}`,
+      );
+    },
+  });
+  runtimes.set(sessionId, runtime);
+  runtime.subscribe((snapshot) => {
+    const before = previous;
+    previous = snapshot;
+    hooks().changed(sessionId, snapshot, before);
+  });
+  previous = runtime.snapshot();
+  registryChanged();
+  // Draw the restored state (queue, "Interrupted") before the first change.
+  hooks().changed(sessionId, previous, undefined);
+  return runtime;
+}
+
+/** Drop the runtime (session deleted or closed). Saved state goes too when `forget`. */
+export async function disposeRuntime(sessionId: string, forget: boolean): Promise<void> {
+  const runtime = runtimes.get(sessionId);
+  runtimes.delete(sessionId);
+  if (forget) {
+    removeRuntimeState(sessionId);
+  }
+  if (runtime) {
+    registryChanged();
+  }
+  if (runtime) {
+    await runtime.dispose();
+  }
+}
+
+/** Resolves once the runtime has no turn in flight. */
+export function runtimeIdle(runtime: SessionRuntime): Promise<void> {
+  return new Promise((resolve) => {
+    if (!BUSY_PHASES.has(runtime.snapshot().phase)) {
+      resolve();
+      return;
+    }
+    const stop = runtime.subscribe((snapshot) => {
+      if (!BUSY_PHASES.has(snapshot.phase)) {
+        stop();
+        resolve();
+      }
+    });
+  });
+}
+
+/** Test seam. */
+export function resetRuntimes(): void {
+  runtimes.clear();
+  registryChanged();
+}
+
+function sameQueue(a: readonly QueuedMessage[] | undefined, b: readonly QueuedMessage[]): boolean {
+  const left = a ?? [];
+  return left.length === b.length && left.every((message, index) => message === b[index]);
+}
+
+/**
+ * The runtime's turn and queue fields, written onto the session the UI draws.
+ * Returns the same object when nothing visible changed.
+ */
+export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Session {
+  const busy = BUSY_PHASES.has(snapshot.phase);
+  const turnReady = snapshot.phase === "running";
+  const queued = snapshot.queue.length > 0;
+  const queueStatus = queued ? (snapshot.queuePaused ? "paused" : "active") : undefined;
+  const sending = snapshot.steeringIds[0];
+  if (
+    !!session.busy === busy &&
+    !!session.turnReady === turnReady &&
+    sameQueue(session.queuedMessages, snapshot.queue) &&
+    session.queueStatus === queueStatus &&
+    session.editingQueuedMessageId === snapshot.editingId &&
+    session.sendingQueuedMessageId === sending
+  ) {
+    return session;
+  }
+  return {
+    ...session,
+    busy,
+    turnReady,
+    queuedMessages: queued ? [...snapshot.queue] : undefined,
+    queueStatus,
+    editingQueuedMessageId: snapshot.editingId,
+    sendingQueuedMessageId: sending,
+  };
+}
+
+/** Plain words for the failure notice above the composer, or nothing.
+ * A turn cut off by a quit is noted in the transcript instead. */
+export function runtimeNotice(snapshot: RuntimeSnapshot): { text: string; retry: boolean } | undefined {
+  if (snapshot.phase === "failed" && snapshot.failure) {
+    return { text: snapshot.failure.message, retry: true };
+  }
+  return undefined;
+}

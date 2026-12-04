@@ -54,7 +54,7 @@ function logLine(dir, line) {
   if (process.env.FAKE_AGENT_LOG) {
     appendFileSync(
       process.env.FAKE_AGENT_LOG,
-      `${JSON.stringify({ t: Math.floor(performance.now() - started), dir, line })}\n`,
+      `${JSON.stringify({ t: Math.floor(performance.now() - started), at: Date.now(), dir, line })}\n`,
     );
   }
 }
@@ -105,10 +105,16 @@ export function scenarioFor(text = "") {
   if (!Number.isFinite(secs) || secs < 0) {
     throw new Error("secs must be a finite non-negative number");
   }
+  if (options.ask !== undefined && options.ask !== "always") {
+    throw new Error("ask must be always");
+  }
   return {
     name,
     secs,
     path: options.path ?? "fake-agent.txt",
+    // ask=always: request approval even in full access, like a real
+    // agent asking for an explicit escalation.
+    askAlways: options.ask === "always",
     explicit: !!match,
   };
 }
@@ -293,7 +299,9 @@ export async function play(scenario, driver) {
     await driver.edit(path);
     await driver.say(`Wrote ${path}. ${driver.describe()}\n`);
   } else if (name === "approval") {
-    const allowed = driver.fullAccess() || (await driver.approve());
+    const allowed =
+      (!scenario.askAlways && driver.fullAccess()) ||
+      (await driver.approve());
     if (allowed) {
       await driver.shell(1);
     }

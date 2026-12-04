@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ChevronUp,
   Check,
   CornerDownRight,
   ListEnd,
@@ -19,6 +20,7 @@ export function MessageQueue({
   onEdit,
   onEditingChange,
   onSteer,
+  onMove,
   onResume,
   variant = "queue",
   sendingId,
@@ -29,6 +31,8 @@ export function MessageQueue({
   onEdit?: (messageId: string, text: string) => void;
   onEditingChange?: (messageId?: string) => void;
   onSteer?: (messageId: string) => void;
+  /** Move a message to a new position (0 sends first). */
+  onMove?: (messageId: string, index: number) => void;
   onResume?: () => void;
   variant?: "queue" | "messages";
   sendingId?: string;
@@ -179,6 +183,18 @@ export function MessageQueue({
                     >
                       <CornerDownRight className="size-3.5" />
                       Steer
+                    </button>
+                  ) : null}
+                  {onMove && index > 0 ? (
+                    <button
+                      type="button"
+                      title="Move up"
+                      aria-label="Move queued message up"
+                      disabled={sending}
+                      onClick={() => onMove(message.id, index - 1)}
+                      className="grid size-6 shrink-0 place-items-center rounded-md text-content/40 transition-colors hover:bg-content/8 hover:text-content/90 disabled:opacity-40"
+                    >
+                      <ChevronUp className="size-3.5" />
                     </button>
                   ) : null}
                   <button

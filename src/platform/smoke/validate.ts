@@ -1,4 +1,9 @@
-import type { MeasureActionStep, SmokeScript, SmokeStep } from "./types";
+import type {
+  MeasureActionStep,
+  ScreenTarget,
+  SmokeScript,
+  SmokeStep,
+} from "./types";
 
 const STEP_KINDS = new Set<SmokeStep["do"]>([
   "waitFor",
@@ -43,6 +48,41 @@ function requireString(value: unknown, label: string, index: number): string {
     throw new Error(`step ${index}: ${label} must be a non-empty string`);
   }
   return value;
+}
+
+function optionalString(
+  value: unknown,
+  label: string,
+  index: number,
+): string | undefined {
+  return value === undefined ? undefined : requireString(value, label, index);
+}
+
+function optionalBoolean(
+  value: unknown,
+  label: string,
+  index: number,
+): boolean | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "boolean") {
+    throw new Error(`step ${index}: ${label} must be a boolean`);
+  }
+  return value;
+}
+
+function parseScreenTarget(
+  record: Record<string, unknown>,
+  index: number,
+): ScreenTarget {
+  if (record.selector !== undefined) {
+    if (record.text !== undefined || record.in !== undefined) {
+      throw new Error(`step ${index}: use text (with optional in) or selector`);
+    }
+    return { selector: requireString(record.selector, "selector", index) };
+  }
+  const text = requireString(record.text, "text", index);
+  const within = optionalString(record.in, "in", index);
+  return within ? { text, in: within } : { text };
 }
 
 function optionalTimeout(value: unknown, index: number): number | undefined {
@@ -135,7 +175,7 @@ function parseStep(raw: unknown, index: number): SmokeStep {
     case "expectNot":
       return {
         do: kind,
-        text: requireString(record.text, "text", index),
+        ...parseScreenTarget(record, index),
         timeout: optionalTimeout(record.timeout, index),
       };
     case "click":
@@ -187,8 +227,9 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       return {
         do: "measure",
         name: requireString(record.name, "name", index),
-        text: requireString(record.text, "text", index),
+        ...parseScreenTarget(record, index),
         action: parseMeasureAction(record.action, index),
+        gone: optionalBoolean(record.gone, "gone", index),
         timeout: optionalTimeout(record.timeout, index),
       };
     case "lag": {

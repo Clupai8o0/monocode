@@ -1,0 +1,65 @@
+{
+  "name": "codex-quit-b",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "quit-tag",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened"
+    },
+    {
+      "do": "expect",
+      "text": "nterrupted"
+    },
+    {
+      "do": "expect",
+      "text": "queued-before-quit"
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-settled"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] after-reopen"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-reopen",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You said: queued-before-quit",
+      "timeout": 1500
+    },
+    {
+      "do": "expect",
+      "text": "queued-before-quit"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-next-send"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

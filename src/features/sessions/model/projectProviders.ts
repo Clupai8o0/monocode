@@ -19,6 +19,8 @@ export type ProjectProviderSettings = {
   models?: Partial<Record<HarnessId, string>>;
   /** Providers this project keeps out of the picker and out of new sessions. */
   hidden?: HarnessId[];
+  /** New chats here start supervised instead of in full access. */
+  askForApprovals?: boolean;
 };
 
 type Stored = Record<string, ProjectProviderSettings>;
@@ -82,6 +84,14 @@ export function setProjectProviderHidden(  project: string,
   });
 }
 
+/** Full access is the default for new chats; a project can turn it off. */
+export function setProjectFullAccess(project: string, on: boolean): void {
+  update(project, (current) => ({
+    ...current,
+    askForApprovals: on ? undefined : true,
+  }));
+}
+
 export function clearProjectProviders(project: string): void {
   const key = pathKey(project);
   const all = { ...readAll() };
@@ -136,7 +146,8 @@ function empty(value: ProjectProviderSettings): boolean {
     value.defaultHarness == null &&
     value.defaultModel == null &&
     Object.keys(value.models ?? {}).length === 0 &&
-    (value.hidden ?? []).length === 0
+    (value.hidden ?? []).length === 0 &&
+    !value.askForApprovals
   );
 }
 
@@ -199,6 +210,7 @@ function normalize(value: ProjectProviderSettings): ProjectProviderSettings {
     ];
     if (hidden.length > 0) next.hidden = hidden;
   }
+  if (value.askForApprovals === true) next.askForApprovals = true;
   return next;
 }
 

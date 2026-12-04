@@ -582,6 +582,33 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
     ).toBe(false);
   });
 
+  it("asks in full-access mode with ask=always", async () => {
+    const a = await launch(provider, { fullAccess: true });
+    await a.start("[[fake:approval ask=always]]");
+    if (provider === "claude") {
+      const request = await a.wait(() =>
+        a.frames
+          .map(parseControlRequest)
+          .find((r) => r?.subtype === "can_use_tool"),
+      );
+      a.send(
+        buildControlResponse(
+          request!.requestId,
+          toClaudePermissionResult("allow", request!.input ?? {}),
+        ),
+      );
+    } else {
+      const request = await a.wait(() =>
+        a.frames.find(
+          (f) => f.method === "item/commandExecution/requestApproval",
+        ),
+      );
+      a.send({ id: request.id, result: { decision: "accept" } });
+    }
+    await a.wait(() => a.ends().length === 1);
+    expect(a.text()).toContain("Shell completed");
+  });
+
   it("delays initialization for an environment-selected slow start", async () => {
     const a = await launch(provider, {
       initialize: false,

@@ -16,10 +16,18 @@ export type MeasureActionStep =
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string };
 
+/**
+ * What a waiting step looks for: visible text (optionally only inside
+ * elements matching `in`), or a visible element matching `selector`.
+ */
+export type ScreenTarget =
+  | { text: string; in?: string; selector?: undefined }
+  | { selector: string; text?: undefined; in?: undefined };
+
 export type SmokeStep =
-  | { do: "waitFor"; text: string; timeout?: number }
-  | { do: "expect"; text: string; timeout?: number }
-  | { do: "expectNot"; text: string; timeout?: number }
+  | ({ do: "waitFor"; timeout?: number } & ScreenTarget)
+  | ({ do: "expect"; timeout?: number } & ScreenTarget)
+  | ({ do: "expectNot"; timeout?: number } & ScreenTarget)
   | { do: "click"; text?: string; selector?: string }
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
@@ -27,7 +35,14 @@ export type SmokeStep =
   | { do: "wait"; ms: number }
   | { do: "mark"; name: string }
   | { do: "rss"; name: string }
-  | { do: "measure"; name: string; action: MeasureActionStep; text: string; timeout?: number }
+  /** Time from the action until the target shows, or with `gone` until it goes. */
+  | ({
+      do: "measure";
+      name: string;
+      action: MeasureActionStep;
+      gone?: boolean;
+      timeout?: number;
+    } & ScreenTarget)
   | { do: "lag"; name: string; ms: number }
   /** `save`: persist like a confirmed app quit first (quit-and-reopen tests). */
   | { do: "quit"; save?: boolean };

@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
-import { mkdir, readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertSmokeDataPath,
   defaultOutDir,
+  expandRepo,
   killTimeoutMs,
   parseSmokeArgs,
   smokeAppPaths,
@@ -31,7 +32,7 @@ function run(command, args, options = {}) {
 
 async function loadScript(scriptPath) {
   const raw = await readFile(scriptPath, "utf8");
-  const parsed = JSON.parse(raw);
+  const parsed = JSON.parse(expandRepo(raw, repoRoot));
   if (!parsed?.name || typeof parsed.name !== "string") {
     throw new Error("script must include a string name");
   }
@@ -80,6 +81,9 @@ async function main() {
     throw new Error(`output directory must be absolute: ${outDir}`);
   }
   await mkdir(outDir, { recursive: true });
+  // The app reads the script itself, so it gets the copy with {{repo}} filled in.
+  const appScript = join(outDir, "script.json");
+  await writeFile(appScript, JSON.stringify(script, null, 2));
 
   if (!noBuild) {
     await run(
@@ -108,7 +112,7 @@ async function main() {
   const timeoutMs = Number(script.timeoutMs) > 0 ? Number(script.timeoutMs) : 120_000;
   const env = {
     ...process.env,
-    MONOCODE_SMOKE: absScript,
+    MONOCODE_SMOKE: appScript,
     MONOCODE_SMOKE_OUT: outDir,
   };
 

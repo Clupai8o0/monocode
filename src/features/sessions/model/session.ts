@@ -592,9 +592,16 @@ export function newSession(
 }
 
 /** New conversation using the Providers defaults. */
+/** Mode a new chat starts in: full access, unless its project turned it off. */
+export function newChatRuntimeMode(cwd: string): RuntimeMode {
+  return loadProjectProviderSettings(cwd).askForApprovals
+    ? "supervised"
+    : "full-access";
+}
+
 export function newDefaultSession(
   cwd = "~",
-  runtimeMode: RuntimeMode = DEFAULT_RUNTIME_MODE,
+  runtimeMode: RuntimeMode = newChatRuntimeMode(cwd),
 ): Session {
   const choice = defaultSessionChoice(cwd);
   return newSession(choice.harness, cwd, choice.model, runtimeMode);
@@ -641,7 +648,7 @@ export function newSessionForProject(
     harness,
     cwd,
     model,
-    seed?.runtimeMode,
+    newChatRuntimeMode(cwd),
     carriesSeed ? seed?.modelSettings : undefined,
   );
 }

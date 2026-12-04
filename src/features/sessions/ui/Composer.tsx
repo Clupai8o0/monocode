@@ -117,6 +117,7 @@ import { NoteMiniCard } from "../../notes/ui/NoteMiniCard";
 import { HandoffMiniCard } from "./HandoffMiniCard";
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { QuestionForm } from "./QuestionForm";
+import { RuntimeNotice } from "../runtime/RuntimeNotice";
 import { MessageQueue } from "./MessageQueue";
 import { SkillPicker } from "../../skills/ui/SkillPicker";
 import { pathKey, projectKey } from "../../../shared/lib/paths";
@@ -289,6 +290,7 @@ type Props = {
   onEditQueuedMessage?: (messageId: string, text: string) => void;
   onQueuedMessageEditingChange?: (messageId?: string) => void;
   onSteerQueuedMessage?: (messageId: string) => void;
+  onMoveQueuedMessage?: (messageId: string, index: number) => void;
   onResumeQueue?: () => void;
   onUsageLimitResume?: () => void;
   onUsageLimitResumeAtReset?: (enabled: boolean) => void;
@@ -407,6 +409,7 @@ export function Composer({
   onEditQueuedMessage,
   onQueuedMessageEditingChange,
   onSteerQueuedMessage,
+  onMoveQueuedMessage,
   onResumeQueue,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
@@ -1861,6 +1864,7 @@ export function Composer({
           }
         />
       ) : null}
+      <RuntimeNotice sessionId={sessionId} />
       <MessageQueue
         messages={queuedMessages}
         status={queueStatus}
@@ -1868,6 +1872,7 @@ export function Composer({
         onEdit={onEditQueuedMessage}
         onEditingChange={onQueuedMessageEditingChange}
         onSteer={onSteerQueuedMessage}
+        onMove={onMoveQueuedMessage}
         onResume={onResumeQueue}
       />
       <div className="relative overflow-visible">

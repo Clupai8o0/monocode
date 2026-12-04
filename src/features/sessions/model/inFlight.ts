@@ -9,6 +9,10 @@ export const INTERRUPT_MESSAGE =
 
 export const CONTINUE_PROMPT = "Continue from where you left off.";
 
+/** Shown when the app stopped mid-turn without a normal quit (crash, kill).
+ * Unlike `INTERRUPT_MESSAGE` it does not auto-continue: the user decides. */
+export const APP_QUIT_CUT_OFF = "Interrupted when the app quit.";
+
 export type InFlightRef = {
   sessionId: string;
   cwd: string;
@@ -74,6 +78,28 @@ export function quitWhileBusyMessage(count: number): string {
  * gets a fresh note. Matching any interrupt in the transcript would skip
  * resume on the second quit.
  */
+/**
+ * Seal a turn the app lost without a normal quit, and say so once. A turn a
+ * normal quit already marked keeps that note (and its auto-continue).
+ */
+export function markTurnCutOff(session: Session): Session {
+  const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
+  const last = sealed.blocks[sealed.blocks.length - 1];
+  if (last?.role === "system" && last.notice === "interrupt") return sealed;
+  return {
+    ...sealed,
+    blocks: [
+      ...sealed.blocks,
+      {
+        id: crypto.randomUUID(),
+        role: "system",
+        text: APP_QUIT_CUT_OFF,
+        notice: "interrupt",
+      },
+    ],
+  };
+}
+
 export function markTurnInterrupted(session: Session): Session {
   const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
   if (lastBlockIsInterrupt(sealed)) return sealed;

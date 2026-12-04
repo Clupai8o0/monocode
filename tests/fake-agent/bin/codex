@@ -1,0 +1,3 @@
+#!/bin/sh
+# Named codex so the app accepts it as a Codex CLI path (smoke runs).
+exec "$(dirname "$0")/../fake-codex.mjs" "$@"

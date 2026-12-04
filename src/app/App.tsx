@@ -539,6 +539,21 @@ import {
 } from "../features/sessions/model/messageQueue";
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
 import {
+  disposeRuntime,
+  ensureRuntime,
+  loadRuntimeState,
+  projectRuntime,
+  runtimeFor,
+  runtimeIdle,
+  usesSessionRuntime,
+  type AppTurnHooks,
+} from "../features/sessions/runtime/appRuntimes";
+import {
+  TurnNotReadyError,
+  type PortTurnResult,
+  type TurnSink,
+} from "../features/sessions/runtime/runtimeTypes";
+import {
   USAGE_LIMIT_RESUME_GRACE_MS,
   resumeUsageLimitedSession,
   usageLimitResumeDue,
@@ -819,6 +834,7 @@ import {
 import {
   CONTINUE_PROMPT,
   canAutoContinue,
+  markTurnCutOff,
   inFlightRefs,
   inFlightSnapshotKey,
   shouldWriteInFlightSnapshot,
@@ -920,6 +936,8 @@ type SubmitOptions = ComposerTurnOptions & {
   refreshTitle?: boolean;
   /** Internal guard for the retry after resolving a renamed project. */
   projectLocationReady?: boolean;
+  /** Set only by the session runtime when it starts a turn it owns. */
+  runtimeTurn?: TurnSink;
 };
 
 type Submit = (
@@ -1895,6 +1913,7 @@ function Workspace({
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
       await orchestrator.stopForSession(sessionId);
+      await disposeRuntime(sessionId, true);
       const open = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
@@ -2085,7 +2104,6 @@ function Workspace({
         activeTabId: activeTabIdRef.current,
         projectCwd: projectCwdRef.current,
         fallbackCwd: sessionDefaults?.cwd,
-        defaultRuntimeMode: sessionDefaults?.runtimeMode,
         text: detail.text,
         mode: detail.mode,
       });
@@ -2982,7 +3000,7 @@ function Workspace({
   const createWorkspaceTab = useCallback(
     (cwd: string, focus?: WorktreeFocus) => {
       const session = {
-        ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
+        ...newDefaultSession(cwd),
         ...(focus && !sameProjectPath(focus.path, cwd)
           ? { worktreeCwd: focus.path, branch: focus.branch ?? undefined }
           : {}),
@@ -3001,7 +3019,7 @@ function Workspace({
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
     const cwd = sidebarCwd;
-    const session = newWorkspaceSession(cwd, sessionDefaults?.runtimeMode);
+    const session = newWorkspaceSession(cwd);
     const tab = newTab(session.id);
     setSessions((prev) => [...prev, session]);
     appendTab(tab, cwd);
@@ -3028,7 +3046,7 @@ function Workspace({
       }
       // Reserve a dedicated tab immediately. An apparently blank remote tab
       // may hold composer text or a create/upload that the host has not accepted.
-      const session = newDefaultSession(project, sessionDefaults?.runtimeMode);
+      const session = newDefaultSession(project);
       const tab = newTab(session.id);
       rememberRemoteSession(session.id, remoteSessionId);
       setSessions((prev) => [...prev, session]);
@@ -3053,7 +3071,7 @@ function Workspace({
             : `#${item.number}`;
         const linkedWorkItem = linkedWorkItemFromInboxItem(item);
         const session = {
-          ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
+          ...newDefaultSession(cwd),
           title: `${ref} ${item.title}`,
           inboxCard: inboxComposerCard(item, description),
           ...(linkedWorkItem ? { linkedWorkItem } : {}),
@@ -3093,7 +3111,7 @@ function Workspace({
       setSidebarTab("sessions", cwd);
       const title = card.title.trim();
       const session = {
-        ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
+        ...newDefaultSession(cwd),
         ...(title ? { title } : {}),
         noteCard: card,
       };
@@ -3185,10 +3203,7 @@ function Workspace({
     (dir: SplitDir) => {
       closeMonoView();
       if (!activeTab) return;
-      const session = newDefaultSession(
-        sessionDefaults?.cwd ?? projectCwd,
-        sessionDefaults?.runtimeMode,
-      );
+      const session = newDefaultSession(sessionDefaults?.cwd ?? projectCwd);
       setSessions((prev) => [...prev, session]);
       setTabs((prev) =>
         prev.map((t) => {
@@ -6676,8 +6691,7 @@ function Workspace({
       let nextActiveTabId = activeTabIdRef.current;
 
       if (nextTabs.length === 0) {
-        const fallback = nextSessions[0];
-        const session = newDefaultSession("~", fallback?.runtimeMode);
+        const session = newDefaultSession("~");
         const tab = newTab(session.id);
         nextSessions = [...nextSessions, session];
         nextTabs = [tab];
@@ -7167,6 +7181,20 @@ function Workspace({
     [invalidateLoadedSession],
   );
 
+  // Session runtime glue (local Codex chats). The hooks are rebuilt each
+  // render so the runtime always calls the current turn pipeline.
+  const runtimeHooksRef = useRef<AppTurnHooks | null>(null);
+  const runtimeHooks = useCallback((): AppTurnHooks => {
+    if (!runtimeHooksRef.current)
+      throw new Error("Session runtime used before the app finished loading");
+    return runtimeHooksRef.current;
+  }, []);
+  /** Submit options of messages the runtime holds, until their turn starts. */
+  const runtimeSubmitOptions = useRef(new Map<string, SubmitOptions>());
+  /** What the turn pipeline answered for a send the runtime started at once. */
+  const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
+  const runtimeSyncSendId = useRef<string | undefined>(undefined);
+
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -7200,7 +7228,7 @@ function Workspace({
         const target = sessionsRef.current.find((s) => s.id === sessionId);
         if (
           !target ||
-          target.busy ||
+          (target.busy && !options.runtimeTurn) ||
           target.pendingSwitch ||
           isPreparingHandoff(target) ||
           removingSessionIds.current.has(sessionId)
@@ -7220,12 +7248,15 @@ function Workspace({
       )
         return false;
       const storedCurrent = sessionsRef.current.find((s) => s.id === sessionId);
-      if (options?.appRequestId && !options.followsUp && storedCurrent?.busy)
+      // A runtime-owned turn starts only when its runtime is idle; the busy
+      // flag it already shows is its own.
+      const busyBefore = !options?.runtimeTurn && storedCurrent?.busy;
+      if (options?.appRequestId && !options.followsUp && busyBefore)
         return false;
       if (
         options?.ciRepair &&
         storedCurrent &&
-        (storedCurrent.busy ||
+        (busyBefore ||
           storedCurrent.pendingSwitch ||
           isPreparingHandoff(storedCurrent))
       )
@@ -7312,6 +7343,49 @@ function Workspace({
         return false;
       }
       if (isPreparingHandoff(current)) return false;
+      // Local Codex chats: the session runtime decides whether this starts a
+      // turn now, waits in the queue, or steers the running turn. It calls
+      // back into this function with `runtimeTurn` when the turn starts.
+      if (
+        !options?.runtimeTurn &&
+        !isMonoSession(sessionId) &&
+        !pendingComposerSwitch(current) &&
+        usesSessionRuntime(current, !!remoteProjectFor(current.cwd))
+      ) {
+        const runtime = ensureRuntime(current, runtimeHooks);
+        const id = options?.appRequestId ?? crypto.randomUUID();
+        runtimeSubmitOptions.current.set(id, options ?? {});
+        runtimeStartAccepted.current.delete(id);
+        runtimeSyncSendId.current = id;
+        const receipt = runtime.dispatch({
+          type: "send",
+          message: { id, text, attachments, noteCard, handoffCard, intent },
+          mode: options?.followUpBehavior === "steer" ? "steer" : "queue",
+        });
+        runtimeSyncSendId.current = undefined;
+        if (!receipt.accepted) {
+          runtimeSubmitOptions.current.delete(id);
+          return false;
+        }
+        // Started at once: answer with what the turn pipeline answered.
+        const started = runtimeStartAccepted.current.get(id);
+        runtimeStartAccepted.current.delete(id);
+        if (started !== undefined) return started;
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === sessionId
+              ? {
+                  ...s,
+                  inboxCard: undefined,
+                  noteCard: undefined,
+                  handoffCard: undefined,
+                }
+              : s,
+          ),
+        );
+        dismissNoticesForContinuedSession(sessionId);
+        return true;
+      }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
       const createDraftWorktree =
@@ -7490,7 +7564,7 @@ function Workspace({
         });
       }
 
-      if (current.busy && !pendingSwitch) {
+      if (current.busy && !pendingSwitch && !options?.runtimeTurn) {
         if (
           operatorCommand.matched &&
           options?.queuedMessageId &&
@@ -8170,6 +8244,7 @@ function Workspace({
         };
         const routeTurnEvent = (event: HarnessEvent) => {
           if (turnGen.current.get(sessionId) !== gen) return;
+          options?.runtimeTurn?.event(event);
           if (editedResend && !editedResend.isAccepted()) {
             pendingEditedEvents.push(event);
             return;
@@ -9067,7 +9142,6 @@ function Workspace({
 
   useMobileWorkspace({
     sessions,
-    defaultRuntimeMode: sessionDefaults?.runtimeMode,
     command: async (method, params, commandId) => {
       const text = typeof params.text === "string" ? params.text.trim() : "";
       if (
@@ -9086,7 +9160,7 @@ function Workspace({
         // Staged before the session exists, so a bad file leaves nothing behind.
         const attachments = await mobileAttachments(params.attachments);
         const session = existing ?? {
-          ...applyMobileChoice(mobileNewSession(cwd, sessionDefaults?.runtimeMode), params),
+          ...applyMobileChoice(mobileNewSession(cwd), params),
           ...(await mobileWorkspaceChoice(cwd, params)),
         };
         // A placeholder title, so the first send seeds and generates one as the composer does.
@@ -9365,6 +9439,8 @@ function Workspace({
     for (const session of sessions) {
       const queued = session.queuedMessages ?? [];
       if (queued.length === 0) continue;
+      // The session's runtime sends its own queue.
+      if (runtimeFor(session.id)) continue;
 
       if (!session.busy && session.queueStatus === "resuming") {
         setSessions((prev) =>
@@ -9521,8 +9597,59 @@ function Workspace({
     };
   }, [submitSession, sessions, queueDispatchVersion]);
 
+  const queueRuntime = useCallback(
+    (sessionId: string) => {
+      const existing = runtimeFor(sessionId);
+      if (existing) return existing;
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (
+        !session ||
+        isMonoSession(sessionId) ||
+        pendingComposerSwitch(session) ||
+        !usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
+      )
+        return undefined;
+      return ensureRuntime(session, runtimeHooks);
+    },
+    [runtimeHooks],
+  );
+
+  const onMoveQueuedMessage = useCallback(
+    (sessionId: string, messageId: string, index: number) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.move", id: messageId, index });
+        return;
+      }
+      setSessions((prev) =>
+        prev.map((session) => {
+          const queue = session.queuedMessages;
+          const from = queue?.findIndex((m) => m.id === messageId) ?? -1;
+          if (session.id !== sessionId || !queue || from < 0) return session;
+          const next = queue.filter((m) => m.id !== messageId);
+          next.splice(Math.max(0, Math.min(index, next.length)), 0, queue[from]);
+          return { ...session, queuedMessages: next };
+        }),
+      );
+    },
+    [queueRuntime],
+  );
+
   const onDeleteQueuedMessage = useCallback(
     (sessionId: string, messageId: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        const receipt = runtime.dispatch({
+          type: "queue.remove",
+          id: messageId,
+        });
+        const options = runtimeSubmitOptions.current.get(messageId);
+        if (receipt.accepted && options) {
+          runtimeSubmitOptions.current.delete(messageId);
+          options.onSettled?.({ status: "cancelled", text: "" });
+        }
+        return;
+      }
       setSessions((prev) =>
         prev.map((session) =>
           session.id === sessionId
@@ -9531,11 +9658,16 @@ function Workspace({
         ),
       );
     },
-    [],
+    [queueRuntime],
   );
 
   const onQueuedMessageEditingChange = useCallback(
     (sessionId: string, messageId?: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.editing", id: messageId });
+        return;
+      }
       setSessions((prev) =>
         prev.map((session) =>
           session.id === sessionId
@@ -9544,11 +9676,17 @@ function Workspace({
         ),
       );
     },
-    [],
+    [queueRuntime],
   );
 
   const onEditQueuedMessage = useCallback(
     (sessionId: string, messageId: string, text: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.edit", id: messageId, text });
+        runtime.dispatch({ type: "queue.editing", id: undefined });
+        return;
+      }
       setSessions((prev) =>
         prev.map((session) =>
           session.id === sessionId
@@ -9565,11 +9703,16 @@ function Workspace({
         ),
       );
     },
-    [],
+    [queueRuntime],
   );
 
   const onSteerQueuedMessage = useCallback(
     (sessionId: string, messageId: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.sendNow", id: messageId });
+        return;
+      }
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
@@ -9593,11 +9736,16 @@ function Workspace({
         intent: message.intent,
       });
     },
-    [onSubmit, enqueueHarnessEvent, flushHarnessEvents],
+    [onSubmit, enqueueHarnessEvent, flushHarnessEvents, queueRuntime],
   );
 
   const onResumeQueue = useCallback(
     (sessionId: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "queue.resume" });
+        return;
+      }
       const session = sessionsRef.current.find(
         (entry) => entry.id === sessionId,
       );
@@ -9639,7 +9787,7 @@ function Workspace({
         followUpBehavior: "steer",
       });
     },
-    [onSubmit],
+    [onSubmit, queueRuntime],
   );
 
   const onUsageLimitDismiss = useCallback((sessionId: string) => {
@@ -10669,20 +10817,12 @@ function Workspace({
     [enqueueHarnessEvent, flushHarnessEvents],
   );
 
-  const onStop = useCallback(
-    (sessionId: string, managed = false) => {
-      const remote = sessionsRef.current.find((s) => s.id === sessionId);
-      if (remote && remoteProjectFor(remote.cwd)) {
-        remoteSessionActions(sessionId)?.stop();
-        return;
-      }
-      if (!managed) {
-        const stopping = orchestrator.stopForSession(sessionId);
-        if (stopping) {
-          void stopping.catch(console.error);
-          return stopping;
-        }
-      }
+  /** End the session's turn: ignore its later output, interrupt the
+   * provider, record the checkpoint, and mark the transcript stopped.
+   * `kill` also stops the child (the old path); the runtime kills only as
+   * its stop fallback. */
+  const cancelLocalTurn = useCallback(
+    (sessionId: string, kill: boolean) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
       turnGen.current.set(sessionId, (turnGen.current.get(sessionId) ?? 0) + 1);
       flushHarnessEvents();
@@ -10691,7 +10831,7 @@ function Workspace({
           try {
             await cancelHarnessTurn(id, sessionId);
           } finally {
-            await stopHarnessSession(id, sessionId);
+            if (kill) await stopHarnessSession(id, sessionId);
           }
         }),
       );
@@ -10709,7 +10849,8 @@ function Workspace({
             ? completeHandoff(stopped, buildDeterministicHandoff(stopped))
             : stopped;
           const ready = { ...completed, worktreePreparing: undefined };
-          return ready.queuedMessages?.length
+          // A runtime pauses its own queue.
+          return ready.queuedMessages?.length && !runtimeFor(sessionId)
             ? { ...ready, queueStatus: "paused" }
             : ready;
         }),
@@ -10726,6 +10867,32 @@ function Workspace({
       return Promise.all([cancelling, checkpointFinished]);
     },
     [flushHarnessEvents],
+  );
+
+  const onStop = useCallback(
+    (sessionId: string, managed = false) => {
+      const remote = sessionsRef.current.find((s) => s.id === sessionId);
+      if (remote && remoteProjectFor(remote.cwd)) {
+        remoteSessionActions(sessionId)?.stop();
+        return;
+      }
+      if (!managed) {
+        const stopping = orchestrator.stopForSession(sessionId);
+        if (stopping) {
+          void stopping.catch(console.error);
+          return stopping;
+        }
+      }
+      // A runtime-owned chat stops through its runtime, which interrupts the
+      // turn and kills the child only if the turn has not ended in time.
+      const runtime = runtimeFor(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "stop" });
+        return runtimeIdle(runtime);
+      }
+      return cancelLocalTurn(sessionId, true);
+    },
+    [cancelLocalTurn],
   );
 
   useEffect(() => {
@@ -10815,6 +10982,12 @@ function Workspace({
         remoteSessionActions(sessionId)?.approve(requestId, decision);
         return;
       }
+      // The runtime passes the answer on once, and only for its live turn.
+      const runtime = runtimeFor(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "approve", requestId, decision });
+        return;
+      }
       respondHarnessApproval(session.harness, sessionId, requestId, decision);
     },
     [],
@@ -10828,10 +11001,169 @@ function Workspace({
         remoteSessionActions(sessionId)?.answer(requestId, reply);
         return;
       }
+      const runtime = runtimeFor(sessionId);
+      if (runtime) {
+        runtime.dispatch({ type: "answer", requestId, reply });
+        return;
+      }
       respondHarnessQuestion(session.harness, sessionId, requestId, reply);
     },
     [],
   );
+
+  // Bring back each Codex chat's runtime saved before the last quit, so an
+  // interrupted turn and its queue show as they were.
+  const runtimeRestoreChecked = useRef(new Set<string>());
+  useEffect(() => {
+    for (const session of sessions) {
+      if (runtimeRestoreChecked.current.has(session.id)) continue;
+      runtimeRestoreChecked.current.add(session.id);
+      if (
+        runtimeFor(session.id) ||
+        isMonoSession(session.id) ||
+        !usesSessionRuntime(session, !!remoteProjectFor(session.cwd)) ||
+        (!loadRuntimeState(session.id) && !session.queuedMessages?.length)
+      )
+        continue;
+      const runtime = ensureRuntime(session, runtimeHooks);
+      if (runtime.snapshot().phase !== "interrupted") continue;
+      // A normal quit already noted the cut-off turn; a crash or kill did not.
+      const next = sessionsRef.current.map((s) =>
+        s.id === session.id ? markTurnCutOff(s) : s,
+      );
+      sessionsRef.current = next;
+      setSessions(next);
+    }
+  }, [sessions, runtimeHooks]);
+
+  runtimeHooksRef.current = {
+    startTurn: (sessionId, request, sink) =>
+      new Promise((resolve) => {
+        const original = runtimeSubmitOptions.current.get(request.id) ?? {};
+        runtimeSubmitOptions.current.delete(request.id);
+        let settled = false;
+        const finish = (result: PortTurnResult) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
+        const notStarted = (error?: unknown) =>
+          finish({
+            status: "failed",
+            error:
+              error instanceof Error
+                ? error.message
+                : "The chat could not start this message.",
+          });
+        const accepted = submitSession(
+          sessionId,
+          request.text,
+          request.attachments,
+          {
+            ...original,
+            followUpBehavior: undefined,
+            queuedMessageId: undefined,
+            intent: request.intent,
+            noteCard: request.noteCard,
+            handoffCard: request.handoffCard,
+            runtimeTurn: sink,
+            onSettled: (outcome) => {
+              original.onSettled?.(outcome);
+              finish(
+                outcome.status === "completed"
+                  ? { status: "completed" }
+                  : outcome.status === "cancelled"
+                    ? { status: "interrupted" }
+                    : {
+                        status: "failed",
+                        error: outcome.error ?? "The turn failed.",
+                      },
+              );
+            },
+          },
+        );
+        if (runtimeSyncSendId.current === request.id)
+          runtimeStartAccepted.current.set(request.id, accepted);
+        if (accepted === false) notStarted();
+        else if (accepted !== true)
+          void accepted.then(
+            (ok) => {
+              if (!ok) notStarted();
+            },
+            notStarted,
+          );
+      }),
+    steerTurn: async (sessionId, message) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!session)
+        throw new TurnNotReadyError("The chat closed before the follow-up");
+      // Commands and orchestration need a turn of their own: run it next.
+      if (
+        message.intent === "orchestrate" ||
+        consumeOperatorCommand(message.text).matched ||
+        isNativeCommandPrompt(message.text, session.harness)
+      )
+        throw new TurnNotReadyError("Runs as its own turn");
+      const cwd = sessionWorkCwd(session);
+      const prepared = await prepareAttachments(message.attachments);
+      const prompt = await preparePrompt(
+        composeNoteMessage(message.noteCard, message.text),
+        { harness: session.harness, sessionId, cwd },
+      );
+      await steerHarnessTurn({
+        harness: session.harness,
+        sessionId,
+        cwd,
+        model: session.model,
+        modelSettings: session.modelSettings,
+        text: prompt,
+        attachments: prepared,
+      });
+      // Shown once the provider has taken it, so a missed steer never leaves
+      // a bubble behind: it goes back to the queue instead.
+      flushHarnessEvents();
+      const next = sessionsRef.current.map((s) =>
+        s.id === sessionId
+          ? appendSteerUser(
+              s,
+              message.text,
+              displayAttachments(message.attachments),
+              userTurnCards(message.noteCard),
+            )
+          : s,
+      );
+      sessionsRef.current = next;
+      setSessions(next);
+    },
+    cancelTurn: (sessionId) =>
+      cancelLocalTurn(sessionId, false).then(() => undefined),
+    killTurn: async (sessionId) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      for (const id of session ? sessionChildHarnesses(session) : [])
+        await stopHarnessSession(id, sessionId);
+    },
+    respondApproval: (sessionId, requestId, decision) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (session)
+        respondHarnessApproval(session.harness, sessionId, requestId, decision);
+    },
+    respondQuestion: (sessionId, requestId, reply) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (session)
+        respondHarnessQuestion(session.harness, sessionId, requestId, reply);
+    },
+    changed: (sessionId, snapshot) => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!current) return;
+      const projected = projectRuntime(current, snapshot);
+      if (projected === current) return;
+      const next = sessionsRef.current.map((s) =>
+        s.id === sessionId ? projected : s,
+      );
+      sessionsRef.current = next;
+      setSessions(next);
+    },
+  };
 
   const onQuestionInteraction = useCallback(
     (sessionId: string, requestId: number) => {
@@ -12308,7 +12640,7 @@ function Workspace({
       }
       if (!session) {
         session = {
-          ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
+          ...newDefaultSession(cwd),
           title: `Fix CI #${item.number}: ${item.title}`,
           linkedWorkItem: linkedWorkItemFromInboxItem(item) ?? undefined,
         };
@@ -13528,6 +13860,7 @@ function Workspace({
     onEditQueuedMessage,
     onQueuedMessageEditingChange,
     onSteerQueuedMessage,
+    onMoveQueuedMessage,
     onResumeQueue,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,

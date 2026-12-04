@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { setProjectDefaultProvider } from "../../features/sessions/model/projectProviders";
+import {
+  setProjectDefaultProvider,
+  setProjectFullAccess,
+} from "../../features/sessions/model/projectProviders";
 import { newSession } from "../../features/sessions/model/session";
 import { setWorktreeFocus } from "../../features/source-control/model/worktreeFocus";
 import { newWorkspaceSession } from "./newWorkspaceSession";
@@ -41,6 +44,16 @@ it("starts in the project root without session defaults or a separate worktree",
   const session = newWorkspaceSession("/current");
 
   expect(session.cwd).toBe("/current");
-  expect(session.runtimeMode).toBe("supervised");
+  // New chats start in full access unless the project turned it off.
+  expect(session.runtimeMode).toBe("full-access");
   expect(session.worktreeCwd).toBeUndefined();
+});
+
+it("starts supervised in a project that turned full access off", () => {
+  setProjectFullAccess("/current", false);
+  try {
+    expect(newWorkspaceSession("/current").runtimeMode).toBe("supervised");
+  } finally {
+    setProjectFullAccess("/current", true);
+  }
 });

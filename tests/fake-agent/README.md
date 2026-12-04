@@ -42,7 +42,7 @@ number. Unknown scenarios or invalid durations fail explicitly.
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
-| `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request.                                                                                          |
+| `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request unless `ask=always`.                                                                                          |
 | `question`   | Asks “Which color?” with Red/Blue options; quotes the selected or custom answer. Skipped answers become `"skipped"`.                                                                                   |
 | `slow-start` | `secs=8`: with the environment selector, delays **all initialization output**. A message token delays that turn's first output; it cannot retroactively delay an initialization that already happened. |
 | `crash`      | Streams `Before crash.`, writes `fake-agent: scripted crash` to stderr, exits 1.                                                                                                                       |
@@ -61,7 +61,7 @@ The only other writes are transcripts and the optional wire log.
 | `FAKE_AGENT_SCENARIO` | `reply`; default scenario for each user message.                                                                                                                                    |
 | `FAKE_AGENT_SPEED`    | `1`; multiplies every delay, including startup and background jobs (`0.05` is 20× faster, `0` yields without waiting).                                                              |
 | `FAKE_AGENT_HOME`     | `os.tmpdir()/fake-agent`; JSON transcripts separated by provider, keyed by a hash of session/thread ID.                                                                             |
-| `FAKE_AGENT_LOG`      | Unset; append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
+| `FAKE_AGENT_LOG`      | Unset; append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "at": epochMilliseconds, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
 
 - Claude accepts `--session-id`, `--resume`, `--model`, `--effort`,
   `--permission-mode`, and `--dangerously-skip-permissions`; other args are ignored.
