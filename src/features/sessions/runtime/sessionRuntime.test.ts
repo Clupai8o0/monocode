@@ -1,115 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { QueuedMessage } from "../model/session";
 import {
   BUSY_PHASES,
   RUNTIME_LOG_LIMIT,
   STOP_KILL_AFTER_MS,
   TurnNotReadyError,
   type PersistedRuntime,
-  type PortTurnResult,
-  type RuntimeDeps,
   type RuntimeSnapshot,
-  type RuntimeReceipt,
-  type RejectReason,
-  type TurnSink,
 } from "./runtimeTypes";
-import { createSessionRuntime } from "./sessionRuntime";
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes;
-    reject = no;
-  });
-  return { promise, resolve, reject };
-}
-
-const message = (id: string): QueuedMessage => ({
-  id,
-  text: id,
-  attachments: [],
-});
-const flush = async () => {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
-};
-const refused = (receipt: RuntimeReceipt, reason: RejectReason) =>
-  expect(receipt).toMatchObject({ accepted: false, reason });
-
-function setup(extra: Partial<RuntimeDeps> = {}) {
-  let time = 100;
-  const timers = new Map<unknown, { at: number; fn: () => void }>();
-  const turns: Array<
-    ReturnType<typeof deferred<PortTurnResult>> & {
-      sink: TurnSink;
-      request: QueuedMessage;
-    }
-  > = [];
-  const steers: Array<
-    ReturnType<typeof deferred<void>> & { message: QueuedMessage }
-  > = [];
-  const port = {
-    start: vi.fn((request: QueuedMessage, sink: TurnSink) => {
-      const turn = { ...deferred<PortTurnResult>(), sink, request };
-      turns.push(turn);
-      return turn.promise;
-    }),
-    steer: vi.fn((message: QueuedMessage) => {
-      const steer = { ...deferred<void>(), message };
-      steers.push(steer);
-      return steer.promise;
-    }),
-    cancel: vi.fn(async () => {}),
-    kill: vi.fn(async () => {}),
-    respondApproval: vi.fn(),
-    respondQuestion: vi.fn(),
-  };
-  const persist = vi.fn();
-  const onEvent = vi.fn();
-  const log = vi.fn();
-  const runtime = createSessionRuntime({
-    sessionId: "test",
-    port,
-    persist,
-    onEvent,
-    log,
-    now: () => time,
-    setTimer: (fn, ms) => {
-      const handle = {};
-      timers.set(handle, { fn, at: time + ms });
-      return handle;
-    },
-    clearTimer: (handle) => {
-      timers.delete(handle);
-    },
-    ...extra,
-  });
-  const send = (id: string, mode?: "steer" | "queue") =>
-    runtime.dispatch({ type: "send", message: message(id), mode });
-  const ids = () => runtime.snapshot().queue.map((m) => m.id);
-  const advance = (ms: number) => {
-    time += ms;
-    for (const [handle, timer] of [...timers]) {
-      if (timer.at <= time) {
-        timers.delete(handle);
-        timer.fn();
-      }
-    }
-  };
-  return {
-    runtime,
-    port,
-    turns,
-    steers,
-    send,
-    ids,
-    advance,
-    timers,
-    persist,
-    onEvent,
-    log,
-  };
-}
+import { flush, message, refused, setup } from "./sessionRuntime.testkit";
 
 describe("SessionRuntime", () => {
   it.each(["provider accepted", "steer requested"])(
@@ -359,7 +257,7 @@ describe("SessionRuntime", () => {
     await flush();
     expect(h.turns).toHaveLength(1);
   });
-  it("stops once, waits for settlement and pauses nonempty follow-ups", async () => {
+  it("stops once, holds what waited at Stop and runs what was sent after it", async () => {
     const h = setup();
     h.send("a");
     h.send("s", "steer");
@@ -372,15 +270,18 @@ describe("SessionRuntime", () => {
     expect(h.runtime.snapshot().phase).toBe("stopping");
     h.turns[0].resolve({ status: "completed" });
     await flush();
+    expect(h.runtime.snapshot().log.map((l) => l.reason)).toContain(
+      "turn stopped",
+    );
     expect(h.runtime.snapshot()).toMatchObject({
-      phase: "idle",
-      lastEnding: { status: "stopped" },
+      phase: "starting",
       queuePaused: true,
+      heldIds: ["s"],
       pendingSteers: [],
     });
-    expect(h.ids()).toEqual(["s", "during-stop"]);
+    expect(h.turns[1].request.id).toBe("during-stop");
+    expect(h.ids()).toEqual(["s"]);
     expect(h.timers.size).toBe(0);
-    refused(h.runtime.dispatch({ type: "stop" }), "not-busy");
   });
   it("kills at the stop deadline even when kill hangs and ignores late settlement", async () => {
     const h = setup();
@@ -731,6 +632,7 @@ describe("SessionRuntime", () => {
         lastEnding,
         failure,
         queue,
+        heldIds,
         queuePaused,
       } = snapshot;
       expect(h.persist.mock.calls.at(-1)?.[0]).toEqual({
@@ -740,6 +642,7 @@ describe("SessionRuntime", () => {
         lastEnding,
         failure,
         queue: [...queue],
+        heldIds: [...heldIds],
         queuePaused,
       });
     });
@@ -784,11 +687,14 @@ describe("SessionRuntime", () => {
     await h.runtime.dispose();
     await h.runtime.dispose();
     expect(h.port.cancel).toHaveBeenCalledTimes(1);
-    expect(h.timers.size).toBe(0);
+    // The stop's own timer is gone; only the dispose kill fallback remains.
+    expect(h.timers.size).toBe(1);
     refused(h.send("later"), "disposed");
     h.turns[0].sink.accepted();
     h.turns[0].resolve({ status: "completed" });
     await flush();
+    h.advance(STOP_KILL_AFTER_MS);
+    expect(h.port.kill).not.toHaveBeenCalled();
     expect(listener).not.toHaveBeenCalled();
     const other = setup();
     other.send("a");

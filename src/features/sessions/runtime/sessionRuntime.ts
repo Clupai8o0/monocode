@@ -22,12 +22,23 @@ type LiveTurn = {
   accepted: boolean;
   stopping: boolean;
   limited: boolean;
+  /** The port's `start()` has settled (set even after dispose). */
+  ended: boolean;
   resetsAt?: number;
   timer?: unknown;
 };
 
 function detail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Runs an owner hook; a throw is reported, never allowed to strand a change. */
+function guarded(what: string, hook: () => void): void {
+  try {
+    hook();
+  } catch (error) {
+    console.error(`[runtime] ${what} failed:`, error);
+  }
 }
 
 /** Own the data as well as its containers; consumers cannot mutate snapshots. */
@@ -41,6 +52,10 @@ function immutable<T>(value: T): T {
   const copy = structuredClone(value);
   freeze(copy);
   return copy;
+}
+
+function reportKill(error: unknown): void {
+  console.error("[runtime] kill after dispose failed:", error);
 }
 
 export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
@@ -63,6 +78,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let disposed = false;
   let disposal: Promise<void> | undefined;
   let active: LiveTurn | undefined;
+  const restoredQueue = deps.restore?.queue ?? [];
   let state: RuntimeSnapshot = immutable({
     sessionId: deps.sessionId,
     revision: 0,
@@ -70,8 +86,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     turn: deps.restore?.turn,
     lastEnding: deps.restore?.lastEnding,
     failure: deps.restore?.failure,
-    queue: deps.restore?.queue ?? [],
-    queuePaused: deps.restore?.queuePaused ?? false,
+    queue: restoredQueue,
+    // Older saves only have the flag: it held the whole queue.
+    heldIds:
+      deps.restore?.heldIds ??
+      (deps.restore?.queuePaused ? restoredQueue.map((m) => m.id) : []),
+    queuePaused: false,
     pendingSteers: [],
     steeringIds: [],
     requests: [],
@@ -93,31 +113,27 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       to: patch.phase ?? state.phase,
       reason,
     };
+    const next = { ...state, ...patch };
+    // Hold marks live only as long as their message waits.
+    const waiting = new Set(
+      [...next.queue, ...next.pendingSteers].map((m) => m.id),
+    );
+    const heldIds = [...new Set(next.heldIds)].filter((id) => waiting.has(id));
+    const held = new Set(heldIds);
     state = immutable({
-      ...state,
-      ...patch,
+      ...next,
+      heldIds,
+      queuePaused: next.queue.some((m) => held.has(m.id)),
       revision,
       log: [...state.log, entry].slice(-RUNTIME_LOG_LIMIT),
     });
     const published = state;
     notifications.push(published);
-    const { sessionId, phase, turn, lastEnding, failure, queue, queuePaused } =
-      published;
     const nested = notifying;
     notifying = true;
     try {
-      deps.persist?.(
-        structuredClone({
-          sessionId,
-          phase,
-          turn,
-          lastEnding,
-          failure,
-          queue: [...queue],
-          queuePaused,
-        } satisfies PersistedRuntime),
-      );
-      deps.log?.({ ...entry, sessionId: deps.sessionId });
+      guarded("persist", () => deps.persist?.(persisted(published)));
+      guarded("log", () => deps.log?.({ ...entry, sessionId: deps.sessionId }));
       effect?.();
       if (!nested) {
         while (notifications.length && !disposed) {
@@ -131,6 +147,39 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     } finally {
       if (!nested) notifying = false;
     }
+  }
+
+  /** What a quit keeps. Steers not yet confirmed are saved at the front, so a
+   * quit never loses one (restore holds them for the user to resend). */
+  function persisted(snapshot: RuntimeSnapshot): PersistedRuntime {
+    const { sessionId, phase, turn, lastEnding, failure, heldIds } = snapshot;
+    const unconfirmed = [...steering.values(), ...snapshot.pendingSteers];
+    const ids = new Set(unconfirmed.map((m) => m.id));
+    return structuredClone({
+      sessionId,
+      phase,
+      turn,
+      lastEnding,
+      failure,
+      queue: [
+        ...unconfirmed,
+        ...snapshot.queue.filter((m) => !ids.has(m.id)),
+      ],
+      heldIds: [...heldIds],
+      queuePaused: snapshot.queuePaused,
+    });
+  }
+
+  function isHeld(message: QueuedMessage): boolean {
+    return state.heldIds.includes(message.id);
+  }
+
+  /** A new follow-up waits before held messages: those wait for Resume. */
+  function enqueue(message: QueuedMessage): QueuedMessage[] {
+    const queue = [...state.queue];
+    const at = queue.findIndex(isHeld);
+    queue.splice(at < 0 ? queue.length : at, 0, message);
+    return queue;
   }
 
   function live(turn: LiveTurn): boolean {
@@ -158,18 +207,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
+  /** Starts the first message that is not held, unless it is being edited. */
   function pump(): void {
-    if (
-      disposed ||
-      active ||
-      steering.size ||
-      state.queuePaused ||
-      !state.queue.length ||
-      state.queue[0].id === state.editingId
-    )
-      return;
-    const [head, ...queue] = state.queue;
-    begin(head, "queue head", queue);
+    if (disposed || active || steering.size) return;
+    const head = state.queue.find((m) => !isHeld(m));
+    if (!head || head.id === state.editingId) return;
+    begin(
+      head,
+      "queue head",
+      state.queue.filter((m) => m !== head),
+    );
   }
 
   function failureFor(turn: LiveTurn, error: string): RuntimeFailure {
@@ -210,11 +257,26 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       frontOrder.set(message.id, pendingOrder.get(message.id)!);
       pendingOrder.delete(message.id);
     }
-    const queue = prepend(state.pendingSteers);
     const failure =
       !turn.stopping && result.status === "failed"
         ? failureFor(turn, result.error)
         : undefined;
+    // A failure holds everything that waited for the failed turn; a stop
+    // already held the queue when it was pressed. Steers that never reached
+    // the turn are held in both cases. Later sends stay free and go first.
+    const heldIds = [
+      ...state.heldIds,
+      ...(failure || turn.stopping
+        ? state.pendingSteers.map((m) => m.id)
+        : []),
+      ...(failure ? state.queue.map((m) => m.id) : []),
+    ];
+    const held = new Set(heldIds);
+    const prepended = prepend(state.pendingSteers);
+    const queue = [
+      ...prepended.filter((m) => !held.has(m.id)),
+      ...prepended.filter((m) => held.has(m.id)),
+    ];
     const status =
       turn.stopping || result.status === "interrupted"
         ? "stopped"
@@ -225,10 +287,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       {
         phase: failure ? "failed" : "idle",
         queue,
-        queuePaused:
-          failure || (turn.stopping && queue.length > 0)
-            ? true
-            : state.queuePaused,
+        heldIds,
         pendingSteers: [],
         requests: [],
         failure,
@@ -256,7 +315,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         patch.queue = prepend([
           { ...message, ...(missed ? {} : { error: detail(error.value) }) },
         ]);
-        if (!missed || turn.stopping) patch.queuePaused = true;
+        // A steer that missed a running turn runs next; one cut off by Stop,
+        // or refused with an error, waits for the user.
+        if (!missed || turn.stopping)
+          patch.heldIds = [...state.heldIds, message.id];
         reason = missed
           ? "steer missed turn: queued at front"
           : `steer failed: ${detail(error.value)}`;
@@ -386,9 +448,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       accepted: false,
       stopping: false,
       limited: false,
+      ended: false,
     };
     active = turn;
     frontOrder.delete(request.id);
+    // Answers are checked against the live turn; older history is never read.
+    for (const [key, entry] of requestHistory)
+      if (entry.seq < turn.seq - 1) requestHistory.delete(key);
     change(
       {
         phase: "starting",
@@ -408,11 +474,17 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
               event: (e) => event(turn, e),
             })
             .then(
-              (result) => settle(turn, result),
-              (error: unknown) =>
-                settle(turn, { status: "failed", error: detail(error) }),
+              (result) => {
+                turn.ended = true;
+                settle(turn, result);
+              },
+              (error: unknown) => {
+                turn.ended = true;
+                settle(turn, { status: "failed", error: detail(error) });
+              },
             );
         } catch (error) {
+          turn.ended = true;
           settle(turn, { status: "failed", error: detail(error) });
         }
       },
@@ -436,9 +508,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           );
           if (active?.accepted) flushSteers(active);
         } else steer(active, owned, rank);
-      } else change({ queue: [...state.queue, owned] }, "message queued");
-    } else if (!state.queuePaused && (steering.size || state.queue.length)) {
-      change({ queue: [...state.queue, owned] }, "message queued");
+      } else change({ queue: enqueue(owned) }, "message queued");
+    } else if (steering.size || state.queue.some((m) => !isHeld(m))) {
+      // Free messages wait their turn; a held queue never blocks a send.
+      change({ queue: enqueue(owned) }, "message queued");
       pump();
     } else begin(owned, "send");
   }
@@ -449,7 +522,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     const kind = command.type === "approve" ? "approval" : "question";
     const history = requestHistory.get(`${kind}:${command.requestId}`);
     if (!history) return "unknown-request";
-    if (!active || history.seq !== active.seq) return "stale-request";
+    // A stopping turn's requests were cancelled with it.
+    if (!active || history.seq !== active.seq || active.stopping)
+      return "stale-request";
     if (history.answered) return "already-answered";
     history.answered = true;
     const requests = state.requests.map((r): PendingRequest =>
@@ -488,7 +563,18 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         if (!turn) return "not-busy";
         if (turn.stopping) break;
         turn.stopping = true;
-        change({ phase: "stopping" }, "stop requested");
+        // Stop holds what waits now; anything sent while stopping runs next.
+        change(
+          {
+            phase: "stopping",
+            heldIds: [
+              ...state.heldIds,
+              ...state.queue.map((m) => m.id),
+              ...state.pendingSteers.map((m) => m.id),
+            ],
+          },
+          "stop requested",
+        );
         turn.timer = setTimer(() => {
           if (!live(turn)) return;
           try {
@@ -521,10 +607,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       case "answer":
         return answer(command);
       case "queue.pause":
-        change({ queuePaused: true }, "queue paused");
+        change(
+          { heldIds: state.queue.map((m) => m.id) },
+          "queue paused",
+        );
         break;
       case "queue.resume":
-        change({ queuePaused: false }, "queue resumed");
+        change({ heldIds: [] }, "queue resumed");
         pump();
         break;
       case "queue.editing":
@@ -582,10 +671,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       {
         phase: "interrupted",
         lastEnding: { status: "interrupted", at: now(), reason: "app-quit" },
-        queuePaused: true,
+        heldIds: state.queue.map((m) => m.id),
       },
       "restored after quit",
     );
+  } else if (state.heldIds.length) {
+    // Normalise the restored hold marks and the derived pause flag.
+    change({}, "restored held queue");
   }
 
   return {
@@ -611,10 +703,23 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       const turn = active;
       active = undefined;
       if (turn?.timer !== undefined) clearTimer(turn.timer);
-      disposal =
-        turn && !turn.stopping
-          ? Promise.resolve().then(() => deps.port.cancel())
-          : Promise.resolve();
+      // A stop already asked; otherwise ask now. Either way the child is
+      // killed if the turn has not ended in time, so a hung provider never
+      // blocks the session's next runtime.
+      if (turn)
+        setTimer(() => {
+          if (turn.ended) return;
+          try {
+            void deps.port.kill().catch(reportKill);
+          } catch (error) {
+            reportKill(error);
+          }
+        }, STOP_KILL_AFTER_MS);
+      disposal = !turn
+        ? Promise.resolve()
+        : Promise.resolve().then(() =>
+            turn.stopping ? undefined : deps.port.cancel(),
+          );
       return disposal;
     },
   };

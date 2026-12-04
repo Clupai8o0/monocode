@@ -57,9 +57,11 @@ const {
   respondCodexQuestion,
   rewindCodexLastTurn,
   sendCodexTurn,
+  steerCodexTurn,
   stopCodexSession,
   __codexTestReset,
 } = await import("./codex");
+const { TurnNotReadyError } = await import("../../core/types");
 import type { HarnessEvent, SendTurnInput } from "../../core/types";
 import {
   newSession,
@@ -222,6 +224,115 @@ describe("codex live turn sequence", () => {
     });
     notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
     await next;
+  });
+
+  it.each([
+    ["no active turn to steer", true],
+    ["expected active turn id `turn_1` but found `turn_2`", true],
+    ["Try again", false],
+  ])(
+    "classes a steer refused with %j before turn/completed (miss=%s)",
+    async (text, missed) => {
+      const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+      const steering = steerCodexTurn({
+        sessionId: "codex-live",
+        cwd: "/repo",
+        model: "codex:gpt-5.4",
+        text: "late follow-up",
+        attachments: [],
+      });
+      await waitFor(
+        () => parse().some((m) => m.method === "turn/steer"),
+        "turn/steer",
+      );
+      const steer = parse().find((m) => m.method === "turn/steer")!;
+      onLine!(
+        JSON.stringify({ id: steer.id, error: { code: -32600, message: text } }),
+      );
+      const error = await steering.then(
+        () => undefined,
+        (value: unknown) => value,
+      );
+      expect(error instanceof TurnNotReadyError).toBe(missed);
+      expect(error).toBeInstanceOf(Error);
+      notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+      await first.turn;
+    },
+  );
+
+  it("does not mark a next turn with the old id when a steer reply comes late", async () => {
+    const first = await startTurn("codex-live", { onTurnResult: vi.fn() });
+    const steering = steerCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      text: "follow-up",
+      attachments: [],
+    });
+    await waitFor(
+      () => parse().some((m) => m.method === "turn/steer"),
+      "turn/steer",
+    );
+    const steer = parse().find((m) => m.method === "turn/steer")!;
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await first.turn;
+    const nextEvents: HarnessEvent[] = [];
+    const next = sendCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      runtimeMode: "supervised",
+      text: "next",
+      onEvent: (event) => nextEvents.push(event),
+    });
+    await waitFor(
+      () => parse().filter((m) => m.method === "turn/start").length === 2,
+      "next turn start",
+    );
+    reply(steer.id as number, {});
+    await steering;
+    expect(nextEvents).not.toContainEqual({
+      type: "turn.started",
+      providerTurnId: "turn_1",
+    });
+    reply(parse().filter((m) => m.method === "turn/start")[1].id as number, {
+      turn: { id: "turn_2" },
+    });
+    notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+    await next;
+  });
+
+  it("forgets a cancel that came with no child and no start in flight", async () => {
+    await cancelCodexTurn("codex-live");
+    const { turn } = await startTurn("codex-live");
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+  });
+
+  it("still cancels a turn whose cold start is in flight", async () => {
+    const turn = sendCodexTurn({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      model: "codex:gpt-5.4",
+      runtimeMode: "supervised",
+      text: "cancel me",
+      onEvent: () => {},
+    });
+    await waitFor(
+      () => parse().some((m) => m.method === "initialize"),
+      "initialize",
+    );
+    await cancelCodexTurn("codex-live");
+    reply(parse().find((m) => m.method === "initialize")!.id as number, {});
+    await waitFor(
+      () => parse().some((m) => m.method === "thread/start"),
+      "thread/start",
+    );
+    reply(parse().find((m) => m.method === "thread/start")!.id as number, {
+      thread: { id: "thr_1" },
+    });
+    await turn;
+    expect(parse().some((m) => m.method === "turn/start")).toBe(false);
   });
 
   it("settles a cancelled pending start on its terminal frame before the interrupt acknowledgement", async () => {

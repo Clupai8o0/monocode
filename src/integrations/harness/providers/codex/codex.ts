@@ -150,6 +150,30 @@ type Resume = {
 const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
 const cancelledThreads = new Set<string>();
+/** Sessions with a cold start in flight. A cancel with no live child is only
+ * remembered for them; otherwise it would swallow a later, unrelated turn. */
+const startingThreads = new Map<string, number>();
+
+/** `ensureLive` for a turn: tracks the cold start, and drops a cancel flag
+ * left for a start that failed. */
+async function startLive(input: HarnessSessionInput): Promise<Live> {
+  const id = input.sessionId;
+  startingThreads.set(id, (startingThreads.get(id) ?? 0) + 1);
+  try {
+    return await ensureLive(input);
+  } catch (error) {
+    cancelledThreads.delete(id);
+    throw error;
+  } finally {
+    const left = (startingThreads.get(id) ?? 1) - 1;
+    if (left > 0) startingThreads.set(id, left);
+    else startingThreads.delete(id);
+  }
+}
+
+/** Codex's own words when a steer finds no matching running turn. */
+const STEER_MISSED =
+  /no active turn|expected active turn id|no_active_turn|expected_turn_mismatch/i;
 
 let resolveCodexBinaryImpl: () => Promise<{ path: string }> =
   resolveCodexBinary;
@@ -162,13 +186,7 @@ export function setCodexBinaryResolver(
 }
 
 export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
-  try {
-    live = await ensureLive(input);
-  } catch (error) {
-    cancelledThreads.delete(input.sessionId);
-    throw error;
-  }
+  const live = await startLive(input);
   if (cancelledThreads.delete(input.sessionId) || input.signal?.aborted) return;
 
   live.onEvent = input.onEvent;
@@ -196,13 +214,7 @@ export async function compactCodexContext(
   if (input.ephemeral && !hasLiveCodexSession(input.sessionId, true)) {
     throw new Error("Send a message before compacting this chat");
   }
-  let live: Live;
-  try {
-    live = await ensureLive(input);
-  } catch (error) {
-    cancelledThreads.delete(input.sessionId);
-    throw error;
-  }
+  const live = await startLive(input);
   if (cancelledThreads.delete(input.sessionId)) return;
 
   live.onEvent = input.onEvent;
@@ -228,13 +240,7 @@ export async function rewindCodexLastTurn(
   if (input.ephemeral && !hasLiveCodexSession(input.sessionId, true)) {
     return { submitted: false };
   }
-  let live: Live;
-  try {
-    live = await ensureLive(input);
-  } catch (error) {
-    cancelledThreads.delete(input.sessionId);
-    throw error;
-  }
+  const live = await startLive(input);
   if (cancelledThreads.delete(input.sessionId)) return { submitted: false };
 
   live.onEvent = input.onEvent;
@@ -302,16 +308,25 @@ export async function steerCodexTurn(input: SteerTurnInput): Promise<void> {
     return;
   }
 
+  const onEvent = live.onEvent;
   try {
     await live.rpc.request("turn/steer", params);
   } catch (error) {
-    if (live.activeTurnId !== turnId)
+    // Codex may refuse before its turn-completed notification arrives (or
+    // while that notification waits behind other work): still a miss.
+    if (
+      live.activeTurnId !== turnId ||
+      STEER_MISSED.test(error instanceof Error ? error.message : String(error))
+    )
       throw new TurnNotReadyError(
         "The Codex turn ended before the follow-up arrived",
       );
     throw error;
   }
-  live.onEvent({ type: "turn.started", providerTurnId: turnId });
+  // Only while the same turn still runs for the same owner: a next turn that
+  // already took over must not be marked with this turn's id.
+  if (live.activeTurnId === turnId && live.onEvent === onEvent)
+    onEvent({ type: "turn.started", providerTurnId: turnId });
 }
 
 export function respondCodexApproval(
@@ -418,7 +433,7 @@ function showNextQuestion(live: Live): void {
 export async function cancelCodexTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   if (!live) {
-    cancelledThreads.add(sessionId);
+    if (startingThreads.has(sessionId)) cancelledThreads.add(sessionId);
     return;
   }
   if (!live.turnDone && !live.activeTurnId) return;
@@ -1679,6 +1694,7 @@ export function __codexTestReset(): void {
   liveByThread.clear();
   resumeByThread.clear();
   cancelledThreads.clear();
+  startingThreads.clear();
 }
 
 export function __codexTestResumeMap(): Map<string, Resume> {

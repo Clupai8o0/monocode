@@ -77,6 +77,12 @@ export function createRegistryTurnPort(
         if (terminal) return terminal;
         if (error !== undefined || limited)
           return { status: "failed", error: error ?? "Usage limit reached" };
+        // Returning without ever taking the turn is not a completed turn.
+        if (!turn.accepted)
+          return {
+            status: "failed",
+            error: "The turn ended before the provider accepted it",
+          };
         return { status: "completed" };
       } finally {
         if (current === turn) current = undefined;
