@@ -117,3 +117,35 @@ it("reads text, in, selector and gone targets", () => {
     }),
   ).toThrow(/gone must be a boolean/);
 });
+
+describe("activity step", () => {
+  it("parses name and a positive window", () => {
+    const script = parseSmokeScript({
+      name: "idle",
+      steps: [{ do: "activity", name: "idle", ms: 1000 }],
+    });
+    expect(script.steps[0]).toEqual({ do: "activity", name: "idle", ms: 1000 });
+  });
+
+  it("rejects a zero window and use as a measure action", () => {
+    expect(() =>
+      parseSmokeScript({
+        name: "x",
+        steps: [{ do: "activity", name: "i", ms: 0 }],
+      }),
+    ).toThrow(/ms must be a positive number/);
+    expect(() =>
+      parseSmokeScript({
+        name: "x",
+        steps: [
+          {
+            do: "measure",
+            name: "m",
+            text: "a",
+            action: { do: "activity", name: "i", ms: 10 },
+          },
+        ],
+      }),
+    ).toThrow();
+  });
+});

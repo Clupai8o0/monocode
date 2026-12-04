@@ -19,6 +19,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "rss",
   "measure",
   "lag",
+  "activity",
   "quit",
 ]);
 
@@ -32,6 +33,7 @@ const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
 const FORBIDDEN_MEASURE_ACTIONS = new Set([
   "measure",
   "lag",
+  "activity",
   "quit",
   "wait",
   "snapshot",
@@ -247,6 +249,19 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         action: parseMeasureAction(record.action, index),
         gone: optionalBoolean(record.gone, "gone", index),
         timeout: optionalTimeout(record.timeout, index),
+      };
+    case "activity":
+      if (
+        typeof record.ms !== "number" ||
+        !Number.isFinite(record.ms) ||
+        record.ms <= 0
+      ) {
+        throw new Error(`step ${index}: ms must be a positive number`);
+      }
+      return {
+        do: "activity",
+        name: requireString(record.name, "name", index),
+        ms: record.ms,
       };
     case "lag": {
       if (

@@ -1,6 +1,6 @@
 {
   "name": "power-idle",
-  "timeoutMs": 200000,
+  "timeoutMs": "{{timeoutMs}}",
   "seed": {
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
@@ -19,7 +19,9 @@
     { "do": "wait", "ms": 4000 },
     { "do": "mark", "name": "idle-start" },
     { "do": "snapshot", "name": "01-idle" },
-    { "do": "wait", "ms": 95000 },
+    { "do": "wait", "ms": 3000 },
+    { "do": "activity", "name": "idle", "ms": "{{activityMs}}" },
+    { "do": "wait", "ms": 30000 },
     { "do": "rss", "name": "idle" },
     { "do": "quit" }
   ]

@@ -13,6 +13,7 @@ import {
   type NowFn,
   type SleepFn,
 } from "./poll";
+import { sampleActivity } from "./activity";
 import type { ScreenTarget, SmokeStep } from "./types";
 import { stepTimeout } from "./validate";
 
@@ -215,6 +216,18 @@ export async function runSmokeStep(
           ms: ctx.now() - started,
           mark: { name: step.name, ms: ctx.now() - ctx.launchedAtMs },
         };
+      case "activity": {
+        const sample = await sampleActivity(step.ms);
+        return {
+          ok: true,
+          ms: ctx.now() - started,
+          timings: {
+            [`${step.name}-frames`]: sample.frames,
+            [`${step.name}-timers`]: sample.timers,
+            [`${step.name}-animations`]: sample.animations,
+          },
+        };
+      }
       case "rss": {
         const bytes = await ctx.invoke("smoke_rss");
         if (typeof bytes !== "number" || !Number.isFinite(bytes)) {

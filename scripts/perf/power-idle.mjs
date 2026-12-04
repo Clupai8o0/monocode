@@ -3,7 +3,7 @@
 //
 //   node scripts/perf/power-idle.mjs --mode never|always|follow [--seconds 60] [--out DIR]
 //
-// Runs tests/smoke/power-idle.json (a chat that finished a turn, then idle) with
+// Runs scripts/perf/power-idle.template.json (a chat that finished a turn, then idle) with
 // `monocode.powerMode` seeded, waits for its idle snapshot, then samples the app
 // and the WebKit processes it started with `top` (CPU % and context switches
 // per second, the wakeup count) and `ps` (CPU time used). Needs a built smoke bundle (`--no-build`).
@@ -46,9 +46,20 @@ const cpuSeconds = (pid) => {
   return parts.reduce((total, part) => total * 60 + part, 0);
 };
 
-const template = readFileSync(join(repo, "tests/smoke/power-idle.json"), "utf8");
+const template = readFileSync(join(repo, "scripts/perf/power-idle.template.json"), "utf8");
 const scriptPath = join(outDir, "power-idle.input.json");
-writeFileSync(scriptPath, template.replaceAll("{{powerMode}}", mode));
+// After the snapshot the app waits 3 s, counts its own work for the sample
+// window (the same 3 s settle as top below), then idles 30 s more so it is
+// still running when top's second sample lands.
+const activityMs = seconds * 1000;
+const idleWaitMs = 3000 + activityMs + 30_000;
+writeFileSync(
+  scriptPath,
+  template
+    .replaceAll("{{powerMode}}", mode)
+    .replaceAll('"{{activityMs}}"', String(activityMs))
+    .replaceAll('"{{timeoutMs}}"', String(idleWaitMs + 105_000)),
+);
 
 const before = webkitPids();
 const { executable } = smokeAppPaths(repo);
@@ -91,7 +102,13 @@ const samples = top.split(/\n(?=PID\s)/).slice(1).map((block) => {
   }
   return rows;
 });
-const [first, second] = [samples.at(-2) ?? new Map(), samples.at(-1) ?? new Map()];
+if (samples.length < 2 || !samples.every((rows) => rows.has(appPid))) {
+  console.error("power-idle: top did not return two samples for the app");
+  process.exitCode = 1;
+  await finished;
+  process.exit(1);
+}
+const [first, second] = samples.slice(-2);
 const processes = [...second.entries()].map(([pid, cols]) => {
   const used = endCpu.get(pid) - startCpu.get(pid);
   const count = (row) => Number(String(row?.at(-1) ?? "").replace(/\+$/, ""));
@@ -115,6 +132,21 @@ const summary = {
   wakeupsPerSec: total("wakeupsPerSec"),
   processes,
 };
+const exitCode = await finished;
+// Frames, timer fires and running animations the page itself counted. They do
+// not move with machine load, unlike CPU and context switches.
+const resultPath = join(outDir, "result.json");
+const timings = existsSync(resultPath)
+  ? JSON.parse(readFileSync(resultPath, "utf8")).timings ?? {}
+  : {};
+summary.page = {
+  framesPerSec: (timings["idle-frames"] ?? NaN) / seconds,
+  timerFiresPerSec: (timings["idle-timers"] ?? NaN) / seconds,
+  runningAnimations: timings["idle-animations"] ?? null,
+};
 writeFileSync(join(outDir, "power-idle.json"), JSON.stringify(summary, null, 2));
 console.log(JSON.stringify(summary, null, 2));
-await finished;
+if (exitCode !== 0 || !Number.isFinite(summary.page.framesPerSec)) {
+  console.error("power-idle: smoke run failed or recorded no page counts");
+  process.exit(1);
+}

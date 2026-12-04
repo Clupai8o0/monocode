@@ -47,6 +47,8 @@ export type SmokeStep =
       timeout?: number;
     } & ScreenTarget)
   | { do: "lag"; name: string; ms: number }
+  /** Counts frames, timer fires and running animations over `ms` (idle work). */
+  | { do: "activity"; name: string; ms: number }
   /** `save`: persist like a confirmed app quit first (quit-and-reopen tests). */
   | { do: "quit"; save?: boolean };
 
