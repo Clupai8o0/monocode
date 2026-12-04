@@ -114,50 +114,44 @@ export function owningRuntime(sessionId: string, eligible: boolean): SessionRunt
   return eligible || BUSY_PHASES.has(runtime.snapshot().phase) ? runtime : undefined;
 }
 
-/** What a moved chat's old runtime has already handed over or had in flight. */
-export type MovedRuntimeTrack = { moved: Set<string>; steered: Set<string> };
-
 /**
- * A chat that moved to another provider takes over from its old runtime once
- * that runtime's own turn is over: queued follow-ups join the chat's queue,
- * held until the user sends them, each once. Follow-ups still on their way to
- * the old turn keep the runtime (`done` false); one that misses comes back
- * here on a later call. While the switch is picked but not yet sent, the old
- * turn's busy state is still on the chat and is cleared here.
+ * What a chat that moved to another provider takes from its old runtime once
+ * that runtime's own turn is over: what a quit would keep (`left`: follow-ups
+ * not yet confirmed first, then the queue), all held until the user sends it,
+ * since one still on its way may have reached the old turn. While the switch
+ * is picked but not yet sent (`outgoing`), the chat still shows the old turn
+ * and its queue; both are replaced here. Later, the chat's queue is the new
+ * provider's, and what is left is added behind it.
  */
 export function takeOverMovedQueue(
   session: Session,
-  snapshot: RuntimeSnapshot,
-  track: MovedRuntimeTrack,
-  switchPending: boolean,
-): { session: Session; done: boolean } {
-  const fresh = snapshot.queue.filter((m) => !track.moved.has(m.id));
-  for (const m of fresh) track.moved.add(m.id);
-  for (const id of snapshot.steeringIds) track.steered.add(id);
-  const done = snapshot.steeringIds.length === 0;
-  const patch: Partial<Session> = {};
-  if (switchPending) {
-    patch.busy = false;
-    patch.turnReady = false;
-  }
+  left: readonly QueuedMessage[],
+  outgoing: boolean,
+): Session {
+  const leftIds = new Set(left.map((m) => m.id));
+  const have = session.queuedMessages ?? [];
+  const haveIds = new Set(have.map((m) => m.id));
+  const queue = outgoing ? [...left] : [...have, ...left.filter((m) => !haveIds.has(m.id))];
   const sending = session.sendingQueuedMessageId;
-  if (switchPending || (sending !== undefined && track.steered.has(sending))) {
-    patch.sendingQueuedMessageId = done ? undefined : snapshot.steeringIds[0];
-  }
-  if (fresh.length) {
-    const have = session.queuedMessages ?? [];
-    const freshIds = new Set(fresh.map((m) => m.id));
-    const haveIds = new Set(have.map((m) => m.id));
-    patch.queuedMessages = switchPending
-      ? [...fresh, ...have.filter((m) => !freshIds.has(m.id))]
-      : [...have, ...fresh.filter((m) => !haveIds.has(m.id))];
-    patch.queueStatus = "paused";
-    patch.editingQueuedMessageId = undefined;
-  }
-  const changed = (Object.keys(patch) as (keyof Session)[]).some(
-    (key) => session[key] !== patch[key],
+  const patch: Partial<Session> = {
+    ...(outgoing ? { busy: false, turnReady: false } : {}),
+    ...(sending !== undefined && (outgoing || leftIds.has(sending))
+      ? { sendingQueuedMessageId: undefined }
+      : {}),
+    ...(outgoing || left.length
+      ? {
+          queuedMessages: queue.length ? queue : undefined,
+          queueStatus: queue.length ? (left.length ? "paused" : session.queueStatus) : undefined,
+          editingQueuedMessageId: undefined,
+        }
+      : {}),
+  };
+  const changed = (Object.keys(patch) as (keyof Session)[]).some((key) =>
+    key === "queuedMessages"
+      ? !sameQueue(session.queuedMessages, queue)
+      : session[key] !== patch[key],
   );
-  return { session: changed ? { ...session, ...patch } : session, done };
+  return changed ? { ...session, ...patch } : session;
 }
 
 type RetryableOptions = {

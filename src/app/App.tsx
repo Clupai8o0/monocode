@@ -550,7 +550,6 @@ import {
   takeOverMovedQueue,
   usesSessionRuntime,
   type AppTurnHooks,
-  type MovedRuntimeTrack,
 } from "../features/sessions/runtime/appRuntimes";
 import {
   TurnNotReadyError,
@@ -11090,35 +11089,37 @@ function Workspace({
   }, [sessions, runtimeHooks]);
 
   // A chat that moved to another provider takes over from its old runtime
-  // once that runtime's own turn is over (`takeOverMovedQueue`); the runtime
-  // goes once no follow-up is still on its way to the old turn.
-  const movedRuntimes = useRef(new Map<string, MovedRuntimeTrack>());
+  // once that runtime's own turn is over (`takeOverMovedQueue`), and the
+  // runtime goes: Stop, answers and the queue belong to the new provider.
+  const releasedRuntimes = useRef(new WeakSet<object>());
   const releaseMovedRuntime = useCallback((sessionId: string) => {
     const runtime = runtimeFor(sessionId);
     const current = sessionsRef.current.find((s) => s.id === sessionId);
-    if (!runtime || !current || chatRuntime(sessionId, current)) return;
-    const track = movedRuntimes.current.get(sessionId) ?? {
-      moved: new Set<string>(),
-      steered: new Set<string>(),
-    };
+    if (
+      !runtime ||
+      !current ||
+      chatRuntime(sessionId, current) ||
+      releasedRuntimes.current.has(runtime)
+    )
+      return;
+    releasedRuntimes.current.add(runtime);
+    // What a quit would keep: saved synchronously after every change.
+    const left =
+      loadRuntimeState(sessionId)?.queue ?? runtime.snapshot().queue;
     // Only a switch away from this runtime's provider still shows its turn;
     // a later switch away from the provider the chat moved to does not.
     const pending = pendingComposerSwitch(current);
-    const { session: updated, done } = takeOverMovedQueue(
+    const updated = takeOverMovedQueue(
       current,
-      runtime.snapshot(),
-      track,
+      left,
       !!pending && usesSessionRuntime({ harness: pending.from }, false),
     );
-    movedRuntimes.current.set(sessionId, track);
     // Dropped once this change has reached every listener: a switch that
     // stopped this turn is waiting on `runtimeIdle` for the same change.
-    if (done)
-      queueMicrotask(() => {
-        if (runtimeFor(sessionId) !== runtime) return;
-        movedRuntimes.current.delete(sessionId);
+    queueMicrotask(() => {
+      if (runtimeFor(sessionId) === runtime)
         void disposeRuntime(sessionId, true);
-      });
+    });
     if (updated === current) return;
     const next = sessionsRef.current.map((s) =>
       s.id === sessionId ? updated : s,

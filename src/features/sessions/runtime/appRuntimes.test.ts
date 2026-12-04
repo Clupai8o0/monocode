@@ -302,44 +302,38 @@ describe("retryOptions", () => {
 });
 
 describe("takeOverMovedQueue", () => {
-  const snap = (queue: QueuedMessage[], steeringIds: string[] = []) =>
-    ({ queue, steeringIds }) as unknown as RuntimeSnapshot;
-  const track = () => ({ moved: new Set<string>(), steered: new Set<string>() });
-
-  it("ends the old turn and holds its queue when the switch is not sent yet", () => {
-    const session = codexSession({ busy: true, turnReady: true, queuedMessages: [message("q1")] });
-    const { session: next, done } = takeOverMovedQueue(session, snap([message("q1")]), track(), true);
-    expect(done).toBe(true);
+  it("ends the old turn and holds what it left, follow-ups on their way first", () => {
+    const session = codexSession({
+      busy: true,
+      turnReady: true,
+      queuedMessages: [message("q1")],
+      sendingQueuedMessageId: "s",
+    });
+    const next = takeOverMovedQueue(session, [message("s"), message("q1")], true);
     expect(next).toMatchObject({ busy: false, turnReady: false, queueStatus: "paused" });
-    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["q1"]);
+    expect(next.sendingQueuedMessageId).toBeUndefined();
+    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
   });
 
-  it("hands each message over once and adds a follow-up that missed the old turn later", () => {
-    const t = track();
-    const session = codexSession({ busy: true, queuedMessages: [message("claude-1")] });
-    // The new provider is running: its busy state is left alone.
-    const first = takeOverMovedQueue(
-      { ...session, sendingQueuedMessageId: "s" },
-      snap([message("q1")], ["s"]),
-      t,
-      false,
-    );
-    expect(first.done).toBe(false);
-    expect(first.session.busy).toBe(true);
-    expect(first.session.queuedMessages?.map((m) => m.id)).toEqual(["claude-1", "q1"]);
-    expect(first.session.sendingQueuedMessageId).toBe("s");
-    // The user sent q1 on the new provider; then the steer misses.
-    const sent = { ...first.session, queuedMessages: [message("claude-1")] };
-    const later = takeOverMovedQueue(sent, snap([message("s"), message("q1")]), t, false);
-    expect(later.done).toBe(true);
-    expect(later.session.queuedMessages?.map((m) => m.id)).toEqual(["claude-1", "s"]);
-    expect(later.session.sendingQueuedMessageId).toBeUndefined();
-    expect(later.session.busy).toBe(true);
+  it("clears the old turn's queue when it left nothing", () => {
+    const session = codexSession({ busy: true, queuedMessages: [message("sent")], queueStatus: "active" });
+    const next = takeOverMovedQueue(session, [], true);
+    expect(next.busy).toBe(false);
+    expect(next.queuedMessages).toBeUndefined();
+    expect(next.queueStatus).toBeUndefined();
   });
 
-  it("leaves the new provider's sending marker alone", () => {
-    const session = codexSession({ sendingQueuedMessageId: "claude-steer" });
-    const { session: next } = takeOverMovedQueue(session, snap([]), track(), false);
-    expect(next).toBe(session);
+  it("adds behind the new provider's queue and leaves its turn alone", () => {
+    const session = codexSession({
+      busy: true,
+      queuedMessages: [message("new-1")],
+      sendingQueuedMessageId: "new-steer",
+    });
+    const next = takeOverMovedQueue(session, [message("s"), message("new-1")], false);
+    expect(next.busy).toBe(true);
+    expect(next.sendingQueuedMessageId).toBe("new-steer");
+    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["new-1", "s"]);
+    expect(next.queueStatus).toBe("paused");
+    expect(takeOverMovedQueue(session, [], false)).toBe(session);
   });
 });
