@@ -1208,6 +1208,29 @@ describe("codex live turn sequence", () => {
     await turn;
   });
 
+  it("a failed async answer resolves false and can be sent again", async () => {
+    const { events, turn } = await startTurn("codex-live");
+    notifyAsyncQuestion("async_retry");
+    const question = events.find((event) => event.type === "question.asked")!;
+    const answer = { kind: "answered" as const, answers: { q1: ["Remote"] } };
+    const first = respondCodexQuestion("codex-live", question.requestId, answer);
+    const steer = parse().find((message) => message.method === "turn/steer")!;
+    onLine!(
+      JSON.stringify({ id: steer.id, error: { code: -32600, message: "busy" } }),
+    );
+    await expect(first).resolves.toBe(false);
+    expect(events.some((event) => event.type === "question.resolved")).toBe(
+      false,
+    );
+    const second = respondCodexQuestion("codex-live", question.requestId, answer);
+    const steers = parse().filter((message) => message.method === "turn/steer");
+    expect(steers).toHaveLength(2);
+    reply(steers[1].id as number, {});
+    await expect(second).resolves.toBe(true);
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+  });
+
   it("queues async and server-request questions together and ignores repeated snapshots", async () => {
     const { events, turn } = await startTurn("codex-live");
     notifyAsyncQuestion("async_first");

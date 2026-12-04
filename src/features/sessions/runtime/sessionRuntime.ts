@@ -553,14 +553,49 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         : r,
     );
     change({ requests }, `${kind} answered`);
+    const turn = active;
     try {
       if (command.type === "approve")
         deps.port.respondApproval(command.requestId, command.decision);
-      else deps.port.respondQuestion(command.requestId, command.reply);
+      else {
+        const delivered = deps.port.respondQuestion(
+          command.requestId,
+          command.reply,
+        );
+        const reopen = (why: string) =>
+          reopenQuestion(turn, history, command.requestId, why);
+        if (delivered)
+          void delivered.then(
+            (ok) => ok || reopen("not delivered"),
+            (error: unknown) => reopen(detail(error)),
+          );
+      }
     } catch (error) {
       change({}, `${kind} response failed: ${detail(error)}`);
     }
     return undefined;
+  }
+
+  /** An answer that never reached the provider: its turn may take another. */
+  function reopenQuestion(
+    turn: LiveTurn,
+    history: { answered: boolean },
+    requestId: number,
+    why: string,
+  ): void {
+    if (!live(turn) || turn.stopping) return;
+    history.answered = false;
+    const requests = state.requests.map((r): PendingRequest =>
+      r.kind === "question" && r.requestId === requestId
+        ? {
+            kind: r.kind,
+            requestId: r.requestId,
+            turnSeq: r.turnSeq,
+            status: "pending",
+          }
+        : r,
+    );
+    change({ requests }, `question answer failed (${why}); open again`);
   }
 
   function execute(command: RuntimeCommand): RejectReason | undefined {

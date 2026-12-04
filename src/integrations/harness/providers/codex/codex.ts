@@ -259,7 +259,7 @@ export function respondCodexQuestion(
   sessionId: string,
   requestId: number,
   reply: UserQuestionReply,
-): void {
+): void | Promise<boolean> {
   const live = liveByThread.get(sessionId);
   const pending = live?.questions.get(requestId);
   if (!live || !pending || pending.sending) return;
@@ -279,7 +279,9 @@ export function respondCodexQuestion(
   }
   pending.sending = true;
   keepCodexQuestionOpen(sessionId, requestId);
-  void live.rpc
+  // Resolves false when the answer did not get through and the question is
+  // still open, so the user can answer it again.
+  return live.rpc
     .request(
       "turn/steer",
       buildTurnSteerParams({
@@ -290,14 +292,16 @@ export function respondCodexQuestion(
     )
     .then(() => {
       if (live.questions.get(requestId) === pending) pending.resolve(reply);
+      return true;
     })
     .catch((error: unknown) => {
       pending.sending = false;
-      if (live.questions.get(requestId) !== pending) return;
+      if (live.questions.get(requestId) !== pending) return true;
       live.onEvent({
         type: "status",
         text: `Could not send your answer to Codex: ${error instanceof Error ? error.message : String(error)}`,
       });
+      return false;
     });
 }
 

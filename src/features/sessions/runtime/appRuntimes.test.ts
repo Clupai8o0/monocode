@@ -6,6 +6,7 @@ import {
   disposeRuntime,
   ensureRuntime,
   loadRuntimeState,
+  owningRuntime,
   projectRuntime,
   resetRuntimes,
   runtimeFor,
@@ -224,5 +225,24 @@ describe("runtimeNotice", () => {
         },
       }),
     ).toEqual({ text: "Codex hit its usage limit.", retry: true });
+  });
+});
+
+describe("owningRuntime", () => {
+  it("keeps a moved chat's runtime only while its own turn runs", async () => {
+    const h = hooks();
+    const session = codexSession();
+    const runtime = ensureRuntime(session, () => h.value);
+    expect(owningRuntime(session.id, true)).toBe(runtime);
+    expect(owningRuntime(session.id, false)).toBeUndefined();
+    runtime.dispatch({
+      type: "send",
+      message: message("a"),
+    });
+    expect(owningRuntime(session.id, false)).toBe(runtime);
+    h.turns[0].finish({ status: "completed" });
+    await runtimeIdle(runtime);
+    expect(owningRuntime(session.id, false)).toBeUndefined();
+    expect(owningRuntime("missing", true)).toBeUndefined();
   });
 });

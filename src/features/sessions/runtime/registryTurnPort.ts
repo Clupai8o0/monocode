@@ -120,7 +120,7 @@ export function createRegistryTurnPort(
     },
     respondQuestion(requestId, reply) {
       const { harness, sessionId } = config();
-      respondHarnessQuestion(harness, sessionId, requestId, reply);
+      return respondHarnessQuestion(harness, sessionId, requestId, reply);
     },
   };
 }

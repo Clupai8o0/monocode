@@ -319,4 +319,47 @@ describe("SessionRuntime holding (review fixes)", () => {
     expect(idle()).toMatchObject({ heldIds: ["steer", "next"], holdReason: "quit" });
     expect(idle("stopped")).toMatchObject({ heldIds: ["steer", "next"], holdReason: "stopped" });
   });
+
+  it.each([
+    ["resolves false", () => Promise.resolve(false)],
+    ["rejects", () => Promise.reject(new Error("pipe"))],
+  ] as const)(
+    "a question answer that %s is open to answer again",
+    async (_, delivery) => {
+      const h = setup();
+      h.send("a");
+      h.turns[0].sink.accepted();
+      h.turns[0].sink.event({ type: "question.asked", requestId: 7, questions: [] });
+      h.port.respondQuestion.mockImplementationOnce(delivery);
+      const answer = {
+        type: "answer" as const,
+        requestId: 7,
+        reply: { kind: "answered" as const, answers: { color: ["Blue"] } },
+      };
+      expect(h.runtime.dispatch(answer).accepted).toBe(true);
+      expect(h.runtime.snapshot().requests[0].status).toBe("answered");
+      await flush();
+      expect(h.runtime.snapshot().requests[0]).toMatchObject({ status: "pending" });
+      h.port.respondQuestion.mockReturnValueOnce(Promise.resolve(true));
+      expect(h.runtime.dispatch(answer).accepted).toBe(true);
+      await flush();
+      expect(h.runtime.snapshot().requests[0].status).toBe("answered");
+      refused(h.runtime.dispatch(answer), "already-answered");
+      expect(h.port.respondQuestion).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("a failed answer after Stop is not reopened", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.turns[0].sink.event({ type: "question.asked", requestId: 7, questions: [] });
+    let deliver!: (ok: boolean) => void;
+    h.port.respondQuestion.mockReturnValueOnce(new Promise<boolean>((resolve) => (deliver = resolve)));
+    h.runtime.dispatch({ type: "answer", requestId: 7, reply: { kind: "skipped" } });
+    h.runtime.dispatch({ type: "stop" });
+    deliver(false);
+    await flush();
+    expect(h.runtime.snapshot().requests.every((r) => r.status !== "pending")).toBe(true);
+  });
 });

@@ -542,6 +542,7 @@ import {
   disposeRuntime,
   ensureRuntime,
   loadRuntimeState,
+  owningRuntime,
   projectRuntime,
   runtimeFor,
   runtimeIdle,
@@ -804,6 +805,7 @@ import {
   subscribeMonosEnabled,
   loadDiffViewer,
   loadFollowUpBehavior,
+  loadSavedFollowUpBehavior,
   loadIdleAgentLimit,
   loadKeybindingOverrides,
   loadSettingsSection,
@@ -974,6 +976,21 @@ function lastAssistantTextInTurn(session: Session): string {
     if (block.role === "assistant" && block.text.trim()) return block.text;
   }
   return "";
+}
+
+/** Whether the chat's turns run on its SessionRuntime now: a local Codex chat
+ * that is not a Mono and not mid-switch to another provider or account. */
+function runtimeEligible(session: Session): boolean {
+  return (
+    !isMonoSession(session.id) &&
+    !pendingComposerSwitch(session) &&
+    usesSessionRuntime(session, !!remoteProjectFor(session.cwd))
+  );
+}
+
+/** The chat's runtime, unless the chat has moved to a provider without one. */
+function chatRuntime(sessionId: string, session: Session | undefined) {
+  return owningRuntime(sessionId, !!session && runtimeEligible(session));
 }
 
 function setsEqual<T>(a: Set<T>, b: Set<T>): boolean {
@@ -7191,6 +7208,8 @@ function Workspace({
   }, []);
   /** Submit options of messages the runtime holds, until their turn starts. */
   const runtimeSubmitOptions = useRef(new Map<string, SubmitOptions>());
+  /** Each chat's failed request, whose options are kept for Retry. */
+  const runtimeFailedRequest = useRef(new Map<string, string>());
   /** What the turn pipeline answered for a send the runtime started at once. */
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
@@ -7360,7 +7379,15 @@ function Workspace({
         const receipt = runtime.dispatch({
           type: "send",
           message: { id, text, attachments, noteCard, handoffCard, intent },
-          mode: options?.followUpBehavior === "steer" ? "steer" : "queue",
+          // Queue by default (slot 1 spec); a saved Follow-ups choice wins.
+          // Plans and orchestration always wait for their own turn.
+          mode:
+            (options?.followUpBehavior ??
+              (intent === "plan" || intent === "orchestrate"
+                ? "queue"
+                : loadSavedFollowUpBehavior())) === "steer"
+              ? "steer"
+              : "queue",
         });
         runtimeSyncSendId.current = undefined;
         if (!receipt.accepted) {
@@ -8397,6 +8424,10 @@ function Workspace({
               text,
               attachments: turnAttachments,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
+              // A runtime turn ends on the provider's own end-of-turn frame,
+              // never on the interrupt reply: the runtime kills a child that
+              // says it stopped but keeps running.
+              ...(options?.runtimeTurn ? { onTurnResult: () => undefined } : {}),
               onEvent: routeTurnEvent,
             });
           let sendText = orchestrator.prompt(
@@ -9440,7 +9471,7 @@ function Workspace({
       const queued = session.queuedMessages ?? [];
       if (queued.length === 0) continue;
       // The session's runtime sends its own queue.
-      if (runtimeFor(session.id)) continue;
+      if (chatRuntime(session.id, session)) continue;
 
       if (!session.busy && session.queueStatus === "resuming") {
         setSessions((prev) =>
@@ -9599,9 +9630,9 @@ function Workspace({
 
   const queueRuntime = useCallback(
     (sessionId: string) => {
-      const existing = runtimeFor(sessionId);
-      if (existing) return existing;
       const session = sessionsRef.current.find((s) => s.id === sessionId);
+      const existing = chatRuntime(sessionId, session);
+      if (existing) return existing;
       if (
         !session ||
         isMonoSession(sessionId) ||
@@ -10852,7 +10883,7 @@ function Workspace({
           // A runtime owns busy and the queue: the chat stays busy until the
           // turn has really ended, so a send right after Stop is not mistaken
           // for one into an idle chat.
-          if (runtimeFor(sessionId)) {
+          if (chatRuntime(sessionId, s)) {
             return { ...ready, busy: s.busy, turnReady: s.turnReady };
           }
           return ready.queuedMessages?.length
@@ -10890,7 +10921,7 @@ function Workspace({
       }
       // A runtime-owned chat stops through its runtime, which interrupts the
       // turn and kills the child only if the turn has not ended in time.
-      const runtime = runtimeFor(sessionId);
+      const runtime = chatRuntime(sessionId, remote);
       if (runtime) {
         runtime.dispatch({ type: "stop" });
         return runtimeIdle(runtime);
@@ -10988,7 +11019,7 @@ function Workspace({
         return;
       }
       // The runtime passes the answer on once, and only for its live turn.
-      const runtime = runtimeFor(sessionId);
+      const runtime = chatRuntime(sessionId, session);
       if (runtime) {
         runtime.dispatch({ type: "approve", requestId, decision });
         return;
@@ -11006,7 +11037,7 @@ function Workspace({
         remoteSessionActions(sessionId)?.answer(requestId, reply);
         return;
       }
-      const runtime = runtimeFor(sessionId);
+      const runtime = chatRuntime(sessionId, session);
       if (runtime) {
         runtime.dispatch({ type: "answer", requestId, reply });
         return;
@@ -11041,15 +11072,38 @@ function Workspace({
     }
   }, [sessions, runtimeHooks]);
 
+  // A chat that moved to another provider drops its runtime once that
+  // runtime's own turn is over: the queue and Stop belong to the new one.
+  useEffect(() => {
+    for (const session of sessions) {
+      if (runtimeFor(session.id) && !chatRuntime(session.id, session))
+        void disposeRuntime(session.id, true);
+    }
+  }, [sessions]);
+
   runtimeHooksRef.current = {
     startTurn: (sessionId, request, sink) =>
       new Promise((resolve) => {
+        // A failed request keeps its options for Retry until another starts.
+        const failed = runtimeFailedRequest.current.get(sessionId);
+        if (failed !== undefined && failed !== request.id)
+          runtimeSubmitOptions.current.delete(failed);
+        runtimeFailedRequest.current.delete(sessionId);
         const original = runtimeSubmitOptions.current.get(request.id) ?? {};
         runtimeSubmitOptions.current.delete(request.id);
         let settled = false;
         const finish = (result: PortTurnResult) => {
           if (settled) return;
           settled = true;
+          if (result.status === "failed") {
+            // Retry sends it again as it was (a plan to build, CI context);
+            // its caller has had its answer, so it is not told twice.
+            runtimeSubmitOptions.current.set(request.id, {
+              ...original,
+              onSettled: undefined,
+            });
+            runtimeFailedRequest.current.set(sessionId, request.id);
+          }
           resolve(result);
         };
         const notStarted = (error?: unknown) =>
@@ -11154,8 +11208,9 @@ function Workspace({
     },
     respondQuestion: (sessionId, requestId, reply) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
-      if (session)
-        respondHarnessQuestion(session.harness, sessionId, requestId, reply);
+      return session
+        ? respondHarnessQuestion(session.harness, sessionId, requestId, reply)
+        : undefined;
     },
     changed: (sessionId, snapshot) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);

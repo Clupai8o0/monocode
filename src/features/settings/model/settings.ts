@@ -712,13 +712,17 @@ export type FollowUpBehavior = "steer" | "queue";
 export const FOLLOW_UP_BEHAVIOR_DEFAULT: FollowUpBehavior = "steer";
 
 export function loadFollowUpBehavior(): FollowUpBehavior {
+  return loadSavedFollowUpBehavior() ?? FOLLOW_UP_BEHAVIOR_DEFAULT;
+}
+
+/** The Follow-ups choice the user saved, or nothing if they never chose. */
+export function loadSavedFollowUpBehavior(): FollowUpBehavior | undefined {
   try {
     const raw = localStorage.getItem(FOLLOW_UP_BEHAVIOR_KEY);
-    return raw === "queue" || raw === "steer"
-      ? raw
-      : FOLLOW_UP_BEHAVIOR_DEFAULT;
+    return raw === "queue" || raw === "steer" ? raw : undefined;
   } catch {
-    return FOLLOW_UP_BEHAVIOR_DEFAULT;
+    // Storage is unavailable (private window, tests): nothing was saved.
+    return undefined;
   }
 }
 

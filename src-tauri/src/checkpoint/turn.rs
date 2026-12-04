@@ -651,6 +651,20 @@ fn seed_private_index(root: &Path, index: &Path) -> bool {
     std::fs::copy(root.join(path.trim_end_matches(['\r', '\n'])), index).is_ok()
 }
 
+/// True when the repository's index marks any file assume-unchanged
+/// (lowercase tag) or skip-worktree (`S`), or can't be read. A copied index
+/// keeps those marks, so `add -A` would record HEAD's bytes for such a file
+/// instead of what is on disk.
+fn index_hides_files(root: &Path) -> bool {
+    let Ok(listing) = run_git(root, &["ls-files", "-v", "-z"]) else {
+        return true;
+    };
+    listing
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.first())
+        .any(|tag| tag.is_ascii_lowercase() || *tag == b'S')
+}
+
 fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
     if run_git(root, &["config", "--bool", "core.sparseCheckout"])
         .ok()
@@ -675,7 +689,9 @@ fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
         // Starting from the repository's own index keeps Git's file stats, so
         // `add -A` hashes only changed files (about 20 ms instead of 400 ms on
         // a mid-sized repo). `--reset` still makes the entries match HEAD.
-        let seeded = seed_private_index(root, &index.0)
+        // Files the user hid from Git take the slower path from HEAD alone.
+        let seeded = !index_hides_files(root)
+            && seed_private_index(root, &index.0)
             && run(&["read-tree", "--reset", "HEAD"]).is_ok();
         if !seeded {
             let _ = std::fs::remove_file(&index.0);

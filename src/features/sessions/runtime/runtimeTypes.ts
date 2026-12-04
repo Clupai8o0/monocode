@@ -256,7 +256,12 @@ export type TurnPort = {
   /** Kill the child but keep resume state (stop fallback). */
   kill(): Promise<void>;
   respondApproval(requestId: number, decision: ApprovalDecision): void;
-  respondQuestion(requestId: number, reply: UserQuestionReply): void;
+  /** A promise resolves `false` when the answer did not reach the provider:
+   * the question is open again. */
+  respondQuestion(
+    requestId: number,
+    reply: UserQuestionReply,
+  ): void | Promise<boolean>;
 };
 
 /** What survives a quit. Written on every change. Steers not yet confirmed

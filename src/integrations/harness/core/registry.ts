@@ -69,11 +69,13 @@ export type HarnessAdapter = {
     requestId: number,
     decision: ApprovalDecision,
   ): void;
+  /** A promise resolves `false` when the answer did not reach the provider
+   * and the question is still open to answer again. */
   respondQuestion?(
     sessionId: string,
     requestId: number,
     reply: UserQuestionReply,
-  ): void;
+  ): void | Promise<boolean>;
   /** Keep a timed question open once the user starts answering it. */
   keepQuestionOpen?(sessionId: string, requestId: number): void;
   /** Kill the child but keep resume state for later rebind. */
@@ -396,8 +398,8 @@ export function respondHarnessQuestion(
   sessionId: string,
   requestId: number,
   reply: UserQuestionReply,
-): void {
-  getHarness(harness)?.respondQuestion?.(sessionId, requestId, reply);
+): void | Promise<boolean> {
+  return getHarness(harness)?.respondQuestion?.(sessionId, requestId, reply);
 }
 
 export function keepHarnessQuestionOpen(

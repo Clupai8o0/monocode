@@ -25,7 +25,7 @@ export type AppTurnHooks = {
   cancelTurn(sessionId: string): Promise<void>;
   killTurn(sessionId: string): Promise<void>;
   respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
-  respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void;
+  respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void | Promise<boolean>;
   /** Called synchronously after every runtime change. */
   changed(sessionId: string, snapshot: RuntimeSnapshot, previous: RuntimeSnapshot | undefined): void;
   /** Transcript events for the session (the App's batched reducer). */
@@ -97,6 +97,19 @@ const registryListeners = new Set<() => void>();
 
 export function runtimeFor(sessionId: string): SessionRuntime | undefined {
   return runtimes.get(sessionId);
+}
+
+/**
+ * The runtime that owns the chat's turns now. `eligible` says whether the chat
+ * runs on a runtime at all; one left from before a switch to another provider
+ * keeps only its own unfinished turn, so Stop and answers reach the new one.
+ */
+export function owningRuntime(sessionId: string, eligible: boolean): SessionRuntime | undefined {
+  const runtime = runtimes.get(sessionId);
+  if (!runtime) {
+    return undefined;
+  }
+  return eligible || BUSY_PHASES.has(runtime.snapshot().phase) ? runtime : undefined;
 }
 
 /** Notified when a runtime is created or dropped (for React reads). */

@@ -728,3 +728,19 @@ fn snapshot_seeded_from_the_repo_index_matches_one_read_from_head() {
     );
     assert_eq!(std::fs::read(f.repo.join(".git/index")).unwrap(), index);
 }
+
+#[test]
+fn snapshot_records_disk_bytes_for_files_hidden_from_git() {
+    for flag in ["--skip-worktree", "--assume-unchanged"] {
+        let f = Fixture::new();
+        run_git(&f.repo, &["update-index", flag, "a.txt"]).unwrap();
+        // Hidden from Git: `git status` would not see this change.
+        f.write("a.txt", "local only\n");
+        let root = std::fs::canonicalize(&f.repo).unwrap();
+
+        let commit = capture_workspace(&root, "refs/monocode/test-hidden").unwrap();
+        let saved = run_git(&root, &["show", &format!("{commit}:a.txt")]).unwrap();
+
+        assert_eq!(String::from_utf8(saved).unwrap(), "local only\n", "{flag}");
+    }
+}
