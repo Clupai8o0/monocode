@@ -264,23 +264,38 @@ export async function disposeRuntime(sessionId: string, forget: boolean): Promis
   }
   if (runtime) {
     registryChanged();
-  }
-  if (runtime) {
+    for (const done of [...(idleWaiters.get(runtime) ?? [])]) {
+      done();
+    }
     await runtime.dispose();
   }
 }
 
-/** Resolves once the runtime has no turn in flight. */
+const idleWaiters = new Map<SessionRuntime, Set<() => void>>();
+
+/** Resolves once the runtime has no turn in flight, or once it is dropped
+ * (a dropped runtime stops listening, so its idle change may never come). */
 export function runtimeIdle(runtime: SessionRuntime): Promise<void> {
   return new Promise((resolve) => {
     if (!BUSY_PHASES.has(runtime.snapshot().phase)) {
       resolve();
       return;
     }
-    const stop = runtime.subscribe((snapshot) => {
+    const waiters = idleWaiters.get(runtime) ?? new Set<() => void>();
+    idleWaiters.set(runtime, waiters);
+    let stop = () => {};
+    const done = () => {
+      stop();
+      waiters.delete(done);
+      if (!waiters.size) {
+        idleWaiters.delete(runtime);
+      }
+      resolve();
+    };
+    waiters.add(done);
+    stop = runtime.subscribe((snapshot) => {
       if (!BUSY_PHASES.has(snapshot.phase)) {
-        stop();
-        resolve();
+        done();
       }
     });
   });

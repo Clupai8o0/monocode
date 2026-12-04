@@ -11101,18 +11101,24 @@ function Workspace({
       moved: new Set<string>(),
       steered: new Set<string>(),
     };
+    // Only a switch away from this runtime's provider still shows its turn;
+    // a later switch away from the provider the chat moved to does not.
+    const pending = pendingComposerSwitch(current);
     const { session: updated, done } = takeOverMovedQueue(
       current,
       runtime.snapshot(),
       track,
-      !!pendingComposerSwitch(current),
+      !!pending && usesSessionRuntime({ harness: pending.from }, false),
     );
-    if (done) {
-      movedRuntimes.current.delete(sessionId);
-      void disposeRuntime(sessionId, true);
-    } else {
-      movedRuntimes.current.set(sessionId, track);
-    }
+    movedRuntimes.current.set(sessionId, track);
+    // Dropped once this change has reached every listener: a switch that
+    // stopped this turn is waiting on `runtimeIdle` for the same change.
+    if (done)
+      queueMicrotask(() => {
+        if (runtimeFor(sessionId) !== runtime) return;
+        movedRuntimes.current.delete(sessionId);
+        void disposeRuntime(sessionId, true);
+      });
     if (updated === current) return;
     const next = sessionsRef.current.map((s) =>
       s.id === sessionId ? updated : s,

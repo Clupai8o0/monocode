@@ -184,6 +184,25 @@ describe("runtimeIdle", () => {
     await vi.waitFor(() => expect(idle).toBe(true));
     expect(runtime.snapshot().lastEnding?.status).toBe("stopped");
   });
+
+  it("resolves when the runtime is dropped by an earlier listener of the same change", async () => {
+    const session = codexSession();
+    const h = hooks({
+      changed: (id, snapshot) => {
+        if (snapshot.phase === "idle" && snapshot.lastEnding) void disposeRuntime(id, true);
+      },
+    });
+    const runtime = ensureRuntime(session, () => h.value);
+    runtime.dispatch({ type: "send", message: message("x") });
+    h.turns[0].sink.accepted();
+    let idle = false;
+    void runtimeIdle(runtime).then(() => {
+      idle = true;
+    });
+    h.turns[0].finish({ status: "completed" });
+    await vi.waitFor(() => expect(idle).toBe(true));
+    expect(runtimeFor(session.id)).toBeUndefined();
+  });
 });
 
 describe("projectRuntime", () => {
