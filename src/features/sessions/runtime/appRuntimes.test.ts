@@ -9,6 +9,7 @@ import {
   owningRuntime,
   projectRuntime,
   resetRuntimes,
+  retryOptions,
   runtimeFor,
   runtimeIdle,
   runtimeNotice,
@@ -244,5 +245,27 @@ describe("owningRuntime", () => {
     await runtimeIdle(runtime);
     expect(owningRuntime(session.id, false)).toBeUndefined();
     expect(owningRuntime("missing", true)).toBeUndefined();
+  });
+});
+
+describe("retryOptions", () => {
+  it("keeps what to send but drops what the first send used up", () => {
+    const onSettled = vi.fn();
+    const kept = retryOptions({
+      intent: "build" as const,
+      planBlockId: "plan-1",
+      ciContext: "CI failed",
+      draftBlockId: "draft-1",
+      resendEdited: true,
+      onResendRejected: vi.fn(),
+      queuedMessageId: "queued-1",
+      onSettled,
+    });
+    expect(kept).toMatchObject({ intent: "build", planBlockId: "plan-1", ciContext: "CI failed" });
+    expect(kept.draftBlockId).toBeUndefined();
+    expect(kept.resendEdited).toBeUndefined();
+    expect(kept.onResendRejected).toBeUndefined();
+    expect(kept.queuedMessageId).toBeUndefined();
+    expect(kept.onSettled).toBeUndefined();
   });
 });

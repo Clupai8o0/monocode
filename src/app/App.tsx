@@ -544,6 +544,7 @@ import {
   loadRuntimeState,
   owningRuntime,
   projectRuntime,
+  retryOptions,
   runtimeFor,
   runtimeIdle,
   usesSessionRuntime,
@@ -7867,8 +7868,17 @@ function Workspace({
       const queuedHandoff =
         live && !pendingSwitch ? pendingHandoff(current) : null;
 
+      // A runtime-owned turn stops through its runtime, which kills a child
+      // that has not ended in time; the handoff waits for that.
+      let outgoingStopped: Promise<void> | undefined;
       if (pendingSwitch && current.busy) {
-        void cancelHarnessTurn(pendingSwitch.from, sessionId);
+        const outgoing = chatRuntime(sessionId, current);
+        if (outgoing) {
+          outgoing.dispatch({ type: "stop" });
+          outgoingStopped = runtimeIdle(outgoing);
+        } else {
+          void cancelHarnessTurn(pendingSwitch.from, sessionId);
+        }
       }
 
       dismissNoticesForContinuedSession(sessionId);
@@ -8179,6 +8189,10 @@ function Workspace({
             }
           : queuedHandoff;
         if (pendingSwitch) {
+          if (outgoingStopped) {
+            await outgoingStopped;
+            if (turnGen.current.get(sessionId) !== gen) return;
+          }
           let agentText = "";
           if (
             shouldAskOutgoingAgent(current) &&
@@ -11096,12 +11110,10 @@ function Workspace({
           if (settled) return;
           settled = true;
           if (result.status === "failed") {
-            // Retry sends it again as it was (a plan to build, CI context);
-            // its caller has had its answer, so it is not told twice.
-            runtimeSubmitOptions.current.set(request.id, {
-              ...original,
-              onSettled: undefined,
-            });
+            runtimeSubmitOptions.current.set(
+              request.id,
+              retryOptions(original),
+            );
             runtimeFailedRequest.current.set(sessionId, request.id);
           }
           resolve(result);
@@ -11215,6 +11227,11 @@ function Workspace({
     changed: (sessionId, snapshot) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
+      // Once a message has gone to the provider the chat moved to, this
+      // runtime's late idle state must not end that provider's turn. A switch
+      // picked but not yet sent still waits for this turn to end.
+      if (!chatRuntime(sessionId, current) && !pendingComposerSwitch(current))
+        return;
       const projected = projectRuntime(current, snapshot);
       if (projected === current) return;
       const next = sessionsRef.current.map((s) =>
