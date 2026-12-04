@@ -303,4 +303,20 @@ describe("SessionRuntime holding (review fixes)", () => {
     });
     expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["old"], holdReason: "quit" });
   });
+
+  it("an idle restore holds the queue as closed, keeping a saved reason", () => {
+    const idle = (holdReason?: "stopped") =>
+      setup({
+        restore: {
+          sessionId: "test",
+          phase: "idle",
+          queue: [message("steer"), message("next")],
+          heldIds: holdReason ? ["next"] : [],
+          holdReason,
+          queuePaused: Boolean(holdReason),
+        },
+      }).runtime.snapshot();
+    expect(idle()).toMatchObject({ heldIds: ["steer", "next"], holdReason: "quit" });
+    expect(idle("stopped")).toMatchObject({ heldIds: ["steer", "next"], holdReason: "stopped" });
+  });
 });

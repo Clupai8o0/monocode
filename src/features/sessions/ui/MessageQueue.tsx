@@ -18,7 +18,7 @@ import type { HoldReason } from "../runtime/runtimeTypes";
 const HOLD_TEXT: Record<HoldReason, string> = {
   stopped: "Queue paused because you interrupted",
   failed: "Queue paused after the last turn failed",
-  quit: "Queue paused because the app closed mid-turn",
+  quit: "Queue paused because the app was closed",
   paused: "Queue paused",
 };
 

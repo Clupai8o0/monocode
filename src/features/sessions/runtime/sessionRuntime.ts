@@ -693,7 +693,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   } else if (deps.restore && state.queue.length) {
     // Even an idle save may contain a steer whose acknowledgement was pending.
-    change({ heldIds: state.queue.map((m) => m.id) }, "restored held queue");
+    change(
+      {
+        heldIds: state.queue.map((m) => m.id),
+        holdReason: state.holdReason ?? "quit",
+      },
+      "restored held queue",
+    );
   }
 
   return {
