@@ -230,4 +230,39 @@ describe("SessionRuntime holding (review fixes)", () => {
     await flush();
     expect(h.turns.map((t) => t.request.id)).toEqual(["a", "free"]);
   });
+
+  it("a steer that misses a failed turn is held with the rest", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("st", "steer");
+    h.turns[0].resolve({ status: "failed", error: "boom" });
+    await flush();
+    h.steers[0].reject(new TurnNotReadyError("ended"));
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    expect(h.runtime.snapshot()).toMatchObject({
+      phase: "failed",
+      heldIds: ["st"],
+      queuePaused: true,
+    });
+  });
+
+  it("a new message goes after free messages a held one was moved ahead of", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("held", "queue");
+    h.runtime.dispatch({ type: "stop" });
+    h.send("f1", "queue");
+    h.runtime.dispatch({ type: "queue.move", id: "held", index: 0 });
+    h.send("f2", "queue");
+    expect(h.ids()).toEqual(["held", "f1", "f2"]);
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    h.turns[1].sink.accepted();
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["a", "f1", "f2"]);
+  });
 });
