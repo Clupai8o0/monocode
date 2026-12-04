@@ -116,20 +116,25 @@ type RetryableOptions = {
   onSettled?: unknown;
   draftBlockId?: string;
   queuedMessageId?: string;
+  resendEdited?: boolean;
+  onResendRejected?: unknown;
 };
 
 /**
  * What a failed turn's send options keep for Retry: everything that says what
  * to send (a plan to build, CI context, an edit that replaces the last turn),
  * but not the draft or queue entry the first send used up, nor its caller,
- * who has had its answer.
+ * who has had its answer. Once the provider has dropped the turn an edit
+ * replaces (`rewound`), Retry sends the edit as a new message: editing again
+ * would drop the turn before it.
  */
-export function retryOptions<T extends RetryableOptions>(options: T): T {
+export function retryOptions<T extends RetryableOptions>(options: T, rewound = false): T {
   return {
     ...options,
     onSettled: undefined,
     draftBlockId: undefined,
     queuedMessageId: undefined,
+    ...(rewound ? { resendEdited: undefined, onResendRejected: undefined } : {}),
   };
 }
 

@@ -11107,13 +11107,29 @@ function Workspace({
         const original = runtimeSubmitOptions.current.get(request.id) ?? {};
         runtimeSubmitOptions.current.delete(request.id);
         let settled = false;
+        let rewound = false;
+        const onResendRejected: SubmitOptions["onResendRejected"] =
+          original.resendEdited
+            ? (recovery) => {
+                if (recovery.providerRewound) {
+                  rewound = true;
+                  const kept = runtimeSubmitOptions.current.get(request.id);
+                  if (kept)
+                    runtimeSubmitOptions.current.set(
+                      request.id,
+                      retryOptions(kept, true),
+                    );
+                }
+                original.onResendRejected?.(recovery);
+              }
+            : original.onResendRejected;
         const finish = (result: PortTurnResult) => {
           if (settled) return;
           settled = true;
           if (result.status === "failed") {
             runtimeSubmitOptions.current.set(
               request.id,
-              retryOptions(original),
+              retryOptions(original, rewound),
             );
             runtimeFailedRequest.current.set(sessionId, request.id);
           }
@@ -11133,6 +11149,7 @@ function Workspace({
           request.attachments,
           {
             ...original,
+            onResendRejected,
             followUpBehavior: undefined,
             queuedMessageId: undefined,
             intent: request.intent,

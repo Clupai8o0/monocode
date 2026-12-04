@@ -272,4 +272,11 @@ describe("retryOptions", () => {
     expect(kept.queuedMessageId).toBeUndefined();
     expect(kept.onSettled).toBeUndefined();
   });
+
+  it("sends an edit as a new message once the provider dropped the turn it replaced", () => {
+    const kept = retryOptions({ resendEdited: true, onResendRejected: vi.fn(), planBlockId: "p" }, true);
+    expect(kept.resendEdited).toBeUndefined();
+    expect(kept.onResendRejected).toBeUndefined();
+    expect(kept.planBlockId).toBe("p");
+  });
 });
