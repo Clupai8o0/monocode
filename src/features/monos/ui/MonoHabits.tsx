@@ -16,6 +16,7 @@ import {
 } from "../model/monoHabits";
 import { RunningFor, useHabitRunning } from "./HabitPage";
 import { Empty, Section } from "./monoPanelParts";
+import { powerTimer } from "../../power/model/powerTimers";
 
 /** Each Mono's habits as last loaded, so switching back shows them at once. */
 const loadedHabits = new Map<string, Habit[]>();
@@ -43,12 +44,12 @@ export function useHabits(
     const stop = subscribeMonoFiles(refresh);
     window.addEventListener("focus", refresh);
     // Runs move nextRunAt along without a panel event; check now and then.
-    const timer = window.setInterval(refresh, 30_000);
+    const stopTimer = powerTimer(refresh, 30_000, "poll");
     return () => {
       live = false;
       stop();
       window.removeEventListener("focus", refresh);
-      window.clearInterval(timer);
+      stopTimer();
     };
   }, [monoId, working]);
   return habits;
@@ -274,10 +275,10 @@ function useTodayTick(): number {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const tick = () => setNow(Date.now());
-    const timer = window.setInterval(tick, 60_000);
+    const stopTimer = powerTimer(tick, 60_000, "clock");
     const stop = subscribeHabitsRunning(tick);
     return () => {
-      window.clearInterval(timer);
+      stopTimer();
       stop();
     };
   }, []);

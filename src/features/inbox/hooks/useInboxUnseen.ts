@@ -65,6 +65,8 @@ import {
   subscribeInboxSelfActivity,
 } from "../model/inboxSelfActivity";
 import { isFeatureOn } from "../../switches/model/featureSwitches";
+import { powerTimer } from "../../power/model/powerTimers";
+import { powerInterval } from "../../power/model/powerMode";
 
 const POLL_MS = 2 * 60_000;
 const HIDDEN_POLL_MS = 5 * 60_000;
@@ -315,7 +317,9 @@ export function useInboxActivity(
     // events share the cadence so frequent focus changes cannot flood GitHub.
     const poll = () => {
       if (pulling) return;
-      const interval = document.hidden ? HIDDEN_POLL_MS : POLL_MS;
+      const interval = powerInterval(
+        document.hidden ? HIDDEN_POLL_MS : POLL_MS,
+      );
       if (
         lastPulledAt.current != null &&
         Date.now() - lastPulledAt.current < interval
@@ -323,7 +327,7 @@ export function useInboxActivity(
         return;
       void pull(true);
     };
-    const timer = window.setInterval(poll, POLL_TICK_MS);
+    const stopTimer = powerTimer(poll, POLL_TICK_MS, "poll");
     const onVis = () => {
       if (!document.hidden) poll();
     };
@@ -332,7 +336,7 @@ export function useInboxActivity(
     window.addEventListener(JIRA_CHANGE_EVENT, onJiraChange);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopTimer();
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener(JIRA_CHANGE_EVENT, onJiraChange);
       stopSelfActivity();

@@ -200,6 +200,7 @@ import {
 } from "../../settings/model/mcpSettingsCache";
 import type { LastTurnRecall } from "../model/editLastTurn";
 import { useComposerAutocorrect } from "../../settings/model/displayPrefs";
+import { usePowerSaving } from "../../power/model/powerMode";
 import {
   INSET_LAYOUT_DEFAULT,
   loadInsetLayout,
@@ -531,6 +532,8 @@ export function Composer({
   const [mentionActive, setMentionActive] = useState(0);
   const [resendEdited, setResendEdited] = useState(false);
   const [runnerEnabled, setRunnerEnabled] = useState(loadComposerRunner);
+  // Power saving keeps the mascot off the screen: it animates every frame.
+  const powerSaving = usePowerSaving();
   const autocorrect = useComposerAutocorrect();
   const [runnerLive, setRunnerLive] = useState(
     () => busy && loadComposerRunner(),
@@ -2466,7 +2469,7 @@ export function Composer({
           </div>
         </div>
         {workspaceBarOutside ? workspaceBar : null}
-        {runnerLive && runnerEnabled && !remote ? (
+        {runnerLive && runnerEnabled && !powerSaving && !remote ? (
           <ComposerRunner
             boxRef={boxRef}
             cwd={cwd}

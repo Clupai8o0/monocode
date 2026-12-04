@@ -305,7 +305,10 @@ fn seeded_binary_paths_come_from_the_script_seed() {
     });
     let state = SmokeState(Ok(Some(config)));
     let paths = state.seeded_binary_paths().unwrap();
-    assert_eq!(paths.get("codex").map(String::as_str), Some("/tmp/fake-codex.mjs"));
+    assert_eq!(
+        paths.get("codex").map(String::as_str),
+        Some("/tmp/fake-codex.mjs")
+    );
 
     let none = SmokeState(Ok(Some(fixture.config())));
     assert!(none.seeded_binary_paths().is_none());

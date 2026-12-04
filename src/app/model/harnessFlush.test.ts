@@ -1,21 +1,28 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HarnessEvent } from "../../integrations/harness/core/types";
+import { savePowerMode } from "../../features/power/model/powerMode";
 import {
   BACKGROUND_FLUSH_MS,
   cancelScheduledFlush,
   HarnessEventQueue,
+  SAVING_BACKGROUND_FLUSH_MS,
+  SAVING_FOREGROUND_FLUSH_MS,
   scheduleHarnessFlush,
 } from "./harnessFlush";
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.spyOn(console, "info").mockImplementation(() => {});
+  savePowerMode("never");
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  localStorage.clear();
+  savePowerMode("never");
 });
 
 it("batches background-only work while allowing it to progress", () => {
@@ -47,6 +54,92 @@ it("does not depend on animation frames while the window is hidden", () => {
   expect(scheduleHarnessFlush(flush, true).kind).toBe("timeout");
   vi.advanceTimersByTime(BACKGROUND_FLUSH_MS);
   expect(flush).toHaveBeenCalledTimes(1);
+});
+
+describe("scheduleHarnessFlush with power saving", () => {
+  beforeEach(() => {
+    savePowerMode("always");
+  });
+
+  it("paces hidden and background output at SAVING_BACKGROUND_FLUSH_MS", () => {
+    const flush = vi.fn();
+    const background = scheduleHarnessFlush(flush, false);
+    expect(background.kind).toBe("timeout");
+    vi.advanceTimersByTime(SAVING_BACKGROUND_FLUSH_MS - 1);
+    expect(flush).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(flush).toHaveBeenCalledTimes(1);
+
+    flush.mockClear();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    const hiddenVisible = scheduleHarnessFlush(flush, true);
+    expect(hiddenVisible.kind).toBe("timeout");
+    vi.advanceTimersByTime(SAVING_BACKGROUND_FLUSH_MS);
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(SAVING_BACKGROUND_FLUSH_MS).toBe(1_000);
+  });
+});
+
+describe("harness event queue with power saving", () => {
+  beforeEach(() => {
+    savePowerMode("always");
+  });
+
+  it("flushes the first visible output on the next animation frame", () => {
+    const { queue, apply, paint } = controlledQueue(new Set(["front"]));
+    queue.enqueue("front", { type: "message.delta", text: "first" });
+    expect(apply).not.toHaveBeenCalled();
+    paint();
+    expect(apply).toHaveBeenCalledOnce();
+    expect(apply.mock.calls[0][0].get("front")).toEqual([
+      { type: "message.delta", text: "first" },
+    ]);
+  });
+
+  it("waits ~SAVING_FOREGROUND_FLUSH_MS after a burst using one timeout, then flushes once", () => {
+    const timeouts = vi.spyOn(window, "setTimeout");
+    const { queue, apply, paint, frames } = controlledQueue(new Set(["front"]));
+
+    queue.enqueue("front", { type: "message.delta", text: "a0" });
+    paint();
+    expect(apply).toHaveBeenCalledTimes(1);
+    timeouts.mockClear();
+
+    queue.enqueue("front", { type: "message.delta", text: "a1" });
+    queue.enqueue("front", { type: "message.delta", text: "a2" });
+    paint();
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(
+      timeouts.mock.calls.some(([, delay]) => delay === SAVING_FOREGROUND_FLUSH_MS),
+    ).toBe(true);
+    expect(frames.size).toBe(0);
+
+    vi.advanceTimersByTime(SAVING_FOREGROUND_FLUSH_MS - 1);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(frames.size).toBe(0);
+
+    vi.advanceTimersByTime(1);
+    paint();
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(apply.mock.calls[1][0].get("front")).toEqual([
+      { type: "message.delta", text: "a1" },
+      { type: "message.delta", text: "a2" },
+    ]);
+  });
+
+  it("paces background streams at SAVING_BACKGROUND_FLUSH_MS", () => {
+    const { queue, apply, paint } = controlledQueue(new Set(["front"]));
+    queue.enqueue("back", { type: "message.delta", text: "hidden" });
+    vi.advanceTimersByTime(SAVING_BACKGROUND_FLUSH_MS - 1);
+    paint();
+    expect(apply).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    paint();
+    expect(apply).toHaveBeenCalledOnce();
+    expect(apply.mock.calls[0][0].get("back")).toEqual([
+      { type: "message.delta", text: "hidden" },
+    ]);
+  });
 });
 
 function controlledQueue(foreground: Set<string>) {

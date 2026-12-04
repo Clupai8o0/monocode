@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Clock, Gauge, Play, X } from "../../../shared/ui/icons";
 import type { UsageLimit } from "../model/session";
 import { formatUsageLimitReset, usageLimitWaiting } from "../model/usageLimit";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const BUTTON =
   "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-content/10 hover:text-content";
@@ -28,8 +29,7 @@ export function UsageLimitNotice({
   // Tick the countdown, and flip to "Resume" once the window resets.
   useEffect(() => {
     if (!waiting) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(timer);
+    return powerTimer(() => setNow(Date.now()), 30_000, "clock");
   }, [waiting]);
 
   return (

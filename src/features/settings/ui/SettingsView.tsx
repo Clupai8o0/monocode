@@ -338,6 +338,11 @@ import {
 import { resetMonoDefaults } from "../../monos/model/monoFiles";
 import { ConfirmReset } from "../../monos/ui/ConfirmReset";
 import {
+  savePowerMode,
+  usePowerState,
+  type PowerMode,
+} from "../../power/model/powerMode";
+import {
   filterKeybindings,
   currentKeybindings,
   loadClaudeHooks,
@@ -984,6 +989,7 @@ function GeneralPage({
             onChange={onFileTabMode}
           />
         </Row>
+        <PowerSavingRow />
         <Row
           id="tab-animations"
           label="Tab animations"
@@ -4469,6 +4475,39 @@ function Group({
         {children}
       </div>
     </section>
+  );
+}
+
+/** Power saving: Follow system, Always or Never, and whether it is on now. */
+function PowerSavingRow() {
+  const power = usePowerState();
+  const now = power.saving
+    ? power.mode === "always"
+      ? "On now."
+      : "On now: Low Power Mode is on."
+    : power.mode === "never"
+      ? "Off now."
+      : power.systemLowPower
+        ? "Off now."
+        : "Off now: Low Power Mode is off.";
+  return (
+    <Row
+      id="power-saving"
+      label="Power saving"
+      description={`Does less in the background: no looping animations, text shows as it arrives, slower polling and meters. Chats stay as fast. Follow system uses macOS Low Power Mode. ${now}`}
+    >
+      <Segmented<PowerMode>
+        label="Power saving"
+        value={power.mode}
+        optionIdPrefix="power-mode"
+        options={[
+          { value: "follow", label: "Follow system" },
+          { value: "always", label: "Always" },
+          { value: "never", label: "Never" },
+        ]}
+        onChange={savePowerMode}
+      />
+    </Row>
   );
 }
 

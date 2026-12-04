@@ -15,6 +15,7 @@ import { Check, ChevronDown, ChevronUp, CircleAlert } from "../../../shared/ui/i
 import { HarnessIcon } from "./HarnessIcon";
 import { ProjectMascot } from "../../projects/ui/ProjectMascot";
 import { TerminalSpinner } from "./TerminalSpinner";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const LIVE_AGENT_MIN = 2;
 const LIVE_AGENT_CAP = 4;
@@ -57,8 +58,7 @@ export function LiveAgentsPreview({
 
   useEffect(() => {
     if (!ticking) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    return powerTimer(() => setNow(Date.now()), 1000, "clock");
   }, [ticking]);
 
   if (agents.length < LIVE_AGENT_MIN) return null;

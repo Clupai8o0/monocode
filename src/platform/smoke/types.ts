@@ -14,7 +14,9 @@ export type SmokeScript = {
 export type MeasureActionStep =
   | { do: "click"; text?: string; selector?: string }
   | { do: "type"; text: string; selector?: string }
-  | { do: "press"; key: string; selector?: string };
+  | { do: "press"; key: string; selector?: string }
+  /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
+  | { do: "lowPower"; on: boolean };
 
 /**
  * What a waiting step looks for: visible text (optionally only inside
@@ -31,6 +33,7 @@ export type SmokeStep =
   | { do: "click"; text?: string; selector?: string }
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
+  | { do: "lowPower"; on: boolean }
   | { do: "snapshot"; name: string }
   | { do: "wait"; ms: number }
   | { do: "mark"; name: string }

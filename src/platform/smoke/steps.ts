@@ -190,6 +190,10 @@ export async function runSmokeStep(
         pressKey(target, step.key);
         return { ok: true, ms: ctx.now() - started };
       }
+      case "lowPower": {
+        await ctx.invoke("smoke_set_low_power_mode", { on: step.on });
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "snapshot": {
         const path = await ctx.invoke("smoke_snapshot", { name: step.name });
         if (typeof path !== "string" || path.length === 0) {

@@ -2,6 +2,31 @@ import { describe, expect, it } from "vitest";
 import { parseSmokeScript } from "./validate";
 
 describe("parseSmokeScript", () => {
+  it("accepts lowPower as a step and as a measure action", () => {
+    const script = parseSmokeScript({
+      name: "power",
+      steps: [
+        { do: "lowPower", on: true },
+        {
+          do: "measure",
+          name: "switch",
+          selector: "html[data-power=saving] body",
+          action: { do: "lowPower", on: false },
+        },
+      ],
+    });
+    expect(script.steps[0]).toEqual({ do: "lowPower", on: true });
+    expect(script.steps[1]).toMatchObject({
+      action: { do: "lowPower", on: false },
+    });
+  });
+
+  it("rejects lowPower without a boolean on", () => {
+    expect(() =>
+      parseSmokeScript({ name: "bad", steps: [{ do: "lowPower", on: "yes" }] }),
+    ).toThrow(/lowPower needs on: true or false/);
+  });
+
   it("rejects an unknown step kind with a clear error", () => {
     expect(() =>
       parseSmokeScript({

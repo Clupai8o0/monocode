@@ -1,0 +1,26 @@
+{
+  "name": "power-idle",
+  "timeoutMs": 200000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.powerMode": "{{powerMode}}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:long secs=2]] idle" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "idle", "timeout": 15000 },
+    { "do": "wait", "ms": 4000 },
+    { "do": "mark", "name": "idle-start" },
+    { "do": "snapshot", "name": "01-idle" },
+    { "do": "wait", "ms": 95000 },
+    { "do": "rss", "name": "idle" },
+    { "do": "quit" }
+  ]
+}

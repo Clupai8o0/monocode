@@ -15,6 +15,7 @@ import {
   type GridGame,
 } from "../arcade/gridGames";
 import { drawSpeechBubble } from "../../sessions/model/speechBubble";
+import { usePowerSaving } from "../../power/model/powerMode";
 
 const CELL = 6;
 const GAP = 1;
@@ -161,6 +162,7 @@ export function TerminalGridBackground() {
   const livesRef = useRef(0);
   const slideAtRef = useRef(0);
   const [playing, setPlaying] = useState(false);
+  const saving = usePowerSaving();
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
   const [mode, setMode] = useState<ArcadeMode>("mid");
@@ -474,7 +476,8 @@ export function TerminalGridBackground() {
   }, []);
 
   useEffect(() => {
-    if (playing || hovered || GRID_GAMES.length < 2) return;
+    // Power saving leaves the slider on its current game.
+    if (playing || hovered || saving || GRID_GAMES.length < 2) return;
 
     const id = window.setInterval(() => {
       // A background tab has no layout box; don't re-render it to slide.
@@ -484,7 +487,7 @@ export function TerminalGridBackground() {
       );
     }, SLIDE_HOLD_MS);
     return () => window.clearInterval(id);
-  }, [playing, hovered, slide.index]);
+  }, [playing, hovered, saving, slide.index]);
 
   useEffect(() => {
     if (!playing) return;

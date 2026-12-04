@@ -4358,3 +4358,19 @@ html.layout-inset.theme-light .dialog-scrim {
     var(--color-background-base)
   );
 }
+
+/*
+ * Power saving (`<html data-power="saving">`, set by src/features/power): no
+ * looping animations and near-instant transitions, so an idle window stops
+ * repainting. Entry animations still land on their end state.
+ */
+html[data-power="saving"] *,
+html[data-power="saving"] *::before,
+html[data-power="saving"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}

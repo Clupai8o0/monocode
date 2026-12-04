@@ -12,6 +12,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "click",
   "type",
   "press",
+  "lowPower",
   "snapshot",
   "wait",
   "mark",
@@ -25,6 +26,7 @@ const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
   "click",
   "type",
   "press",
+  "lowPower",
 ]);
 
 const FORBIDDEN_MEASURE_ACTIONS = new Set([
@@ -117,6 +119,16 @@ function parseClickStep(
   return text ? { do: "click", text } : { do: "click", selector: selector! };
 }
 
+function parseLowPowerStep(
+  record: Record<string, unknown>,
+  index: number,
+): { do: "lowPower"; on: boolean } {
+  if (typeof record.on !== "boolean") {
+    throw new Error(`step ${index}: lowPower needs on: true or false`);
+  }
+  return { do: "lowPower", on: record.on };
+}
+
 function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`step ${index}: measure action must be an object`);
@@ -130,7 +142,7 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
     throw new Error(`step ${index}: measure action cannot be ${kind}`);
   }
   if (!MEASURE_ACTION_KINDS.has(kind as MeasureActionStep["do"])) {
-    throw new Error(`step ${index}: measure action must be click, type, or press`);
+    throw new Error(`step ${index}: measure action must be click, type, press, or lowPower`);
   }
 
   switch (kind) {
@@ -154,8 +166,10 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
             ? undefined
             : requireString(record.selector, "selector", index),
       };
+    case "lowPower":
+      return parseLowPowerStep(record, index);
     default:
-      throw new Error(`step ${index}: measure action must be click, type, or press`);
+      throw new Error(`step ${index}: measure action must be click, type, press, or lowPower`);
   }
 }
 
@@ -198,6 +212,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
             ? undefined
             : requireString(record.selector, "selector", index),
       };
+    case "lowPower":
+      return parseLowPowerStep(record, index);
     case "snapshot":
       return {
         do: "snapshot",

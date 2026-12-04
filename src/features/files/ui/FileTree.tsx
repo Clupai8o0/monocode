@@ -71,6 +71,7 @@ import {
 import { ExplorerMenu, type ExplorerMenuItem } from "./ExplorerMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { PaneHeader } from "../../../shared/ui/PaneHeader";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const GIT_STATUS_COLOR: Record<string, string> = {
   modified: "text-amber-400",
@@ -951,10 +952,13 @@ export const FileTree = memo(function FileTree({
 
   useEffect(() => {
     if (!cwd.startsWith(REMOTE_PATH_PREFIX)) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) notifyDirsChanged();
-    }, 5000);
-    return () => window.clearInterval(timer);
+    return powerTimer(
+      () => {
+        if (!document.hidden) notifyDirsChanged();
+      },
+      5000,
+      "poll",
+    );
   }, [cwd]);
 
   useEffect(() => {
