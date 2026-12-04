@@ -547,8 +547,10 @@ import {
   retryOptions,
   runtimeFor,
   runtimeIdle,
+  takeOverMovedQueue,
   usesSessionRuntime,
   type AppTurnHooks,
+  type MovedRuntimeTrack,
 } from "../features/sessions/runtime/appRuntimes";
 import {
   TurnNotReadyError,
@@ -11087,31 +11089,40 @@ function Workspace({
     }
   }, [sessions, runtimeHooks]);
 
-  // A chat that moved to another provider drops its runtime once that
-  // runtime's own turn and follow-ups are over: the queue and Stop belong to
-  // the new one. What is still queued moves over, held until the user sends it.
-  useEffect(() => {
-    for (const session of sessions) {
-      const runtime = runtimeFor(session.id);
-      if (!runtime || chatRuntime(session.id, session)) continue;
-      const left = runtime.snapshot().queue;
-      void disposeRuntime(session.id, true);
-      if (!left.length) continue;
-      const next = sessionsRef.current.map((s) =>
-        s.id === session.id
-          ? {
-              ...s,
-              queuedMessages: [...left],
-              queueStatus: "paused" as const,
-              editingQueuedMessageId: undefined,
-              sendingQueuedMessageId: undefined,
-            }
-          : s,
-      );
-      sessionsRef.current = next;
-      setSessions(next);
+  // A chat that moved to another provider takes over from its old runtime
+  // once that runtime's own turn is over (`takeOverMovedQueue`); the runtime
+  // goes once no follow-up is still on its way to the old turn.
+  const movedRuntimes = useRef(new Map<string, MovedRuntimeTrack>());
+  const releaseMovedRuntime = useCallback((sessionId: string) => {
+    const runtime = runtimeFor(sessionId);
+    const current = sessionsRef.current.find((s) => s.id === sessionId);
+    if (!runtime || !current || chatRuntime(sessionId, current)) return;
+    const track = movedRuntimes.current.get(sessionId) ?? {
+      moved: new Set<string>(),
+      steered: new Set<string>(),
+    };
+    const { session: updated, done } = takeOverMovedQueue(
+      current,
+      runtime.snapshot(),
+      track,
+      !!pendingComposerSwitch(current),
+    );
+    if (done) {
+      movedRuntimes.current.delete(sessionId);
+      void disposeRuntime(sessionId, true);
+    } else {
+      movedRuntimes.current.set(sessionId, track);
     }
-  }, [sessions]);
+    if (updated === current) return;
+    const next = sessionsRef.current.map((s) =>
+      s.id === sessionId ? updated : s,
+    );
+    sessionsRef.current = next;
+    setSessions(next);
+  }, []);
+  useEffect(() => {
+    for (const session of sessions) releaseMovedRuntime(session.id);
+  }, [sessions, releaseMovedRuntime]);
 
   runtimeHooksRef.current = {
     startTurn: (sessionId, request, sink) =>
@@ -11262,11 +11273,12 @@ function Workspace({
     changed: (sessionId, snapshot) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
-      // Once a message has gone to the provider the chat moved to, this
-      // runtime's late idle state must not end that provider's turn. A switch
-      // picked but not yet sent still waits for this turn to end.
-      if (!chatRuntime(sessionId, current) && !pendingComposerSwitch(current))
+      // A runtime left from before a move to another provider must not touch
+      // that provider's turn: it only hands over what it still holds.
+      if (!chatRuntime(sessionId, current)) {
+        releaseMovedRuntime(sessionId);
         return;
+      }
       const projected = projectRuntime(current, snapshot);
       if (projected === current) return;
       const next = sessionsRef.current.map((s) =>

@@ -14,6 +14,7 @@ import {
   runtimeIdle,
   runtimeNotice,
   saveRuntimeState,
+  takeOverMovedQueue,
   usesSessionRuntime,
   type AppTurnHooks,
 } from "./appRuntimes";
@@ -246,28 +247,6 @@ describe("owningRuntime", () => {
     expect(owningRuntime(session.id, false)).toBeUndefined();
     expect(owningRuntime("missing", true)).toBeUndefined();
   });
-
-  it("keeps it while a follow-up is still on its way to the ended turn", async () => {
-    let steered: (() => void) | undefined;
-    const h = hooks({
-      steerTurn: () =>
-        new Promise<void>((resolve) => {
-          steered = resolve;
-        }),
-    });
-    const session = codexSession();
-    const runtime = ensureRuntime(session, () => h.value);
-    runtime.dispatch({ type: "send", message: message("a") });
-    h.turns[0].sink.accepted();
-    runtime.dispatch({ type: "send", message: message("s"), mode: "steer" });
-    h.turns[0].finish({ status: "completed" });
-    await vi.waitFor(() => expect(BUSY.has(runtime.snapshot().phase)).toBe(false));
-    expect(runtime.snapshot().steeringIds).toEqual(["s"]);
-    expect(owningRuntime(session.id, false)).toBe(runtime);
-    steered?.();
-    await vi.waitFor(() => expect(runtime.snapshot().steeringIds).toEqual([]));
-    expect(owningRuntime(session.id, false)).toBeUndefined();
-  });
 });
 
 describe("retryOptions", () => {
@@ -300,5 +279,48 @@ describe("retryOptions", () => {
     expect(kept.resendEdited).toBeUndefined();
     expect(kept.onResendRejected).toBeUndefined();
     expect(kept.planBlockId).toBe("p");
+  });
+});
+
+describe("takeOverMovedQueue", () => {
+  const snap = (queue: QueuedMessage[], steeringIds: string[] = []) =>
+    ({ queue, steeringIds }) as unknown as RuntimeSnapshot;
+  const track = () => ({ moved: new Set<string>(), steered: new Set<string>() });
+
+  it("ends the old turn and holds its queue when the switch is not sent yet", () => {
+    const session = codexSession({ busy: true, turnReady: true, queuedMessages: [message("q1")] });
+    const { session: next, done } = takeOverMovedQueue(session, snap([message("q1")]), track(), true);
+    expect(done).toBe(true);
+    expect(next).toMatchObject({ busy: false, turnReady: false, queueStatus: "paused" });
+    expect(next.queuedMessages?.map((m) => m.id)).toEqual(["q1"]);
+  });
+
+  it("hands each message over once and adds a follow-up that missed the old turn later", () => {
+    const t = track();
+    const session = codexSession({ busy: true, queuedMessages: [message("claude-1")] });
+    // The new provider is running: its busy state is left alone.
+    const first = takeOverMovedQueue(
+      { ...session, sendingQueuedMessageId: "s" },
+      snap([message("q1")], ["s"]),
+      t,
+      false,
+    );
+    expect(first.done).toBe(false);
+    expect(first.session.busy).toBe(true);
+    expect(first.session.queuedMessages?.map((m) => m.id)).toEqual(["claude-1", "q1"]);
+    expect(first.session.sendingQueuedMessageId).toBe("s");
+    // The user sent q1 on the new provider; then the steer misses.
+    const sent = { ...first.session, queuedMessages: [message("claude-1")] };
+    const later = takeOverMovedQueue(sent, snap([message("s"), message("q1")]), t, false);
+    expect(later.done).toBe(true);
+    expect(later.session.queuedMessages?.map((m) => m.id)).toEqual(["claude-1", "s"]);
+    expect(later.session.sendingQueuedMessageId).toBeUndefined();
+    expect(later.session.busy).toBe(true);
+  });
+
+  it("leaves the new provider's sending marker alone", () => {
+    const session = codexSession({ sendingQueuedMessageId: "claude-steer" });
+    const { session: next } = takeOverMovedQueue(session, snap([]), track(), false);
+    expect(next).toBe(session);
   });
 });
