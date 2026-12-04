@@ -28,9 +28,12 @@ import {
   type Live,
 } from "./codexTurnState";
 
+/**
+ * Every finished turn id, kept for the connection's lifetime: a late frame can
+ * name any old turn, and a capped list would let an evicted one end a new turn.
+ * Ids are short and die with the connection.
+ */
 const completedTurns = new WeakMap<Live, Set<string>>();
-/** Old turn ids worth remembering: late frames only come from recent turns. */
-const COMPLETED_TURNS_KEPT = 32;
 
 function rememberCompleted(
   live: Live,
@@ -39,10 +42,6 @@ function rememberCompleted(
   if (!turnId) return;
   const completed = completedTurns.get(live) ?? new Set<string>();
   completed.add(turnId);
-  for (const oldest of completed) {
-    if (completed.size <= COMPLETED_TURNS_KEPT) break;
-    completed.delete(oldest);
-  }
   completedTurns.set(live, completed);
 }
 

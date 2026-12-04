@@ -283,3 +283,41 @@ it("a failed start reply after an early end does not settle the next turn", asyn
   await vi.waitFor(() => expect(finished).toBe(true), { timeout: 500 });
   await second;
 });
+
+it("a late completion for a turn 40 turns ago does not end the next turn", async () => {
+  const config = {
+    sessionId: "stale-test",
+    cwd: "/repo",
+    model: "codex:fake",
+    runtimeMode: "supervised" as const,
+    attachments: [],
+    onEvent: () => undefined,
+  };
+  const starts = () => child.sent.filter((f) => f.method === "turn/start");
+  const done = (id: string) => ({
+    method: "turn/completed",
+    params: { threadId: "thread", turn: { id, status: "completed" } },
+  });
+  for (let i = 0; i < 40; i++) {
+    const turn = sendCodexTurn({ ...config, text: `turn ${i}` });
+    await vi.waitFor(() => expect(starts()).toHaveLength(i + 1));
+    receive({ id: starts()[i].id, result: { turn: { id: `t-${i}` } } });
+    await tick();
+    receive(done(`t-${i}`));
+    await turn;
+  }
+  // Idle between turns: the oldest turn's completion arrives again.
+  receive(done("t-0"));
+  await tick();
+  let finished = false;
+  const next = sendCodexTurn({ ...config, text: "next" }).then(() => {
+    finished = true;
+  });
+  await vi.waitFor(() => expect(starts()).toHaveLength(41));
+  receive({ id: starts()[40].id, result: { turn: { id: "next" } } });
+  await tick();
+  expect(finished).toBe(false);
+  receive(done("next"));
+  await vi.waitFor(() => expect(finished).toBe(true), { timeout: 500 });
+  await next;
+});
