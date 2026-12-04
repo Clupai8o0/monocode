@@ -8,7 +8,7 @@
 // and the WebKit processes it started with `top` (CPU % and context switches
 // per second, the wakeup count) and `ps` (CPU time used). Needs a built smoke bundle (`--no-build`).
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { smokeAppPaths } from "../smoke-lib.mjs";
 
@@ -61,6 +61,8 @@ writeFileSync(
     .replaceAll('"{{timeoutMs}}"', String(idleWaitMs + 105_000)),
 );
 
+// A snapshot left in a reused --out dir must not count as this run's.
+rmSync(join(outDir, "01-idle.png"), { force: true });
 const before = webkitPids();
 const { executable } = smokeAppPaths(repo);
 const appPids = () =>

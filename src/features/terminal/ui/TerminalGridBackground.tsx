@@ -446,9 +446,11 @@ export function TerminalGridBackground() {
     };
   }, []);
 
+  // A resize clears every canvas but paints only the shown game, so a parked
+  // loop also wakes when you pick another game.
   useEffect(() => {
     startRef.current?.();
-  }, [saving, playing]);
+  }, [saving, playing, slide.index]);
 
   const takeControl = useCallback(() => {
     const board = boardsRef.current?.[indexRef.current];
