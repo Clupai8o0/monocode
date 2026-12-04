@@ -298,6 +298,9 @@ export type RuntimeDeps = {
   clearTimer?: (handle: unknown) => void;
   /** Provider name for plain-language failure messages. Default "Codex". */
   providerLabel?: string;
+  /** False once the chat has moved to a provider this runtime does not run:
+   * the queue then waits instead of starting its next turn here. */
+  canStart?: () => boolean;
 };
 
 export interface SessionRuntime {

@@ -363,3 +363,33 @@ describe("SessionRuntime holding (review fixes)", () => {
     expect(h.runtime.snapshot().requests.every((r) => r.status !== "pending")).toBe(true);
   });
 });
+
+describe("SessionRuntime after the chat moved to another provider", () => {
+  it("leaves the queue and a follow-up that missed the turn waiting instead of starting them", async () => {
+    let movedAway = false;
+    const h = setup({ canStart: () => !movedAway });
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("queued", "queue");
+    h.send("late", "steer");
+    movedAway = true;
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    h.steers[0].reject(new TurnNotReadyError("ended"));
+    await flush();
+    expect(h.turns).toHaveLength(1);
+    expect(h.runtime.snapshot().phase).not.toBe("starting");
+    expect(h.ids().sort()).toEqual(["late", "queued"]);
+    expect(h.runtime.snapshot().steeringIds).toEqual([]);
+  });
+
+  it("starts the queue as usual while the chat stays", async () => {
+    const h = setup({ canStart: () => true });
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("queued", "queue");
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[1]?.request.id).toBe("queued");
+  });
+});

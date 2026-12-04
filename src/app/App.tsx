@@ -11088,11 +11088,28 @@ function Workspace({
   }, [sessions, runtimeHooks]);
 
   // A chat that moved to another provider drops its runtime once that
-  // runtime's own turn is over: the queue and Stop belong to the new one.
+  // runtime's own turn and follow-ups are over: the queue and Stop belong to
+  // the new one. What is still queued moves over, held until the user sends it.
   useEffect(() => {
     for (const session of sessions) {
-      if (runtimeFor(session.id) && !chatRuntime(session.id, session))
-        void disposeRuntime(session.id, true);
+      const runtime = runtimeFor(session.id);
+      if (!runtime || chatRuntime(session.id, session)) continue;
+      const left = runtime.snapshot().queue;
+      void disposeRuntime(session.id, true);
+      if (!left.length) continue;
+      const next = sessionsRef.current.map((s) =>
+        s.id === session.id
+          ? {
+              ...s,
+              queuedMessages: [...left],
+              queueStatus: "paused" as const,
+              editingQueuedMessageId: undefined,
+              sendingQueuedMessageId: undefined,
+            }
+          : s,
+      );
+      sessionsRef.current = next;
+      setSessions(next);
     }
   }, [sessions]);
 
@@ -11257,6 +11274,10 @@ function Workspace({
       );
       sessionsRef.current = next;
       setSessions(next);
+    },
+    canStart: (sessionId) => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      return !!current && runtimeEligible(current);
     },
   };
 

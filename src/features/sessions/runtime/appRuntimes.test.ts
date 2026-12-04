@@ -246,6 +246,28 @@ describe("owningRuntime", () => {
     expect(owningRuntime(session.id, false)).toBeUndefined();
     expect(owningRuntime("missing", true)).toBeUndefined();
   });
+
+  it("keeps it while a follow-up is still on its way to the ended turn", async () => {
+    let steered: (() => void) | undefined;
+    const h = hooks({
+      steerTurn: () =>
+        new Promise<void>((resolve) => {
+          steered = resolve;
+        }),
+    });
+    const session = codexSession();
+    const runtime = ensureRuntime(session, () => h.value);
+    runtime.dispatch({ type: "send", message: message("a") });
+    h.turns[0].sink.accepted();
+    runtime.dispatch({ type: "send", message: message("s"), mode: "steer" });
+    h.turns[0].finish({ status: "completed" });
+    await vi.waitFor(() => expect(BUSY.has(runtime.snapshot().phase)).toBe(false));
+    expect(runtime.snapshot().steeringIds).toEqual(["s"]);
+    expect(owningRuntime(session.id, false)).toBe(runtime);
+    steered?.();
+    await vi.waitFor(() => expect(runtime.snapshot().steeringIds).toEqual([]));
+    expect(owningRuntime(session.id, false)).toBeUndefined();
+  });
 });
 
 describe("retryOptions", () => {

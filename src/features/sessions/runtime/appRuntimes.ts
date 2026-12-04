@@ -30,6 +30,8 @@ export type AppTurnHooks = {
   changed(sessionId: string, snapshot: RuntimeSnapshot, previous: RuntimeSnapshot | undefined): void;
   /** Transcript events for the session (the App's batched reducer). */
   event?(sessionId: string, event: HarnessEvent): void;
+  /** Whether the chat still runs its turns on this runtime. */
+  canStart?(sessionId: string): boolean;
 };
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
@@ -102,14 +104,19 @@ export function runtimeFor(sessionId: string): SessionRuntime | undefined {
 /**
  * The runtime that owns the chat's turns now. `eligible` says whether the chat
  * runs on a runtime at all; one left from before a switch to another provider
- * keeps only its own unfinished turn, so Stop and answers reach the new one.
+ * keeps only its own unfinished turn and any follow-up still on its way to it,
+ * so Stop and answers reach the new one, and a follow-up that misses the turn
+ * comes back to the queue instead of being dropped with the runtime.
  */
 export function owningRuntime(sessionId: string, eligible: boolean): SessionRuntime | undefined {
   const runtime = runtimes.get(sessionId);
   if (!runtime) {
     return undefined;
   }
-  return eligible || BUSY_PHASES.has(runtime.snapshot().phase) ? runtime : undefined;
+  const snapshot = runtime.snapshot();
+  return eligible || BUSY_PHASES.has(snapshot.phase) || snapshot.steeringIds.length > 0
+    ? runtime
+    : undefined;
 }
 
 type RetryableOptions = {
@@ -186,6 +193,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
     },
     onEvent: (event) => hooks().event?.(sessionId, event),
+    canStart: () => hooks().canStart?.(sessionId) ?? true,
     persist: saveRuntimeState,
     log: (entry) => {
       console.debug(

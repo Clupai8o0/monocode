@@ -218,7 +218,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
 
   /** Starts the first message that is not held, unless it is being edited. */
   function pump(): void {
-    if (disposed || active || steering.size) return;
+    if (disposed || active || steering.size || deps.canStart?.() === false) return;
     const head = state.queue.find((m) => !isHeld(m));
     if (!head || head.id === state.editingId) return;
     begin(
