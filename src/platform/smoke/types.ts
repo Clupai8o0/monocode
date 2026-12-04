@@ -11,6 +11,11 @@ export type SmokeScript = {
   steps: SmokeStep[];
 };
 
+export type MeasureActionStep =
+  | { do: "click"; text?: string; selector?: string }
+  | { do: "type"; text: string; selector?: string }
+  | { do: "press"; key: string; selector?: string };
+
 export type SmokeStep =
   | { do: "waitFor"; text: string; timeout?: number }
   | { do: "expect"; text: string; timeout?: number }
@@ -22,7 +27,10 @@ export type SmokeStep =
   | { do: "wait"; ms: number }
   | { do: "mark"; name: string }
   | { do: "rss"; name: string }
-  | { do: "quit" };
+  | { do: "measure"; name: string; action: MeasureActionStep; text: string; timeout?: number }
+  | { do: "lag"; name: string; ms: number }
+  /** `save`: persist like a confirmed app quit first (quit-and-reopen tests). */
+  | { do: "quit"; save?: boolean };
 
 export type StepRecord = {
   i: number;
@@ -39,6 +47,7 @@ export type SmokeResult = {
   launchedAtMs: number;
   marks: Record<string, number>;
   rss: Record<string, number>;
+  timings: Record<string, number>;
   steps: StepRecord[];
   snapshots: string[];
 };

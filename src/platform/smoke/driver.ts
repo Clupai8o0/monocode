@@ -21,7 +21,8 @@ export async function startSmokeDriverIfEnabled(): Promise<void> {
 
   await runSmokeScript(config, {
     invoke: (command, args) => (args ? invoke(command, args) : invoke(command)),
-    now: () => Date.now(),
+    // Epoch ms with sub-ms precision, for the 50 ms speed budgets.
+    now: () => performance.timeOrigin + performance.now(),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     reload: () => location.reload(),
     sessionStorage,
@@ -30,6 +31,12 @@ export async function startSmokeDriverIfEnabled(): Promise<void> {
     markSeeded: () => sessionStorage.setItem(SMOKE_SEEDED_KEY, "1"),
     uiReadyAt: () => waitForUiReady(60_000),
     pageText: () => document.body.innerText,
+    saveForQuit: async () => {
+      const { handleQuitRequested } = await import(
+        "../../app/model/appLifecycle"
+      );
+      return handleQuitRequested();
+    },
   });
 }
 /** Waits for the mark `main.tsx` sets when the boot splash is removed. */

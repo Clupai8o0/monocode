@@ -51,6 +51,11 @@ function summarizeResult(result) {
       lines.push(`  mark ${name}: ${ms} ms`);
     }
   }
+  if (result.timings) {
+    for (const [name, ms] of Object.entries(result.timings)) {
+      lines.push(`  timing ${name}: ${ms} ms`);
+    }
+  }
   if (result.rss) {
     for (const [name, bytes] of Object.entries(result.rss)) {
       lines.push(`  rss ${name}: ${bytes}`);

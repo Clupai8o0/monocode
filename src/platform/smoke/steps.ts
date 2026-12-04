@@ -5,7 +5,13 @@ import {
   textPresent,
   typeInto,
 } from "./dom";
-import { pollUntil, pollUntilNot, type NowFn, type SleepFn } from "./poll";
+import {
+  pollUntil,
+  pollUntilNot,
+  waitUntilDom,
+  type NowFn,
+  type SleepFn,
+} from "./poll";
 import type { SmokeStep } from "./types";
 import { stepTimeout } from "./validate";
 
@@ -31,7 +37,47 @@ export type StepOutcome = {
   quit?: boolean;
   mark?: { name: string; ms: number };
   rss?: { name: string; bytes: number };
+  timings?: Record<string, number>;
 };
+
+const LAG_TICK_MS = 16;
+
+function roundTimingMs(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function percentile95(samples: number[]): number {
+  if (samples.length === 0) return 0;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const index = Math.ceil(0.95 * sorted.length) - 1;
+  return sorted[Math.max(0, index)]!;
+}
+
+async function runLagStep(
+  ms: number,
+  now: NowFn,
+): Promise<{ p95: number; max: number }> {
+  const stalls: number[] = [];
+  const endAt = now() + ms;
+
+  await new Promise<void>((resolve) => {
+    const schedule = () => {
+      if (now() >= endAt) {
+        resolve();
+        return;
+      }
+      const scheduledAt = now();
+      setTimeout(() => {
+        stalls.push(Math.max(0, now() - scheduledAt - LAG_TICK_MS));
+        schedule();
+      }, LAG_TICK_MS);
+    };
+    schedule();
+  });
+
+  const max = stalls.length === 0 ? 0 : Math.max(...stalls);
+  return { p95: percentile95(stalls), max };
+}
 
 export async function runSmokeStep(
   step: SmokeStep,
@@ -166,6 +212,46 @@ export async function runSmokeStep(
           ok: true,
           ms: ctx.now() - started,
           rss: { name: step.name, bytes },
+        };
+      }
+      case "measure": {
+        const t0 = ctx.now();
+        const actionOutcome = await runSmokeStep(step.action, ctx);
+        if (!actionOutcome.ok) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: actionOutcome.error,
+          };
+        }
+        const wait = await waitUntilDom(() => textPresent(step.text), {
+          timeoutMs: stepTimeout(step),
+          intervalMs: POLL_INTERVAL_MS,
+          sleep: ctx.sleep,
+          now: ctx.now,
+        });
+        if (!wait.ok) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: `text not found: ${step.text}`,
+          };
+        }
+        return {
+          ok: true,
+          ms: ctx.now() - started,
+          timings: { [step.name]: ctx.now() - t0 },
+        };
+      }
+      case "lag": {
+        const { p95, max } = await runLagStep(step.ms, ctx.now);
+        return {
+          ok: true,
+          ms: ctx.now() - started,
+          timings: {
+            [`${step.name}.p95`]: roundTimingMs(p95),
+            [`${step.name}.max`]: roundTimingMs(max),
+          },
         };
       }
       case "quit":
