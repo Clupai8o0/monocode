@@ -18,9 +18,9 @@
     },
     {
       "do": "expectNot",
-      "timeout": 1000,
       "in": "[data-transcript-content]",
-      "text": "Allow"
+      "text": "Allow",
+      "timeout": 1000
     },
     {
       "do": "snapshot",

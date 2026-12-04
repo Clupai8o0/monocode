@@ -131,6 +131,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           phase: "idle",
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
+          holdReason: session.queueStatus !== "active" ? "paused" : undefined,
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;

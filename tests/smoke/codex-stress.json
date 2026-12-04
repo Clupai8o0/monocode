@@ -499,13 +499,18 @@
     },
     {
       "do": "click",
-      "text": "tab-a"
+      "text": "Streaming step 1."
     },
     {
       "do": "waitFor",
-      "in": ".transcript-turn-live",
-      "text": "Long stream completed",
+      "in": "[data-transcript-content]",
+      "text": "Streaming step 16.",
       "timeout": 10000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "tab-a"
     },
     {
       "do": "expectNot",

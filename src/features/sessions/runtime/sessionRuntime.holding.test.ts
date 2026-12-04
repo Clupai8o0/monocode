@@ -265,4 +265,42 @@ describe("SessionRuntime holding (review fixes)", () => {
     await flush();
     expect(h.turns.map((t) => t.request.id)).toEqual(["a", "f1", "f2"]);
   });
+
+  it("says why the queue is held, and forgets it once nothing is held", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.send("q1", "queue");
+    h.runtime.dispatch({ type: "stop" });
+    expect(h.runtime.snapshot().holdReason).toBe("stopped");
+    h.turns[0].resolve({ status: "interrupted" });
+    await flush();
+    expect(h.persist.mock.lastCall?.[0]).toMatchObject({ holdReason: "stopped" });
+    h.runtime.dispatch({ type: "queue.resume" });
+    expect(h.runtime.snapshot().holdReason).toBeUndefined();
+    h.turns[1].sink.accepted();
+    h.send("q2", "queue");
+    h.turns[1].resolve({ status: "failed", error: "boom" });
+    await flush();
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["q2"], holdReason: "failed" });
+    h.runtime.dispatch({ type: "queue.remove", id: "q2" });
+    expect(h.runtime.snapshot().holdReason).toBeUndefined();
+    h.send("b");
+    h.send("q3", "queue");
+    h.runtime.dispatch({ type: "queue.pause" });
+    expect(h.runtime.snapshot().holdReason).toBe("paused");
+  });
+
+  it("a restore after a busy quit says the app closed mid-turn", () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "running",
+        turn: { seq: 1, request: message("a"), startedAt: 1 },
+        queue: [message("old")],
+        queuePaused: false,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["old"], holdReason: "quit" });
+  });
 });

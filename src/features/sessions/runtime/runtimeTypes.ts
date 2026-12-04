@@ -129,6 +129,8 @@ export type RuntimeSnapshot = {
   heldIds: readonly string[];
   /** True when a queued message is held: the chat shows "Queue paused". */
   queuePaused: boolean;
+  /** Why the newest hold happened, for the paused banner. Cleared with the hold. */
+  holdReason?: HoldReason;
   /** Queue item being edited; while it is the head, auto-send waits. */
   editingId?: string;
   /** Steers waiting for the starting turn to be accepted, in order. */
@@ -139,6 +141,9 @@ export type RuntimeSnapshot = {
   /** Most recent changes, newest last, at most `RUNTIME_LOG_LIMIT`. */
   log: readonly RuntimeLogEntry[];
 };
+
+/** What held the queue: Stop, a failed turn, a quit mid-turn, or `queue.pause`. */
+export type HoldReason = "stopped" | "failed" | "quit" | "paused";
 
 export const RUNTIME_LOG_LIMIT = 50;
 
@@ -265,6 +270,7 @@ export type PersistedRuntime = {
   queue: QueuedMessage[];
   /** Held message ids. Missing in older saves: then `queuePaused` holds all. */
   heldIds?: string[];
+  holdReason?: HoldReason;
   queuePaused: boolean;
 };
 

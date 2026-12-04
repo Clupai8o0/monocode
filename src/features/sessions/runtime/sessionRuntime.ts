@@ -93,6 +93,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     heldIds:
       deps.restore?.heldIds ??
       (deps.restore?.queuePaused ? restoredQueue.map((m) => m.id) : []),
+    holdReason: deps.restore?.holdReason,
     queuePaused: false,
     pendingSteers: [],
     steeringIds: [],
@@ -122,10 +123,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
     const heldIds = [...new Set(next.heldIds)].filter((id) => waiting.has(id));
     const held = new Set(heldIds);
+    const queuePaused = next.queue.some((m) => held.has(m.id));
     state = immutable({
       ...next,
       heldIds,
-      queuePaused: next.queue.some((m) => held.has(m.id)),
+      holdReason: queuePaused ? next.holdReason : undefined,
+      queuePaused,
       revision,
       log: [...state.log, entry].slice(-RUNTIME_LOG_LIMIT),
     });
@@ -154,7 +157,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   /** What a quit keeps. Steers not yet confirmed are saved at the front, so a
    * quit never loses one (restore holds them for the user to resend). */
   function persisted(snapshot: RuntimeSnapshot): PersistedRuntime {
-    const { sessionId, phase, turn, lastEnding, failure, heldIds } = snapshot;
+    const { sessionId, phase, turn, lastEnding, failure, heldIds, holdReason } =
+      snapshot;
     const unconfirmed = [...steering.values(), ...snapshot.pendingSteers];
     const ids = new Set(unconfirmed.map((m) => m.id));
     return structuredClone({
@@ -168,6 +172,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         ...snapshot.queue.filter((m) => !ids.has(m.id)),
       ],
       heldIds: [...heldIds],
+      holdReason,
       queuePaused: snapshot.queuePaused,
     });
   }
@@ -293,6 +298,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         phase: failure ? "failed" : "idle",
         queue,
         heldIds,
+        holdReason: failure ? "failed" : state.holdReason,
         pendingSteers: [],
         requests: [],
         failure,
@@ -322,8 +328,10 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         ]);
         // A steer that missed a running turn runs next; one cut off by Stop
         // or a failure, or refused with an error, waits for the user.
-        if (!missed || turn.stopping || turn.failed)
+        if (!missed || turn.stopping || turn.failed) {
           patch.heldIds = [...state.heldIds, message.id];
+          patch.holdReason = turn.stopping ? "stopped" : "failed";
+        }
         reason = missed
           ? "steer missed turn: queued at front"
           : `steer failed: ${detail(error.value)}`;
@@ -578,6 +586,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
               ...state.queue.map((m) => m.id),
               ...state.pendingSteers.map((m) => m.id),
             ],
+            holdReason: "stopped",
           },
           "stop requested",
         );
@@ -614,7 +623,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         return answer(command);
       case "queue.pause":
         change(
-          { heldIds: state.queue.map((m) => m.id) },
+          { heldIds: state.queue.map((m) => m.id), holdReason: "paused" },
           "queue paused",
         );
         break;
@@ -678,6 +687,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         phase: "interrupted",
         lastEnding: { status: "interrupted", at: now(), reason: "app-quit" },
         heldIds: state.queue.map((m) => m.id),
+        holdReason: "quit",
       },
       "restored after quit",
     );

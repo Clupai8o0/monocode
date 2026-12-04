@@ -12,6 +12,15 @@ import {
 } from "../../../shared/ui/icons";
 import { isImeComposition } from "../../../shared/lib/keyboard";
 import type { MessageQueueStatus, QueuedMessage } from "../model/session";
+import { useHoldReason } from "../runtime/RuntimeNotice";
+import type { HoldReason } from "../runtime/runtimeTypes";
+
+const HOLD_TEXT: Record<HoldReason, string> = {
+  stopped: "Queue paused because you interrupted",
+  failed: "Queue paused after the last turn failed",
+  quit: "Queue paused because the app closed mid-turn",
+  paused: "Queue paused",
+};
 
 export function MessageQueue({
   messages,
@@ -24,6 +33,7 @@ export function MessageQueue({
   onResume,
   variant = "queue",
   sendingId,
+  sessionId,
 }: {
   messages: QueuedMessage[];
   status?: MessageQueueStatus;
@@ -36,7 +46,10 @@ export function MessageQueue({
   onResume?: () => void;
   variant?: "queue" | "messages";
   sendingId?: string;
+  /** Reads why the queue is held from this session's runtime, for the banner. */
+  sessionId?: string;
 }) {
+  const holdReason = useHoldReason(sessionId);
   const [editingId, setEditingId] = useState<string>();
   const [editDraft, setEditDraft] = useState("");
   const onEditingChangeRef = useRef(onEditingChange);
@@ -83,7 +96,7 @@ export function MessageQueue({
                 ? "A message couldn't be sent"
                 : variant === "messages"
                   ? "Messages paused"
-                  : "Queue paused because you interrupted"}
+                  : HOLD_TEXT[holdReason ?? "stopped"]}
             </span>
             <button
               type="button"

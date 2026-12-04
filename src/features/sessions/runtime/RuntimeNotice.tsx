@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { runtimeFor, runtimeNotice, subscribeRuntimeRegistry } from "./appRuntimes";
-import type { RuntimeSnapshot } from "./runtimeTypes";
+import type { HoldReason, RuntimeSnapshot } from "./runtimeTypes";
 
 const noop = () => () => undefined;
 
@@ -14,6 +14,18 @@ export function useRuntimeSnapshot(sessionId: string | undefined): RuntimeSnapsh
     [runtime],
   );
   return useSyncExternalStore(subscribe, () => runtime?.snapshot());
+}
+
+/** Why the session's queue is held, or undefined. Re-renders only when it changes. */
+export function useHoldReason(sessionId: string | undefined): HoldReason | undefined {
+  const find = () => (sessionId ? runtimeFor(sessionId) : undefined);
+  const runtime = useSyncExternalStore(subscribeRuntimeRegistry, find, find);
+  const subscribe = useCallback(
+    (listener: () => void) => (runtime ? runtime.subscribe(listener) : noop()),
+    [runtime],
+  );
+  const read = () => runtime?.snapshot().holdReason;
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /**
