@@ -272,6 +272,7 @@ export function listHarnesses(): HarnessAdapter[] {
 
 export function sendHarnessTurn(input: SendTurnInput & { harness: HarnessId }) {
   return queueSessionOperation(input.sessionId, async () => {
+    if (input.signal?.aborted) return;
     const adapter = requireHarness(input.harness);
     if (!adapter.live) {
       throw new Error(`${input.harness} is not connected yet`);

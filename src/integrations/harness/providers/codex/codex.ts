@@ -108,6 +108,8 @@ type Live = {
   /** Resolves when the current turn completes (or is cancelled). */
   turnDone: (() => void) | null;
   turnFailed: ((error: Error) => void) | null;
+  onTurnResult?: SendTurnInput["onTurnResult"];
+  interruptRequestedFor?: string;
   /** turn/completed arrived before runTurn registered turnDone. */
   turnEndPending: boolean;
   /** Completed snapshots describe one item, not all text in the turn. */
@@ -167,12 +169,13 @@ export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
     cancelledThreads.delete(input.sessionId);
     throw error;
   }
-  if (cancelledThreads.delete(input.sessionId)) return;
+  if (cancelledThreads.delete(input.sessionId) || input.signal?.aborted) return;
 
   live.onEvent = input.onEvent;
   live.turns = live.turns
     .catch(() => undefined)
     .then(async () => {
+      if (input.signal?.aborted) return;
       live.runtimeMode = input.runtimeMode;
       live.planning = input.intent === "plan";
       live.cancelled = false;
@@ -418,18 +421,56 @@ export async function cancelCodexTurn(sessionId: string): Promise<void> {
     cancelledThreads.add(sessionId);
     return;
   }
+  if (!live.turnDone && !live.activeTurnId) return;
+  const completion = live.turnDone;
+  const waitForTerminal = live.onTurnResult !== undefined;
   live.cancelled = true;
   live.muteUpdates = true;
   clearServerRequests(live);
   const turnId = live.activeTurnId;
   if (turnId) {
-    await live.rpc
-      .request("turn/interrupt", {
-        threadId: live.threadId,
-        turnId,
-      })
-      .catch(() => undefined);
+    await interruptTurn(live, turnId);
   }
+  // The RPC receipt acknowledges the request, not the turn's end. Only the
+  // provider terminal notification may settle it; SessionRuntime owns fallback.
+  // Legacy callers have no bounded-stop owner yet; retain their best-effort stop.
+  if (!waitForTerminal && completion && live.turnDone === completion) {
+    finishActiveTurn(live, [
+      { type: "message.completed" },
+      { type: "reasoning.completed" },
+    ]);
+  }
+}
+
+async function interruptTurn(live: Live, turnId: string): Promise<void> {
+  if (live.interruptRequestedFor === turnId) return;
+  live.interruptRequestedFor = turnId;
+  try {
+    await live.rpc.request("turn/interrupt", {
+      threadId: live.threadId,
+      turnId,
+    });
+  } catch (error) {
+    console.debug("[monocode] Codex interrupt request failed", error);
+  }
+}
+
+function finishCancelledTurn(
+  live: Live,
+  method: string,
+  params: unknown,
+): void {
+  if (!live.turnDone) return;
+  if (method !== "turn/completed" && method !== "turn/aborted") return;
+  const rec = asRecord(params);
+  const threadId = stringField(rec, "threadId");
+  const turnId =
+    stringField(asRecord(rec?.turn), "id") ?? stringField(rec, "turnId");
+  if (threadId && threadId !== live.threadId) return;
+  if (turnId && live.activeTurnId && turnId !== live.activeTurnId) return;
+  const result = mapCodexNotification(method, params).turnCompleted;
+  if (!result) return;
+  live.onTurnResult?.(result);
   finishActiveTurn(live, [
     { type: "message.completed" },
     { type: "reasoning.completed" },
@@ -571,17 +612,23 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     {
       onNotification: (method, params) => {
         const live = liveRef.current;
-        if (!live || live.muteUpdates) return;
+        if (!live) return;
+        if (live.cancelled) {
+          finishCancelledTurn(live, method, params);
+          return;
+        }
+        if (live.muteUpdates) return;
         if (live.notificationQueue) {
           const turnGeneration = live.turnGeneration;
           const queued = live.notificationQueue
             .catch(() => undefined)
             .then(() => {
-              if (
-                live.muteUpdates ||
-                live.cancelled ||
-                turnGeneration !== live.turnGeneration
-              ) {
+              if (turnGeneration !== live.turnGeneration) return;
+              if (live.cancelled) {
+                finishCancelledTurn(live, method, params);
+                return;
+              }
+              if (live.muteUpdates || live.cancelled) {
                 return;
               }
               return handleNotification(live, method, params);
@@ -833,6 +880,8 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     return;
   }
 
+  live.onTurnResult = input.onTurnResult;
+  live.interruptRequestedFor = undefined;
   live.emittedAssistantByItem.clear();
   live.emittedReasoningByItem.clear();
   live.emittedGeneratedImages.clear();
@@ -851,13 +900,23 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
       "turn/start",
       params,
     );
-    input.onAccepted?.();
     const turnId = response.turn?.id ?? live.activeTurnId;
     // turn/completed can arrive before turn/start returns; don't resurrect a
     // finished turn's id after finishActiveTurn cleared activeTurnId.
     if (turnId && live.turnDone) {
       live.activeTurnId = live.activeTurnId ?? turnId;
       live.onEvent({ type: "turn.started", providerTurnId: turnId });
+    }
+    input.onAccepted?.();
+    if (input.signal?.aborted && !live.cancelled && live.turnDone) {
+      void cancelCodexTurn(input.sessionId).catch((error: unknown) => {
+        console.debug(
+          "[monocode] Codex pending-start cancellation failed",
+          error,
+        );
+      });
+    } else if (live.cancelled && turnId && live.turnDone) {
+      void interruptTurn(live, turnId);
     }
     settlePendingTurn(live);
     await turnPromise;
@@ -869,6 +928,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
     });
     throw error;
   } finally {
+    live.onTurnResult = undefined;
     live.turnDone = null;
     live.turnFailed = null;
   }
@@ -1021,6 +1081,7 @@ function handleNotification(
         });
       }
       live.usageLimited = false;
+      live.onTurnResult?.(mapped.turnCompleted);
       finishActiveTurn(live);
     }
   };
@@ -1356,6 +1417,7 @@ function finishActiveTurn(live: Live, extraEvents: HarnessEvent[] = []): void {
   closeOpenAgentRows(live);
   live.turnEndPending = false;
   live.turnGeneration += 1;
+  live.notificationQueue = null;
   live.activeTurnId = null;
   live.emittedAssistantByItem.clear();
   live.emittedReasoningByItem.clear();
