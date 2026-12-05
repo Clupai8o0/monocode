@@ -248,8 +248,10 @@ export type TurnSink = {
   event(event: HarnessEvent): void;
   /** The provider sent its own end-of-turn frame; the port is only finishing
    * its own bookkeeping (checkpoints) before `start()` resolves. From here a
-   * Stop never kills the child: its fallback only settles the turn. Optional. */
-  providerEnded?(): void;
+   * Stop never kills the child: its fallback only settles the turn.
+   * `providerEnded(false)`: the port sent the provider another message inside
+   * this turn (a repair), so the child is working again. Optional. */
+  providerEnded?(ended?: boolean): void;
 };
 
 /** Thrown by `TurnPort.steer` when no turn can take the steer (it ended,

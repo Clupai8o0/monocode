@@ -331,6 +331,21 @@ describe("SessionRuntime", () => {
     await flush();
     expect(h.port.kill).not.toHaveBeenCalled();
   });
+  it("kills again once the port sends the provider another message", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    h.turns[0].sink.providerEnded?.();
+    // A repair reply inside the same turn: the child is working again.
+    h.turns[0].sink.providerEnded?.(false);
+    h.runtime.dispatch({ type: "stop" });
+    h.advance(STOP_KILL_AFTER_MS);
+    await flush();
+    expect(h.port.kill).toHaveBeenCalledTimes(1);
+    expect(h.runtime.snapshot().log.at(-1)?.reason).toBe(
+      "stop fallback: killed after 1500 ms",
+    );
+  });
   it("logs cancel and kill errors instead of swallowing them", async () => {
     const h = setup();
     h.port.cancel.mockRejectedValue(new Error("cancel broken"));

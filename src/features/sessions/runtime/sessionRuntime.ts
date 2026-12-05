@@ -469,8 +469,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             .start(immutable(clean), {
               accepted: () => accept(turn),
               event: (e) => event(turn, e),
-              providerEnded: () => {
-                turn.providerEnded = true;
+              providerEnded: (ended = true) => {
+                turn.providerEnded = ended;
               },
             })
             .then(
