@@ -43,6 +43,23 @@ function parseScript(text) {
   return parsed;
 }
 
+/** Where a run records its temp project, so a later script can reopen it. */
+function projectRecord(scriptName) {
+  return join(dirname(defaultOutDir(scriptName)), "project.path");
+}
+
+/** `"project": {"from": "<script name>"}` reuses that script's last temp project. */
+async function reusedProject(scriptName) {
+  if (typeof scriptName !== "string" || !/^[\w.-]+$/.test(scriptName)) {
+    throw new Error("project.from must be a script name");
+  }
+  const path = (await readFile(projectRecord(scriptName), "utf8")).trim();
+  if (!isAbsolute(path)) {
+    throw new Error(`no temp project recorded for ${scriptName}`);
+  }
+  return path;
+}
+
 /** Reads the script; a `project` field gets a fresh temp folder for {{project}}. */
 async function loadScript(scriptPath) {
   const raw = expandRepo(await readFile(scriptPath, "utf8"), repoRoot);
@@ -50,7 +67,9 @@ async function loadScript(scriptPath) {
   if (!first.project) {
     return { script: first, project: null };
   }
-  const project = setupProject(first.project);
+  const project = first.project.from
+    ? await reusedProject(first.project.from)
+    : setupProject(first.project);
   if (/["\\]/.test(project)) {
     throw new Error(`project path cannot hold quotes or backslashes: ${project}`);
   }
@@ -102,6 +121,9 @@ async function main() {
     throw new Error(`output directory must be absolute: ${outDir}`);
   }
   await mkdir(outDir, { recursive: true });
+  if (project) {
+    await writeFile(projectRecord(script.name), `${project}\n`);
+  }
   // The app reads the script itself, so it gets the copy with {{repo}} filled in.
   const appScript = join(outDir, "script.json");
   await writeFile(appScript, JSON.stringify(script, null, 2));
