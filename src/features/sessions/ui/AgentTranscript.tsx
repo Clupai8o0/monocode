@@ -57,6 +57,8 @@ import { ToolDiffPreview } from "./ToolDiffPreview";
 import { PlanPreview } from "./PlanPreview";
 import { OrchestrationPreview } from "../../orchestration/ui/OrchestrationPreview";
 import { TaskListPreview } from "./TaskListPreview";
+import { TurnChangesChip, turnCheckpointIds } from "./TurnChangesChip";
+import { RewindCodeAction } from "./RewindCodeConfirm";
 import { HandoffButton, SecondOpinionButton } from "./SecondOpinionButton";
 import { SecondOpinionCard } from "./SecondOpinionCard";
 import { NoteMiniCard } from "../../notes/ui/NoteMiniCard";
@@ -1712,6 +1714,15 @@ function AgentTranscriptComponent({
               {isLastTurn && latestTurnAccessory && !parked
                 ? latestTurnAccessory
                 : null}
+              {/* Slot 3: what each finished turn changed, shell edits included. */}
+              {settled && !inlineWork
+                ? turnCheckpointIds(turn).map((checkpointId) => (
+                    <TurnChangesChip
+                      key={`turn-changes-${checkpointId}`}
+                      turnId={checkpointId}
+                    />
+                  ))
+                : null}
               {settled &&
               !reactedOnly &&
               (durationMs != null ||
@@ -2912,7 +2923,11 @@ function UserMessageBlock({
         </div>
         {deliveryControl}
         {!compactFollowUp &&
-        (text || block.attachments?.length || messageAt != null || onEdit) ? (
+        (text ||
+          block.attachments?.length ||
+          messageAt != null ||
+          onEdit ||
+          block.checkpointTurnId) ? (
           <div className="user-message-actions flex items-center gap-1 px-3 pt-1">
             {text || block.attachments?.length ? (
               <CopyTurnButton
@@ -2927,6 +2942,7 @@ function UserMessageBlock({
             {text && onSaveNote ? (
               <SaveNoteButton text={text} onSave={onSaveNote} />
             ) : null}
+            <RewindCodeAction block={block} />
             {messageAt != null ? (
               <time
                 dateTime={new Date(messageAt).toISOString()}

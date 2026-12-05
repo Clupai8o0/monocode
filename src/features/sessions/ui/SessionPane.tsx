@@ -74,6 +74,14 @@ import type { LaunchedSessionView } from "../../monos/model/monoSpawnedSessions"
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { ContextMeter } from "./ContextMeter";
 import { JobsStrip } from "./JobsStrip";
+import { RewindCodeBar } from "./RewindCodeBar";
+import {
+  TurnToolsContext,
+  useSessionTurns,
+  type TurnTools,
+} from "./useSessionTurns";
+import { MergeBackButton } from "../../source-control/ui/MergeBackButton";
+import type { MergeResult } from "../../source-control/model/worktreeMerge";
 import { UsageChips } from "../../../app/shell/UsageFooter";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
 import { MonoUsageLimitNotice } from "../../monos/ui/MonoUsageLimitNotice";
@@ -211,6 +219,16 @@ export type SessionPaneProps = {
   onResumeQueue: (sessionId: string) => void;
   /** Stop one background job (slot 2 jobs strip). */
   onStopJob?: (sessionId: string, jobId: string) => void;
+  /** Slot 3: put the code back to before this user message. Rejects with a reason. */
+  onRewindCode?: (sessionId: string, blockId: string) => Promise<void>;
+  /** Slot 3: undo the chat's last code rewind. */
+  onUndoRewind?: (sessionId: string) => Promise<void> | void;
+  /** Slot 3: hide the rewind bar, keeping the files as they are. */
+  onDismissRewind?: (sessionId: string) => void;
+  /** Slot 3: merge the chat's own worktree branch into its target. */
+  onMergeBack?: (sessionId: string) => Promise<MergeResult>;
+  /** Slot 3: ask the agent to resolve a merge-back conflict. */
+  onAskAgentToFixMerge?: (sessionId: string, conflicts: string[]) => void;
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
@@ -350,6 +368,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onMoveQueuedMessage,
   onResumeQueue,
   onStopJob,
+  onRewindCode,
+  onUndoRewind,
+  onDismissRewind,
+  onMergeBack,
+  onAskAgentToFixMerge,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
@@ -433,6 +456,39 @@ const LocalSessionPane = memo(function LocalSessionPane({
   useSyncExternalStore(subscribeMonos, monosSnapshot);
   const mono = monoForSession(session.id);
   const agent = mono ? monoLook(mono) : undefined;
+  // Slot 3: turn chips and code rewind, for this computer's own chats.
+  const turnToolsEnabled =
+    !remote && !agent && !session.inboxAsk && !session.ephemeral;
+  const sessionTurns = useSessionTurns(
+    turnToolsEnabled ? session.id : "",
+    !!session.busy,
+  );
+  const rewindCode = useMemo(
+    () =>
+      onRewindCode
+        ? (blockId: string) => onRewindCode(session.id, blockId)
+        : undefined,
+    [onRewindCode, session.id],
+  );
+  const turnTools = useMemo<TurnTools | null>(
+    () =>
+      turnToolsEnabled
+        ? {
+            sessionId: session.id,
+            busy: !!session.busy,
+            turns: sessionTurns.turns,
+            onRewindCode: session.worktreeRemoved ? undefined : rewindCode,
+          }
+        : null,
+    [
+      turnToolsEnabled,
+      session.id,
+      session.busy,
+      session.worktreeRemoved,
+      sessionTurns.turns,
+      rewindCode,
+    ],
+  );
   // A Mono shows only its own background, never the project's or the app's.
   const projectBackground = mono
     ? monoChatBackground(mono.id)
@@ -824,6 +880,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
       }}
       onEditingLastTurnChange={setEditingLastTurn}
     >
+      {turnToolsEnabled ? (
+        <RewindCodeBar
+          rewind={session.codeRewind}
+          busy={!!session.busy}
+          onUndo={onUndoRewind ? () => onUndoRewind(session.id) : undefined}
+          onDismiss={
+            onDismissRewind ? () => onDismissRewind(session.id) : undefined
+          }
+        />
+      ) : null}
       {jobsStrip}
     </Composer>
   );
@@ -905,6 +971,24 @@ const LocalSessionPane = memo(function LocalSessionPane({
       ) : null}
       <div className="flex min-h-0 min-w-0 flex-1">
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          {turnToolsEnabled && !session.worktreeRemoved ? (
+            <MergeBackButton
+              className="mx-auto flex w-full max-w-4xl shrink-0 flex-col items-end gap-2 px-4 pt-2"
+              cwd={session.cwd}
+              worktreeCwd={session.worktreeCwd}
+              branch={session.branch}
+              target={session.mergeTarget}
+              busy={!!session.busy}
+              onMergeBack={
+                onMergeBack ? () => onMergeBack(session.id) : undefined
+              }
+              onAskAgentToFix={
+                onAskAgentToFixMerge
+                  ? (conflicts) => onAskAgentToFixMerge(session.id, conflicts)
+                  : undefined
+              }
+            />
+          ) : null}
           <div
             ref={transcriptScope}
             className={`relative min-h-0 flex-1${
@@ -976,167 +1060,173 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   sessionId={session.id}
                   onMouseDown={focusPane}
                 >
-                  <AgentTranscript
-                    blocks={
-                      agent && !monoTranscript.viewingOlderPage
-                        ? monoPendingTranscriptBlocks(
-                            session,
-                            monoTranscript.blocks,
-                          )
-                        : monoTranscript.blocks
-                    }
-                    sessionId={remoteSession ? undefined : session.id}
-                    historicalBlockIds={monoTranscript.historicalBlockIds}
-                    initialTurns={agent ? MONO_PAGE_TURNS : undefined}
-                    pageSize={agent ? MONO_PAGE_TURNS : undefined}
-                    hasEarlier={monoTranscript.hasEarlier}
-                    loadEarlierOnScroll={!!agent}
-                    onLoadEarlier={
-                      agent ? monoTranscript.loadEarlier : undefined
-                    }
-                    onReturnToLatest={
-                      monoTranscript.viewingOlderPage
-                        ? monoTranscript.latest
-                        : undefined
-                    }
-                    busy={!!session.busy && !monoTranscript.viewingOlderPage}
-                    visible={visible}
-                    cwd={workCwd}
-                    agentName={agent?.name}
-                    onOpenArtifact={
-                      onOpenArtifact
-                        ? (id) => onOpenArtifact(session.id, id)
-                        : undefined
-                    }
-                    agentMascot={agent}
-                    bottomAligned={!!agent}
-                    inlineWork={!!agent}
-                    messageDeliveries={agent ? messageDeliveries : undefined}
-                    onRetryMessage={
-                      agent ? () => onResumeQueue(session.id) : undefined
-                    }
-                    onShowWork={
-                      agent && onShowMonoActivity
-                        ? (turnId, blocks) =>
-                            onShowMonoActivity(session.id, turnId, blocks)
-                        : undefined
-                    }
-                    activeWorkTurnId={monoActivityTurnId}
-                    onOpenSession={
-                      agent && onOpenMonoSession
-                        ? (turnId, blocks, launchedId) =>
-                            onOpenMonoSession(
-                              session.id,
-                              turnId,
-                              blocks,
-                              launchedId,
+                  <TurnToolsContext.Provider value={turnTools}>
+                    <AgentTranscript
+                      blocks={
+                        agent && !monoTranscript.viewingOlderPage
+                          ? monoPendingTranscriptBlocks(
+                              session,
+                              monoTranscript.blocks,
                             )
-                        : undefined
-                    }
-                    launchedSessions={monoLaunchedSessions}
-                    openSessionId={openMonoSessionId}
-                    // A Mono's turn keeps copy, save as note and the time.
-                    daySeparators={!!agent}
-                    hideTurnMetrics={!!agent}
-                    harness={session.harness}
-                    model={session.model}
-                    modelSettings={session.modelSettings}
-                    pendingQuestion={!!session.pendingQuestion}
-                    backgroundTasks={
-                      // The jobs strip replaces the old "waiting on" line.
-                      session.jobs?.length ? undefined : session.backgroundTasks
-                    }
-                    onApproval={session.worktreeRemoved ? undefined : approve}
-                    onAddToChat={addSelectionToChat}
-                    onSaveNote={notesEnabled ? saveNote : undefined}
-                    onSendDraft={
-                      draftBlock
-                        ? (block) =>
-                            onSubmit(
-                              session.id,
-                              block.text,
-                              block.attachments ?? [],
-                              {
-                                draftBlockId: block.id,
-                                ...(block.appRequestId
-                                  ? { appRequestId: block.appRequestId }
-                                  : {}),
-                              },
-                            )
-                        : undefined
-                    }
-                    onRemoveDraft={
-                      draftBlock
-                        ? (block) => onRemoveDraft(session.id, block.id)
-                        : undefined
-                    }
-                    onSaveSelectionNote={
-                      notesEnabled ? saveSelectionNote : undefined
-                    }
-                    onOpenFile={onOpenFile}
-                    onOpenDiff={onOpenDiff}
-                    onOpenPlan={openPlan}
-                    onBuildPlan={
-                      session.worktreeRemoved ? undefined : buildPlan
-                    }
-                    planBuildTargets={!remote}
-                    onSecondOpinion={
-                      !agent &&
-                      !session.inboxAsk &&
-                      !session.worktreeRemoved &&
-                      onSecondOpinion
-                        ? (target, turn) =>
-                            onSecondOpinion(session.id, target, turn)
-                        : undefined
-                    }
-                    onHandoff={
-                      !agent &&
-                      !session.inboxAsk &&
-                      !session.worktreeRemoved &&
-                      onHandoff
-                        ? (target, turn) => onHandoff(session.id, target, turn)
-                        : undefined
-                    }
-                    onJumpToBottomChange={jumpVisibility.setVisible}
-                    onJumpToBottomReady={onJumpToBottomReady}
-                    onRevealReady={onRevealReady}
-                    onNavigateReady={onNavigateReady}
-                    onScrollerChange={setTranscriptScroller}
-                    editingLastTurn={editingLastTurn}
-                    onEditLastTurn={
-                      editLastTurnSupported && !monoTranscript.viewingOlderPage
-                        ? () => {
-                            onFocus(session.id);
-                            recallLastTurnRef.current?.();
-                          }
-                        : undefined
-                    }
-                    latestTurnAccessory={
-                      reviewHidden || agent ? undefined : (
-                        <SessionReview
-                          sessionId={session.id}
-                          editedPaths={editedPaths}
-                          cwd={workCwd}
-                          enabled={visible}
-                          busy={!!session.busy}
-                          undoLocked={
-                            reviewUndoLocked ||
-                            orchestrationRuns.some(
-                              (run) =>
-                                (run.status === "active" ||
-                                  run.status === "paused") &&
-                                (run.leadId === session.id ||
-                                  run.tasks.some(
-                                    (task) => task.sessionId === session.id,
-                                  )),
-                            )
-                          }
-                          onOpenDiff={onOpenDiff}
-                          onCommit={onCommitChanges}
-                        />
-                      )
-                    }
-                  />
+                          : monoTranscript.blocks
+                      }
+                      sessionId={remoteSession ? undefined : session.id}
+                      historicalBlockIds={monoTranscript.historicalBlockIds}
+                      initialTurns={agent ? MONO_PAGE_TURNS : undefined}
+                      pageSize={agent ? MONO_PAGE_TURNS : undefined}
+                      hasEarlier={monoTranscript.hasEarlier}
+                      loadEarlierOnScroll={!!agent}
+                      onLoadEarlier={
+                        agent ? monoTranscript.loadEarlier : undefined
+                      }
+                      onReturnToLatest={
+                        monoTranscript.viewingOlderPage
+                          ? monoTranscript.latest
+                          : undefined
+                      }
+                      busy={!!session.busy && !monoTranscript.viewingOlderPage}
+                      visible={visible}
+                      cwd={workCwd}
+                      agentName={agent?.name}
+                      onOpenArtifact={
+                        onOpenArtifact
+                          ? (id) => onOpenArtifact(session.id, id)
+                          : undefined
+                      }
+                      agentMascot={agent}
+                      bottomAligned={!!agent}
+                      inlineWork={!!agent}
+                      messageDeliveries={agent ? messageDeliveries : undefined}
+                      onRetryMessage={
+                        agent ? () => onResumeQueue(session.id) : undefined
+                      }
+                      onShowWork={
+                        agent && onShowMonoActivity
+                          ? (turnId, blocks) =>
+                              onShowMonoActivity(session.id, turnId, blocks)
+                          : undefined
+                      }
+                      activeWorkTurnId={monoActivityTurnId}
+                      onOpenSession={
+                        agent && onOpenMonoSession
+                          ? (turnId, blocks, launchedId) =>
+                              onOpenMonoSession(
+                                session.id,
+                                turnId,
+                                blocks,
+                                launchedId,
+                              )
+                          : undefined
+                      }
+                      launchedSessions={monoLaunchedSessions}
+                      openSessionId={openMonoSessionId}
+                      // A Mono's turn keeps copy, save as note and the time.
+                      daySeparators={!!agent}
+                      hideTurnMetrics={!!agent}
+                      harness={session.harness}
+                      model={session.model}
+                      modelSettings={session.modelSettings}
+                      pendingQuestion={!!session.pendingQuestion}
+                      backgroundTasks={
+                        // The jobs strip replaces the old "waiting on" line.
+                        session.jobs?.length
+                          ? undefined
+                          : session.backgroundTasks
+                      }
+                      onApproval={session.worktreeRemoved ? undefined : approve}
+                      onAddToChat={addSelectionToChat}
+                      onSaveNote={notesEnabled ? saveNote : undefined}
+                      onSendDraft={
+                        draftBlock
+                          ? (block) =>
+                              onSubmit(
+                                session.id,
+                                block.text,
+                                block.attachments ?? [],
+                                {
+                                  draftBlockId: block.id,
+                                  ...(block.appRequestId
+                                    ? { appRequestId: block.appRequestId }
+                                    : {}),
+                                },
+                              )
+                          : undefined
+                      }
+                      onRemoveDraft={
+                        draftBlock
+                          ? (block) => onRemoveDraft(session.id, block.id)
+                          : undefined
+                      }
+                      onSaveSelectionNote={
+                        notesEnabled ? saveSelectionNote : undefined
+                      }
+                      onOpenFile={onOpenFile}
+                      onOpenDiff={onOpenDiff}
+                      onOpenPlan={openPlan}
+                      onBuildPlan={
+                        session.worktreeRemoved ? undefined : buildPlan
+                      }
+                      planBuildTargets={!remote}
+                      onSecondOpinion={
+                        !agent &&
+                        !session.inboxAsk &&
+                        !session.worktreeRemoved &&
+                        onSecondOpinion
+                          ? (target, turn) =>
+                              onSecondOpinion(session.id, target, turn)
+                          : undefined
+                      }
+                      onHandoff={
+                        !agent &&
+                        !session.inboxAsk &&
+                        !session.worktreeRemoved &&
+                        onHandoff
+                          ? (target, turn) =>
+                              onHandoff(session.id, target, turn)
+                          : undefined
+                      }
+                      onJumpToBottomChange={jumpVisibility.setVisible}
+                      onJumpToBottomReady={onJumpToBottomReady}
+                      onRevealReady={onRevealReady}
+                      onNavigateReady={onNavigateReady}
+                      onScrollerChange={setTranscriptScroller}
+                      editingLastTurn={editingLastTurn}
+                      onEditLastTurn={
+                        editLastTurnSupported &&
+                        !monoTranscript.viewingOlderPage
+                          ? () => {
+                              onFocus(session.id);
+                              recallLastTurnRef.current?.();
+                            }
+                          : undefined
+                      }
+                      latestTurnAccessory={
+                        reviewHidden || agent ? undefined : (
+                          <SessionReview
+                            sessionId={session.id}
+                            editedPaths={editedPaths}
+                            cwd={workCwd}
+                            enabled={visible}
+                            busy={!!session.busy}
+                            undoLocked={
+                              reviewUndoLocked ||
+                              orchestrationRuns.some(
+                                (run) =>
+                                  (run.status === "active" ||
+                                    run.status === "paused") &&
+                                  (run.leadId === session.id ||
+                                    run.tasks.some(
+                                      (task) => task.sessionId === session.id,
+                                    )),
+                              )
+                            }
+                            onOpenDiff={onOpenDiff}
+                            onCommit={onCommitChanges}
+                          />
+                        )
+                      }
+                    />
+                  </TurnToolsContext.Provider>
                 </PooledTranscript>
                 {!session.inboxAsk ? (
                   <TranscriptFind
