@@ -9990,6 +9990,17 @@ function Workspace({
         usageLimitSwitching.current.has(sessionId)
       )
         return;
+      // Moving the chat restarts its process, which would end its background
+      // jobs. Never do that silently: the user stops them first or waits.
+      const jobs = session.jobs?.length ?? 0;
+      if (jobs > 0) {
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: `Switching accounts would stop ${jobs === 1 ? "the background job" : `${jobs} background jobs`}. Stop ${jobs === 1 ? "it" : "them"} first, or switch once ${jobs === 1 ? "it ends" : "they end"}.`,
+        });
+        flushHarnessEvents();
+        return;
+      }
       const mono = isMonoSession(sessionId);
       // Copy the native transcript so the other account resumes the very same
       // provider session. Mono Codex threads live in a private store instead.
@@ -10053,7 +10064,7 @@ function Workspace({
       );
       onUsageLimitResume(sessionId);
     },
-    [onUsageLimitResume],
+    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume],
   );
   usageLimitAccountChangeRef.current = onUsageLimitAccountChange;
 
