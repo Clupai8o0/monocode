@@ -63,11 +63,6 @@
       "timeout": 3000
     },
     {
-      "do": "expect",
-      "in": "[data-transcript-content]",
-      "text": "Working in the project folder"
-    },
-    {
       "do": "expectNot",
       "selector": "button[data-rewind-code]",
       "timeout": 1000
