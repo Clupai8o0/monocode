@@ -123,6 +123,8 @@ pub struct SessionUpsert {
     #[serde(default)]
     pub usage_totals: Option<Value>,
     #[serde(default)]
+    pub worktree_meta: Option<Value>,
+    #[serde(default)]
     pub branch: Option<String>,
     #[serde(default)]
     pub worktree_cwd: Option<String>,
@@ -204,6 +206,8 @@ pub struct SessionRecord {
     pub context_window: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_totals: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_meta: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -800,6 +804,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ("pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("linked_work_item_json", "TEXT"),
         ("usage_totals_json", "TEXT"),
+        ("worktree_meta_json", "TEXT"),
         ("provider_account_id", "TEXT"),
         ("worktree_removed", "INTEGER NOT NULL DEFAULT 0"),
         ("is_draft", "INTEGER NOT NULL DEFAULT 0"),
@@ -1179,6 +1184,12 @@ pub(crate) fn upsert_session(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let worktree_meta_json = session
+        .worktree_meta
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let automation_id = session
         .automation_id
         .as_deref()
@@ -1252,8 +1263,9 @@ pub(crate) fn upsert_session(
            provider_session_id, blocks_json, created_at, updated_at, branch,
            context_used, context_window, worktree_cwd, has_user_message,
            linked_work_item_json, provider_account_id, worktree_removed, is_draft,
-           automation_id, queued_messages_json, queue_status, sidebar_hidden, usage_totals_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+           automation_id, queued_messages_json, queue_status, sidebar_hidden, usage_totals_json,
+           worktree_meta_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT(id) DO UPDATE SET
            cwd = excluded.cwd,
            harness = excluded.harness,
@@ -1277,7 +1289,8 @@ pub(crate) fn upsert_session(
            queued_messages_json = excluded.queued_messages_json,
            queue_status = excluded.queue_status,
            sidebar_hidden = excluded.sidebar_hidden,
-           usage_totals_json = excluded.usage_totals_json",
+           usage_totals_json = excluded.usage_totals_json,
+           worktree_meta_json = excluded.worktree_meta_json",
         params![
             session.id,
             session.cwd,
@@ -1304,6 +1317,7 @@ pub(crate) fn upsert_session(
             session.queue_status,
             i64::from(session.sidebar_hidden),
             usage_totals_json,
+            worktree_meta_json,
         ],
     )?;
 
@@ -1968,7 +1982,7 @@ fn get_session_record(
                 context_used, context_window, branch, worktree_cwd,
                 linked_work_item_json, provider_account_id, worktree_removed,
                 automation_id, queued_messages_json, queue_status, sidebar_hidden,
-                usage_totals_json
+                usage_totals_json, worktree_meta_json
          FROM sessions
          WHERE id = ?1 AND inbox_ask IS NULL"
         ),
@@ -2013,6 +2027,7 @@ fn get_session_record(
                 context_used: row.get(11)?,
                 context_window: row.get(12)?,
                 usage_totals: optional_json(row.get(22)?),
+                worktree_meta: optional_json(row.get(23)?),
                 branch: row.get(13)?,
                 worktree_cwd: row.get(14)?,
                 worktree_removed: row.get::<_, i64>(17)? != 0,
@@ -2220,6 +2235,7 @@ mod tests {
             context_used: None,
             context_window: None,
             usage_totals: None,
+            worktree_meta: None,
             branch: None,
             worktree_cwd: None,
             worktree_removed: false,
@@ -2528,6 +2544,36 @@ mod tests {
         let stored = get_session(&conn, "s1").unwrap().unwrap();
         assert_eq!(stored.context_used, Some(29_821));
         assert_eq!(stored.context_window, Some(1_000_000));
+    }
+
+    #[test]
+    fn worktree_meta_round_trip_after_reopening() {
+        let data_dir =
+            std::env::temp_dir().join(format!("monocode-wtmeta-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = data_dir.join("sessions.db");
+        let meta = json!({
+            "mergeTarget": "main",
+            "codeRewind": {"undoId": "abc-123", "messageNumber": 2, "files": 3}
+        });
+        {
+            let store = SessionStore::open(db.clone()).unwrap();
+            let conn = store.lock_conn().unwrap();
+            let mut payload = serde_json::to_value(sample("s1", "/tmp/a", "First")).unwrap();
+            payload["worktreeMeta"] = meta.clone();
+            let row: SessionUpsert = serde_json::from_value(payload).unwrap();
+            upsert_session(&conn, &row).unwrap();
+        }
+        {
+            let store = SessionStore::open(db).unwrap();
+            let conn = store.lock_conn().unwrap();
+            let stored = get_session(&conn, "s1").unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(&stored).unwrap()["worktreeMeta"],
+                meta
+            );
+        }
+        std::fs::remove_dir_all(data_dir).unwrap();
     }
 
     #[test]
