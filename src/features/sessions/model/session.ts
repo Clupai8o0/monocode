@@ -352,6 +352,8 @@ export type Block = {
   streaming?: boolean;
   /** Epoch ms when this user turn started. */
   startedAt?: number;
+  /** Slot 3: checkpoint turn recorded just before this user message ran. */
+  checkpointTurnId?: string;
   /** How long the agent worked on this user turn, in ms. */
   durationMs?: number;
   /** Epoch ms when this message joined a turn that was already running. */
@@ -470,6 +472,16 @@ export const RUNTIME_MODE_HINT: Record<RuntimeMode, string> = {
 
 export type WorkspaceMode = "current" | "worktree";
 
+/** Slot 3: a code rewind the user can still undo. */
+export type CodeRewind = {
+  undoId: string;
+  /** 1-based number of the user message the code went back to. */
+  messageNumber: number;
+  files: number;
+  /** The next send has already told the agent about the rewind. */
+  noteSent?: boolean;
+};
+
 export type Session = {
   /** Saved and accessible by id, but omitted from the normal session sidebar. */
   sidebarHidden?: boolean;
@@ -535,6 +547,10 @@ export type Session = {
   worktreeCwd?: string;
   /** Blank-composer choice; consumed when the first turn starts. */
   workspaceMode?: WorkspaceMode;
+  /** Slot 3: branch this chat's own worktree merges back into. */
+  mergeTarget?: string;
+  /** Slot 3: the last code rewind, until undone or the next turn starts. */
+  codeRewind?: CodeRewind;
   /** Base ref for a worktree that will be created on first send. */
   worktreeBase?: string;
   /** Internal guard while the first turn creates its selected worktree. */
