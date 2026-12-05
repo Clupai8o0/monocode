@@ -103,6 +103,12 @@ fn history_lists_all_shell_changes_and_immutable_diffs_after_reopening() {
     three_turns(&f);
     let store = CheckpointStore::new(f.dir.join("checkpoints"));
     let turns = store.turns("session").unwrap();
+    // The first listing caches each finished turn's counts in its file.
+    let saved = std::fs::read_to_string(
+        f.dir.join("checkpoints/session/turns/one.json"),
+    )
+    .unwrap();
+    assert!(saved.contains("\"stats\""), "{saved}");
     assert_eq!(
         turns
             .iter()

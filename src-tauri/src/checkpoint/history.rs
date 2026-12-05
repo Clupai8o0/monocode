@@ -34,20 +34,18 @@ impl CheckpointStore {
                 }
                 let saved: SavedTurn = read_json(&entry.path())?;
                 validate_id(&saved.turn.id, "turn")?;
-                recorded.push((
-                    saved,
-                    entry
-                        .metadata()
-                        .and_then(|meta| meta.modified())
-                        .map_err(|e| e.to_string())?,
-                ));
+                let modified = entry
+                    .metadata()
+                    .and_then(|meta| meta.modified())
+                    .map_err(|e| e.to_string())?;
+                recorded.push((saved, modified, Some(entry.path())));
             }
         }
         if let Some(review) = read_review(&dir)? {
             if let Some(turn) = review.active {
                 validate_id(&turn.id, "turn")?;
                 // An interrupted finish can leave the same turn in both places.
-                recorded.retain(|(saved, _)| saved.turn.id != turn.id);
+                recorded.retain(|(saved, _, _)| saved.turn.id != turn.id);
                 let modified = std::fs::metadata(dir.join("turn-review.json"))
                     .and_then(|meta| meta.modified())
                     .map_err(|e| e.to_string())?;
@@ -56,12 +54,14 @@ impl CheckpointStore {
                         cwd: review.cwd,
                         repo: review.repo,
                         turn,
+                        stats: None,
                     },
                     modified,
+                    None,
                 ));
             }
         }
-        recorded.sort_by(|(a, am), (b, bm)| {
+        recorded.sort_by(|(a, am, _), (b, bm, _)| {
             (
                 a.turn.started_at.is_none(),
                 a.turn.started_at,
@@ -77,22 +77,42 @@ impl CheckpointStore {
         });
         recorded
             .into_iter()
-            .map(|(saved, _)| {
-                let turn = saved.turn;
-                let files = if turn.before.is_some() && turn.after.is_some() {
-                    changes(Path::new(&saved.cwd), &turn)?
-                } else {
-                    Vec::new()
+            .map(|(mut saved, _, path)| {
+                let finished = saved.turn.before.is_some() && saved.turn.after.is_some();
+                let stats = match saved.stats {
+                    Some(stats) => stats,
+                    None if finished => {
+                        let files = changes(Path::new(&saved.cwd), &saved.turn)?;
+                        let stats = TurnStats {
+                            files: files.len(),
+                            additions: files.iter().map(|file| file.additions).sum(),
+                            deletions: files.iter().map(|file| file.deletions).sum(),
+                        };
+                        if let Some(path) = path {
+                            saved.stats = Some(stats);
+                            // Only a cache: a failed write just costs a diff next time.
+                            if let Err(error) = write_json(&path, &saved) {
+                                eprintln!("checkpoint: could not cache turn stats: {error}");
+                            }
+                        }
+                        stats
+                    }
+                    None => TurnStats {
+                        files: 0,
+                        additions: 0,
+                        deletions: 0,
+                    },
                 };
+                let turn = saved.turn;
                 Ok(TurnSummary {
                     turn_id: turn.id,
                     started_at: turn.started_at,
                     finished_at: turn.finished_at,
                     cwd: saved.cwd,
                     head: turn.head,
-                    files: files.len(),
-                    additions: files.iter().map(|file| file.additions).sum(),
-                    deletions: files.iter().map(|file| file.deletions).sum(),
+                    files: stats.files,
+                    additions: stats.additions,
+                    deletions: stats.deletions,
                     active: turn.after.is_none(),
                     rewindable: turn.before.is_some() && turn.error.is_none(),
                     error: turn.error,
@@ -111,6 +131,7 @@ impl CheckpointStore {
                     cwd: review.cwd,
                     repo: review.repo,
                     turn,
+                    stats: None,
                 });
             }
         }
@@ -227,6 +248,17 @@ pub(super) struct SavedTurn {
     pub(super) cwd: String,
     pub(super) repo: String,
     pub(super) turn: RecordedTurn,
+    /// Diff counts of a finished turn, worked out once by the first listing so
+    /// later listings stay cheap however long the chat gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) stats: Option<TurnStats>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(super) struct TurnStats {
+    pub(super) files: usize,
+    pub(super) additions: i64,
+    pub(super) deletions: i64,
 }
 
 #[derive(Clone, PartialEq, Eq)]

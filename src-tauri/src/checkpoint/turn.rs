@@ -123,6 +123,7 @@ impl CheckpointStore {
                 cwd: review.cwd.clone(),
                 repo: review.repo.clone(),
                 turn: turn.clone(),
+                stats: None,
             },
         )?;
         review.latest = Some(turn);
@@ -248,6 +249,7 @@ impl CheckpointStore {
                         cwd: review.cwd.clone(),
                         repo: review.repo.clone(),
                         turn: saved,
+                        stats: None,
                     },
                 )?;
             }
