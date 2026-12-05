@@ -8299,7 +8299,33 @@ function Workspace({
       void (async () => {
         let workCwd = initialWorkCwd;
         let draftTree: Awaited<ReturnType<typeof createWorktree>> | undefined;
-        if (createDraftWorktree) {
+        // An automatic worktree needs a branch to merge back into; on a
+        // detached HEAD the composer shows the project folder, so stay there.
+        const autoTarget =
+          createDraftWorktree && current.workspaceMode === undefined
+            ? await mergeTargetFor(current.cwd, current.worktreeBase).catch(
+                () => undefined,
+              )
+            : undefined;
+        const skipAuto =
+          createDraftWorktree &&
+          current.workspaceMode === undefined &&
+          !autoTarget;
+        if (skipAuto) {
+          setSessions((prev) =>
+            prev.map((session) =>
+              session.id === sessionId
+                ? {
+                    ...session,
+                    workspaceMode: "current",
+                    worktreeBase: undefined,
+                    worktreePreparing: undefined,
+                  }
+                : session,
+            ),
+          );
+        }
+        if (createDraftWorktree && !skipAuto) {
           try {
             draftTree = await createWorktree(
               current.cwd,
@@ -8341,7 +8367,7 @@ function Workspace({
         if (draftTree) {
           const tree = draftTree;
           workCwd = tree.path;
-          const mergeTarget = await mergeTargetFor(
+          const mergeTarget = autoTarget ?? await mergeTargetFor(
             current.cwd,
             current.worktreeBase,
           ).catch((error: unknown) => {
