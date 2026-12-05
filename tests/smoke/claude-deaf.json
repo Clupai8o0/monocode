@@ -1,0 +1,146 @@
+{
+  "name": "claude-deaf",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.followUpBehavior": "steer"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Sonnet 5"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:deaf]] deaf-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 200
+    },
+    {
+      "do": "measure",
+      "name": "deaf-stop-to-idle",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "snapshot",
+      "name": "01-deaf-stopped"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-deaf"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: after-deaf",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "text": "already in progress",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-next-send-works"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=4]] steer-base"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "steer-default"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: steer-default",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "text": "No active turn",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "03-steer-delivered"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
