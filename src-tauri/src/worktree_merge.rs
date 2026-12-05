@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Serialize;
+use tauri::Manager;
+
+mod safety;
+use safety::*;
 
 use crate::fs::{expand_home, path_to_js};
 
@@ -381,85 +385,10 @@ fn is_dirty(checkout: &Path, extra_env: &[EnvOverride<'_>]) -> Result<bool, Stri
     Ok(!out.is_empty())
 }
 
-fn has_merge_in_progress(checkout: &Path, extra_env: &[EnvOverride<'_>]) -> Result<bool, String> {
-    for head in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"] {
-        let out = run_git_raw(checkout, &["rev-parse", "--verify", "-q", head], extra_env)?;
-        if out.success {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn unmerged_files(checkout: &Path, extra_env: &[EnvOverride<'_>]) -> Result<Vec<String>, String> {
-    let out = git_stdout_env(
-        checkout,
-        &["diff", "--name-only", "--diff-filter=U", "-z"],
-        extra_env,
-    )?;
-    let mut files: Vec<String> = out
-        .split('\0')
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_string)
-        .collect();
-    files.sort();
-    files.dedup();
-    Ok(files)
-}
-
-fn parse_overwritten_reason(stderr: &str, stdout: &str) -> Option<String> {
-    let combined = if stderr.is_empty() {
-        stdout.to_string()
-    } else if stdout.is_empty() {
-        stderr.to_string()
-    } else {
-        format!("{stderr}\n{stdout}")
-    };
-    let lower = combined.to_ascii_lowercase();
-    if !lower.contains("would be overwritten by merge")
-        && !lower.contains("not uptodate")
-        && !lower.contains("uncommitted changes")
-    {
-        return None;
-    }
-    let mut files: Vec<String> = Vec::new();
-    let mut reading_files = false;
-    for line in combined.lines() {
-        if line
-            .to_ascii_lowercase()
-            .contains("would be overwritten by merge")
-        {
-            reading_files = true;
-            continue;
-        }
-        if reading_files {
-            if let Some(rest) = line.strip_prefix('\t').or_else(|| line.strip_prefix("  ")) {
-                let file = rest.trim().to_string();
-                if !file.is_empty() && !files.contains(&file) {
-                    files.push(file);
-                }
-            } else {
-                reading_files = false;
-            }
-        }
-    }
-    if !files.is_empty() {
-        return Some(format!(
-            "Local changes in the target checkout would be overwritten by merge: {}",
-            files.join(", ")
-        ));
-    }
-    let detail = stderr.trim();
-    if !detail.is_empty() {
-        Some(detail.to_string())
-    } else {
-        Some("Local changes in the target checkout blocked the merge.".to_string())
-    }
-}
-
 fn run_merge_in_checkout(
     checkout: &Path,
     branch: &str,
+    target: Option<&str>,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<CheckoutMerge, String> {
     if has_merge_in_progress(checkout, extra_env)?
@@ -473,12 +402,25 @@ fn run_merge_in_checkout(
     let merge_env = with_identity_env(checkout, extra_env)?;
     let merge_msg = format!("Merge {branch}");
     let branch_ref = format!("refs/heads/{branch}");
+    if let Some(reason) = ignored_overwrite_reason(checkout, &branch_ref, extra_env)? {
+        return Ok(CheckoutMerge::Blocked(reason));
+    }
+    if let Some(target) = target {
+        let head = run_git_raw(checkout, &["symbolic-ref", "--short", "HEAD"], extra_env)?;
+        if !head.success || head.stdout.trim() != target {
+            return Ok(CheckoutMerge::Blocked(format!(
+                "{} is no longer on {target}",
+                path_to_js(checkout)
+            )));
+        }
+    }
     let out = run_git_raw(
         checkout,
         &[
             "merge",
             "--no-ff",
             "--no-edit",
+            "--no-overwrite-ignore",
             "-m",
             &merge_msg,
             "--end-of-options",
@@ -525,7 +467,7 @@ fn merge_via_temp_worktree(
     extra_env: &[EnvOverride<'_>],
 ) -> Result<CheckoutMerge, String> {
     let mut temp = TempWorktree::create(&resolved.repo_root, &resolved.target_oid, extra_env)?;
-    let outcome = match run_merge_in_checkout(&temp.path, &resolved.branch, extra_env)? {
+    let outcome = match run_merge_in_checkout(&temp.path, &resolved.branch, None, extra_env)? {
         CheckoutMerge::Merged(new_oid) => {
             let current_trees = list_worktrees(&resolved.repo_root, extra_env)?;
             if current_trees
@@ -607,10 +549,12 @@ fn merge_status(cwd: &Path, path: &Path, target: &str) -> Result<MergeStatus, St
     })
 }
 
+#[cfg(test)]
 fn merge_back(cwd: &Path, path: &Path, target: &str, message: &str) -> Result<MergeResult, String> {
     merge_back_with_env(cwd, path, target, message, &[])
 }
 
+#[cfg(test)]
 fn merge_back_with_env(
     cwd: &Path,
     path: &Path,
@@ -618,8 +562,30 @@ fn merge_back_with_env(
     message: &str,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<MergeResult, String> {
+    merge_back_core(cwd, path, target, message, extra_env, &|| false)
+}
+
+fn merge_back_core(
+    cwd: &Path,
+    path: &Path,
+    target: &str,
+    message: &str,
+    extra_env: &[EnvOverride<'_>],
+    in_use: &dyn Fn() -> bool,
+) -> Result<MergeResult, String> {
     let _reservation = crate::worktree_lifecycle::reserve_removal(path)?;
     let resolved = resolve_inputs(cwd, path, target, extra_env)?;
+
+    if has_unmerged_entries(&resolved.worktree_path, extra_env)? {
+        return Ok(blocked_result(
+            "The chat worktree has unmerged files; resolve them before merging.",
+        ));
+    }
+    if has_merge_in_progress(&resolved.worktree_path, extra_env)? {
+        return Ok(blocked_result(
+            "The chat worktree has an unfinished Git operation; finish or abort it before merging.",
+        ));
+    }
 
     if is_dirty(&resolved.worktree_path, extra_env)? {
         git_stdout_env(&resolved.worktree_path, &["add", "-A"], extra_env)?;
@@ -650,6 +616,9 @@ fn merge_back_with_env(
         extra_env,
     )?;
     if ahead == 0 {
+        if in_use() {
+            return Ok(kept_in_use(Some(resolved.target_oid)));
+        }
         remove_worktree_and_branch(
             &resolved.repo_root,
             &resolved.worktree_path,
@@ -680,13 +649,21 @@ fn merge_back_with_env(
                     removed: false,
                 });
             }
-            run_merge_in_checkout(target_path, &resolved.branch, extra_env)?
+            run_merge_in_checkout(
+                target_path,
+                &resolved.branch,
+                Some(&resolved.target),
+                extra_env,
+            )?
         }
         None => merge_via_temp_worktree(&resolved, extra_env)?,
     };
 
     match merge_outcome {
         CheckoutMerge::Merged(commit) => {
+            if in_use() {
+                return Ok(kept_in_use(Some(commit)));
+            }
             match remove_worktree_and_branch(
                 &resolved.repo_root,
                 &resolved.worktree_path,
@@ -746,9 +723,17 @@ pub async fn git_worktree_merge_back(
     path: String,
     target: String,
     message: String,
+    app: tauri::AppHandle,
 ) -> Result<MergeResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        merge_back(&expand_home(&cwd), &expand_home(&path), &target, &message)
+        let path = expand_home(&path);
+        let in_use = || {
+            app.state::<crate::pty::PtyHost>().has_working_dir(&path)
+                || app
+                    .state::<crate::harness::HarnessHost>()
+                    .has_working_dir(&path)
+        };
+        merge_back_core(&expand_home(&cwd), &path, &target, &message, &[], &in_use)
     })
     .await
     .map_err(|error| error.to_string())?
