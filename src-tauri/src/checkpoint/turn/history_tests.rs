@@ -644,3 +644,28 @@ fn rewind_refuses_symlinked_parent_and_preserves_ignored_directory_children() {
         b"ignored\n"
     );
 }
+
+#[test]
+fn turns_from_a_removed_worktree_stay_listed_but_cannot_be_read_or_rewound() {
+    let f = Fixture::new();
+    three_turns(&f);
+    let before = f.store.turns("session").unwrap();
+    std::fs::rename(&f.repo, f.dir.join("moved")).unwrap();
+    let after = f.store.turns("session").unwrap();
+    assert_eq!(after.len(), 3);
+    for (old, new) in before.iter().zip(&after) {
+        assert_eq!(old.files, new.files);
+        assert_eq!(old.additions, new.additions);
+        assert!(!new.rewindable);
+    }
+    assert!(f
+        .store
+        .history_diff("session", "two")
+        .unwrap_err()
+        .contains("removed"));
+    assert!(f
+        .store
+        .history_file_diff("session", "two", "b.txt")
+        .unwrap_err()
+        .contains("removed"));
+}

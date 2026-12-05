@@ -79,9 +79,12 @@ impl CheckpointStore {
             .into_iter()
             .map(|(mut saved, _, path)| {
                 let finished = saved.turn.before.is_some() && saved.turn.after.is_some();
+                // A merged chat's worktree is gone: its turns stay listed (with
+                // cached counts) but can't be read or rewound any more.
+                let gone = !Path::new(&saved.cwd).is_dir();
                 let stats = match saved.stats {
                     Some(stats) => stats,
-                    None if finished => {
+                    None if finished && !gone => {
                         let files = changes(Path::new(&saved.cwd), &saved.turn)?;
                         let stats = TurnStats {
                             files: files.len(),
@@ -114,7 +117,7 @@ impl CheckpointStore {
                     additions: stats.additions,
                     deletions: stats.deletions,
                     active: turn.after.is_none(),
-                    rewindable: turn.before.is_some() && turn.error.is_none(),
+                    rewindable: !gone && turn.before.is_some() && turn.error.is_none(),
                     error: turn.error,
                 })
             })
@@ -148,7 +151,7 @@ impl CheckpointStore {
         turn_id: &str,
     ) -> Result<CheckpointStatus, String> {
         let saved = self.saved_turn(session_id, turn_id)?;
-        let root = Path::new(&saved.cwd);
+        let root = existing_root(&saved.cwd)?;
         let files = changes(root, &saved.turn)?
             .into_iter()
             .map(|change| CheckpointFile {
@@ -171,7 +174,7 @@ impl CheckpointStore {
         relative: &str,
     ) -> Result<CheckpointFileDiff, String> {
         let saved = self.saved_turn(session_id, turn_id)?;
-        let root = Path::new(&saved.cwd);
+        let root = existing_root(&saved.cwd)?;
         let relative = resolve_turn_path(relative)?;
         let change = changes(root, &saved.turn)?
             .into_iter()
@@ -541,4 +544,15 @@ pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<(), Stri
         .and_then(|dir| dir.sync_all())
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// The folder a turn ran in, or a clear error once it is gone (a merged
+/// chat's worktree is removed with it).
+fn existing_root(cwd: &str) -> Result<&Path, String> {
+    let root = Path::new(cwd);
+    if root.is_dir() {
+        Ok(root)
+    } else {
+        Err("This turn ran in a worktree that has since been removed, so its changes can't be shown.".into())
+    }
 }

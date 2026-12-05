@@ -8308,9 +8308,17 @@ function Workspace({
               false,
             );
           } catch (error) {
-            // No git, no commit yet, or git refused: run in the project folder.
             const reason =
               error instanceof Error ? error.message : String(error);
+            // A worktree the user picked by hand must not quietly become the
+            // shared project folder: stop, nothing has run yet.
+            if (current.workspaceMode === "worktree") {
+              throw new Error(
+                `Couldn’t create the worktree (${reason}). Nothing ran. Pick “Current checkout” to work in the project folder.`,
+              );
+            }
+            // Automatic worktree: no git, no commit yet, or git refused, so
+            // run in the project folder and say so.
             setSessions((prev) =>
               prev.map((session) =>
                 session.id === sessionId
@@ -9085,6 +9093,15 @@ function Workspace({
       }
       if (session.busy) throw new Error("Wait for the turn to end first.");
       await flushSessionCheckpoint(sessionId);
+      // This chat's own provider process still runs in the worktree; stop it
+      // so the merge can remove the folder. The next message starts it again
+      // in the project folder.
+      await disposeRuntime(sessionId, false);
+      await Promise.all(
+        sessionChildHarnesses(session).map((harness) =>
+          stopHarnessSession(harness, sessionId).catch(() => undefined),
+        ),
+      );
       const result = await mergeWorktreeBack(
         session.cwd,
         session.worktreeCwd,
