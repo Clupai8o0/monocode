@@ -411,9 +411,14 @@ import {
   withCheckpointTurnId,
 } from "../features/sessions/model/turnHistory";
 import {
+  hasUnmergedWork,
   mergeWorktreeBack,
+  worktreeMergeStatus,
   type MergeResult,
+  type MergeStatus,
 } from "../features/source-control/model/worktreeMerge";
+import { CloseUnmergedDialog } from "../features/source-control/ui/CloseUnmergedDialog";
+import { canMergeBack } from "../features/source-control/ui/MergeBackButton";
 import {
   createEditedResendAttempt,
   createEditedResendCoordinator,
@@ -1210,6 +1215,16 @@ function Workspace({
     unusedWorktree: string;
     resolve: (choice: SessionDeleteChoice) => void;
   }>();
+  // Slot 3: closing or archiving a chat whose branch has unmerged work.
+  const [unmergedDialog, setUnmergedDialog] = useState<
+    | {
+        branch: string;
+        target: string;
+        status: MergeStatus;
+        resolve: (choice: "merge" | "keep" | "discard" | "cancel") => void;
+      }
+    | undefined
+  >();
   const switchingWorktrees = useRef(new Map<string, string>());
   const removingWorktreePaths = useRef(new Set<string>());
   const deleteConfirmationPending = useRef(false);
@@ -5760,6 +5775,65 @@ function Workspace({
         : "this session";
       removingSessionIds.current.add(sessionId);
       let deleteWorktreePath: string | undefined;
+      let discardWorktree = false;
+      // Slot 3: never lose a chat's unmerged branch work silently.
+      if (!skipDeleteConfirm && origin === "ui" && open && canMergeBack(open)) {
+        const status = await worktreeMergeStatus(
+          open.cwd,
+          open.worktreeCwd!,
+          open.mergeTarget!,
+        ).catch((error: unknown) => {
+          report(error, "slot3.closeMergeStatus");
+          return null;
+        });
+        if (status && hasUnmergedWork(status)) {
+          deleteConfirmationPending.current = true;
+          const choice = await new Promise<
+            "merge" | "keep" | "discard" | "cancel"
+          >((resolve) => {
+            setUnmergedDialog({
+              branch: status.branch,
+              target: status.target,
+              status,
+              resolve,
+            });
+          });
+          deleteConfirmationPending.current = false;
+          if (choice === "cancel") {
+            removingSessionIds.current.delete(sessionId);
+            return false;
+          }
+          if (choice === "merge") {
+            const result = await onMergeBack(sessionId).catch(
+              (error: unknown): MergeResult => ({
+                status: "blocked",
+                commit: null,
+                conflicts: [],
+                reason: error instanceof Error ? error.message : String(error),
+                removed: false,
+              }),
+            );
+            if (result.status !== "merged" && result.status !== "nothing") {
+              // Keep the chat open so the conflict or reason stays in view.
+              removingSessionIds.current.delete(sessionId);
+              enqueueHarnessEvent(sessionId, {
+                type: "status",
+                text:
+                  result.status === "conflict"
+                    ? `Merge back hit conflicts in ${result.conflicts.join(", ")}. The chat stays open.`
+                    : `Merge back did not run: ${result.reason ?? "unknown reason"}. The chat stays open.`,
+              });
+              flushHarnessEvents();
+              return false;
+            }
+          }
+          if (choice === "discard") {
+            // The worktree and its uncommitted files go; the branch is kept.
+            deleteWorktreePath = open.worktreeCwd;
+            discardWorktree = true;
+          }
+        }
+      }
       if (mode === "delete" && !skipDeleteConfirm) {
         deleteConfirmationPending.current = true;
         let unusedWorktree: string | undefined;
@@ -5934,7 +6008,11 @@ function Workspace({
           stop: stopSessionForRemoval,
         });
         const removed = await remover.remove(sessionId);
-        if (removed && deleteWorktreePath && seed) {
+        if (removed && deleteWorktreePath && seed && discardWorktree) {
+          await onRemoveWorktree(seed.cwd, deleteWorktreePath, true).catch(
+            (error: unknown) => report(error, "slot3.discardWorktree"),
+          );
+        } else if (removed && deleteWorktreePath && seed) {
           try {
             await onRemoveWorktree(seed.cwd, deleteWorktreePath, false);
           } catch (error) {
@@ -14390,6 +14468,11 @@ function Workspace({
     onMoveQueuedMessage,
     onResumeQueue,
     onStopJob,
+    onRewindCode,
+    onUndoRewind,
+    onDismissRewind,
+    onMergeBack,
+    onAskAgentToFixMerge,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,
     onUsageLimitDismiss,
@@ -15620,6 +15703,31 @@ function Workspace({
             />
           ) : null}
 
+          {unmergedDialog && (
+            <CloseUnmergedDialog
+              open
+              branch={unmergedDialog.branch}
+              target={unmergedDialog.target}
+              ahead={unmergedDialog.status.ahead}
+              dirty={unmergedDialog.status.dirty}
+              onMerge={() => {
+                unmergedDialog.resolve("merge");
+                setUnmergedDialog(undefined);
+              }}
+              onKeep={() => {
+                unmergedDialog.resolve("keep");
+                setUnmergedDialog(undefined);
+              }}
+              onDiscard={() => {
+                unmergedDialog.resolve("discard");
+                setUnmergedDialog(undefined);
+              }}
+              onCancel={() => {
+                unmergedDialog.resolve("cancel");
+                setUnmergedDialog(undefined);
+              }}
+            />
+          )}
           {sessionDeleteDialog && (
             <DeleteSessionDialog
               title={sessionDeleteDialog.title}
