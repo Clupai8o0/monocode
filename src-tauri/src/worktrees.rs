@@ -519,6 +519,8 @@ struct SessionBeforeRemoval {
     provider_session_id: Option<String>,
     context_used: Option<i64>,
     context_window: Option<i64>,
+    #[serde(default)]
+    usage_totals_json: Option<String>,
     in_flight_cwd: Option<String>,
     in_flight_sort_index: Option<i64>,
     detached_cwd: String,
@@ -538,7 +540,8 @@ fn prepare_removal(
         let mut session = tx
             .query_row(
                 "SELECT s.cwd, s.worktree_cwd, s.branch, s.provider_session_id,
-                    s.context_used, s.context_window, f.cwd, f.sort_index
+                    s.context_used, s.context_window, f.cwd, f.sort_index,
+                    s.usage_totals_json
              FROM sessions s LEFT JOIN in_flight_sessions f ON f.session_id = s.id
              WHERE s.id = ?1",
                 [id],
@@ -551,6 +554,7 @@ fn prepare_removal(
                         provider_session_id: row.get(3)?,
                         context_used: row.get(4)?,
                         context_window: row.get(5)?,
+                        usage_totals_json: row.get(8)?,
                         in_flight_cwd: row.get(6)?,
                         in_flight_sort_index: row.get(7)?,
                         detached_cwd: String::new(),
@@ -600,7 +604,7 @@ fn finish_removal(
             .execute(
                 "UPDATE sessions SET cwd = ?2, worktree_cwd = ?3, branch = ?4,
                provider_session_id = ?5, context_used = ?6, context_window = ?7,
-               worktree_removed = 0
+               worktree_removed = 0, usage_totals_json = ?10
              WHERE id = ?1 AND worktree_removed = 1 AND cwd = ?8 AND worktree_cwd = ?9",
                 rusqlite::params![
                     session.id,
@@ -615,7 +619,8 @@ fn finish_removal(
                         .worktree_cwd
                         .as_deref()
                         .filter(|cwd| !cwd.is_empty())
-                        .unwrap_or(&session.cwd)
+                        .unwrap_or(&session.cwd),
+                    session.usage_totals_json
                 ],
             )
             .map_err(|e| e.to_string())?;
@@ -1094,8 +1099,8 @@ mod tests {
                 let store = SessionStore::open(db.clone()).unwrap();
                 let conn = store.lock_conn().unwrap();
                 conn.execute(
-                    "INSERT INTO sessions (id, cwd, harness, model, runtime_mode, title, created_at, updated_at, branch, provider_session_id, context_used, context_window)
-                     VALUES ('s1', ?1, 'codex', 'test', 'supervised', 'Keep title', 10, 20, 'feature', 'provider', 12, 100)",
+                    "INSERT INTO sessions (id, cwd, harness, model, runtime_mode, title, created_at, updated_at, branch, provider_session_id, context_used, context_window, usage_totals_json)
+                     VALUES ('s1', ?1, 'codex', 'test', 'supervised', 'Keep title', 10, 20, 'feature', 'provider', 12, 100, '{\"turns\":2,\"costUsd\":0.1}')",
                     [&tree.path],
                 ).unwrap();
                 conn.execute(
@@ -1104,6 +1109,16 @@ mod tests {
                 )
                 .unwrap();
                 prepare_removal(&conn, Path::new(&tree.path), &main, &["s1".into()]).unwrap();
+                let journal: String = conn
+                    .query_row("SELECT sessions_json FROM worktree_removals", [], |row| {
+                        row.get(0)
+                    })
+                    .unwrap();
+                let journal: serde_json::Value = serde_json::from_str(&journal).unwrap();
+                assert_eq!(
+                    journal[0]["usage_totals_json"],
+                    "{\"turns\":2,\"costUsd\":0.1}"
+                );
                 if git_removed {
                     remove(&root, Path::new(&tree.path), true).unwrap();
                 }
@@ -1111,6 +1126,14 @@ mod tests {
             }
             let store = SessionStore::open(db).unwrap();
             let conn = store.lock_conn().unwrap();
+            let totals: String = conn
+                .query_row(
+                    "SELECT usage_totals_json FROM sessions WHERE id = 's1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(totals, "{\"turns\":2,\"costUsd\":0.1}");
             let state: StoredContext = conn.query_row(
                 "SELECT cwd, worktree_cwd, worktree_removed, branch, provider_session_id, context_used, context_window FROM sessions WHERE id = 's1'", [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),

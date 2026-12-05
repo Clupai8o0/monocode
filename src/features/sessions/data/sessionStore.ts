@@ -38,6 +38,7 @@ import type {
   RuntimeMode,
   SecondOpinionMeta,
   Session,
+  SessionUsageTotals,
   TaskListMeta,
   PlanBlockMeta,
   QueuedMessage,
@@ -96,6 +97,7 @@ type SessionRecord = {
   queueStatus?: MessageQueueStatus;
   contextUsed?: number | null;
   contextWindow?: number | null;
+  usageTotals?: unknown;
   branch?: string | null;
   worktreeCwd?: string | null;
   worktreeRemoved?: boolean;
@@ -121,6 +123,7 @@ type SessionUpsertPayload = {
   queueStatus?: MessageQueueStatus;
   contextUsed?: number;
   contextWindow?: number;
+  usageTotals?: SessionUsageTotals;
   branch?: string;
   worktreeCwd?: string;
   worktreeRemoved?: boolean;
@@ -179,6 +182,7 @@ function persistableMeta(
     ...(session.context?.window
       ? { contextWindow: session.context.window }
       : {}),
+    ...(session.usageTotals ? { usageTotals: session.usageTotals } : {}),
     ...(session.branch ? { branch: session.branch } : {}),
     ...(session.worktreeCwd ? { worktreeCwd: session.worktreeCwd } : {}),
     ...(session.worktreeRemoved ? { worktreeRemoved: true } : {}),
@@ -1286,8 +1290,43 @@ function sanitizeTurnMetrics(value: unknown): TurnMetrics | undefined {
     ...(number("cacheHitPercent") != null
       ? { cacheHitPercent: number("cacheHitPercent") }
       : {}),
+    ...(number("costUsd") != null ? { costUsd: number("costUsd") } : {}),
   };
   return Object.keys(metrics).length > 0 ? metrics : undefined;
+}
+
+function sanitizeUsageTotals(value: unknown): SessionUsageTotals | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const totals = value as SessionUsageTotals;
+  const keys = [
+    "turns",
+    "inputTokens",
+    "outputTokens",
+    "cacheReadTokens",
+    "cacheWriteTokens",
+    "costUsd",
+  ] as const;
+  if (
+    !keys.every(
+      (key) =>
+        typeof totals[key] === "number" &&
+        Number.isFinite(totals[key]) &&
+        totals[key] >= 0,
+    ) ||
+    !Number.isInteger(totals.turns)
+  ) {
+    return undefined;
+  }
+  return {
+    turns: totals.turns,
+    inputTokens: totals.inputTokens,
+    outputTokens: totals.outputTokens,
+    cacheReadTokens: totals.cacheReadTokens,
+    cacheWriteTokens: totals.cacheWriteTokens,
+    costUsd: totals.costUsd,
+  };
 }
 
 function sanitizeTurnModel(value: unknown): TurnModel | undefined {
@@ -1486,6 +1525,7 @@ function recordToSession(record: SessionRecord): Session {
     : [];
   const linkedWorkItem = sanitizeLinkedWorkItem(record.linkedWorkItem);
   const queuedMessages = sanitizeQueuedMessages(record.queuedMessages);
+  const usageTotals = sanitizeUsageTotals(record.usageTotals);
   return {
     id: record.id,
     sidebarHidden: record.sidebarHidden === true || undefined,
@@ -1525,6 +1565,7 @@ function recordToSession(record: SessionRecord): Session {
       ? { automationId: record.automationId }
       : {}),
     ...(contextFromRecord(record) ?? {}),
+    ...(usageTotals ? { usageTotals } : {}),
   };
 }
 
