@@ -409,6 +409,7 @@ import {
   stopHarnessTextPrompts,
   stopStreaming,
   pickTextHarness,
+  TurnNotReadyError,
   type ApprovalDecision,
   type HarnessEvent,
   type UserQuestionReply,
@@ -601,6 +602,7 @@ import {
   queuedMessageForSubmit,
 } from "../features/sessions/model/messageQueue";
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
+import { fallbackFailedSteer } from "../features/sessions/model/steerFallback";
 import {
   USAGE_LIMIT_RESUME_GRACE_MS,
   accountPickAction,
@@ -2029,6 +2031,11 @@ function Workspace({
   // Fork: stops a turn that ran past its effort raise (set after onStop).
   // Fork (idleCompact): set beside onCompactContext, read by onSubmit.
   const compactContextRef = useRef<(sessionId: string) => boolean>(() => false);
+  // Counts Stop presses per chat, so a steer that fails after Stop is held,
+  // not sent on its own.
+  const stopCountRef = useRef(new Map<string, number>());
+  // Send order of steers, so ones that miss the turn's end queue in order.
+  const steerSeqRef = useRef(0);
   const skipIdleCompactRef = useRef<(session: Session) => boolean>(() => true);
   const effortStopRef = useRef<
     (sessionId: string) => Promise<unknown> | null
@@ -8115,6 +8122,9 @@ function Workspace({
         dismissNoticesForContinuedSession(sessionId);
         const visible = displayAttachments(attachments);
         const cards = userTurnCards(noteCard);
+        let steerBlockId: string | undefined;
+        const stopsAtSteer = stopCountRef.current.get(sessionId) ?? 0;
+        const steerSeq = ++steerSeqRef.current;
         const nextSessions = sessionsRef.current.map((s) => {
           if (s.id !== sessionId) return s;
           let next: Session = {
@@ -8126,12 +8136,14 @@ function Workspace({
           if (options?.queuedMessageId) {
             next = dequeueQueuedMessage(next, options.queuedMessageId);
           }
-          return appendSteerUser(next, submittedText, visible, {
+          const steered = appendSteerUser(next, submittedText, visible, {
             ...cards,
             ...(options?.appRequestId
               ? { appRequestId: options.appRequestId }
               : {}),
           });
+          steerBlockId = steered.blocks[steered.blocks.length - 1]?.id;
+          return steered;
         });
         sessionsRef.current = nextSessions;
         setSessions(nextSessions);
@@ -8156,6 +8168,35 @@ function Workspace({
               attachments: prepared,
             });
           } catch (error: unknown) {
+            if (error instanceof TurnNotReadyError) {
+              updateSessionState(sessionsRef, setSessions, (prev) =>
+                prev.map((s) =>
+                  s.id === sessionId
+                    ? (fallbackFailedSteer(
+                        s,
+                        {
+                          blockId: steerBlockId,
+                          text,
+                          attachments,
+                          noteCard,
+                          handoffCard,
+                          intent,
+                          appRequestId: options?.appRequestId,
+                          queuedMessageId: options?.queuedMessageId,
+                          seq: steerSeq,
+                        },
+                        error,
+                        {
+                          pause:
+                            (stopCountRef.current.get(sessionId) ?? 0) !==
+                            stopsAtSteer,
+                        },
+                      ) ?? s)
+                    : s,
+                ),
+              );
+              return;
+            }
             const message =
               error instanceof Error
                 ? error.message
@@ -10175,10 +10216,12 @@ function Workspace({
                 ...(head.monoSessionCompletion
                   ? { monoSessionCompletion: head.monoSessionCompletion }
                   : {}),
-                ...(head.monoSessionCompletion ||
-                head.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
-                  ? { appRequestId: head.id }
-                  : {}),
+                ...(head.appRequestId
+                  ? { appRequestId: head.appRequestId }
+                  : head.monoSessionCompletion ||
+                      head.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
+                    ? { appRequestId: head.id }
+                    : {}),
               },
             );
             // A preflight rejection must not repeatedly retry or hide the message.
@@ -10330,9 +10373,11 @@ function Workspace({
         handoffCard: message.handoffCard,
         intent: message.intent,
         // Keeps the marker that stops a review note being reviewed again.
-        ...(message.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
-          ? { appRequestId: message.id, followsUp: true }
-          : {}),
+        ...(message.appRequestId
+          ? { appRequestId: message.appRequestId, followsUp: true }
+          : message.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
+            ? { appRequestId: message.id, followsUp: true }
+            : {}),
       });
     },
     [onSubmit, enqueueHarnessEvent, flushHarnessEvents],
@@ -11906,6 +11951,10 @@ function Workspace({
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
       noteEffortStop(sessionId); // Fork: a stopped turn is not sent on.
+      stopCountRef.current.set(
+        sessionId,
+        (stopCountRef.current.get(sessionId) ?? 0) + 1,
+      );
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
       if (remote && remoteProjectFor(remote.cwd)) {
         remoteSessionActions(sessionId)?.stop();

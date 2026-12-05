@@ -280,6 +280,10 @@ export type QueuedMessage = {
   id: string;
   /** User bubble already shown optimistically in a Mono's conversation. */
   blockId?: string;
+  /** App request ID preserved across queue fallback and dispatch. */
+  appRequestId?: string;
+  /** Send order of a steer that missed the turn's end (in memory only), so such messages run in the order sent. */
+  missedSteer?: number;
   text: string;
   attachments: Attachment[];
   noteCard?: NoteComposerCard;
