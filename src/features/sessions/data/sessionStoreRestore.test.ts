@@ -6,8 +6,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: (...args: unknown[]) => invoke(...args),
 }));
 
-const { getSession, readSession, repairSession, applySessionRepair } =
-  await import("./sessionStore");
+const {
+  getSession,
+  readSession,
+  repairSession,
+  applySessionRepair,
+  sanitizeSessionForPersist,
+} = await import("./sessionStore");
 
 /** A saved Codex session holding the one row this PR repairs. */
 function codexRecord(): SessionRecord {
@@ -37,6 +42,73 @@ function codexRecord(): SessionRecord {
     ],
   } as unknown as SessionRecord;
 }
+
+describe("restoring saved usage and cost", () => {
+  beforeEach(() => invoke.mockReset());
+
+  const totals = {
+    turns: 2,
+    inputTokens: 100,
+    outputTokens: 20,
+    cacheReadTokens: 80,
+    cacheWriteTokens: 10,
+    costUsd: 0.0123,
+  };
+
+  it.each([
+    totals,
+    Object.fromEntries(Object.keys(totals).map((key) => [key, 0])),
+  ])(
+    "keeps totals and per-turn cost through save and reload: %j",
+    async (usageTotals) => {
+      const record = codexRecord();
+      record.usageTotals = usageTotals;
+      record.blocks[0].turnMetrics = { costUsd: totals.costUsd };
+      invoke.mockResolvedValueOnce(record);
+      const source = (await readSession(record.id))!;
+      const saved = JSON.parse(
+        JSON.stringify(sanitizeSessionForPersist(source)),
+      );
+      invoke.mockResolvedValueOnce(saved);
+      const loaded = await readSession(record.id);
+      expect(loaded?.usageTotals).toEqual(usageTotals);
+      expect(loaded?.blocks[0].turnMetrics).toEqual({
+        costUsd: totals.costUsd,
+      });
+    },
+  );
+
+  const invalidTotals: unknown[] = [undefined, null, [], "totals", 1, {}];
+  for (const key of Object.keys(totals)) {
+    for (const value of [undefined, null, "1", -1, NaN, Infinity, -Infinity]) {
+      invalidTotals.push({ ...totals, [key]: value });
+    }
+  }
+  invalidTotals.push({ ...totals, turns: 1.5 });
+
+  it.each(invalidTotals.map((value) => [value]))(
+    "drops invalid totals on load: %j",
+    async (usageTotals) => {
+      invoke.mockResolvedValueOnce({ ...codexRecord(), usageTotals });
+      expect((await readSession("s1"))?.usageTotals).toBeUndefined();
+    },
+  );
+
+  it.each([-1, NaN, Infinity, -Infinity, "0.1", null])(
+    "drops invalid per-turn cost %s on load",
+    async (costUsd) => {
+      const record = codexRecord();
+      record.blocks[0].turnMetrics = {
+        inputTokens: 10,
+        costUsd: costUsd as number,
+      };
+      invoke.mockResolvedValueOnce(record);
+      expect((await readSession(record.id))?.blocks[0].turnMetrics).toEqual({
+        inputTokens: 10,
+      });
+    },
+  );
+});
 
 describe("restoring a session whose repair cannot be persisted", () => {
   beforeEach(() => invoke.mockReset());

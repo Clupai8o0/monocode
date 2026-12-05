@@ -585,6 +585,7 @@ describe("sanitizeSessionForPersist", () => {
           outputTokens: 20,
           cacheReadTokens: 80,
           cacheHitPercent: 40,
+          costUsd: 0.0123,
         },
       },
     ];
@@ -594,8 +595,54 @@ describe("sanitizeSessionForPersist", () => {
       outputTokens: 20,
       cacheReadTokens: 80,
       cacheHitPercent: 40,
+      costUsd: 0.0123,
     });
   });
+
+  it("persists session usage totals and fingerprints cost-only updates", () => {
+    const session = newSession("claude", "/tmp/project");
+    session.blocks = [{ id: "u1", role: "user", text: "hello" }];
+    expect(sanitizeSessionForPersist(session)).not.toHaveProperty(
+      "usageTotals",
+    );
+    const before = persistFingerprint(session);
+    session.usageTotals = {
+      turns: 2,
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 80,
+      cacheWriteTokens: 10,
+      costUsd: 0.0123,
+    };
+    expect(sanitizeSessionForPersist(session).usageTotals).toEqual(
+      session.usageTotals,
+    );
+    expect(persistFingerprint(session)).not.toBe(before);
+    expect(
+      persistFingerprint({
+        ...session,
+        usageTotals: { ...session.usageTotals, costUsd: 0.02 },
+      }),
+    ).not.toBe(persistFingerprint(session));
+  });
+
+  it.each([-1, NaN, Infinity, -Infinity, "0.1", null])(
+    "drops invalid per-turn cost %s when saving",
+    (costUsd) => {
+      const session = newSession("claude", "/tmp/project");
+      session.blocks = [
+        {
+          id: "u1",
+          role: "user",
+          text: "hello",
+          turnMetrics: { inputTokens: 10, costUsd: costUsd as number },
+        },
+      ];
+      expect(sanitizeSessionForPersist(session).blocks[0].turnMetrics).toEqual({
+        inputTokens: 10,
+      });
+    },
+  );
 
   it("persists a canonical GitHub work-item identity", () => {
     const session = newSession("codex", "/tmp/project");
