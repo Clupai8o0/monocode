@@ -53,7 +53,10 @@ import {
   type ComposerTurnOptions,
 } from "../../sessions/model/session";
 import { FilePane } from "../../files/ui/FilePane";
-import { SessionPane } from "../../sessions/ui/SessionPane";
+import {
+  SessionPane,
+  type SessionPaneProps,
+} from "../../sessions/ui/SessionPane";
 import type { TranscriptPool } from "../../sessions/ui/TranscriptPool";
 import type { SessionFolderTarget } from "../../sessions/model/sessionFolders";
 import type { Worktree } from "../../source-control/model/worktrees";
@@ -130,6 +133,11 @@ type Shared = {
   ) => void;
   onResumeQueue: (sessionId: string) => void;
   onStopJob?: (sessionId: string, jobId: string) => void;
+  onRewindCode?: SessionPaneProps["onRewindCode"];
+  onUndoRewind?: SessionPaneProps["onUndoRewind"];
+  onDismissRewind?: SessionPaneProps["onDismissRewind"];
+  onMergeBack?: SessionPaneProps["onMergeBack"];
+  onAskAgentToFixMerge?: SessionPaneProps["onAskAgentToFixMerge"];
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
@@ -256,6 +264,11 @@ function PaneTreeComponent({
   onMoveQueuedMessage,
   onResumeQueue,
   onStopJob,
+  onRewindCode,
+  onUndoRewind,
+  onDismissRewind,
+  onMergeBack,
+  onAskAgentToFixMerge,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
@@ -824,6 +837,11 @@ function PaneTreeComponent({
                   onMoveQueuedMessage={onMoveQueuedMessage}
                   onResumeQueue={onResumeQueue}
                   onStopJob={onStopJob}
+                  onRewindCode={onRewindCode}
+                  onUndoRewind={onUndoRewind}
+                  onDismissRewind={onDismissRewind}
+                  onMergeBack={onMergeBack}
+                  onAskAgentToFixMerge={onAskAgentToFixMerge}
                   onUsageLimitResume={onUsageLimitResume}
                   onUsageLimitResumeAtReset={onUsageLimitResumeAtReset}
                   onUsageLimitDismiss={onUsageLimitDismiss}
