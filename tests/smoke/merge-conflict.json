@@ -67,7 +67,8 @@
         "-q",
         "keep.txt"
       ],
-      "cwd": "{{project}}"
+      "cwd": "{{project}}",
+      "expectNot": "fatal"
     },
     {
       "do": "git",
@@ -80,7 +81,8 @@
         "-qm",
         "main drops keep"
       ],
-      "cwd": "{{project}}"
+      "cwd": "{{project}}",
+      "expectNot": "fatal"
     },
     {
       "do": "waitFor",

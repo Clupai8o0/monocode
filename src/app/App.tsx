@@ -9091,6 +9091,21 @@ function Workspace({
         session.mergeTarget,
         sessionDisplayTitle(session.title, session.harness),
       );
+      if (result.status === "merged" || result.status === "nothing") {
+        // The merge row unmounts with the worktree, so say it in the chat.
+        const branch = session.branch ?? "the branch";
+        const done =
+          result.status === "merged"
+            ? `Merged ${branch} into ${session.mergeTarget}.`
+            : `Nothing to merge from ${branch}.`;
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: result.removed
+            ? `${done} Worktree removed; this chat now works in the project folder.`
+            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
+        });
+        flushHarnessEvents();
+      }
       if (result.removed) {
         const target = session.mergeTarget;
         setSessions((prev) =>
@@ -9110,7 +9125,7 @@ function Workspace({
       }
       return result;
     },
-    [],
+    [enqueueHarnessEvent, flushHarnessEvents],
   );
 
   const onAskAgentToFixMerge = useCallback(

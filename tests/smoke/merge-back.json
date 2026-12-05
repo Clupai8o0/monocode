@@ -97,7 +97,8 @@
     {
       "do": "measure",
       "name": "merge-back",
-      "selector": "[data-merge-result=\"merged\"]",
+      "in": "[data-transcript-content]",
+      "text": "Worktree removed",
       "action": {
         "do": "click",
         "selector": "[data-merge-back] button"

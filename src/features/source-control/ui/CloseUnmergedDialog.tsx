@@ -60,14 +60,14 @@ export function CloseUnmergedDialog({
         </p>
         <p className="text-[11px] text-content/50">
           Keep branch leaves the worktree and branch as they are. Discard
-          deletes <span className="font-mono">{branch}</span> and all its
-          changes; this can’t be undone.
+          removes the worktree and its uncommitted changes; commits stay on{" "}
+          <span className="font-mono">{branch}</span>.
         </p>
         <div className="flex items-center gap-2">
           <button
             type="button"
             data-close-unmerged-discard
-            title={`Delete ${branch} and its changes`}
+            title="Remove the worktree and its uncommitted changes"
             onClick={onDiscard}
             className="mr-auto rounded-md px-3 py-1.5 text-red-400 hover:bg-red-500/15 active:scale-[0.97]"
           >

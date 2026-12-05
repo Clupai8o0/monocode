@@ -61,17 +61,19 @@ describe("CloseUnmergedDialog", () => {
     expect(document.activeElement).toBe(merge);
   });
 
-  it("says what is unmerged and that Discard deletes the branch", () => {
+  it("says what is unmerged and that Discard keeps the commits", () => {
     render(true);
     const text = document.querySelector("[data-close-unmerged]")!.textContent;
     expect(text).toContain(
       "mc/fix-login has 2 commits and uncommitted changes not merged into main.",
     );
-    expect(text).toContain("Discard deletes mc/fix-login and all its changes");
+    expect(text).toContain(
+      "Discard removes the worktree and its uncommitted changes; commits stay on mc/fix-login.",
+    );
     expect(
       document.querySelector<HTMLButtonElement>("[data-close-unmerged-discard]")
         ?.title,
-    ).toBe("Delete mc/fix-login and its changes");
+    ).toBe("Remove the worktree and its uncommitted changes");
   });
 
   it("calls the matching handler for each choice", () => {
