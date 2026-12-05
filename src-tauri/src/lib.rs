@@ -66,6 +66,7 @@ mod window_transfer;
 #[cfg(windows)]
 mod windows;
 mod worktree_lifecycle;
+mod worktree_merge;
 mod worktrees;
 
 // Phase 1 seam: spawn / kill harness children per MonoCode thread.
@@ -476,6 +477,8 @@ pub fn run() {
             worktrees::git_worktree_remove,
             worktrees::git_orchestration_worktree_remove,
             worktrees::git_orchestration_branch_remove,
+            worktree_merge::git_worktree_merge_status,
+            worktree_merge::git_worktree_merge_back,
             fs::create_path,
             fs::rename_path,
             fs::delete_path,
