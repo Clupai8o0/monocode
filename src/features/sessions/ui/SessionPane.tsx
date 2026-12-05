@@ -73,6 +73,7 @@ import { MonoComposer } from "../../monos/ui/MonoComposer";
 import type { LaunchedSessionView } from "../../monos/model/monoSpawnedSessions";
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { ContextMeter } from "./ContextMeter";
+import { JobsStrip } from "./JobsStrip";
 import { UsageChips } from "../../../app/shell/UsageFooter";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
 import { MonoUsageLimitNotice } from "../../monos/ui/MonoUsageLimitNotice";
@@ -208,6 +209,8 @@ export type SessionPaneProps = {
     index: number,
   ) => void;
   onResumeQueue: (sessionId: string) => void;
+  /** Stop one background job (slot 2 jobs strip). */
+  onStopJob?: (sessionId: string, jobId: string) => void;
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
@@ -346,6 +349,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onSteerQueuedMessage,
   onMoveQueuedMessage,
   onResumeQueue,
+  onStopJob,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
@@ -656,6 +660,18 @@ const LocalSessionPane = memo(function LocalSessionPane({
     (!draftBlock && (!isEmpty || inSplit || !!session.inboxAsk || !!agent));
   const composerDockMotion = useComposerDockMotion(dockComposer);
   const draftRef = useRef<string | undefined>(getComposerDraft(session.id));
+  // Slot 2: jobs belong to the session. A host session's jobs show without
+  // Stop, since this computer's runtime cannot reach them.
+  const jobsStrip = (
+    <JobsStrip
+      jobs={session.jobs}
+      onStopJob={
+        onStopJob && !remoteSession
+          ? (jobId) => onStopJob(session.id, jobId)
+          : undefined
+      }
+    />
+  );
   const composer = (
     <Composer
       key={session.id}
@@ -684,6 +700,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       hideBranchPicker={!!session.inboxAsk || managed}
       hideTopBar={!!session.inboxAsk}
       context={session.context}
+      usageTotals={session.usageTotals}
       quoteRequest={quoteRequest}
       initialDraft={
         draftRef.current ??
@@ -806,7 +823,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
         recallLastTurnRef.current = recall;
       }}
       onEditingLastTurnChange={setEditingLastTurn}
-    />
+    >
+      {jobsStrip}
+    </Composer>
   );
 
   return (
@@ -1023,7 +1042,10 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     model={session.model}
                     modelSettings={session.modelSettings}
                     pendingQuestion={!!session.pendingQuestion}
-                    backgroundTasks={session.backgroundTasks}
+                    backgroundTasks={
+                      // The jobs strip replaces the old "waiting on" line.
+                      session.jobs?.length ? undefined : session.backgroundTasks
+                    }
                     onApproval={session.worktreeRemoved ? undefined : approve}
                     onAddToChat={addSelectionToChat}
                     onSaveNote={notesEnabled ? saveNote : undefined}
@@ -1199,6 +1221,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       }
                     />
                   ) : null}
+                  {jobsStrip}
                   <MonoComposer
                     key={session.id}
                     sessionId={session.id}
@@ -1275,6 +1298,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                         <div className="grid size-6.5 place-items-center rounded-md transition-colors hover:bg-content/8">
                           <ContextMeter
                             usage={session.context}
+                            usageTotals={session.usageTotals}
                             empty={isEmpty}
                           />
                         </div>

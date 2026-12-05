@@ -1288,6 +1288,123 @@ describe("applyHarnessEvent turn metrics", () => {
       cacheHitPercent: 44.4,
     });
   });
+
+  it("keeps the turn's cost on the user block", () => {
+    let session = appendUser(newSession("claude", "/repo"), "Explain this");
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      inputTokens: 10,
+      costUsd: 0.042,
+    });
+    expect(session.blocks[0]?.turnMetrics).toEqual({
+      inputTokens: 10,
+      costUsd: 0.042,
+    });
+  });
+
+  it("adds to the session totals only for events with a cost", () => {
+    let session = appendUser(newSession("claude", "/repo"), "First");
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 10,
+      costUsd: 0.05,
+    });
+    expect(session.usageTotals).toEqual({
+      turns: 1,
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 10,
+      costUsd: 0.05,
+    });
+
+    // A snapshot without cost (other providers send several per turn).
+    const before = session.usageTotals;
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      inputTokens: 5_000,
+      outputTokens: 5_000,
+    });
+    expect(session.usageTotals).toBe(before);
+
+    session = appendUser(session, "Second");
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      inputTokens: 20,
+      outputTokens: 5,
+      costUsd: 0.01,
+    });
+    expect(session.usageTotals).toMatchObject({
+      turns: 2,
+      inputTokens: 120,
+      outputTokens: 55,
+      cacheReadTokens: 900,
+      cacheWriteTokens: 10,
+    });
+    expect(session.usageTotals?.costUsd).toBeCloseTo(0.06, 10);
+  });
+
+  it("counts a provider-started turn's cost even with no user block", () => {
+    const session = applyHarnessEvent(newSession("claude", "/repo"), {
+      type: "turn.metrics",
+      outputTokens: 7,
+      costUsd: 0.002,
+    });
+    expect(session.blocks).toEqual([]);
+    expect(session.usageTotals).toMatchObject({
+      turns: 1,
+      outputTokens: 7,
+      costUsd: 0.002,
+    });
+  });
+});
+
+describe("applyHarnessEvent jobs", () => {
+  const job = {
+    id: "task-1",
+    description: "sleep 240",
+    kind: "shell" as const,
+    startedAt: 1_000,
+  };
+
+  it("sets, keeps identity when unchanged, and clears the job list", () => {
+    let session = newSession("claude", "/repo");
+    expect(applyHarnessEvent(session, { type: "jobs.updated", jobs: [] })).toBe(
+      session,
+    );
+
+    session = applyHarnessEvent(session, { type: "jobs.updated", jobs: [job] });
+    expect(session.jobs).toEqual([job]);
+
+    const same = applyHarnessEvent(session, {
+      type: "jobs.updated",
+      jobs: [{ ...job }],
+    });
+    expect(same).toBe(session);
+
+    const renamed = applyHarnessEvent(session, {
+      type: "jobs.updated",
+      jobs: [{ ...job, description: "sleep 300" }],
+    });
+    expect(renamed).not.toBe(session);
+    expect(renamed.jobs?.[0]?.description).toBe("sleep 300");
+
+    const cleared = applyHarnessEvent(session, {
+      type: "jobs.updated",
+      jobs: [],
+    });
+    expect(cleared.jobs).toBeUndefined();
+    expect("jobs" in cleared).toBe(false);
+  });
+
+  it("keeps jobs when the turn stops, since they belong to the session", () => {
+    let session = appendUser(newSession("claude", "/repo"), "Run it");
+    session = applyHarnessEvent(session, { type: "jobs.updated", jobs: [job] });
+    expect(stopStreaming(session).jobs).toEqual([job]);
+  });
 });
 
 describe("tool enrichment", () => {

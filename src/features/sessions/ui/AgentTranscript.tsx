@@ -94,6 +94,7 @@ import { visibleUserPrompt } from "../../orchestration/model/orchestration";
 import { playCue } from "../../settings/model/sounds";
 import { legacyTaskListFromText } from "../model/taskList";
 import { resolveModel } from "../model/models";
+import { formatCostUsd } from "../model/usageMeters";
 import { harnessForTurn } from "../model/secondOpinion";
 import { TranscriptTurnCache } from "../model/transcriptTurnCache";
 import { Shimmer } from "../../../shared/ui/Shimmer";
@@ -2081,6 +2082,7 @@ function TurnMetricsBadge({
       outputRate != null
         ? `Output ${formatMetricCount(outputRate)} tok/s`
         : null,
+      formatCostUsd(metrics.costUsd),
     ]
       .filter(Boolean)
       .join(" · ") || "Turn tokens";
@@ -2139,6 +2141,7 @@ function TurnMetricsBadge({
 function hasTurnMetrics(metrics: TurnMetrics): boolean {
   return (
     metrics.cacheHitPercent != null ||
+    metrics.costUsd != null ||
     (metrics.inputTokens ?? 0) > 0 ||
     (metrics.outputTokens ?? 0) > 0 ||
     (metrics.cacheReadTokens ?? 0) > 0 ||

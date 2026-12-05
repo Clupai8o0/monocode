@@ -1146,6 +1146,11 @@ function currentWorkspace(project: string): string {
   return worktreeFocus(project)?.path ?? project;
 }
 
+/** Slot 2 jobs strip: stop one background job. Module level, so panes stay memoized. */
+function onStopJob(sessionId: string, jobId: string): void {
+  runtimeFor(sessionId)?.dispatch({ type: "job.stop", id: jobId });
+}
+
 export default function App(props: AppProps) {
   return (
     <Suspense fallback={null}>
@@ -13997,6 +14002,7 @@ function Workspace({
     onSteerQueuedMessage,
     onMoveQueuedMessage,
     onResumeQueue,
+    onStopJob,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,
     onUsageLimitDismiss,
