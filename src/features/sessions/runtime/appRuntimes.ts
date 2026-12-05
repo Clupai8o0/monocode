@@ -1,17 +1,20 @@
 /**
- * Desktop glue for SessionRuntime: one runtime per local Codex session, its
- * saved state, and the projection of its snapshot onto the `Session` the UI
- * draws. App.tsx supplies the turn pipeline through `AppTurnHooks`; it never
- * decides queue, steer or stop itself for these sessions.
+ * Desktop glue for SessionRuntime: one runtime per local Codex or Claude
+ * session, its saved state, and the projection of its snapshot onto the
+ * `Session` the UI draws. App.tsx supplies the turn pipeline through
+ * `AppTurnHooks`; it never decides queue, steer or stop itself for these
+ * sessions.
  */
 import { report } from "../../../platform/errors/report";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import type { QueuedMessage, Session } from "../model/session";
 import type { UserQuestionReply } from "../model/userQuestion";
+import { isProviderTurn, sameJobs } from "./providerTurns";
 import { createSessionRuntime } from "./sessionRuntime";
 import {
   BUSY_PHASES,
   type PersistedRuntime,
+  type PortSessionHandler,
   type PortTurnResult,
   type RuntimeSnapshot,
   type SessionRuntime,
@@ -26,6 +29,10 @@ export type AppTurnHooks = {
   killTurn(sessionId: string): Promise<void>;
   respondApproval(sessionId: string, requestId: number, decision: ApprovalDecision): void;
   respondQuestion(sessionId: string, requestId: number, reply: UserQuestionReply): void | Promise<boolean>;
+  /** Slot 2: subscribe to provider-started turns and job changes. */
+  watchSession?(sessionId: string, handler: PortSessionHandler): () => void;
+  /** Slot 2: stop one background job. */
+  stopJob?(sessionId: string, id: string): Promise<void>;
   /** Called synchronously after every runtime change. */
   changed(sessionId: string, snapshot: RuntimeSnapshot, previous: RuntimeSnapshot | undefined): void;
   /** Transcript events for the session (the App's batched reducer). */
@@ -36,10 +43,10 @@ export type AppTurnHooks = {
 
 const STORAGE_PREFIX = "monocode.sessionRuntime.v1:";
 
-/** Slot 1 moves Codex onto the runtime; other providers keep the old path
- * until their slot. Remote (host) sessions have their own owner. */
+/** Slot 1–2 move Codex and Claude onto the runtime; other providers keep the
+ * old path until their slot. Remote (host) sessions have their own owner. */
 export function usesSessionRuntime(session: Pick<Session, "harness">, remote: boolean): boolean {
-  return session.harness === "codex" && !remote;
+  return (session.harness === "codex" || session.harness === "claude") && !remote;
 }
 
 export function loadRuntimeState(sessionId: string): PersistedRuntime | undefined {
@@ -137,7 +144,7 @@ export function takeOverMovedQueue(
   const editing = session.editingQueuedMessageId;
   const stillEditing = editing !== undefined && queue.some((m) => m.id === editing) ? editing : undefined;
   const patch: Partial<Session> = {
-    ...(outgoing ? { busy: false, turnReady: false } : {}),
+    ...(outgoing ? { busy: false, turnReady: false, ...(session.jobs ? { jobs: undefined } : {}) } : {}),
     ...(sending !== undefined && (outgoing || leftIds.has(sending))
       ? { sendingQueuedMessageId: undefined }
       : {}),
@@ -219,9 +226,11 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;
+  const initialHooks = hooks();
   const runtime = createSessionRuntime({
     sessionId,
     restore,
+    providerLabel: session.harness === "claude" ? "Claude" : "Codex",
     port: {
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
       steer: (message) => hooks().steerTurn(sessionId, message),
@@ -229,6 +238,12 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
       kill: () => hooks().killTurn(sessionId),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
+      ...(initialHooks.watchSession
+        ? { watch: (handler) => hooks().watchSession!(sessionId, handler) }
+        : {}),
+      ...(initialHooks.stopJob
+        ? { stopJob: (id) => hooks().stopJob!(sessionId, id) }
+        : {}),
     },
     onEvent: (event) => hooks().event?.(sessionId, event),
     canStart: () => hooks().canStart?.(sessionId) ?? true,
@@ -317,12 +332,14 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   const busy = BUSY_PHASES.has(snapshot.phase);
   const turnReady = snapshot.phase === "running";
   const queued = snapshot.queue.length > 0;
+  const hasJobs = snapshot.jobs.length > 0;
   const queueStatus = queued ? (snapshot.queuePaused ? "paused" : "active") : undefined;
   const sending = snapshot.steeringIds[0];
   if (
     !!session.busy === busy &&
     !!session.turnReady === turnReady &&
     sameQueue(session.queuedMessages, snapshot.queue) &&
+    sameJobs(session.jobs, snapshot.jobs) &&
     session.queueStatus === queueStatus &&
     session.editingQueuedMessageId === snapshot.editingId &&
     session.sendingQueuedMessageId === sending
@@ -333,6 +350,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
     ...session,
     busy,
     turnReady,
+    jobs: hasJobs ? [...snapshot.jobs] : undefined,
     queuedMessages: queued ? [...snapshot.queue] : undefined,
     queueStatus,
     editingQueuedMessageId: snapshot.editingId,
@@ -344,7 +362,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
  * A turn cut off by a quit is noted in the transcript instead. */
 export function runtimeNotice(snapshot: RuntimeSnapshot): { text: string; retry: boolean } | undefined {
   if (snapshot.phase === "failed" && snapshot.failure) {
-    return { text: snapshot.failure.message, retry: true };
+    return { text: snapshot.failure.message, retry: !isProviderTurn(snapshot.turn) };
   }
   return undefined;
 }

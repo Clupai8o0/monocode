@@ -432,6 +432,22 @@ export async function stopHarnessSession(
   await adapter.stopSession(sessionId);
 }
 
+export function watchHarnessSession(
+  harness: HarnessId,
+  sessionId: string,
+  watcher: ProviderSessionWatcher,
+): () => void {
+  return getHarness(harness)?.watchSession?.(sessionId, watcher) ?? (() => {});
+}
+
+export async function stopHarnessJob(
+  harness: HarnessId,
+  sessionId: string,
+  jobId: string,
+): Promise<void> {
+  await getHarness(harness)?.stopJob?.(sessionId, jobId);
+}
+
 export async function forgetHarnessSession(
   harness: HarnessId,
   sessionId: string,
