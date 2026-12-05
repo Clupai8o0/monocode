@@ -129,6 +129,7 @@ type Shared = {
     index: number,
   ) => void;
   onResumeQueue: (sessionId: string) => void;
+  onStopJob?: (sessionId: string, jobId: string) => void;
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
@@ -254,6 +255,7 @@ function PaneTreeComponent({
   onSteerQueuedMessage,
   onMoveQueuedMessage,
   onResumeQueue,
+  onStopJob,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
@@ -821,6 +823,7 @@ function PaneTreeComponent({
                   onSteerQueuedMessage={onSteerQueuedMessage}
                   onMoveQueuedMessage={onMoveQueuedMessage}
                   onResumeQueue={onResumeQueue}
+                  onStopJob={onStopJob}
                   onUsageLimitResume={onUsageLimitResume}
                   onUsageLimitResumeAtReset={onUsageLimitResumeAtReset}
                   onUsageLimitDismiss={onUsageLimitDismiss}
