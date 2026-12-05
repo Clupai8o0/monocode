@@ -131,14 +131,20 @@ const emit = createWire(async (frame) => {
       request.subtype === "initialize" ||
       request.subtype === "list_models"
     ) {
+      // The started model plus the two the smoke scripts switch between.
+      const catalog = [
+        { value: model, displayName: model },
+        { value: "claude-sonnet-5", displayName: "Sonnet 5" },
+        { value: "claude-opus-5-5", displayName: "Opus 5.5" },
+      ].filter(
+        (entry, index, all) =>
+          all.findIndex((other) => other.value === entry.value) === index,
+      );
       response = {
-        models: [
-          {
-            value: model,
-            displayName: model,
-            description: `Scripted agent; effort=${effort}`,
-          },
-        ],
+        models: catalog.map((entry) => ({
+          ...entry,
+          description: `Scripted agent; effort=${effort}`,
+        })),
         model,
         effort,
       };
