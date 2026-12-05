@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "history_tests.rs"]
+mod history_tests;
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,
