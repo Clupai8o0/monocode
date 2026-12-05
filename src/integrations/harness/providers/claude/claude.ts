@@ -1,12 +1,26 @@
 import { TurnNotReadyError } from "../../core/types";
-import { nativeModelId } from "../../../../features/sessions/model/models";
+import { report } from "../../../../platform/errors/report";
+import { ClaudeControl } from "./claudeControl";
+import { ClaudeJobs } from "./claudeJobs";
+import {
+  claudeSettings,
+  claudeRestartReason,
+  updateClaudeSettings,
+  launchOptions,
+  type ClaudeSettings,
+} from "./claudeSettings";
+import {
+  resetClaudeTurn,
+  noteClaudeTurnStarted,
+  finishActiveTurn,
+  failClaudeTurn,
+} from "./claudeTurns";
 import { sameProviderAccountId } from "../../../../features/providers/model/providerAccounts";
 import type {
   RuntimeMode,
   TaskListItem,
   TaskListMeta,
 } from "../../../../features/sessions/model/session";
-import { loadClaudeHooks } from "../../../../features/settings/model/settings";
 import {
   killChild,
   resolveClaudeBinary,
@@ -14,6 +28,7 @@ import {
   unwatchChild,
   watchChild,
   writeChild,
+  transferProviderSession,
 } from "../../core/child";
 import {
   askUserQuestionAllowInput,
@@ -29,19 +44,16 @@ import {
   buildClaudeUserMessage,
   buildControlRequest,
   buildControlResponse,
-  claudeSettingsKey,
   extractAskUserQuestionTitle,
   extractExitPlanModePlan,
   inputJsonDeltaFromEvent,
   isAgentTaskType,
-  isClaudeUltracodeEffort,
   isReplayedTaskNotificationResult,
   isSubagentMessage,
   isTerminalAgentTaskStatus,
   isTodoTool,
   applyClaudeTaskTool,
   isUsageLimitResult,
-  normalizeClaudeCliEffort,
   parseBackgroundTasks,
   parseControlCancelId,
   parseControlRequest,
@@ -53,8 +65,6 @@ import {
   parseToolProgress,
   taskListFromTodos,
   previewFromTool,
-  resolveClaudeApiModelId,
-  runtimeModeToPermission,
   sessionIdFromMessage,
   statusTextFromSystem,
   streamDeltaFromEvent,
@@ -68,8 +78,6 @@ import {
   tryParseJsonRecord,
   turnStatusFromResult,
   usageLimitFromRateLimitEvent,
-  type ClaudeAgentTaskNotification,
-  type ClaudeCliSettings,
   type ClaudeControlRequest,
 } from "./claudeProtocol";
 import { isAgentToolName } from "../../core/preview";
@@ -86,6 +94,8 @@ import type {
   HarnessSessionInput,
   SendTurnInput,
   SteerTurnInput,
+  ApplySettingsResult,
+  ProviderSessionWatcher,
 } from "../../core/types";
 
 /**
@@ -122,12 +132,19 @@ type LiveAgentTask = {
   backgrounded: boolean;
 };
 
-type BackgroundTask = {
-  description: string;
-  toolUseId?: string;
-};
-
-type Live = {
+export type Live = {
+  alive: boolean;
+  settings: ClaudeSettings;
+  control: ClaudeControl;
+  jobs: ClaudeJobs;
+  deferredReason?: string;
+  providerEligible: boolean;
+  providerTurn?: ProviderSessionWatcher;
+  turnEvent?: (event: HarnessEvent) => void;
+  sessionEvent: (event: HarnessEvent) => void;
+  onTurnResult?: SendTurnInput["onTurnResult"];
+  jobEndedSinceResult: boolean;
+  lastCostUsd: number;
   cwd: string;
   claudeSessionId: string;
   providerAccountId?: string;
@@ -143,20 +160,6 @@ type Live = {
   toolsByIndex: Map<number, InFlightTool>;
   toolsById: Map<string, InFlightTool>;
   agentTasks: Map<string, LiveAgentTask>;
-  /**
-   * Every task Claude still runs for this session, by id: subagents, shells it
-   * backgrounded, monitors. Each one ends in a notification that wakes Claude
-   * for another turn, so the MonoCode turn stays open until they are done.
-   */
-  backgroundTasks: Map<string, BackgroundTask>;
-  /** Rows shown for tasks still running when Claude yielded, by task id. */
-  backgroundRows: Map<string, string>;
-  /** A task finished after Claude yielded; its follow-up turn is on the way. */
-  awaitingResume: ReturnType<typeof setTimeout> | null;
-  /** Last background list sent to the UI, to skip repeats. */
-  backgroundKey: string;
-  /** Finished-subagent notes held until Claude picks the thread back up. */
-  taskNotes: string[];
   /** TaskCreate/TaskUpdate items, keyed by Claude's task id. */
   claudeTasks: Map<string, TaskListItem>;
   turnResultSeen: boolean;
@@ -164,13 +167,9 @@ type Live = {
   usageLimit: { resetsAt?: number } | null;
   cancelled: boolean;
   muteUpdates: boolean;
-  turns: Promise<void>;
   turnDone: (() => void) | null;
   turnFailed: ((error: Error) => void) | null;
-  turnEndPending: boolean;
   activeTurn: boolean;
-  initDone: (() => void) | null;
-  initialized: boolean;
   emittedAssistant: string;
   emittedReasoning: string;
   pendingAssistantBoundary: boolean;
@@ -184,14 +183,10 @@ type Resume = {
   providerAccountId?: string;
 };
 
-const INIT_TIMEOUT_MS = 8_000;
-/**
- * How long a finished background task may take to wake Claude before the turn
- * is let go anyway. The follow-up turn normally starts within a second or two.
- */
-const RESUME_GRACE_MS = 15_000;
-
 const liveByThread = new Map<string, Live>();
+const watchers = new Map<string, ProviderSessionWatcher>();
+const settingsTails = new Map<string, Promise<unknown>>();
+const turnTails = new Map<string, Promise<void>>();
 const resumeByThread = new Map<string, Resume>();
 /**
  * Claude task lists outlive a Live: a restart that resumes the conversation
@@ -216,75 +211,82 @@ export function setClaudeBinaryResolver(
   resolveClaudeBinaryImpl = fn;
 }
 
-export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
-  let live: Live;
-  try {
-    live = await ensureLive(input);
-  } catch (error) {
-    cancelledThreads.delete(input.sessionId);
-    throw error;
-  }
-  if (cancelledThreads.delete(input.sessionId)) return;
-
-  live.onEvent = input.onEvent;
-  live.runtimeMode = input.runtimeMode;
-  live.turns = live.turns
-    .catch(() => undefined)
-    .then(async () => {
-      live.cancelled = false;
-      live.muteUpdates = false;
-      try {
-        await runTurn(live, input);
-      } catch (error) {
-        if (live.cancelled) return;
-        throw error;
-      }
-    });
-  await live.turns;
+export function sendClaudeTurn(input: SendTurnInput): Promise<void> {
+  return queueClaudeTurn(input, (live) => runTurn(live, input));
 }
 
-export async function compactClaudeContext(
+export function compactClaudeContext(
   input: CompactContextInput,
 ): Promise<void> {
-  const settingsKey = settingsKeyFor(input);
-  let live = liveByThread.get(input.sessionId);
-  if (!live || live.cwd !== input.cwd || live.settingsKey !== settingsKey) {
-    live = await ensureLive(input);
-  }
-  if (cancelledThreads.delete(input.sessionId)) return;
-
-  live.onEvent = input.onEvent;
-  live.runtimeMode = input.runtimeMode;
-  live.turns = live.turns
-    .catch(() => undefined)
-    .then(async () => {
-      live.cancelled = false;
-      live.muteUpdates = false;
-      live.manualCompaction = true;
-      live.compactionConfirmed = false;
-      try {
-        await runTurn(live, {
-          ...input,
-          modelSettings: undefined,
-          text: "/compact",
-          attachments: [],
-        });
-        if (!live.compactionConfirmed) {
-          throw new Error("Claude Code did not confirm context compaction");
-        }
-      } catch (error) {
-        if (live.cancelled) return;
-        throw error;
-      } finally {
-        live.manualCompaction = false;
+  return queueClaudeTurn(input, async (live) => {
+    live.manualCompaction = true;
+    live.compactionConfirmed = false;
+    try {
+      await runTurn(live, {
+        ...input,
+        modelSettings: undefined,
+        text: "/compact",
+        attachments: [],
+      });
+      if (!live.compactionConfirmed && !live.cancelled) {
+        throw new Error("Claude Code did not confirm context compaction");
       }
-    });
-  await live.turns;
+    } finally {
+      live.manualCompaction = false;
+    }
+  });
+}
+
+function queueClaudeTurn(
+  input: HarnessSessionInput,
+  operation: (live: Live) => Promise<void>,
+): Promise<void> {
+  const start = async () => {
+    try {
+      const { work } = await serializeSettings(input.sessionId, async () => {
+        const live = await ensureLive(input);
+        if (cancelledThreads.delete(input.sessionId)) {
+          return { work: Promise.resolve() };
+        }
+        live.sessionEvent = input.onEvent;
+        live.cancelled = false;
+        live.muteUpdates = false;
+        // Register turn ownership before releasing the settings lock. A restart
+        // must never swap the child between ensureLive and the first user write.
+        return {
+          work: operation(live).catch((error: unknown) => {
+            if (live.cancelled) {
+              return;
+            }
+            throw error;
+          }),
+        };
+      });
+      await work;
+    } catch (error) {
+      cancelledThreads.delete(input.sessionId);
+      throw error;
+    }
+  };
+  const previous = turnTails.get(input.sessionId);
+  const current = previous ? previous.then(start) : start();
+  const settled = current.then(
+    () => undefined,
+    () => undefined,
+  );
+  turnTails.set(input.sessionId, settled);
+  void settled.then(() => {
+    if (turnTails.get(input.sessionId) === settled) {
+      turnTails.delete(input.sessionId);
+    }
+  });
+  return current;
 }
 
 export async function steerClaudeTurn(input: SteerTurnInput): Promise<void> {
   const live = liveByThread.get(input.sessionId);
-  if (!live?.activeTurn) throw new TurnNotReadyError("No active turn to steer");
+  if (!live?.alive || !live.activeTurn)
+    throw new TurnNotReadyError("No active turn to steer");
 
   const message = buildClaudeUserMessage({
     text: input.text,
@@ -326,31 +328,18 @@ export async function cancelClaudeTurn(sessionId: string): Promise<void> {
     return;
   }
   live.cancelled = true;
-  live.muteUpdates = true;
   for (const [, pending] of live.approvals) pending.resolve("deny");
   live.approvals.clear();
   for (const [, pending] of live.questions)
     pending.resolve({ kind: "skipped" });
   live.questions.clear();
-  // Stop means the whole run, including what Claude left going in the
-  // background. Otherwise it finishes later and wakes Claude up again.
-  for (const taskId of live.backgroundTasks.keys()) {
-    await writeJson(
-      sessionId,
-      buildControlRequest(nextControlId(live), {
-        subtype: "stop_task",
-        task_id: taskId,
-      }),
-    ).catch(() => undefined);
-  }
   await writeJson(
     sessionId,
     buildControlRequest(nextControlId(live), { subtype: "interrupt" }),
-  ).catch(() => undefined);
-  finishActiveTurn(live, [
-    { type: "message.completed" },
-    { type: "reasoning.completed" },
-  ]);
+  ).catch((error: unknown) => {
+    report(error, "claude.control");
+    throw error;
+  });
 }
 
 export async function stopClaudeSession(sessionId: string): Promise<void> {
@@ -358,27 +347,117 @@ export async function stopClaudeSession(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
   if (live) {
+    live.alive = false;
+    live.control.close();
+    live.jobs.clear();
     live.muteUpdates = true;
     for (const [, pending] of live.approvals) pending.resolve("deny");
     live.approvals.clear();
     for (const [, pending] of live.questions)
       pending.resolve({ kind: "skipped" });
     live.questions.clear();
-    live.activeTurn = false;
-    live.turnDone?.();
-    live.turnDone = null;
-    live.turnFailed = null;
-    live.initDone?.();
-    live.initDone = null;
+    finishActiveTurn(live, { status: "interrupted" });
   }
   unwatchChild(sessionId);
-  await killChild(sessionId).catch(() => undefined);
+  await killChild(sessionId).catch((error: unknown) => {
+    report(error, "claude.stop");
+  });
 }
 
 export async function forgetClaudeSession(sessionId: string): Promise<void> {
   resumeByThread.delete(sessionId);
   tasksByThread.delete(sessionId);
   await stopClaudeSession(sessionId);
+}
+
+export function watchClaudeSession(
+  sessionId: string,
+  watcher: ProviderSessionWatcher,
+): () => void {
+  watchers.set(sessionId, watcher);
+  watcher.jobs(liveByThread.get(sessionId)?.jobs.snapshot() ?? []);
+  return () => {
+    if (watchers.get(sessionId) === watcher) {
+      watchers.delete(sessionId);
+    }
+  };
+}
+
+export async function stopClaudeJob(
+  sessionId: string,
+  jobId: string,
+): Promise<void> {
+  const live = liveByThread.get(sessionId);
+  if (!live?.alive) {
+    return;
+  }
+  await live.control.request({ subtype: "stop_task", task_id: jobId });
+}
+
+export function hasClaudeLiveWork(sessionId: string): boolean {
+  const live = liveByThread.get(sessionId);
+  return !!live?.alive && (live.activeTurn || live.jobs.size > 0);
+}
+
+export function applyClaudeSettings(
+  input: HarnessSessionInput,
+): Promise<ApplySettingsResult> {
+  return serializeSettings(input.sessionId, async () => {
+    const live = liveByThread.get(input.sessionId);
+    if (!live?.alive) {
+      return { status: "applied" };
+    }
+    return applyLiveSettings(input, live);
+  });
+}
+
+function serializeSettings<T>(
+  sessionId: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const pending = (settingsTails.get(sessionId) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(operation);
+  const settled = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  settingsTails.set(sessionId, settled);
+  void settled.then(() => {
+    if (settingsTails.get(sessionId) === settled) {
+      settingsTails.delete(sessionId);
+    }
+  });
+  return pending;
+}
+
+async function applyLiveSettings(
+  input: HarnessSessionInput,
+  live: Live,
+): Promise<ApplySettingsResult> {
+  const next = claudeSettings(input);
+  const restart = claudeRestartReason(live.settings, next);
+  if (restart) {
+    if (live.jobs.size > 0 || live.activeTurn) {
+      const reason =
+        live.jobs.size > 0
+          ? `${restart} waits for ${live.jobs.size} background job(s)`
+          : `${restart} waits for the active turn`;
+      if (live.deferredReason !== reason) {
+        live.deferredReason = reason;
+        input.onEvent({ type: "status", text: reason });
+      }
+      return { status: "deferred", reason };
+    }
+    await spawnLive(input);
+  } else {
+    await updateClaudeSettings(live.settings, next, live.control);
+    live.settingsKey = JSON.stringify(next);
+    live.runtimeMode = input.runtimeMode;
+    live.planning = input.intent === "plan";
+    live.deferredReason = undefined;
+  }
+  return { status: "applied" };
 }
 
 export function bindClaudeSession(
@@ -423,28 +502,68 @@ export function restoreClaudeTaskLists(
 }
 
 async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+  const existing = liveByThread.get(input.sessionId);
+  if (!existing?.alive) {
+    return spawnLive(input);
+  }
+  await applyLiveSettings(input, existing);
+  const live = liveByThread.get(input.sessionId)!;
+  live.sessionEvent = input.onEvent;
+  return live;
+}
+
+async function spawnLive(input: HarnessSessionInput): Promise<Live> {
   const settingsKey = settingsKeyFor(input);
   const planning = input.intent === "plan";
   const existing = liveByThread.get(input.sessionId);
-  if (
-    existing &&
-    existing.cwd === input.cwd &&
-    existing.settingsKey === settingsKey &&
-    existing.planning === planning
-  ) {
-    existing.onEvent = input.onEvent;
-    existing.runtimeMode = input.runtimeMode;
-    return existing;
-  }
   if (existing) {
-    // Model and launch-setting changes require a fresh Claude process, but
-    // they must resume the same provider conversation. Only a cwd change
-    // invalidates the stored session because Claude sessions are cwd-bound.
-    if (existing.cwd !== input.cwd) resumeByThread.delete(input.sessionId);
+    if (existing.cwd !== input.cwd) {
+      resumeByThread.delete(input.sessionId);
+    }
     await stopClaudeSession(input.sessionId);
+    if (existing.cwd === input.cwd) {
+      if (
+        !sameProviderAccountId(
+          existing.providerAccountId,
+          input.providerAccountId,
+        )
+      ) {
+        // Accounts have separate config directories. Copy the closed transcript
+        // before asking the new account to resume this conversation.
+        await transferProviderSession(
+          "claude",
+          existing.providerAccountId,
+          input.providerAccountId,
+          existing.claudeSessionId,
+        );
+      }
+      resumeByThread.set(input.sessionId, {
+        sessionId: existing.claudeSessionId,
+        cwd: existing.cwd,
+        providerAccountId: input.providerAccountId,
+      });
+    }
   }
 
-  const resume = resumeByThread.get(input.sessionId);
+  let resume = resumeByThread.get(input.sessionId);
+  if (
+    resume &&
+    resume.cwd === input.cwd &&
+    resume.providerAccountId !== undefined &&
+    !sameProviderAccountId(resume.providerAccountId, input.providerAccountId)
+  ) {
+    await transferProviderSession(
+      "claude",
+      resume.providerAccountId,
+      input.providerAccountId,
+      resume.sessionId,
+    );
+    resume = {
+      ...resume,
+      providerAccountId: input.providerAccountId ?? "default",
+    };
+    resumeByThread.set(input.sessionId, resume);
+  }
   const canResume =
     resume != null &&
     resume.cwd === input.cwd &&
@@ -476,13 +595,38 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
   );
 
   const live: Live = {
+    alive: true,
+    settings: claudeSettings(input),
+    control: new ClaudeControl(
+      () => nextControlId(live),
+      (frame) => writeJson(input.sessionId, frame),
+    ),
+    jobs: new ClaudeJobs(
+      (jobs) => watchers.get(input.sessionId)?.jobs(jobs),
+      () => {
+        live.jobEndedSinceResult = true;
+      },
+    ),
+    providerEligible: false,
+    jobEndedSinceResult: false,
+    lastCostUsd: 0,
     cwd: input.cwd,
     claudeSessionId,
     providerAccountId: input.providerAccountId,
     runtimeMode: input.runtimeMode,
     planning,
     settingsKey,
-    onEvent: input.onEvent,
+    sessionEvent: input.onEvent,
+    onEvent: (event) => {
+      if (live.muteUpdates) {
+        return;
+      }
+      if (live.activeTurn) {
+        live.turnEvent?.(event);
+      } else {
+        live.sessionEvent(event);
+      }
+    },
     approvals: new Map(),
     questions: new Map(),
     visibleQuestionId: null,
@@ -491,23 +635,14 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     toolsByIndex: new Map(),
     toolsById: new Map(),
     agentTasks: new Map(),
-    backgroundTasks: new Map(),
-    backgroundRows: new Map(),
-    awaitingResume: null,
-    backgroundKey: "",
-    taskNotes: [],
     claudeTasks,
     turnResultSeen: false,
     usageLimit: null,
     cancelled: false,
     muteUpdates: false,
-    turns: Promise.resolve(),
     turnDone: null,
     turnFailed: null,
-    turnEndPending: false,
     activeTurn: false,
-    initDone: null,
-    initialized: false,
     emittedAssistant: "",
     emittedReasoning: "",
     pendingAssistantBoundary: false,
@@ -524,43 +659,51 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       handleLine(input.sessionId, current, line);
     },
     (code) => {
-      liveByThread.delete(input.sessionId);
       const current = liveRef.current;
+      if (liveByThread.get(input.sessionId) === current) {
+        liveByThread.delete(input.sessionId);
+      }
       if (!current?.muteUpdates) {
         (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
       }
-      current?.turnFailed?.(new Error("Claude Code exited"));
-      current?.initDone?.();
+      if (current) {
+        current.alive = false;
+        current.control.close();
+        current.jobs.clear();
+        failClaudeTurn(current, new Error("Claude Code exited"));
+      }
       if (current) {
         current.turnDone = null;
         current.turnFailed = null;
-        current.initDone = null;
       }
     },
   );
 
-  await spawnChild(
-    input.sessionId,
-    path,
-    buildClaudeSpawnArgs(launch),
-    input.cwd,
-    { provider: "claude", id: input.providerAccountId ?? "default" },
-    "claude",
-  );
+  try {
+    await spawnChild(
+      input.sessionId,
+      path,
+      buildClaudeSpawnArgs(launch),
+      input.cwd,
+      { provider: "claude", id: input.providerAccountId ?? "default" },
+      "claude",
+    );
+  } catch (error) {
+    live.alive = false;
+    live.control.close();
+    unwatchChild(input.sessionId);
+    throw error;
+  }
 
   liveByThread.set(input.sessionId, live);
   resumeByThread.set(input.sessionId, {
     sessionId: claudeSessionId,
     cwd: input.cwd,
-    providerAccountId: input.providerAccountId,
+    providerAccountId: input.providerAccountId ?? "default",
   });
 
   try {
-    await writeJson(
-      input.sessionId,
-      buildControlRequest(nextControlId(live), { subtype: "initialize" }),
-    );
-    await waitForInit(live, INIT_TIMEOUT_MS);
+    await live.control.request({ subtype: "initialize" });
     live.onEvent({
       type: "session.providerBound",
       providerSessionId: live.claudeSessionId,
@@ -583,37 +726,36 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   const content = (message.message as { content: unknown[] }).content;
   if (content.length === 0) return;
 
-  live.emittedAssistant = "";
-  live.emittedReasoning = "";
-  live.pendingAssistantBoundary = false;
-  live.toolsByIndex.clear();
-  live.toolsById.clear();
-  live.agentTasks.clear();
-  live.backgroundTasks.clear();
-  live.backgroundRows.clear();
-  clearAwaitingResume(live);
-  live.backgroundKey = "";
-  live.taskNotes = [];
-  live.turnResultSeen = false;
+  const joiningProvider = live.activeTurn;
+  if (!joiningProvider) {
+    resetClaudeTurn(live);
+    live.turnEvent = input.onEvent;
+  }
+  live.onTurnResult = input.onTurnResult;
+  live.providerEligible = true;
 
   const turnPromise = new Promise<void>((resolve, reject) => {
     live.turnDone = resolve;
     live.turnFailed = reject;
   });
   live.activeTurn = true;
-  settlePendingTurn(live);
 
   try {
     await writeJson(input.sessionId, message);
     input.onAccepted?.();
-    settlePendingTurn(live);
     await turnPromise;
   } catch (error) {
-    if (live.cancelled) return;
-    live.onEvent({
+    input.onEvent({
       type: "session.error",
       message: error instanceof Error ? error.message : String(error),
     });
+    if (!joiningProvider) {
+      finishActiveTurn(live, {
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    live.onTurnResult = undefined;
     throw error;
   } finally {
     live.turnDone = null;
@@ -677,7 +819,7 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     resumeByThread.set(sessionId, {
       sessionId: sessionIdFromLine,
       cwd: live.cwd,
-      providerAccountId: live.providerAccountId,
+      providerAccountId: live.providerAccountId ?? "default",
     });
     live.onEvent({
       type: "session.providerBound",
@@ -685,17 +827,8 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     });
   }
 
-  if (
-    type === "system" &&
-    (stringField(rec, "subtype") === "init" ||
-      stringField(rec, "subtype") === "initialized")
-  ) {
-    markInitialized(live);
-    if (stringField(rec, "subtype") === "init") noteClaudeTurnStarted(live);
-  }
-
   if (type === "control_response") {
-    markInitialized(live);
+    live.control.receive(rec);
     return;
   }
 
@@ -703,6 +836,29 @@ function handleLine(sessionId: string, live: Live, line: string): void {
     return;
   }
 
+  live.jobs.handle(rec);
+  if (
+    !live.activeTurn &&
+    (type === "stream_event" ||
+      type === "assistant" ||
+      (type === "system" && stringField(rec, "subtype") === "init")) &&
+    !isSubagentMessage(rec)
+  ) {
+    noteClaudeTurnStarted(live, watchers.get(sessionId));
+  }
+  if (!live.activeTurn) {
+    // Keep the cost baseline accurate even for unobserved/replayed idle output.
+    if (
+      type === "result" &&
+      !isSubagentMessage(rec) &&
+      !isReplayedTaskNotificationResult(rec) &&
+      typeof rec.total_cost_usd === "number" &&
+      Number.isFinite(rec.total_cost_usd)
+    ) {
+      live.lastCostUsd = rec.total_cost_usd;
+    }
+    return;
+  }
   if (handleAgentLifecycle(live, rec)) return;
   if (type === "tool_progress") {
     handleToolProgress(live, rec);
@@ -888,8 +1044,8 @@ function handleAssistant(live: Live, rec: Record<string, unknown>): void {
     emitTaskListIfNeeded(live, tool.name, tool.input);
   }
 
-  // Each assistant record is one Claude message. Wait until the next message
-  // begins to close its UI block, so a backgrounded turn stays visibly live.
+  // Each assistant record is one Claude message. Close its UI block at the
+  // next message boundary or the main-thread result.
   live.pendingAssistantBoundary = !!(snapshot || live.emittedAssistant);
   live.emittedAssistant = "";
   live.emittedReasoning = "";
@@ -909,9 +1065,6 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
   for (const result of toolResultsFromUserMessage(rec)) {
     const tool = live.toolsById.get(result.toolUseId);
     if (!tool) continue;
-    if (isAgentToolName(tool.name) && isBackgroundedAgentTool(live, tool.id)) {
-      continue;
-    }
     live.onEvent({
       type: "tool.updated",
       callId: tool.id,
@@ -950,22 +1103,15 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
 }
 
 /**
- * A subagent that was never backgrounded reports back on the parent's own tool
- * result, and Claude sends no task record for one that ended inline. Without
- * this its task would keep the turn open for good: the reply reads as finished
- * while the composer and the plan's Build button stay disabled until a restart.
+ * Inline subagents may finish with only a tool result. Retire their lifecycle
+ * entry without waiting for a separate task notification.
  */
 function settleInlineAgentTask(live: Live, toolUseId: string): void {
-  let settled = false;
-  for (const [taskId, task] of [...live.agentTasks]) {
-    if (task.toolUseId !== toolUseId || task.backgrounded) continue;
-    live.agentTasks.delete(taskId);
-    live.backgroundTasks.delete(taskId);
-    settled = true;
+  for (const [taskId, task] of live.agentTasks) {
+    if (task.toolUseId === toolUseId && !task.backgrounded) {
+      live.agentTasks.delete(taskId);
+    }
   }
-  if (!settled) return;
-  maybeFinishTurn(live);
-  syncBackgroundWait(live);
 }
 
 function handleResult(live: Live, rec: Record<string, unknown>): void {
@@ -982,7 +1128,18 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
     if (context) live.onEvent({ type: "context", ...context });
   }
   const metrics = turnMetricsFromResult(rec);
-  if (metrics) live.onEvent({ type: "turn.metrics", ...metrics });
+  const total = rec.total_cost_usd;
+  const hasCost = typeof total === "number" && Number.isFinite(total);
+  const costUsd = hasCost ? Math.max(0, total - live.lastCostUsd) : undefined;
+  if (hasCost) {
+    live.lastCostUsd = total;
+  }
+  if (metrics || hasCost)
+    live.onEvent({
+      type: "turn.metrics",
+      ...metrics,
+      ...(hasCost ? { costUsd } : {}),
+    });
 
   const result = turnStatusFromResult(rec);
   if (result.status === "failed" && result.error && !live.cancelled) {
@@ -997,9 +1154,17 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
     live.onEvent({ type: "usage.limited", ...usageLimit });
   }
   live.turnResultSeen = true;
-  maybeFinishTurn(live);
-  showBackgroundRows(live);
-  syncBackgroundWait(live);
+  if (typeof rec.queued_turn_count === "number" && rec.queued_turn_count > 0) {
+    return;
+  }
+  finishActiveTurn(
+    live,
+    result.status === "failed"
+      ? { status: "failed", error: result.error ?? "Claude turn failed." }
+      : {
+          status: result.status === "cancelled" ? "interrupted" : result.status,
+        },
+  );
 }
 
 async function handleControlRequest(
@@ -1204,11 +1369,6 @@ function handleAgentLifecycle(
   const started = parseTaskStarted(rec);
   if (started) {
     if (started.ambient) return true;
-    live.backgroundTasks.set(started.taskId, {
-      description: started.description,
-      toolUseId: started.toolUseId,
-    });
-    syncBackgroundWait(live);
     if (!isAgentTaskType(started.taskType)) return true;
     live.agentTasks.set(started.taskId, {
       taskId: started.taskId,
@@ -1252,18 +1412,7 @@ function handleAgentLifecycle(
       task.backgrounded = updated.backgrounded;
     }
     if (task && updated.description) task.description = updated.description;
-    const background = live.backgroundTasks.get(updated.taskId);
-    if (background && updated.description) {
-      background.description = updated.description;
-    }
     if (isTerminalAgentTaskStatus(updated.status)) {
-      settleBackgroundRow(
-        live,
-        updated.taskId,
-        updated.status ?? "completed",
-        updated.error,
-      );
-      finishBackgroundTask(live, updated.taskId);
       completeAgentTask(
         live,
         updated.taskId,
@@ -1277,8 +1426,6 @@ function handleAgentLifecycle(
   const notice = parseTaskNotification(rec);
   if (notice) {
     if (!notice.ambient) {
-      noteTaskNotification(live, notice);
-      finishBackgroundTask(live, notice.taskId);
       completeAgentTask(
         live,
         notice.taskId,
@@ -1292,19 +1439,10 @@ function handleAgentLifecycle(
   const allTasks = parseBackgroundTasks(rec);
   if (!allTasks) return false;
   const next = new Set(allTasks.map((task) => task.taskId));
-  for (const id of [...live.backgroundTasks.keys()]) {
-    if (next.has(id)) continue;
-    settleBackgroundRow(live, id, "completed");
-    finishBackgroundTask(live, id);
-  }
-  for (const row of allTasks) {
-    if (!live.backgroundTasks.has(row.taskId)) {
-      live.backgroundTasks.set(row.taskId, { description: row.description });
-    }
-  }
   const liveTasks = allTasks.filter((task) => isAgentTaskType(task.taskType));
   for (const id of [...live.agentTasks.keys()]) {
-    if (!next.has(id)) completeAgentTask(live, id, "completed");
+    if (!next.has(id) && live.agentTasks.get(id)?.backgrounded)
+      completeAgentTask(live, id, "completed");
   }
   for (const row of liveTasks) {
     if (live.agentTasks.has(row.taskId)) continue;
@@ -1319,8 +1457,6 @@ function handleAgentLifecycle(
     });
     upsertAgentTool(live, toolUseId, row.description, "in_progress");
   }
-  maybeFinishTurn(live);
-  syncBackgroundWait(live);
   return true;
 }
 
@@ -1465,13 +1601,6 @@ function noteSubagentResults(live: Live, rec: Record<string, unknown>): void {
   }
 }
 
-function isBackgroundedAgentTool(live: Live, toolUseId: string): boolean {
-  for (const task of live.agentTasks.values()) {
-    if (task.toolUseId === toolUseId && task.backgrounded) return true;
-  }
-  return false;
-}
-
 /** The latest Agent call with this description that no task has claimed yet. */
 function unclaimedAgentCall(
   live: Live,
@@ -1556,196 +1685,6 @@ function completeAgentTask(
       detail ?? (status === "failed" ? "Subagent failed." : undefined),
     );
   }
-  maybeFinishTurn(live);
-}
-
-/**
- * A task is done. If Claude had already yielded, the notification about it
- * starts a follow-up turn, so hold the MonoCode turn open for that too rather
- * than settling in the gap between the two.
- */
-function finishBackgroundTask(live: Live, taskId: string): void {
-  if (!live.backgroundTasks.delete(taskId)) return;
-  if (live.turnResultSeen && live.activeTurn && !live.awaitingResume) {
-    live.awaitingResume = setTimeout(() => {
-      live.awaitingResume = null;
-      maybeFinishTurn(live);
-      syncBackgroundWait(live);
-    }, RESUME_GRACE_MS);
-  }
-  maybeFinishTurn(live);
-  syncBackgroundWait(live);
-}
-
-/**
- * Claude began another turn inside this MonoCode turn: woken by a finished
- * task, or by a follow-up written in while it waited. Its own result, not the
- * earlier one, decides when the MonoCode turn ends.
- */
-function noteClaudeTurnStarted(live: Live): void {
-  if (!live.activeTurn || !live.turnResultSeen) return;
-  live.turnResultSeen = false;
-  // A new message, not more of the last one: its snapshot must not be
-  // compared against what the earlier turn streamed.
-  live.emittedAssistant = "";
-  live.emittedReasoning = "";
-  live.pendingAssistantBoundary = false;
-  // Close the message Claude left off with, so the reply starts its own and
-  // the fold puts the earlier one away, the same as prose between tool calls.
-  // A background command's row already sits between the two; a subagent's
-  // report is noted in the trail to do the same.
-  live.onEvent({ type: "message.completed" });
-  live.onEvent({ type: "reasoning.completed" });
-  for (const text of live.taskNotes) live.onEvent({ type: "status", text });
-  live.taskNotes = [];
-  clearAwaitingResume(live);
-  syncBackgroundWait(live);
-}
-
-/**
- * Claude yielded with commands still running. Each gets a live row under the
- * message it left off with, like any call in flight, until it finishes.
- * Subagents already have a row of their own.
- */
-function showBackgroundRows(live: Live): void {
-  if (!live.activeTurn || live.cancelled) return;
-  for (const [taskId, task] of live.backgroundTasks) {
-    if (live.backgroundRows.has(taskId) || live.agentTasks.has(taskId))
-      continue;
-    const source = task.toolUseId
-      ? live.toolsById.get(task.toolUseId)
-      : undefined;
-    if (source && isAgentToolName(source.name)) continue;
-    const callId = `background:${taskId}`;
-    live.backgroundRows.set(taskId, callId);
-    live.onEvent({
-      type: "tool.started",
-      callId,
-      title: source ? toolTitle(source.name, source.input) : task.description,
-      kind: source ? toolKindFromName(source.name) : "execute",
-      status: "in_progress",
-      background: true,
-      ...(source
-        ? { preview: previewFromTool(source.name, source.input) }
-        : {}),
-    });
-  }
-}
-
-function settleBackgroundRow(
-  live: Live,
-  taskId: string,
-  status: string,
-  detail?: string,
-): void {
-  const callId = live.backgroundRows.get(taskId);
-  if (!callId || live.muteUpdates) return;
-  live.onEvent({
-    type: "tool.updated",
-    callId,
-    status: status === "completed" ? "completed" : "failed",
-    ...(detail ? { detail } : {}),
-  });
-}
-
-/**
- * What Claude was told when a task finished. A command's row takes the
- * summary; a subagent's is kept for the trail until Claude picks back up.
- */
-function noteTaskNotification(
-  live: Live,
-  notice: ClaudeAgentTaskNotification,
-): void {
-  if (!live.activeTurn) return;
-  if (live.backgroundRows.has(notice.taskId)) {
-    settleBackgroundRow(
-      live,
-      notice.taskId,
-      notice.status,
-      notice.summary || undefined,
-    );
-    return;
-  }
-  const tool = notice.toolUseId ? live.toolsById.get(notice.toolUseId) : null;
-  const agent =
-    (tool && isAgentToolName(tool.name)) || live.agentTasks.has(notice.taskId);
-  if (!agent || !live.turnResultSeen) return;
-  live.taskNotes.push(notice.summary || "Subagent finished.");
-}
-
-function clearAwaitingResume(live: Live): void {
-  if (!live.awaitingResume) return;
-  clearTimeout(live.awaitingResume);
-  live.awaitingResume = null;
-}
-
-/**
- * Tells the UI what the turn is waiting on once Claude has yielded with work
- * still running, and clears it when Claude picks the thread back up.
- */
-function syncBackgroundWait(live: Live): void {
-  const waiting =
-    live.activeTurn && live.turnResultSeen && !live.cancelled
-      ? [...live.backgroundTasks.values()].map((task) => task.description)
-      : [];
-  const key = waiting.join("\n");
-  if (key === live.backgroundKey) return;
-  live.backgroundKey = key;
-  if (live.muteUpdates) return;
-  live.onEvent({ type: "background.updated", tasks: waiting });
-}
-
-function maybeFinishTurn(live: Live): void {
-  if (!live.turnResultSeen) return;
-  if (live.agentTasks.size > 0 || live.backgroundTasks.size > 0) return;
-  if (live.awaitingResume) return;
-  if (!live.activeTurn && !live.turnDone) return;
-  finishActiveTurn(live, [
-    { type: "message.completed" },
-    { type: "reasoning.completed" },
-  ]);
-}
-
-function finishActiveTurn(live: Live, extraEvents: HarnessEvent[] = []): void {
-  clearAwaitingResume(live);
-  live.turnEndPending = false;
-  live.activeTurn = false;
-  for (const event of extraEvents) live.onEvent(event);
-  const done = live.turnDone;
-  const failed = live.turnFailed;
-  live.turnDone = null;
-  live.turnFailed = null;
-  if (done) {
-    done();
-    return;
-  }
-  if (!failed) live.turnEndPending = true;
-}
-
-function settlePendingTurn(live: Live): void {
-  if (!live.turnEndPending || !live.turnDone) return;
-  finishActiveTurn(live);
-}
-
-function markInitialized(live: Live): void {
-  if (live.initialized) return;
-  live.initialized = true;
-  live.initDone?.();
-  live.initDone = null;
-}
-
-function waitForInit(live: Live, timeoutMs: number): Promise<void> {
-  if (live.initialized) return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      live.initDone = null;
-      resolve();
-    }, timeoutMs);
-    live.initDone = () => {
-      clearTimeout(timer);
-      resolve();
-    };
-  });
 }
 
 function nextControlId(live: Live): string {
@@ -1761,61 +1700,18 @@ function writeJson(
 }
 
 function settingsKeyFor(input: HarnessSessionInput): string {
-  return `${input.providerAccountId ?? "default"}:${claudeSettingsKey({
-    model: nativeModelId(input.model),
-    effort: input.modelSettings?.effort,
-    fast: input.modelSettings?.fast,
-    thinking: input.modelSettings?.thinking,
-    context: input.modelSettings?.context,
-    runtimeMode: input.runtimeMode,
-    hooks: loadClaudeHooks(),
-  })}`;
-}
-
-function launchOptions(
-  input: HarnessSessionInput,
-  resume: string | undefined,
-  sessionId: string,
-): {
-  model?: string;
-  effort?: string;
-  permissionMode?: ReturnType<typeof runtimeModeToPermission>;
-  resume?: string;
-  sessionId?: string;
-  settings?: ClaudeCliSettings;
-} {
-  const native = nativeModelId(input.model);
-  const effortRaw = input.modelSettings?.effort;
-  const context = input.modelSettings?.context;
-  const settings: ClaudeCliSettings = {};
-  if (input.modelSettings?.thinking === "true") {
-    settings.alwaysThinkingEnabled = true;
-  }
-  if (input.modelSettings?.fast === "true") {
-    settings.fastMode = true;
-  }
-  if (isClaudeUltracodeEffort(effortRaw)) {
-    settings.ultracode = true;
-  }
-  if (!loadClaudeHooks()) {
-    settings.disableAllHooks = true;
-  }
-  return {
-    model: resolveClaudeApiModelId(native, context),
-    effort: normalizeClaudeCliEffort(effortRaw, native),
-    permissionMode:
-      input.intent === "plan"
-        ? "plan"
-        : runtimeModeToPermission(input.runtimeMode),
-    resume,
-    sessionId: resume ? undefined : sessionId,
-    settings: Object.keys(settings).length > 0 ? settings : undefined,
-  };
+  return JSON.stringify(claudeSettings(input));
 }
 
 /** Exported for tests. */
 export function __claudeTestReset(): void {
+  for (const live of liveByThread.values()) {
+    live.control.close();
+  }
   liveByThread.clear();
+  watchers.clear();
+  settingsTails.clear();
+  turnTails.clear();
   resumeByThread.clear();
   tasksByThread.clear();
   cancelledThreads.clear();

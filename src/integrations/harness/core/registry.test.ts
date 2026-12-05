@@ -19,6 +19,9 @@ import {
   refreshHarnessCatalogs,
   registerHarness,
   resetHarnessIdlePark,
+  watchHarnessSession,
+  stopHarnessJob,
+  applyHarnessSettings,
   sendHarnessTurn,
   type HarnessAdapter,
 } from "./registry";
@@ -349,6 +352,40 @@ describe("harness registry", () => {
     expect(stopSession).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(stopSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("reschedules parking while a job or provider turn is alive and skips the idle limit", async () => {
+    vi.useFakeTimers();
+    let working = true;
+    const stopSession = vi.fn(async () => undefined);
+    registerHarness(stub("claude", { stopSession, hasLiveWork: () => working }));
+    await sendHarnessTurn({ harness: "claude", sessionId: "job-session", cwd: "/tmp",
+      model: "claude:sonnet", text: "background", runtimeMode: "supervised", onEvent: () => undefined });
+    configureHarnessIdlePark({ limit: () => 0, keep: () => false });
+    enforceHarnessIdleLimit();
+    await vi.advanceTimersByTimeAsync(HARNESS_IDLE_PARK_MS);
+    expect(stopSession).not.toHaveBeenCalled();
+    working = false;
+    await vi.advanceTimersByTimeAsync(HARNESS_IDLE_PARK_MS);
+    expect(stopSession).toHaveBeenCalledExactlyOnceWith("job-session");
+  });
+
+  it("routes session watchers, job stops and live settings through the adapter", async () => {
+    const unsubscribe = vi.fn(); const stopJob = vi.fn(async () => undefined);
+    const applySettings = vi.fn(async () => ({ status: "applied" as const }));
+    const watchSession = vi.fn(() => unsubscribe);
+    registerHarness(stub("claude", { stopJob, applySettings, watchSession }));
+    const watcher = { jobs: vi.fn(), turnStarted: vi.fn(() => vi.fn()), turnEnded: vi.fn() };
+    expect(watchHarnessSession("claude", "s1", watcher)).toBe(unsubscribe);
+    expect(watchSession).toHaveBeenCalledWith("s1", expect.any(Object));
+    await stopHarnessJob("claude", "s1", "job1");
+    expect(stopJob).toHaveBeenCalledWith("s1", "job1");
+    const input = { harness: "claude" as const, sessionId: "s1", cwd: "/repo", model: "claude:sonnet",
+      runtimeMode: "supervised" as const, onEvent: vi.fn() };
+    expect(await applyHarnessSettings(input)).toEqual({ status: "applied" });
+    expect(applySettings).toHaveBeenCalledWith(input);
+    registerHarness(stub("claude"));
+    expect(await applyHarnessSettings(input)).toEqual({ status: "applied" });
   });
   describe("idle limit", () => {
     const turn = (sessionId: string) =>

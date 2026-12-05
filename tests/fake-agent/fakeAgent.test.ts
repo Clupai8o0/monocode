@@ -325,7 +325,7 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
     );
     expect(received.t).toBeLessThanOrEqual(terminal.t);
     expect(
-      log.every(
+      log.filter((r) => r.dir).every(
         (r) =>
           typeof r.t === "number" &&
           ["in", "out"].includes(r.dir) &&
@@ -695,6 +695,46 @@ it("Claude reports background completion after the foreground result", async () 
       (f, i) => i > resultIndex && parseBackgroundTasks(f)?.length === 0,
     ),
   );
+  await a.wait(() => a.ends().length === 2);
+  expect(a.text()).toContain("Job finished.");
+  expect(a.frames.filter((f) => f.type === "result").at(-1)).toMatchObject({
+    origin: { kind: "task-notification" }, total_cost_usd: 0.02, queued_turn_count: 0, num_turns: 1,
+  });
+});
+
+it("Claude idle interrupt leaves a background job alive", async () => {
+  const a = await launch("claude");
+  await a.start("[[fake:background secs=5]]");
+  await a.wait(() => a.ends().length === 1);
+  a.send(buildControlRequest("interrupt", { subtype: "interrupt" }));
+  await a.wait(() => a.ends().length === 2);
+  expect(a.frames.some((f) => parseTaskNotification(f)?.status === "stopped")).toBe(false);
+});
+
+it("Claude deaf acknowledges interrupt without ending", async () => {
+  const a = await launch("claude");
+  await a.start("[[fake:deaf]]");
+  await a.wait(() => a.text().length > 0);
+  a.send(buildControlRequest("interrupt", { subtype: "interrupt" }));
+  await a.wait(() => a.frames.some((f) => parseControlResponse(f)?.requestId === "interrupt"));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(a.ends()).toEqual([]);
+});
+
+it("Claude recalls transcript context after set_model and resume", async () => {
+  const a = await launch("claude");
+  await a.start("remember my umbrella"); await a.wait(() => a.ends().length === 1);
+  a.send(buildControlRequest("model", { subtype: "set_model", model: "changed-model" }));
+  a.send(buildControlRequest("effort", { subtype: "apply_flag_settings", settings: { effortLevel: "low" } }));
+  await a.wait(() => a.frames.some((f) => parseControlResponse(f)?.requestId === "effort"));
+  await a.start("[[fake:recall]]"); await a.wait(() => a.ends().length === 2);
+  expect(a.text()).toContain("Previous user: remember my umbrella; model=changed-model effort=low");
+  const b = await launch("claude", { home: join(a.cwd, "home"), resume: a.threadId });
+  await b.start("[[fake:recall]]"); await b.wait(() => b.ends().length === 1);
+  expect(b.text()).toContain("Previous user: [[fake:recall]]");
+  const lines = (await readFile(a.log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+  expect(lines[0]).toEqual({ pid: a.child.pid });
+  expect(new Set(lines.map((line) => line.pid))).toEqual(new Set([a.child.pid]));
 });
 
 it("Claude stop_task cancels a background job before acknowledging success", async () => {

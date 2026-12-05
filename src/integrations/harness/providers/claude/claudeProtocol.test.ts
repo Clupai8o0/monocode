@@ -601,6 +601,12 @@ describe("list_models catalog", () => {
     ).toBe("1m");
   });
 
+  it("can opt into later full-access permission changes without enabling bypass at launch", () => {
+    const args = buildClaudeSpawnArgs({ permissionMode: "default", allowPermissionModeChanges: true });
+    expect(args).toContain("--allow-dangerously-skip-permissions");
+    expect(args).toEqual(expect.arrayContaining(["--permission-mode", "default"]));
+  });
+
   it("launches a versioned short value with the claude- prefix", () => {
     const models = modelsFromClaudeListModels([
       {

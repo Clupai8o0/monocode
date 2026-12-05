@@ -47,11 +47,12 @@ number. Unknown scenarios or invalid durations fail explicitly.
 | `slow-start` | `secs=8`: with the environment selector, delays **all initialization output**. A message token delays that turn's first output; it cannot retroactively delay an initialization that already happened. |
 | `crash`      | Streams `Before crash.`, writes `fake-agent: scripted crash` to stderr, exits 1.                                                                                                                       |
 | `hang`       | Starts a turn and streams one text delta, then waits indefinitely for interruption.                                                                                                                    |
-| `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports the job's completion after this delay.                                                             |
+| `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports completion and starts a separate `Job finished.` wake turn after this delay; the job survives interrupt.                                                             |
 | `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
 | `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
 | `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |
-| `deaf` | **Codex only**: hangs and acknowledges `turn/interrupt` without ending; requires the host's kill fallback. |
+| `deaf` | Hangs and acknowledges interrupt without ending; requires the host's kill fallback (Claude and Codex). |
+| `recall` | **Claude only**: reads the saved transcript and reports the previous user message, current model and effort. |
 | `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
 `edit` really writes the selected file, including an absolute path if supplied.
@@ -65,12 +66,13 @@ The only other writes are transcripts and the optional wire log.
 | `FAKE_AGENT_SCENARIO` | `reply`; default scenario for each user message.                                                                                                                                    |
 | `FAKE_AGENT_SPEED`    | `1`; multiplies every delay, including startup and background jobs (`0.05` is 20× faster, `0` yields without waiting).                                                              |
 | `FAKE_AGENT_HOME`     | `os.tmpdir()/fake-agent`; JSON transcripts separated by provider, keyed by a hash of session/thread ID.                                                                             |
-| `FAKE_AGENT_LOG`      | Unset; append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "at": epochMilliseconds, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
+| `FAKE_AGENT_COST`     | `0.01`; USD added to each Claude result, cumulative per process (resets on resume). |
+| `FAKE_AGENT_LOG`      | Unset; Claude first logs `{ "pid": N }`, then append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "at": epochMilliseconds, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
 
 - Claude accepts `--session-id`, `--resume`, `--model`, `--effort`,
   `--permission-mode`, and `--dangerously-skip-permissions`; other args are ignored.
 - Claude acknowledges `initialize`, `list_models`, `interrupt`, `stop_task`, `set_model`, and
-  `set_permission_mode`. Questions use `can_use_tool` for `AskUserQuestion` and the
+  `set_permission_mode`, `apply_flag_settings`, and `get_context_usage`, with matching `request_id`. `set_model` also emits a `<local-command-stdout>` user echo. Questions use `can_use_tool` for `AskUserQuestion` and the
   app's `updatedInput.answers` response. Permission bypass never skips questions.
 - Codex accepts `app-server`; model/effort defaults can be passed as `--model`,
   `--effort`, or `-c model='"name"' -c model_reasoning_effort='"high"'`.
@@ -82,8 +84,8 @@ The only other writes are transcripts and the optional wire log.
   `sandboxPolicy: { type: "dangerFullAccess" }`.
 - Interruption cancels pending timers, permissions, and questions promptly,
   acknowledges the request, and emits an interrupted terminal frame with usage.
-  Claude also cancels outstanding background jobs on interrupt; `stop_task`
-  cancels the specified job before acknowledging it.
+  Claude interrupt affects only the active turn; `stop_task` cancels the specified
+  job before acknowledging it. Idle interrupt returns `still_queued: []`.
 - Claude queues mid-turn messages as separate turns, including behind a stopped
   turn. Codex steers join the running turn; an overlapping start or stale steer
   returns an explicit error rather than discarding input.
@@ -94,10 +96,12 @@ turns` to replies. Each terminal turn (including failed/interrupted turns)
   input/output/cache read/cache write = 100/20/40/10; Codex = 140/20/40/10, with
   cumulative thread totals. Context window is 200,000. No usage costs money.
 
-Claude background completion uses the app's existing
-`system/background_tasks_changed` (`local_bash`) and `system/task_notification`
-handlers. It emits no unsolicited second assistant turn. The app can keep its
-visible turn busy after the foreground `result` until the background list clears.
+Claude emits `background_tasks_changed`, backgrounded `task_started`, then the
+Bash tool result. Completion emits `task_updated`, `task_notification`, and the
+empty full list, followed by a separate wake turn (`system/init`, `Job finished.`,
+`result` with `origin.kind: "task-notification"`). A wake waits behind an active
+turn. Results carry `queued_turn_count` for waiting user messages and `num_turns`.
+Jobs never hold the foreground turn open.
 
 ## Run and verify
 
