@@ -318,9 +318,15 @@ fn live_terminal_or_agent_keeps_merged_worktree_and_branch() {
             commit_file(&wt, "feature.txt", "feature\n", "feature");
         }
         let result = merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| true).unwrap();
-        assert_eq!(result.status, MergeOutcome::Merged);
         assert!(!result.removed);
-        assert_eq!(result.reason.as_deref(), Some("Merged, but a terminal or agent is still using the worktree; close it, then remove it in Settings → Worktrees."));
+        if ahead {
+            assert_eq!(result.status, MergeOutcome::Merged);
+            assert_eq!(result.reason.as_deref(), Some("Merged, but a terminal or agent is still using the worktree; close it, then remove it in Settings → Worktrees."));
+        } else {
+            // Nothing was merged, so the result says so.
+            assert_eq!(result.status, MergeOutcome::Nothing);
+            assert!(result.reason.unwrap().contains("still using it"));
+        }
         assert!(wt.exists());
         assert!(branch_exists(&repo.root, "mc/in-use"));
         if ahead {
@@ -423,8 +429,9 @@ fn merge_back_keeps_ignored_private_files_but_removes_rebuildable_directories() 
                 .contains(&format!("it has ignored files that would be lost: {entry}")));
             // Retrying an already merged chat must preserve the same files.
             let again = merge_back(&repo.root, &wt, "main", "merge").unwrap();
-            assert_eq!(again.status, MergeOutcome::Merged);
+            assert_eq!(again.status, MergeOutcome::Nothing);
             assert!(!again.removed);
+            assert!(again.reason.unwrap().contains("ignored files"));
             assert_eq!(std::fs::read(private).unwrap(), b"local bytes\n");
         } else {
             assert!(!wt.exists());
