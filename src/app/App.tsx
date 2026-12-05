@@ -174,6 +174,7 @@ import {
   removeOrchestrationWorktree,
   removeWorktree,
   renameWorktreeBranch,
+  mergeTargetFor,
   sessionInWorktree,
   temporaryWorktreeBranchName,
   worktreeDeletedExternally,
@@ -402,6 +403,17 @@ import {
 import { isEditTool } from "../integrations/harness/core/preview";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
+import {
+  rewindNote,
+  rewindSessionCode,
+  undoRewind,
+  userMessageNumber,
+  withCheckpointTurnId,
+} from "../features/sessions/model/turnHistory";
+import {
+  mergeWorktreeBack,
+  type MergeResult,
+} from "../features/source-control/model/worktreeMerge";
 import {
   createEditedResendAttempt,
   createEditedResendCoordinator,
@@ -6376,7 +6388,7 @@ function Workspace({
               : session
             : {
                 ...session,
-                workspaceMode: undefined,
+                workspaceMode: "current",
                 worktreeBase: undefined,
               };
         }),
@@ -7287,6 +7299,11 @@ function Workspace({
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
 
+  const takeRewindNoteRef = useRef<(sessionId: string, text: string) => string>(
+    (_sessionId, text) => text,
+  );
+  const takeRewindNote = (sessionId: string, text: string) =>
+    takeRewindNoteRef.current(sessionId, text);
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -7488,8 +7505,21 @@ function Workspace({
       }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
+      // Slot 3: a chat's first send gets its own worktree unless the user
+      // picked the project folder; folders without git or a commit fall back.
+      const autoWorktree =
+        !current.worktreeCwd &&
+        current.workspaceMode === undefined &&
+        current.blocks.length === 0 &&
+        !current.ephemeral &&
+        !current.inboxAsk &&
+        !options?.managed &&
+        !isMonoSession(sessionId) &&
+        !orchestrator.forSession(sessionId) &&
+        !remoteProjectFor(current.cwd);
       const createDraftWorktree =
-        !current.worktreeCwd && current.workspaceMode === "worktree";
+        !current.worktreeCwd &&
+        (current.workspaceMode === "worktree" || autoWorktree);
       const accountProvider = supportsProviderAccounts(current.harness)
         ? current.harness
         : undefined;
@@ -7978,6 +8008,10 @@ function Workspace({
               worktreePreparing: createDraftWorktree
                 ? true
                 : selected.worktreePreparing,
+              // An explicit "project folder" choice only matters until the first send.
+              ...(selected.workspaceMode === "current"
+                ? { workspaceMode: undefined }
+                : {}),
               inboxCard:
                 rawCommand || options?.ciRepair ? s.inboxCard : undefined,
               noteCard:
@@ -8186,14 +8220,48 @@ function Workspace({
       let completedProposal: OrchestrationProposal | undefined;
       void (async () => {
         let workCwd = initialWorkCwd;
+        let draftTree: Awaited<ReturnType<typeof createWorktree>> | undefined;
         if (createDraftWorktree) {
-          const tree = await createWorktree(
-            current.cwd,
-            temporaryWorktreeBranchName(),
-            current.worktreeBase || "HEAD",
-            false,
-          );
+          try {
+            draftTree = await createWorktree(
+              current.cwd,
+              temporaryWorktreeBranchName(),
+              current.worktreeBase || "HEAD",
+              false,
+            );
+          } catch (error) {
+            // No git, no commit yet, or git refused: run in the project folder.
+            const reason =
+              error instanceof Error ? error.message : String(error);
+            setSessions((prev) =>
+              prev.map((session) =>
+                session.id === sessionId
+                  ? {
+                      ...session,
+                      workspaceMode: "current",
+                      worktreeBase: undefined,
+                      worktreePreparing: undefined,
+                    }
+                  : session,
+              ),
+            );
+            enqueueHarnessEvent(sessionId, {
+              type: "status",
+              text: `No worktree for this chat (${reason}). Working in the project folder.`,
+            });
+            flushHarnessEvents();
+          }
+        }
+        if (draftTree) {
+          const tree = draftTree;
           workCwd = tree.path;
+          const mergeTarget = await mergeTargetFor(
+            current.cwd,
+            current.worktreeBase,
+          ).catch((error: unknown) => {
+            report(error, "slot3.mergeTarget");
+            return undefined;
+          });
           workspacePins.current.set(sessionId, currentWorkspace(current.cwd));
           if (proposalDraft)
             proposalDraft = { ...proposalDraft, checkoutCwd: tree.path };
@@ -8207,6 +8275,7 @@ function Workspace({
                     workspaceMode: undefined,
                     worktreeBase: undefined,
                     worktreePreparing: undefined,
+                    ...(mergeTarget ? { mergeTarget } : {}),
                   }
                 : session,
             ),
@@ -8404,6 +8473,15 @@ function Workspace({
                 sessionEditPaths(current.blocks),
               )
             : undefined;
+        if (checkpointTurnId) {
+          setSessions((prev) =>
+            prev.map((session) =>
+              session.id === sessionId
+                ? withCheckpointTurnId(session, checkpointTurnId)
+                : session,
+            ),
+          );
+        }
         if (turnGen.current.get(sessionId) !== gen) {
           if (checkpointTurnId) {
             await finishSessionTurn(sessionId, workCwd, {
@@ -8418,7 +8496,7 @@ function Workspace({
           const prompt =
             intent === "build" && approvedPlan
               ? buildPlanPrompt(approvedPlan.text)
-              : await preparePrompt(harnessText, {
+              : await preparePrompt(takeRewindNote(sessionId, harnessText), {
                   harness: current.harness,
                   sessionId,
                   cwd: workCwd,
@@ -8838,6 +8916,137 @@ function Workspace({
     ],
   );
   submitAfterProjectSyncRef.current = submitSession;
+
+  // Slot 3: code rewind and merge back. Rewind notes wait here until the next
+  // turn starts, even when the bar was dismissed.
+  const pendingRewindNotes = useRef(new Map<string, number>());
+  takeRewindNoteRef.current = (sessionId: string, text: string) => {
+    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+    const number =
+      pendingRewindNotes.current.get(sessionId) ??
+      session?.codeRewind?.messageNumber;
+    pendingRewindNotes.current.delete(sessionId);
+    if (session?.codeRewind) {
+      setSessions((prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+        ),
+      );
+    }
+    return number === undefined ? text : `${rewindNote(number)}\n\n${text}`;
+  };
+
+  const onRewindCode = useCallback(
+    async (sessionId: string, blockId: string): Promise<void> => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      if (!session) throw new Error("This chat is gone.");
+      if (session.busy) throw new Error("Stop the running turn first.");
+      const block = session.blocks.find((entry) => entry.id === blockId);
+      const turnId = block?.checkpointTurnId;
+      const messageNumber = userMessageNumber(session.blocks, blockId);
+      if (!turnId || messageNumber === undefined) {
+        throw new Error("No snapshot was taken before this message.");
+      }
+      const ownWorktree =
+        !!session.worktreeCwd && !!session.branch?.startsWith("mc/");
+      const result = await rewindSessionCode(
+        sessionId,
+        sessionWorkCwd(session),
+        turnId,
+        ownWorktree,
+      );
+      pendingRewindNotes.current.set(sessionId, messageNumber);
+      setSessions((prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId
+            ? {
+                ...entry,
+                codeRewind: {
+                  undoId: result.undoId,
+                  messageNumber,
+                  files: result.files.length,
+                },
+              }
+            : entry,
+        ),
+      );
+      notifyGitChanged();
+    },
+    [],
+  );
+
+  const onUndoRewind = useCallback(async (sessionId: string): Promise<void> => {
+    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+    const rewind = session?.codeRewind;
+    if (!session || !rewind) return;
+    if (session.busy) throw new Error("Stop the running turn first.");
+    await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
+    // Undone before the agent heard of it: nothing to tell it.
+    pendingRewindNotes.current.delete(sessionId);
+    setSessions((prev) =>
+      prev.map((entry) =>
+        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+      ),
+    );
+    notifyGitChanged();
+  }, []);
+
+  const onDismissRewind = useCallback((sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((entry) =>
+        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+      ),
+    );
+  }, []);
+
+  const onMergeBack = useCallback(
+    async (sessionId: string): Promise<MergeResult> => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      if (!session?.worktreeCwd || !session.mergeTarget) {
+        throw new Error("This chat has no worktree to merge.");
+      }
+      if (session.busy) throw new Error("Wait for the turn to end first.");
+      await flushSessionCheckpoint(sessionId);
+      const result = await mergeWorktreeBack(
+        session.cwd,
+        session.worktreeCwd,
+        session.mergeTarget,
+        sessionDisplayTitle(session.title, session.harness),
+      );
+      if (result.removed) {
+        const target = session.mergeTarget;
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  worktreeCwd: undefined,
+                  branch: target,
+                  workspaceMode: "current",
+                  mergeTarget: undefined,
+                  codeRewind: undefined,
+                }
+              : entry,
+          ),
+        );
+      }
+      return result;
+    },
+    [],
+  );
+
+  const onAskAgentToFixMerge = useCallback(
+    (sessionId: string, conflicts: string[]) => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      const target = session?.mergeTarget ?? "the target branch";
+      submitSession(
+        sessionId,
+        `Merging this branch into ${target} hit conflicts in: ${conflicts.join(", ")}. ` +
+          `Merge ${target} into this branch, resolve the conflicts, run the tests, and commit.`,
+      );
+    },
+    [submitSession],
+  );
   // Interactive callers use the immediate result to clear their composer. The
   // queued-launch receiver uses submitSession to await the actual acceptance.
   const onSubmit = useCallback(

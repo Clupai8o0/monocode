@@ -7,6 +7,7 @@ import {
   type CheckpointFileDiff,
   type CheckpointStatus,
 } from "./checkpoint";
+import type { Block } from "./session";
 
 export type TurnSummary = {
   turnId: string;
@@ -107,4 +108,36 @@ export function rewindNote(messageNumber: number): string {
     `just before their message ${messageNumber}. Changes made after that point ` +
     `are gone from disk. Re-read any file before editing it.]`
   );
+}
+
+/**
+ * Tag the user message that started this turn: the latest visible user message
+ * without a turn id. Messages that joined a running turn (`sentAt`) are skipped.
+ */
+export function withCheckpointTurnId<
+  S extends { blocks: readonly Block[] },
+>(session: S, turnId: string): S {
+  for (let index = session.blocks.length - 1; index >= 0; index -= 1) {
+    const block = session.blocks[index];
+    if (block.role !== "user" || block.internal || block.sentAt) continue;
+    if (block.checkpointTurnId) return session;
+    const blocks = session.blocks.slice();
+    blocks[index] = { ...block, checkpointTurnId: turnId };
+    return { ...session, blocks };
+  }
+  return session;
+}
+
+/** 1-based number of a user message among the chat's visible user messages. */
+export function userMessageNumber(
+  blocks: readonly Block[],
+  blockId: string,
+): number | undefined {
+  let number = 0;
+  for (const block of blocks) {
+    if (block.role !== "user" || block.internal) continue;
+    number += 1;
+    if (block.id === blockId) return number;
+  }
+  return undefined;
 }
