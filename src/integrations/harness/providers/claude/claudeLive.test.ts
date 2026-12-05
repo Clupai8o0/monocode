@@ -14,6 +14,12 @@ let onLine: ((line: string) => void) | undefined;
 let onExit: ((code?: number | null) => void) | undefined;
 const writeChild = vi.fn(async (_id: string, line: string) => {
   sent.push(line);
+  const frame = JSON.parse(line);
+  if (frame.type === "control_request") {
+    onLine?.(JSON.stringify({ type: "control_response", response: {
+      subtype: "success", request_id: frame.request_id, response: {},
+    } }));
+  }
 });
 
 vi.mock("../../core/child", () => ({
@@ -22,6 +28,7 @@ vi.mock("../../core/child", () => ({
     spawned.push(args);
   },
   killChild: async () => undefined,
+  transferProviderSession: async () => undefined,
   unwatchChild: () => undefined,
   watchChild: (
     _id: string,
@@ -44,6 +51,8 @@ const {
   sendClaudeTurn,
   stopClaudeSession,
   __claudeTestReset,
+  watchClaudeSession,
+  hasClaudeLiveWork,
 } = await import("./claude");
 import type { HarnessEvent } from "../../core/types";
 import type { RuntimeMode, TurnIntent } from "../../../../features/sessions/model/session";
@@ -200,6 +209,7 @@ function emitBackgroundBash(taskId = "b1") {
     tool_use_id: "toolu_bash",
     description: "Wait 30 seconds then print done",
     task_type: "local_bash",
+    is_backgrounded: true,
   });
   emit({
     type: "user",
@@ -247,12 +257,6 @@ function emitBashFinished(taskId = "b1") {
     status: "completed",
     summary: 'Background command "sleep 30 && echo done" completed (exit code 0)',
   });
-}
-
-function backgroundUpdates(events: HarnessEvent[]): string[][] {
-  return events.flatMap((event) =>
-    event.type === "background.updated" ? [event.tasks] : [],
-  );
 }
 
 beforeEach(() => {
@@ -426,6 +430,7 @@ describe("claude task tools", () => {
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await first.turn;
 
+    await stopClaudeSession("s1");
     const events: HarnessEvent[] = [...first.events];
     const userCount = parse().filter(
       (message) => message.type === "user",
@@ -493,14 +498,12 @@ describe("claude task tools", () => {
       onEvent: (event) => events.push(event),
     });
     await waitFor(
-      () => spawned.length === spawnCount + 1,
-      "replacement Claude process",
+      () => parse().filter((message) => message.type === "user").length > userCount,
+      "follow-up prompt",
     );
-    emit({
-      type: "system",
-      subtype: "init",
-      session_id: options.providerSessionId ?? "sess_1",
-    });
+    if (spawned.length > spawnCount) {
+      emit({ type: "system", subtype: "init", session_id: options.providerSessionId ?? "sess_1" });
+    }
     await waitFor(
       () =>
         parse().filter((message) => message.type === "user").length > userCount,
@@ -540,7 +543,7 @@ describe("claude task tools", () => {
     ]);
   });
 
-  it("keeps earlier tasks across a plan to build restart", async () => {
+  it("keeps earlier tasks across a live plan to build permission change", async () => {
     const first = await startTurn("s1", { intent: "plan" });
     emitTaskTool(
       "toolu_c1",
@@ -553,7 +556,8 @@ describe("claude task tools", () => {
 
     const events: HarnessEvent[] = [...first.events];
     const { turn: second } = await restartedTurn(events, { intent: "build" });
-    expect(spawned[1]).toEqual(expect.arrayContaining(["--resume", "sess_1"]));
+    expect(spawned).toHaveLength(1);
+    expect(parse()).toContainEqual(expect.objectContaining({ request: { subtype: "set_permission_mode", mode: "default" } }));
     emitTaskTool(
       "toolu_u1",
       "TaskUpdate",
@@ -796,7 +800,7 @@ describe("claude task tools", () => {
     );
   });
 
-  it("drops the task map when the conversation cannot resume", async () => {
+  it("keeps the task map when an idle account switch resumes the conversation", async () => {
     const first = await startTurn("s1", { providerAccountId: "work" });
     emitTaskTool(
       "toolu_c1",
@@ -809,7 +813,7 @@ describe("claude task tools", () => {
 
     const events: HarnessEvent[] = [];
     const { turn: second } = await restartedTurn(events, { providerAccountId: "home" });
-    expect(spawned.at(-1)).not.toContain("--resume");
+    expect(spawned.at(-1)).toContain("--resume");
     emitTaskTool(
       "toolu_u1",
       "TaskUpdate",
@@ -819,7 +823,7 @@ describe("claude task tools", () => {
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await second;
 
-    expect(events.some((event) => event.type === "tasks.updated")).toBe(false);
+    expect(events.some((event) => event.type === "tasks.updated")).toBe(true);
   });
 });
 
@@ -864,7 +868,7 @@ describe("claude assistant message boundaries", () => {
 });
 
 describe("claude model switching", () => {
-  it("restarts a named account with the new model while resuming the provider conversation", async () => {
+  it("changes a named account model through control in the same process", async () => {
     const first = await startTurn("s1", {
       providerAccountId: "account-work",
     });
@@ -886,18 +890,10 @@ describe("claude model switching", () => {
       onEvent: () => undefined,
     });
 
-    await waitFor(() => spawned.length === 2, "replacement Claude process");
-    expect(spawned[1]).toEqual(
-      expect.arrayContaining([
-        "--model",
-        "claude-opus-5",
-        "--resume",
-        "sess_1",
-      ]),
-    );
-    expect(spawned[1]).not.toContain("--session-id");
+    await waitFor(() => parse().some((frame) => (frame.request as Record<string, unknown>)?.subtype === "set_model"), "set_model");
+    expect(spawned).toHaveLength(1);
+    expect(parse()).toContainEqual(expect.objectContaining({ request: { subtype: "set_model", model: "claude-opus-5" } }));
 
-    emit({ type: "system", subtype: "init", session_id: "sess_1" });
     await waitFor(
       () =>
         parse().filter((message) => message.type === "user").length > userCount,
@@ -1312,90 +1308,14 @@ describe("claude subagents", () => {
     });
   });
 
-  it("stays busy after a parent result while a background subagent is running", async () => {
+  it("ends at the parent result while a background subagent keeps running", async () => {
     const { events, turn } = await startTurn("s1");
-    let settled = false;
-    void turn.then(() => {
-      settled = true;
-    });
-
-    emit({
-      type: "assistant",
-      session_id: "sess_1",
-      message: {
-        content: [
-          {
-            type: "tool_use",
-            id: "toolu_agent",
-            name: "Agent",
-            input: {
-              description: "Explore the auth module",
-              subagent_type: "explore",
-            },
-          },
-        ],
-      },
-    });
-    emit({
-      type: "system",
-      subtype: "task_started",
-      task_id: "t1",
-      tool_use_id: "toolu_agent",
-      description: "Explore the auth module",
-      task_type: "local_agent",
-      is_backgrounded: true,
-    });
-    emit({
-      type: "user",
-      session_id: "sess_1",
-      message: {
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: "toolu_agent",
-            content: "Backgrounded",
-          },
-        ],
-      },
-    });
-    emit({
-      type: "result",
-      subtype: "success",
-      session_id: "sess_1",
-    });
-
-    await new Promise((r) => setTimeout(r, 30));
-    expect(settled).toBe(false);
-    expect(
-      events.some(
-        (event) =>
-          event.type === "tool.started" &&
-          event.kind === "agent" &&
-          event.title === "Explore the auth module",
-      ),
-    ).toBe(true);
-    expect(events.some((event) => event.type === "message.completed")).toBe(
-      false,
-    );
-
-    emit({
-      type: "system",
-      subtype: "task_notification",
-      task_id: "t1",
-      tool_use_id: "toolu_agent",
-      status: "completed",
-      summary: "Found the tokens",
-    });
-    // The notification wakes Claude for a follow-up turn; that turn's result
-    // is what ends the MonoCode turn.
-    await new Promise((r) => setTimeout(r, 30));
-    expect(settled).toBe(false);
-    emitFollowUpTurn("The explorer found the tokens.");
+    emit({ type: "system", subtype: "task_started", task_id: "t1", tool_use_id: "toolu_agent",
+      description: "Explore auth", task_type: "local_agent", is_backgrounded: true });
+    emit({ type: "result", subtype: "success" });
     await turn;
-    expect(settled).toBe(true);
-    expect(events.some((event) => event.type === "message.completed")).toBe(
-      true,
-    );
+    expect(hasClaudeLiveWork("s1")).toBe(true);
+    expect(events).toContainEqual({ type: "message.completed" });
   });
 
   it("ignores the empty result a resume emits for a replayed background task", async () => {
@@ -1772,123 +1692,48 @@ describe("claude subagents", () => {
 });
 
 describe("claude background tasks", () => {
-  it("keeps the turn working through a background command and Claude's follow-up", async () => {
+  it("ends the sent turn at result and reports the job wake as a separate provider turn", async () => {
+    const providerEvents: HarnessEvent[] = [];
+    const watcher = {
+      jobs: vi.fn(), turnStarted: vi.fn(() => (event: HarnessEvent) => providerEvents.push(event)), turnEnded: vi.fn(),
+    };
+    watchClaudeSession("s1", watcher);
     const { events, turn } = await startTurn("s1");
-    let settled = false;
-    void turn.then(() => {
-      settled = true;
-    });
-
-    emitBackgroundBash();
-    await new Promise((r) => setTimeout(r, 30));
-    expect(settled).toBe(false);
-    expect(events.some((event) => event.type === "message.completed")).toBe(
-      false,
-    );
-    expect(backgroundUpdates(events)).toEqual([
-      ["Wait 30 seconds then print done"],
-    ]);
-
-    emitBashFinished();
-    await new Promise((r) => setTimeout(r, 30));
-    expect(settled).toBe(false);
-
-    emitFollowUpTurn("It finished and printed done.");
-    await turn;
-    expect(backgroundUpdates(events)).toEqual([
-      ["Wait 30 seconds then print done"],
-      [],
-    ]);
-    // The command waited on sits under the message Claude left off with as
-    // a row of its own, and the reply is a new message after it, once.
-    const session = events.reduce(
-      applyHarnessEvent,
-      newSession("claude", "/repo"),
-    );
-    const turn1 = session.blocks.slice(1);
-    const background = turn1.find((block) => block.tool?.background);
-    expect(background?.tool).toMatchObject({
-      callId: "background:b1",
-      status: "completed",
-      detail:
-        'Background command "sleep 30 && echo done" completed (exit code 0)',
-    });
-    expect(background?.text).toContain("sleep 30");
-    expect(
-      turn1
-        .filter((block) => block.role === "assistant" || block.tool?.background)
-        .map((block) => (block.tool?.background ? "[background]" : block.text)),
-    ).toEqual(["waiting", "[background]", "It finished and printed done."]);
-    const items = groupTurnItems(turn1, { settled: true });
-    const fold = foldableWork(items);
-    const answer = items.at(-1);
-    expect(answer?.type === "block" && answer.block.text).toBe(
-      "It finished and printed done.",
-    );
-    // What Claude yielded with is its answer; the follow-up does not fold it.
-    expect(
-      (fold ? foldedBlocks(items, fold) : []).map((block) => block.text),
-    ).not.toContain("waiting");
+    emitBackgroundBash(); await turn;
+    expect(watcher.jobs).toHaveBeenLastCalledWith([expect.objectContaining({ id: "b1", kind: "shell" })]);
+    expect(hasClaudeLiveWork("s1")).toBe(true);
+    emitBashFinished(); emitFollowUpTurn("It finished and printed done.");
+    expect(watcher.turnStarted).toHaveBeenCalledExactlyOnceWith("job");
+    expect(watcher.turnEnded).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+    expect(providerEvents).toContainEqual({ type: "message.delta", text: "It finished and printed done." });
+    expect(events.some((event) => event.type === "background.updated")).toBe(false);
   });
 
-  it("shows the waited-on command as a live row under Claude's last message", async () => {
-    const { events } = await startTurn("s1");
-    emitBackgroundBash();
-    await new Promise((r) => setTimeout(r, 10));
-
-    const session = events.reduce(
-      applyHarnessEvent,
-      newSession("claude", "/repo"),
-    );
-    const last = session.blocks.at(-1);
-    expect(session.blocks.at(-2)?.text).toBe("waiting");
-    expect(last?.tool).toMatchObject({
-      background: true,
-      status: "in_progress",
-      kind: "execute",
-    });
-    const items = groupTurnItems(session.blocks.slice(1));
-    const group = items.at(-1);
-    expect(group?.type === "activity" && workSummaryLine(group.blocks, true)).toBe(
-      "Running in background",
-    );
+  it("completes the Bash tool row when its background tool_result arrives", async () => {
+    const { events, turn } = await startTurn("s1");
+    emitBackgroundBash(); await turn;
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "tool.updated", callId: "toolu_bash", status: "completed",
+      detail: "Command running in background with ID: b1",
+    }));
+    expect(events.some((event) => event.type === "tool.started" && event.background)).toBe(false);
   });
 
-  it("lets the turn go if a finished task never wakes Claude", async () => {
+  it("needs no grace timer when a finished task never wakes Claude", async () => {
     const { turn } = await startTurn("s1");
-    let settled = false;
-    void turn.then(() => {
-      settled = true;
-    });
-    emitBackgroundBash();
-
-    vi.useFakeTimers();
-    try {
-      emitBashFinished();
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(settled).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+    emitBackgroundBash(); await turn;
+    emitBashFinished();
+    expect(hasClaudeLiveWork("s1")).toBe(false);
   });
 
-  it("stops background commands when the turn is stopped", async () => {
-    const { events, turn } = await startTurn("s1");
-    emitBackgroundBash("b7");
-
+  it("keeps background commands alive when Stop interrupts a later turn", async () => {
+    const { turn } = await startTurn("s1");
+    emitBackgroundBash("b7"); await turn;
     await cancelClaudeTurn("s1");
-    await turn;
-    const requests = parse().flatMap((m) => {
-      const request = m.request as Record<string, unknown> | undefined;
-      return request ? [request] : [];
-    });
-    expect(requests).toContainEqual({ subtype: "stop_task", task_id: "b7" });
+    const requests = parse().flatMap((m) => m.request ? [m.request] : []);
+    expect(requests).not.toContainEqual({ subtype: "stop_task", task_id: "b7" });
     expect(requests.at(-1)).toEqual({ subtype: "interrupt" });
-    expect(events.some((event) => event.type === "message.completed")).toBe(
-      true,
-    );
+    expect(hasClaudeLiveWork("s1")).toBe(true);
   });
 });
 

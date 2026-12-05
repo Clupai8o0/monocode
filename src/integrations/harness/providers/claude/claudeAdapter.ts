@@ -9,6 +9,10 @@ import {
   sendClaudeTurn,
   steerClaudeTurn,
   stopClaudeSession,
+  watchClaudeSession,
+  stopClaudeJob,
+  hasClaudeLiveWork,
+  applyClaudeSettings,
 } from "./claude";
 import { refreshClaudeCatalog } from "./claudeCatalog";
 import {
@@ -34,6 +38,10 @@ export const claudeAdapter: HarnessAdapter = {
   respondApproval: respondClaudeApproval,
   respondQuestion: respondClaudeQuestion,
   stopSession: stopClaudeSession,
+  watchSession: watchClaudeSession,
+  stopJob: stopClaudeJob,
+  hasLiveWork: hasClaudeLiveWork,
+  applySettings: applyClaudeSettings,
   forgetSession: forgetClaudeSession,
   bindSession: bindClaudeSession,
   restoreTaskLists: restoreClaudeTaskLists,

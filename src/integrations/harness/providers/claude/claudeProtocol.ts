@@ -69,6 +69,7 @@ export type ClaudeMappedLine = {
 };
 
 export type ClaudeCliSettings = {
+  effortLevel?: string | null;
   alwaysThinkingEnabled?: boolean;
   fastMode?: boolean;
   ultracode?: boolean;
@@ -250,6 +251,8 @@ export function buildClaudeSpawnArgs(input: {
   includePartialMessages?: boolean;
   maxTurns?: number;
   isolated?: boolean;
+  /** Permit a later explicit switch to full access without restarting. */
+  allowPermissionModeChanges?: boolean;
 }): string[] {
   const args = [
     "--output-format",
@@ -285,7 +288,7 @@ export function buildClaudeSpawnArgs(input: {
   if (input.permissionMode) {
     args.push("--permission-mode", input.permissionMode);
   }
-  if (input.permissionMode === "bypassPermissions") {
+  if (input.permissionMode === "bypassPermissions" || input.allowPermissionModeChanges) {
     args.push("--allow-dangerously-skip-permissions");
   }
   if (input.resume) args.push("--resume", input.resume);

@@ -50,6 +50,7 @@ const names = new Set([
   "double-complete",
   "deaf",
   "late",
+  "recall",
 ]);
 const token = /\[\[fake:([\s\S]*?)\]\]/;
 const started = performance.now();
@@ -239,6 +240,11 @@ export class Transcript {
     return `model=${model} effort=${effort}${this.resumed ? `; resumed, ${this.turns.length} earlier turns` : ""}`;
   }
 
+  previousUser() {
+    const saved = JSON.parse(readFileSync(this.path, "utf8"));
+    return saved.turns.findLast((turn) => !turn.origin)?.user ?? "";
+  }
+
   save(turn) {
     this.turns.push(turn);
     this.persist();
@@ -284,7 +290,7 @@ export function pendingReply(pending, id, signal, send) {
 /** Shared deterministic script, with provider-specific wire operations. */
 export async function play(scenario, driver) {
   const { name, secs, path } = scenario;
-  if (["garbage", "double-complete", "deaf", "late"].includes(name) && !driver.codex) {
+  if (["garbage", "double-complete", "late"].includes(name) && !driver.codex) {
     throw new Error(`${name} is a Codex-only scenario`);
   }
   if (name === "limit") {
@@ -303,7 +309,9 @@ export async function play(scenario, driver) {
     await driver.say(`Long stream completed. ${driver.describe()}\n`, 0);
     return "completed";
   }
-  if (name === "tool") {
+  if (name === "recall") {
+    await driver.say(`Previous user: ${driver.previousUser()}; ${driver.describe()}\n`, 0);
+  } else if (name === "tool") {
     await driver.shell(secs);
     await driver.say(`Shell completed. ${driver.describe()}\n`);
   } else if (name === "edit") {
