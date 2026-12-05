@@ -98,6 +98,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     pendingSteers: [],
     steeringIds: [],
     requests: [],
+    jobs: [],
     log: [],
   });
   let seq = state.turn?.seq ?? 0;

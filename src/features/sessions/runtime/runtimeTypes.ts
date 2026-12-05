@@ -16,8 +16,12 @@
  * when a turn is over. The only timer is the stop fallback, and it logs when
  * it fires.
  */
-import type { HarnessEvent, ApprovalDecision } from "../../../integrations/harness/core/types";
-import type { QueuedMessage } from "../model/session";
+import type {
+  HarnessEvent,
+  ApprovalDecision,
+  ProviderTurnOrigin,
+} from "../../../integrations/harness/core/types";
+import type { AgentJob, QueuedMessage } from "../model/session";
 import type { UserQuestionReply } from "../model/userQuestion";
 
 /**
@@ -73,8 +77,12 @@ export type RuntimeFailure = {
 /** One in-flight (or last) turn. `seq` grows per turn and never repeats. */
 export type RuntimeTurn = {
   seq: number;
-  /** The user message that started it. */
+  /** The user message that started it. For a provider turn (slot 2) an empty
+   * placeholder with id `provider:<seq>`, never sent, retried or queued. */
   request: QueuedMessage;
+  /** Slot 2: set when the provider began the turn by itself (a finished job
+   * woke it, or a late message ran as its own turn). Unset for sent turns. */
+  origin?: ProviderTurnOrigin;
   /** Provider turn id once known (Codex `turn.started`). */
   providerTurnId?: string;
   startedAt: number;
@@ -138,6 +146,9 @@ export type RuntimeSnapshot = {
   /** Ids of messages a steer RPC is in flight for (for "sending…" UI). */
   steeringIds: readonly string[];
   requests: readonly PendingRequest[];
+  /** Slot 2: background jobs the provider still runs. They never make the
+   * session busy; the idle park waits for them (adapter `hasLiveWork`). */
+  jobs: readonly AgentJob[];
   /** Most recent changes, newest last, at most `RUNTIME_LOG_LIMIT`. */
   log: readonly RuntimeLogEntry[];
 };
@@ -200,7 +211,10 @@ export type RuntimeCommand =
   | { type: "approve"; requestId: number; decision: ApprovalDecision }
   | { type: "answer"; requestId: number; reply: UserQuestionReply }
   /** Re-run the failed request (phase `failed` only). */
-  | { type: "retry" };
+  | { type: "retry" }
+  /** Slot 2: stop one background job. Rejected with `unknown-job` if it is not
+   * listed. The job leaves the list when the provider reports it stopped. */
+  | { type: "job.stop"; id: string };
 
 export type RejectReason =
   | "unknown-message"
@@ -208,6 +222,7 @@ export type RejectReason =
   | "not-failed"
   | "unknown-request"
   | "already-answered"
+  | "unknown-job"
   | "stale-request"
   | "disposed";
 
@@ -262,6 +277,34 @@ export type TurnPort = {
     requestId: number,
     reply: UserQuestionReply,
   ): void | Promise<boolean>;
+  /**
+   * Slot 2, optional (Codex has none). Subscribe to turns the provider starts
+   * by itself and to job changes. The runtime calls it once at creation and
+   * unsubscribes on dispose.
+   *
+   * Provider-turn rules:
+   * - Idle-like phase: becomes `running` at once (log "provider turn: woken by
+   *   a finished job" or "provider turn: late follow-up"), with a turn whose
+   *   `origin` is set. Sends then queue or steer as for any running turn; Stop
+   *   cancels it like any turn.
+   * - Busy phase (a sent turn is starting or running): the adapter should not
+   *   do this; if it does, the events join the current turn and its end is
+   *   ignored (logged).
+   * - `turnEnded` applies the turn-end rules (completed / stopped / failed),
+   *   then the queue pump. A failed provider turn has no request to retry: it
+   *   ends as `failed` with `failure.request` set to the placeholder, and
+   *   `retry` is refused with `not-failed`.
+   */
+  watch?(handler: PortSessionHandler): () => void;
+  /** Slot 2, optional: stop one background job. */
+  stopJob?(id: string): Promise<void>;
+};
+
+/** What the runtime gives `TurnPort.watch`. */
+export type PortSessionHandler = {
+  turnStarted(origin: ProviderTurnOrigin): TurnSink;
+  turnEnded(result: PortTurnResult): void;
+  jobs(jobs: readonly AgentJob[]): void;
 };
 
 /** What survives a quit. Written on every change. Steers not yet confirmed
@@ -296,7 +339,7 @@ export type RuntimeDeps = {
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
   clearTimer?: (handle: unknown) => void;
-  /** Provider name for plain-language failure messages. Default "Codex". */
+  /** Provider name for plain-language failure messages, e.g. "Claude". Default "Codex". */
   providerLabel?: string;
   /** False once the chat has moved to a provider this runtime does not run:
    * the queue then waits instead of starting its next turn here. */

@@ -1,4 +1,5 @@
 import type {
+  AgentJob,
   AgentStepKind,
   Attachment,
   InterjectionMeta,
@@ -30,6 +31,11 @@ export type HarnessEvent =
    * running and will wake it again. Empty once it is back at work.
    */
   | { type: "background.updated"; tasks: string[] }
+  /**
+   * Slot 2: the full list of background jobs the agent still runs. Jobs are
+   * session state; they never keep a turn open. Sent whenever the list changes.
+   */
+  | { type: "jobs.updated"; jobs: AgentJob[] }
   | ({ type: "interjection"; text: string } & InterjectionMeta)
   | { type: "message.delta"; text: string }
   | { type: "message.completed" }
@@ -154,6 +160,44 @@ export type HarnessEvent =
   | ({ type: "turn.metrics" } & TurnMetrics);
 
 export type ApprovalDecision = "allow" | "deny";
+
+/**
+ * Why the provider began a turn nobody sent (slot 2):
+ * - `job`: a background job finished and woke the agent;
+ * - `follow-up`: a message written just after the last turn ended, which the
+ *   CLI ran as its own turn.
+ */
+export type ProviderTurnOrigin = "job" | "follow-up";
+
+/** How a turn ended, as an adapter reports it. */
+export type ProviderTurnResult =
+  | { status: "completed" }
+  | { status: "interrupted" }
+  | { status: "failed"; error: string };
+
+/**
+ * Session-level channel from an adapter (slot 2). One watcher per session; it
+ * outlives turns and CLI restarts. Events of a turn the app started still go to
+ * that turn's `onEvent`; only turns the provider starts by itself and job
+ * changes come here.
+ */
+export type ProviderSessionWatcher = {
+  /** The provider began a turn by itself. Return the callback for its events
+   * (same events a sent turn emits). Called before any of its events. */
+  turnStarted(origin: ProviderTurnOrigin): (event: HarnessEvent) => void;
+  /** That provider turn ended. Exactly once per `turnStarted`. */
+  turnEnded(result: ProviderTurnResult): void;
+  /** The job list changed (full list). */
+  jobs(jobs: AgentJob[]): void;
+};
+
+/** Result of applying new settings to a running provider. */
+export type ApplySettingsResult =
+  /** Applied to the running process (or nothing was running). */
+  | { status: "applied" }
+  /** Needs a restart (account, hooks, cwd); it happens at the next send with
+   * no job running. `reason` is shown to the user. */
+  | { status: "deferred"; reason: string };
 
 /** The turn is connecting or has just ended; retain the follow-up for later. */
 export class TurnNotReadyError extends Error {}
