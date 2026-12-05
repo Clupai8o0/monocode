@@ -63,6 +63,8 @@ import {
   type ControlOutcome,
 } from "../features/orchestration/model/orchestration";
 import { modelsFor } from "../features/sessions/model/models";
+import { addTurnToTotals } from "../features/sessions/model/usageMeters";
+import { report } from "../platform/errors/report";
 import { isHarnessAvailable } from "../integrations/harness/core/availability";
 import {
   completeOrchestrationProposal,
@@ -357,6 +359,7 @@ import {
   stopHarnessSession,
   stopHarnessJob,
   watchHarnessSession,
+  applyHarnessSettings,
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
@@ -1935,6 +1938,32 @@ function Workspace({
 
   const flushHarnessEvents = harnessEvents.flush;
   const flushForegroundHarnessEvents = harnessEvents.flushForeground;
+
+  /** Add a stopped turn's late cost to the session totals only. */
+  const countLateTurnCost = useCallback(
+    (
+      sessionId: string,
+      metrics: Extract<HarnessEvent, { type: "turn.metrics" }>,
+    ) => {
+      const costUsd = metrics.costUsd;
+      if (costUsd == null || !Number.isFinite(costUsd)) return;
+      flushHarnessEvents();
+      // Through the ref too, or a pending event flush puts the old totals back.
+      sessionsRef.current = sessionsRef.current.map((session) =>
+        session.id === sessionId
+          ? {
+              ...session,
+              usageTotals: addTurnToTotals(session.usageTotals, {
+                ...metrics,
+                costUsd,
+              }),
+            }
+          : session,
+      );
+      setSessions(sessionsRef.current);
+    },
+    [flushHarnessEvents],
+  );
 
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
@@ -7046,6 +7075,29 @@ function Workspace({
     setComposerFocused(false);
   }, []);
 
+  /** Send a settings change to the chat's running Claude now, so a mode
+   * change also covers the turn in progress. No process: nothing to do. */
+  const applyLiveSettings = useCallback(
+    (session: Session) => {
+      if (session.harness !== "claude" || remoteProjectFor(session.cwd)) return;
+      const providerAccountId =
+        session.providerAccountId ??
+        selectedProviderAccountId(session.harness, session.cwd);
+      void applyHarnessSettings({
+        harness: session.harness,
+        sessionId: session.id,
+        cwd: sessionWorkCwd(session),
+        model: session.model,
+        modelSettings: session.modelSettings,
+        providerAccountId,
+        runtimeMode: session.runtimeMode,
+        ephemeral: session.ephemeral === true,
+        onEvent: (event) => enqueueHarnessEvent(session.id, event),
+      }).catch((error: unknown) => report(error, "app.applyLiveSettings"));
+    },
+    [enqueueHarnessEvent],
+  );
+
   const onModelChange = useCallback(
     (sessionId: string, harness: HarnessId, model: string) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
@@ -7068,6 +7120,10 @@ function Workspace({
       if (plan.kind === "empty") {
         void forgetHarnessSession(plan.forget, sessionId);
       }
+      if (current.harness === harness && !current.pendingSwitch)
+        applyLiveSettings(
+          withHarnessChoice(current, harness, resolved.id, modelSettings),
+        );
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
@@ -7096,26 +7152,32 @@ function Workspace({
         }),
       );
     },
-    [],
+    [applyLiveSettings],
   );
 
   const onModelSettingsChange = useCallback(
     (sessionId: string, modelSettings: Record<string, string>) => {
       saveLastModelSettings(modelSettings);
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (current && !current.pendingSwitch)
+        applyLiveSettings({ ...current, modelSettings });
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, modelSettings } : s)),
       );
     },
-    [],
+    [applyLiveSettings],
   );
 
   const onRuntimeModeChange = useCallback(
     (sessionId: string, runtimeMode: RuntimeMode) => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (current && !current.pendingSwitch)
+        applyLiveSettings({ ...current, runtimeMode });
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, runtimeMode } : s)),
       );
     },
-    [],
+    [applyLiveSettings],
   );
 
   const onSaveDraft = useCallback(
@@ -8295,7 +8357,13 @@ function Workspace({
           if (routed) enqueueHarnessEvent(sessionId, routed);
         };
         const routeTurnEvent = (event: HarnessEvent) => {
-          if (turnGen.current.get(sessionId) !== gen) return;
+          if (turnGen.current.get(sessionId) !== gen) {
+            // A stopped turn's result still cost money: count it in the
+            // session totals, though its transcript has moved on.
+            if (event.type === "turn.metrics" && event.costUsd != null)
+              countLateTurnCost(sessionId, event);
+            return;
+          }
           options?.runtimeTurn?.event(event);
           if (editedResend && !editedResend.isAccepted()) {
             pendingEditedEvents.push(event);
@@ -8452,7 +8520,12 @@ function Workspace({
               // A runtime turn ends on the provider's own end-of-turn frame,
               // never on the interrupt reply: the runtime kills a child that
               // says it stopped but keeps running.
-              ...(options?.runtimeTurn ? { onTurnResult: () => undefined } : {}),
+              // Its end-of-turn frame tells the runtime that only this
+              // function's bookkeeping (checkpoints) is left, so a Stop never
+              // kills a child that has already finished.
+              ...(options?.runtimeTurn
+                ? { onTurnResult: () => options.runtimeTurn?.providerEnded?.() }
+                : {}),
               onEvent: routeTurnEvent,
             });
           let sendText = orchestrator.prompt(
@@ -8755,6 +8828,7 @@ function Workspace({
     },
     [
       applyProjectLocationChange,
+      countLateTurnCost,
       dismissNoticesForContinuedSession,
       enqueueHarnessEvent,
       flushHarnessEvents,

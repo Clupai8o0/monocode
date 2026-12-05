@@ -407,7 +407,11 @@ export function applyClaudeSettings(
     if (!live?.alive) {
       return { status: "applied" };
     }
-    return applyLiveSettings(input, live);
+    // A change made between sends keeps a running plan turn in plan mode;
+    // the next send says again whether it plans.
+    const planning =
+      input.intent === undefined && live.planning && live.activeTurn;
+    return applyLiveSettings(planning ? { ...input, intent: "plan" } : input, live);
   });
 }
 

@@ -51,8 +51,8 @@
       "timeout": 10000
     },
     {
-      "do": "press",
-      "key": "Meta+."
+      "do": "click",
+      "selector": "button[aria-label^=\"Claude\"][aria-keyshortcuts]"
     },
     {
       "do": "wait",

@@ -285,10 +285,9 @@
       "timeout": 15000
     },
     {
-      "do": "expectNot",
+      "do": "expect",
       "in": "[data-transcript-content]",
-      "text": "You said: steer-tag",
-      "timeout": 2000
+      "text": "You said: steer-tag"
     },
     {
       "do": "snapshot",

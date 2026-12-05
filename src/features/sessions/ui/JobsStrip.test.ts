@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentJob } from "../model/session";
-import { JobsStrip } from "./JobsStrip";
+import { JOB_STOP_RETRY_MS, JobsStrip } from "./JobsStrip";
 
 const START = new Date("2026-12-05T10:00:00Z").getTime();
 
@@ -131,6 +131,27 @@ describe("JobsStrip", () => {
         'button[aria-label="Stop sleep 240"]',
       )!.textContent,
     ).toBe("Stop");
+  });
+
+  it("offers Stop again when the job outlives a stop by 10 s", () => {
+    const onStopJob = vi.fn();
+    render([shell], onStopJob);
+    const stop = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stop sleep 240"]',
+      )!;
+    act(() => stop().click());
+    act(() => {
+      vi.advanceTimersByTime(JOB_STOP_RETRY_MS - 1_000);
+    });
+    expect(stop().textContent).toBe("Stopping…");
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(stop().disabled).toBe(false);
+    expect(stop().textContent).toBe("Stop");
+    act(() => stop().click());
+    expect(onStopJob).toHaveBeenCalledTimes(2);
   });
 
   it("hides Stop when it cannot stop jobs", () => {

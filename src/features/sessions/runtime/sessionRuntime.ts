@@ -469,6 +469,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             .start(immutable(clean), {
               accepted: () => accept(turn),
               event: (e) => event(turn, e),
+              providerEnded: () => {
+                turn.providerEnded = true;
+              },
             })
             .then(
               (result) => {
@@ -617,6 +620,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         );
         turn.timer = setTimer(() => {
           if (!live(turn)) return;
+          // The provider already ended its turn; only the port's bookkeeping
+          // is slow. Killing would take its background jobs down with it.
+          if (turn.providerEnded) {
+            settle(
+              turn,
+              { status: "interrupted" },
+              "stop fallback: provider ended, port still finishing",
+            );
+            return;
+          }
           try {
             void deps.port
               .kill()
@@ -775,7 +788,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       // blocks the session's next runtime.
       if (turn)
         setTimer(() => {
-          if (turn.ended) return;
+          if (turn.ended || turn.providerEnded) return;
           try {
             void deps.port.kill().catch(reportKill);
           } catch (error) {

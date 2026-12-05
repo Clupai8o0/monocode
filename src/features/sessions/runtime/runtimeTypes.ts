@@ -246,6 +246,10 @@ export type TurnSink = {
    * to `RuntimeDeps.onEvent` and watches approvals, questions, usage limits
    * and turn ids. Events for a turn the runtime has already settled are dropped. */
   event(event: HarnessEvent): void;
+  /** The provider sent its own end-of-turn frame; the port is only finishing
+   * its own bookkeeping (checkpoints) before `start()` resolves. From here a
+   * Stop never kills the child: its fallback only settles the turn. Optional. */
+  providerEnded?(): void;
 };
 
 /** Thrown by `TurnPort.steer` when no turn can take the steer (it ended,

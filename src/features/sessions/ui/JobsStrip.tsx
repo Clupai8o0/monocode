@@ -10,6 +10,9 @@ const KIND_ICON = {
   other: CircleDot,
 } as const;
 
+/** A stop Claude never confirmed: offer Stop again after this long. */
+export const JOB_STOP_RETRY_MS = 10_000;
+
 const KIND_LABEL = {
   shell: "Shell",
   agent: "Agent",
@@ -40,8 +43,10 @@ function JobsList({
   onStopJob?: (jobId: string) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
-  const [stopping, setStopping] = useState<ReadonlySet<string>>(
-    () => new Set(),
+  // When each Stop was pressed. A job that outlives JOB_STOP_RETRY_MS after
+  // it (a refused or lost stop) gets its Stop button back.
+  const [stopping, setStopping] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
   );
 
   // One clock for every row; power saving stretches the gap (powerClock).
@@ -52,13 +57,15 @@ function JobsList({
     setStopping((current) => {
       if (current.size === 0) return current;
       const live = new Set(jobs.map((job) => job.id));
-      const kept = [...current].filter((id) => live.has(id));
-      return kept.length === current.size ? current : new Set(kept);
+      const kept = [...current].filter(([id]) => live.has(id));
+      return kept.length === current.size ? current : new Map(kept);
     });
   }, [jobs]);
 
   const stop = (jobId: string) => {
-    setStopping((current) => new Set(current).add(jobId));
+    const at = Date.now();
+    setNow(at);
+    setStopping((current) => new Map(current).set(jobId, at));
     onStopJob?.(jobId);
   };
 
@@ -75,7 +82,9 @@ function JobsList({
         </div>
         {jobs.map((job) => {
           const Icon = KIND_ICON[job.kind] ?? CircleDot;
-          const isStopping = stopping.has(job.id);
+          const stoppedAt = stopping.get(job.id);
+          const isStopping =
+            stoppedAt !== undefined && now - stoppedAt < JOB_STOP_RETRY_MS;
           return (
             <div
               key={job.id}

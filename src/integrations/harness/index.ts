@@ -185,6 +185,7 @@ export {
   stopHarnessSession,
   watchHarnessSession,
   stopHarnessJob,
+  applyHarnessSettings,
   configureHarnessIdlePark,
   enforceHarnessIdleLimit,
   forgetHarnessSession,

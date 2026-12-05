@@ -309,6 +309,28 @@ describe("SessionRuntime", () => {
     expect(h.runtime.snapshot()).toBe(snapshot);
     expect(h.onEvent).not.toHaveBeenCalled();
   });
+  it("never kills a child whose provider already ended the turn", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    // The provider's end-of-turn frame came; the port is still checkpointing.
+    h.turns[0].sink.providerEnded?.();
+    h.runtime.dispatch({ type: "stop" });
+    h.advance(STOP_KILL_AFTER_MS);
+    await flush();
+    expect(h.port.kill).not.toHaveBeenCalled();
+    expect(h.runtime.snapshot()).toMatchObject({
+      phase: "idle",
+      lastEnding: { status: "stopped" },
+    });
+    expect(h.runtime.snapshot().log.at(-1)?.reason).toBe(
+      "stop fallback: provider ended, port still finishing",
+    );
+    h.runtime.dispose();
+    h.advance(STOP_KILL_AFTER_MS);
+    await flush();
+    expect(h.port.kill).not.toHaveBeenCalled();
+  });
   it("logs cancel and kill errors instead of swallowing them", async () => {
     const h = setup();
     h.port.cancel.mockRejectedValue(new Error("cancel broken"));

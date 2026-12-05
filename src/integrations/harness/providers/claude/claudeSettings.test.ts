@@ -133,3 +133,24 @@ it("rejects a failed control response without changing the live model", async ()
     wire.sent.filter((f) => f.request?.subtype === "set_model"),
   ).toHaveLength(2);
 });
+
+it("keeps a running plan turn in plan mode when the mode changes between sends", async () => {
+  const turn = claude.sendClaudeTurn({
+    ...input({ intent: "plan" }),
+    text: "plan it",
+  });
+  await flush();
+  await claude.applyClaudeSettings(input({ runtimeMode: "full-access" }));
+  const modes = () =>
+    wire.sent
+      .map((f) => f.request)
+      .filter((r) => r?.subtype === "set_permission_mode");
+  expect(modes()).toEqual([]);
+  result();
+  await turn;
+  // Between turns the chat's own mode applies again.
+  await claude.applyClaudeSettings(input({ runtimeMode: "full-access" }));
+  expect(modes()).toEqual([
+    { subtype: "set_permission_mode", mode: "bypassPermissions" },
+  ]);
+});

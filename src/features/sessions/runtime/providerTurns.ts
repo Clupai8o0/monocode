@@ -23,6 +23,8 @@ export type LiveTurn = {
   ended: boolean;
   /** The turn ended in a failure: its late missed steers are held too. */
   failed: boolean;
+  /** The provider sent its end-of-turn frame (`TurnSink.providerEnded`). */
+  providerEnded?: boolean;
   resetsAt?: number;
   timer?: unknown;
 };
