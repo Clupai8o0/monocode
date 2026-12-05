@@ -14,6 +14,7 @@ import {
   type SleepFn,
 } from "./poll";
 import { sampleActivity } from "./activity";
+import { runHostStep } from "./hostStep";
 import type { ScreenTarget, SmokeStep } from "./types";
 import { stepTimeout } from "./validate";
 
@@ -206,6 +207,11 @@ export async function runSmokeStep(
         }
         const file = path.split(/[/\\]/).pop() ?? `${step.name}.png`;
         return { ok: true, ms: ctx.now() - started, snapshotPath: file };
+      }
+      case "file":
+      case "git": {
+        const outcome = await runHostStep(step, ctx, stepTimeout(step));
+        return { ...outcome, ms: ctx.now() - started };
       }
       case "wait":
         await ctx.sleep(step.ms);

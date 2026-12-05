@@ -4,6 +4,11 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  expandTemplate,
+  serveHostSteps,
+  setupProject,
+} from "./smoke-host.mjs";
+import {
   assertSmokeDataPath,
   defaultOutDir,
   expandRepo,
@@ -30,13 +35,29 @@ function run(command, args, options = {}) {
   });
 }
 
-async function loadScript(scriptPath) {
-  const raw = await readFile(scriptPath, "utf8");
-  const parsed = JSON.parse(expandRepo(raw, repoRoot));
+function parseScript(text) {
+  const parsed = JSON.parse(text);
   if (!parsed?.name || typeof parsed.name !== "string") {
     throw new Error("script must include a string name");
   }
   return parsed;
+}
+
+/** Reads the script; a `project` field gets a fresh temp folder for {{project}}. */
+async function loadScript(scriptPath) {
+  const raw = expandRepo(await readFile(scriptPath, "utf8"), repoRoot);
+  const first = parseScript(raw);
+  if (!first.project) {
+    return { script: first, project: null };
+  }
+  const project = setupProject(first.project);
+  if (/["\\]/.test(project)) {
+    throw new Error(`project path cannot hold quotes or backslashes: ${project}`);
+  }
+  return {
+    script: parseScript(expandTemplate(raw, { project })),
+    project,
+  };
 }
 
 function summarizeResult(result) {
@@ -73,7 +94,7 @@ async function main() {
     process.argv.slice(2),
   );
   const absScript = resolve(scriptPath);
-  const script = await loadScript(absScript);
+  const { script, project } = await loadScript(absScript);
   const outDir = resolve(
     outOverride ?? defaultOutDir(script.name),
   );
@@ -116,10 +137,13 @@ async function main() {
     MONOCODE_SMOKE_OUT: outDir,
   };
 
+  const host = project ? serveHostSteps(outDir, { project }) : null;
   const exitCode = await new Promise((resolvePromise) => {
+    // With a temp project the app opens that folder, not the repo.
     const child = spawn(executable, [], {
       env,
       stdio: "inherit",
+      ...(project ? { cwd: project } : {}),
     });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -136,6 +160,7 @@ async function main() {
     });
   });
 
+  host?.stop();
   const resultPath = join(outDir, "result.json");
   let summary = `smoke run finished with code ${exitCode}`;
   try {

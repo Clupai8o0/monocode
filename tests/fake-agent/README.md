@@ -1,7 +1,7 @@
 # Fake coding agents
 
 Deterministic, offline stand-ins for MonoCode's Claude stream-JSON and Codex
-app-server protocols. Node 20+; no package dependencies or real shell commands.
+app-server protocols. Node 20+; no package dependencies; the only real shell commands are the `shell-write`/`shell-rm` scenarios.
 
 ## Use in MonoCode
 
@@ -42,6 +42,8 @@ number. Unknown scenarios or invalid durations fail explicitly.
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
+| `shell-write` | `path=x.txt text="hello" mode=755`: shown as a `Bash` / `commandExecution` tool (`printf ... > x.txt`) and really writes the file through a child `/bin/sh -c` in the agent cwd; no edit event. `text` defaults to `Written by shell.\n` (`\n` becomes a newline); `mode` (octal) is optional. |
+| `shell-rm`   | `path=x.txt`: shown as a shell tool and really runs `rm -f` on the path through `/bin/sh -c`. Paths are single-quote escaped. |
 | `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request unless `ask=always`.                                                                                          |
 | `question`   | Asks “Which color?” with Red/Blue options; quotes the selected or custom answer. Skipped answers become `"skipped"`.                                                                                   |
 | `slow-start` | `secs=8`: with the environment selector, delays **all initialization output**. A message token delays that turn's first output; it cannot retroactively delay an initialization that already happened. |
@@ -56,7 +58,7 @@ number. Unknown scenarios or invalid durations fail explicitly.
 | `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
 `edit` really writes the selected file, including an absolute path if supplied.
-All other tools are scripted; shell commands are displayed but never executed.
+`shell-write` and `shell-rm` also really change files, through a child shell. All other tools are scripted; their shell commands are displayed but never executed.
 The only other writes are transcripts and the optional wire log.
 
 ## Timing, persistence, and controls

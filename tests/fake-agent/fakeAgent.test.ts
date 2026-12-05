@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { launch, type Provider } from "./fakeAgent.testkit";
@@ -145,6 +145,46 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
         ]),
       );
     }
+  });
+
+  it("shell-write and shell-rm really change files through a shell tool", async () => {
+    const a = await launch(provider);
+    await a.start(
+      "[[fake:shell-write path=\"d/it's.txt\" text=\"hi 100% \\ ok\" mode=755]]",
+    );
+    await a.wait(() => a.ends().length === 1);
+    const file = join(a.cwd, "d/it's.txt");
+    expect(await readFile(file, "utf8")).toBe("hi 100% \\ ok");
+    expect((await stat(file)).mode & 0o777).toBe(0o755);
+    if (provider === "claude") {
+      const uses = a.frames.flatMap(assistantToolUses);
+      expect(uses.some((t) => t.name === "Bash")).toBe(true);
+      expect(uses.some((t) => t.name === "Write")).toBe(false);
+    } else {
+      const events = a.events();
+      expect(events).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "tool.started", kind: "execute" }),
+        ]),
+      );
+      expect(events).not.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "tool.started", kind: "edit" }),
+        ]),
+      );
+    }
+    await a.start("[[fake:shell-rm path=\"d/it's.txt\"]]");
+    await a.wait(() => a.ends().length === 2);
+    await expect(stat(file)).rejects.toThrow();
+  });
+
+  it("shell-write defaults its text", async () => {
+    const a = await launch(provider);
+    await a.start("[[fake:shell-write path=x.txt]]");
+    await a.wait(() => a.ends().length === 1);
+    expect(await readFile(join(a.cwd, "x.txt"), "utf8")).toBe(
+      "Written by shell.\n",
+    );
   });
 
   it.each(["allow", "deny"] as const)(

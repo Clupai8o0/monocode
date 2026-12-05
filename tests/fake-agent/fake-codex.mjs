@@ -5,6 +5,7 @@ import {
   createWire,
   delay,
   editFile,
+  runShell,
   fatal,
   FILE_CONTENT,
   longStream,
@@ -234,12 +235,12 @@ async function run(thread, turn) {
     }
     itemEvent("item/completed", item);
   }
-  function shellStart() {
+  function shellStart(command = SHELL_COMMAND) {
     signal.throwIfAborted();
     const item = {
       id: uniqueId("command"),
       type: "commandExecution",
-      command: SHELL_COMMAND,
+      command,
       cwd: process.cwd(),
       status: "inProgress",
       aggregatedOutput: "",
@@ -298,6 +299,12 @@ async function run(thread, turn) {
           itemId: item.id,
           delta: SHELL_OUTPUT,
         });
+        item.exitCode = 0;
+        finishItem(item);
+      },
+      shellEdit: async (command) => {
+        const item = shellStart(command);
+        item.aggregatedOutput = runShell(command);
         item.exitCode = 0;
         finishItem(item);
       },

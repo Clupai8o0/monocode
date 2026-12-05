@@ -221,6 +221,24 @@ pub async fn smoke_snapshot(
     }
 }
 
+/// A file the smoke runner left in the output folder (host step replies).
+fn read_contents(config: &SmokeConfig, name: &str) -> Result<Option<String>, String> {
+    validate_name(name, true)?;
+    match fs::read_to_string(config.out_dir.join(name)) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read smoke output: {error}")),
+    }
+}
+
+#[tauri::command]
+pub fn smoke_read(
+    state: tauri::State<'_, SmokeState>,
+    name: String,
+) -> Result<Option<String>, String> {
+    read_contents(state.active()?, &name)
+}
+
 #[tauri::command]
 pub fn smoke_write(
     state: tauri::State<'_, SmokeState>,

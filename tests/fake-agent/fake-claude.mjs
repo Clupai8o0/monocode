@@ -7,6 +7,7 @@ import {
   createWire,
   delay,
   editFile,
+  runShell,
   fatal,
   FILE_CONTENT,
   longStream,
@@ -366,6 +367,11 @@ async function run(turn) {
             });
           await delay(secs, signal);
           toolResult(id, SHELL_OUTPUT);
+        },
+        shellEdit: async (command) => {
+          signal.throwIfAborted();
+          const id = tool("Bash", { command, description: "Fake shell edit" });
+          toolResult(id, runShell(command));
         },
         edit: async (path) => {
           signal.throwIfAborted();
