@@ -1,7 +1,9 @@
 /** Shared fakes for the SessionRuntime tests. */
 import { expect, vi } from "vitest";
-import type { QueuedMessage } from "../model/session";
+import type { ProviderTurnOrigin } from "../../../integrations/harness/core/types";
+import type { AgentJob, QueuedMessage } from "../model/session";
 import type {
+  PortSessionHandler,
   PortTurnResult,
   RejectReason,
   RuntimeDeps,
@@ -25,6 +27,18 @@ export const message = (id: string): QueuedMessage => ({
   text: id,
   attachments: [],
 });
+
+export const job = (
+  id: string,
+  extra: Partial<AgentJob> = {},
+): AgentJob => ({
+  id,
+  description: `job ${id}`,
+  kind: "shell",
+  startedAt: 100,
+  ...extra,
+});
+
 export const flush = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
@@ -43,6 +57,10 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
   const steers: Array<
     ReturnType<typeof deferred<void>> & { message: QueuedMessage }
   > = [];
+  let watcher: PortSessionHandler | undefined;
+  const unwatch = vi.fn(() => {
+    watcher = undefined;
+  });
   const port = {
     start: vi.fn((request: QueuedMessage, sink: TurnSink) => {
       const turn = { ...deferred<PortTurnResult>(), sink, request };
@@ -58,6 +76,29 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
     kill: vi.fn(async () => {}),
     respondApproval: vi.fn(),
     respondQuestion: vi.fn(),
+    watch: vi.fn((handler: PortSessionHandler) => {
+      watcher = handler;
+      return unwatch;
+    }),
+    stopJob: vi.fn(async (_id: string) => {}),
+  };
+  const watch = {
+    get active() {
+      return watcher !== undefined;
+    },
+    unwatch,
+    turnStarted(origin: ProviderTurnOrigin) {
+      if (!watcher) throw new Error("port watcher is not subscribed");
+      return watcher.turnStarted(origin);
+    },
+    turnEnded(result: PortTurnResult) {
+      if (!watcher) throw new Error("port watcher is not subscribed");
+      watcher.turnEnded(result);
+    },
+    jobs(jobs: readonly AgentJob[]) {
+      if (!watcher) throw new Error("port watcher is not subscribed");
+      watcher.jobs(jobs);
+    },
   };
   const persist = vi.fn();
   const onEvent = vi.fn();
@@ -94,6 +135,7 @@ export function setup(extra: Partial<RuntimeDeps> = {}) {
   return {
     runtime,
     port,
+    watch,
     turns,
     steers,
     send,

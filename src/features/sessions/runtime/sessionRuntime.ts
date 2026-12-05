@@ -1,6 +1,13 @@
 import type { QueuedMessage } from "../model/session";
 import type { HarnessEvent } from "../../../integrations/harness/core/types";
 import {
+  buildFailure,
+  isProviderTurn,
+  stopProviderJob,
+  watchProviderSession,
+  type LiveTurn,
+} from "./providerTurns";
+import {
   BUSY_PHASES,
   RUNTIME_LOG_LIMIT,
   STOP_KILL_AFTER_MS,
@@ -11,24 +18,10 @@ import {
   type RejectReason,
   type RuntimeCommand,
   type RuntimeDeps,
-  type RuntimeFailure,
   type RuntimeReceipt,
   type RuntimeSnapshot,
   type SessionRuntime,
 } from "./runtimeTypes";
-
-type LiveTurn = {
-  seq: number;
-  accepted: boolean;
-  stopping: boolean;
-  limited: boolean;
-  /** The port's `start()` has settled (set even after dispose). */
-  ended: boolean;
-  /** The turn ended in a failure: its late missed steers are held too. */
-  failed: boolean;
-  resetsAt?: number;
-  timer?: unknown;
-};
 
 function detail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -196,10 +189,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     return !disposed && active === turn;
   }
 
-  function logError(turn: LiveTurn, reason: string): void {
+  function logOnly(reason: string): void {
     if (disposed) return;
-    if (live(turn)) change({}, reason);
-    else
+    guarded("log", () =>
       deps.log?.({
         at: now(),
         revision: state.revision,
@@ -207,7 +199,14 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         to: state.phase,
         reason,
         sessionId: deps.sessionId,
-      });
+      }),
+    );
+  }
+
+  function logError(turn: LiveTurn, reason: string): void {
+    if (disposed) return;
+    if (live(turn)) change({}, reason);
+    else logOnly(reason);
   }
 
   function prepend(messages: readonly QueuedMessage[]): QueuedMessage[] {
@@ -229,32 +228,6 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
-  function failureFor(turn: LiveTurn, error: string): RuntimeFailure {
-    const kind = !turn.accepted ? "start" : turn.limited ? "limit" : "crash";
-    const label = deps.providerLabel ?? "Codex";
-    let message =
-      kind === "start"
-        ? `${label} couldn't start: ${error}`
-        : kind === "crash"
-          ? `${label} stopped unexpectedly: ${error}`
-          : `${label} hit its usage limit.`;
-    if (kind === "limit" && turn.resetsAt !== undefined) {
-      const reset = new Date(turn.resetsAt);
-      const hh = String(reset.getHours()).padStart(2, "0");
-      const mm = String(reset.getMinutes()).padStart(2, "0");
-      message += ` It resets at ${hh}:${mm}.`;
-    }
-    return {
-      kind,
-      message,
-      detail: error,
-      ...(kind === "limit" && turn.resetsAt !== undefined
-        ? { resetsAt: turn.resetsAt }
-        : {}),
-      request: state.turn!.request,
-    };
-  }
-
   function settle(
     turn: LiveTurn,
     result: PortTurnResult,
@@ -269,7 +242,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     }
     const failure =
       !turn.stopping && result.status === "failed"
-        ? failureFor(turn, result.error)
+        ? buildFailure(
+            turn,
+            state.turn!.request,
+            deps.providerLabel,
+            result.error,
+          )
         : undefined;
     turn.failed = failure !== undefined;
     // A failure holds everything that waited for the failed turn; a stop
@@ -451,6 +429,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     if (live(turn)) deps.onEvent?.(event);
   }
 
+  function activate(turn: LiveTurn): void {
+    active = turn;
+    // Answers are checked against the live turn; older history is never read.
+    for (const [key, entry] of requestHistory)
+      if (entry.seq < turn.seq - 1) requestHistory.delete(key);
+  }
+
   function begin(
     request: QueuedMessage,
     reason: string,
@@ -465,11 +450,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       ended: false,
       failed: false,
     };
-    active = turn;
+    activate(turn);
     frontOrder.delete(request.id);
-    // Answers are checked against the live turn; older history is never read.
-    for (const [key, entry] of requestHistory)
-      if (entry.seq < turn.seq - 1) requestHistory.delete(key);
     change(
       {
         phase: "starting",
@@ -605,9 +587,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         send(command.message, command.mode);
         break;
       case "retry":
-        if (state.phase !== "failed" || !state.failure) return "not-failed";
+        if (
+          state.phase !== "failed" ||
+          !state.failure ||
+          isProviderTurn(state.turn)
+        )
+          return "not-failed";
         begin(state.failure.request, "retry");
         break;
+      case "job.stop":
+        return stopProviderJob(state.jobs, deps.port, command.id);
       case "stop": {
         const turn = active;
         if (!turn) return "not-busy";
@@ -738,6 +727,20 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
+  let unwatch = watchProviderSession({
+    port: deps.port,
+    isDisposed: () => disposed,
+    now,
+    nextSeq: () => ++seq,
+    snapshot: () => state,
+    active: () => active,
+    activate,
+    onEvent: event,
+    settle: (turn, result) => settle(turn, result),
+    change: (patch, reason) => change(patch, reason),
+    logIgnored: logOnly,
+  });
+
   return {
     sessionId: deps.sessionId,
     snapshot: () => state,
@@ -757,6 +760,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     dispose() {
       if (disposal) return disposal;
       disposed = true;
+      if (unwatch) {
+        const stop = unwatch;
+        unwatch = undefined;
+        guarded("unwatch", stop);
+      }
       listeners.clear();
       notifications.length = 0;
       const turn = active;

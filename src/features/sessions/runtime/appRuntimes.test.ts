@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { QueuedMessage, Session } from "../model/session";
+import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
 import {
   disposeRuntime,
@@ -18,7 +18,12 @@ import {
   usesSessionRuntime,
   type AppTurnHooks,
 } from "./appRuntimes";
-import type { PortTurnResult, RuntimeSnapshot, TurnSink } from "./runtimeTypes";
+import type {
+  PortSessionHandler,
+  PortTurnResult,
+  RuntimeSnapshot,
+  TurnSink,
+} from "./runtimeTypes";
 
 const message = (id: string, text = id): QueuedMessage => ({
   id,
@@ -28,6 +33,10 @@ const message = (id: string, text = id): QueuedMessage => ({
 
 function codexSession(extra: Partial<Session> = {}): Session {
   return { ...newSession("codex", "/project"), ...extra };
+}
+
+function claudeSession(extra: Partial<Session> = {}): Session {
+  return { ...newSession("claude", "/project"), ...extra };
 }
 
 function hooks(overrides: Partial<AppTurnHooks> = {}) {
@@ -66,10 +75,12 @@ afterEach(() => {
 });
 
 describe("usesSessionRuntime", () => {
-  it("covers local Codex chats only", () => {
+  it("covers local Codex and Claude chats only", () => {
     expect(usesSessionRuntime({ harness: "codex" }, false)).toBe(true);
     expect(usesSessionRuntime({ harness: "codex" }, true)).toBe(false);
-    expect(usesSessionRuntime({ harness: "claude" }, false)).toBe(false);
+    expect(usesSessionRuntime({ harness: "claude" }, false)).toBe(true);
+    expect(usesSessionRuntime({ harness: "claude" }, true)).toBe(false);
+    expect(usesSessionRuntime({ harness: "cursor" }, false)).toBe(false);
   });
 });
 
@@ -220,21 +231,75 @@ describe("projectRuntime", () => {
     expect(projected.queueStatus).toBe("active");
     expect(projectRuntime(projected, runtime.snapshot())).toBe(projected);
   });
+
+  it("projects background jobs and provider-turn busy onto a Claude session", () => {
+    let watcher: PortSessionHandler | undefined;
+    const stopJob = vi.fn(async () => undefined);
+    const session = claudeSession();
+    const h = hooks({
+      watchSession: (_id, handler) => {
+        watcher = handler;
+        return () => {
+          watcher = undefined;
+        };
+      },
+      stopJob,
+    });
+    const runtime = ensureRuntime(session, () => h.value);
+    expect(watcher).toBeDefined();
+
+    const sampleJob: AgentJob = {
+      id: "task-1",
+      description: "sleep 240",
+      kind: "shell",
+      startedAt: 500,
+    };
+    watcher!.jobs([sampleJob]);
+    const withJob = projectRuntime(session, runtime.snapshot());
+    expect(withJob.busy).toBe(false);
+    expect(withJob.jobs).toEqual([sampleJob]);
+    expect(projectRuntime(withJob, runtime.snapshot())).toBe(withJob);
+
+    expect(runtime.dispatch({ type: "job.stop", id: "task-1" }).accepted).toBe(true);
+    expect(stopJob).toHaveBeenCalledWith(session.id, "task-1");
+
+    watcher!.turnStarted("job");
+    const duringProviderTurn = projectRuntime(withJob, runtime.snapshot());
+    expect(duringProviderTurn.busy).toBe(true);
+    expect(duringProviderTurn.turnReady).toBe(true);
+    expect(duringProviderTurn.jobs).toEqual([sampleJob]);
+
+    watcher!.turnEnded({ status: "failed", error: "connection reset" });
+    const afterFailure = projectRuntime(duringProviderTurn, runtime.snapshot());
+    expect(afterFailure.busy).toBe(false);
+    expect(afterFailure.turnReady).toBe(false);
+    expect(runtimeNotice(runtime.snapshot())).toEqual({
+      text: "Claude stopped unexpectedly: connection reset",
+      retry: false,
+    });
+
+    watcher!.jobs([]);
+    const cleared = projectRuntime(afterFailure, runtime.snapshot());
+    expect(cleared.jobs).toBeUndefined();
+  });
 });
 
 describe("runtimeNotice", () => {
-  it("offers Retry for failures only", () => {
-    const base = {
+  it("offers Retry for sent-turn failures only", () => {
+    const base: RuntimeSnapshot = {
       sessionId: "s",
       revision: 1,
+      phase: "idle",
       queue: [],
+      heldIds: [],
       queuePaused: false,
       pendingSteers: [],
       steeringIds: [],
       requests: [],
+      jobs: [],
       log: [],
-    } satisfies Partial<RuntimeSnapshot>;
-    expect(runtimeNotice({ ...base, phase: "idle" })).toBeUndefined();
+    };
+    expect(runtimeNotice(base)).toBeUndefined();
     expect(
       runtimeNotice({
         ...base,
@@ -246,6 +311,24 @@ describe("runtimeNotice", () => {
         },
       }),
     ).toEqual({ text: "Codex hit its usage limit.", retry: true });
+    expect(
+      runtimeNotice({
+        ...base,
+        phase: "failed",
+        turn: {
+          seq: 1,
+          origin: "job",
+          request: { id: "provider:1", text: "", attachments: [] },
+          startedAt: 1,
+          acceptedAt: 1,
+        },
+        failure: {
+          kind: "crash",
+          message: "Claude stopped unexpectedly: boom",
+          request: { id: "provider:1", text: "", attachments: [] },
+        },
+      }),
+    ).toEqual({ text: "Claude stopped unexpectedly: boom", retry: false });
   });
 });
 

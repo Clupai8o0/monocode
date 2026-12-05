@@ -5,7 +5,9 @@ import {
   respondHarnessQuestion,
   sendHarnessTurn,
   steerHarnessTurn,
+  stopHarnessJob,
   stopHarnessSession,
+  watchHarnessSession,
 } from "../../../integrations/harness/core/registry";
 import type { PortTurnResult, TurnPort } from "./runtimeTypes";
 
@@ -26,6 +28,7 @@ export function createRegistryTurnPort(
   let current:
     | { interrupted: boolean; accepted: boolean; controller: AbortController }
     | undefined;
+  let providerTurns = 0;
   return {
     async start(request, sink) {
       const settings = config();
@@ -102,7 +105,7 @@ export function createRegistryTurnPort(
         current.interrupted = true;
         current.controller.abort();
       }
-      return current?.accepted
+      return current?.accepted || providerTurns > 0
         ? cancelHarnessTurn(harness, sessionId)
         : Promise.resolve();
     },
@@ -112,6 +115,7 @@ export function createRegistryTurnPort(
         current.interrupted = true;
         current.controller.abort();
       }
+      providerTurns = 0;
       return stopHarnessSession(harness, sessionId);
     },
     respondApproval(requestId, decision) {
@@ -121,6 +125,27 @@ export function createRegistryTurnPort(
     respondQuestion(requestId, reply) {
       const { harness, sessionId } = config();
       return respondHarnessQuestion(harness, sessionId, requestId, reply);
+    },
+    watch(handler) {
+      const { harness, sessionId } = config();
+      return watchHarnessSession(harness, sessionId, {
+        turnStarted(origin) {
+          providerTurns += 1;
+          const sink = handler.turnStarted(origin);
+          return (event) => sink.event(event);
+        },
+        turnEnded(result) {
+          providerTurns = Math.max(0, providerTurns - 1);
+          handler.turnEnded(result);
+        },
+        jobs(jobs) {
+          handler.jobs(jobs);
+        },
+      });
+    },
+    stopJob(id) {
+      const { harness, sessionId } = config();
+      return stopHarnessJob(harness, sessionId, id);
     },
   };
 }
