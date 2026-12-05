@@ -91,7 +91,21 @@ export function abortable(promise, signal) {
   });
 }
 
+// Title and branch-name prompts quote the user's message and say "Do not call
+// tools." A real agent obeys, so file-writing scenarios must not run there:
+// they would change the worktree before the turn's before snapshot.
+const WRITING = new Set(["edit", "shell-write", "shell-rm"]);
+const NO_TOOLS = "Do not call tools.";
+
 export function scenarioFor(text = "") {
+  const parsed = parseScenario(text);
+  if (WRITING.has(parsed.name) && text.includes(NO_TOOLS)) {
+    return parseScenario("[[fake:reply]]");
+  }
+  return parsed;
+}
+
+function parseScenario(text) {
   const match = text.match(token);
   const source = match?.[1] ?? process.env.FAKE_AGENT_SCENARIO ?? "reply";
   const body = source.match(token)?.[1] ?? source;

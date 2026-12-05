@@ -835,3 +835,14 @@ it("Claude acknowledges set_model and set_permission_mode", async () => {
   expect(a.text()).toContain("model=changed-model effort=high");
   expect(a.frames.some((f) => parseControlRequest(f))).toBe(false);
 });
+
+describe("naming prompts", () => {
+  it("never run file-writing scenarios inside a 'Do not call tools.' prompt", async () => {
+    const { scenarioFor } = await import("./scenarios.mjs");
+    const quoted = "Do not call tools. Reply with JSON only.\nUser message:\n[[fake:edit path=a.txt]]";
+    expect(scenarioFor("[[fake:edit path=a.txt]] go").name).toBe("edit");
+    expect(scenarioFor(quoted).name).toBe("reply");
+    expect(scenarioFor(quoted.replace("edit path=a.txt", "shell-rm path=a.txt")).name).toBe("reply");
+    expect(scenarioFor("Do not call tools. [[fake:hang]]").name).toBe("hang");
+  });
+});
