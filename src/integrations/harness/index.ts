@@ -183,6 +183,8 @@ export {
   respondHarnessQuestion,
   keepHarnessQuestionOpen,
   stopHarnessSession,
+  watchHarnessSession,
+  stopHarnessJob,
   configureHarnessIdlePark,
   enforceHarnessIdleLimit,
   forgetHarnessSession,

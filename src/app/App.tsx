@@ -355,6 +355,8 @@ import {
   steerHarnessTurn,
   startHarnessBridge,
   stopHarnessSession,
+  stopHarnessJob,
+  watchHarnessSession,
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
@@ -11302,6 +11304,94 @@ function Workspace({
     canStart: (sessionId) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       return !!current && runtimeEligible(current);
+    },
+    // Slot 2: turns Claude starts by itself (a finished job woke it, or a
+    // message reached it after its reply) and its background jobs.
+    watchSession: (sessionId, handler) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!session) return () => undefined;
+      const cwdOf = () => {
+        const live = sessionsRef.current.find((s) => s.id === sessionId);
+        return live ? sessionWorkCwd(live) : session.cwd;
+      };
+      return watchHarnessSession(session.harness, sessionId, {
+        turnStarted: (origin) => {
+          flushHarnessEvents();
+          const sink = handler.turnStarted(origin);
+          // Joined into a sent turn: its events belong to that turn's rows.
+          const started = runtimeFor(sessionId)?.snapshot();
+          const own =
+            started?.phase === "running" && started.turn?.origin === origin;
+          if (own) {
+            // A hidden row starts the turn, so its metrics and duration land
+            // here, not on the message the user sent before.
+            updateSessionState(sessionsRef, setSessions, (prev) =>
+              prev.map((s) =>
+                s.id === sessionId
+                  ? appendUser(
+                      s,
+                      origin === "job"
+                        ? "A background job finished."
+                        : "Follow-up.",
+                      [],
+                      { internal: true },
+                    )
+                  : s,
+              ),
+            );
+            if (origin === "job")
+              enqueueHarnessEvent(sessionId, {
+                type: "status",
+                text: "Woken by a finished background job",
+              });
+          }
+          return (event) => {
+            const cwd = cwdOf();
+            nudgeOpenEditors(event, cwd);
+            if (!orchestrator.forSession(sessionId))
+              trackSessionEdits(sessionId, cwd, event);
+            enqueueHarnessEvent(sessionId, event);
+            sink.event(event);
+          };
+        },
+        turnEnded: (result) => {
+          flushHarnessEvents();
+          // The snapshot keeps the last turn after it ends: only a live
+          // provider turn is this end's own.
+          const live = runtimeFor(sessionId)?.snapshot();
+          const owned =
+            (live?.phase === "running" || live?.phase === "stopping") &&
+            live.turn?.origin !== undefined;
+          // Rows stop streaming before the runtime settles: settling can
+          // start the next queued message at once.
+          if (owned)
+            updateSessionState(sessionsRef, setSessions, (prev) =>
+              prev.map((s) => (s.id === sessionId ? stopStreaming(s) : s)),
+            );
+          handler.turnEnded(result);
+          if (!owned) return;
+          const cwd = cwdOf();
+          window.setTimeout(() => {
+            const finished = sessionsRef.current.find(
+              (s) => s.id === sessionId,
+            );
+            if (finished && !isHabitRun(sessionId))
+              void announceSessionFinished(
+                finished,
+                sessionId === activeSessionIdRef.current,
+              );
+          }, 0);
+          notifyReviewChanged(sessionId);
+          notifyGitChanged();
+          nudgeWorkspace(cwd);
+          nudgeWatchedFiles();
+        },
+        jobs: (jobs) => handler.jobs(jobs),
+      });
+    },
+    stopJob: async (sessionId, id) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (session) await stopHarnessJob(session.harness, sessionId, id);
     },
   };
 
