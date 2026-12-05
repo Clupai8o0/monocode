@@ -383,3 +383,51 @@ fn ignored_case_alias_blocks_merge_on_case_insensitive_filesystem() {
 
 #[path = "existing_tests.rs"]
 mod existing_tests;
+
+#[test]
+fn merge_back_keeps_ignored_private_files_but_removes_rebuildable_directories() {
+    for (ignored, keep, entry) in [
+        (".env", true, ".env"),
+        ("build", true, "build"),
+        ("private/node_modules/x", true, "private/"),
+        (":vault/secret", true, ":vault/"),
+        ("node_modules/x", false, ""),
+        ("app/node_modules/x", false, ""),
+    ] {
+        let repo = TempRepo::new();
+        commit_file(
+            &repo.root,
+            ".gitignore",
+            ".env\nbuild\nprivate/\n:vault/\nnode_modules/\n",
+            "ignore local files",
+        );
+        let wt = repo.add_worktree("mc/ignored-cleanup", "main");
+        commit_file(&wt, "a.txt", "chat work\n", "chat");
+        let private = wt.join(ignored);
+        std::fs::create_dir_all(private.parent().unwrap()).unwrap();
+        std::fs::write(&private, "local bytes\n").unwrap();
+
+        let result = merge_back(&repo.root, &wt, "main", "merge").unwrap();
+        assert_eq!(result.status, MergeOutcome::Merged);
+        assert_eq!(
+            std::fs::read(repo.root.join("a.txt")).unwrap(),
+            b"chat work\n"
+        );
+        assert_eq!(result.removed, !keep, "{ignored}");
+        assert_eq!(branch_exists(&repo.root, "mc/ignored-cleanup"), keep);
+        if keep {
+            assert_eq!(std::fs::read(&private).unwrap(), b"local bytes\n");
+            assert!(result
+                .reason
+                .unwrap()
+                .contains(&format!("it has ignored files that would be lost: {entry}")));
+            // Retrying an already merged chat must preserve the same files.
+            let again = merge_back(&repo.root, &wt, "main", "merge").unwrap();
+            assert_eq!(again.status, MergeOutcome::Merged);
+            assert!(!again.removed);
+            assert_eq!(std::fs::read(private).unwrap(), b"local bytes\n");
+        } else {
+            assert!(!wt.exists());
+        }
+    }
+}

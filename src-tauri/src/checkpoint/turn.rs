@@ -44,13 +44,12 @@ impl CheckpointStore {
             id: id.into(),
             before: pending.as_ref().and_then(|turn| turn.before.clone()),
             after: None,
-            head: if let Some(pending) = &pending {
-                pending.head.clone()
-            } else {
-                run_git(&root, &["rev-parse", "--verify", "HEAD"])
-                    .ok()
-                    .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
-            },
+            // A continued turn rewinds to the interrupted turn's finished state,
+            // including any commits it made before the app reloaded.
+            head: run_git(&root, &["rev-parse", "--verify", "HEAD"])
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string()),
+            continued_from: pending.as_ref().map(|turn| turn.id.clone()),
             started_at: Some(unix_ms()?),
             finished_at: None,
             shared: pending.as_ref().is_some_and(|turn| turn.shared),

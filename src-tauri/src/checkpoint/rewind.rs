@@ -5,6 +5,8 @@ use super::*;
 
 mod attributes;
 use attributes::RestoreAttributes;
+mod recovery;
+use recovery::{apply_restore, prepare_restore};
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +36,8 @@ struct RestoreFile {
     snapshotted: bool,
     mode: Option<String>,
     source: PathBuf,
+    permissions: Option<u32>,
+    parent_modes: Vec<(PathBuf, u32)>,
 }
 
 struct RestoreStage(PathBuf);
@@ -41,7 +45,14 @@ struct RestoreStage(PathBuf);
 impl RestoreStage {
     fn new() -> Result<Self, String> {
         let path = std::env::temp_dir().join(format!("monocode-rewind-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&path).map_err(|e| e.to_string())?;
         Ok(Self(path))
     }
 }
@@ -62,13 +73,14 @@ impl CheckpointStore {
     ) -> Result<RewindResult, String> {
         let saved = self.saved_turn(session_id, turn_id)?;
         let root = self.rewind_root(session_id, cwd, &saved.cwd)?;
-        if saved.turn.error.is_some() || saved.turn.before.is_none() {
+        let before = self.turn_baseline(session_id, &saved.turn)?;
+        if saved.turn.error.is_some() || before.is_none() {
             return Err("This turn does not have a usable before snapshot to rewind to.".into());
         }
         self.restore_with_undo(
             session_id,
             &root,
-            saved.turn.before.as_deref().unwrap(),
+            before.as_deref().unwrap(),
             saved.turn.head.as_deref(),
             move_head,
             None,
@@ -129,6 +141,7 @@ impl CheckpointStore {
         move_head: bool,
         restore_index: Option<&str>,
     ) -> Result<RewindResult, String> {
+        let mut rollback = recovery::Rollback::new(root)?;
         let undo_id = uuid::Uuid::new_v4().to_string();
         let reference = format!("refs/monocode/rewinds/{session_id}/{undo_id}");
         let current_head = current_head(root);
@@ -171,10 +184,7 @@ impl CheckpointStore {
                 .join(format!("{undo_id}.json")),
             &point,
         )?;
-        let stage = RestoreStage::new()?;
-        let plan = restore_plan(root, &point.snapshot, target, &stage.0)?;
-        preflight(root, &plan)?;
-        check_ignored_restores(
+        let (_stage, plan) = prepare_restore(
             root,
             target,
             if head_moved {
@@ -183,23 +193,24 @@ impl CheckpointStore {
                 current_head.as_deref()
             },
             &point.snapshot,
-            &plan,
-            &stage.0,
             head_moved,
         )?;
-        if head_moved {
-            run_git(root, &["reset", "--mixed", "-q", head.unwrap()])?;
+        rollback.prepare_files(root, &plan)?;
+        let mut touched = HashSet::new();
+        if let Err(error) = apply_restore(
+            root,
+            &plan,
+            head.filter(|_| head_moved),
+            restore_index,
+            &mut touched,
+        ) {
+            return Err(match rollback.restore(root, &point, &touched) {
+                Ok(()) => format!("Could not rewind: {error}. Nothing was changed."),
+                Err(undo_error) => format!(
+                    "Could not rewind: {error}. Undo also failed ({undo_error}); the previous state is saved as undo point {undo_id}."
+                ),
+            });
         }
-        apply_plan(root, &plan).map_err(|error| {
-            format!("Could not finish rewinding: {error}. The undo point is {undo_id}.")
-        })?;
-        if let Some(tree) = restore_index {
-            run_git(root, &["read-tree", tree]).map_err(|error| {
-                format!("Could not restore staged changes: {error}. The undo point is {undo_id}.")
-            })?;
-        }
-        // This only refreshes cached stat info. Dirty entries return a nonzero exit code.
-        let _ = run_git(root, &["update-index", "-q", "--refresh"]);
         Ok(RewindResult {
             undo_id,
             files: plan.into_iter().map(|file| file.relative).collect(),
@@ -332,6 +343,8 @@ fn restore_plan(
             snapshotted: fields[0] != ":000000",
             mode,
             source,
+            permissions: None,
+            parent_modes: Vec::new(),
         });
     }
     plan.sort_by(|a, b| a.relative.cmp(&b.relative));
@@ -617,14 +630,24 @@ fn check_directory(root: &Path, path: &Path, removals: &HashSet<&str>) -> Result
     Ok(())
 }
 
-fn apply_plan(root: &Path, plan: &[RestoreFile]) -> Result<(), String> {
+fn apply_plan(
+    root: &Path,
+    plan: &[RestoreFile],
+    touched: &mut HashSet<String>,
+) -> Result<(), String> {
     let mut order: Vec<_> = plan.iter().collect();
     order.sort_by_key(|file| std::cmp::Reverse(file.relative.matches('/').count()));
     for file in &order {
         let path = root.join(&file.relative);
         match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => remove_empty_directories(&path)?,
-            Ok(_) => std::fs::remove_file(&path).map_err(|e| e.to_string())?,
+            Ok(meta) if meta.is_dir() => {
+                remove_empty_directories(&path)?;
+                touched.insert(file.relative.clone());
+            }
+            Ok(_) => {
+                std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+                touched.insert(file.relative.clone());
+            }
             Err(error)
                 if matches!(
                     error.kind(),
@@ -638,20 +661,46 @@ fn apply_plan(root: &Path, plan: &[RestoreFile]) -> Result<(), String> {
         let Some(mode) = &file.mode else { continue };
         check_parents(root, &file.relative, &HashSet::new())?;
         let path = root.join(&file.relative);
+        for (parent, mode) in file.parent_modes.iter().rev() {
+            if !parent.exists() {
+                #[cfg_attr(not(unix), allow(unused_mut))]
+                let mut builder = std::fs::DirBuilder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    builder.mode(*mode & 0o777);
+                }
+                builder.create(parent).map_err(|e| e.to_string())?;
+                set_file_mode(parent, Some(*mode))?;
+            }
+        }
         std::fs::create_dir_all(path.parent().ok_or("Invalid rewind path.")?)
             .map_err(|e| e.to_string())?;
-        if mode == "120000" {
+        if mode == "040000" {
+            std::fs::create_dir(&path).map_err(|e| e.to_string())?;
+            touched.insert(file.relative.clone());
+            set_file_mode(&path, file.permissions)?;
+        } else if mode == "120000" {
             write_symlink(&path, &symlink_bytes(file)?)?;
+            touched.insert(file.relative.clone());
         } else {
             // create_new also refuses a symlink that appeared after preflight.
-            let mut output = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .map_err(|e| e.to_string())?;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(file.permissions.unwrap_or(0o666) & 0o777);
+            }
+            let mut output = options.open(&path).map_err(|e| e.to_string())?;
+            touched.insert(file.relative.clone());
+            set_file_mode(
+                &path,
+                file.permissions
+                    .or(Some(if mode == "100755" { 0o755 } else { 0o644 })),
+            )?;
             let mut source = std::fs::File::open(&file.source).map_err(|e| e.to_string())?;
             std::io::copy(&mut source, &mut output).map_err(|e| e.to_string())?;
-            set_file_mode(&path, Some(if mode == "100755" { 0o755 } else { 0o644 }))?;
         }
     }
     Ok(())

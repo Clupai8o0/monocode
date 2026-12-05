@@ -513,6 +513,9 @@ fn remove_worktree_and_branch(
     target: &str,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<(), String> {
+    if let Some(reason) = ignored_cleanup_reason(worktree_path, extra_env)? {
+        return Err(reason);
+    }
     let wt_str = path_to_js(worktree_path);
     git_stdout_env(repo_root, &["worktree", "remove", "--", &wt_str], extra_env)?;
     let remote_cfg = format!("branch.{branch}.remote=.");
@@ -616,16 +619,28 @@ fn merge_back_core(
         extra_env,
     )?;
     if ahead == 0 {
+        // Nothing merged, so say "nothing" even when the worktree has to stay.
+        let kept = |reason: String| MergeResult {
+            status: MergeOutcome::Nothing,
+            commit: None,
+            conflicts: Vec::new(),
+            reason: Some(reason),
+            removed: false,
+        };
         if in_use() {
-            return Ok(kept_in_use(Some(resolved.target_oid)));
+            return Ok(kept(
+                "a terminal or agent is still using it; close it, then remove it in Settings → Worktrees".into(),
+            ));
         }
-        remove_worktree_and_branch(
+        if let Err(reason) = remove_worktree_and_branch(
             &resolved.repo_root,
             &resolved.worktree_path,
             &resolved.branch,
             &resolved.target,
             extra_env,
-        )?;
+        ) {
+            return Ok(kept(reason));
+        }
         return Ok(MergeResult {
             status: MergeOutcome::Nothing,
             commit: None,
@@ -678,13 +693,7 @@ fn merge_back_core(
                     reason: None,
                     removed: true,
                 }),
-                Err(err) => Ok(MergeResult {
-                    status: MergeOutcome::Merged,
-                    commit: Some(commit),
-                    conflicts: Vec::new(),
-                    reason: Some(err),
-                    removed: false,
-                }),
+                Err(err) => Ok(kept_after_merge(Some(commit), err)),
             }
         }
         CheckoutMerge::Conflict(conflicts) => Ok(MergeResult {

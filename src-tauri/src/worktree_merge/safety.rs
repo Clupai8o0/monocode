@@ -1,13 +1,93 @@
 use super::*;
 
 pub(super) fn kept_in_use(commit: Option<String>) -> MergeResult {
+    kept_after_merge(commit, "Merged, but a terminal or agent is still using the worktree; close it, then remove it in Settings → Worktrees.".into())
+}
+
+pub(super) fn kept_after_merge(commit: Option<String>, reason: String) -> MergeResult {
     MergeResult {
         status: MergeOutcome::Merged,
         commit,
         conflicts: Vec::new(),
-        reason: Some("Merged, but a terminal or agent is still using the worktree; close it, then remove it in Settings → Worktrees.".into()),
+        reason: Some(reason),
         removed: false,
     }
+}
+
+pub(super) fn ignored_cleanup_reason(
+    checkout: &Path,
+    extra_env: &[EnvOverride<'_>],
+) -> Result<Option<String>, String> {
+    let ignored = git_stdout_env(
+        checkout,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ],
+        extra_env,
+    )?;
+    let mut private = Vec::new();
+    for path in ignored.split('\0').filter(|path| !path.is_empty()) {
+        // Only directory components are disposable; an ignored file named
+        // "build" or a private directory containing a cache stays protected.
+        if path.split_inclusive('/').any(|part| {
+            matches!(
+                part,
+                "node_modules/"
+                    | "target/"
+                    | "dist/"
+                    | "build/"
+                    | ".next/"
+                    | ".turbo/"
+                    | ".cache/"
+                    | "__pycache__/"
+                    | ".venv/"
+                    | "venv/"
+                    | "coverage/"
+            )
+        }) {
+            continue;
+        }
+        // Finder litter, not user work.
+        if path == ".DS_Store" || path.ends_with("/.DS_Store") {
+            continue;
+        }
+        if path.ends_with('/') {
+            // --directory also lists unignored parents of ignored directories
+            // (app/ alongside app/node_modules/). Their ignored children are
+            // separate entries; only keep the parent if it is itself ignored.
+            let checked = run_git_raw(
+                checkout,
+                &["check-ignore", "--no-index", "--", &format!("./{path}")],
+                extra_env,
+            )?;
+            if !checked.success {
+                if checked.stderr.is_empty() {
+                    continue;
+                }
+                return Err(checked.stderr);
+            }
+        }
+        private.push(path);
+    }
+    private.sort_unstable();
+    if private.is_empty() {
+        return Ok(None);
+    }
+    let paths = private
+        .iter()
+        .take(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = if private.len() > 3 { ", …" } else { "" };
+    Ok(Some(format!(
+        "it has ignored files that would be lost: {paths}{more}"
+    )))
 }
 
 /// Git's ort strategy can overwrite ignored files even with --no-overwrite-ignore.

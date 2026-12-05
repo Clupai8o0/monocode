@@ -85,7 +85,8 @@ impl CheckpointStore {
                 let stats = match saved.stats {
                     Some(stats) => stats,
                     None if finished && !gone => {
-                        let files = changes(Path::new(&saved.cwd), &saved.turn)?;
+                        let files =
+                            self.history_changes(session_id, Path::new(&saved.cwd), &saved.turn)?;
                         let stats = TurnStats {
                             files: files.len(),
                             additions: files.iter().map(|file| file.additions).sum(),
@@ -145,6 +146,39 @@ impl CheckpointStore {
         Ok(saved)
     }
 
+    pub(super) fn turn_baseline(
+        &self,
+        session_id: &str,
+        turn: &RecordedTurn,
+    ) -> Result<Option<String>, String> {
+        if let Some(previous) = &turn.continued_from {
+            validate_id(previous, "turn")?;
+            let path = self
+                .session_dir(session_id)
+                .join("turns")
+                .join(format!("{previous}.json"));
+            if path.try_exists().map_err(|e| e.to_string())? {
+                if let Some(after) = self.saved_turn(session_id, previous)?.turn.after {
+                    return Ok(Some(after));
+                }
+            }
+        }
+        Ok(turn.before.clone())
+    }
+
+    fn history_changes(
+        &self,
+        session_id: &str,
+        root: &Path,
+        turn: &RecordedTurn,
+    ) -> Result<Vec<Change>, String> {
+        // The review card keeps the interrupted baseline and edit evidence;
+        // history counts only the work done after this continuation began.
+        let mut turn = turn.clone();
+        turn.before = self.turn_baseline(session_id, &turn)?;
+        changes(root, &turn)
+    }
+
     pub(super) fn history_diff(
         &self,
         session_id: &str,
@@ -152,7 +186,8 @@ impl CheckpointStore {
     ) -> Result<CheckpointStatus, String> {
         let saved = self.saved_turn(session_id, turn_id)?;
         let root = existing_root(&saved.cwd)?;
-        let files = changes(root, &saved.turn)?
+        let files = self
+            .history_changes(session_id, root, &saved.turn)?
             .into_iter()
             .map(|change| CheckpointFile {
                 path: path_to_js(&root.join(&change.relative)),
@@ -176,7 +211,8 @@ impl CheckpointStore {
         let saved = self.saved_turn(session_id, turn_id)?;
         let root = existing_root(&saved.cwd)?;
         let relative = resolve_turn_path(relative)?;
-        let change = changes(root, &saved.turn)?
+        let change = self
+            .history_changes(session_id, root, &saved.turn)?
             .into_iter()
             .find(|change| change.relative == relative)
             .ok_or("This file did not change during the recorded turn.")?;
@@ -224,6 +260,8 @@ pub(super) struct RecordedTurn {
     pub(super) before: Option<String>,
     pub(super) after: Option<String>,
     pub(super) head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) continued_from: Option<String>,
     #[serde(default)]
     pub(super) started_at: Option<u64>,
     #[serde(default)]

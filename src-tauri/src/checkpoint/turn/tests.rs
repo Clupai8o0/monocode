@@ -3,6 +3,9 @@ use super::*;
 #[path = "history_tests.rs"]
 mod history_tests;
 
+#[path = "data_loss_tests.rs"]
+mod data_loss_tests;
+
 struct Fixture {
     dir: PathBuf,
     repo: PathBuf,
