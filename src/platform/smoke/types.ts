@@ -12,7 +12,7 @@ export type SmokeScript = {
 };
 
 export type MeasureActionStep =
-  | { do: "click"; text?: string; selector?: string }
+  | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
   /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
@@ -30,7 +30,7 @@ export type SmokeStep =
   | ({ do: "waitFor"; timeout?: number } & ScreenTarget)
   | ({ do: "expect"; timeout?: number } & ScreenTarget)
   | ({ do: "expectNot"; timeout?: number } & ScreenTarget)
-  | { do: "click"; text?: string; selector?: string }
+  | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
   | { do: "lowPower"; on: boolean }

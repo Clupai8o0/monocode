@@ -148,4 +148,25 @@ describe("activity step", () => {
       }),
     ).toThrow();
   });
+
+  it("accepts nth on a selector click and rejects it otherwise", () => {
+    const script = parseSmokeScript({
+      name: "nth",
+      steps: [{ do: "click", selector: "button[data-rewind-code]", nth: 1 }],
+    });
+    expect(script.steps[0]).toEqual({
+      do: "click",
+      selector: "button[data-rewind-code]",
+      nth: 1,
+    });
+    expect(() =>
+      parseSmokeScript({ name: "bad", steps: [{ do: "click", text: "Rewind", nth: 1 }] }),
+    ).toThrow();
+    expect(() =>
+      parseSmokeScript({ name: "bad", steps: [{ do: "click", selector: "b", nth: -1 }] }),
+    ).toThrow();
+    expect(() =>
+      parseSmokeScript({ name: "bad", steps: [{ do: "click", selector: "b", nth: 1.5 }] }),
+    ).toThrow();
+  });
 });

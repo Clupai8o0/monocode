@@ -61,6 +61,7 @@ export function RewindCodeConfirm({
         </button>
         <button
           type="button"
+          data-confirm
           disabled={busy || running}
           title={busy ? REWIND_BUSY_REASON : undefined}
           onClick={confirm}

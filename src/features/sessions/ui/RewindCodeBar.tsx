@@ -66,6 +66,7 @@ export function RewindCodeBar({
           {onUndo ? (
             <button
               type="button"
+              data-undo
               disabled={busy || undoing}
               title={
                 busy

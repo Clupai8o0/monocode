@@ -68,19 +68,22 @@ export function findSmallestByText(
   return best;
 }
 
-export function findBySelector(selector: string): Element | null {
+export function findBySelector(selector: string, nth = 0): Element | null {
+  let seen = 0;
   for (const el of document.querySelectorAll(selector)) {
-    if (isVisible(el)) return el;
+    if (!isVisible(el)) continue;
+    if (seen === nth) return el;
+    seen += 1;
   }
   return null;
 }
 
 export function resolveStepTarget(
-  options: { text?: string; selector?: string },
+  options: { text?: string; selector?: string; nth?: number },
   root?: ParentNode,
 ): Element | null {
   if (options.selector) {
-    return findBySelector(options.selector);
+    return findBySelector(options.selector, options.nth ?? 0);
   }
   if (options.text) {
     return findSmallestByText(options.text, root);

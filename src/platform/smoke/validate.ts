@@ -105,7 +105,7 @@ function parseClickStep(
   record: Record<string, unknown>,
   index: number,
   label: string,
-): { do: "click"; text?: string; selector?: string } {
+): { do: "click"; text?: string; selector?: string; nth?: number } {
   const text =
     record.text === undefined
       ? undefined
@@ -122,7 +122,18 @@ function parseClickStep(
       `step ${index}: ${label} accepts text or selector, not both`,
     );
   }
-  return text ? { do: "click", text } : { do: "click", selector: selector! };
+  // `nth` picks the nth visible match of `selector` (0-based).
+  const nth = record.nth;
+  if (
+    nth !== undefined &&
+    (typeof nth !== "number" || !Number.isInteger(nth) || nth < 0 || !selector)
+  ) {
+    throw new Error(`step ${index}: nth needs a selector and a whole number >= 0`);
+  }
+  if (text) return { do: "click", text };
+  return nth === undefined
+    ? { do: "click", selector: selector! }
+    : { do: "click", selector: selector!, nth };
 }
 
 function parseLowPowerStep(
