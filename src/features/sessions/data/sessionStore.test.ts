@@ -16,6 +16,7 @@ import {
   backfillCodexShellCommands,
   isPersistableId,
   persistFingerprint,
+  recordToSession,
   sanitizeSessionForPersist,
   shouldPersistSession,
 } from "./sessionStore";
@@ -624,6 +625,71 @@ describe("sanitizeSessionForPersist", () => {
         usageTotals: { ...session.usageTotals, costUsd: 0.02 },
       }),
     ).not.toBe(persistFingerprint(session));
+  });
+
+  it("round-trips merge target, code rewind and checkpoint turn id", () => {
+    const session = newSession("claude", "/tmp/project");
+    session.blocks = [
+      { id: "u1", role: "user", text: "hi", checkpointTurnId: "turn-1" },
+      { id: "a1", role: "assistant", text: "yo", checkpointTurnId: "turn-1" },
+    ];
+    session.mergeTarget = "main";
+    session.codeRewind = {
+      undoId: "abc-123",
+      messageNumber: 2,
+      files: 0,
+      noteSent: true,
+    };
+    const before = persistFingerprint(newSession("claude", "/tmp/project"));
+    expect(persistFingerprint(session)).not.toBe(before);
+    const saved = sanitizeSessionForPersist(session);
+    expect(saved.worktreeMeta).toEqual({
+      mergeTarget: "main",
+      codeRewind: session.codeRewind,
+    });
+    expect(saved.blocks[0].checkpointTurnId).toBe("turn-1");
+    expect(saved.blocks[1].checkpointTurnId).toBeUndefined();
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.mergeTarget).toBe("main");
+    expect(loaded.codeRewind).toEqual(session.codeRewind);
+    expect(loaded.blocks[0].checkpointTurnId).toBe("turn-1");
+    const plain = sanitizeSessionForPersist(newSession("claude", "/tmp/p"));
+    expect(plain).not.toHaveProperty("worktreeMeta");
+  });
+
+  it("drops invalid stored worktree meta and checkpoint ids", () => {
+    const base = sanitizeSessionForPersist(
+      Object.assign(newSession("claude", "/tmp/project"), {
+        blocks: [{ id: "u1", role: "user", text: "hi" }] as Block[],
+      }),
+    );
+    const load = (worktreeMeta: unknown, checkpointTurnId?: unknown) =>
+      recordToSession({
+        ...base,
+        blocks: [{ ...base.blocks[0], checkpointTurnId }] as Block[],
+        worktreeMeta,
+        createdAt: 1,
+        updatedAt: 1,
+      } as never);
+    for (const bad of ["", "--force", "a b", 5]) {
+      expect(load({ mergeTarget: bad }).mergeTarget).toBeUndefined();
+    }
+    const good = { undoId: "ok-1", messageNumber: 1, files: 0 };
+    for (const bad of [
+      { ...good, undoId: "bad id" },
+      { ...good, undoId: "x".repeat(65) },
+      { ...good, messageNumber: 0 },
+      { ...good, messageNumber: 1.5 },
+      { ...good, files: -1 },
+      { ...good, files: "2" },
+      "nope",
+    ]) {
+      expect(load({ codeRewind: bad }).codeRewind).toBeUndefined();
+    }
+    expect(load({ codeRewind: good }).codeRewind).toEqual(good);
+    expect(load(null, "bad id!").blocks[0].checkpointTurnId).toBeUndefined();
   });
 
   it.each([-1, NaN, Infinity, -Infinity, "0.1", null])(
