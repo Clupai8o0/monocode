@@ -36,3 +36,24 @@ Optional `seed.localStorage` runs once, then reloads before steps.
 ## Proof
 
 Each run writes `<outDir>/result.json`, step PNGs named in the script, and `fail-<i>.png` on failure.
+
+
+
+## Temp project and host steps
+
+Optional top-level `project` makes `scripts/smoke.mjs` build a fresh temp folder before launch and start the app with it as its working folder (so it is the project the app opens), instead of the repo root:
+
+```json
+"project": { "git": true, "files": { "a.txt": "one\n" }, "ignore": ["*.log"] }
+```
+
+`files` are written (`ignore` becomes `.gitignore`); with `git: true` it runs `git init -b main`, `add -A`, `commit -m init`. `{{project}}` in the script becomes the folder's path. Without `project`, nothing changes.
+
+| `do` | Fields | Purpose |
+| --- | --- | --- |
+| `file` | `path`, `equals` or `missing: true`, `timeout` (5000 ms) | Poll until the file (or any glob match: `*`, `?`, `**`) holds exactly `equals`, or does not exist |
+| `git` | `args`, `cwd` (`{{project}}`), `expect` or `expectNot`, `timeout` | Run git and poll until trimmed stdout contains (or lacks) the text |
+
+`path` and `cwd` accept `{{project}}` and `{{worktree}}`. `{{worktree}}` resolves when the step runs to the newest non-main entry of `git -C {{project}} worktree list --porcelain`, else the newest folder in `<project parent>/<project name>-worktrees/`.
+
+Both steps need a `project`: the Node runner executes them (`scripts/smoke-host.mjs`). The app drops `host-<id>.req.json` in the proof folder via `smoke_write` and polls `smoke_read` for the `.res.json` reply.

@@ -34,6 +34,17 @@ export type SmokeStep =
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
   | { do: "lowPower"; on: boolean }
+  /** Checks a file (or glob) on disk; the Node runner does the work. */
+  | { do: "file"; path: string; equals?: string; missing?: boolean; timeout?: number }
+  /** Runs git and checks its trimmed output; the Node runner does the work. */
+  | {
+      do: "git";
+      args: string[];
+      cwd?: string;
+      expect?: string;
+      expectNot?: string;
+      timeout?: number;
+    }
   | { do: "snapshot"; name: string }
   | { do: "wait"; ms: number }
   | { do: "mark"; name: string }

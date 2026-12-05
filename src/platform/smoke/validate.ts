@@ -13,6 +13,8 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "type",
   "press",
   "lowPower",
+  "file",
+  "git",
   "snapshot",
   "wait",
   "mark",
@@ -42,6 +44,8 @@ const FORBIDDEN_MEASURE_ACTIONS = new Set([
   "waitFor",
   "expect",
   "expectNot",
+  "file",
+  "git",
 ]);
 
 const DEFAULT_SCRIPT_TIMEOUT_MS = 120_000;
@@ -175,6 +179,10 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
   }
 }
 
+function fail(index: number, message: string): never {
+  throw new Error(`step ${index}: ${message}`);
+}
+
 function parseStep(raw: unknown, index: number): SmokeStep {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`step ${index}: must be an object`);
@@ -216,6 +224,50 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       };
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "file": {
+      const missing = optionalBoolean(record.missing, "missing", index);
+      const equals =
+        record.equals === undefined
+          ? undefined
+          : typeof record.equals === "string"
+            ? record.equals
+            : fail(index, "equals must be a string");
+      if (!missing && equals === undefined) {
+        return fail(index, "file needs equals or missing: true");
+      }
+      if (missing && equals !== undefined) {
+        return fail(index, "file cannot have both equals and missing");
+      }
+      return {
+        do: "file",
+        path: requireString(record.path, "path", index),
+        equals,
+        missing,
+        timeout: optionalTimeout(record.timeout, index),
+      };
+    }
+    case "git": {
+      if (
+        !Array.isArray(record.args) ||
+        record.args.length === 0 ||
+        !record.args.every((arg) => typeof arg === "string")
+      ) {
+        return fail(index, "args must be a non-empty array of strings");
+      }
+      const expect = optionalString(record.expect, "expect", index);
+      const expectNot = optionalString(record.expectNot, "expectNot", index);
+      if (expect === undefined && expectNot === undefined) {
+        return fail(index, "git needs expect or expectNot");
+      }
+      return {
+        do: "git",
+        args: record.args as string[],
+        cwd: optionalString(record.cwd, "cwd", index),
+        expect,
+        expectNot,
+        timeout: optionalTimeout(record.timeout, index),
+      };
+    }
     case "snapshot":
       return {
         do: "snapshot",

@@ -329,6 +329,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             smoke::smoke_config,
             smoke::smoke_snapshot,
+            smoke::smoke_read,
             smoke::smoke_write,
             smoke::smoke_exit,
             smoke::smoke_rss,
