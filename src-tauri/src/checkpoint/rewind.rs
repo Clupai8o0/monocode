@@ -3,6 +3,9 @@ use super::history::*;
 use super::turn::resolve_turn_path;
 use super::*;
 
+mod attributes;
+use attributes::RestoreAttributes;
+
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RewindResult {
@@ -18,6 +21,12 @@ struct UndoPoint {
     repo: String,
     head: Option<String>,
     snapshot: String,
+    #[serde(default)]
+    head_moved: bool,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    index_tree: Option<String>,
 }
 
 struct RestoreFile {
@@ -62,6 +71,7 @@ impl CheckpointStore {
             saved.turn.before.as_deref().unwrap(),
             saved.turn.head.as_deref(),
             move_head,
+            None,
         )
     }
 
@@ -80,12 +90,15 @@ impl CheckpointStore {
                 .join(format!("{undo_id}.json")),
         )?;
         let root = self.rewind_root(session_id, cwd, &saved.cwd)?;
+        let move_head =
+            saved.head_moved && saved.branch.is_some() && saved.branch == current_branch(&root);
         self.restore_with_undo(
             session_id,
             &root,
             &saved.snapshot,
             saved.head.as_deref(),
-            true,
+            move_head,
+            saved.index_tree.as_deref(),
         )
     }
 
@@ -114,16 +127,41 @@ impl CheckpointStore {
         target: &str,
         head: Option<&str>,
         move_head: bool,
+        restore_index: Option<&str>,
     ) -> Result<RewindResult, String> {
         let undo_id = uuid::Uuid::new_v4().to_string();
         let reference = format!("refs/monocode/rewinds/{session_id}/{undo_id}");
         let current_head = current_head(root);
+        let branch = current_branch(root);
+        let head_moved = move_head
+            && head.is_some()
+            && head != current_head.as_deref()
+            && branch
+                .as_deref()
+                .is_some_and(|branch| branch.starts_with("mc/"));
+        let index_tree = String::from_utf8(run_git(root, &["write-tree"]).map_err(|error| {
+            format!(
+                "Cannot save staged changes for Undo; resolve any unmerged files first: {error}"
+            )
+        })?)
+        .map_err(|e| e.to_string())?
+        .trim()
+        .to_string();
+        // A staged-only blob may be absent from HEAD and the workspace snapshot.
+        // Pin its tree too, so garbage collection cannot discard Undo's index.
+        run_git(
+            root,
+            &["update-ref", &format!("{reference}-index"), &index_tree],
+        )?;
         let snapshot = capture_workspace(root, &reference)?;
         let point = UndoPoint {
             cwd: path_to_js(root),
             repo: path_to_js(&repository_root(root)?),
             head: current_head.clone(),
             snapshot,
+            head_moved,
+            branch,
+            index_tree: Some(index_tree),
         };
         // Persist before any file or branch mutation, including on preflight failure.
         write_json(
@@ -136,13 +174,6 @@ impl CheckpointStore {
         let stage = RestoreStage::new()?;
         let plan = restore_plan(root, &point.snapshot, target, &stage.0)?;
         preflight(root, &plan)?;
-        let branch = run_git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .ok()
-            .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string());
-        let head_moved = move_head
-            && head.is_some()
-            && head != current_head.as_deref()
-            && branch.is_some_and(|branch| branch.starts_with("mc/"));
         check_ignored_restores(
             root,
             target,
@@ -162,6 +193,11 @@ impl CheckpointStore {
         apply_plan(root, &plan).map_err(|error| {
             format!("Could not finish rewinding: {error}. The undo point is {undo_id}.")
         })?;
+        if let Some(tree) = restore_index {
+            run_git(root, &["read-tree", tree]).map_err(|error| {
+                format!("Could not restore staged changes: {error}. The undo point is {undo_id}.")
+            })?;
+        }
         // This only refreshes cached stat info. Dirty entries return a nonzero exit code.
         let _ = run_git(root, &["update-index", "-q", "--refresh"]);
         Ok(RewindResult {
@@ -222,6 +258,12 @@ fn current_head(root: &Path) -> Option<String> {
         .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
+fn current_branch(root: &Path) -> Option<String> {
+    run_git(root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
 fn restore_plan(
     root: &Path,
     current: &str,
@@ -246,6 +288,9 @@ fn restore_plan(
     )?;
     let mut records = raw.split(|byte| *byte == 0).filter(|row| !row.is_empty());
     let mut plan = Vec::new();
+    let repo = repository_root(root)?;
+    let prefix = root.strip_prefix(&repo).map_err(|e| e.to_string())?;
+    let attributes = RestoreAttributes::new(root, current, target, stage)?;
     while let Some(header) = records.next() {
         let relative = std::str::from_utf8(records.next().ok_or("Invalid rewind path.")?)
             .map_err(|e| e.to_string())?;
@@ -267,8 +312,20 @@ fn restore_plan(
         }
         let mode = (fields[1] != "000000").then(|| fields[1].to_string());
         let source = stage.join(format!("blob-{}", plan.len()));
-        if mode.is_some() {
-            stage_blob(root, fields[3], &source)?;
+        if let Some(mode) = &mode {
+            let file = std::fs::File::create(&source).map_err(|e| e.to_string())?;
+            let filter_path = format!("--path={}", path_to_js(&prefix.join(&relative)));
+            let args = if mode == "120000" {
+                vec!["cat-file", "blob", fields[3]]
+            } else {
+                vec!["cat-file", "--filters", &filter_path, fields[3]]
+            };
+            let mut command = if mode == "120000" {
+                git_command(root, &args)
+            } else {
+                attributes.command(&args)
+            };
+            checked_output(command.stdout(file))?;
         }
         plan.push(RestoreFile {
             relative,
@@ -279,12 +336,6 @@ fn restore_plan(
     }
     plan.sort_by(|a, b| a.relative.cmp(&b.relative));
     Ok(plan)
-}
-
-fn stage_blob(root: &Path, oid: &str, path: &Path) -> Result<(), String> {
-    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
-    checked_output(git_command(root, &["cat-file", "blob", oid]).stdout(file))?;
-    Ok(())
 }
 
 /// A restored path must remain visible to the next snapshot, otherwise Undo
