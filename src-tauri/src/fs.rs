@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
@@ -5927,6 +5928,23 @@ fn safe_attachment_name(name: &str) -> String {
     }
 }
 
+/// Editor text with its version: the SHA-256 of the file's bytes.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionedText {
+    pub content: String,
+    pub version: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedText {
+    pub version: String,
+}
+
+static TEXT_FILE_SAVE_LOCK: Mutex<()> = Mutex::new(());
+
 /// Read a reasonably sized UTF-8 file for the editor.
 #[tauri::command]
 pub async fn read_text_file(path: String) -> Result<String, String> {
@@ -5936,23 +5954,53 @@ pub async fn read_text_file(path: String) -> Result<String, String> {
 }
 
 fn read_text_file_sync(path: &str) -> Result<String, String> {
+    read_text_file_versioned_sync(path).map(|text| text.content)
+}
+
+#[tauri::command]
+pub async fn read_text_file_versioned(path: String) -> Result<VersionedText, String> {
+    tauri::async_runtime::spawn_blocking(move || read_text_file_versioned_sync(&path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn text_file_version(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn text_file_read_size_error(size: u64) -> String {
+    format!(
+        "File is too large to edit ({:.1} MB; maximum {} MB).",
+        size as f64 / (1024.0 * 1024.0),
+        MAX_TEXT_FILE_BYTES / 1024 / 1024
+    )
+}
+
+fn read_text_file_versioned_sync(path: &str) -> Result<VersionedText, String> {
     let path = expand_home(path);
     let meta = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !meta.is_file() {
         return Err("Not a file".into());
     }
     if meta.len() > MAX_TEXT_FILE_BYTES {
-        return Err(format!(
-            "File is too large to edit (maximum {} MB).",
-            MAX_TEXT_FILE_BYTES / 1024 / 1024
-        ));
+        return Err(text_file_read_size_error(meta.len()));
     }
 
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let size = bytes.len() as u64;
+    if size > MAX_TEXT_FILE_BYTES {
+        return Err(text_file_read_size_error(size));
+    }
     if bytes.contains(&0) {
         return Err("Binary files cannot be edited.".into());
     }
-    String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8.".into())
+    let version = text_file_version(&bytes);
+    let content = String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8.".to_string())?;
+    Ok(VersionedText {
+        content,
+        version,
+        size,
+    })
 }
 
 /// A path a paired phone named under a project's working copy, refused when it
@@ -6001,6 +6049,30 @@ pub async fn write_text_file(path: String, content: String) -> Result<(), String
 }
 
 fn write_text_file_sync(path: &str, content: &str) -> Result<(), String> {
+    write_text_file_checked_sync(path, content, None).map(|_| ())
+}
+
+#[tauri::command]
+pub async fn write_text_file_checked(
+    path: String,
+    content: String,
+    expected_version: Option<String>,
+) -> Result<SavedText, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        write_text_file_checked_sync(&path, &content, expected_version.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn write_text_file_checked_sync(
+    path: &str,
+    content: &str,
+    expected_version: Option<&str>,
+) -> Result<SavedText, String> {
+    let _save = TEXT_FILE_SAVE_LOCK
+        .lock()
+        .map_err(|_| "Text file save lock is poisoned.".to_string())?;
     if content.len() as u64 > MAX_TEXT_FILE_BYTES {
         return Err(format!(
             "File is too large to save (maximum {} MB).",
@@ -6010,14 +6082,61 @@ fn write_text_file_sync(path: &str, content: &str) -> Result<(), String> {
 
     let requested = expand_home(path);
     let destination = if requested.exists() {
-        std::fs::canonicalize(&requested).map_err(|e| format!("{}: {e}", requested.display()))?
+        std::fs::canonicalize(&requested).map_err(|error| {
+            if expected_version.is_some() && error.kind() == ErrorKind::NotFound {
+                "CONFLICT:deleted".to_string()
+            } else {
+                format!("{}: {error}", requested.display())
+            }
+        })?
     } else {
         requested
     };
+    if let Some(expected) = expected_version {
+        let conflict_error = |error: std::io::Error| {
+            if error.kind() == ErrorKind::NotFound {
+                "CONFLICT:deleted".to_string()
+            } else {
+                format!("{}: {error}", destination.display())
+            }
+        };
+        let meta = std::fs::metadata(&destination).map_err(conflict_error)?;
+        if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
+            return Err("CONFLICT:changed".into());
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        // A file can become a FIFO between metadata and open. Never block all
+        // saves waiting for a writer to that replacement.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = options.open(&destination).map_err(conflict_error)?;
+        let meta = file.metadata().map_err(conflict_error)?;
+        if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
+            return Err("CONFLICT:changed".into());
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_TEXT_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(conflict_error)?;
+        if bytes.len() as u64 > MAX_TEXT_FILE_BYTES || text_file_version(&bytes) != expected {
+            return Err("CONFLICT:changed".into());
+        }
+    }
     if destination.is_dir() {
         return Err("Cannot save text to a directory.".into());
     }
 
+    atomic_write_text_file(&destination, content)?;
+    Ok(SavedText {
+        version: text_file_version(content.as_bytes()),
+    })
+}
+
+fn atomic_write_text_file(destination: &Path, content: &str) -> Result<(), String> {
     let parent = destination
         .parent()
         .ok_or_else(|| "File has no parent directory.".to_string())?;
@@ -6056,12 +6175,12 @@ fn write_text_file_sync(path: &str, content: &str) -> Result<(), String> {
         file.write_all(content.as_bytes())
             .map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
-        if let Ok(meta) = std::fs::metadata(&destination) {
+        if let Ok(meta) = std::fs::metadata(destination) {
             std::fs::set_permissions(&temporary_path, meta.permissions())
                 .map_err(|e| e.to_string())?;
         }
         drop(file);
-        std::fs::rename(&temporary_path, &destination).map_err(|e| e.to_string())?;
+        std::fs::rename(&temporary_path, destination).map_err(|e| e.to_string())?;
         if let Ok(dir) = std::fs::File::open(parent) {
             let _ = dir.sync_all();
         }
@@ -6732,6 +6851,241 @@ mod tests {
         assert_eq!(
             resolve_project_location_sync(&path_to_js(&missing), None).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn editor_too_large_read_reports_actual_size() {
+        let dir = tmp("editor-too-large");
+        let path = dir.0.join("large.txt");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len((9.4 * 1024.0 * 1024.0) as u64).unwrap();
+        assert_eq!(
+            read_text_file_sync(&path.to_string_lossy()).unwrap_err(),
+            "File is too large to edit (9.4 MB; maximum 8 MB)."
+        );
+        assert_eq!(
+            read_text_file_versioned_sync(&path.to_string_lossy()).unwrap_err(),
+            "File is too large to edit (9.4 MB; maximum 8 MB)."
+        );
+    }
+
+    #[test]
+    fn editor_checked_save_matches_version_and_round_trips_crlf() {
+        let dir = tmp("editor-versioned");
+        let path = dir.0.join("text.txt");
+        std::fs::write(&path, "abc").unwrap();
+        let path = path.to_string_lossy();
+        let text = read_text_file_versioned_sync(&path).unwrap();
+        assert_eq!(text.content, "abc");
+        assert_eq!(text.size, 3);
+        assert_eq!(
+            text.version,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let saved =
+            write_text_file_checked_sync(&path, &text.content, Some(&text.version)).unwrap();
+        assert_eq!(text.version, saved.version);
+
+        let content = "first\r\nsecond: é\r\n";
+        let saved = write_text_file_checked_sync(&path, content, Some(&saved.version)).unwrap();
+        let reread = read_text_file_versioned_sync(&path).unwrap();
+        assert_eq!(std::fs::read(path.as_ref()).unwrap(), content.as_bytes());
+        assert_eq!(reread.version, saved.version);
+        assert_eq!(reread.content, content);
+        assert_eq!(reread.size, content.len() as u64);
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn editor_checked_save_refuses_external_change_and_deletion() {
+        let dir = tmp("editor-conflicts");
+        let file = dir.0.join("text.txt");
+        std::fs::write(&file, "old").unwrap();
+        let path = file.to_string_lossy();
+        let text = read_text_file_versioned_sync(&path).unwrap();
+        std::fs::write(&file, "outside change").unwrap();
+        assert_eq!(
+            write_text_file_checked_sync(&path, "mine", Some(&text.version)).unwrap_err(),
+            "CONFLICT:changed"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"outside change");
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(
+            write_text_file_checked_sync(&path, "mine", Some(&text.version)).unwrap_err(),
+            "CONFLICT:deleted"
+        );
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn editor_keep_mine_overwrites_or_recreates_and_enforces_size_limit() {
+        let dir = tmp("editor-keep-mine");
+        let file = dir.0.join("text.txt");
+        let path = file.to_string_lossy();
+        for content in ["created", "overwritten"] {
+            let saved = write_text_file_checked_sync(&path, content, None).unwrap();
+            assert_eq!(
+                read_text_file_versioned_sync(&path).unwrap().version,
+                saved.version
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), content.as_bytes());
+        }
+        let too_large = "x".repeat(MAX_TEXT_FILE_BYTES as usize + 1);
+        assert_eq!(
+            write_text_file_checked_sync(&path, &too_large, None).unwrap_err(),
+            "File is too large to save (maximum 8 MB)."
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"overwritten");
+    }
+
+    #[test]
+    fn editor_checked_save_refuses_oversized_and_directory_replacements() {
+        let dir = tmp("editor-replaced-type");
+        let file = dir.0.join("text.txt");
+        let path = file.to_string_lossy();
+        std::fs::write(&file, "old").unwrap();
+        let version = read_text_file_versioned_sync(&path).unwrap().version;
+        std::fs::File::create(&file)
+            .unwrap()
+            .set_len(MAX_TEXT_FILE_BYTES + 1)
+            .unwrap();
+        assert_eq!(
+            write_text_file_checked_sync(&path, "mine", Some(&version)).unwrap_err(),
+            "CONFLICT:changed"
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().len(),
+            MAX_TEXT_FILE_BYTES + 1
+        );
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(
+            write_text_file_checked_sync(&path, "mine", Some(&version)).unwrap_err(),
+            "CONFLICT:changed"
+        );
+        assert!(file.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_checked_save_does_not_block_on_a_fifo_replacement() {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let dir = tmp("editor-replaced-fifo");
+        let file = dir.0.join("text.txt");
+        let path = file.to_string_lossy().into_owned();
+        let fifo_path = std::ffi::CString::new(path.as_bytes()).unwrap();
+        // SAFETY: fifo_path is a live NUL-terminated path; mkfifo retains no pointer.
+        assert_eq!(unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) }, 0);
+        let (sender, receiver) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            sender
+                .send(write_text_file_checked_sync(
+                    &path,
+                    "mine",
+                    Some("old-version"),
+                ))
+                .unwrap();
+        });
+        let result = receiver.recv_timeout(Duration::from_secs(2));
+        // Unblock an implementation that wrongly opens the FIFO, even on failure.
+        if let Ok(mut writer) = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&file)
+        {
+            writer.write_all(b"outside").unwrap();
+        }
+        worker.join().unwrap();
+        assert_eq!(
+            result.expect("checked save blocked on a FIFO").unwrap_err(),
+            "CONFLICT:changed"
+        );
+    }
+
+    #[test]
+    fn editor_versioned_reads_preserve_validation_messages() {
+        let dir = tmp("editor-read-errors");
+        let file = dir.0.join("text.txt");
+        assert_eq!(
+            read_text_file_versioned_sync(&dir.0.to_string_lossy()).unwrap_err(),
+            "Not a file"
+        );
+        for (bytes, message) in [
+            (vec![b'a', 0], "Binary files cannot be edited."),
+            (vec![0xff], "File is not valid UTF-8."),
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(
+                read_text_file_versioned_sync(&file.to_string_lossy()).unwrap_err(),
+                message
+            );
+            assert_eq!(
+                read_text_file_sync(&file.to_string_lossy()).unwrap_err(),
+                message
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_checked_save_preserves_permissions_and_symlink_destination() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tmp("editor-save-permissions");
+        let file = dir.0.join("text.txt");
+        let link = dir.0.join("link.txt");
+        std::fs::write(&file, "old\r\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&file, &link).unwrap();
+        let path = link.to_string_lossy();
+        let version = read_text_file_versioned_sync(&path).unwrap().version;
+        write_text_file_checked_sync(&path, "new\r\n", Some(&version)).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read(&file).unwrap(), b"new\r\n");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        write_text_file_sync(&path, "legacy\r\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"legacy\r\n");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+    }
+
+    #[test]
+    fn editor_concurrent_checked_saves_allow_only_one_matching_version() {
+        let dir = tmp("editor-concurrent");
+        let file = dir.0.join("text.txt");
+        std::fs::write(&file, "old").unwrap();
+        let path = file.to_string_lossy().into_owned();
+        let version = read_text_file_versioned_sync(&path).unwrap().version;
+        let barrier = std::sync::Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                write_text_file_checked_sync(&path, "first", Some(&version))
+            });
+            let second = scope.spawn(|| {
+                barrier.wait();
+                write_text_file_checked_sync(&path, "second", Some(&version))
+            });
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        let error = results
+            .iter()
+            .find_map(|result| result.as_ref().err())
+            .unwrap();
+        assert_eq!(error, "CONFLICT:changed");
+        let saved = results.into_iter().find_map(Result::ok).unwrap();
+        assert_eq!(
+            read_text_file_versioned_sync(&path).unwrap().version,
+            saved.version
         );
     }
 
