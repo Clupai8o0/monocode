@@ -1,0 +1,166 @@
+{
+  "name": "rewind-quit-b",
+  "timeoutMs": 120000,
+  "project": {
+    "from": "rewind-quit-a"
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "turn-three",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[data-rewind-code]",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened"
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 2
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-confirm] button[data-confirm]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Code rewound to before message 3",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "equals": "bee",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 1
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-confirm] button[data-confirm]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Code rewound to before message 2",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 0
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-confirm] button[data-confirm]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Code rewound to before message 1",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "one\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-bar] button[data-undo]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-rewind-bar]",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-after-undo"
+    }
+  ]
+}

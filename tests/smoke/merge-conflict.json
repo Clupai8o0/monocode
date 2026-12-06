@@ -1,0 +1,151 @@
+{
+  "name": "merge-conflict",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "keep.txt": "keep\n"
+    },
+    "ignore": [
+      "*.log"
+    ]
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=keep.txt text=\"changed\"]] turn-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on keep.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "git",
+      "args": [
+        "rm",
+        "-q",
+        "keep.txt"
+      ],
+      "cwd": "{{project}}",
+      "expectNot": "fatal"
+    },
+    {
+      "do": "git",
+      "args": [
+        "-c",
+        "user.name=Smoke",
+        "-c",
+        "user.email=smoke@local",
+        "commit",
+        "-qm",
+        "main drops keep"
+      ],
+      "cwd": "{{project}}",
+      "expectNot": "fatal"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-merge-work]",
+      "timeout": 10000
+    },
+    {
+      "do": "click",
+      "selector": "[data-merge-back] button"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-merge-conflict]",
+      "timeout": 10000
+    },
+    {
+      "do": "expect",
+      "in": "[data-merge-conflict]",
+      "text": "keep.txt"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-conflict"
+    },
+    {
+      "do": "git",
+      "args": [
+        "log",
+        "-1",
+        "--format=%s"
+      ],
+      "cwd": "{{project}}",
+      "expect": "main drops keep"
+    },
+    {
+      "do": "git",
+      "args": [
+        "status",
+        "--porcelain"
+      ],
+      "cwd": "{{project}}",
+      "expectNot": ".txt"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/keep.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "changed",
+      "timeout": 3000
+    },
+    {
+      "do": "git",
+      "args": [
+        "worktree",
+        "list"
+      ],
+      "cwd": "{{project}}",
+      "expect": "mc/"
+    }
+  ]
+}

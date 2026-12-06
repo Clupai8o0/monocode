@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
@@ -39,6 +40,8 @@ const names = new Set([
   "long",
   "tool",
   "edit",
+  "shell-write",
+  "shell-rm",
   "approval",
   "question",
   "slow-start",
@@ -88,7 +91,21 @@ export function abortable(promise, signal) {
   });
 }
 
+// Title and branch-name prompts quote the user's message and say "Do not call
+// tools." A real agent obeys, so file-writing scenarios must not run there:
+// they would change the worktree before the turn's before snapshot.
+const WRITING = new Set(["edit", "shell-write", "shell-rm"]);
+const NO_TOOLS = "Do not call tools.";
+
 export function scenarioFor(text = "") {
+  const parsed = parseScenario(text);
+  if (WRITING.has(parsed.name) && text.includes(NO_TOOLS)) {
+    return parseScenario("[[fake:reply]]");
+  }
+  return parsed;
+}
+
+function parseScenario(text) {
   const match = text.match(token);
   const source = match?.[1] ?? process.env.FAKE_AGENT_SCENARIO ?? "reply";
   const body = source.match(token)?.[1] ?? source;
@@ -121,6 +138,8 @@ export function scenarioFor(text = "") {
     name,
     secs,
     path: options.path ?? "fake-agent.txt",
+    text: (options.text ?? "Written by shell.\n").replace(/\\n/g, "\n"),
+    mode: options.mode,
     // ask=always: request approval even in full access, like a real
     // agent asking for an explicit escalation.
     askAlways: options.ask === "always",
@@ -261,6 +280,43 @@ export class Transcript {
   }
 }
 
+/** Single-quote a string for /bin/sh. */
+export function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
+export function shellWriteCommand(path, text, mode) {
+  if (mode !== undefined && !/^[0-7]{3,4}$/.test(mode)) {
+    throw new Error("mode must be octal like 755");
+  }
+  const format = text
+    .replace(/\\/g, "\\\\")
+    .replace(/%/g, "%%")
+    .replace(/\n/g, "\\n");
+  const dir = dirname(path);
+  const prefix = dir === "." ? "" : `mkdir -p ${shellQuote(dir)} && `;
+  const write = `${prefix}printf ${shellQuote(format)} > ${shellQuote(path)}`;
+  return mode ? `${write} && chmod ${mode} ${shellQuote(path)}` : write;
+}
+
+export function shellRmCommand(path) {
+  return `rm -f ${shellQuote(path)}`;
+}
+
+/** Really runs the command in a child shell, cwd = the agent's cwd. */
+export function runShell(command) {
+  const done = spawnSync("/bin/sh", ["-c", command], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+  });
+  if (done.status !== 0) {
+    throw new Error(
+      `shell command failed (${done.status}): ${done.stderr || command}`,
+    );
+  }
+  return done.stdout;
+}
+
 export function editFile(path) {
   // This is the only scenario that writes outside the transcript/log store.
   const file = resolve(process.cwd(), path);
@@ -317,6 +373,13 @@ export async function play(scenario, driver) {
   } else if (name === "edit") {
     await driver.edit(path);
     await driver.say(`Wrote ${path}. ${driver.describe()}\n`);
+  } else if (name === "shell-write" || name === "shell-rm") {
+    const command =
+      name === "shell-rm"
+        ? shellRmCommand(path)
+        : shellWriteCommand(path, scenario.text, scenario.mode);
+    await driver.shellEdit(command);
+    await driver.say(`Ran shell on ${path}. ${driver.describe()}\n`);
   } else if (name === "approval") {
     const allowed =
       (!scenario.askAlways && driver.fullAccess()) ||

@@ -17,6 +17,8 @@ use crate::fs::{
 
 const MAX_SNAPSHOT_FILES: usize = 500;
 
+mod history;
+mod rewind;
 mod turn;
 
 #[derive(Clone)]
@@ -292,6 +294,7 @@ impl CheckpointStore {
     }
 
     fn forget(&self, session_id: &str) -> Result<(), String> {
+        self.forget_rewinds(session_id)?;
         self.forget_turns(session_id)?;
         let dir = self.session_dir(session_id);
         if dir.exists() {
@@ -627,6 +630,86 @@ pub async fn session_checkpoint_finish_turn(
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         store.exclusive(|store| store.finish_turn(&session_id, &cwd, &turn_id))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn session_checkpoint_turns(
+    store: State<'_, CheckpointStore>,
+    session_id: String,
+) -> Result<Vec<history::TurnSummary>, String> {
+    validate_id(&session_id, "session")?;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.exclusive(|store| store.turns(&session_id)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn session_checkpoint_turn_diff(
+    store: State<'_, CheckpointStore>,
+    session_id: String,
+    turn_id: String,
+) -> Result<CheckpointStatus, String> {
+    validate_id(&session_id, "session")?;
+    validate_id(&turn_id, "turn")?;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.exclusive(|store| store.history_diff(&session_id, &turn_id))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn session_checkpoint_turn_file_diff(
+    store: State<'_, CheckpointStore>,
+    session_id: String,
+    turn_id: String,
+    relative: String,
+) -> Result<CheckpointFileDiff, String> {
+    validate_id(&session_id, "session")?;
+    validate_id(&turn_id, "turn")?;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.exclusive(|store| store.history_file_diff(&session_id, &turn_id, &relative))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn session_checkpoint_rewind(
+    store: State<'_, CheckpointStore>,
+    session_id: String,
+    cwd: String,
+    turn_id: String,
+    move_head: bool,
+) -> Result<rewind::RewindResult, String> {
+    validate_id(&session_id, "session")?;
+    validate_id(&turn_id, "turn")?;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.exclusive(|store| store.rewind(&session_id, &cwd, &turn_id, move_head))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn session_checkpoint_rewind_undo(
+    store: State<'_, CheckpointStore>,
+    session_id: String,
+    cwd: String,
+    undo_id: String,
+) -> Result<rewind::RewindResult, String> {
+    validate_id(&session_id, "session")?;
+    validate_id(&undo_id, "undo")?;
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        store.exclusive(|store| store.rewind_undo(&session_id, &cwd, &undo_id))
     })
     .await
     .map_err(|e| e.to_string())?

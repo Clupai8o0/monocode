@@ -1,0 +1,75 @@
+{
+  "name": "no-git-in-place",
+  "timeoutMs": 180000,
+  "project": {
+    "git": false,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] turn-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[data-rewind-code]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-in-place"
+    }
+  ]
+}

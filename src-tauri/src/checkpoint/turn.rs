@@ -1,61 +1,16 @@
 //! Git-backed recordings of workspace changes during a turn. These snapshots
 //! record what changed. Shared reviews require successful edit evidence for
 //! each displayed file, without inferring which process owns individual lines.
+use super::history::*;
 use super::*;
-use std::io::Write;
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RecordedTurn {
-    id: String,
-    before: Option<String>,
-    after: Option<String>,
-    head: Option<String>,
-    shared: bool,
-    error: Option<String>,
-    #[serde(default)]
-    dismissed: BTreeSet<String>,
-    /// Files reported by this session's successful structured edit tools.
-    /// Older shared snapshots have no attribution evidence and stay out of the card.
-    #[serde(default)]
-    edited: BTreeSet<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct TurnReview {
-    cwd: String,
-    repo: String,
-    active: Option<RecordedTurn>,
-    latest: Option<RecordedTurn>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct SavedTurn {
-    cwd: String,
-    repo: String,
-    turn: RecordedTurn,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct Blob {
-    mode: String,
-    oid: String,
-}
-
-struct Change {
-    relative: String,
-    before: Option<Blob>,
-    after: Option<Blob>,
-    status: String,
-    additions: i64,
-    deletions: i64,
-}
-
 impl CheckpointStore {
     pub(super) fn begin_turn(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
+        validate_id(session_id, "session")?;
+        validate_id(id, "turn")?;
         let root = std::fs::canonicalize(project_root(cwd)?).map_err(|e| e.to_string())?;
         let discovered = run_git(&root, &["rev-parse", "--show-toplevel"]);
         if let Err(error) = &discovered {
@@ -89,13 +44,14 @@ impl CheckpointStore {
             id: id.into(),
             before: pending.as_ref().and_then(|turn| turn.before.clone()),
             after: None,
-            head: if let Some(pending) = &pending {
-                pending.head.clone()
-            } else {
-                run_git(&root, &["rev-parse", "--verify", "HEAD"])
-                    .ok()
-                    .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string())
-            },
+            // A continued turn rewinds to the interrupted turn's finished state,
+            // including any commits it made before the app reloaded.
+            head: run_git(&root, &["rev-parse", "--verify", "HEAD"])
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string()),
+            continued_from: pending.as_ref().map(|turn| turn.id.clone()),
+            started_at: Some(unix_ms()?),
+            finished_at: None,
             shared: pending.as_ref().is_some_and(|turn| turn.shared),
             error: None,
             dismissed: BTreeSet::new(),
@@ -143,6 +99,8 @@ impl CheckpointStore {
     }
 
     pub(super) fn finish_turn(&self, session_id: &str, cwd: &str, id: &str) -> Result<(), String> {
+        validate_id(session_id, "session")?;
+        validate_id(id, "turn")?;
         let dir = self.session_dir(session_id);
         let Some(mut review) = self.matching_turn_review(session_id, cwd)? else {
             return Ok(());
@@ -156,6 +114,7 @@ impl CheckpointStore {
                 Err(error) => turn.error = Some(error),
             }
         }
+        turn.finished_at = Some(unix_ms()?);
         let error = turn.error.clone();
         write_json(
             &dir.join("turns").join(format!("{id}.json")),
@@ -163,6 +122,7 @@ impl CheckpointStore {
                 cwd: review.cwd.clone(),
                 repo: review.repo.clone(),
                 turn: turn.clone(),
+                stats: None,
             },
         )?;
         review.latest = Some(turn);
@@ -288,6 +248,7 @@ impl CheckpointStore {
                         cwd: review.cwd.clone(),
                         repo: review.repo.clone(),
                         turn: saved,
+                        stats: None,
                     },
                 )?;
             }
@@ -309,7 +270,7 @@ impl CheckpointStore {
         Ok((review.cwd == path_to_js(&root)).then_some(review))
     }
 
-    fn active_turns(
+    pub(super) fn active_turns(
         &self,
         root: &Path,
         except: &str,
@@ -565,7 +526,7 @@ fn turn_ref(session: &str, turn: &str, side: &str) -> String {
 
 // Git's NUL-delimited output already contains literal paths. Never trim them
 // or interpret rename notation: those characters can be part of a filename.
-fn resolve_turn_path(relative: &str) -> Result<String, String> {
+pub(super) fn resolve_turn_path(relative: &str) -> Result<String, String> {
     if relative.is_empty()
         || relative.contains('\0')
         || Path::new(relative).is_absolute()
@@ -593,214 +554,6 @@ fn resolve_edit_path(workspace: &Path, root: &Path, path: &str) -> Result<String
         path_to_js(&path)
     };
     resolve_turn_path(&relative)
-}
-
-fn git_command(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new("git");
-    crate::hide_window_console(&mut command);
-    command
-        .args(["--no-pager", "-C"])
-        .arg(root)
-        .args(["-c", "core.fsmonitor=false"])
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .env("PATH", crate::harness::gui_search_path());
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-    ] {
-        command.env_remove(name);
-    }
-    command
-}
-
-fn checked_output(command: &mut Command) -> Result<Vec<u8>, String> {
-    let output = command.output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
-    }
-    Ok(output.stdout)
-}
-
-fn run_git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    checked_output(&mut git_command(root, args))
-}
-
-struct PrivateIndex(PathBuf);
-impl Drop for PrivateIndex {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-        let _ = std::fs::remove_file(self.0.with_extension("lock"));
-    }
-}
-
-/// Copies the repository's index to `index`. False when it can't be found or
-/// copied; the caller then builds the private index from HEAD alone.
-fn seed_private_index(root: &Path, index: &Path) -> bool {
-    let Ok(bytes) = run_git(root, &["rev-parse", "--git-path", "index"]) else {
-        return false;
-    };
-    let Ok(path) = String::from_utf8(bytes) else {
-        return false;
-    };
-    // Relative paths are relative to `root`, where Git ran.
-    std::fs::copy(root.join(path.trim_end_matches(['\r', '\n'])), index).is_ok()
-}
-
-/// True when the repository's index marks any file assume-unchanged
-/// (lowercase tag) or skip-worktree (`S`), or can't be read. A copied index
-/// keeps those marks, so `add -A` would record HEAD's bytes for such a file
-/// instead of what is on disk.
-fn index_hides_files(root: &Path) -> bool {
-    let Ok(listing) = run_git(root, &["ls-files", "-v", "-z"]) else {
-        return true;
-    };
-    listing
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| entry.first())
-        .any(|tag| tag.is_ascii_lowercase() || *tag == b'S')
-}
-
-fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
-    if run_git(root, &["config", "--bool", "core.sparseCheckout"])
-        .ok()
-        .is_some_and(|bytes| bytes.starts_with(b"true"))
-    {
-        return Err("Workspace checkpoints are unavailable for sparse checkouts".into());
-    }
-    let index = PrivateIndex(
-        std::env::temp_dir().join(format!("monocode-checkpoint-{}", uuid::Uuid::new_v4())),
-    );
-    let run = |args: &[&str]| {
-        checked_output(
-            git_command(root, args)
-                .env("GIT_INDEX_FILE", &index.0)
-                .env("GIT_AUTHOR_NAME", "MonoCode")
-                .env("GIT_AUTHOR_EMAIL", "checkpoint@monocode.local")
-                .env("GIT_COMMITTER_NAME", "MonoCode")
-                .env("GIT_COMMITTER_EMAIL", "checkpoint@monocode.local"),
-        )
-    };
-    if run_git(root, &["rev-parse", "--verify", "HEAD"]).is_ok() {
-        // Starting from the repository's own index keeps Git's file stats, so
-        // `add -A` hashes only changed files (about 20 ms instead of 400 ms on
-        // a mid-sized repo). `--reset` still makes the entries match HEAD.
-        // Files the user hid from Git take the slower path from HEAD alone.
-        let seeded = !index_hides_files(root)
-            && seed_private_index(root, &index.0)
-            && run(&["read-tree", "--reset", "HEAD"]).is_ok();
-        if !seeded {
-            let _ = std::fs::remove_file(&index.0);
-            run(&["read-tree", "HEAD"])?;
-        }
-    } else {
-        run(&["read-tree", "--empty"])?;
-    }
-    let durable = [
-        "-c",
-        "core.fsync=objects,reference",
-        "-c",
-        "core.fsyncMethod=fsync",
-    ];
-    run(&[durable.as_slice(), &["add", "-A", "--", "."]].concat())?;
-    let tree = String::from_utf8(run(&[durable.as_slice(), &["write-tree"]].concat())?)
-        .map_err(|e| e.to_string())?;
-    let commit = String::from_utf8(run(&[
-        durable.as_slice(),
-        &[
-            "commit-tree",
-            tree.trim(),
-            "-m",
-            "MonoCode workspace checkpoint",
-        ],
-    ]
-    .concat())?)
-    .map_err(|e| e.to_string())?;
-    run(&[
-        durable.as_slice(),
-        &["update-ref", reference, commit.trim()],
-    ]
-    .concat())?;
-    Ok(commit.trim().to_string())
-}
-
-fn changes(root: &Path, turn: &RecordedTurn) -> Result<Vec<Change>, String> {
-    let before = turn.before.as_deref().ok_or("Missing turn baseline")?;
-    let after = turn.after.as_deref().ok_or("Missing turn result")?;
-    let args = [
-        "diff",
-        "--relative",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-renames",
-        "--no-abbrev",
-        "-z",
-    ];
-    let raw = run_git(
-        root,
-        &[args.as_slice(), &["--raw", before, after, "--", "."]].concat(),
-    )?;
-    let numstat = run_git(
-        root,
-        &[args.as_slice(), &["--numstat", before, after, "--", "."]].concat(),
-    )?;
-    let mut stats = BTreeMap::new();
-    for row in numstat
-        .split(|byte| *byte == 0)
-        .filter(|row| !row.is_empty())
-    {
-        let mut fields = row.splitn(3, |byte| *byte == b'\t');
-        let additions = fields.next().ok_or("Invalid checkpoint line counts")?;
-        let deletions = fields.next().ok_or("Invalid checkpoint line counts")?;
-        let path = fields.next().ok_or("Invalid checkpoint path")?;
-        let count = |bytes: &[u8]| -> Result<i64, String> {
-            if bytes == b"-" {
-                return Ok(0);
-            }
-            String::from_utf8_lossy(bytes)
-                .parse()
-                .map_err(|_| "Invalid checkpoint line counts".into())
-        };
-        stats.insert(path.to_vec(), (count(additions)?, count(deletions)?));
-    }
-    let mut records = raw.split(|byte| *byte == 0).filter(|row| !row.is_empty());
-    let mut out = Vec::new();
-    while let Some(header) = records.next() {
-        let path = records.next().ok_or("Invalid checkpoint path")?;
-        let fields: Vec<_> = std::str::from_utf8(header)
-            .map_err(|e| e.to_string())?
-            .split_whitespace()
-            .collect();
-        if fields.len() != 5 || !fields[0].starts_with(':') {
-            return Err("Invalid checkpoint file status".into());
-        }
-        let blob = |mode: &str, oid: &str| {
-            (mode != "000000").then(|| Blob {
-                mode: mode.into(),
-                oid: oid.into(),
-            })
-        };
-        let (additions, deletions) = stats.remove(path).ok_or("Missing checkpoint line counts")?;
-        out.push(Change {
-            relative: String::from_utf8(path.to_vec()).map_err(|e| e.to_string())?,
-            before: blob(&fields[0][1..], fields[2]),
-            after: blob(fields[1], fields[3]),
-            status: match fields[4] {
-                "A" => "added",
-                "D" => "deleted",
-                _ => "modified",
-            }
-            .into(),
-            additions,
-            deletions,
-        });
-    }
-    out.sort_by(|a, b| a.relative.cmp(&b.relative));
-    Ok(out)
 }
 
 fn resolved_turn_paths(
@@ -895,58 +648,4 @@ fn restorable(root: &Path, change: &Change) -> bool {
         }
         _ => false,
     }
-}
-
-fn read_blob(root: &Path, blob: Option<&Blob>) -> Result<FileState, String> {
-    let Some(blob) = blob else {
-        return Ok(FileState::Missing);
-    };
-    if blob.mode == "160000" {
-        return Ok(FileState::Contents(
-            format!("Subproject commit {}\n", blob.oid).into_bytes(),
-        ));
-    }
-    let size = run_git(root, &["cat-file", "-s", &blob.oid])?;
-    let size: u64 = String::from_utf8_lossy(&size)
-        .trim()
-        .parse()
-        .map_err(|_| "Invalid checkpoint blob size")?;
-    if size > MAX_TEXT_FILE_BYTES {
-        return Ok(FileState::Skipped);
-    }
-    Ok(FileState::Contents(run_git(
-        root,
-        &["cat-file", "blob", &blob.oid],
-    )?))
-}
-
-fn read_review(dir: &Path) -> Result<Option<TurnReview>, String> {
-    match std::fs::read(dir.join("turn-review.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|e| e.to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
-    }
-}
-
-fn write_review(dir: &Path, review: &TurnReview) -> Result<(), String> {
-    write_json(&dir.join("turn-review.json"), review)
-}
-
-fn write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let parent = path.parent().ok_or("Invalid checkpoint metadata path")?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    file.sync_all().map_err(|e| e.to_string())?;
-    drop(file);
-    std::fs::rename(tmp, path).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    std::fs::File::open(parent)
-        .and_then(|dir| dir.sync_all())
-        .map_err(|e| e.to_string())?;
-    Ok(())
 }

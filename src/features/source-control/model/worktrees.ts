@@ -244,3 +244,30 @@ export type RemoveWorktree = (
   force: boolean,
   keepSessions?: boolean,
 ) => Promise<void | { sessionIds: string[]; projectCwd: string }>;
+
+/**
+ * The local branch a new chat worktree merges back into: the chosen base when
+ * it is a local branch name, the matching local branch for a remote-tracking
+ * base (`origin/develop` → `develop`), none for any other ref, else the branch
+ * the project folder has checked out.
+ */
+export async function mergeTargetFor(
+  cwd: string,
+  base: string | undefined,
+): Promise<string | undefined> {
+  if (base && base !== "HEAD") {
+    const remote = /^(?:origin|upstream)\/(.+)$/.exec(base);
+    if (remote) return remote[1];
+    // A tag or other ref has no branch to merge into.
+    if (base.startsWith("refs/")) return undefined;
+    return base;
+  }
+  const { worktrees } = await listWorktrees(cwd);
+  const key = pathKey(cwd);
+  const holder =
+    worktrees
+      .filter((tree) => isEqualOrInside(key, pathKey(tree.path)))
+      .sort((a, b) => b.path.length - a.path.length)[0] ??
+    worktrees.find((tree) => tree.isMain);
+  return holder?.branch ?? undefined;
+}

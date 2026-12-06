@@ -66,6 +66,7 @@ mod window_transfer;
 #[cfg(windows)]
 mod windows;
 mod worktree_lifecycle;
+mod worktree_merge;
 mod worktrees;
 
 // Phase 1 seam: spawn / kill harness children per MonoCode thread.
@@ -329,6 +330,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             smoke::smoke_config,
             smoke::smoke_snapshot,
+            smoke::smoke_read,
             smoke::smoke_write,
             smoke::smoke_exit,
             smoke::smoke_rss,
@@ -475,6 +477,8 @@ pub fn run() {
             worktrees::git_worktree_remove,
             worktrees::git_orchestration_worktree_remove,
             worktrees::git_orchestration_branch_remove,
+            worktree_merge::git_worktree_merge_status,
+            worktree_merge::git_worktree_merge_back,
             fs::create_path,
             fs::rename_path,
             fs::delete_path,
@@ -591,6 +595,11 @@ pub fn run() {
             checkpoint::session_checkpoint_ensure,
             checkpoint::session_checkpoint_begin_turn,
             checkpoint::session_checkpoint_finish_turn,
+            checkpoint::session_checkpoint_turns,
+            checkpoint::session_checkpoint_turn_diff,
+            checkpoint::session_checkpoint_turn_file_diff,
+            checkpoint::session_checkpoint_rewind,
+            checkpoint::session_checkpoint_rewind_undo,
             checkpoint::session_checkpoint_prepare,
             checkpoint::session_checkpoint_capture,
             checkpoint::session_checkpoint_status,

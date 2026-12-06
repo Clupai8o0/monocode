@@ -455,6 +455,10 @@ export function Composer({
     executionCwd,
     draftWorkspace && enabled && !busy,
   );
+  // Slot 3: an unset mode means the chat gets its own worktree on first send
+  // when the folder is a git checkout on a branch.
+  const effectiveWorkspaceMode: WorkspaceMode =
+    workspaceMode ?? (draftBranches?.current ? "worktree" : "current");
   const resolvedWorktreeBase =
     worktreeBase && worktreeBase !== "HEAD"
       ? worktreeBase
@@ -1647,7 +1651,7 @@ export function Composer({
     e.preventDefault();
     e.stopPropagation();
     const next =
-      (workspaceMode ?? "current") === "current" ? "worktree" : "current";
+      effectiveWorkspaceMode === "current" ? "worktree" : "current";
     if (next === "worktree" && !resolvedWorktreeBase) return;
     onWorkspaceModeChange(
       next,
@@ -1781,7 +1785,7 @@ export function Composer({
         <>
           <WorkspacePicker
             cwd={executionCwd}
-            mode={workspaceMode ?? "current"}
+            mode={effectiveWorkspaceMode}
             base={resolvedWorktreeBase}
             enabled={enabled && !busy}
             onModeChange={onWorkspaceModeChange}
@@ -1790,7 +1794,7 @@ export function Composer({
             onOpenSettings={onManageWorktrees}
             onClose={() => ref.current?.focus()}
           />
-          {(workspaceMode ?? "current") === "current" ? (
+          {effectiveWorkspaceMode === "current" ? (
             <BranchPicker
               cwd={executionCwd}
               branch={branch}

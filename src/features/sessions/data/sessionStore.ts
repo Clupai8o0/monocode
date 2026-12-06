@@ -29,6 +29,7 @@ import type {
   Block,
   BtwMessage,
   BtwThread,
+  CodeRewind,
   GeneratedImageMeta,
   HarnessId,
   HandoffMeta,
@@ -98,6 +99,7 @@ type SessionRecord = {
   contextUsed?: number | null;
   contextWindow?: number | null;
   usageTotals?: unknown;
+  worktreeMeta?: { mergeTarget?: string; codeRewind?: CodeRewind } | null;
   branch?: string | null;
   worktreeCwd?: string | null;
   worktreeRemoved?: boolean;
@@ -124,6 +126,7 @@ type SessionUpsertPayload = {
   contextUsed?: number;
   contextWindow?: number;
   usageTotals?: SessionUsageTotals;
+  worktreeMeta?: { mergeTarget?: string; codeRewind?: CodeRewind };
   branch?: string;
   worktreeCwd?: string;
   worktreeRemoved?: boolean;
@@ -183,6 +186,14 @@ function persistableMeta(
       ? { contextWindow: session.context.window }
       : {}),
     ...(session.usageTotals ? { usageTotals: session.usageTotals } : {}),
+    ...(session.mergeTarget || session.codeRewind
+      ? {
+          worktreeMeta: {
+            ...(session.mergeTarget ? { mergeTarget: session.mergeTarget } : {}),
+            ...(session.codeRewind ? { codeRewind: session.codeRewind } : {}),
+          },
+        }
+      : {}),
     ...(session.branch ? { branch: session.branch } : {}),
     ...(session.worktreeCwd ? { worktreeCwd: session.worktreeCwd } : {}),
     ...(session.worktreeRemoved ? { worktreeRemoved: true } : {}),
@@ -983,6 +994,13 @@ function sanitizeBlock(
   }
   if (block.role === "user" && typeof block.sentAt === "number")
     next.sentAt = block.sentAt;
+  if (
+    block.role === "user" &&
+    typeof block.checkpointTurnId === "string" &&
+    CHECKPOINT_ID_RE.test(block.checkpointTurnId)
+  ) {
+    next.checkpointTurnId = block.checkpointTurnId;
+  }
   const turnModel = sanitizeTurnModel(block.turnModel);
   if (block.role === "user" && turnModel) next.turnModel = turnModel;
   if (block.role === "user" && block.draft) next.draft = true;
@@ -1295,6 +1313,40 @@ function sanitizeTurnMetrics(value: unknown): TurnMetrics | undefined {
   return Object.keys(metrics).length > 0 ? metrics : undefined;
 }
 
+const CHECKPOINT_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
+
+function sanitizeMergeTarget(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value || /\s/.test(value)) {
+    return undefined;
+  }
+  return value.startsWith("-") ? undefined : value;
+}
+
+function sanitizeCodeRewind(value: unknown): CodeRewind | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  const rewind = value as Record<string, unknown>;
+  if (
+    typeof rewind.undoId !== "string" ||
+    !CHECKPOINT_ID_RE.test(rewind.undoId) ||
+    typeof rewind.messageNumber !== "number" ||
+    !Number.isInteger(rewind.messageNumber) ||
+    rewind.messageNumber < 1 ||
+    typeof rewind.files !== "number" ||
+    !Number.isInteger(rewind.files) ||
+    rewind.files < 0
+  ) {
+    return undefined;
+  }
+  return {
+    undoId: rewind.undoId,
+    messageNumber: rewind.messageNumber,
+    files: rewind.files,
+    ...(rewind.noteSent === true ? { noteSent: true } : {}),
+  };
+}
+
 function sanitizeUsageTotals(value: unknown): SessionUsageTotals | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
@@ -1517,7 +1569,7 @@ function normalizeSummary(summary: SessionSummary): SessionSummary {
   };
 }
 
-function recordToSession(record: SessionRecord): Session {
+export function recordToSession(record: SessionRecord): Session {
   const blocks = Array.isArray(record.blocks)
     ? record.blocks
         .map((block) => sanitizeBlock(block, { hydrate: true }))
@@ -1526,6 +1578,12 @@ function recordToSession(record: SessionRecord): Session {
   const linkedWorkItem = sanitizeLinkedWorkItem(record.linkedWorkItem);
   const queuedMessages = sanitizeQueuedMessages(record.queuedMessages);
   const usageTotals = sanitizeUsageTotals(record.usageTotals);
+  const worktreeMeta =
+    record.worktreeMeta && typeof record.worktreeMeta === "object"
+      ? record.worktreeMeta
+      : undefined;
+  const mergeTarget = sanitizeMergeTarget(worktreeMeta?.mergeTarget);
+  const codeRewind = sanitizeCodeRewind(worktreeMeta?.codeRewind);
   return {
     id: record.id,
     sidebarHidden: record.sidebarHidden === true || undefined,
@@ -1566,6 +1624,8 @@ function recordToSession(record: SessionRecord): Session {
       : {}),
     ...(contextFromRecord(record) ?? {}),
     ...(usageTotals ? { usageTotals } : {}),
+    ...(mergeTarget ? { mergeTarget } : {}),
+    ...(codeRewind ? { codeRewind } : {}),
   };
 }
 

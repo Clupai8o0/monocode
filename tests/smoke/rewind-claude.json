@@ -1,0 +1,421 @@
+{
+  "name": "rewind-claude",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "keep.txt": "keep\n"
+    },
+    "ignore": [
+      "*.log"
+    ]
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "snapshot",
+      "name": "01-new-chat"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] turn-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "git",
+      "args": [
+        "branch",
+        "--show-current"
+      ],
+      "cwd": "{{worktree}}",
+      "expect": "mc/",
+      "timeout": 10000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "one\n"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=b.txt text=\"bee\"]] turn-two"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on b.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "equals": "bee",
+      "timeout": 3000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=notes.log text=\"log\"]] turn-three"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on notes.log",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-rm path=keep.txt]] turn-four"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on keep.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-turn-changes-files]",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-four-turns-with-chips"
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 1
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "measure",
+      "name": "rewind",
+      "text": "Code rewound to before message 2",
+      "action": {
+        "do": "click",
+        "selector": "[data-rewind-confirm] button[data-confirm]"
+      },
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/notes.log",
+      "equals": "log",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-rewound-to-2"
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-bar] button[data-undo]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-rewind-bar]",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "equals": "bee",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 0
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-confirm] button[data-confirm]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Code rewound to before message 1",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "one\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "missing": true,
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/notes.log",
+      "equals": "log",
+      "timeout": 3000
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 3
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-confirm] button[data-confirm]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Code rewound to before message 4",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "equals": "bee",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-rewound-to-4"
+    },
+    {
+      "do": "click",
+      "selector": "button[data-rewind-code]",
+      "nth": 2
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-rewind-confirm]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-rewind-confirm] button[data-confirm]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Code rewound to before message 3",
+      "timeout": 5000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/b.txt",
+      "equals": "bee",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/keep.txt",
+      "equals": "keep\n",
+      "timeout": 3000
+    },
+    {
+      "do": "file",
+      "path": "{{worktree}}/notes.log",
+      "equals": "log",
+      "timeout": 3000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=c.txt text=sea]] turn-five"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on c.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-rewind-bar]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-after-next-send"
+    }
+  ]
+}

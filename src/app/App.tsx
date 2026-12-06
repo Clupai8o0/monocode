@@ -174,6 +174,7 @@ import {
   removeOrchestrationWorktree,
   removeWorktree,
   renameWorktreeBranch,
+  mergeTargetFor,
   sessionInWorktree,
   temporaryWorktreeBranchName,
   worktreeDeletedExternally,
@@ -402,6 +403,22 @@ import {
 import { isEditTool } from "../integrations/harness/core/preview";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
+import {
+  rewindNote,
+  rewindSessionCode,
+  undoRewind,
+  userMessageNumber,
+  withCheckpointTurnId,
+} from "../features/sessions/model/turnHistory";
+import {
+  hasUnmergedWork,
+  mergeWorktreeBack,
+  worktreeMergeStatus,
+  type MergeResult,
+  type MergeStatus,
+} from "../features/source-control/model/worktreeMerge";
+import { CloseUnmergedDialog } from "../features/source-control/ui/CloseUnmergedDialog";
+import { canMergeBack } from "../features/source-control/ui/MergeBackButton";
 import {
   createEditedResendAttempt,
   createEditedResendCoordinator,
@@ -1198,6 +1215,16 @@ function Workspace({
     unusedWorktree: string;
     resolve: (choice: SessionDeleteChoice) => void;
   }>();
+  // Slot 3: closing or archiving a chat whose branch has unmerged work.
+  const [unmergedDialog, setUnmergedDialog] = useState<
+    | {
+        branch: string;
+        target: string;
+        status: MergeStatus;
+        resolve: (choice: "merge" | "keep" | "discard" | "cancel") => void;
+      }
+    | undefined
+  >();
   const switchingWorktrees = useRef(new Map<string, string>());
   const removingWorktreePaths = useRef(new Set<string>());
   const deleteConfirmationPending = useRef(false);
@@ -5748,6 +5775,65 @@ function Workspace({
         : "this session";
       removingSessionIds.current.add(sessionId);
       let deleteWorktreePath: string | undefined;
+      let discardWorktree = false;
+      // Slot 3: never lose a chat's unmerged branch work silently.
+      if (!skipDeleteConfirm && origin === "ui" && open && canMergeBack(open)) {
+        const status = await worktreeMergeStatus(
+          open.cwd,
+          open.worktreeCwd!,
+          open.mergeTarget!,
+        ).catch((error: unknown) => {
+          report(error, "slot3.closeMergeStatus");
+          return null;
+        });
+        if (status && hasUnmergedWork(status)) {
+          deleteConfirmationPending.current = true;
+          const choice = await new Promise<
+            "merge" | "keep" | "discard" | "cancel"
+          >((resolve) => {
+            setUnmergedDialog({
+              branch: status.branch,
+              target: status.target,
+              status,
+              resolve,
+            });
+          });
+          deleteConfirmationPending.current = false;
+          if (choice === "cancel") {
+            removingSessionIds.current.delete(sessionId);
+            return false;
+          }
+          if (choice === "merge") {
+            const result = await onMergeBack(sessionId).catch(
+              (error: unknown): MergeResult => ({
+                status: "blocked",
+                commit: null,
+                conflicts: [],
+                reason: error instanceof Error ? error.message : String(error),
+                removed: false,
+              }),
+            );
+            if (result.status !== "merged" && result.status !== "nothing") {
+              // Keep the chat open so the conflict or reason stays in view.
+              removingSessionIds.current.delete(sessionId);
+              enqueueHarnessEvent(sessionId, {
+                type: "status",
+                text:
+                  result.status === "conflict"
+                    ? `Merge back hit conflicts in ${result.conflicts.join(", ")}. The chat stays open.`
+                    : `Merge back did not run: ${result.reason ?? "unknown reason"}. The chat stays open.`,
+              });
+              flushHarnessEvents();
+              return false;
+            }
+          }
+          if (choice === "discard") {
+            // The worktree and its uncommitted files go; the branch is kept.
+            deleteWorktreePath = open.worktreeCwd;
+            discardWorktree = true;
+          }
+        }
+      }
       if (mode === "delete" && !skipDeleteConfirm) {
         deleteConfirmationPending.current = true;
         let unusedWorktree: string | undefined;
@@ -5922,7 +6008,11 @@ function Workspace({
           stop: stopSessionForRemoval,
         });
         const removed = await remover.remove(sessionId);
-        if (removed && deleteWorktreePath && seed) {
+        if (removed && deleteWorktreePath && seed && discardWorktree) {
+          await onRemoveWorktree(seed.cwd, deleteWorktreePath, true).catch(
+            (error: unknown) => report(error, "slot3.discardWorktree"),
+          );
+        } else if (removed && deleteWorktreePath && seed) {
           try {
             await onRemoveWorktree(seed.cwd, deleteWorktreePath, false);
           } catch (error) {
@@ -6376,7 +6466,7 @@ function Workspace({
               : session
             : {
                 ...session,
-                workspaceMode: undefined,
+                workspaceMode: "current",
                 worktreeBase: undefined,
               };
         }),
@@ -7287,6 +7377,11 @@ function Workspace({
   const runtimeStartAccepted = useRef(new Map<string, SubmissionAcceptance>());
   const runtimeSyncSendId = useRef<string | undefined>(undefined);
 
+  const takeRewindNoteRef = useRef<(sessionId: string, text: string) => string>(
+    (_sessionId, text) => text,
+  );
+  const takeRewindNote = (sessionId: string, text: string) =>
+    takeRewindNoteRef.current(sessionId, text);
   const submitSession = useCallback(
     (
       sessionId: string,
@@ -7488,8 +7583,21 @@ function Workspace({
       }
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
+      // Slot 3: a chat's first send gets its own worktree unless the user
+      // picked the project folder; folders without git or a commit fall back.
+      const autoWorktree =
+        !current.worktreeCwd &&
+        current.workspaceMode === undefined &&
+        current.blocks.length === 0 &&
+        !current.ephemeral &&
+        !current.inboxAsk &&
+        !options?.managed &&
+        !isMonoSession(sessionId) &&
+        !orchestrator.forSession(sessionId) &&
+        !remoteProjectFor(current.cwd);
       const createDraftWorktree =
-        !current.worktreeCwd && current.workspaceMode === "worktree";
+        !current.worktreeCwd &&
+        (current.workspaceMode === "worktree" || autoWorktree);
       const accountProvider = supportsProviderAccounts(current.harness)
         ? current.harness
         : undefined;
@@ -7978,6 +8086,10 @@ function Workspace({
               worktreePreparing: createDraftWorktree
                 ? true
                 : selected.worktreePreparing,
+              // An explicit "project folder" choice only matters until the first send.
+              ...(selected.workspaceMode === "current"
+                ? { workspaceMode: undefined }
+                : {}),
               inboxCard:
                 rawCommand || options?.ciRepair ? s.inboxCard : undefined,
               noteCard:
@@ -8186,14 +8298,82 @@ function Workspace({
       let completedProposal: OrchestrationProposal | undefined;
       void (async () => {
         let workCwd = initialWorkCwd;
-        if (createDraftWorktree) {
-          const tree = await createWorktree(
-            current.cwd,
-            temporaryWorktreeBranchName(),
-            current.worktreeBase || "HEAD",
-            false,
+        let draftTree: Awaited<ReturnType<typeof createWorktree>> | undefined;
+        // An automatic worktree needs a branch to merge back into; on a
+        // detached HEAD the composer shows the project folder, so stay there.
+        const autoTarget =
+          createDraftWorktree && current.workspaceMode === undefined
+            ? await mergeTargetFor(current.cwd, current.worktreeBase).catch(
+                () => undefined,
+              )
+            : undefined;
+        const skipAuto =
+          createDraftWorktree &&
+          current.workspaceMode === undefined &&
+          !autoTarget;
+        if (skipAuto) {
+          setSessions((prev) =>
+            prev.map((session) =>
+              session.id === sessionId
+                ? {
+                    ...session,
+                    workspaceMode: "current",
+                    worktreeBase: undefined,
+                    worktreePreparing: undefined,
+                  }
+                : session,
+            ),
           );
+        }
+        if (createDraftWorktree && !skipAuto) {
+          try {
+            draftTree = await createWorktree(
+              current.cwd,
+              temporaryWorktreeBranchName(),
+              current.worktreeBase || "HEAD",
+              false,
+            );
+          } catch (error) {
+            const reason =
+              error instanceof Error ? error.message : String(error);
+            // A worktree the user picked by hand must not quietly become the
+            // shared project folder: stop, nothing has run yet.
+            if (current.workspaceMode === "worktree") {
+              throw new Error(
+                `Couldn’t create the worktree (${reason}). Nothing ran. Pick “Current checkout” to work in the project folder.`,
+              );
+            }
+            // Automatic worktree: no git, no commit yet, or git refused, so
+            // run in the project folder and say so.
+            setSessions((prev) =>
+              prev.map((session) =>
+                session.id === sessionId
+                  ? {
+                      ...session,
+                      workspaceMode: "current",
+                      worktreeBase: undefined,
+                      worktreePreparing: undefined,
+                    }
+                  : session,
+              ),
+            );
+            enqueueHarnessEvent(sessionId, {
+              type: "status",
+              text: `No worktree for this chat (${reason}). Working in the project folder.`,
+            });
+            flushHarnessEvents();
+          }
+        }
+        if (draftTree) {
+          const tree = draftTree;
           workCwd = tree.path;
+          const mergeTarget = autoTarget ?? await mergeTargetFor(
+            current.cwd,
+            current.worktreeBase,
+          ).catch((error: unknown) => {
+            report(error, "slot3.mergeTarget");
+            return undefined;
+          });
           workspacePins.current.set(sessionId, currentWorkspace(current.cwd));
           if (proposalDraft)
             proposalDraft = { ...proposalDraft, checkoutCwd: tree.path };
@@ -8207,6 +8387,7 @@ function Workspace({
                     workspaceMode: undefined,
                     worktreeBase: undefined,
                     worktreePreparing: undefined,
+                    ...(mergeTarget ? { mergeTarget } : {}),
                   }
                 : session,
             ),
@@ -8404,6 +8585,15 @@ function Workspace({
                 sessionEditPaths(current.blocks),
               )
             : undefined;
+        if (checkpointTurnId) {
+          setSessions((prev) =>
+            prev.map((session) =>
+              session.id === sessionId
+                ? withCheckpointTurnId(session, checkpointTurnId)
+                : session,
+            ),
+          );
+        }
         if (turnGen.current.get(sessionId) !== gen) {
           if (checkpointTurnId) {
             await finishSessionTurn(sessionId, workCwd, {
@@ -8418,7 +8608,7 @@ function Workspace({
           const prompt =
             intent === "build" && approvedPlan
               ? buildPlanPrompt(approvedPlan.text)
-              : await preparePrompt(harnessText, {
+              : await preparePrompt(takeRewindNote(sessionId, harnessText), {
                   harness: current.harness,
                   sessionId,
                   cwd: workCwd,
@@ -8838,6 +9028,161 @@ function Workspace({
     ],
   );
   submitAfterProjectSyncRef.current = submitSession;
+
+  // Slot 3: code rewind and merge back. Rewind notes wait here until the next
+  // turn starts, even when the bar was dismissed.
+  const pendingRewindNotes = useRef(new Map<string, number>());
+  takeRewindNoteRef.current = (sessionId: string, text: string) => {
+    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+    const number =
+      pendingRewindNotes.current.get(sessionId) ??
+      session?.codeRewind?.messageNumber;
+    pendingRewindNotes.current.delete(sessionId);
+    if (session?.codeRewind) {
+      setSessions((prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+        ),
+      );
+    }
+    return number === undefined ? text : `${rewindNote(number)}\n\n${text}`;
+  };
+
+  const onRewindCode = useCallback(
+    async (sessionId: string, blockId: string): Promise<void> => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      if (!session) throw new Error("This chat is gone.");
+      if (session.busy) throw new Error("Stop the running turn first.");
+      const block = session.blocks.find((entry) => entry.id === blockId);
+      const turnId = block?.checkpointTurnId;
+      const messageNumber = userMessageNumber(session.blocks, blockId);
+      if (!turnId || messageNumber === undefined) {
+        throw new Error("No snapshot was taken before this message.");
+      }
+      const ownWorktree =
+        !!session.worktreeCwd && !!session.branch?.startsWith("mc/");
+      const result = await rewindSessionCode(
+        sessionId,
+        sessionWorkCwd(session),
+        turnId,
+        ownWorktree,
+      );
+      pendingRewindNotes.current.set(sessionId, messageNumber);
+      setSessions((prev) =>
+        prev.map((entry) =>
+          entry.id === sessionId
+            ? {
+                ...entry,
+                codeRewind: {
+                  undoId: result.undoId,
+                  messageNumber,
+                  files: result.files.length,
+                },
+              }
+            : entry,
+        ),
+      );
+      notifyGitChanged();
+    },
+    [],
+  );
+
+  const onUndoRewind = useCallback(async (sessionId: string): Promise<void> => {
+    const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+    const rewind = session?.codeRewind;
+    if (!session || !rewind) return;
+    if (session.busy) throw new Error("Stop the running turn first.");
+    await undoRewind(sessionId, sessionWorkCwd(session), rewind.undoId);
+    // Undone before the agent heard of it: nothing to tell it.
+    pendingRewindNotes.current.delete(sessionId);
+    setSessions((prev) =>
+      prev.map((entry) =>
+        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+      ),
+    );
+    notifyGitChanged();
+  }, []);
+
+  const onDismissRewind = useCallback((sessionId: string) => {
+    setSessions((prev) =>
+      prev.map((entry) =>
+        entry.id === sessionId ? { ...entry, codeRewind: undefined } : entry,
+      ),
+    );
+  }, []);
+
+  const onMergeBack = useCallback(
+    async (sessionId: string): Promise<MergeResult> => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      if (!session?.worktreeCwd || !session.mergeTarget) {
+        throw new Error("This chat has no worktree to merge.");
+      }
+      if (session.busy) throw new Error("Wait for the turn to end first.");
+      await flushSessionCheckpoint(sessionId);
+      // This chat's own provider process still runs in the worktree; stop it
+      // so the merge can remove the folder. The next message starts it again
+      // in the project folder.
+      await disposeRuntime(sessionId, false);
+      await Promise.all(
+        sessionChildHarnesses(session).map((harness) =>
+          stopHarnessSession(harness, sessionId).catch(() => undefined),
+        ),
+      );
+      const result = await mergeWorktreeBack(
+        session.cwd,
+        session.worktreeCwd,
+        session.mergeTarget,
+        sessionDisplayTitle(session.title, session.harness),
+      );
+      if (result.status === "merged" || result.status === "nothing") {
+        // The merge row unmounts with the worktree, so say it in the chat.
+        const branch = session.branch ?? "the branch";
+        const done =
+          result.status === "merged"
+            ? `Merged ${branch} into ${session.mergeTarget}.`
+            : `Nothing to merge from ${branch}.`;
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: result.removed
+            ? `${done} Worktree removed; this chat now works in the project folder.`
+            : `${done} The worktree was kept: ${result.reason ?? "it could not be removed"}.`,
+        });
+        flushHarnessEvents();
+      }
+      if (result.removed) {
+        const target = session.mergeTarget;
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? {
+                  ...entry,
+                  worktreeCwd: undefined,
+                  branch: target,
+                  workspaceMode: "current",
+                  mergeTarget: undefined,
+                  codeRewind: undefined,
+                }
+              : entry,
+          ),
+        );
+      }
+      return result;
+    },
+    [enqueueHarnessEvent, flushHarnessEvents],
+  );
+
+  const onAskAgentToFixMerge = useCallback(
+    (sessionId: string, conflicts: string[]) => {
+      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+      const target = session?.mergeTarget ?? "the target branch";
+      submitSession(
+        sessionId,
+        `Merging this branch into ${target} hit conflicts in: ${conflicts.join(", ")}. ` +
+          `Merge ${target} into this branch, resolve the conflicts, run the tests, and commit.`,
+      );
+    },
+    [submitSession],
+  );
   // Interactive callers use the immediate result to clear their composer. The
   // queued-launch receiver uses submitSession to await the actual acceptance.
   const onSubmit = useCallback(
@@ -14181,6 +14526,11 @@ function Workspace({
     onMoveQueuedMessage,
     onResumeQueue,
     onStopJob,
+    onRewindCode,
+    onUndoRewind,
+    onDismissRewind,
+    onMergeBack,
+    onAskAgentToFixMerge,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,
     onUsageLimitDismiss,
@@ -15411,6 +15761,31 @@ function Workspace({
             />
           ) : null}
 
+          {unmergedDialog && (
+            <CloseUnmergedDialog
+              open
+              branch={unmergedDialog.branch}
+              target={unmergedDialog.target}
+              ahead={unmergedDialog.status.ahead}
+              dirty={unmergedDialog.status.dirty}
+              onMerge={() => {
+                unmergedDialog.resolve("merge");
+                setUnmergedDialog(undefined);
+              }}
+              onKeep={() => {
+                unmergedDialog.resolve("keep");
+                setUnmergedDialog(undefined);
+              }}
+              onDiscard={() => {
+                unmergedDialog.resolve("discard");
+                setUnmergedDialog(undefined);
+              }}
+              onCancel={() => {
+                unmergedDialog.resolve("cancel");
+                setUnmergedDialog(undefined);
+              }}
+            />
+          )}
           {sessionDeleteDialog && (
             <DeleteSessionDialog
               title={sessionDeleteDialog.title}

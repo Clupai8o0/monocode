@@ -12,7 +12,7 @@ export type SmokeScript = {
 };
 
 export type MeasureActionStep =
-  | { do: "click"; text?: string; selector?: string }
+  | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
   /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
@@ -30,10 +30,21 @@ export type SmokeStep =
   | ({ do: "waitFor"; timeout?: number } & ScreenTarget)
   | ({ do: "expect"; timeout?: number } & ScreenTarget)
   | ({ do: "expectNot"; timeout?: number } & ScreenTarget)
-  | { do: "click"; text?: string; selector?: string }
+  | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
   | { do: "lowPower"; on: boolean }
+  /** Checks a file (or glob) on disk; the Node runner does the work. */
+  | { do: "file"; path: string; equals?: string; missing?: boolean; timeout?: number }
+  /** Runs git and checks its trimmed output; the Node runner does the work. */
+  | {
+      do: "git";
+      args: string[];
+      cwd?: string;
+      expect?: string;
+      expectNot?: string;
+      timeout?: number;
+    }
   | { do: "snapshot"; name: string }
   | { do: "wait"; ms: number }
   | { do: "mark"; name: string }
