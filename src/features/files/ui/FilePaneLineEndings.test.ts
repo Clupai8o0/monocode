@@ -232,6 +232,12 @@ describe("file editor line endings", () => {
     );
   }
 
+  function currentView() {
+    return EditorView.findFromDOM(
+      container.querySelector<HTMLElement>(".cm-editor")!,
+    )!;
+  }
+
   function bar() {
     return container.querySelector<HTMLElement>("[data-disk-change-bar]");
   }
@@ -578,6 +584,55 @@ describe("file editor line endings", () => {
       expect(bar()).toBeNull();
     } finally {
       (releaseRead as (() => void) | null)?.();
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
+
+  it("a save that lands after its file is reopened shows the saved text", async () => {
+    let releaseWrite!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    const files = new Map<string, string>([
+      ["/repo/a.txt", "alpha\n"],
+      ["/repo/b.txt", "bee\n"],
+    ]);
+    invoke.mockImplementation(async (command, args) => {
+      const path = args?.path as string;
+      if (command === "read_text_file") return files.get(path);
+      if (command === "write_text_file") {
+        await held;
+        files.set(path, args!.content as string);
+        return null;
+      }
+      return defaultInvoke(command, args);
+    });
+
+    try {
+      saveAutosave(false);
+      const aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, insert: "mine " } });
+        aView.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", ctrlKey: true }),
+        );
+      });
+      await renderEditor("/repo/b.txt");
+      const reopened = await renderEditor("/repo/a.txt");
+      expect(reopened.state.doc.toString()).toBe("alpha\n");
+      await act(async () => {
+        releaseWrite();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(files.get("/repo/a.txt")).toBe("mine alpha\n");
+      await act(async () =>
+        vi.waitFor(() =>
+          expect(currentView().state.doc.toString()).toBe("mine alpha\n"),
+        ),
+      );
+      expect(bar()).toBeNull();
+    } finally {
+      releaseWrite();
       invoke.mockImplementation(defaultInvoke);
     }
   });

@@ -210,6 +210,9 @@ export function FileEditor({
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveGeneration = useRef(0);
   const loadGeneration = useRef(0);
+  // Bumped each time a file is opened; a save that outlives an open must not
+  // vouch for the text that open put on screen.
+  const openGeneration = useRef(0);
   const dirtyRef = useRef(false);
   // Which disk version the buffer came from, and any conflict on screen.
   const syncRef = useRef<SyncState>({ baseVersion: null, conflict: null });
@@ -326,6 +329,7 @@ export function FileEditor({
     let cancelled = false;
     setLoadState({ status: "loading" });
     setSaveState({ status: "idle" });
+    openGeneration.current += 1;
     const generation = ++loadGeneration.current;
     void readTextFileVersioned(path)
       .then(({ content, version }) => {
@@ -441,6 +445,7 @@ export function FileEditor({
       setSaveState({ status: "saving" });
       const serializedContent = restoreLineEnding(content, eolRef.current);
       const queuedBase = syncRef.current.baseVersion;
+      const openedAt = openGeneration.current;
       // The expected version is read when this save's turn comes, so a save
       // queued behind another one checks against that one's result. While
       // the file is not on screen, or still loading after a switch back, the
@@ -462,7 +467,13 @@ export function FileEditor({
         const { version } = await operation;
         savedVersions.current.set(path, version);
         if (pathRef.current === path) {
-          setSync(onSaved(syncRef.current, version));
+          if (openGeneration.current === openedAt) {
+            setSync(onSaved(syncRef.current, version));
+          } else {
+            // The file was reopened while this save waited: the text on
+            // screen may predate it. Let the sync model compare with disk.
+            void reloadFromDisk();
+          }
         }
         await syncWatchedMtime(path);
         notifyGitChanged();
@@ -494,7 +505,7 @@ export function FileEditor({
         throw error;
       }
     },
-    [path, setSync],
+    [path, reloadFromDisk, setSync],
   );
 
   const stageGit = useCallback(

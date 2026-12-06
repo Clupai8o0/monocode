@@ -8,6 +8,9 @@ import { editorPathsEqual } from "../../search/model/search";
 
 const LOCAL_POLL_MS = 5000;
 const REMOTE_POLL_MS = 1500;
+const WATCH_RETRY_MS = 1000;
+const MAX_WATCH_RETRIES = 3;
+let watchRetries = 0;
 // Power saving polls remote files less often (spec: slot 4).
 const REMOTE_SAVING_POLL_MS = 5000;
 
@@ -68,11 +71,23 @@ function scheduleWatchedSync() {
     const key = JSON.stringify(paths);
     if (key === lastSent) return;
     lastSent = key;
-    backend.setWatched(paths).catch((error) => {
-      // Send the set again on the next change instead of trusting this one.
-      if (lastSent === key) lastSent = null;
-      report(error, "fileWatch.editor_watch_set");
-    });
+    backend.setWatched(paths).then(
+      () => {
+        watchRetries = 0;
+      },
+      (error) => {
+        // Send the set again (a few times, then on the next change) instead
+        // of trusting this one.
+        if (lastSent === key) {
+          lastSent = null;
+          if (watchRetries < MAX_WATCH_RETRIES) {
+            watchRetries += 1;
+            setTimeout(scheduleWatchedSync, WATCH_RETRY_MS);
+          }
+        }
+        report(error, "fileWatch.editor_watch_set");
+      },
+    );
   });
 }
 
