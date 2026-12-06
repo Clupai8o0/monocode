@@ -19,8 +19,10 @@ const bridge = vi.hoisted(() => ({
 // Keep the editor and Git behavior real; replace only native transport.
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof TauriCore>()),
-  invoke: async (command: string, args?: Record<string, unknown>) =>
-    bridge.invoke(command, args),
+  invoke: (await import("../testing/versionedFiles")).withVersionedFiles(
+    async (command: string, args?: Record<string, unknown>) =>
+      bridge.invoke(command, args),
+  ),
 }));
 
 describe("CRLF editor Git boundaries", () => {

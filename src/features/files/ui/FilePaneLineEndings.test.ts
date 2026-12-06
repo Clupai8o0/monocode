@@ -24,7 +24,7 @@ const invoke = vi.hoisted(() =>
 );
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
-  invoke,
+  invoke: (await import("../testing/versionedFiles")).withVersionedFiles(invoke),
 }));
 vi.mock("../../../shared/lib/format", () => ({ formatText }));
 const defaultInvoke = invoke.getMockImplementation()!;
@@ -226,16 +226,195 @@ describe("file editor line endings", () => {
     expect(written.content).toBe("changed alpha\n");
   });
 
+  function pressSave(view: EditorView) {
+    view.contentDOM.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "s", ctrlKey: true }),
+    );
+  }
+
+  function bar() {
+    return container.querySelector<HTMLElement>("[data-disk-change-bar]");
+  }
+
+  it("refuses Cmd+S over a disk change and shows the bar instead", async () => {
+    disk.content = "alpha\n";
+    const path = "/repo/notes.txt";
+    const view = await renderEditor(path);
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, insert: "local " } });
+      disk.content = "external\n";
+      pressSave(view);
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () => vi.waitFor(() => expect(bar()).not.toBeNull()));
+
+    expect(written.content).toBeNull();
+    expect(bar()!.textContent).toContain("changed on disk");
+    expect(view.state.doc.toString()).toBe("local alpha\n");
+
+    // Autosave stays paused while the bar shows.
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, insert: "more " } });
+      await vi.advanceTimersByTimeAsync(FILE_EDITOR_AUTOSAVE_DELAY_MS * 3);
+    });
+    expect(written.content).toBeNull();
+  });
+
+  it("shows the bar when the watcher sees a change under unsaved edits", async () => {
+    disk.content = "alpha\n";
+    const path = "/repo/notes.txt";
+    const view = await renderEditor(path);
+
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, insert: "local " } });
+      disk.content = "external\n";
+      invalidateWatchedFiles([path]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => vi.waitFor(() => expect(bar()).not.toBeNull()));
+    expect(view.state.doc.toString()).toBe("local alpha\n");
+  });
+
+  it("Keep mine writes the editor text over the disk copy", async () => {
+    disk.content = "alpha\n";
+    const path = "/repo/notes.txt";
+    const view = await renderEditor(path);
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, insert: "local " } });
+      disk.content = "external\n";
+      invalidateWatchedFiles([path]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => vi.waitFor(() => expect(bar()).not.toBeNull()));
+
+    await act(async () => {
+      bar()!.querySelector<HTMLButtonElement>("[data-action='keep-mine']")!.click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () =>
+      vi.waitFor(() => expect(written.content).toBe("local alpha\n")),
+    );
+    await act(async () => vi.waitFor(() => expect(bar()).toBeNull()));
+  });
+
+  it("Reload drops the edits and shows the disk copy", async () => {
+    disk.content = "alpha\n";
+    const path = "/repo/notes.txt";
+    const view = await renderEditor(path);
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, insert: "local " } });
+      disk.content = "external\n";
+      invalidateWatchedFiles([path]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => vi.waitFor(() => expect(bar()).not.toBeNull()));
+
+    await act(async () => {
+      bar()!.querySelector<HTMLButtonElement>("[data-action='reload']")!.click();
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    await act(async () =>
+      vi.waitFor(() => expect(view.state.doc.toString()).toBe("external\n")),
+    );
+    expect(bar()).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(FILE_EDITOR_AUTOSAVE_DELAY_MS * 2);
+    });
+    expect(written.content).toBeNull();
+  });
+
+  it("reloads a clean editor quietly, with no bar", async () => {
+    disk.content = "alpha\n";
+    const path = "/repo/notes.txt";
+    const view = await renderEditor(path);
+    await act(async () => {
+      disk.content = "external\n";
+      invalidateWatchedFiles([path]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () =>
+      vi.waitFor(() => expect(view.state.doc.toString()).toBe("external\n")),
+    );
+    expect(bar()).toBeNull();
+  });
+
+  it("does not show the bar for its own save", async () => {
+    disk.content = "alpha\n";
+    invoke.mockImplementation(async (command, args) => {
+      if (command === "write_text_file") disk.content = args!.content as string;
+      return defaultInvoke(command, args);
+    });
+    try {
+      const path = "/repo/notes.txt";
+      const view = await renderEditor(path);
+      await act(async () => {
+        view.dispatch({ changes: { from: 0, insert: "local " } });
+        pressSave(view);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () =>
+        vi.waitFor(() => expect(disk.content).toBe("local alpha\n")),
+      );
+      await act(async () => {
+        invalidateWatchedFiles([path]);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(bar()).toBeNull();
+      expect(view.state.doc.toString()).toBe("local alpha\n");
+    } finally {
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
+
+  it("marks the edits saved when the disk copy already matches them", async () => {
+    disk.content = "alpha\n";
+    const path = "/repo/notes.txt";
+    const dirty: boolean[] = [];
+    await act(async () =>
+      root.render(
+        createElement(FileEditor, {
+          path,
+          cwd: "/repo",
+          active: true,
+          onDirtyChange: (_path: string, value: boolean) => dirty.push(value),
+        }),
+      ),
+    );
+    await act(async () =>
+      vi.waitFor(() =>
+        expect(container.querySelector(".cm-editor")).not.toBeNull(),
+      ),
+    );
+    const view = EditorView.findFromDOM(
+      container.querySelector<HTMLElement>(".cm-editor")!,
+    )!;
+    await act(async () => {
+      view.dispatch({ changes: { from: 0, insert: "same " } });
+      disk.content = "same alpha\n";
+      invalidateWatchedFiles([path]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => vi.waitFor(() => expect(dirty.at(-1)).toBe(false)));
+    expect(bar()).toBeNull();
+  });
+
   it("preserves queued save line endings after switching files", async () => {
     let releaseFirstWrite!: () => void;
     const firstWrite = new Promise<void>((resolve) => {
       releaseFirstWrite = resolve;
     });
     const writes: Record<string, unknown>[] = [];
+    // Per-file disk, so the queued save's version check reads its own file.
+    const files = new Map<string, string>();
     invoke.mockImplementation(async (command, args) => {
+      if (command === "read_text_file") {
+        return files.get(args!.path as string) ?? disk.content;
+      }
       if (command === "write_text_file") {
         writes.push(args!);
         if (writes.length === 1) await firstWrite;
+        files.set(args!.path as string, args!.content as string);
       }
       return defaultInvoke(command, args);
     });
