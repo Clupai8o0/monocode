@@ -1,0 +1,78 @@
+{
+  "name": "codex-question",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "GPT-5.4"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:question]] pick"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Which color?",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-question"
+    },
+    {
+      "do": "click",
+      "text": "Red"
+    },
+    {
+      "do": "click",
+      "text": "Continue"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You answered:",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "Red"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-answered"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

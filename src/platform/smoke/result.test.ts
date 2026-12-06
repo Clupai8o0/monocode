@@ -15,6 +15,7 @@ describe("smoke result", () => {
       launchedAtMs: 1000,
       marks: { ready: 120 },
       rss: { idle: 42 },
+      timings: {},
       snapshots: ["01-start.png"],
       steps: [{ i: 0, do: "waitFor", ok: true, ms: 100 }],
     });

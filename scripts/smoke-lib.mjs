@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 export const SMOKE_BUNDLE_ID = "com.monocode.smoke";
 
@@ -80,4 +80,17 @@ export function smokeAppPaths(root = process.cwd()) {
 
 export function killTimeoutMs(timeoutMs) {
   return timeoutMs + 30_000;
+}
+/**
+ * Fills `{{repo}}` with this checkout's path (`{{repoName}}`: its folder name), so scripts can point the app at
+ * files in the repo (the fake agents) from any worktree. Paths with quotes or
+ * backslashes are refused: they would need escaping at more than one level.
+ */
+export function expandRepo(raw, root) {
+  if (/["\\]/.test(root)) {
+    throw new Error(`repo path cannot hold quotes or backslashes: ${root}`);
+  }
+  return raw
+    .replaceAll("{{repoName}}", basename(root))
+    .replaceAll("{{repo}}", root);
 }

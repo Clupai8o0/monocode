@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  expandRepo,
   assertSmokeDataPath,
   parseSmokeArgs,
   smokeDataPaths,
@@ -37,5 +38,13 @@ describe("smoke runner helpers", () => {
       true,
     );
     expect(paths).toHaveLength(3);
+  });
+});
+
+describe("expandRepo", () => {
+  it("fills the repo path and refuses paths that need escaping", () => {
+    expect(expandRepo('{"p":"{{repo}}/a"}', "/x/y")).toBe('{"p":"/x/y/a"}');
+    expect(expandRepo("{{repoName}}", "/x/y")).toBe("y");
+    expect(() => expandRepo("{{repo}}", '/x/"y')).toThrow(/quotes/);
   });
 });

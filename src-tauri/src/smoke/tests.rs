@@ -292,3 +292,22 @@ fn smoke_exit_preserves_status_and_runs_cleanup_before_terminating() {
         assert_eq!(std::fs::read_to_string(marker).unwrap(), "cleaned up");
     }
 }
+
+#[test]
+fn seeded_binary_paths_come_from_the_script_seed() {
+    let fixture = Fixture::new();
+    let mut config = fixture.config();
+    config.script = serde_json::json!({
+        "name": "test",
+        "seed": { "localStorage": {
+            "monocode.providerBinaryPaths.v1": "{\"codex\":\"/tmp/fake-codex.mjs\"}"
+        } }
+    });
+    let state = SmokeState(Ok(Some(config)));
+    let paths = state.seeded_binary_paths().unwrap();
+    assert_eq!(paths.get("codex").map(String::as_str), Some("/tmp/fake-codex.mjs"));
+
+    let none = SmokeState(Ok(Some(fixture.config())));
+    assert!(none.seeded_binary_paths().is_none());
+    assert!(SmokeState(Ok(None)).seeded_binary_paths().is_none());
+}

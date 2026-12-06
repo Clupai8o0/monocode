@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ChevronUp,
   Check,
   CornerDownRight,
   ListEnd,
@@ -11,6 +12,15 @@ import {
 } from "../../../shared/ui/icons";
 import { isImeComposition } from "../../../shared/lib/keyboard";
 import type { MessageQueueStatus, QueuedMessage } from "../model/session";
+import { useHoldReason } from "../runtime/RuntimeNotice";
+import type { HoldReason } from "../runtime/runtimeTypes";
+
+const HOLD_TEXT: Record<HoldReason, string> = {
+  stopped: "Queue paused because you interrupted",
+  failed: "Queue paused after the last turn failed",
+  quit: "Queue paused because the app was closed",
+  paused: "Queue paused",
+};
 
 export function MessageQueue({
   messages,
@@ -19,9 +29,11 @@ export function MessageQueue({
   onEdit,
   onEditingChange,
   onSteer,
+  onMove,
   onResume,
   variant = "queue",
   sendingId,
+  sessionId,
 }: {
   messages: QueuedMessage[];
   status?: MessageQueueStatus;
@@ -29,10 +41,15 @@ export function MessageQueue({
   onEdit?: (messageId: string, text: string) => void;
   onEditingChange?: (messageId?: string) => void;
   onSteer?: (messageId: string) => void;
+  /** Move a message to a new position (0 sends first). */
+  onMove?: (messageId: string, index: number) => void;
   onResume?: () => void;
   variant?: "queue" | "messages";
   sendingId?: string;
+  /** Reads why the queue is held from this session's runtime, for the banner. */
+  sessionId?: string;
 }) {
+  const holdReason = useHoldReason(sessionId);
   const [editingId, setEditingId] = useState<string>();
   const [editDraft, setEditDraft] = useState("");
   const onEditingChangeRef = useRef(onEditingChange);
@@ -79,7 +96,7 @@ export function MessageQueue({
                 ? "A message couldn't be sent"
                 : variant === "messages"
                   ? "Messages paused"
-                  : "Queue paused because you interrupted"}
+                  : HOLD_TEXT[holdReason ?? "stopped"]}
             </span>
             <button
               type="button"
@@ -179,6 +196,18 @@ export function MessageQueue({
                     >
                       <CornerDownRight className="size-3.5" />
                       Steer
+                    </button>
+                  ) : null}
+                  {onMove && index > 0 ? (
+                    <button
+                      type="button"
+                      title="Move up"
+                      aria-label="Move queued message up"
+                      disabled={sending}
+                      onClick={() => onMove(message.id, index - 1)}
+                      className="grid size-6 shrink-0 place-items-center rounded-md text-content/40 transition-colors hover:bg-content/8 hover:text-content/90 disabled:opacity-40"
+                    >
+                      <ChevronUp className="size-3.5" />
                     </button>
                   ) : null}
                   <button

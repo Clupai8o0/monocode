@@ -280,7 +280,9 @@ pub fn run() {
         .register_uri_scheme_protocol(artifacts::HTML_SCHEME, |ctx, request| {
             artifacts::serve_html(ctx.app_handle(), &request)
         })
-        .manage(harness::HarnessHost::new())
+        .manage(harness::HarnessHost::with_runtime_binary_paths(
+            smoke.seeded_binary_paths(),
+        ))
         .manage(pty::PtyHost::new())
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())

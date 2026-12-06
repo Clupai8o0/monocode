@@ -42,3 +42,58 @@ export async function pollUntilNot(
   }
   return { ok: false, ms: options.now() - start };
 }
+
+/** Poll with immediate check, MutationObserver, and interval fallback. */
+export async function waitUntilDom(
+  probe: () => boolean,
+  options: {
+    timeoutMs: number;
+    intervalMs: number;
+    sleep: SleepFn;
+    now: NowFn;
+    root?: ParentNode;
+  },
+): Promise<{ ok: boolean }> {
+  const start = options.now();
+  const root = options.root ?? document.body;
+
+  if (probe()) {
+    return { ok: true };
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      observer.disconnect();
+      resolve({ ok });
+    };
+
+    const check = () => {
+      if (probe()) finish(true);
+    };
+
+    const observer = new MutationObserver(() => check());
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
+
+    const poll = async () => {
+      while (!settled && options.now() - start <= options.timeoutMs) {
+        check();
+        if (settled) return;
+        await options.sleep(options.intervalMs);
+        check();
+        if (settled) return;
+      }
+      if (!settled) finish(false);
+    };
+
+    void poll();
+  });
+}

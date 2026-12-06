@@ -1,0 +1,198 @@
+{
+  "name": "codex-approval",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "GPT-5.4"
+    },
+    {
+      "do": "expect",
+      "text": "Full access"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:approval ask=always]] fa"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Shell completed",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "Allow",
+      "timeout": 200
+    },
+    {
+      "do": "snapshot",
+      "name": "01-full-access-auto"
+    },
+    {
+      "do": "press",
+      "key": "Meta+,"
+    },
+    {
+      "do": "waitFor",
+      "text": "Providers",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "click",
+      "text": "Providers"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label^=\"Provider defaults scope:\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Provider defaults scope:\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label=\"Provider defaults scope\"][role=\"listbox\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-scope-menu"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"listbox\"] [role=\"option\"]:nth-of-type(2)"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-project-switch-off"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Supervised"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:approval]] allow-me"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Allow",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-asks"
+    },
+    {
+      "do": "click",
+      "text": "Allow"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Shell completed",
+      "timeout": 15000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:approval]] deny-me"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Deny",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Deny"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Permission denied",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-allowed-and-denied"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

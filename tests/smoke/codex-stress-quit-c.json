@@ -1,0 +1,60 @@
+{
+  "name": "codex-stress-quit-c",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "approve-then-quit",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "text": "held-q"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You said: held-q",
+      "timeout": 1500
+    },
+    {
+      "do": "click",
+      "text": "Resume"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: held-q",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] final-tag"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: final-tag",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened-twice"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

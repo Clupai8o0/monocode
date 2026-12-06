@@ -18,6 +18,8 @@ export type SmokeRunnerDeps = {
   uiReadyAt?: () => Promise<number | null>;
   /** What the page shows, saved beside a failure snapshot. */
   pageText?: () => string;
+  /** Persist the window the way a confirmed quit does; false if it failed. */
+  saveForQuit?: () => Promise<boolean>;
 };
 
 async function recordFailure(
@@ -161,6 +163,10 @@ export async function runSmokeScript(
     const step = script.steps[i];
     const outcome = await runSmokeStep(step, ctx);
 
+    if (outcome.timings) {
+      tracker.addTimings(outcome.timings);
+    }
+
     if (outcome.mark) {
       tracker.mark(outcome.mark.name, outcome.mark.ms);
       tracker.addStep({ i, do: step.do, ok: true, ms: outcome.ms });
@@ -192,6 +198,25 @@ export async function runSmokeScript(
     }
 
     if (outcome.quit) {
+      if (step.do === "quit" && step.save) {
+        const saved = deps.saveForQuit ? await deps.saveForQuit() : false;
+        if (!saved) {
+          tracker.setOk(false);
+          tracker.addStep({
+            i,
+            do: step.do,
+            ok: false,
+            ms: outcome.ms,
+            error: "quit save failed",
+          });
+          await finishSmokeRun(
+            deps.invoke,
+            1,
+            serializeSmokeResult(tracker.result),
+          );
+          return;
+        }
+      }
       await finishSmokeRun(
         deps.invoke,
         0,

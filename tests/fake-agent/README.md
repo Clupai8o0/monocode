@@ -42,13 +42,17 @@ number. Unknown scenarios or invalid durations fail explicitly.
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
-| `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request.                                                                                          |
+| `approval`   | Requests shell permission; allow runs the simulated tool, deny reports denial. Full access skips the request unless `ask=always`.                                                                                          |
 | `question`   | Asks “Which color?” with Red/Blue options; quotes the selected or custom answer. Skipped answers become `"skipped"`.                                                                                   |
 | `slow-start` | `secs=8`: with the environment selector, delays **all initialization output**. A message token delays that turn's first output; it cannot retroactively delay an initialization that already happened. |
 | `crash`      | Streams `Before crash.`, writes `fake-agent: scripted crash` to stderr, exits 1.                                                                                                                       |
 | `hang`       | Starts a turn and streams one text delta, then waits indefinitely for interruption.                                                                                                                    |
 | `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports the job's completion after this delay.                                                             |
 | `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
+| `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
+| `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |
+| `deaf` | **Codex only**: hangs and acknowledges `turn/interrupt` without ending; requires the host's kill fallback. |
+| `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
 `edit` really writes the selected file, including an absolute path if supplied.
 All other tools are scripted; shell commands are displayed but never executed.
@@ -61,7 +65,7 @@ The only other writes are transcripts and the optional wire log.
 | `FAKE_AGENT_SCENARIO` | `reply`; default scenario for each user message.                                                                                                                                    |
 | `FAKE_AGENT_SPEED`    | `1`; multiplies every delay, including startup and background jobs (`0.05` is 20× faster, `0` yields without waiting).                                                              |
 | `FAKE_AGENT_HOME`     | `os.tmpdir()/fake-agent`; JSON transcripts separated by provider, keyed by a hash of session/thread ID.                                                                             |
-| `FAKE_AGENT_LOG`      | Unset; append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
+| `FAKE_AGENT_LOG`      | Unset; append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "at": epochMilliseconds, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
 
 - Claude accepts `--session-id`, `--resume`, `--model`, `--effort`,
   `--permission-mode`, and `--dangerously-skip-permissions`; other args are ignored.

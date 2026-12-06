@@ -1,0 +1,38 @@
+{
+  "name": "codex-stress-quit-b",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "approve-then-quit",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "text": "nterrupted"
+    },
+    {
+      "do": "expect",
+      "text": "held-q"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "Allow",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened"
+    },
+    {
+      "do": "wait",
+      "ms": 2000
+    },
+    {
+      "do": "quit",
+      "save": true
+    }
+  ]
+}

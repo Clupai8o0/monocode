@@ -195,6 +195,20 @@ impl HarnessHost {
             .any(|child| crate::worktrees::contains_working_dir(path, &child.cwd))
     }
 
+    /// A smoke run's seeded CLI paths, fixed before the window asks for them:
+    /// the first answer is kept for the whole process, and the seed lands only
+    /// after the first page load.
+    pub fn with_runtime_binary_paths(paths: Option<HashMap<String, String>>) -> Self {
+        let host = Self::new();
+        if let Some(paths) = paths {
+            *host
+                .runtime_binary_paths
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(paths);
+        }
+        host
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HarnessInner {

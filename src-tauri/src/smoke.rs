@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -10,6 +11,7 @@ use tauri::Manager;
 mod snapshot;
 
 const MAX_WRITE_BYTES: usize = 5 * 1024 * 1024;
+const BINARY_PATHS_KEY: &str = "monocode.providerBinaryPaths.v1";
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +38,18 @@ impl SmokeState {
             })
             .and_then(|time| config_from_env(|key| std::env::var_os(key), time));
         Self(config)
+    }
+
+    /// CLI paths the script seeds under `monocode.providerBinaryPaths.v1`.
+    pub fn seeded_binary_paths(&self) -> Option<HashMap<String, String>> {
+        let config = self.active().ok()?;
+        let raw = config
+            .script
+            .get("seed")?
+            .get("localStorage")?
+            .get(BINARY_PATHS_KEY)?
+            .as_str()?;
+        serde_json::from_str(raw).ok()
     }
 
     fn config(&self) -> Result<Option<SmokeConfig>, String> {

@@ -46,6 +46,10 @@ const names = new Set([
   "hang",
   "background",
   "limit",
+  "garbage",
+  "double-complete",
+  "deaf",
+  "late",
 ]);
 const token = /\[\[fake:([\s\S]*?)\]\]/;
 const started = performance.now();
@@ -54,14 +58,18 @@ function logLine(dir, line) {
   if (process.env.FAKE_AGENT_LOG) {
     appendFileSync(
       process.env.FAKE_AGENT_LOG,
-      `${JSON.stringify({ t: Math.floor(performance.now() - started), dir, line })}\n`,
+      `${JSON.stringify({ t: Math.floor(performance.now() - started), at: Date.now(), pid: process.pid, dir, line })}\n`,
     );
   }
 }
 
 export function printVersion(version) {
-  logLine("out", version);
-  process.stdout.write(`${version}\n`);
+  writeLine(version);
+}
+
+export function writeLine(line) {
+  logLine("out", line);
+  process.stdout.write(`${line}\n`);
 }
 
 export function uniqueId(prefix) {
@@ -105,10 +113,16 @@ export function scenarioFor(text = "") {
   if (!Number.isFinite(secs) || secs < 0) {
     throw new Error("secs must be a finite non-negative number");
   }
+  if (options.ask !== undefined && options.ask !== "always") {
+    throw new Error("ask must be always");
+  }
   return {
     name,
     secs,
     path: options.path ?? "fake-agent.txt",
+    // ask=always: request approval even in full access, like a real
+    // agent asking for an explicit escalation.
+    askAlways: options.ask === "always",
     explicit: !!match,
   };
 }
@@ -270,6 +284,9 @@ export function pendingReply(pending, id, signal, send) {
 /** Shared deterministic script, with provider-specific wire operations. */
 export async function play(scenario, driver) {
   const { name, secs, path } = scenario;
+  if (["garbage", "double-complete", "deaf", "late"].includes(name) && !driver.codex) {
+    throw new Error(`${name} is a Codex-only scenario`);
+  }
   if (name === "limit") {
     return "limit";
   }
@@ -278,7 +295,7 @@ export async function play(scenario, driver) {
     fatal(new Error("scripted crash"));
     await waitForAbort(driver.signal);
   }
-  if (name === "hang") {
+  if (name === "hang" || name === "deaf") {
     await driver.hang();
   }
   if (name === "long") {
@@ -293,7 +310,9 @@ export async function play(scenario, driver) {
     await driver.edit(path);
     await driver.say(`Wrote ${path}. ${driver.describe()}\n`);
   } else if (name === "approval") {
-    const allowed = driver.fullAccess() || (await driver.approve());
+    const allowed =
+      (!scenario.askAlways && driver.fullAccess()) ||
+      (await driver.approve());
     if (allowed) {
       await driver.shell(1);
     }

@@ -26,6 +26,8 @@ Options:
 | `snapshot` | Save PNG via `smoke_snapshot` |
 | `wait` | Sleep `ms` |
 | `mark` | Record ms since app launch |
+| `measure` | Time from a nested click/type/press until expected text appears |
+| `lag` | Sample main-thread stall over `ms` (`<name>.p95` / `<name>.max`) |
 | `rss` | Record resident memory |
 | `quit` | Write `result.json` and exit |
 
