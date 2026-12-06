@@ -256,3 +256,27 @@ it("does not publish a stale failure after a mutation", async () => {
     vi.unstubAllGlobals();
   }
 });
+
+describe("versioned files", () => {
+  it("textVersion matches known SHA-256 vectors", async () => {
+    const { textVersion } = await import("./fs");
+    expect(await textVersion("")).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    expect(await textVersion("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  });
+  it("maps CONFLICT strings to DiskConflictError", async () => {
+    const { writeTextFileChecked, DiskConflictError } = await import("./fs");
+    vi.mocked(invoke).mockRejectedValueOnce("CONFLICT:deleted");
+    const err = await writeTextFileChecked("/a", "x", "v").catch((e) => e);
+    expect(err).toBeInstanceOf(DiskConflictError);
+    expect(err.kind).toBe("deleted");
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("CONFLICT:changed"));
+    const err2 = await writeTextFileChecked("/a", "x", "v").catch((e) => e);
+    expect(err2.kind).toBe("changed");
+  });
+  it("isMissingFileError", async () => {
+    const { isMissingFileError } = await import("./fs");
+    expect(isMissingFileError("No such file or directory (os error 2)")).toBe(true);
+    expect(isMissingFileError(new Error("ENOENT"))).toBe(true);
+    expect(isMissingFileError("denied")).toBe(false);
+  });
+});
