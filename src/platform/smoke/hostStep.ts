@@ -5,7 +5,7 @@ const POLL_MS = 50;
 // The Node runner polls for the step's own timeout; this is the slack for it.
 const REPLY_SLACK_MS = 10_000;
 
-type HostStep = Extract<SmokeStep, { do: "file" | "git" }>;
+type HostStep = Extract<SmokeStep, { do: "file" | "git" | "write" }>;
 
 /**
  * File and git checks need the machine, not the page. The runner in

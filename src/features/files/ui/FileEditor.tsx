@@ -50,13 +50,27 @@ import {
   gitDiffFiles,
   gitFileDiff,
   gitStageContents,
+  DiskConflictError,
+  isMissingFileError,
   notifyGitChanged,
-  readTextFile,
+  readTextFileVersioned,
   subscribeGitChanged,
-  writeTextFile,
+  writeTextFileChecked,
   type GitFileDiffKind,
 } from "../../../platform/tauri/fs";
 import { syncWatchedMtime, watchFile } from "../model/fileWatch";
+import {
+  canAutosave as syncCanAutosave,
+  type Conflict,
+  type DiskRead,
+  initialSync,
+  keepMineExpected,
+  onDiskRead,
+  onSaved,
+  onSaveRefused,
+  type SyncState,
+} from "../model/fileSync";
+import { DiskChangeBar } from "./DiskChangeBar";
 import { displayPath } from "../../../shared/lib/paths";
 import type { EditorNavigation } from "../../search/model/search";
 import { MarkdownDocumentPreview } from "../../sessions/ui/MarkdownDocumentPreview";
@@ -124,6 +138,36 @@ type SaveState =
   | { status: "idle" | "saving" | "saved" }
   | { status: "error"; message: string };
 
+/** What the file view needs from the live CodeMirror document. */
+export type EditorHandle = {
+  text(): string;
+  dirty(): boolean;
+  /** Replace the buffer with the disk copy and mark it saved (drops edits). */
+  replaceFromDisk(content: string): void;
+  /** The buffer already matches the disk: mark it saved. */
+  markSaved(): void;
+  /** Run the normal save (format on save, then onSave). */
+  save(): void;
+};
+
+/** Read the disk copy for the sync model; a missing file is not an error. */
+async function readDisk(
+  path: string,
+): Promise<{ read: DiskRead; raw: string | null }> {
+  try {
+    const { content, version } = await readTextFileVersioned(path);
+    return {
+      read: { kind: "present", content: normalizeLineBreaks(content), version },
+      raw: content,
+    };
+  } catch (error) {
+    if (isMissingFileError(error)) {
+      return { read: { kind: "missing" }, raw: null };
+    }
+    throw error;
+  }
+}
+
 export function FileEditor({
   path,
   cwd,
@@ -166,8 +210,24 @@ export function FileEditor({
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveGeneration = useRef(0);
   const loadGeneration = useRef(0);
+  // Bumped each time a file is opened; a save that outlives an open must not
+  // vouch for the text that open put on screen.
+  const openGeneration = useRef(0);
   const dirtyRef = useRef(false);
-  const pendingDiskRef = useRef(false);
+  // Which disk version the buffer came from, and any conflict on screen.
+  const syncRef = useRef<SyncState>({ baseVersion: null, conflict: null });
+  const [conflict, setConflict] = useState<Conflict | null>(null);
+  const [resolving, setResolving] = useState(false);
+  const editorRef = useRef<EditorHandle | null>(null);
+  // The same view can switch files while a save is queued: remember each
+  // file's last saved version (numbered, so a save can tell whether it came
+  // from a save queued ahead of it) so that save checks against its own file.
+  const pathRef = useRef(path);
+  pathRef.current = path;
+  const savedVersions = useRef(
+    new Map<string, { version: string; seq: number }>(),
+  );
+  const saveSeq = useRef(0);
   const eolRef = useRef<LineEnding>("\n");
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
@@ -187,47 +247,105 @@ export function FileEditor({
     setDraft(content);
   }, []);
 
-  const reloadFromDisk = useCallback(
-    async (force = false) => {
-      const generation = ++loadGeneration.current;
-      try {
-        const content = await readTextFile(path);
-        if (generation !== loadGeneration.current) return;
-        if (dirtyRef.current && !force) {
-          pendingDiskRef.current = true;
-          return;
-        }
-        pendingDiskRef.current = false;
-        if (force && dirtyRef.current) {
-          dirtyRef.current = false;
-          onDirtyChangeRef.current(path, false);
-        }
-        applyDiskContent(content);
-      } catch (error: unknown) {
-        if (generation !== loadGeneration.current) return;
-        if (dirtyRef.current && !force) {
-          pendingDiskRef.current = true;
-          return;
-        }
-        setLoadState({
-          status: "error",
-          message: error instanceof Error ? error.message : String(error),
-        });
+  const setSync = useCallback((next: SyncState) => {
+    syncRef.current = next;
+    setConflict(next.conflict);
+  }, []);
+
+  /**
+   * Re-read the file after a watcher event and let the sync model decide:
+   * nothing (our own save), a quiet reload (no unsaved edits), or the
+   * "changed on disk" bar (unsaved edits). Never overwrites unsaved edits.
+   */
+  const reloadFromDisk = useCallback(async () => {
+    const generation = ++loadGeneration.current;
+    let disk: Awaited<ReturnType<typeof readDisk>>;
+    try {
+      disk = await readDisk(path);
+    } catch (error: unknown) {
+      if (generation !== loadGeneration.current) return;
+      // Unreadable now (binary, too large...): keep unsaved edits on screen.
+      if (dirtyRef.current) return;
+      setLoadState({
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    if (generation !== loadGeneration.current) return;
+    const editor = editorRef.current;
+    if (!editor && disk.raw !== null && disk.read.kind === "present") {
+      // Still opening (this read replaced the opening one): no edits on
+      // screen to protect, so just finish opening with the disk copy.
+      setSync(initialSync(disk.read.version));
+      applyDiskContent(disk.raw);
+      return;
+    }
+    const dirty = editor ? editor.dirty() : dirtyRef.current;
+    const text = editor ? editor.text() : "";
+    const { state, action } = onDiskRead(syncRef.current, disk.read, {
+      dirty,
+      text,
+    });
+    setSync(state);
+    if (disk.raw === null) return;
+    if (action.type === "reload") {
+      applyDiskContent(disk.raw);
+      editorRef.current?.replaceFromDisk(normalizeLineBreaks(disk.raw));
+    } else if (action.type === "markSaved") {
+      eolRef.current = detectLineEnding(disk.raw);
+      editorRef.current?.markSaved();
+    }
+  }, [applyDiskContent, path, setSync]);
+
+  /** Bar: drop my edits and show the disk copy. */
+  const reloadDiskCopy = useCallback(async () => {
+    const generation = ++loadGeneration.current;
+    setResolving(true);
+    try {
+      const disk = await readDisk(path);
+      // Another file is on screen now, or a newer read won: drop this one.
+      if (generation !== loadGeneration.current || pathRef.current !== path) {
+        return;
       }
-    },
-    [applyDiskContent, path],
-  );
+      if (disk.read.kind === "missing" || disk.raw === null) {
+        setSync({ ...syncRef.current, conflict: { kind: "deleted" } });
+        return;
+      }
+      setSync({ baseVersion: disk.read.version, conflict: null });
+      applyDiskContent(disk.raw);
+      editorRef.current?.replaceFromDisk(disk.read.content);
+    } catch (error) {
+      if (generation !== loadGeneration.current) return;
+      setSaveState({
+        status: "error",
+        message: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      setResolving(false);
+    }
+  }, [applyDiskContent, path, setSync]);
+
+  /** Bar: save my text over the disk copy (or write a deleted file again). */
+  const keepMine = useCallback(() => {
+    const expected = keepMineExpected(syncRef.current);
+    setSync({ baseVersion: expected, conflict: null });
+    editorRef.current?.save();
+  }, [setSync]);
 
   useEffect(() => {
     dirtyRef.current = false;
-    pendingDiskRef.current = false;
+    syncRef.current = { baseVersion: null, conflict: null };
+    setConflict(null);
     let cancelled = false;
     setLoadState({ status: "loading" });
     setSaveState({ status: "idle" });
+    openGeneration.current += 1;
     const generation = ++loadGeneration.current;
-    void readTextFile(path)
-      .then((content) => {
+    void readTextFileVersioned(path)
+      .then(({ content, version }) => {
         if (cancelled || generation !== loadGeneration.current) return;
+        syncRef.current = initialSync(version);
         applyDiskContent(content);
       })
       .catch((error: unknown) => {
@@ -321,10 +439,6 @@ export function FileEditor({
     if (loadState.status !== "ready") return;
     let timer = 0;
     const stop = watchFile(path, () => {
-      if (dirtyRef.current) {
-        pendingDiskRef.current = true;
-        return;
-      }
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         void reloadFromDisk();
@@ -341,18 +455,67 @@ export function FileEditor({
       const generation = ++saveGeneration.current;
       setSaveState({ status: "saving" });
       const serializedContent = restoreLineEnding(content, eolRef.current);
-      const operation = saveQueue.current.then(() =>
-        writeTextFile(path, serializedContent),
+      const queuedBase = syncRef.current.baseVersion;
+      const openedAt = openGeneration.current;
+      const savedBefore = savedVersions.current.get(path)?.seq ?? 0;
+      // The expected version is read when this save's turn comes, so a save
+      // queued behind another one checks against that one's result. While
+      // the file is not on screen, or still loading after a switch back, the
+      // last save of this file (or the version the edit started from) stands in.
+      const operation = saveQueue.current.then(() => {
+        // Check against the version this text started from, or what a save
+        // queued ahead of it wrote. Never the live base: a reload or reopen
+        // since may have moved it to a version that never saw this text.
+        const saved = savedVersions.current.get(path);
+        const ahead = saved && saved.seq > savedBefore ? saved.version : null;
+        return writeTextFileChecked(
+          path,
+          serializedContent,
+          ahead ?? queuedBase,
+        );
+      });
+      saveQueue.current = operation.then(
+        () => {},
+        () => {},
       );
-      saveQueue.current = operation.catch(() => {});
       try {
-        await operation;
+        const { version } = await operation;
+        savedVersions.current.set(path, {
+          version,
+          seq: ++saveSeq.current,
+        });
+        if (pathRef.current === path) {
+          if (openGeneration.current === openedAt) {
+            setSync(onSaved(syncRef.current, version));
+          } else {
+            // The file was reopened while this save waited: the text on
+            // screen may predate it. Let the sync model compare with disk.
+            void reloadFromDisk();
+          }
+        }
         await syncWatchedMtime(path);
         notifyGitChanged();
         if (generation === saveGeneration.current) {
           setSaveState({ status: "saved" });
         }
       } catch (error) {
+        if (error instanceof DiskConflictError) {
+          // Refused: the disk changed or the file is gone. Nothing was
+          // written; show the bar with what is on disk now.
+          if (pathRef.current !== path) throw error;
+          try {
+            const disk = await readDisk(path);
+            setSync(onSaveRefused(syncRef.current, disk.read));
+          } catch {
+            setSync(
+              onSaveRefused(syncRef.current, { kind: "missing" }),
+            );
+          }
+          if (generation === saveGeneration.current) {
+            setSaveState({ status: "idle" });
+          }
+          throw error;
+        }
         const message = error instanceof Error ? error.message : String(error);
         if (generation === saveGeneration.current) {
           setSaveState({ status: "error", message });
@@ -360,7 +523,7 @@ export function FileEditor({
         throw error;
       }
     },
-    [path],
+    [path, reloadFromDisk, setSync],
   );
 
   const stageGit = useCallback(
@@ -399,10 +562,9 @@ export function FileEditor({
         );
         return;
       }
-      if (pendingDiskRef.current) {
-        pendingDiskRef.current = false;
-        void reloadFromDisk();
-      }
+      // Back to clean (saved or undone) while the bar shows: let the sync
+      // model look again; with no edits left it reloads the disk copy.
+      if (syncRef.current.conflict) void reloadFromDisk();
     },
     [onDirtyChange, path, reloadFromDisk],
   );
@@ -450,6 +612,16 @@ export function FileEditor({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
+      {conflict && (
+        <DiskChangeBar
+          kind={conflict.kind}
+          fileName={basename(path)}
+          dirty={editorRef.current?.dirty() ?? dirtyRef.current}
+          busy={resolving || saveState.status === "saving"}
+          onReload={() => void reloadDiskCopy()}
+          onKeepMine={keepMine}
+        />
+      )}
       {showDiff && gitDiff?.eolOnly && (
         <p
           role="status"
@@ -498,7 +670,8 @@ export function FileEditor({
                 onDirtyChange={dirtyChange}
                 onErrorCountChange={errorCountChange}
                 onSave={save}
-                canAutosave={() => !pendingDiskRef.current}
+                canAutosave={() => syncCanAutosave(syncRef.current)}
+                handleRef={editorRef}
                 onStageGit={
                   showDiff && gitDiff?.kind === "unstaged"
                     ? stageGit
@@ -522,7 +695,8 @@ export function FileEditor({
           onDirtyChange={dirtyChange}
           onErrorCountChange={errorCountChange}
           onSave={save}
-          canAutosave={() => !pendingDiskRef.current}
+          canAutosave={() => syncCanAutosave(syncRef.current)}
+          handleRef={editorRef}
           onStageGit={
             showDiff && gitDiff?.kind === "unstaged" ? stageGit : undefined
           }
@@ -563,6 +737,7 @@ export function CodeMirrorEditor({
   canAutosave,
   onStageGit,
   onDocChange,
+  handleRef,
   formatOnSave = true,
 }: {
   path: string;
@@ -578,6 +753,7 @@ export function CodeMirrorEditor({
   canAutosave: () => boolean;
   onStageGit?: (contents: string) => Promise<void>;
   onDocChange?: (content: string) => void;
+  handleRef?: { current: EditorHandle | null };
   formatOnSave?: boolean;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -592,6 +768,8 @@ export function CodeMirrorEditor({
   const onStageGitRef = useRef(onStageGit);
   const canStage = onStageGit !== undefined;
   const onDocChangeRef = useRef(onDocChange);
+  const handleRefRef = useRef(handleRef);
+  handleRefRef.current = handleRef;
   const valueRef = useRef(value);
   const navigationTokenRef = useRef<number | undefined>(undefined);
   const pendingNavigationRef = useRef<EditorNavigationRequest | null>(null);
@@ -860,6 +1038,37 @@ export function CodeMirrorEditor({
     savedDocumentRef.current = view.state.doc;
     dirtyRef.current = false;
     viewRef.current = view;
+    const handle: EditorHandle = {
+      text: () => view.state.doc.toString(),
+      dirty: () => dirtyRef.current,
+      replaceFromDisk: (content) => {
+        window.clearTimeout(autosaveTimer);
+        autosaveTimer = 0;
+        // An in-flight save must not mark the reloaded text dirty/clean.
+        saveGeneration += 1;
+        if (view.state.doc.toString() !== content) {
+          replaceEditorDoc(view, content, {
+            annotations: [
+              Transaction.addToHistory.of(false),
+              diskReload.of(true),
+            ],
+          });
+        }
+        savedDocumentRef.current = view.state.doc;
+        markDirty();
+      },
+      markSaved: () => {
+        window.clearTimeout(autosaveTimer);
+        autosaveTimer = 0;
+        savedDocumentRef.current = view.state.doc;
+        markDirty();
+      },
+      save: () => {
+        save();
+      },
+    };
+    const handleTarget = handleRefRef.current;
+    if (handleTarget) handleTarget.current = handle;
     lockOverscroll(view.scrollDOM as HTMLDivElement);
     if (showDiff) {
       if (gitOriginalRef.current) {
@@ -885,6 +1094,7 @@ export function CodeMirrorEditor({
     return () => {
       disposed = true;
       window.clearTimeout(autosaveTimer);
+      if (handleTarget?.current === handle) handleTarget.current = null;
       onErrorCountChangeRef.current(0);
       lockOverscroll(null);
       viewRef.current = null;

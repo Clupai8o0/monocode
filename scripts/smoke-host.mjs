@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -201,6 +202,20 @@ function checkGit(step, project) {
   return null;
 }
 
+/** Writes like an agent or a terminal would: temp file + rename, or delete. */
+function writeHostFile(step, project) {
+  const path = fillPaths(step.path, project);
+  if (step.delete) {
+    rmSync(path, { force: true });
+    return null;
+  }
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = join(dirname(path), `.${basename(path)}.smoke-${process.pid}.tmp`);
+  writeFileSync(temporary, step.text.repeat(step.repeat ?? 1));
+  renameSync(temporary, path);
+  return null;
+}
+
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Polls the check until it passes or the timeout runs out. */
@@ -209,6 +224,14 @@ export async function runHostStep(step, { project }) {
     return { ok: false, error: "this script has no project to check" };
   }
   const timeout = Number(step.timeout) >= 0 ? Number(step.timeout) : DEFAULT_TIMEOUT_MS;
+  if (step.do === "write") {
+    try {
+      writeHostFile(step, project);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
   const check = step.do === "file" ? checkFile : step.do === "git" ? checkGit : null;
   if (!check) return { ok: false, error: `not a host step: ${step.do}` };
   const deadline = Date.now() + timeout;

@@ -28,7 +28,7 @@ const invoke = vi.hoisted(() =>
 );
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
-  invoke,
+  invoke: (await import("../testing/versionedFiles")).withVersionedFiles(invoke),
 }));
 
 describe("file pane source navigation", () => {

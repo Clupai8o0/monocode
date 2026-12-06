@@ -660,3 +660,86 @@ export function basename(path: string): string {
   const parts = trimmed.split("/").filter(Boolean);
   return parts[parts.length - 1] ?? trimmed;
 }
+
+export type VersionedText = { content: string; version: string; size: number };
+
+export class DiskConflictError extends Error {
+  readonly kind: "changed" | "deleted";
+  constructor(kind: "changed" | "deleted") {
+    super(`CONFLICT:${kind}`);
+    this.name = "DiskConflictError";
+    this.kind = kind;
+  }
+}
+
+export async function textVersion(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function errorMessage(error: unknown): string {
+  return typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
+}
+
+export function isMissingFileError(error: unknown): boolean {
+  return /No such file|ENOENT|os error 2/i.test(errorMessage(error));
+}
+
+function conflictFrom(error: unknown): DiskConflictError | null {
+  const message = errorMessage(error);
+  if (message === "CONFLICT:changed") return new DiskConflictError("changed");
+  if (message === "CONFLICT:deleted") return new DiskConflictError("deleted");
+  return null;
+}
+
+export async function readTextFileVersioned(path: string): Promise<VersionedText> {
+  if (path.startsWith(REMOTE_PATH_PREFIX)) {
+    const content = await readTextFile(path);
+    return {
+      content,
+      version: await textVersion(content),
+      size: new TextEncoder().encode(content).length,
+    };
+  }
+  return invokeLocal<VersionedText>("read_text_file_versioned", { path });
+}
+
+/** Expected version meaning "write only if no file is there" (a deleted file saved again). */
+export const MISSING_VERSION = "missing";
+
+export async function writeTextFileChecked(
+  path: string,
+  content: string,
+  expectedVersion: string | null,
+): Promise<{ version: string }> {
+  if (path.startsWith(REMOTE_PATH_PREFIX)) {
+    // Not atomic: the host has no checked write until slot 7.
+    if (expectedVersion !== null) {
+      let current: string | null;
+      try {
+        current = await readTextFile(path);
+      } catch (error) {
+        if (!isMissingFileError(error)) throw error;
+        current = null;
+      }
+      if (expectedVersion === MISSING_VERSION) {
+        if (current !== null) throw new DiskConflictError("changed");
+      } else if (current === null) {
+        throw new DiskConflictError("deleted");
+      } else if ((await textVersion(current)) !== expectedVersion) {
+        throw new DiskConflictError("changed");
+      }
+    }
+    await writeTextFile(path, content);
+    return { version: await textVersion(content) };
+  }
+  try {
+    return await invokeLocal<{ version: string }>("write_text_file_checked", {
+      path,
+      content,
+      expectedVersion,
+    });
+  } catch (error) {
+    throw conflictFrom(error) ?? error;
+  }
+}

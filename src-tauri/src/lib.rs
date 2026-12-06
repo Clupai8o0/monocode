@@ -13,6 +13,7 @@ pub mod control_cli;
 mod cursor_store;
 mod devin_config;
 mod devin_usage;
+mod editor_watch;
 mod error_log;
 mod external_editor;
 mod fs;
@@ -286,6 +287,7 @@ pub fn run() {
             smoke.seeded_binary_paths(),
         ))
         .manage(pty::PtyHost::new())
+        .manage(editor_watch::EditorWatch::default())
         .manage(remote::RemoteConnections::default())
         .manage(window_transfer::WindowTransferState::new())
         .manage(smoke)
@@ -506,6 +508,9 @@ pub fn run() {
             fs::omp_active_assistant_texts,
             fs::claude_shell_commands,
             fs::write_text_file,
+            fs::read_text_file_versioned,
+            fs::write_text_file_checked,
+            editor_watch::editor_watch_set,
             skills::list_skills,
             search::search_project,
             search::cancel_project_search,
@@ -716,6 +721,9 @@ pub fn run() {
             ..
         } => {
             window::forget_quit_window(handle, &label);
+            handle
+                .state::<editor_watch::EditorWatch>()
+                .remove_window(&label);
             let other_window = window::workspace_windows(handle)
                 .iter()
                 .any(|window| window.label() != label);

@@ -28,6 +28,25 @@ describe("file and git steps", () => {
     expect(script({ do: "git", args: [], expect: "x" })).toThrow(/args/);
     expect(script({ do: "git", args: ["status"] })).toThrow(/expect/);
   });
+
+  it("parses write steps, alone and as a measure action", () => {
+    const parsed = parseSmokeScript({
+      name: "t",
+      steps: [
+        { do: "write", path: "{{project}}/a.txt", text: "two\n" },
+        { do: "write", path: "{{project}}/a.txt", delete: true },
+        {
+          do: "measure",
+          name: "outside-edit",
+          text: "three",
+          action: { do: "write", path: "{{project}}/a.txt", text: "three\n" },
+        },
+      ],
+    });
+    expect(parsed.steps.map((s) => s.do)).toEqual(["write", "write", "measure"]);
+    expect(script({ do: "write", path: "/a" })).toThrow(/text or delete/);
+    expect(script({ do: "write", path: "/a", text: "x", delete: true })).toThrow(/both/);
+  });
 });
 
 function makeCtx(replies: unknown[]): { ctx: StepContext; writes: unknown[] } {

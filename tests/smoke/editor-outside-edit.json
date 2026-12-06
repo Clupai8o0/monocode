@@ -1,0 +1,25 @@
+{
+  "name": "editor-outside-edit",
+  "timeoutMs": 120000,
+  "project": { "git": true, "files": { "a.txt": "one\n", "b.txt": "bee\n" } },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+p" },
+    { "do": "wait", "ms": 400 },
+    { "do": "type", "selector": "input[placeholder^=\"Go to File\"]", "text": "a.txt" },
+    { "do": "wait", "ms": 400 },
+    { "do": "press", "selector": "input[placeholder^=\"Go to File\"]", "key": "Enter" },
+    { "do": "waitFor", "in": ".cm-content", "text": "one", "timeout": 5000 },
+    { "do": "snapshot", "name": "01-open" },
+    { "do": "measure", "name": "outside-edit-1", "in": ".cm-content", "text": "two from outside", "timeout": 2000,
+      "action": { "do": "write", "path": "{{project}}/a.txt", "text": "two from outside\n" } },
+    { "do": "snapshot", "name": "02-outside-edit" },
+    { "do": "measure", "name": "outside-edit-2", "in": ".cm-content", "text": "three from outside", "timeout": 2000,
+      "action": { "do": "write", "path": "{{project}}/a.txt", "text": "three from outside\n" } },
+    { "do": "measure", "name": "outside-edit-3", "in": ".cm-content", "text": "four from outside", "timeout": 2000,
+      "action": { "do": "write", "path": "{{project}}/a.txt", "text": "four from outside\n" } },
+    { "do": "expectNot", "selector": "[data-disk-change-bar]", "timeout": 1000 },
+    { "do": "snapshot", "name": "03-no-bar" }
+  ]
+}

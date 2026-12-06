@@ -209,7 +209,8 @@ export async function runSmokeStep(
         return { ok: true, ms: ctx.now() - started, snapshotPath: file };
       }
       case "file":
-      case "git": {
+      case "git":
+      case "write": {
         const outcome = await runHostStep(step, ctx, stepTimeout(step));
         return { ...outcome, ms: ctx.now() - started };
       }
