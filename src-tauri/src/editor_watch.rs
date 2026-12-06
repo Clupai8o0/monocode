@@ -4,7 +4,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use notify::{Config, Event, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::Flag;
+use notify::{Config, Event, EventKind, EventKindMask, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use tauri::Emitter;
 #[cfg(target_os = "macos")]
@@ -22,26 +23,30 @@ struct ChangedFiles {
 }
 
 type WatchedFiles = HashMap<PathBuf, BTreeSet<String>>;
+type WindowWatchSets = HashMap<String, WatchSet>;
+type PendingChanges = HashMap<String, HashSet<PathBuf>>;
 
 #[derive(Default)]
 pub struct EditorWatch {
     core: Mutex<Option<WatchCore>>,
+    windows: Arc<Mutex<WindowWatchSets>>,
 }
 
+#[derive(Clone)]
 struct DirectoryWatch {
     path: PathBuf,
     files: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct WatchSet {
     files: WatchedFiles,
     directories: HashMap<PathBuf, DirectoryWatch>,
 }
 
 struct WatchCore {
-    watcher: Option<RecommendedWatcher>,
-    files: Arc<Mutex<WatchedFiles>>,
+    watcher: Option<Box<dyn Watcher + Send>>,
+    windows: Arc<Mutex<WindowWatchSets>>,
     directories: HashMap<PathBuf, DirectoryWatch>,
     worker: Option<JoinHandle<()>>,
 }
@@ -49,11 +54,12 @@ struct WatchCore {
 #[tauri::command]
 pub fn editor_watch_set(
     app: tauri::AppHandle,
+    window: tauri::Window,
     state: tauri::State<'_, EditorWatch>,
     paths: Vec<String>,
 ) -> Result<(), String> {
-    state.set_paths(paths, move |payload| {
-        if let Err(error) = app.emit("editor-files-changed", payload) {
+    state.set_paths(window.label(), paths, move |label, payload| {
+        if let Err(error) = app.emit_to(label, "editor-files-changed", payload) {
             eprintln!("[editor-watch] could not emit changes: {error}");
         }
     })
@@ -62,8 +68,9 @@ pub fn editor_watch_set(
 impl EditorWatch {
     fn set_paths(
         &self,
+        label: &str,
         paths: Vec<String>,
-        emit: impl Fn(ChangedFiles) + Send + 'static,
+        emit: impl Fn(&str, ChangedFiles) + Send + 'static,
     ) -> Result<(), String> {
         if paths.len() > MAX_WATCHED_FILES {
             return Err(format!(
@@ -74,18 +81,52 @@ impl EditorWatch {
         // Reject bad input before touching an existing native stream.
         let desired = WatchSet::from_paths(paths)?;
         let mut slot = self.core.lock().map_err(|error| error.to_string())?;
-        if slot.is_none() && nonempty {
-            *slot = Some(WatchCore::new(emit)?);
+        let mut windows = self
+            .windows
+            .lock()
+            .map_err(|error| error.to_string())?
+            .clone();
+        if nonempty {
+            windows.insert(label.to_string(), desired);
+        } else {
+            windows.remove(label);
+        }
+        if slot.is_none() && !windows.is_empty() {
+            *slot = Some(WatchCore::new(Arc::clone(&self.windows), emit)?);
         }
         if let Some(core) = slot.as_mut() {
-            if let Err(error) = core.set_paths(desired) {
+            if let Err(error) = core.set_paths(windows) {
                 // FSEvents can stop its previous stream before an update fails.
                 // Discard the backend so even an unchanged retry reattaches it.
                 *slot = None;
                 return Err(error);
             }
+        } else {
+            *self.windows.lock().map_err(|error| error.to_string())? = windows;
         }
         Ok(())
+    }
+
+    pub fn remove_window(&self, label: &str) {
+        let mut slot = self.core.lock().unwrap_or_else(|error| error.into_inner());
+        let mut windows = self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        windows.remove(label);
+        if let Some(core) = slot.as_mut() {
+            if let Err(error) = core.set_paths(windows.clone()) {
+                *slot = None;
+                eprintln!("[editor-watch] could not remove window {label}: {error}");
+            }
+        }
+        // Retain surviving subscriptions even if the native stream failed;
+        // the next set_paths call rebuilds it with a real emission callback.
+        *self
+            .windows
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = windows;
     }
 }
 
@@ -124,15 +165,22 @@ fn file_key(path: &Path) -> PathBuf {
 }
 
 impl WatchCore {
-    fn new(emit: impl Fn(ChangedFiles) + Send + 'static) -> Result<Self, String> {
-        let files = Arc::new(Mutex::new(WatchedFiles::new()));
+    fn new(
+        windows: Arc<Mutex<WindowWatchSets>>,
+        emit: impl Fn(&str, ChangedFiles) + Send + 'static,
+    ) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
         let watcher = RecommendedWatcher::new(
             move |event: notify::Result<Event>| match event {
                 Ok(event) => {
                     let _ = sender.send(event);
                 }
-                Err(error) => eprintln!("[editor-watch] {error}"),
+                Err(error) => {
+                    // A dropped event buffer or backend error: re-check every
+                    // open file rather than miss a change.
+                    eprintln!("[editor-watch] {error}");
+                    let _ = sender.send(Event::new(EventKind::Other).set_flag(Flag::Rescan));
+                }
             },
             Config::default()
                 .with_fsevent_latency(DEBOUNCE)
@@ -140,25 +188,33 @@ impl WatchCore {
                 .with_event_kinds(EventKindMask::CORE | EventKindMask::ACCESS_CLOSE),
         )
         .map_err(|error| error.to_string())?;
-        let worker_files = Arc::clone(&files);
+        let worker_windows = Arc::clone(&windows);
         let worker = thread::Builder::new()
             .name("editor-watch".into())
-            .spawn(move || emit_changes(receiver, worker_files, emit))
+            .spawn(move || emit_changes(receiver, worker_windows, emit))
             .map_err(|error| error.to_string())?;
         Ok(Self {
-            watcher: Some(watcher),
-            files,
+            watcher: Some(Box::new(watcher)),
+            windows,
             directories: HashMap::new(),
             worker: Some(worker),
         })
     }
 
-    fn set_paths(&mut self, desired: WatchSet) -> Result<(), String> {
-        let WatchSet { files, directories } = desired;
+    fn set_paths(&mut self, windows: WindowWatchSets) -> Result<(), String> {
+        let mut directories: HashMap<PathBuf, DirectoryWatch> = HashMap::new();
+        for set in windows.values() {
+            for (key, directory) in &set.directories {
+                directories
+                    .entry(key.clone())
+                    .and_modify(|current| current.files += directory.files)
+                    .or_insert_with(|| directory.clone());
+            }
+        }
 
         // The native callback only queues events, so holding this lock while
         // changing watches makes the replacement atomic for the emit thread.
-        let mut current = self.files.lock().map_err(|error| error.to_string())?;
+        let mut current = self.windows.lock().map_err(|error| error.to_string())?;
         let watcher = self.watcher.as_mut().expect("watcher exists until drop");
         for (key, directory) in &directories {
             if !self.directories.contains_key(key) {
@@ -176,7 +232,7 @@ impl WatchCore {
                 }
             }
         }
-        *current = files;
+        *current = windows;
         self.directories = directories;
         Ok(())
     }
@@ -196,20 +252,32 @@ impl WatchSet {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(format!("{}: {error}", parent.display())),
             };
-            let key = comparison_key(&parent.join(name));
-            if !desired.files.contains_key(&key) {
-                desired
-                    .directories
-                    .entry(comparison_key(&parent))
-                    .or_insert_with(|| DirectoryWatch {
-                        path: parent,
-                        files: 0,
-                    })
-                    .files += 1;
+            desired.add_path(&parent.join(name), &original);
+            // Keep the link entry watched for retargets/deletion, and also
+            // observe changes to a target outside the link's own directory.
+            if let Ok(target) = path.canonicalize() {
+                desired.add_path(&target, &original);
             }
-            desired.files.entry(key).or_default().insert(original);
         }
         Ok(desired)
+    }
+
+    fn add_path(&mut self, path: &Path, original: &str) {
+        let key = comparison_key(path);
+        if !self.files.contains_key(&key) {
+            let parent = parent_directory(path);
+            self.directories
+                .entry(comparison_key(parent))
+                .or_insert_with(|| DirectoryWatch {
+                    path: parent.to_path_buf(),
+                    files: 0,
+                })
+                .files += 1;
+        }
+        self.files
+            .entry(key)
+            .or_default()
+            .insert(original.to_string());
     }
 }
 
@@ -223,45 +291,73 @@ impl Drop for WatchCore {
     }
 }
 
-fn collect_matches(event: Event, files: &Mutex<WatchedFiles>, pending: &mut HashSet<PathBuf>) {
-    let files = files.lock().unwrap_or_else(|error| error.into_inner());
+fn collect_matches(event: Event, windows: &Mutex<WindowWatchSets>, pending: &mut PendingChanges) {
+    let windows = windows.lock().unwrap_or_else(|error| error.into_inner());
+    if event.need_rescan() {
+        for (label, set) in windows.iter() {
+            pending
+                .entry(label.clone())
+                .or_default()
+                .extend(set.files.keys().cloned());
+        }
+        return;
+    }
     for path in event.paths {
         let key = file_key(&path);
-        if files.contains_key(&key) {
-            pending.insert(key);
+        for (label, set) in windows.iter() {
+            if set.files.contains_key(&key) {
+                pending
+                    .entry(label.clone())
+                    .or_default()
+                    .insert(key.clone());
+            }
         }
     }
 }
 
 fn emit_pending(
-    files: &Mutex<WatchedFiles>,
-    pending: HashSet<PathBuf>,
-    emit: &impl Fn(ChangedFiles),
+    windows: &Mutex<WindowWatchSets>,
+    pending: PendingChanges,
+    emit: &impl Fn(&str, ChangedFiles),
 ) {
-    let paths: BTreeSet<String> = {
-        let files = files.lock().unwrap_or_else(|error| error.into_inner());
+    let payloads: Vec<_> = {
+        let windows = windows.lock().unwrap_or_else(|error| error.into_inner());
         pending
             .into_iter()
-            .filter_map(|key| files.get(&key))
-            .flatten()
-            .cloned()
+            .filter_map(|(label, keys)| {
+                let set = windows.get(&label)?;
+                let paths: BTreeSet<_> = keys
+                    .into_iter()
+                    .filter_map(|key| set.files.get(&key))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                if paths.is_empty() {
+                    None
+                } else {
+                    Some((
+                        label,
+                        ChangedFiles {
+                            paths: paths.into_iter().collect(),
+                        },
+                    ))
+                }
+            })
             .collect()
     };
-    if !paths.is_empty() {
-        emit(ChangedFiles {
-            paths: paths.into_iter().collect(),
-        });
+    for (label, payload) in payloads {
+        emit(&label, payload);
     }
 }
 
 fn emit_changes(
     receiver: mpsc::Receiver<Event>,
-    files: Arc<Mutex<WatchedFiles>>,
-    emit: impl Fn(ChangedFiles),
+    windows: Arc<Mutex<WindowWatchSets>>,
+    emit: impl Fn(&str, ChangedFiles),
 ) {
     while let Ok(event) = receiver.recv() {
-        let mut pending = HashSet::new();
-        collect_matches(event, &files, &mut pending);
+        let mut pending = PendingChanges::new();
+        collect_matches(event, &windows, &mut pending);
         if pending.is_empty() {
             continue;
         }
@@ -272,21 +368,46 @@ fn emit_changes(
                 break;
             }
             match receiver.recv_timeout(remaining) {
-                Ok(event) => collect_matches(event, &files, &mut pending),
+                Ok(event) => collect_matches(event, &windows, &mut pending),
                 Err(mpsc::RecvTimeoutError::Timeout) => break,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    emit_pending(&files, pending, &emit);
+                    emit_pending(&windows, pending, &emit);
                     return;
                 }
             }
         }
-        emit_pending(&files, pending, &emit);
+        emit_pending(&windows, pending, &emit);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct RecordingWatcher {
+        watched: Arc<Mutex<HashSet<PathBuf>>>,
+    }
+
+    impl Watcher for RecordingWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+
+        fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+            self.watched.lock().unwrap().insert(path.to_path_buf());
+            Ok(())
+        }
+
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            assert!(self.watched.lock().unwrap().remove(path));
+            Ok(())
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
 
     struct TempDir(PathBuf);
 
@@ -309,6 +430,132 @@ mod tests {
         let dir = TempDir::new();
         let alias = dir.0.join(".").join("missing.txt");
         assert_eq!(file_key(&alias), file_key(&dir.0.join("missing.txt")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_targets_watch_both_parents_and_keep_original_paths() {
+        let links = TempDir::new();
+        let targets = TempDir::new();
+        let target = targets.0.join("target.txt");
+        let link = links.0.join("link.txt");
+        std::fs::write(&target, "old").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let original = link.to_string_lossy().into_owned();
+        let set = WatchSet::from_paths(vec![original.clone()]).unwrap();
+        assert_eq!(set.directories.len(), 2);
+        assert_eq!(
+            set.files.get(&file_key(&target)),
+            Some(&BTreeSet::from([original.clone()]))
+        );
+        let windows = Mutex::new(HashMap::from([("main".to_string(), set)]));
+        let mut pending = PendingChanges::new();
+        collect_matches(
+            Event::new(notify::EventKind::Any).add_path(target.clone()),
+            &windows,
+            &mut pending,
+        );
+        let emitted = Mutex::new(Vec::new());
+        emit_pending(&windows, pending, &|label, payload| {
+            emitted
+                .lock()
+                .unwrap()
+                .push((label.to_string(), payload.paths));
+        });
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec![("main".to_string(), vec![original])]
+        );
+
+        std::fs::remove_file(&target).unwrap();
+        let dangling = WatchSet::from_paths(vec![link.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(dangling.directories.len(), 1);
+        assert!(dangling.files.contains_key(&file_key(&link)));
+    }
+
+    #[test]
+    fn windows_keep_independent_watch_sets() {
+        let first_dir = TempDir::new();
+        let second_dir = TempDir::new();
+        let first = first_dir.0.join("a.txt").to_string_lossy().into_owned();
+        let second = second_dir.0.join("b.txt").to_string_lossy().into_owned();
+        let state = EditorWatch::default();
+        let watcher = RecordingWatcher::default();
+        let watched = Arc::clone(&watcher.watched);
+        *state.core.lock().unwrap() = Some(WatchCore {
+            watcher: Some(Box::new(watcher)),
+            windows: Arc::clone(&state.windows),
+            directories: HashMap::new(),
+            worker: None,
+        });
+        state
+            .set_paths("main", vec![first.clone()], |_, _| {})
+            .unwrap();
+        state
+            .set_paths("window-2", vec![second.clone()], |_, _| {})
+            .unwrap();
+        assert_eq!(watched.lock().unwrap().len(), 2);
+        assert_eq!(state.windows.lock().unwrap().len(), 2);
+
+        let mut pending = PendingChanges::new();
+        collect_matches(
+            Event::new(notify::EventKind::Any).add_path(PathBuf::from(&first)),
+            &state.windows,
+            &mut pending,
+        );
+        let emitted = Mutex::new(Vec::new());
+        emit_pending(&state.windows, pending, &|label, payload| {
+            emitted
+                .lock()
+                .unwrap()
+                .push((label.to_string(), payload.paths));
+        });
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec![("main".to_string(), vec![first.clone()])]
+        );
+
+        state.remove_window("main");
+        assert_eq!(
+            *watched.lock().unwrap(),
+            HashSet::from([second_dir.0.canonicalize().unwrap()])
+        );
+        assert_eq!(state.windows.lock().unwrap().len(), 1);
+        assert!(state.windows.lock().unwrap().contains_key("window-2"));
+        let mut pending = PendingChanges::new();
+        collect_matches(
+            Event::new(notify::EventKind::Any).add_path(PathBuf::from(&first)),
+            &state.windows,
+            &mut pending,
+        );
+        assert!(pending.is_empty());
+
+        let mut pending = PendingChanges::new();
+        collect_matches(
+            Event::new(notify::EventKind::Any).add_path(PathBuf::from(&second)),
+            &state.windows,
+            &mut pending,
+        );
+        emitted.lock().unwrap().clear();
+        emit_pending(&state.windows, pending, &|label, payload| {
+            emitted
+                .lock()
+                .unwrap()
+                .push((label.to_string(), payload.paths));
+        });
+        assert_eq!(
+            *emitted.lock().unwrap(),
+            vec![("window-2".to_string(), vec![second.clone()])]
+        );
+
+        // Sharing a directory adds no second native watch and closing one
+        // window keeps it until the final subscriber closes.
+        state.set_paths("main", vec![second], |_, _| {}).unwrap();
+        assert_eq!(watched.lock().unwrap().len(), 1);
+        state.remove_window("window-2");
+        assert_eq!(watched.lock().unwrap().len(), 1);
+        state.remove_window("main");
+        assert!(watched.lock().unwrap().is_empty());
     }
 
     #[cfg(target_os = "macos")]
@@ -343,8 +590,9 @@ mod tests {
         let dir = TempDir::new();
         state
             .set_paths(
+                "main",
                 vec![dir.0.join("absent/file.txt").to_string_lossy().into_owned()],
-                |_| {},
+                |_, _| {},
             )
             .unwrap();
         let original_thread = state
@@ -366,7 +614,7 @@ mod tests {
                 .unwrap()
                 .to_string_lossy()
                 .into_owned();
-            assert!(state.set_paths(vec![root], |_| {}).is_err());
+            assert!(state.set_paths("main", vec![root], |_, _| {}).is_err());
             let guard = state.core.lock().unwrap();
             assert_eq!(
                 guard
@@ -380,7 +628,7 @@ mod tests {
                 original_thread
             );
         }
-        state.set_paths(vec![], |_| {}).unwrap();
+        state.set_paths("main", vec![], |_, _| {}).unwrap();
         assert!(state
             .core
             .lock()
@@ -395,10 +643,31 @@ mod tests {
     fn empty_sets_are_lazy_and_excess_paths_are_refused() {
         let state = EditorWatch::default();
         state
-            .set_paths(vec![], |_| panic!("empty set emitted"))
+            .set_paths("main", vec![], |_, _| panic!("empty set emitted"))
             .unwrap();
         assert!(state.core.lock().unwrap().is_none());
-        assert!(state.set_paths(vec!["unused".into(); 257], |_| {}).is_err());
+        assert!(state
+            .set_paths("main", vec!["unused".into(); 257], |_, _| {})
+            .is_err());
+        assert!(state.core.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn clearing_last_window_after_backend_failure_removes_retained_subscription() {
+        let state = EditorWatch::default();
+        let dir = TempDir::new();
+        let set =
+            WatchSet::from_paths(vec![dir.0.join("a.txt").to_string_lossy().into_owned()]).unwrap();
+        // A failed native update drops the core but preserves subscriptions.
+        state
+            .windows
+            .lock()
+            .unwrap()
+            .insert("main".to_string(), set);
+        state
+            .set_paths("main", vec![], |_, _| panic!("empty set emitted"))
+            .unwrap();
+        assert!(state.windows.lock().unwrap().is_empty());
         assert!(state.core.lock().unwrap().is_none());
     }
 
@@ -429,14 +698,15 @@ mod tests {
         let dir = TempDir::new();
         let path = dir.0.join("open.txt");
         let original = dir.0.join("./open.txt").to_string_lossy().into_owned();
-        let files = Arc::new(Mutex::new(HashMap::from([(
-            file_key(&path),
-            BTreeSet::from([original.clone()]),
+        let windows = Arc::new(Mutex::new(HashMap::from([(
+            "main".to_string(),
+            WatchSet::from_paths(vec![original.clone()]).unwrap(),
         )])));
         let (events, receiver) = mpsc::channel();
         let (emitted, changes) = mpsc::channel();
         let worker = thread::spawn(move || {
-            emit_changes(receiver, files, move |payload| {
+            emit_changes(receiver, windows, move |label, payload| {
+                assert_eq!(label, "main");
                 emitted.send(payload).unwrap();
             })
         });
@@ -464,6 +734,32 @@ mod tests {
         worker.join().unwrap();
     }
 
+    #[test]
+    fn a_rescan_event_reports_every_watched_file() {
+        let dir = TempDir::new();
+        let a = dir.0.join("a.txt").to_string_lossy().into_owned();
+        let b = dir.0.join("b.txt").to_string_lossy().into_owned();
+        let windows = Arc::new(Mutex::new(HashMap::from([(
+            "main".to_string(),
+            WatchSet::from_paths(vec![a.clone(), b.clone()]).unwrap(),
+        )])));
+        let (events, receiver) = mpsc::channel();
+        let (emitted, changes) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            emit_changes(receiver, windows, move |_, payload| {
+                emitted.send(payload).unwrap();
+            })
+        });
+        events
+            .send(Event::new(EventKind::Other).set_flag(Flag::Rescan))
+            .unwrap();
+        let mut paths = changes.recv_timeout(Duration::from_secs(2)).unwrap().paths;
+        paths.sort();
+        assert_eq!(paths, vec![a, b]);
+        drop(events);
+        worker.join().unwrap();
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn native_watcher_survives_atomic_replacements_and_ignores_unwatched_files() {
@@ -475,11 +771,14 @@ mod tests {
         let (sender, changes) = mpsc::channel();
         let state = EditorWatch::default();
         state
-            .set_paths(vec![original.clone()], move |payload| {
+            .set_paths("main", vec![original.clone()], move |label, payload| {
+                assert_eq!(label, "main");
                 sender.send(payload).unwrap();
             })
             .unwrap();
-        state.set_paths(vec![original.clone()], |_| {}).unwrap();
+        state
+            .set_paths("main", vec![original.clone()], |_, _| {})
+            .unwrap();
 
         std::fs::read(&file).unwrap();
         std::fs::write(&sibling, "unwatched").unwrap();
@@ -501,7 +800,7 @@ mod tests {
             }
         }
 
-        state.set_paths(vec![], |_| {}).unwrap();
+        state.set_paths("main", vec![], |_, _| {}).unwrap();
         while changes.try_recv().is_ok() {}
         std::fs::write(&file, "closed").unwrap();
         std::fs::write(&sibling, "still unwatched").unwrap();

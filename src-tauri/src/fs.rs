@@ -5945,6 +5945,9 @@ pub struct SavedText {
 
 static TEXT_FILE_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Checked-save sentinel: create the file only if no destination entry exists.
+pub const MISSING_VERSION: &str = "missing";
+
 /// Read a reasonably sized UTF-8 file for the editor.
 #[tauri::command]
 pub async fn read_text_file(path: String) -> Result<String, String> {
@@ -6070,6 +6073,15 @@ fn write_text_file_checked_sync(
     content: &str,
     expected_version: Option<&str>,
 ) -> Result<SavedText, String> {
+    write_text_file_checked_with_hook(path, content, expected_version, || {})
+}
+
+fn write_text_file_checked_with_hook(
+    path: &str,
+    content: &str,
+    expected_version: Option<&str>,
+    before_replace: impl FnOnce(),
+) -> Result<SavedText, String> {
     let _save = TEXT_FILE_SAVE_LOCK
         .lock()
         .map_err(|_| "Text file save lock is poisoned.".to_string())?;
@@ -6081,7 +6093,14 @@ fn write_text_file_checked_sync(
     }
 
     let requested = expand_home(path);
-    let destination = if requested.exists() {
+    let destination = if expected_version == Some(MISSING_VERSION) {
+        match std::fs::symlink_metadata(&requested) {
+            Ok(_) => return Err("CONFLICT:changed".into()),
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", requested.display())),
+        }
+        requested
+    } else if requested.exists() {
         std::fs::canonicalize(&requested).map_err(|error| {
             if expected_version.is_some() && error.kind() == ErrorKind::NotFound {
                 "CONFLICT:deleted".to_string()
@@ -6093,50 +6112,76 @@ fn write_text_file_checked_sync(
         requested
     };
     if let Some(expected) = expected_version {
-        let conflict_error = |error: std::io::Error| {
-            if error.kind() == ErrorKind::NotFound {
-                "CONFLICT:deleted".to_string()
-            } else {
-                format!("{}: {error}", destination.display())
-            }
-        };
-        let meta = std::fs::metadata(&destination).map_err(conflict_error)?;
-        if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
-            return Err("CONFLICT:changed".into());
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        // A file can become a FIFO between metadata and open. Never block all
-        // saves waiting for a writer to that replacement.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NONBLOCK);
-        }
-        let file = options.open(&destination).map_err(conflict_error)?;
-        let meta = file.metadata().map_err(conflict_error)?;
-        if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
-            return Err("CONFLICT:changed".into());
-        }
-        let mut bytes = Vec::new();
-        file.take(MAX_TEXT_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(conflict_error)?;
-        if bytes.len() as u64 > MAX_TEXT_FILE_BYTES || text_file_version(&bytes) != expected {
-            return Err("CONFLICT:changed".into());
+        if expected != MISSING_VERSION {
+            check_text_file_version(&destination, expected)?;
         }
     }
     if destination.is_dir() {
         return Err("Cannot save text to a directory.".into());
     }
 
-    atomic_write_text_file(&destination, content)?;
+    atomic_write_text_file(&destination, content, expected_version, before_replace)?;
     Ok(SavedText {
         version: text_file_version(content.as_bytes()),
     })
 }
 
-fn atomic_write_text_file(destination: &Path, content: &str) -> Result<(), String> {
+fn check_text_file_version(destination: &Path, expected: &str) -> Result<(), String> {
+    let conflict_error = |error: std::io::Error| {
+        if error.kind() == ErrorKind::NotFound {
+            "CONFLICT:deleted".to_string()
+        } else {
+            format!("{}: {error}", destination.display())
+        }
+    };
+    let meta = std::fs::metadata(destination).map_err(conflict_error)?;
+    if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
+        return Err("CONFLICT:changed".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    // A file can become a FIFO between metadata and open. Never block all
+    // saves waiting for a writer to that replacement.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(destination).map_err(conflict_error)?;
+    let meta = file.metadata().map_err(conflict_error)?;
+    if !meta.is_file() || meta.len() > MAX_TEXT_FILE_BYTES {
+        return Err("CONFLICT:changed".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TEXT_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(conflict_error)?;
+    if bytes.len() as u64 > MAX_TEXT_FILE_BYTES || text_file_version(&bytes) != expected {
+        return Err("CONFLICT:changed".into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn rename_text_file(from: &Path, to: &Path, flags: libc::c_uint) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both paths are live NUL-terminated strings; renamex_np retains none.
+    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+fn atomic_write_text_file(
+    destination: &Path,
+    content: &str,
+    expected_version: Option<&str>,
+    before_replace: impl FnOnce(),
+) -> Result<(), String> {
     let parent = destination
         .parent()
         .ok_or_else(|| "File has no parent directory.".to_string())?;
@@ -6171,6 +6216,9 @@ fn atomic_write_text_file(destination: &Path, content: &str) -> Result<(), Strin
 
     let (temporary_path, mut file) =
         temporary.ok_or_else(|| "Could not create a temporary save file.".to_string())?;
+    // Once swapped, this path holds outside data. Never delete it if rollback fails.
+    #[allow(unused_mut)]
+    let mut displaced = false;
     let write_result = (|| -> Result<(), String> {
         file.write_all(content.as_bytes())
             .map_err(|e| e.to_string())?;
@@ -6180,14 +6228,73 @@ fn atomic_write_text_file(destination: &Path, content: &str) -> Result<(), Strin
                 .map_err(|e| e.to_string())?;
         }
         drop(file);
-        std::fs::rename(&temporary_path, destination).map_err(|e| e.to_string())?;
+        before_replace();
+        match expected_version {
+            Some(MISSING_VERSION) => {
+                #[cfg(target_os = "macos")]
+                let result = rename_text_file(&temporary_path, destination, libc::RENAME_EXCL);
+                #[cfg(not(target_os = "macos"))]
+                let result = std::fs::hard_link(&temporary_path, destination);
+                result.map_err(|error| {
+                    if error.kind() == ErrorKind::AlreadyExists {
+                        "CONFLICT:changed".to_string()
+                    } else {
+                        error.to_string()
+                    }
+                })?;
+                #[cfg(not(target_os = "macos"))]
+                std::fs::remove_file(&temporary_path).map_err(|error| error.to_string())?;
+            }
+            Some(expected) => {
+                #[cfg(target_os = "macos")]
+                {
+                    rename_text_file(&temporary_path, destination, libc::RENAME_SWAP).map_err(
+                        |error| {
+                            if error.kind() == ErrorKind::NotFound {
+                                "CONFLICT:deleted".to_string()
+                            } else {
+                                error.to_string()
+                            }
+                        },
+                    )?;
+                    displaced = true;
+                    if let Err(error) = check_text_file_version(&temporary_path, expected) {
+                        rename_text_file(&temporary_path, destination, libc::RENAME_SWAP).map_err(
+                            |rollback| {
+                                format!(
+                                    "{error}; could not restore destination: {rollback}; \
+                                     displaced file retained at {}",
+                                    temporary_path.display()
+                                )
+                            },
+                        )?;
+                        displaced = false;
+                        return Err(if error == "CONFLICT:deleted" {
+                            "CONFLICT:changed".into()
+                        } else {
+                            error
+                        });
+                    }
+                    std::fs::remove_file(&temporary_path).map_err(|error| error.to_string())?;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    // This narrows the race, but an outside write between this
+                    // final check and the plain rename can still be overwritten.
+                    check_text_file_version(destination, expected)?;
+                    std::fs::rename(&temporary_path, destination)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            None => std::fs::rename(&temporary_path, destination).map_err(|e| e.to_string())?,
+        }
         if let Ok(dir) = std::fs::File::open(parent) {
             let _ = dir.sync_all();
         }
         Ok(())
     })();
 
-    if write_result.is_err() {
+    if write_result.is_err() && !displaced {
         let _ = std::fs::remove_file(&temporary_path);
     }
     write_result
@@ -6915,6 +7022,143 @@ mod tests {
             write_text_file_checked_sync(&path, "mine", Some(&text.version)).unwrap_err(),
             "CONFLICT:deleted"
         );
+        assert!(!file.exists());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn editor_checked_save_missing_only_creates_absent_files() {
+        let dir = tmp("editor-missing");
+        let file = dir.0.join("text.txt");
+        let path = file.to_string_lossy();
+        write_text_file_checked_sync(&path, "created", Some(MISSING_VERSION)).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"created");
+        assert_eq!(
+            write_text_file_checked_sync(&path, "mine", Some(MISSING_VERSION)).unwrap_err(),
+            "CONFLICT:changed"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"created");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn editor_checked_save_missing_preserves_creation_after_temp_sync() {
+        let dir = tmp("editor-missing-race");
+        let file = dir.0.join("text.txt");
+        let result = write_text_file_checked_with_hook(
+            &file.to_string_lossy(),
+            "mine",
+            Some(MISSING_VERSION),
+            || std::fs::write(&file, "outside").unwrap(),
+        );
+        assert_eq!(result.unwrap_err(), "CONFLICT:changed");
+        assert_eq!(std::fs::read(&file).unwrap(), b"outside");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn editor_checked_save_missing_preserves_existing_symlinks_and_directories() {
+        let dir = tmp("editor-missing-entries");
+        let file = dir.0.join("text.txt");
+        let target = dir.0.join("target.txt");
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        for content in [None, Some("outside")] {
+            if let Some(content) = content {
+                std::fs::write(&target, content).unwrap();
+            }
+            assert_eq!(
+                write_text_file_checked_sync(
+                    &file.to_string_lossy(),
+                    "mine",
+                    Some(MISSING_VERSION)
+                )
+                .unwrap_err(),
+                "CONFLICT:changed"
+            );
+            assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"outside");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(
+            write_text_file_checked_sync(&file.to_string_lossy(), "mine", Some(MISSING_VERSION))
+                .unwrap_err(),
+            "CONFLICT:changed"
+        );
+        assert!(file.is_dir());
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn editor_checked_save_restores_nonregular_replacements_after_temp_sync() {
+        let dir = tmp("editor-late-types");
+        let file = dir.0.join("text.txt");
+        let version = text_file_version(b"old");
+        for directory in [true, false] {
+            std::fs::write(&file, "old").unwrap();
+            let result = write_text_file_checked_with_hook(
+                &file.to_string_lossy(),
+                "mine",
+                Some(&version),
+                || {
+                    std::fs::remove_file(&file).unwrap();
+                    if directory {
+                        std::fs::create_dir(&file).unwrap();
+                    } else {
+                        let path = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+                        // SAFETY: path is a live NUL-terminated string.
+                        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+                    }
+                },
+            );
+            assert_eq!(result.unwrap_err(), "CONFLICT:changed");
+            assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+            if directory {
+                assert!(file.is_dir());
+                std::fs::remove_dir(&file).unwrap();
+            } else {
+                use std::os::unix::fs::FileTypeExt;
+                assert!(std::fs::symlink_metadata(&file)
+                    .unwrap()
+                    .file_type()
+                    .is_fifo());
+                std::fs::remove_file(&file).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn editor_checked_save_preserves_changes_after_temp_sync() {
+        let dir = tmp("editor-late-conflict");
+        let file = dir.0.join("text.txt");
+        std::fs::write(&file, "old").unwrap();
+        let version = text_file_version(b"old");
+        let result = write_text_file_checked_with_hook(
+            &file.to_string_lossy(),
+            "mine",
+            Some(&version),
+            || std::fs::write(&file, "outside").unwrap(),
+        );
+        assert_eq!(result.unwrap_err(), "CONFLICT:changed");
+        assert_eq!(std::fs::read(&file).unwrap(), b"outside");
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn editor_checked_save_preserves_deletion_after_temp_sync() {
+        let dir = tmp("editor-late-deletion");
+        let file = dir.0.join("text.txt");
+        std::fs::write(&file, "old").unwrap();
+        let version = text_file_version(b"old");
+        let result = write_text_file_checked_with_hook(
+            &file.to_string_lossy(),
+            "mine",
+            Some(&version),
+            || std::fs::remove_file(&file).unwrap(),
+        );
+        assert_eq!(result.unwrap_err(), "CONFLICT:deleted");
         assert!(!file.exists());
         assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
     }
