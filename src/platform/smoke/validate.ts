@@ -3,6 +3,7 @@ import type {
   ScreenTarget,
   SmokeScript,
   SmokeStep,
+  WriteFileStep,
 } from "./types";
 
 const STEP_KINDS = new Set<SmokeStep["do"]>([
@@ -15,6 +16,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "lowPower",
   "file",
   "git",
+  "write",
   "snapshot",
   "wait",
   "mark",
@@ -30,6 +32,7 @@ const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
   "type",
   "press",
   "lowPower",
+  "write",
 ]);
 
 const FORBIDDEN_MEASURE_ACTIONS = new Set([
@@ -146,6 +149,31 @@ function parseLowPowerStep(
   return { do: "lowPower", on: record.on };
 }
 
+function parseWriteStep(
+  record: Record<string, unknown>,
+  index: number,
+): WriteFileStep {
+  const remove = optionalBoolean(record.delete, "delete", index);
+  const text =
+    record.text === undefined
+      ? undefined
+      : typeof record.text === "string"
+        ? record.text
+        : fail(index, "text must be a string");
+  if (!remove && text === undefined) {
+    return fail(index, "write needs text or delete: true");
+  }
+  if (remove && text !== undefined) {
+    return fail(index, "write cannot have both text and delete");
+  }
+  return {
+    do: "write",
+    path: requireString(record.path, "path", index),
+    text,
+    delete: remove,
+  };
+}
+
 function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`step ${index}: measure action must be an object`);
@@ -159,7 +187,7 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
     throw new Error(`step ${index}: measure action cannot be ${kind}`);
   }
   if (!MEASURE_ACTION_KINDS.has(kind as MeasureActionStep["do"])) {
-    throw new Error(`step ${index}: measure action must be click, type, press, or lowPower`);
+    throw new Error(`step ${index}: measure action must be click, type, press, lowPower, or write`);
   }
 
   switch (kind) {
@@ -185,8 +213,10 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
       };
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "write":
+      return parseWriteStep(record, index);
     default:
-      throw new Error(`step ${index}: measure action must be click, type, press, or lowPower`);
+      throw new Error(`step ${index}: measure action must be click, type, press, lowPower, or write`);
   }
 }
 
@@ -235,6 +265,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       };
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "write":
+      return parseWriteStep(record, index);
     case "file": {
       const missing = optionalBoolean(record.missing, "missing", index);
       const equals =

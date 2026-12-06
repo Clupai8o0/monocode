@@ -16,7 +16,17 @@ export type MeasureActionStep =
   | { do: "type"; text: string; selector?: string }
   | { do: "press"; key: string; selector?: string }
   /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
-  | { do: "lowPower"; on: boolean };
+  | { do: "lowPower"; on: boolean }
+  /** Writes or deletes a file from outside the app, like a terminal or agent. */
+  | WriteFileStep;
+
+/** Node runner writes `text` by temp file + rename (how agents save), or deletes it. */
+export type WriteFileStep = {
+  do: "write";
+  path: string;
+  text?: string;
+  delete?: boolean;
+};
 
 /**
  * What a waiting step looks for: visible text (optionally only inside
@@ -36,6 +46,7 @@ export type SmokeStep =
   | { do: "lowPower"; on: boolean }
   /** Checks a file (or glob) on disk; the Node runner does the work. */
   | { do: "file"; path: string; equals?: string; missing?: boolean; timeout?: number }
+  | WriteFileStep
   /** Runs git and checks its trimmed output; the Node runner does the work. */
   | {
       do: "git";
