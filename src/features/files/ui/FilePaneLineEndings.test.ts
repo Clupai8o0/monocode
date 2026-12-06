@@ -636,4 +636,125 @@ describe("file editor line endings", () => {
       invoke.mockImplementation(defaultInvoke);
     }
   });
+
+  it("a queued save ignores the newer base a finished reopen took", async () => {
+    let releaseBWrite!: () => void;
+    const bWrite = new Promise<void>((resolve) => {
+      releaseBWrite = resolve;
+    });
+    const files = new Map<string, string>([
+      ["/repo/a.txt", "alpha\n"],
+      ["/repo/b.txt", "bee\n"],
+    ]);
+    invoke.mockImplementation(async (command, args) => {
+      const path = args?.path as string;
+      if (command === "read_text_file") return files.get(path);
+      if (command === "write_text_file") {
+        if (path === "/repo/b.txt") await bWrite;
+        files.set(path, args!.content as string);
+        return null;
+      }
+      return defaultInvoke(command, args);
+    });
+    const save = (view: EditorView) =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", ctrlKey: true }),
+      );
+
+    try {
+      saveAutosave(false);
+      const bView = await renderEditor("/repo/b.txt");
+      await act(async () => {
+        bView.dispatch({ changes: { from: 0, insert: "mine " } });
+        save(bView);
+      });
+      const aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, insert: "mine " } });
+        save(aView);
+      });
+      files.set("/repo/a.txt", "outside\n");
+      await renderEditor("/repo/b.txt");
+      const reopened = await renderEditor("/repo/a.txt");
+      expect(reopened.state.doc.toString()).toBe("outside\n");
+      await act(async () => {
+        releaseBWrite();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(files.get("/repo/a.txt")).toBe("outside\n");
+    } finally {
+      releaseBWrite();
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
+
+  it("an empty file whose save lands mid-reopen still finishes opening", async () => {
+    let releaseWrite!: () => void;
+    const held = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let releaseRead: (() => void) | null = null;
+    let holdRead = false;
+    const files = new Map<string, string>([
+      ["/repo/a.txt", "alpha\n"],
+      ["/repo/b.txt", "bee\n"],
+    ]);
+    invoke.mockImplementation(async (command, args) => {
+      const path = args?.path as string;
+      if (command === "read_text_file") {
+        if (path === "/repo/a.txt" && holdRead) {
+          holdRead = false;
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return files.get(path);
+      }
+      if (command === "write_text_file") {
+        await held;
+        files.set(path, args!.content as string);
+        return null;
+      }
+      return defaultInvoke(command, args);
+    });
+
+    try {
+      saveAutosave(false);
+      const aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, to: aView.state.doc.length, insert: "" } });
+        aView.contentDOM.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", ctrlKey: true }),
+        );
+      });
+      await renderEditor("/repo/b.txt");
+      holdRead = true;
+      await act(async () =>
+        root.render(
+          createElement(FileEditor, {
+            path: "/repo/a.txt",
+            cwd: "/repo",
+            active: true,
+            onDirtyChange: () => {},
+          }),
+        ),
+      );
+      await act(async () => {
+        releaseWrite();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () => {
+        (releaseRead as (() => void) | null)?.();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () =>
+        vi.waitFor(() => expect(container.querySelector(".cm-editor")).not.toBeNull()),
+      );
+      expect(currentView().state.doc.toString()).toBe("");
+    } finally {
+      releaseWrite();
+      (releaseRead as (() => void) | null)?.();
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
 });

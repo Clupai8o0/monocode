@@ -6268,7 +6268,18 @@ fn atomic_write_text_file(
                                 )
                             },
                         )?;
-                        displaced = false;
+                        // The swap back normally returns our own text to
+                        // the temp path. If another save replaced the file in
+                        // between, the temp now holds that save: keep it.
+                        let ours = text_file_version(content.as_bytes());
+                        if check_text_file_version(&temporary_path, &ours).is_ok() {
+                            displaced = false;
+                        } else {
+                            eprintln!(
+                                "[fs] checked save: kept a concurrent save at {}",
+                                temporary_path.display()
+                            );
+                        }
                         return Err(if error == "CONFLICT:deleted" {
                             "CONFLICT:changed".into()
                         } else {

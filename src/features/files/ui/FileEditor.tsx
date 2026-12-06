@@ -270,6 +270,13 @@ export function FileEditor({
     }
     if (generation !== loadGeneration.current) return;
     const editor = editorRef.current;
+    if (!editor && disk.raw !== null && disk.read.kind === "present") {
+      // Still opening (this read replaced the opening one): no edits on
+      // screen to protect, so just finish opening with the disk copy.
+      setSync(initialSync(disk.read.version));
+      applyDiskContent(disk.raw);
+      return;
+    }
     const dirty = editor ? editor.dirty() : dirtyRef.current;
     const text = editor ? editor.text() : "";
     const { state, action } = onDiskRead(syncRef.current, disk.read, {
@@ -451,8 +458,12 @@ export function FileEditor({
       // the file is not on screen, or still loading after a switch back, the
       // last save of this file (or the version the edit started from) stands in.
       const operation = saveQueue.current.then(() => {
+        // A reopen since this save was queued may have taken a newer disk
+        // version as its base; that version never saw this text.
         const live =
-          pathRef.current === path ? syncRef.current.baseVersion : null;
+          pathRef.current === path && openGeneration.current === openedAt
+            ? syncRef.current.baseVersion
+            : null;
         return writeTextFileChecked(
           path,
           serializedContent,
