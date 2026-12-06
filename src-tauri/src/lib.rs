@@ -721,6 +721,9 @@ pub fn run() {
             ..
         } => {
             window::forget_quit_window(handle, &label);
+            handle
+                .state::<editor_watch::EditorWatch>()
+                .remove_window(&label);
             let other_window = window::workspace_windows(handle)
                 .iter()
                 .any(|window| window.label() != label);
