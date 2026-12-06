@@ -220,10 +220,14 @@ export function FileEditor({
   const [resolving, setResolving] = useState(false);
   const editorRef = useRef<EditorHandle | null>(null);
   // The same view can switch files while a save is queued: remember each
-  // file's last saved version so that save checks against its own file.
+  // file's last saved version (numbered, so a save can tell whether it came
+  // from a save queued ahead of it) so that save checks against its own file.
   const pathRef = useRef(path);
   pathRef.current = path;
-  const savedVersions = useRef(new Map<string, string>());
+  const savedVersions = useRef(
+    new Map<string, { version: string; seq: number }>(),
+  );
+  const saveSeq = useRef(0);
   const eolRef = useRef<LineEnding>("\n");
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
@@ -453,6 +457,7 @@ export function FileEditor({
       const serializedContent = restoreLineEnding(content, eolRef.current);
       const queuedBase = syncRef.current.baseVersion;
       const openedAt = openGeneration.current;
+      const savedBefore = savedVersions.current.get(path)?.seq ?? 0;
       // The expected version is read when this save's turn comes, so a save
       // queued behind another one checks against that one's result. While
       // the file is not on screen, or still loading after a switch back, the
@@ -464,10 +469,14 @@ export function FileEditor({
           pathRef.current === path && openGeneration.current === openedAt
             ? syncRef.current.baseVersion
             : null;
+        // Only a save queued ahead of this one (finished since) can stand in
+        // for the version this text started from.
+        const saved = savedVersions.current.get(path);
+        const ahead = saved && saved.seq > savedBefore ? saved.version : null;
         return writeTextFileChecked(
           path,
           serializedContent,
-          live ?? savedVersions.current.get(path) ?? queuedBase,
+          live ?? ahead ?? queuedBase,
         );
       });
       saveQueue.current = operation.then(
@@ -476,7 +485,10 @@ export function FileEditor({
       );
       try {
         const { version } = await operation;
-        savedVersions.current.set(path, version);
+        savedVersions.current.set(path, {
+          version,
+          seq: ++saveSeq.current,
+        });
         if (pathRef.current === path) {
           if (openGeneration.current === openedAt) {
             setSync(onSaved(syncRef.current, version));

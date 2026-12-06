@@ -6275,10 +6275,12 @@ fn atomic_write_text_file(
                         if check_text_file_version(&temporary_path, &ours).is_ok() {
                             displaced = false;
                         } else {
-                            eprintln!(
-                                "[fs] checked save: kept a concurrent save at {}",
+                            return Err(format!(
+                                "Another program saved {} at the same moment. \
+                                 Its copy is kept at {}.",
+                                destination.display(),
                                 temporary_path.display()
-                            );
+                            ));
                         }
                         return Err(if error == "CONFLICT:deleted" {
                             "CONFLICT:changed".into()

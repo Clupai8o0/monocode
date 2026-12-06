@@ -757,4 +757,71 @@ describe("file editor line endings", () => {
       invoke.mockImplementation(defaultInvoke);
     }
   });
+
+  it("a queued save does not trust an older save once the disk moved on", async () => {
+    let holdB = false;
+    let releaseBWrite!: () => void;
+    const bWrite = new Promise<void>((resolve) => {
+      releaseBWrite = resolve;
+    });
+    const files = new Map<string, string>([
+      ["/repo/a.txt", "alpha\n"],
+      ["/repo/b.txt", "bee\n"],
+    ]);
+    invoke.mockImplementation(async (command, args) => {
+      const path = args?.path as string;
+      if (command === "read_text_file") return files.get(path);
+      if (command === "write_text_file") {
+        if (path === "/repo/b.txt" && holdB) await bWrite;
+        files.set(path, args!.content as string);
+        return null;
+      }
+      return defaultInvoke(command, args);
+    });
+    const save = (view: EditorView) =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", ctrlKey: true }),
+      );
+
+    try {
+      saveAutosave(false);
+      let aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, insert: "mine " } });
+        save(aView);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(files.get("/repo/a.txt")).toBe("mine alpha\n");
+      await act(async () => {
+        files.set("/repo/a.txt", "second\n");
+        invalidateWatchedFiles(["/repo/a.txt"]);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      await act(async () =>
+        vi.waitFor(() => expect(currentView().state.doc.toString()).toBe("second\n")),
+      );
+      holdB = true;
+      const bView = await renderEditor("/repo/b.txt");
+      await act(async () => {
+        bView.dispatch({ changes: { from: 0, insert: "b " } });
+        save(bView);
+      });
+      aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, insert: "queued " } });
+        save(aView);
+      });
+      files.set("/repo/a.txt", "mine alpha\n");
+      await renderEditor("/repo/b.txt");
+      await renderEditor("/repo/a.txt");
+      await act(async () => {
+        releaseBWrite();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(files.get("/repo/a.txt")).toBe("mine alpha\n");
+    } finally {
+      releaseBWrite();
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
 });
