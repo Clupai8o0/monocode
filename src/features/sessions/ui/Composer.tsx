@@ -73,6 +73,7 @@ import type {
   RuntimeMode,
   WorkspaceMode,
   ComposerTurnOptions,
+  SessionUsageTotals,
 } from "../model/session";
 import { HARNESS_TITLE, harnessSupportsAttachments } from "../model/session";
 import type {
@@ -234,6 +235,8 @@ type Props = {
   remoteSession?: boolean;
   remoteFeatures?: { attachments: boolean; plan: boolean; draft: boolean };
   context?: ContextUsage;
+  /** Session cost and cache totals for the context meter (slot 2). */
+  usageTotals?: SessionUsageTotals;
   compactSupported?: boolean;
   quoteRequest?: QuoteRequest;
   initialDraft?: string;
@@ -363,6 +366,7 @@ export function Composer({
   remoteSession = false,
   remoteFeatures,
   context,
+  usageTotals,
   compactSupported = false,
   quoteRequest,
   initialDraft,
@@ -1826,6 +1830,8 @@ export function Composer({
       <div className="ml-auto flex shrink-0 items-center">
         <ContextMeter
           usage={context}
+          usageTotals={usageTotals}
+          costLabel
           onCompact={
             compactSupported && !worktreeRemoved ? onCompactContext : undefined
           }

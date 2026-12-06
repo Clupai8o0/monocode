@@ -715,7 +715,8 @@ const COLLAPSED_PROJECT_RAIL_MODE_KEY = "monocode.collapsedProjectRailMode";
 
 export type FollowUpBehavior = "steer" | "queue";
 
-export const FOLLOW_UP_BEHAVIOR_DEFAULT: FollowUpBehavior = "steer";
+/** Queue by default for every provider (owner, 4 Dec 2026); a saved choice wins. */
+export const FOLLOW_UP_BEHAVIOR_DEFAULT: FollowUpBehavior = "queue";
 
 export function loadFollowUpBehavior(): FollowUpBehavior {
   return loadSavedFollowUpBehavior() ?? FOLLOW_UP_BEHAVIOR_DEFAULT;

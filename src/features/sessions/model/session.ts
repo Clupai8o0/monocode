@@ -311,6 +311,36 @@ export type TurnMetrics = {
   cacheWriteTokens?: number;
   /** Provider-normalized share of input served from cache, as a percentage. */
   cacheHitPercent?: number;
+  /** What this turn cost in US dollars, when the provider reports it. */
+  costUsd?: number;
+};
+
+/**
+ * A background job the agent started and still runs: a shell it backgrounded,
+ * a backgrounded subagent, a monitor. Jobs belong to the session, not to a
+ * turn: the turn ends when the agent says so, and the job keeps running.
+ */
+export type AgentJob = {
+  /** Provider task id (Claude `task_id`). */
+  id: string;
+  description: string;
+  kind: "shell" | "agent" | "other";
+  /** Epoch ms the app first saw it. */
+  startedAt: number;
+};
+
+/**
+ * Running totals for the whole session (slot 2 meters). Every `turn.metrics`
+ * event adds to them, provider-started turns included; they are saved with the
+ * session, so they survive a restart of the app or the CLI.
+ */
+export type SessionUsageTotals = {
+  turns: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  costUsd: number;
 };
 
 export type Block = {
@@ -469,6 +499,10 @@ export type Session = {
    * running in the background. In-memory only.
    */
   backgroundTasks?: string[];
+  /** Background jobs the agent still runs (slot 2); empty or missing when none. */
+  jobs?: AgentJob[];
+  /** Session-wide usage for the meters (slot 2). */
+  usageTotals?: SessionUsageTotals;
   /** Follow-ups retained until they have been delivered. */
   queuedMessages?: QueuedMessage[];
   /** Paused after user stops current turn; resuming waits for continued turn. */

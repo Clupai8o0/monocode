@@ -12,9 +12,12 @@ import { hasLiveCatalog } from "../../../features/sessions/model/models";
 import type { UserQuestionReply } from "../../../features/sessions/model/userQuestion";
 import type { NativeCommandProvider } from "./nativeCommands";
 import type {
+  ApplySettingsResult,
   ApprovalDecision,
   CompactContextInput,
   HarnessEvent,
+  HarnessSessionInput,
+  ProviderSessionWatcher,
   RewindLastTurnInput,
   RewindLastTurnResult,
   SendTurnInput,
@@ -80,6 +83,15 @@ export type HarnessAdapter = {
   keepQuestionOpen?(sessionId: string, requestId: number): void;
   /** Kill the child but keep resume state for later rebind. */
   stopSession(sessionId: string): Promise<void>;
+  /** Slot 2: subscribe to provider-started turns and job changes. Returns unsubscribe. */
+  watchSession?(sessionId: string, watcher: ProviderSessionWatcher): () => void;
+  /** Slot 2: stop one background job; the turn and other jobs carry on. */
+  stopJob?(sessionId: string, jobId: string): Promise<void>;
+  /** Slot 2: a turn or a job is running, so the idle park must wait. */
+  hasLiveWork?(sessionId: string): boolean;
+  /** Slot 2: apply model, effort, fast, thinking or permission changes to the
+   * running process without a restart. Without it, changes restart on send. */
+  applySettings?(input: HarnessSessionInput): Promise<ApplySettingsResult>;
   /** Drop resume state and kill the child (delete, harness switch, idle detach). */
   forgetSession(sessionId: string): Promise<void>;
   /** Seed resume state from a restored MonoCode session. */
@@ -207,6 +219,10 @@ function scheduleIdlePark(harness: HarnessId, sessionId: string): void {
     harness,
     timer: setTimeout(() => {
       idleParkTimers.delete(sessionId);
+      if (getHarness(harness)?.hasLiveWork?.(sessionId)) {
+        scheduleIdlePark(harness, sessionId);
+        return;
+      }
       void stopHarnessSession(harness, sessionId);
     }, HARNESS_IDLE_PARK_MS),
   });
@@ -230,6 +246,7 @@ export function enforceHarnessIdleLimit(): void {
   for (const [sessionId, { harness }] of [...idleParkTimers]) {
     if (excess <= 0) return;
     if (sessionOperationTails.has(sessionId)) continue;
+    if (getHarness(harness)?.hasLiveWork?.(sessionId)) continue;
     if (limit > 0 && idleParkPolicy.keep(sessionId)) continue;
     excess -= 1;
     void stopHarnessSession(harness, sessionId);
@@ -382,6 +399,35 @@ export async function cancelHarnessTurn(
   cancelIdlePark(sessionId);
   await adapter.cancelTurn(sessionId);
   scheduleIdlePark(harness, sessionId);
+}
+
+export function watchHarnessSession(harness: HarnessId, sessionId: string, watcher: ProviderSessionWatcher): () => void {
+  const adapter = getHarness(harness);
+  if (!adapter?.watchSession) { return () => undefined; }
+  return adapter.watchSession(sessionId, {
+    jobs: (jobs) => watcher.jobs(jobs),
+    turnStarted: (origin) => {
+      cancelIdlePark(sessionId);
+      return watcher.turnStarted(origin);
+    },
+    turnEnded: (result) => {
+      try { watcher.turnEnded(result); }
+      finally { scheduleIdlePark(harness, sessionId); }
+    },
+  });
+}
+
+export async function stopHarnessJob(harness: HarnessId, sessionId: string, jobId: string): Promise<void> {
+  await getHarness(harness)?.stopJob?.(sessionId, jobId);
+}
+
+export async function applyHarnessSettings(input: HarnessSessionInput & { harness: HarnessId }): Promise<ApplySettingsResult> {
+  const adapter = requireHarness(input.harness);
+  if (adapter.applySettings) { return adapter.applySettings(input); }
+  if (activeTurnSessions.has(input.sessionId) || adapter.hasLiveWork?.(input.sessionId)) {
+    return { status: "deferred", reason: "Settings apply when the active work ends" };
+  }
+  return { status: "applied" };
 }
 
 export function respondHarnessApproval(

@@ -1,0 +1,170 @@
+{
+  "name": "claude-real",
+  "timeoutMs": 600000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:haiku-4.5\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "Reply with the word pong followed by the result of 1+1, no space, nothing else."
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "pong2",
+      "timeout": 90000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-pong2"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "Use the Bash tool with run_in_background set to true to run exactly: sleep 30; echo bg-finished. Do not wait for it. Then reply with only the word started."
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Running in background",
+      "timeout": 90000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 60000
+    },
+    {
+      "do": "expect",
+      "text": "Running in background"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-job-running-chat-free"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "Reply with the word pong followed by the result of 3+3, no space, nothing else."
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "pong6",
+      "timeout": 90000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-jobs-strip]",
+      "timeout": 90000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 90000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-job-done-woken"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "Write the numbers from 1 to 400, one per line, nothing else. Do not use tools."
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "17",
+      "timeout": 90000
+    },
+    {
+      "do": "measure",
+      "name": "real-stop-to-idle",
+      "selector": "button[aria-label=\"Stop\"]",
+      "gone": true,
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Stop\"]"
+      }
+    },
+    {
+      "do": "snapshot",
+      "name": "04-stopped"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "Reply with the word pong followed by the result of 2+2, no space, nothing else."
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "pong4",
+      "timeout": 90000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-after-stop"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

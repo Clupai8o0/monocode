@@ -63,6 +63,8 @@ import {
   type ControlOutcome,
 } from "../features/orchestration/model/orchestration";
 import { modelsFor } from "../features/sessions/model/models";
+import { addTurnToTotals } from "../features/sessions/model/usageMeters";
+import { report } from "../platform/errors/report";
 import { isHarnessAvailable } from "../integrations/harness/core/availability";
 import {
   completeOrchestrationProposal,
@@ -355,6 +357,9 @@ import {
   steerHarnessTurn,
   startHarnessBridge,
   stopHarnessSession,
+  stopHarnessJob,
+  watchHarnessSession,
+  applyHarnessSettings,
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
@@ -1146,6 +1151,11 @@ function currentWorkspace(project: string): string {
   return worktreeFocus(project)?.path ?? project;
 }
 
+/** Slot 2 jobs strip: stop one background job. Module level, so panes stay memoized. */
+function onStopJob(sessionId: string, jobId: string): void {
+  runtimeFor(sessionId)?.dispatch({ type: "job.stop", id: jobId });
+}
+
 export default function App(props: AppProps) {
   return (
     <Suspense fallback={null}>
@@ -1928,6 +1938,32 @@ function Workspace({
 
   const flushHarnessEvents = harnessEvents.flush;
   const flushForegroundHarnessEvents = harnessEvents.flushForeground;
+
+  /** Add a stopped turn's late cost to the session totals only. */
+  const countLateTurnCost = useCallback(
+    (
+      sessionId: string,
+      metrics: Extract<HarnessEvent, { type: "turn.metrics" }>,
+    ) => {
+      const costUsd = metrics.costUsd;
+      if (costUsd == null || !Number.isFinite(costUsd)) return;
+      flushHarnessEvents();
+      // Through the ref too, or a pending event flush puts the old totals back.
+      sessionsRef.current = sessionsRef.current.map((session) =>
+        session.id === sessionId
+          ? {
+              ...session,
+              usageTotals: addTurnToTotals(session.usageTotals, {
+                ...metrics,
+                costUsd,
+              }),
+            }
+          : session,
+      );
+      setSessions(sessionsRef.current);
+    },
+    [flushHarnessEvents],
+  );
 
   const stopSessionForRemoval = useCallback(
     async (sessionId: string): Promise<Session | undefined> => {
@@ -7039,6 +7075,29 @@ function Workspace({
     setComposerFocused(false);
   }, []);
 
+  /** Send a settings change to the chat's running Claude now, so a mode
+   * change also covers the turn in progress. No process: nothing to do. */
+  const applyLiveSettings = useCallback(
+    (session: Session) => {
+      if (session.harness !== "claude" || remoteProjectFor(session.cwd)) return;
+      const providerAccountId =
+        session.providerAccountId ??
+        selectedProviderAccountId(session.harness, session.cwd);
+      void applyHarnessSettings({
+        harness: session.harness,
+        sessionId: session.id,
+        cwd: sessionWorkCwd(session),
+        model: session.model,
+        modelSettings: session.modelSettings,
+        providerAccountId,
+        runtimeMode: session.runtimeMode,
+        ephemeral: session.ephemeral === true,
+        onEvent: (event) => enqueueHarnessEvent(session.id, event),
+      }).catch((error: unknown) => report(error, "app.applyLiveSettings"));
+    },
+    [enqueueHarnessEvent],
+  );
+
   const onModelChange = useCallback(
     (sessionId: string, harness: HarnessId, model: string) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
@@ -7061,6 +7120,10 @@ function Workspace({
       if (plan.kind === "empty") {
         void forgetHarnessSession(plan.forget, sessionId);
       }
+      if (current.harness === harness && !current.pendingSwitch)
+        applyLiveSettings(
+          withHarnessChoice(current, harness, resolved.id, modelSettings),
+        );
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
@@ -7089,26 +7152,32 @@ function Workspace({
         }),
       );
     },
-    [],
+    [applyLiveSettings],
   );
 
   const onModelSettingsChange = useCallback(
     (sessionId: string, modelSettings: Record<string, string>) => {
       saveLastModelSettings(modelSettings);
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (current && !current.pendingSwitch)
+        applyLiveSettings({ ...current, modelSettings });
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, modelSettings } : s)),
       );
     },
-    [],
+    [applyLiveSettings],
   );
 
   const onRuntimeModeChange = useCallback(
     (sessionId: string, runtimeMode: RuntimeMode) => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (current && !current.pendingSwitch)
+        applyLiveSettings({ ...current, runtimeMode });
       setSessions((prev) =>
         prev.map((s) => (s.id === sessionId ? { ...s, runtimeMode } : s)),
       );
     },
-    [],
+    [applyLiveSettings],
   );
 
   const onSaveDraft = useCallback(
@@ -8288,7 +8357,13 @@ function Workspace({
           if (routed) enqueueHarnessEvent(sessionId, routed);
         };
         const routeTurnEvent = (event: HarnessEvent) => {
-          if (turnGen.current.get(sessionId) !== gen) return;
+          if (turnGen.current.get(sessionId) !== gen) {
+            // A stopped turn's result still cost money: count it in the
+            // session totals, though its transcript has moved on.
+            if (event.type === "turn.metrics" && event.costUsd != null)
+              countLateTurnCost(sessionId, event);
+            return;
+          }
           options?.runtimeTurn?.event(event);
           if (editedResend && !editedResend.isAccepted()) {
             pendingEditedEvents.push(event);
@@ -8421,8 +8496,10 @@ function Workspace({
               return;
             }
           }
-          const sendTurn = (text: string, turnAttachments = prepared) =>
-            sendHarnessTurn({
+          const sendTurn = (text: string, turnAttachments = prepared) => {
+            // A repair is a second send in this turn: the child works again.
+            options?.runtimeTurn?.providerEnded?.(false);
+            return sendHarnessTurn({
               harness: current.harness,
               sessionId,
               cwd: workCwd,
@@ -8445,9 +8522,15 @@ function Workspace({
               // A runtime turn ends on the provider's own end-of-turn frame,
               // never on the interrupt reply: the runtime kills a child that
               // says it stopped but keeps running.
-              ...(options?.runtimeTurn ? { onTurnResult: () => undefined } : {}),
+              // Its end-of-turn frame tells the runtime that only this
+              // function's bookkeeping (checkpoints) is left, so a Stop never
+              // kills a child that has already finished.
+              ...(options?.runtimeTurn
+                ? { onTurnResult: () => options.runtimeTurn?.providerEnded?.() }
+                : {}),
               onEvent: routeTurnEvent,
             });
+          };
           let sendText = orchestrator.prompt(
             sessionId,
             inboxAskPrompt(
@@ -8748,6 +8831,7 @@ function Workspace({
     },
     [
       applyProjectLocationChange,
+      countLateTurnCost,
       dismissNoticesForContinuedSession,
       enqueueHarnessEvent,
       flushHarnessEvents,
@@ -9906,6 +9990,17 @@ function Workspace({
         usageLimitSwitching.current.has(sessionId)
       )
         return;
+      // Moving the chat restarts its process, which would end its background
+      // jobs. Never do that silently: the user stops them first or waits.
+      const jobs = session.jobs?.length ?? 0;
+      if (jobs > 0) {
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: `Switching accounts would stop ${jobs === 1 ? "the background job" : `${jobs} background jobs`}. Stop ${jobs === 1 ? "it" : "them"} first, or switch once ${jobs === 1 ? "it ends" : "they end"}.`,
+        });
+        flushHarnessEvents();
+        return;
+      }
       const mono = isMonoSession(sessionId);
       // Copy the native transcript so the other account resumes the very same
       // provider session. Mono Codex threads live in a private store instead.
@@ -9969,7 +10064,7 @@ function Workspace({
       );
       onUsageLimitResume(sessionId);
     },
-    [onUsageLimitResume],
+    [enqueueHarnessEvent, flushHarnessEvents, onUsageLimitResume],
   );
   usageLimitAccountChangeRef.current = onUsageLimitAccountChange;
 
@@ -11297,6 +11392,94 @@ function Workspace({
     canStart: (sessionId) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       return !!current && runtimeEligible(current);
+    },
+    // Slot 2: turns Claude starts by itself (a finished job woke it, or a
+    // message reached it after its reply) and its background jobs.
+    watchSession: (sessionId, handler) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (!session) return () => undefined;
+      const cwdOf = () => {
+        const live = sessionsRef.current.find((s) => s.id === sessionId);
+        return live ? sessionWorkCwd(live) : session.cwd;
+      };
+      return watchHarnessSession(session.harness, sessionId, {
+        turnStarted: (origin) => {
+          flushHarnessEvents();
+          const sink = handler.turnStarted(origin);
+          // Joined into a sent turn: its events belong to that turn's rows.
+          const started = runtimeFor(sessionId)?.snapshot();
+          const own =
+            started?.phase === "running" && started.turn?.origin === origin;
+          if (own) {
+            // A hidden row starts the turn, so its metrics and duration land
+            // here, not on the message the user sent before.
+            updateSessionState(sessionsRef, setSessions, (prev) =>
+              prev.map((s) =>
+                s.id === sessionId
+                  ? appendUser(
+                      s,
+                      origin === "job"
+                        ? "A background job finished."
+                        : "Follow-up.",
+                      [],
+                      { internal: true },
+                    )
+                  : s,
+              ),
+            );
+            if (origin === "job")
+              enqueueHarnessEvent(sessionId, {
+                type: "status",
+                text: "Woken by a finished background job",
+              });
+          }
+          return (event) => {
+            const cwd = cwdOf();
+            nudgeOpenEditors(event, cwd);
+            if (!orchestrator.forSession(sessionId))
+              trackSessionEdits(sessionId, cwd, event);
+            enqueueHarnessEvent(sessionId, event);
+            sink.event(event);
+          };
+        },
+        turnEnded: (result) => {
+          flushHarnessEvents();
+          // The snapshot keeps the last turn after it ends: only a live
+          // provider turn is this end's own.
+          const live = runtimeFor(sessionId)?.snapshot();
+          const owned =
+            (live?.phase === "running" || live?.phase === "stopping") &&
+            live.turn?.origin !== undefined;
+          // Rows stop streaming before the runtime settles: settling can
+          // start the next queued message at once.
+          if (owned)
+            updateSessionState(sessionsRef, setSessions, (prev) =>
+              prev.map((s) => (s.id === sessionId ? stopStreaming(s) : s)),
+            );
+          handler.turnEnded(result);
+          if (!owned) return;
+          const cwd = cwdOf();
+          window.setTimeout(() => {
+            const finished = sessionsRef.current.find(
+              (s) => s.id === sessionId,
+            );
+            if (finished && !isHabitRun(sessionId))
+              void announceSessionFinished(
+                finished,
+                sessionId === activeSessionIdRef.current,
+              );
+          }, 0);
+          notifyReviewChanged(sessionId);
+          notifyGitChanged();
+          nudgeWorkspace(cwd);
+          nudgeWatchedFiles();
+        },
+        jobs: (jobs) => handler.jobs(jobs),
+      });
+    },
+    stopJob: async (sessionId, id) => {
+      const session = sessionsRef.current.find((s) => s.id === sessionId);
+      if (session) await stopHarnessJob(session.harness, sessionId, id);
     },
   };
 
@@ -13997,6 +14180,7 @@ function Workspace({
     onSteerQueuedMessage,
     onMoveQueuedMessage,
     onResumeQueue,
+    onStopJob,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,
     onUsageLimitDismiss,

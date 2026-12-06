@@ -23,6 +23,10 @@ import { isReviewablePlan } from "../../../features/sessions/model/plan";
 import { resolveModel } from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
 import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
+import {
+  addTurnToTotals,
+  sameJobs,
+} from "../../../features/sessions/model/usageMeters";
 
 /** Apply one delivery batch without copying the transcript for every token. */
 export function applyHarnessEvents(
@@ -143,7 +147,16 @@ export function applyHarnessEvent(
         }),
       };
     case "turn.metrics":
-      return mergeTurnMetrics(session, event);
+      return addUsageTotals(mergeTurnMetrics(session, event), event);
+    case "jobs.updated":
+      if (event.jobs.length === 0) {
+        if (!session.jobs) return session;
+        const { jobs: _cleared, ...rest } = session;
+        return rest;
+      }
+      return sameJobs(session.jobs, event.jobs)
+        ? session
+        : { ...session, jobs: event.jobs };
     case "tasks.updated":
       return upsertTaskList(session, event);
     case "background.updated":
@@ -258,10 +271,28 @@ function mergeTurnMetrics(
     ...(event.cacheHitPercent != null
       ? { cacheHitPercent: event.cacheHitPercent }
       : {}),
+    ...(event.costUsd != null ? { costUsd: event.costUsd } : {}),
   };
   const blocks = session.blocks.slice();
   blocks[userIndex] = { ...current, turnMetrics: metrics };
   return { ...session, blocks };
+}
+
+/**
+ * Only a metrics event with `costUsd` counts toward the session totals: Claude
+ * sends exactly one per turn (provider-started turns too), while providers
+ * without cost may send several snapshots per turn and would double count.
+ */
+function addUsageTotals(
+  session: Session,
+  event: Extract<HarnessEvent, { type: "turn.metrics" }>,
+): Session {
+  const costUsd = event.costUsd;
+  if (costUsd == null || !Number.isFinite(costUsd)) return session;
+  return {
+    ...session,
+    usageTotals: addTurnToTotals(session.usageTotals, { ...event, costUsd }),
+  };
 }
 
 function upsertPlan(

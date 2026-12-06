@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { appendFileSync } from "node:fs";
 import {
   abortable,
   argValue,
@@ -29,10 +30,23 @@ if (args.includes("--version") || args.includes("-v")) {
   printVersion("2.1.999 (Claude Code fake-agent)");
   process.exit(0);
 }
+if (process.env.FAKE_AGENT_LOG) {
+  appendFileSync(
+    process.env.FAKE_AGENT_LOG,
+    `${JSON.stringify({ pid: process.pid })}\n`,
+  );
+}
 
 let model = argValue(args, "--model", "fake-claude");
 let effort = argValue(args, "--effort", "medium");
 let mode = argValue(args, "--permission-mode", "default");
+const flags = JSON.parse(argValue(args, "--settings", "{}"));
+effort = flags.effortLevel ?? effort;
+let totalCost = 0;
+const costPerTurn = Number(process.env.FAKE_AGENT_COST ?? 0.01);
+if (!Number.isFinite(costPerTurn) || costPerTurn < 0) {
+  throw new Error("FAKE_AGENT_COST must be a finite non-negative number");
+}
 const resume = argValue(args, "--resume");
 const transcript = new Transcript(
   "claude",
@@ -40,7 +54,6 @@ const transcript = new Transcript(
   !!resume,
 );
 const session_id = transcript.id;
-let initialized = false;
 let active = null;
 const queue = [];
 const pending = new Map();
@@ -70,9 +83,26 @@ const emit = createWire(async (frame) => {
     let response = {};
     if (request.subtype === "set_model") {
       model = request.model ?? model;
-      effort = request.effort ?? effort;
+      response = { model };
+      emit({
+        type: "user",
+        session_id,
+        message: {
+          role: "user",
+          content: `<local-command-stdout>Set model to ${model}</local-command-stdout>`,
+        },
+      });
+    } else if (request.subtype === "apply_flag_settings") {
+      Object.assign(flags, request.settings);
+      if ("effortLevel" in (request.settings ?? {})) {
+        effort = flags.effortLevel ?? "medium";
+      }
+      response = { settings: flags };
     } else if (request.subtype === "set_permission_mode") {
       mode = request.mode ?? mode;
+      response = { mode };
+    } else if (request.subtype === "get_context_usage") {
+      response = { ...CLAUDE_USAGE, context_window: 200000 };
     } else if (request.subtype === "stop_task") {
       const controller = jobs.get(request.task_id);
       if (controller) {
@@ -89,26 +119,32 @@ const emit = createWire(async (frame) => {
         backgroundList();
       }
     } else if (request.subtype === "interrupt") {
-      active?.controller.abort();
-      for (const controller of jobs.values()) {
-        controller.abort();
+      if (active && !active.deaf) {
+        active.controller.abort();
       }
-      if (jobs.size) {
-        jobs.clear();
-        backgroundList();
-      }
+      response = {
+        still_queued: queue
+          .filter((turn) => !turn.origin)
+          .map((turn) => turn.prompt),
+      };
     } else if (
       request.subtype === "initialize" ||
       request.subtype === "list_models"
     ) {
+      // The started model plus the two the smoke scripts switch between.
+      const catalog = [
+        { value: model, displayName: model },
+        { value: "claude-sonnet-5", displayName: "Sonnet 5" },
+        { value: "claude-opus-5-5", displayName: "Opus 5.5" },
+      ].filter(
+        (entry, index, all) =>
+          all.findIndex((other) => other.value === entry.value) === index,
+      );
       response = {
-        models: [
-          {
-            value: model,
-            displayName: model,
-            description: `Scripted agent; effort=${effort}`,
-          },
-        ],
+        models: catalog.map((entry) => ({
+          ...entry,
+          description: `Scripted agent; effort=${effort}`,
+        })),
         model,
         effort,
       };
@@ -123,7 +159,7 @@ const emit = createWire(async (frame) => {
     return;
   }
   if (frame.type === "user") {
-    queue.push(userText(frame.message?.content));
+    queue.push({ prompt: userText(frame.message?.content) });
     pump();
     return;
   }
@@ -136,10 +172,6 @@ const emit = createWire(async (frame) => {
 });
 
 function init() {
-  if (initialized) {
-    return;
-  }
-  initialized = true;
   emit({
     type: "system",
     subtype: "init",
@@ -220,10 +252,11 @@ function pump() {
     return;
   }
   const turn = {
-    prompt: queue.shift(),
+    ...queue.shift(),
     controller: new AbortController(),
     text: "",
   };
+  turn.deaf = !turn.origin && scenarioFor(turn.prompt).name === "deaf";
   active = turn;
   void run(turn)
     .catch(fatal)
@@ -309,91 +342,118 @@ async function run(turn) {
       await delay(scenario.secs, signal);
     }
     init();
-    status = await play(scenario, {
-      signal,
-      prompt: turn.prompt,
-      describe: () => transcript.describe(model, effort),
-      fullAccess: () =>
-        mode === "bypassPermissions" ||
-        args.includes("--dangerously-skip-permissions"),
-      say,
-      hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
-      long: (secs) => say("", 0, secs),
-      shell: async (secs) => {
-        const id =
-          turn.approvedTool ??
-          tool("Bash", {
-            command: SHELL_COMMAND,
-            description: "Fake shell",
-            timeout: Math.max(1000, secs * 1000 + 1000),
-          });
-        await delay(secs, signal);
-        toolResult(id, SHELL_OUTPUT);
-      },
-      edit: async (path) => {
-        signal.throwIfAborted();
-        const id = tool("Write", { file_path: path, content: FILE_CONTENT });
-        const file = editFile(path);
-        toolResult(id, `File written: ${file}`);
-      },
-      approve: async () =>
-        (
-          await ask("Bash", {
-            command: SHELL_COMMAND,
-            description: "Fake shell",
-          })
-        ).behavior === "allow",
-      question: async () => {
-        const response = await ask("AskUserQuestion", {
-          questions: [
-            {
-              question: QUESTION,
-              header: "Color",
-              multiSelect: false,
-              options: OPTIONS,
-            },
-          ],
-        });
-        return response.updatedInput?.answers?.[QUESTION] ?? "skipped";
-      },
-      background: async (secs) => {
-        const tool_use_id = tool("Bash", {
-          command: SHELL_COMMAND,
-          run_in_background: true,
-          description: "Fake background shell",
-        });
-        const task_id = uniqueId("job");
-        const controller = new AbortController();
-        jobs.set(task_id, controller);
-        toolResult(
-          tool_use_id,
-          `Command running in background with ID: ${task_id}`,
-        );
-        backgroundList();
-        // Start the job's completion clock after this foreground result.
-        turn.background = () => {
-          void delay(secs, controller.signal)
-            .then(() => {
-              jobs.delete(task_id);
-              emit({
-                type: "system",
-                subtype: "task_notification",
-                session_id,
-                task_id,
-                tool_use_id,
-                status: "completed",
-                summary: SHELL_OUTPUT.trim(),
-              });
-              backgroundList();
-            })
-            .catch((error) => {
-              if (!controller.signal.aborted) {
-                fatal(error);
-              }
+    if (turn.origin) {
+      await say("Job finished.", 0);
+    } else {
+      status = await play(scenario, {
+        signal,
+        prompt: turn.prompt,
+        describe: () => transcript.describe(model, effort),
+        previousUser: () => transcript.previousUser(),
+        fullAccess: () =>
+          mode === "bypassPermissions" ||
+          args.includes("--dangerously-skip-permissions"),
+        say,
+        hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
+        long: (secs) => say("", 0, secs),
+        shell: async (secs) => {
+          const id =
+            turn.approvedTool ??
+            tool("Bash", {
+              command: SHELL_COMMAND,
+              description: "Fake shell",
+              timeout: Math.max(1000, secs * 1000 + 1000),
             });
-        };
-      },
-    });
+          await delay(secs, signal);
+          toolResult(id, SHELL_OUTPUT);
+        },
+        edit: async (path) => {
+          signal.throwIfAborted();
+          const id = tool("Write", { file_path: path, content: FILE_CONTENT });
+          const file = editFile(path);
+          toolResult(id, `File written: ${file}`);
+        },
+        approve: async () =>
+          (
+            await ask("Bash", {
+              command: SHELL_COMMAND,
+              description: "Fake shell",
+            })
+          ).behavior === "allow",
+        question: async () => {
+          const response = await ask("AskUserQuestion", {
+            questions: [
+              {
+                question: QUESTION,
+                header: "Color",
+                multiSelect: false,
+                options: OPTIONS,
+              },
+            ],
+          });
+          return response.updatedInput?.answers?.[QUESTION] ?? "skipped";
+        },
+        background: async (secs) => {
+          const tool_use_id = tool("Bash", {
+            command: SHELL_COMMAND,
+            run_in_background: true,
+            description: "Fake background shell",
+          });
+          const task_id = uniqueId("job");
+          const controller = new AbortController();
+          jobs.set(task_id, controller);
+          backgroundList();
+          emit({
+            type: "system",
+            subtype: "task_started",
+            session_id,
+            task_id,
+            tool_use_id,
+            task_type: "local_bash",
+            description: "Fake background shell",
+            is_backgrounded: true,
+          });
+          toolResult(
+            tool_use_id,
+            `Command running in background with ID: ${task_id}`,
+          );
+          // Start the job's completion clock after this foreground result.
+          turn.background = () => {
+            void delay(secs, controller.signal)
+              .then(() => {
+                jobs.delete(task_id);
+                emit({
+                  type: "system",
+                  subtype: "task_updated",
+                  session_id,
+                  task_id,
+                  patch: { status: "completed" },
+                });
+                emit({
+                  type: "system",
+                  subtype: "task_notification",
+                  session_id,
+                  task_id,
+                  tool_use_id,
+                  status: "completed",
+                  summary: SHELL_OUTPUT.trim(),
+                });
+                backgroundList();
+                queue.push({
+                  prompt: "",
+                  origin: { kind: "task-notification", task_id },
+                });
+                pump();
+              })
+              .catch((error) => {
+                if (!controller.signal.aborted) {
+                  fatal(error);
+                }
+              });
+          };
+        },
+      });
+    }
   } catch (caught) {
     status = signal.aborted ? "interrupted" : "failed";
     error = caught.message;
@@ -419,7 +479,9 @@ async function run(turn) {
     status,
     model,
     effort,
+    ...(turn.origin ? { origin: turn.origin } : {}),
   });
+  totalCost += costPerTurn;
   emit({
     type: "result",
     session_id,
@@ -427,6 +489,8 @@ async function run(turn) {
     is_error: status !== "completed",
     result: limited ? error : turn.text,
     num_turns: 1,
+    queued_turn_count: queue.filter((queued) => !queued.origin).length,
+    ...(turn.origin ? { origin: turn.origin } : {}),
     ...(status === "interrupted"
       ? {
           terminal_reason: "aborted_streaming",
@@ -437,7 +501,7 @@ async function run(turn) {
         : {}),
     duration_ms: 1000,
     duration_api_ms: 0,
-    total_cost_usd: 0,
+    total_cost_usd: totalCost,
     usage: CLAUDE_USAGE,
     modelUsage: {
       [model]: {

@@ -6,8 +6,9 @@ import {
   TurnNotReadyError,
   type PersistedRuntime,
   type RuntimeCommand,
+  type TurnSink,
 } from "./runtimeTypes";
-import { flush, message, setup } from "./sessionRuntime.testkit";
+import { flush, job, message, setup } from "./sessionRuntime.testkit";
 
 /** Mulberry32: the seed and command trace printed on failure replay the run. */
 function random(seed: number) {
@@ -27,6 +28,12 @@ function frozen(value: unknown): void {
   }
 }
 
+type FuzzProviderTurn = {
+  kind: "provider";
+  seq: number;
+  sink: TurnSink;
+};
+
 async function runSeed(seed: number) {
   const pick = random(seed);
   const ops: string[] = [];
@@ -35,12 +42,15 @@ async function runSeed(seed: number) {
   const deliveries = new Map<string, number>();
   const repeats = new Map<string, number>();
   const all: ReturnType<typeof setup>[] = [];
+  const providerTurns: FuzzProviderTurn[] = [];
   const settled = new Set<object>();
   const revoked = new Set<object>();
   const observed = new Set<object>();
   const steeringDone = new Set<object>();
   const responseIds = new Set<string>();
+  let joinedProviderTurns = 0;
   let nextId = 0;
+  let nextJobId = 0;
   let failPersist = false;
   let failLog = false;
   let saved: PersistedRuntime | undefined;
@@ -87,8 +97,18 @@ async function runSeed(seed: number) {
     return next;
   }
 
-  function active() {
+  function activeSent() {
     return h.turns.find((turn) => !settled.has(turn) && !revoked.has(turn));
+  }
+
+  function activeProvider() {
+    return providerTurns.find(
+      (turn) => !settled.has(turn) && !revoked.has(turn),
+    );
+  }
+
+  function active() {
+    return activeSent() ?? activeProvider();
   }
 
   function command(command: RuntimeCommand) {
@@ -102,9 +122,22 @@ async function runSeed(seed: number) {
     if (receipt.accepted && command.type === "queue.remove") {
       removed.add(command.id);
     }
+    if (command.type === "retry" && before.turn?.origin) {
+      expect(receipt).toMatchObject({ accepted: false, reason: "not-failed" });
+    }
     if (receipt.accepted && command.type === "retry") {
       const id = before.failure!.request.id;
       repeats.set(id, (repeats.get(id) ?? 0) + 1);
+    }
+    if (command.type === "job.stop") {
+      const known = before.jobs.some((j) => j.id === command.id);
+      expect(receipt.accepted).toBe(known);
+      if (!known) {
+        expect(receipt).toMatchObject({
+          accepted: false,
+          reason: "unknown-job",
+        });
+      }
     }
     if (
       receipt.accepted &&
@@ -168,11 +201,23 @@ async function runSeed(seed: number) {
       );
     }
     if (!disposed) {
-      const live = h.turns.filter(
+      const liveSent = h.turns.filter(
         (turn) => !settled.has(turn) && !revoked.has(turn),
       );
-      expect(live.length).toBeLessThanOrEqual(1);
-      expect(BUSY_PHASES.has(s.phase)).toBe(live.length === 1);
+      const liveProv = providerTurns.filter(
+        (turn) => !settled.has(turn) && !revoked.has(turn),
+      );
+      expect(liveSent.length + liveProv.length).toBeLessThanOrEqual(1);
+      expect(BUSY_PHASES.has(s.phase)).toBe(
+        liveSent.length + liveProv.length === 1,
+      );
+      if (liveProv.length === 1) {
+        expect(s.turn?.origin).toBeDefined();
+        expect(s.turn?.request.id).toBe(`provider:${s.turn?.seq}`);
+      }
+      if (liveSent.length === 1) {
+        expect(s.turn?.origin).toBeUndefined();
+      }
       if (!BUSY_PHASES.has(s.phase) && s.steeringIds.length === 0) {
         const firstFree = s.queue.find((m) => !s.heldIds.includes(m.id));
         if (firstFree) {
@@ -212,9 +257,14 @@ async function runSeed(seed: number) {
     }
     await h.runtime.dispose();
     h.turns.forEach((turn) => revoked.add(turn));
+    providerTurns.forEach((turn) => revoked.add(turn));
+    joinedProviderTurns = 0;
     // Late callbacks from the abandoned child cannot reach its old owner.
     const eventCount = h.onEvent.mock.calls.length;
     h.turns.forEach((turn) =>
+      turn.sink.event({ type: "message.delta", text: "stale" }),
+    );
+    providerTurns.forEach((turn) =>
       turn.sink.event({ type: "message.delta", text: "stale" }),
     );
     expect(h.onEvent.mock.calls).toHaveLength(eventCount);
@@ -236,18 +286,22 @@ async function runSeed(seed: number) {
 
   try {
     h = open();
-    for (let step = 0; step < 60; step++) {
+    for (let step = 0; step < 65; step++) {
       const s = h.runtime.snapshot();
       const turn = active();
+      const sentTurn = activeSent();
+      const provTurn = activeProvider();
       const queued =
         s.queue[pick(Math.max(1, s.queue.length))]?.id ?? "missing";
-      const op = pick(31);
+      const op = pick(36);
       if (op <= 6) {
         command({
           type: "send",
           message: message(`s${seed}-m${++nextId}`),
           mode: [undefined, "queue", "steer"][op % 3] as
-            "queue" | "steer" | undefined,
+            | "queue"
+            | "steer"
+            | undefined,
         });
       } else if (op === 7) {
         command({ type: "stop" });
@@ -301,20 +355,20 @@ async function runSeed(seed: number) {
         // Reuse the same request id within a turn to test replay protection.
         const event = {
           type: pick(2) ? "approval.requested" : "question.asked",
-          requestId: all.length * 10000 + h.turns.indexOf(turn) * 100 + pick(3),
+          requestId: all.length * 100000 + s.turn!.seq * 10 + pick(3),
         } as HarnessEvent;
         ops.push(JSON.stringify(event));
         turn.sink.event(event);
       } else if (op === 20 && turn) {
         ops.push("usage.limited");
         turn.sink.event({ type: "usage.limited", resetsAt: 4102444800000 });
-      } else if (op >= 21 && op <= 24 && turn) {
+      } else if (op >= 21 && op <= 24 && sentTurn) {
         ops.push(`settle ${op}`);
-        settled.add(turn);
+        settled.add(sentTurn);
         if (op === 24) {
-          turn.reject(new Error("rejected turn"));
+          sentTurn.reject(new Error("rejected turn"));
         } else {
-          turn.resolve(
+          sentTurn.resolve(
             op === 23
               ? { status: "failed", error: "failed turn" }
               : { status: op === 21 ? "completed" : "interrupted" },
@@ -322,8 +376,8 @@ async function runSeed(seed: number) {
         }
         await flush();
         const count = h.onEvent.mock.calls.length;
-        turn.sink.accepted();
-        turn.sink.event({
+        sentTurn.sink.accepted();
+        sentTurn.sink.event({
           type: "message.delta",
           text: "settled turn must be silent",
         });
@@ -354,6 +408,7 @@ async function runSeed(seed: number) {
         if (h.port.kill.mock.calls.length > kills && turn) {
           // kill revokes ownership even when the broken start promise never settles.
           revoked.add(turn);
+          joinedProviderTurns = 0;
         }
       } else if (op === 27) {
         failPersist = true;
@@ -371,10 +426,92 @@ async function runSeed(seed: number) {
         await h.runtime.dispose();
         disposed = true;
         h.turns.forEach((t) => revoked.add(t));
+        providerTurns.forEach((t) => revoked.add(t));
+        joinedProviderTurns = 0;
         expect(h.runtime.dispatch({ type: "stop" })).toMatchObject({
           accepted: false,
           reason: "disposed",
         });
+      } else if (op === 31 || op === 32) {
+        const origin = op === 31 ? "job" : "follow-up";
+        ops.push(`provider.turnStarted(${origin})`);
+        const wasBusy = BUSY_PHASES.has(s.phase);
+        const sink = h.watch.turnStarted(origin);
+        if (wasBusy) {
+          if (provTurn) joinedProviderTurns += 1;
+          expect(h.runtime.snapshot().turn?.seq).toBe(s.turn?.seq);
+          sink.event({ type: "message.delta", text: "joined" });
+        } else {
+          const after = h.runtime.snapshot();
+          expect(after.phase).toBe("running");
+          expect(after.turn?.origin).toBe(origin);
+          providerTurns.push({
+            kind: "provider",
+            seq: after.turn!.seq,
+            sink,
+          });
+        }
+      } else if (op === 33) {
+        const result =
+          pick(3) === 0
+            ? ({ status: "failed", error: "provider failed" } as const)
+            : pick(2) === 0
+              ? ({ status: "interrupted" } as const)
+              : ({ status: "completed" } as const);
+        ops.push(`provider.turnEnded(${result.status})`);
+        if (provTurn && joinedProviderTurns > 0) {
+          joinedProviderTurns -= 1;
+          h.watch.turnEnded(result);
+        } else if (provTurn) {
+          settled.add(provTurn);
+          h.watch.turnEnded(result);
+          await flush();
+          const count = h.onEvent.mock.calls.length;
+          provTurn.sink.accepted();
+          provTurn.sink.event({
+            type: "message.delta",
+            text: "settled provider turn must be silent",
+          });
+          expect(h.onEvent.mock.calls).toHaveLength(count);
+        } else {
+          const before = h.runtime.snapshot();
+          h.watch.turnEnded(result);
+          expect(h.runtime.snapshot()).toBe(before);
+        }
+      } else if (op === 34) {
+        const mode = pick(3);
+        const nextJobs =
+          mode === 0
+            ? s.jobs.map((j) => ({ ...j }))
+            : mode === 1
+              ? []
+              : [
+                  ...s.jobs.slice(0, 1),
+                  job(`j${++nextJobId}`, {
+                    kind: pick(2) ? "shell" : "agent",
+                  }),
+                ];
+        ops.push(`provider.jobs(${nextJobs.length})`);
+        const beforeRev = s.revision;
+        const unchanged =
+          nextJobs.length === s.jobs.length &&
+          nextJobs.every(
+            (j, idx) =>
+              j.id === s.jobs[idx].id &&
+              j.description === s.jobs[idx].description &&
+              j.kind === s.jobs[idx].kind &&
+              j.startedAt === s.jobs[idx].startedAt,
+          );
+        h.watch.jobs(nextJobs);
+        expect(h.runtime.snapshot().revision).toBe(
+          unchanged ? beforeRev : beforeRev + 1,
+        );
+      } else if (op === 35) {
+        const target =
+          pick(2) && s.jobs.length
+            ? s.jobs[pick(s.jobs.length)].id
+            : "missing-job";
+        command({ type: "job.stop", id: target });
       }
       await flush();
       check();
@@ -386,9 +523,10 @@ async function runSeed(seed: number) {
     command({ type: "queue.resume" });
     command({ type: "send", message: message(`s${seed}-drain`) });
     for (let i = 0; i < 200; i++) {
-      const turn = active();
-      if (turn) {
-        turn.sink.accepted();
+      const sentTurn = activeSent();
+      const provTurn = activeProvider();
+      if (sentTurn) {
+        sentTurn.sink.accepted();
       }
       h.steers.forEach((steer, index) => {
         if (!steeringDone.has(steer)) {
@@ -396,9 +534,16 @@ async function runSeed(seed: number) {
         }
       });
       await flush();
-      if (turn) {
-        settled.add(turn);
-        turn.resolve({ status: "completed" });
+      if (sentTurn) {
+        settled.add(sentTurn);
+        sentTurn.resolve({ status: "completed" });
+      } else if (provTurn) {
+        while (joinedProviderTurns > 0) {
+          joinedProviderTurns -= 1;
+          h.watch.turnEnded({ status: "completed" });
+        }
+        settled.add(provTurn);
+        h.watch.turnEnded({ status: "completed" });
       }
       command({ type: "queue.resume" });
       await flush();
@@ -431,7 +576,7 @@ async function runSeed(seed: number) {
 }
 
 describe("SessionRuntime seeded adversarial operations", () => {
-  it("preserves ownership and lifecycle invariants for 300 seeds × 60 operations", async () => {
+  it("preserves ownership and lifecycle invariants for 300 seeds × 65 operations", async () => {
     const errors = vi
       .spyOn(console, "error")
       .mockImplementation(() => undefined);

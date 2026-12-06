@@ -121,6 +121,8 @@ pub struct SessionUpsert {
     #[serde(default)]
     pub context_window: Option<i64>,
     #[serde(default)]
+    pub usage_totals: Option<Value>,
+    #[serde(default)]
     pub branch: Option<String>,
     #[serde(default)]
     pub worktree_cwd: Option<String>,
@@ -200,6 +202,8 @@ pub struct SessionRecord {
     pub context_used: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_totals: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -795,6 +799,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ("has_user_message", "INTEGER NOT NULL DEFAULT 0"),
         ("pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("linked_work_item_json", "TEXT"),
+        ("usage_totals_json", "TEXT"),
         ("provider_account_id", "TEXT"),
         ("worktree_removed", "INTEGER NOT NULL DEFAULT 0"),
         ("is_draft", "INTEGER NOT NULL DEFAULT 0"),
@@ -1168,6 +1173,12 @@ pub(crate) fn upsert_session(
         .map(serde_json::to_string)
         .transpose()
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let usage_totals_json = session
+        .usage_totals
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
     let automation_id = session
         .automation_id
         .as_deref()
@@ -1241,8 +1252,8 @@ pub(crate) fn upsert_session(
            provider_session_id, blocks_json, created_at, updated_at, branch,
            context_used, context_window, worktree_cwd, has_user_message,
            linked_work_item_json, provider_account_id, worktree_removed, is_draft,
-           automation_id, queued_messages_json, queue_status, sidebar_hidden
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+           automation_id, queued_messages_json, queue_status, sidebar_hidden, usage_totals_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
          ON CONFLICT(id) DO UPDATE SET
            cwd = excluded.cwd,
            harness = excluded.harness,
@@ -1265,7 +1276,8 @@ pub(crate) fn upsert_session(
            automation_id = excluded.automation_id,
            queued_messages_json = excluded.queued_messages_json,
            queue_status = excluded.queue_status,
-           sidebar_hidden = excluded.sidebar_hidden",
+           sidebar_hidden = excluded.sidebar_hidden,
+           usage_totals_json = excluded.usage_totals_json",
         params![
             session.id,
             session.cwd,
@@ -1291,6 +1303,7 @@ pub(crate) fn upsert_session(
             queued_messages_json,
             session.queue_status,
             i64::from(session.sidebar_hidden),
+            usage_totals_json,
         ],
     )?;
 
@@ -1954,7 +1967,8 @@ fn get_session_record(
                 provider_session_id, {blocks}, created_at, updated_at,
                 context_used, context_window, branch, worktree_cwd,
                 linked_work_item_json, provider_account_id, worktree_removed,
-                automation_id, queued_messages_json, queue_status, sidebar_hidden
+                automation_id, queued_messages_json, queue_status, sidebar_hidden,
+                usage_totals_json
          FROM sessions
          WHERE id = ?1 AND inbox_ask IS NULL"
         ),
@@ -1998,6 +2012,7 @@ fn get_session_record(
                 queue_status: row.get(20)?,
                 context_used: row.get(11)?,
                 context_window: row.get(12)?,
+                usage_totals: optional_json(row.get(22)?),
                 branch: row.get(13)?,
                 worktree_cwd: row.get(14)?,
                 worktree_removed: row.get::<_, i64>(17)? != 0,
@@ -2204,6 +2219,7 @@ mod tests {
             queue_status: None,
             context_used: None,
             context_window: None,
+            usage_totals: None,
             branch: None,
             worktree_cwd: None,
             worktree_removed: false,
@@ -2512,6 +2528,77 @@ mod tests {
         let stored = get_session(&conn, "s1").unwrap().unwrap();
         assert_eq!(stored.context_used, Some(29_821));
         assert_eq!(stored.context_window, Some(1_000_000));
+    }
+
+    #[test]
+    fn usage_totals_round_trip_after_reopening() {
+        let data_dir =
+            std::env::temp_dir().join(format!("monocode-usage-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = data_dir.join("sessions.db");
+        let totals = json!({
+            "turns": 2, "inputTokens": 100, "outputTokens": 20,
+            "cacheReadTokens": 80, "cacheWriteTokens": 10, "costUsd": 0.0123
+        });
+        {
+            let store = SessionStore::open(db.clone()).unwrap();
+            let conn = store.lock_conn().unwrap();
+            let mut payload = serde_json::to_value(sample("s1", "/tmp/a", "First")).unwrap();
+            payload["usageTotals"] = totals.clone();
+            let mut row: SessionUpsert = serde_json::from_value(payload).unwrap();
+            row.blocks[0]["turnMetrics"] = json!({"costUsd": 0.0123});
+            upsert_session(&conn, &row).unwrap();
+        }
+        {
+            let store = SessionStore::open(db).unwrap();
+            let conn = store.lock_conn().unwrap();
+            let stored = get_session(&conn, "s1").unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(&stored).unwrap()["usageTotals"],
+                totals
+            );
+            assert_eq!(stored.blocks[0]["turnMetrics"]["costUsd"], json!(0.0123));
+            let meta = get_session_metadata(&conn, "s1").unwrap().unwrap();
+            assert_eq!(serde_json::to_value(meta).unwrap()["usageTotals"], totals);
+        }
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+
+    #[test]
+    fn usage_totals_are_nullable_and_can_be_cleared() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+        let row = sample("s1", "/tmp/a", "First");
+        upsert_session(&conn, &row).unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT usage_totals_json FROM sessions WHERE id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, None);
+        let mut payload = serde_json::to_value(&row).unwrap();
+        payload["usageTotals"] = json!({"turns": 0, "inputTokens": 0, "outputTokens": 0,
+            "cacheReadTokens": 0, "cacheWriteTokens": 0, "costUsd": 0});
+        upsert_session(&conn, &serde_json::from_value(payload.clone()).unwrap()).unwrap();
+        assert!(
+            serde_json::to_value(get_session(&conn, "s1").unwrap().unwrap()).unwrap()
+                ["usageTotals"]
+                .is_object()
+        );
+        payload["usageTotals"] = Value::Null;
+        upsert_session(&conn, &serde_json::from_value(payload).unwrap()).unwrap();
+        let stored = serde_json::to_value(get_session(&conn, "s1").unwrap().unwrap()).unwrap();
+        assert!(stored.get("usageTotals").is_none());
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT usage_totals_json FROM sessions WHERE id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(raw, None);
     }
 
     #[test]
