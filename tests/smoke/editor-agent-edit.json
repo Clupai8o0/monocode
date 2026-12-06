@@ -1,0 +1,121 @@
+{
+  "name": "editor-agent-edit",
+  "timeoutMs": 180000,
+  "project": {
+    "git": false,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "press",
+      "key": "Meta+p"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder^=\"Go to File\"]",
+      "text": "a.txt"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "press",
+      "selector": "input[placeholder^=\"Go to File\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".cm-content",
+      "text": "one",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] edit"
+    },
+    {
+      "do": "measure",
+      "name": "agent-edit-send-to-editor",
+      "in": ".cm-content",
+      "text": "Written by fake-agent.",
+      "timeout": 5000,
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      }
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-agent-edit"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=a.txt text=\"from the agent shell\"]] shell"
+    },
+    {
+      "do": "measure",
+      "name": "agent-shell-send-to-editor",
+      "in": ".cm-content",
+      "text": "from the agent shell",
+      "timeout": 5000,
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      }
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-agent-shell"
+    }
+  ]
+}

@@ -1,60 +1,254 @@
 {
   "name": "editor-conflict",
   "timeoutMs": 150000,
-  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
   "steps": [
-    { "do": "waitFor", "text": "New session", "timeout": 15000 },
-    { "do": "click", "text": "Not now" },
-    { "do": "press", "key": "Meta+p" },
-    { "do": "wait", "ms": 400 },
-    { "do": "type", "selector": "input[placeholder^=\"Go to File\"]", "text": "a.txt" },
-    { "do": "wait", "ms": 400 },
-    { "do": "press", "selector": "input[placeholder^=\"Go to File\"]", "key": "Enter" },
-    { "do": "waitFor", "in": ".cm-content", "text": "one", "timeout": 5000 },
-
-    { "do": "type", "selector": ".cm-content", "text": "mine " },
-    { "do": "write", "path": "{{project}}/a.txt", "text": "outside\n" },
-    { "do": "waitFor", "selector": "[data-disk-change-bar]", "timeout": 2000 },
-    { "do": "expect", "in": "[data-disk-change-bar]", "text": "changed on disk" },
-    { "do": "expect", "in": ".cm-content", "text": "mine one" },
-    { "do": "snapshot", "name": "01-bar" },
-    { "do": "wait", "ms": 2500 },
-    { "do": "file", "path": "{{project}}/a.txt", "equals": "outside\n" },
-    { "do": "press", "selector": ".cm-content", "key": "Meta+s" },
-    { "do": "wait", "ms": 800 },
-    { "do": "file", "path": "{{project}}/a.txt", "equals": "outside\n" },
-    { "do": "expect", "selector": "[data-disk-change-bar]" },
-    { "do": "snapshot", "name": "02-save-refused" },
-    { "do": "click", "selector": "[data-action=\"keep-mine\"]" },
-    { "do": "file", "path": "{{project}}/a.txt", "equals": "mine one\n", "timeout": 3000 },
-    { "do": "expectNot", "selector": "[data-disk-change-bar]", "timeout": 2000 },
-    { "do": "snapshot", "name": "03-kept-mine" },
-
-    { "do": "type", "selector": ".cm-content", "text": "again " },
-    { "do": "write", "path": "{{project}}/a.txt", "text": "outside two\n" },
-    { "do": "waitFor", "selector": "[data-disk-change-bar]", "timeout": 2000 },
-    { "do": "click", "selector": "[data-action=\"reload\"]" },
-    { "do": "waitFor", "in": ".cm-content", "text": "outside two", "timeout": 2000 },
-    { "do": "expectNot", "selector": "[data-disk-change-bar]", "timeout": 2000 },
-    { "do": "wait", "ms": 1500 },
-    { "do": "file", "path": "{{project}}/a.txt", "equals": "outside two\n" },
-    { "do": "snapshot", "name": "04-reloaded" },
-
-    { "do": "type", "selector": ".cm-content", "text": "kept " },
-    { "do": "write", "path": "{{project}}/a.txt", "delete": true },
-    { "do": "waitFor", "in": "[data-disk-change-bar]", "text": "deleted on disk", "timeout": 2000 },
-    { "do": "snapshot", "name": "05-deleted" },
-    { "do": "wait", "ms": 1500 },
-    { "do": "file", "path": "{{project}}/a.txt", "missing": true },
-    { "do": "click", "selector": "[data-action=\"keep-mine\"]" },
-    { "do": "file", "path": "{{project}}/a.txt", "equals": "kept outside two\n", "timeout": 3000 },
-    { "do": "expectNot", "selector": "[data-disk-change-bar]", "timeout": 2000 },
-
-    { "do": "type", "selector": ".cm-content", "text": "own " },
-    { "do": "press", "selector": ".cm-content", "key": "Meta+s" },
-    { "do": "file", "path": "{{project}}/a.txt", "equals": "own kept outside two\n", "timeout": 3000 },
-    { "do": "wait", "ms": 1500 },
-    { "do": "expectNot", "selector": "[data-disk-change-bar]", "timeout": 500 },
-    { "do": "snapshot", "name": "06-own-save-no-bar" }
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+p"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder^=\"Go to File\"]",
+      "text": "a.txt"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "press",
+      "selector": "input[placeholder^=\"Go to File\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".cm-content",
+      "text": "one",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": ".cm-content",
+      "text": "mine "
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/a.txt",
+      "text": "outside\n"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 2000
+    },
+    {
+      "do": "expect",
+      "in": "[data-disk-change-bar]",
+      "text": "changed on disk"
+    },
+    {
+      "do": "expect",
+      "in": ".cm-content",
+      "text": "mine one"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-bar"
+    },
+    {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "outside\n"
+    },
+    {
+      "do": "press",
+      "selector": ".cm-content",
+      "key": "Meta+s"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "outside\n"
+    },
+    {
+      "do": "expect",
+      "selector": "[data-disk-change-bar]"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-save-refused"
+    },
+    {
+      "do": "click",
+      "selector": "[data-action=\"keep-mine\"]"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "mine one\n",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-kept-mine"
+    },
+    {
+      "do": "type",
+      "selector": ".cm-content",
+      "text": "again "
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/a.txt",
+      "text": "outside two\n"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "[data-action=\"reload\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": ".cm-content",
+      "text": "outside two",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 2000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "outside two\n"
+    },
+    {
+      "do": "snapshot",
+      "name": "04-reloaded"
+    },
+    {
+      "do": "press",
+      "selector": ".cm-content",
+      "key": "Meta+ArrowUp"
+    },
+    {
+      "do": "type",
+      "selector": ".cm-content",
+      "text": "kept "
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/a.txt",
+      "delete": true
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-disk-change-bar]",
+      "text": "deleted on disk",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-deleted"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "missing": true
+    },
+    {
+      "do": "click",
+      "selector": "[data-action=\"keep-mine\"]"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "kept outside two\n",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 2000
+    },
+    {
+      "do": "press",
+      "selector": ".cm-content",
+      "key": "Meta+ArrowUp"
+    },
+    {
+      "do": "type",
+      "selector": ".cm-content",
+      "text": "own "
+    },
+    {
+      "do": "press",
+      "selector": ".cm-content",
+      "key": "Meta+s"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "own kept outside two\n",
+      "timeout": 3000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-disk-change-bar]",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "06-own-save-no-bar"
+    }
   ]
 }
