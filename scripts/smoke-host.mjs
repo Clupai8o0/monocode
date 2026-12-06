@@ -211,7 +211,7 @@ function writeHostFile(step, project) {
   }
   mkdirSync(dirname(path), { recursive: true });
   const temporary = join(dirname(path), `.${basename(path)}.smoke-${process.pid}.tmp`);
-  writeFileSync(temporary, step.text);
+  writeFileSync(temporary, step.text.repeat(step.repeat ?? 1));
   renameSync(temporary, path);
   return null;
 }

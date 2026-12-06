@@ -25,6 +25,8 @@ export type WriteFileStep = {
   do: "write";
   path: string;
   text?: string;
+  /** Write `text` this many times (big files without a big script). */
+  repeat?: number;
   delete?: boolean;
 };
 

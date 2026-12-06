@@ -166,10 +166,19 @@ function parseWriteStep(
   if (remove && text !== undefined) {
     return fail(index, "write cannot have both text and delete");
   }
+  if (
+    record.repeat !== undefined &&
+    (typeof record.repeat !== "number" ||
+      !Number.isInteger(record.repeat) ||
+      record.repeat < 1)
+  ) {
+    return fail(index, "repeat must be a positive whole number");
+  }
   return {
     do: "write",
     path: requireString(record.path, "path", index),
     text,
+    repeat: record.repeat as number | undefined,
     delete: remove,
   };
 }

@@ -53,7 +53,7 @@ Optional top-level `project` makes `scripts/smoke.mjs` build a fresh temp folder
 | --- | --- | --- |
 | `file` | `path`, `equals` or `missing: true`, `timeout` (5000 ms) | Poll until the file (or any glob match: `*`, `?`, `**`) holds exactly `equals`, or does not exist |
 | `git` | `args`, `cwd` (`{{project}}`), `expect` or `expectNot`, `timeout` | Run git and poll until trimmed stdout contains (or lacks) the text |
-| `write` | `path`, `text` or `delete: true` | Write the file by temp file + rename (how agents and editors save), or delete it, from outside the app. Also allowed as a `measure` action |
+| `write` | `path`, `text` (optional `repeat`) or `delete: true` | Write the file by temp file + rename (how agents and editors save), or delete it, from outside the app. Also allowed as a `measure` action |
 
 `path` and `cwd` accept `{{project}}` and `{{worktree}}`. `{{worktree}}` resolves when the step runs to the newest non-main entry of `git -C {{project}} worktree list --porcelain`, else the newest folder in `<project parent>/<project name>-worktrees/`.
 
