@@ -1,0 +1,45 @@
+{
+  "name": "power-switch-a",
+  "timeoutMs": 120000,
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "Power saving", "timeout": 5000 },
+    { "do": "click", "text": "Power saving" },
+    { "do": "expect", "text": "Off now: Low Power Mode is off." },
+    { "do": "expectNot", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "snapshot", "name": "01-follow-system-off" },
+    {
+      "do": "measure",
+      "name": "lpm-on-to-saving",
+      "text": "On now: Low Power Mode is on.",
+      "timeout": 5000,
+      "action": { "do": "lowPower", "on": true }
+    },
+    { "do": "expect", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "snapshot", "name": "02-lpm-on-saving" },
+    {
+      "do": "measure",
+      "name": "lpm-off-to-full",
+      "selector": "html[data-power=\"saving\"] body",
+      "gone": true,
+      "timeout": 5000,
+      "action": { "do": "lowPower", "on": false }
+    },
+    { "do": "expect", "text": "Off now: Low Power Mode is off." },
+    { "do": "snapshot", "name": "03-lpm-off-full" },
+    { "do": "click", "selector": "#power-mode-never" },
+    { "do": "lowPower", "on": true },
+    { "do": "wait", "ms": 500 },
+    { "do": "expectNot", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "expect", "text": "Off now." },
+    { "do": "snapshot", "name": "04-never-wins-over-lpm" },
+    { "do": "lowPower", "on": false },
+    { "do": "click", "selector": "#power-mode-always" },
+    { "do": "expect", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "expect", "text": "On now." },
+    { "do": "snapshot", "name": "05-always-wins" },
+    { "do": "quit", "save": true }
+  ]
+}

@@ -17,6 +17,7 @@ import {
   type ProviderAccountProvider,
 } from "./providerAccounts";
 import { identityKey } from "./providerAccountIdentity";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const CLOCK_MS = 30_000;
 /** At or below this much headroom an account reads as "Running low". */
@@ -150,8 +151,7 @@ export function useProviderAccountUsage(
   const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), CLOCK_MS);
-    return () => window.clearInterval(timer);
+    return powerTimer(() => setNow(Date.now()), CLOCK_MS, "clock");
   }, []);
 
   const load = useCallback(

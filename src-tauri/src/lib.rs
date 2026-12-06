@@ -40,6 +40,7 @@ mod notes;
 mod notifications;
 mod pasteboard;
 mod pi_usage;
+mod power;
 mod project_logo;
 mod provider_session_transfer;
 mod pty;
@@ -292,6 +293,7 @@ pub fn run() {
             if let Err(error) = error_log::init(app.handle()) {
                 eprintln!("[monocode] error log unavailable: {error}");
             }
+            power::install(app.handle());
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
             control::init(app.handle())?;
@@ -330,6 +332,8 @@ pub fn run() {
             smoke::smoke_write,
             smoke::smoke_exit,
             smoke::smoke_rss,
+            power::power_low_power_mode,
+            power::smoke_set_low_power_mode,
             error_log::error_log_append,
             mobile_access::mobile_status,
             mobile_access::mobile_configure,

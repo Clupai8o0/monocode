@@ -306,6 +306,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "editor open top workspace normal session pane beside chat",
   },
   {
+    id: "power-saving",
+    section: "general",
+    label: "Power saving",
+    keywords: "battery low power mode energy cpu background animation polling",
+  },
+  {
     id: "tab-animations",
     section: "general",
     label: "Tab animations",

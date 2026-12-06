@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchGithubPrChecks, type GithubPrChecks } from "../model/githubPrChecks";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const POLL_MS = 30_000;
 
@@ -149,16 +150,20 @@ export function useGithubPrChecks(params: {
     previousPollRef.current = poll;
     if (!enabled || !open || !poll) return;
     if (resumed && !document.hidden) runRef.current("auto");
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      runRef.current("auto");
-    }, POLL_MS);
+    const stopTimer = powerTimer(
+      () => {
+        if (document.hidden) return;
+        runRef.current("auto");
+      },
+      POLL_MS,
+      "poll",
+    );
     const onVisibility = () => {
       if (!document.hidden) runRef.current("auto");
     };
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
-      window.clearInterval(timer);
+      stopTimer();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [enabled, open, poll]);

@@ -56,6 +56,7 @@ import {
   subscribeProviderAccounts,
   type ProviderAccountProvider,
 } from "../../features/providers/model/providerAccounts";
+import { powerTimer } from "../../features/power/model/powerTimers";
 
 const CLOCK_MS = 30_000;
 
@@ -320,8 +321,7 @@ export function UsageChips({
   ]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), CLOCK_MS);
-    return () => window.clearInterval(timer);
+    return powerTimer(() => setNow(Date.now()), CLOCK_MS, "clock");
   }, []);
 
   const consumeCodexReset = useCallback(

@@ -28,6 +28,7 @@ import "./features/connections/model/remoteCommands";
 import "./styles/index.css";
 import { captureLaunchFeatures } from "./features/switches/model/featureSwitches";
 import { startSmokeDriverIfEnabled } from "./platform/smoke/driver";
+import { startPowerSystemWatch } from "./features/power/model/powerSystem";
 
 // Fix every feature switch for this run before anything reads one.
 captureLaunchFeatures();
@@ -44,6 +45,8 @@ const appLoaded = import("./app/App");
 initAppearance();
 initSounds();
 installNativeContextMenuGuard();
+// Follows macOS Low Power Mode; it never holds up the first paint.
+void startPowerSystemWatch();
 // Prime the real home directory before the first render so every `~/` file
 // reference resolves consistently. The IPC call is local and failures remain
 // best-effort, falling back to inference from a session's cwd.

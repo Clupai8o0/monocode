@@ -82,6 +82,7 @@ import { MOD } from "../../../platform/tauri/platform";
 import { applyProjectDiffStats } from "../hooks/useProjectDiffStats";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { isRemoteProjectPath } from "../../projects/model/recents";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const GIT_POLL_MS = 2000;
 
@@ -1693,13 +1694,13 @@ function useDiffIndex(
     const onResume = () => {
       if (!publishing && !document.hidden) void load();
     };
-    const timer = window.setInterval(onResume, GIT_POLL_MS);
+    const stopTimer = powerTimer(onResume, GIT_POLL_MS, "poll");
     window.addEventListener("focus", onResume);
     document.addEventListener("visibilitychange", onResume);
     const unsubGit = subscribeGitChanged(onResume);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      stopTimer();
       window.removeEventListener("focus", onResume);
       document.removeEventListener("visibilitychange", onResume);
       unsubGit();

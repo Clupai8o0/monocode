@@ -180,6 +180,7 @@ import {
   transcriptMutationNeedsRepaint,
   transcriptWordRanges,
 } from "../model/transcriptHighlights";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const NEAR_BOTTOM_PX = 16;
 const WHEEL_HOLD_MS = 150;
@@ -4773,8 +4774,7 @@ function useElapsedFrom(
     const tick = () =>
       setElapsedMs(Math.max(0, Date.now() - start - pausedMs.current));
     tick();
-    const id = window.setInterval(tick, 1000);
-    return () => window.clearInterval(id);
+    return powerTimer(tick, 1000, "clock");
   }, [startedAt, paused]);
 
   return elapsedMs;

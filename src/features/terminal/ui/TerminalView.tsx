@@ -29,6 +29,7 @@ import {
 } from "../model/terminalLayout";
 import { IS_MAC } from "../../../platform/tauri/platform";
 import "@xterm/xterm/css/xterm.css";
+import { powerTimer } from "../../power/model/powerTimers";
 
 type Props = {
   id: string;
@@ -441,10 +442,10 @@ export function TerminalView({ id, cwd, active, onMetaChange }: Props) {
         });
     };
     refresh();
-    const interval = setInterval(refresh, 1000);
+    const stopTimer = powerTimer(refresh, 1000, "poll");
     document.addEventListener("visibilitychange", refresh);
     return () => {
-      clearInterval(interval);
+      stopTimer();
       document.removeEventListener("visibilitychange", refresh);
     };
   }, [id, cwd, wantsMeta]);

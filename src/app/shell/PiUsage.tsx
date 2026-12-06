@@ -13,6 +13,7 @@ import {
   RATE_LIMIT_POLL_MS,
 } from "../../features/providers/model/rateLimits";
 import { UsageProviderChip, type UsageChipVariant } from "./UsageProviderChip";
+import { powerTimer } from "../../features/power/model/powerTimers";
 
 export function PiUsage({
   model,
@@ -90,13 +91,13 @@ function PiProviderUsage({
     };
     refreshRef.current = refresh;
     refresh();
-    const timer = window.setInterval(refresh, RATE_LIMIT_POLL_MS);
+    const stopTimer = powerTimer(refresh, RATE_LIMIT_POLL_MS, "poll");
     const onVisible = () => refresh();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      stopTimer();
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };

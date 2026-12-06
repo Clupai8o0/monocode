@@ -17,6 +17,7 @@ import {
   type Habit,
   type HabitRun,
 } from "../model/monoHabits";
+import { powerTimer } from "../../power/model/powerTimers";
 
 const dayTime = new Intl.DateTimeFormat(undefined, {
   weekday: "short",
@@ -179,8 +180,7 @@ export function useHabitRunning(habitId: string): number | undefined {
 export function RunningFor({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    return powerTimer(() => setNow(Date.now()), 1000, "clock");
   }, []);
   return <span className="tabular-nums">{duration(now - since)}</span>;
 }

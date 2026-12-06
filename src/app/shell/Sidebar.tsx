@@ -244,6 +244,7 @@ import {
   remotePath,
   remoteProjectFor,
 } from "../../features/connections/model/remoteProjects";
+import { powerTimer } from "../../features/power/model/powerTimers";
 
 const MIN_WIDTH = 260;
 /** The inset sidebar's one-line rows stay legible narrower. */
@@ -1366,8 +1367,7 @@ function SidebarComponent({
 
   useEffect(() => {
     if (tab !== "sessions") return;
-    const id = window.setInterval(() => setNow(Date.now()), 30_000);
-    return () => window.clearInterval(id);
+    return powerTimer(() => setNow(Date.now()), 30_000, "clock");
   }, [tab]);
 
   useEffect(() => {

@@ -76,6 +76,7 @@ import { parseStreamingMarkdown } from "./streamingMarkdown";
 import { HighlightedCodeBlock } from "./HighlightedCodeBlock";
 import { TranscriptPacing, TranscriptVisibility } from "./transcriptVisibility";
 import { usePacedReveal } from "../../settings/model/displayPrefs";
+import { usePowerSaving } from "../../power/model/powerMode";
 import {
   useStreamPresentation,
   type StreamMeasurement,
@@ -688,7 +689,10 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   const visible = useContext(TranscriptVisibility);
   const pace = useContext(TranscriptPacing);
   const pacingEnabled = usePacedReveal();
-  const pacedReveal = pace && pacingEnabled && pacedRevealPreferred();
+  // Power saving shows text as it arrives instead of animating each frame.
+  const saving = usePowerSaving();
+  const pacedReveal =
+    pace && pacingEnabled && !saving && pacedRevealPreferred();
   // Both hooks keep their identity when the preference changes during a reply.
   const smooth = usePacedText(
     text,

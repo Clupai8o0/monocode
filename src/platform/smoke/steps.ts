@@ -13,6 +13,7 @@ import {
   type NowFn,
   type SleepFn,
 } from "./poll";
+import { sampleActivity } from "./activity";
 import type { ScreenTarget, SmokeStep } from "./types";
 import { stepTimeout } from "./validate";
 
@@ -190,6 +191,10 @@ export async function runSmokeStep(
         pressKey(target, step.key);
         return { ok: true, ms: ctx.now() - started };
       }
+      case "lowPower": {
+        await ctx.invoke("smoke_set_low_power_mode", { on: step.on });
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "snapshot": {
         const path = await ctx.invoke("smoke_snapshot", { name: step.name });
         if (typeof path !== "string" || path.length === 0) {
@@ -211,6 +216,24 @@ export async function runSmokeStep(
           ms: ctx.now() - started,
           mark: { name: step.name, ms: ctx.now() - ctx.launchedAtMs },
         };
+      case "activity": {
+        const sample = await sampleActivity(step.ms);
+        return {
+          ok: true,
+          ms: ctx.now() - started,
+          timings: {
+            [`${step.name}-frames`]: sample.frames,
+            [`${step.name}-timers`]: sample.timers,
+            [`${step.name}-animations`]: sample.animations,
+            ...Object.fromEntries(
+              Object.entries(sample.timersByDelay).map(([delay, count]) => [
+                `${step.name}-timers-${delay}ms`,
+                count,
+              ]),
+            ),
+          },
+        };
+      }
       case "rss": {
         const bytes = await ctx.invoke("smoke_rss");
         if (typeof bytes !== "number" || !Number.isFinite(bytes)) {

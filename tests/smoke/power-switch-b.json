@@ -1,0 +1,18 @@
+{
+  "name": "power-switch-b",
+  "timeoutMs": 120000,
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "expect", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "Power saving", "timeout": 5000 },
+    { "do": "click", "text": "Power saving" },
+    { "do": "expect", "selector": "#power-mode-always[aria-checked=\"true\"]" },
+    { "do": "expect", "text": "On now." },
+    { "do": "snapshot", "name": "01-always-after-restart" },
+    { "do": "click", "selector": "#power-mode-follow" },
+    { "do": "expectNot", "selector": "html[data-power=\"saving\"] body" },
+    { "do": "snapshot", "name": "02-back-to-follow" },
+    { "do": "quit" }
+  ]
+}

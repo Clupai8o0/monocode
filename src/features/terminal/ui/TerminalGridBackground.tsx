@@ -15,6 +15,7 @@ import {
   type GridGame,
 } from "../arcade/gridGames";
 import { drawSpeechBubble } from "../../sessions/model/speechBubble";
+import { usePowerSaving } from "../../power/model/powerMode";
 
 const CELL = 6;
 const GAP = 1;
@@ -161,6 +162,10 @@ export function TerminalGridBackground() {
   const livesRef = useRef(0);
   const slideAtRef = useRef(0);
   const [playing, setPlaying] = useState(false);
+  const saving = usePowerSaving();
+  const savingRef = useRef(saving);
+  // Wakes the draw loop after power saving parked it (set by the canvas effect).
+  const startRef = useRef<(() => void) | null>(null);
   const [score, setScore] = useState(0);
   const [lives, setLives] = useState(3);
   const [mode, setMode] = useState<ArcadeMode>("mid");
@@ -172,6 +177,7 @@ export function TerminalGridBackground() {
 
   indexRef.current = slide.index;
   playingRef.current = playing;
+  savingRef.current = saving;
 
   const game = GRID_GAMES[slide.index] ?? GRID_GAMES[0]!;
 
@@ -246,6 +252,7 @@ export function TerminalGridBackground() {
       lastFrame = 0;
       raf = requestAnimationFrame(draw);
     };
+    startRef.current = start;
 
     const layout = () => {
       const rect = root.getBoundingClientRect();
@@ -372,9 +379,12 @@ export function TerminalGridBackground() {
         raf = 0;
         return;
       }
-      raf = requestAnimationFrame(draw);
-      if (time - lastFrame < FRAME_MS) return;
-      const dt = lastFrame ? time - lastFrame : FRAME_MS;
+      // Power saving paints one still frame and parks the loop, unless you are
+      // playing; the effect on `saving` and `playing` wakes it again.
+      const still = savingRef.current && !playingRef.current;
+      raf = still ? 0 : requestAnimationFrame(draw);
+      if (!still && time - lastFrame < FRAME_MS) return;
+      const dt = lastFrame && !still ? time - lastFrame : FRAME_MS;
       lastFrame = time;
 
       const current = indexRef.current;
@@ -432,8 +442,15 @@ export function TerminalGridBackground() {
       resizeObserver.disconnect();
       themeObserver.disconnect();
       boardsRef.current = null;
+      startRef.current = null;
     };
   }, []);
+
+  // A resize clears every canvas but paints only the shown game, so a parked
+  // loop also wakes when you pick another game.
+  useEffect(() => {
+    startRef.current?.();
+  }, [saving, playing, slide.index]);
 
   const takeControl = useCallback(() => {
     const board = boardsRef.current?.[indexRef.current];
@@ -474,7 +491,8 @@ export function TerminalGridBackground() {
   }, []);
 
   useEffect(() => {
-    if (playing || hovered || GRID_GAMES.length < 2) return;
+    // Power saving leaves the slider on its current game.
+    if (playing || hovered || saving || GRID_GAMES.length < 2) return;
 
     const id = window.setInterval(() => {
       // A background tab has no layout box; don't re-render it to slide.
@@ -484,7 +502,7 @@ export function TerminalGridBackground() {
       );
     }, SLIDE_HOLD_MS);
     return () => window.clearInterval(id);
-  }, [playing, hovered, slide.index]);
+  }, [playing, hovered, saving, slide.index]);
 
   useEffect(() => {
     if (!playing) return;

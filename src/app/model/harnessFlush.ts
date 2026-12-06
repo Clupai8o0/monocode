@@ -1,5 +1,6 @@
 import type { HarnessEvent } from "../../integrations/harness/core/types";
 import { noteStreamArrival } from "../../features/sessions/model/streamingPerformance";
+import { powerSaving } from "../../features/power/model/powerMode";
 
 export type ScheduledFlush = { kind: "raf" | "timeout"; id: number };
 
@@ -10,6 +11,18 @@ export type ScheduledFlush = { kind: "raf" | "timeout"; id: number };
  */
 export const FOREGROUND_FLUSH_MS = 30;
 export const BACKGROUND_FLUSH_MS = 250;
+/**
+ * Power saving repaints a visible stream ~10 times a second and hidden ones
+ * once a second. The first text after a quiet spell still lands on the next
+ * frame, because the gap since the last flush is already longer than this.
+ */
+export const SAVING_FOREGROUND_FLUSH_MS = 100;
+export const SAVING_BACKGROUND_FLUSH_MS = 1000;
+
+const foregroundFlushMs = () =>
+  powerSaving() ? SAVING_FOREGROUND_FLUSH_MS : FOREGROUND_FLUSH_MS;
+const backgroundFlushMs = () =>
+  powerSaving() ? SAVING_BACKGROUND_FLUSH_MS : BACKGROUND_FLUSH_MS;
 
 export function cancelScheduledFlush(handle: ScheduledFlush | null) {
   if (!handle) return;
@@ -23,7 +36,7 @@ export function scheduleHarnessFlush(
   foreground: boolean,
 ): ScheduledFlush {
   if (document.hidden || !foreground) {
-    return { kind: "timeout", id: window.setTimeout(run, BACKGROUND_FLUSH_MS) };
+    return { kind: "timeout", id: window.setTimeout(run, backgroundFlushMs()) };
   }
   return { kind: "raf", id: requestAnimationFrame(run) };
 }
@@ -119,7 +132,17 @@ export class HarnessEventQueue {
       this.foregroundFlush = scheduleHarnessFlush(() => {
         this.foregroundFlush = null;
         const now = performance.now();
-        if (now - this.lastForegroundFlush < FOREGROUND_FLUSH_MS) {
+        const wait = foregroundFlushMs() - (now - this.lastForegroundFlush);
+        if (wait > FOREGROUND_FLUSH_MS) {
+          // Power saving: sleep out the gap instead of waking every frame.
+          const id = window.setTimeout(() => {
+            this.foregroundFlush = null;
+            this.schedule(true);
+          }, wait);
+          this.foregroundFlush = { kind: "timeout", id };
+          return;
+        }
+        if (wait > 0) {
           this.schedule(true);
           return;
         }
