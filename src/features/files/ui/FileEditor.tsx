@@ -463,20 +463,15 @@ export function FileEditor({
       // the file is not on screen, or still loading after a switch back, the
       // last save of this file (or the version the edit started from) stands in.
       const operation = saveQueue.current.then(() => {
-        // A reopen since this save was queued may have taken a newer disk
-        // version as its base; that version never saw this text.
-        const live =
-          pathRef.current === path && openGeneration.current === openedAt
-            ? syncRef.current.baseVersion
-            : null;
-        // Only a save queued ahead of this one (finished since) can stand in
-        // for the version this text started from.
+        // Check against the version this text started from, or what a save
+        // queued ahead of it wrote. Never the live base: a reload or reopen
+        // since may have moved it to a version that never saw this text.
         const saved = savedVersions.current.get(path);
         const ahead = saved && saved.seq > savedBefore ? saved.version : null;
         return writeTextFileChecked(
           path,
           serializedContent,
-          live ?? ahead ?? queuedBase,
+          ahead ?? queuedBase,
         );
       });
       saveQueue.current = operation.then(
