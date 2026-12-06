@@ -75,8 +75,8 @@ describe("fileSync", () => {
   });
   it("keepMineExpected", () => {
     const s = initialSync("v1");
-    expect(keepMineExpected(s)).toBeNull();
+    expect(keepMineExpected(s)).toBe("v1");
     expect(keepMineExpected(onSaveRefused(s, present("x", "v9")))).toBe("v9");
-    expect(keepMineExpected(onSaveRefused(s, { kind: "missing" }))).toBeNull();
+    expect(keepMineExpected(onSaveRefused(s, { kind: "missing" }))).toBe("missing");
   });
 });

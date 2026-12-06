@@ -704,21 +704,29 @@ export async function readTextFileVersioned(path: string): Promise<VersionedText
   return invokeLocal<VersionedText>("read_text_file_versioned", { path });
 }
 
+/** Expected version meaning "write only if no file is there" (a deleted file saved again). */
+export const MISSING_VERSION = "missing";
+
 export async function writeTextFileChecked(
   path: string,
   content: string,
   expectedVersion: string | null,
 ): Promise<{ version: string }> {
   if (path.startsWith(REMOTE_PATH_PREFIX)) {
+    // Not atomic: the host has no checked write until slot 7.
     if (expectedVersion !== null) {
-      let current: string;
+      let current: string | null;
       try {
         current = await readTextFile(path);
       } catch (error) {
-        if (isMissingFileError(error)) throw new DiskConflictError("deleted");
-        throw error;
+        if (!isMissingFileError(error)) throw error;
+        current = null;
       }
-      if ((await textVersion(current)) !== expectedVersion) {
+      if (expectedVersion === MISSING_VERSION) {
+        if (current !== null) throw new DiskConflictError("changed");
+      } else if (current === null) {
+        throw new DiskConflictError("deleted");
+      } else if ((await textVersion(current)) !== expectedVersion) {
         throw new DiskConflictError("changed");
       }
     }

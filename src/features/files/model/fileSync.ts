@@ -1,3 +1,5 @@
+import { MISSING_VERSION } from "../../../platform/tauri/fs";
+
 export type DiskRead = { kind: "present"; content: string; version: string } | { kind: "missing" };
 export type Conflict = { kind: "changed"; diskText: string; diskVersion: string } | { kind: "deleted" };
 export type SyncState = { baseVersion: string | null; conflict: Conflict | null };
@@ -55,8 +57,14 @@ export function onSaveRefused(state: SyncState, read: DiskRead): SyncState {
   return { ...state, conflict };
 }
 
+/**
+ * The version "Keep mine" saves against: the disk copy it replaces, or
+ * "missing" for a deleted file, so a file recreated meanwhile is refused.
+ */
 export function keepMineExpected(state: SyncState): string | null {
-  return state.conflict?.kind === "changed" ? state.conflict.diskVersion : null;
+  if (state.conflict?.kind === "changed") return state.conflict.diskVersion;
+  if (state.conflict?.kind === "deleted") return MISSING_VERSION;
+  return state.baseVersion;
 }
 
 export function canAutosave(state: SyncState): boolean {

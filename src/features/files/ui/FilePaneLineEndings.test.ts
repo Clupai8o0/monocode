@@ -457,4 +457,128 @@ describe("file editor line endings", () => {
       invoke.mockImplementation(defaultInvoke);
     }
   });
+
+  it("a queued save still checks the disk when its file is reopened mid-load", async () => {
+    let releaseBWrite!: () => void;
+    const bWrite = new Promise<void>((resolve) => {
+      releaseBWrite = resolve;
+    });
+    let releaseARead: (() => void) | null = null;
+    let holdARead = false;
+    const files = new Map<string, string>([
+      ["/repo/a.txt", "alpha\n"],
+      ["/repo/b.txt", "bee\n"],
+    ]);
+    invoke.mockImplementation(async (command, args) => {
+      const path = args?.path as string;
+      if (command === "read_text_file") {
+        if (path === "/repo/a.txt" && holdARead) {
+          await new Promise<void>((resolve) => {
+            releaseARead = resolve;
+          });
+        }
+        return files.get(path);
+      }
+      if (command === "write_text_file") {
+        if (path === "/repo/b.txt") await bWrite;
+        files.set(path, args!.content as string);
+        return null;
+      }
+      return defaultInvoke(command, args);
+    });
+    const save = (view: EditorView) =>
+      view.contentDOM.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "s", ctrlKey: true }),
+      );
+
+    try {
+      const bView = await renderEditor("/repo/b.txt");
+      await act(async () => {
+        bView.dispatch({ changes: { from: 0, insert: "mine " } });
+        save(bView);
+      });
+      const aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, insert: "mine " } });
+        save(aView);
+      });
+      files.set("/repo/a.txt", "outside\n");
+      await renderEditor("/repo/b.txt");
+      holdARead = true;
+      await act(async () =>
+        root.render(
+          createElement(FileEditor, {
+            path: "/repo/a.txt",
+            cwd: "/repo",
+            active: true,
+            onDirtyChange: () => {},
+          }),
+        ),
+      );
+      await act(async () => {
+        releaseBWrite();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(files.get("/repo/a.txt")).toBe("outside\n");
+    } finally {
+      releaseBWrite();
+      (releaseARead as (() => void) | null)?.();
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
+
+  it("a Reload that finishes after a file switch leaves the new file alone", async () => {
+    let releaseRead: (() => void) | null = null;
+    let holdRead = false;
+    const files = new Map<string, string>([
+      ["/repo/a.txt", "alpha\n"],
+      ["/repo/b.txt", "bee\n"],
+    ]);
+    invoke.mockImplementation(async (command, args) => {
+      const path = args?.path as string;
+      if (command === "read_text_file") {
+        if (path === "/repo/a.txt" && holdRead) {
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+        }
+        return files.get(path);
+      }
+      if (command === "write_text_file") {
+        files.set(path, args!.content as string);
+        return null;
+      }
+      return defaultInvoke(command, args);
+    });
+
+    try {
+      saveAutosave(false);
+      const aView = await renderEditor("/repo/a.txt");
+      await act(async () => {
+        aView.dispatch({ changes: { from: 0, insert: "local " } });
+        files.set("/repo/a.txt", "external\n");
+        invalidateWatchedFiles(["/repo/a.txt"]);
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      await act(async () => vi.waitFor(() => expect(bar()).not.toBeNull()));
+      holdRead = true;
+      await act(async () => {
+        bar()!.querySelector<HTMLButtonElement>("[data-action='reload']")!.click();
+      });
+      holdRead = false;
+      const bView = await renderEditor("/repo/b.txt");
+      await act(async () => {
+        bView.dispatch({ changes: { from: 0, insert: "typed " } });
+      });
+      await act(async () => {
+        (releaseRead as (() => void) | null)?.();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(bView.state.doc.toString()).toBe("typed bee\n");
+      expect(bar()).toBeNull();
+    } finally {
+      (releaseRead as (() => void) | null)?.();
+      invoke.mockImplementation(defaultInvoke);
+    }
+  });
 });

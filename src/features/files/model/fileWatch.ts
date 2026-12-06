@@ -3,11 +3,13 @@ import { listen } from "@tauri-apps/api/event";
 import { report } from "../../../platform/errors/report";
 import { statFiles } from "../../../platform/tauri/fs";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
-import { powerInterval, powerSaving, subscribePower } from "../../power/model/powerMode";
+import { powerSaving, subscribePower } from "../../power/model/powerMode";
 import { editorPathsEqual } from "../../search/model/search";
 
 const LOCAL_POLL_MS = 5000;
 const REMOTE_POLL_MS = 1500;
+// Power saving polls remote files less often (spec: slot 4).
+const REMOTE_SAVING_POLL_MS = 5000;
 
 export type FileWatchBackend = {
   setWatched: (paths: string[]) => Promise<void>;
@@ -84,7 +86,7 @@ function wantedInterval(): number {
   const keys = [...listeners.keys()];
   const remote = keys.some(isRemote);
   const local = keys.some((path) => !isRemote(path)) && !powerSaving();
-  if (remote) return powerInterval(REMOTE_POLL_MS);
+  if (remote) return powerSaving() ? REMOTE_SAVING_POLL_MS : REMOTE_POLL_MS;
   return local ? LOCAL_POLL_MS : 0;
 }
 

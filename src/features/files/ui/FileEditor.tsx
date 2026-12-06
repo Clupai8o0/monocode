@@ -286,9 +286,14 @@ export function FileEditor({
 
   /** Bar: drop my edits and show the disk copy. */
   const reloadDiskCopy = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setResolving(true);
     try {
       const disk = await readDisk(path);
+      // Another file is on screen now, or a newer read won: drop this one.
+      if (generation !== loadGeneration.current || pathRef.current !== path) {
+        return;
+      }
       if (disk.read.kind === "missing" || disk.raw === null) {
         setSync({ ...syncRef.current, conflict: { kind: "deleted" } });
         return;
@@ -297,6 +302,7 @@ export function FileEditor({
       applyDiskContent(disk.raw);
       editorRef.current?.replaceFromDisk(disk.read.content);
     } catch (error) {
+      if (generation !== loadGeneration.current) return;
       setSaveState({
         status: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -436,16 +442,18 @@ export function FileEditor({
       const serializedContent = restoreLineEnding(content, eolRef.current);
       const queuedBase = syncRef.current.baseVersion;
       // The expected version is read when this save's turn comes, so a save
-      // queued behind another one checks against that one's result.
-      const operation = saveQueue.current.then(() =>
-        writeTextFileChecked(
+      // queued behind another one checks against that one's result. While
+      // the file is not on screen, or still loading after a switch back, the
+      // last save of this file (or the version the edit started from) stands in.
+      const operation = saveQueue.current.then(() => {
+        const live =
+          pathRef.current === path ? syncRef.current.baseVersion : null;
+        return writeTextFileChecked(
           path,
           serializedContent,
-          pathRef.current === path
-            ? syncRef.current.baseVersion
-            : (savedVersions.current.get(path) ?? queuedBase),
-        ),
-      );
+          live ?? savedVersions.current.get(path) ?? queuedBase,
+        );
+      });
       saveQueue.current = operation.then(
         () => {},
         () => {},

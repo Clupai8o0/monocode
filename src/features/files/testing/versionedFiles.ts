@@ -30,14 +30,20 @@ export function withVersionedFiles(inner: Invoke): Invoke {
     if (command === "write_text_file_checked") {
       const expected = args?.expectedVersion as string | null | undefined;
       if (expected != null) {
-        let current: string;
+        let current: string | null;
         try {
           current = (await inner("read_text_file", { path: args?.path })) as string;
         } catch (error) {
-          if (isMissing(error)) throw "CONFLICT:deleted";
-          throw error;
+          if (!isMissing(error)) throw error;
+          current = null;
         }
-        if (sha256(current) !== expected) throw "CONFLICT:changed";
+        if (expected === "missing") {
+          if (current !== null) throw "CONFLICT:changed";
+        } else if (current === null) {
+          throw "CONFLICT:deleted";
+        } else if (sha256(current) !== expected) {
+          throw "CONFLICT:changed";
+        }
       }
       const content = args?.content as string;
       await inner("write_text_file", { path: args?.path, content });

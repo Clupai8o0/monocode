@@ -67,14 +67,14 @@ describe("native file watch", () => {
     expect(statFiles).toHaveBeenCalledTimes(base + 1);
   });
 
-  it("polls remote files every 1.5 s, slower in power saving, stops when unwatched", async () => {
+  it("polls remote files every 1.5 s, every 5 s in power saving, stops when unwatched", async () => {
     const stop = watchFile(REMOTE, () => {});
     await vi.advanceTimersByTimeAsync(0);
     const base = statFiles.mock.calls.length;
     await vi.advanceTimersByTimeAsync(1500);
     expect(statFiles).toHaveBeenCalledTimes(base + 1);
     setSystemLowPower(true, "test");
-    await vi.advanceTimersByTimeAsync(9999);
+    await vi.advanceTimersByTimeAsync(4999);
     expect(statFiles).toHaveBeenCalledTimes(base + 1);
     await vi.advanceTimersByTimeAsync(1);
     expect(statFiles).toHaveBeenCalledTimes(base + 2);
