@@ -84,8 +84,24 @@ export function openNotificationSettings(): Promise<void> {
 let windowFocused =
   typeof document !== "undefined" ? document.hasFocus() : true;
 
+const windowFocusListeners = new Set<() => void>();
+
 export function setWindowFocused(focused: boolean) {
+  if (windowFocused === focused) return;
   windowFocused = focused;
+  for (const listener of [...windowFocusListeners]) listener();
+}
+
+/** Whether the app window has focus, as last reported by Tauri. */
+export function isWindowFocused(): boolean {
+  return windowFocused;
+}
+
+export function subscribeWindowFocused(listener: () => void): () => void {
+  windowFocusListeners.add(listener);
+  return () => {
+    windowFocusListeners.delete(listener);
+  };
 }
 
 /**
@@ -112,7 +128,16 @@ export type InputNotificationEvent = {
   kind: "approval" | "question";
   requestId: number;
 };
-export type NotificationEvent = "finished" | InputNotificationEvent;
+/** Slot 5: a failed turn or a usage limit (from the needs-you model). */
+export type AttentionNotificationEvent = {
+  kind: "failed" | "limit";
+  /** Plain-language reason, e.g. the runtime failure's message. */
+  message?: string;
+};
+export type NotificationEvent =
+  | "finished"
+  | InputNotificationEvent
+  | AttentionNotificationEvent;
 
 type PendingInputNotification = {
   session: Session;
@@ -174,6 +199,13 @@ export function notificationText(
   const subtitle = sessionDisplayTitle(session.title, session.harness);
   const harness = HARNESS_TITLE[session.harness];
   if (event !== "finished") {
+    if (event.kind === "failed" || event.kind === "limit") {
+      const fallback =
+        event.kind === "failed"
+          ? `${harness} turn failed`
+          : `${harness} hit its usage limit`;
+      return { title, subtitle, body: clip(event.message || fallback) };
+    }
     if (event.kind === "question") {
       const question =
         session.pendingQuestion?.requestId === event.requestId
@@ -186,9 +218,11 @@ export function notificationText(
         body: clip(prompt || `${harness} has a question for you`),
       };
     }
+    const requestId = "requestId" in event ? event.requestId : undefined;
     const pending = session.blocks.find(
       (block) =>
-        block.approval?.requestId === event.requestId &&
+        block.approval !== undefined &&
+        block.approval.requestId === requestId &&
         !block.approval.decided,
     );
     const what = pending?.tool?.title || pending?.text;
@@ -241,11 +275,49 @@ export async function notifySession(
   });
 }
 
+/** Turn ends already announced, so two turn-end paths banner once (slot 5). */
+const announcedTurnEnds = new Set<string>();
+const ANNOUNCED_TURN_ENDS_MAX = 200;
+
+/**
+ * Key of the turn a "finished" banner is about: the session and its last
+ * block. Both turn-end paths see the same last block for one turn.
+ */
+export function turnEndKey(session: Pick<Session, "id" | "blocks">): string {
+  const last = session.blocks[session.blocks.length - 1];
+  return `${session.id}|${last?.id ?? ""}|${session.blocks.length}`;
+}
+
+/** True the first time a turn end is claimed; false for a repeat. */
+export function claimTurnEnd(key: string): boolean {
+  if (announcedTurnEnds.has(key)) return false;
+  announcedTurnEnds.add(key);
+  if (announcedTurnEnds.size > ANNOUNCED_TURN_ENDS_MAX) {
+    const oldest = announcedTurnEnds.values().next().value;
+    if (oldest !== undefined) announcedTurnEnds.delete(oldest);
+  }
+  return true;
+}
+
 export function announceSessionFinished(
   session: Session,
   sessionVisible: boolean,
 ): Promise<void> {
+  if (!claimTurnEnd(turnEndKey(session))) return Promise.resolve();
   return announceSession(session, "finished", sessionVisible);
+}
+
+/**
+ * Slot 5: a banner for a needs-you case lighting up (or, with `again`, once
+ * more after it waited 5 minutes).
+ */
+export function announceSessionNeeds(
+  session: Session,
+  event: InputNotificationEvent | AttentionNotificationEvent,
+  sessionVisible: boolean,
+  again = false,
+): Promise<void> {
+  return announceSession(session, event, sessionVisible, again);
 }
 
 export function announceSessionInput(
@@ -261,8 +333,10 @@ async function announceSession(
   session: Session,
   event: NotificationEvent,
   sessionVisible: boolean,
+  again = false,
 ): Promise<void> {
   if (session.inboxAsk) return;
+  noteBannerForSmoke(event, again);
   const occurredAt = Date.now();
   const project = knownNotificationProject(session.cwd);
   if (!project) return;
@@ -277,6 +351,7 @@ async function announceSession(
     event,
     sessionVisible,
     subject,
+    again,
   );
   if (!sent) playCue(finished ? "turnFinished" : "inputRequested", subject);
 }
@@ -286,6 +361,7 @@ async function notifyProjectSession(
   event: NotificationEvent,
   sessionVisible: boolean,
   subject: NotificationSubject,
+  again = false,
 ): Promise<boolean> {
   if (!allowsProjectNotification(subject)) return false;
   const decision = shouldNotify({
@@ -295,7 +371,9 @@ async function notifyProjectSession(
     sessionVisible,
   });
   if (!decision) return false;
-  const { title, subtitle, body } = notificationText(session, event);
+  const text = notificationText(session, event);
+  const { title, body } = text;
+  const subtitle = again ? `Still needs you · ${text.subtitle}` : text.subtitle;
   try {
     await invoke("show_notification", {
       sessionId: session.id,
@@ -308,4 +386,21 @@ async function notifyProjectSession(
   } catch {
     return false;
   }
+}
+
+/**
+ * Smoke builds count alerts (banner or its sound) per kind, so a smoke run can prove a
+ * case sent one banner (the OS banner itself can't be read back).
+ */
+const bannerCounts = new Map<string, number>();
+
+function noteBannerForSmoke(event: NotificationEvent, again: boolean): void {
+  const kind = event === "finished" ? "finished" : event.kind;
+  const key = again ? `${kind}-again` : kind;
+  bannerCounts.set(key, (bannerCounts.get(key) ?? 0) + 1);
+}
+
+/** Banner decisions so far, per kind ("approval", "failed-again", ...). */
+export function bannerCountsForSmoke(): ReadonlyMap<string, number> {
+  return bannerCounts;
 }

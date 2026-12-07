@@ -245,6 +245,10 @@ import {
   remoteProjectFor,
 } from "../../features/connections/model/remoteProjects";
 import { powerTimer } from "../../features/power/model/powerTimers";
+import type { NeedsKind } from "../../features/needsYou/model/needsYou";
+import { NEEDS_LOOK } from "../../features/needsYou/ui/needsLook";
+import { CloseBadge } from "../../features/tidy/ui/CloseBadge";
+import { useCloseState } from "../../features/tidy/hooks/useCloseState";
 
 const MIN_WIDTH = 260;
 /** The inset sidebar's one-line rows stay legible narrower. */
@@ -305,6 +309,10 @@ type Props = {
   sessions: SessionSummary[];
   busySessionIds: Set<string>;
   approvalSessionIds: Set<string>;
+  /** Slot 5: the most urgent needs-you case per session. */
+  needsBySession?: ReadonlyMap<string, NeedsKind>;
+  /** Slot 5: the bell and Tidy buttons, beside the session filter. */
+  needsControls?: ReactNode;
   activeSessionId?: string;
   /** Open tabs, including blank ones not yet in history. */
   openSessions?: readonly SessionSummary[];
@@ -430,6 +438,8 @@ function SidebarComponent({
   sessions,
   busySessionIds,
   approvalSessionIds,
+  needsBySession,
+  needsControls,
   activeSessionId,
   openSessions = [],
   status,
@@ -638,6 +648,7 @@ function SidebarComponent({
           .map((session) => session.id),
       )
     : approvalSessionIds;
+  const listedNeeds = remoteProject ? undefined : needsBySession;
   const projectSessions: SessionSummary[] = useMemo(
     () =>
       remoteProject
@@ -1972,6 +1983,8 @@ function SidebarComponent({
         done={unseenFinishedIds.has(session.id)}
         linkedUpdate={linkedSessionUpdateIds.has(session.id)}
         needsApproval={listedApprovalSessionIds.has(session.id)}
+        needs={listedNeeds?.get(session.id)}
+        closeBadge={!remoteProject}
         dropTarget={isSessionDrop("session", session.id)}
         compact={compact}
         dense={inset}
@@ -2430,6 +2443,7 @@ function SidebarComponent({
   // filter stays reachable.
   const sessionsLabel = inset ? (
     <SidebarSectionLabel label="Sessions">
+      {needsControls}
       {sessionsFilterButton}
     </SidebarSectionLabel>
   ) : null;
@@ -2637,6 +2651,7 @@ function SidebarComponent({
               <Search className="pointer-events-none absolute left-2 size-3 shrink-0 opacity-50" />
               {sessionSearchInput}
             </div>
+            {needsControls}
             <SessionsHeaderButton
               label="Filter sessions"
               active={filtersActive}
@@ -4809,6 +4824,8 @@ export const SessionCard = memo(function SessionCard({
   done,
   linkedUpdate,
   needsApproval,
+  needs,
+  closeBadge = false,
   dropTarget,
   compact = false,
   dense = false,
@@ -4838,6 +4855,10 @@ export const SessionCard = memo(function SessionCard({
   done: boolean;
   linkedUpdate: boolean;
   needsApproval: boolean;
+  /** Slot 5: the most urgent needs-you case; wins over busy and done. */
+  needs?: NeedsKind;
+  /** Slot 5: show the session's close line as a badge. */
+  closeBadge?: boolean;
   dropTarget?: boolean;
   compact?: boolean;
   /** One line: status dot, provider mark, title and time, for the inset
@@ -4963,8 +4984,20 @@ export const SessionCard = memo(function SessionCard({
     compact && !orchestrationExpanded
       ? null
       : resolveModel(session.harness, session.model).name;
-  const statusClass = needsApproval
-    ? "text-amber-400"
+  const needsKind: NeedsKind | undefined =
+    needs ?? (needsApproval ? "approval" : undefined);
+  const needsLook = needsKind ? NEEDS_LOOK[needsKind] : undefined;
+  const needsLabel =
+    orchestration && (needsKind === "approval" || needsKind === "question")
+      ? "Needs input"
+      : needsLook?.label;
+  const close = useCloseState(
+    session.id,
+    session.updatedAt,
+    closeBadge && !busy && !needsKind && !draft,
+  );
+  const statusClass = needsLook
+    ? needsLook.className
     : busy
       ? "text-accent"
       : done
@@ -4976,10 +5009,14 @@ export const SessionCard = memo(function SessionCard({
     <span
       className={`flex shrink-0 items-center gap-1 text-[11px] tabular-nums ${statusClass}`}
     >
-      {needsApproval ? (
+      {needsLook ? (
         <>
-          <CircleAlert className="size-3" strokeWidth={1.75} />
-          <span>{orchestration ? "Needs input" : "Need approval"}</span>
+          <needsLook.Icon
+            data-session-needs={needsKind}
+            className="size-3"
+            strokeWidth={1.75}
+          />
+          <span>{needsLabel}</span>
         </>
       ) : busy ? (
         <>
@@ -4995,6 +5032,11 @@ export const SessionCard = memo(function SessionCard({
         <>
           <CircleDashed className="size-3" strokeWidth={1.75} />
           <span>Draft</span>
+        </>
+      ) : close && !statusLabel ? (
+        <>
+          <CloseBadge state={close} />
+          <span>{time}</span>
         </>
       ) : (
         <span>{statusLabel ?? time}</span>
@@ -5391,13 +5433,12 @@ export const SessionCard = memo(function SessionCard({
                         : ""
                     }`}
                   >
-                    {needsApproval ? (
-                      <CircleAlert
+                    {needsLook ? (
+                      <needsLook.Icon
                         role="img"
-                        aria-label={
-                          orchestration ? "Needs input" : "Needs approval"
-                        }
-                        className="size-3.5 text-amber-400"
+                        aria-label={needsLabel}
+                        data-session-needs={needsKind}
+                        className={`size-3.5 ${needsLook.className}`}
                         strokeWidth={1.75}
                       />
                     ) : draft ? (

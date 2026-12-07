@@ -526,7 +526,6 @@ import {
   HARNESS_TITLE,
   canReplaceSessionTitle,
   formatSessionTitle,
-  sessionNeedsInput,
   newDefaultSession,
   newSession,
   retargetSessionToProject,
@@ -616,7 +615,6 @@ import {
   TranscriptPool,
   TranscriptPoolOutlet,
 } from "../features/sessions/ui/TranscriptPool";
-import { syncDockBadge } from "../features/notifications/model/dockBadge";
 import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
@@ -630,7 +628,17 @@ import {
   probeNotificationPermission,
   setWindowFocused,
 } from "../features/notifications/model/notifications";
-import { useInputNotifications } from "../features/notifications/hooks/useInputNotifications";
+import { useNeedsYou } from "../features/needsYou/hooks/useNeedsYou";
+import { NeedsYouControl } from "../features/needsYou/ui/NeedsYouControl";
+import {
+  NeedsSmokeLedger,
+  needsSmokeLedgerOn,
+} from "../features/needsYou/ui/NeedsSmokeLedger";
+import { TidyControl } from "../features/tidy/ui/TidyControl";
+import {
+  NEEDS_KINDS,
+  type NeedsKind,
+} from "../features/needsYou/model/needsYou";
 import { archiveFocusedSession } from "../features/sessions/model/archiveShortcut";
 import {
   adjacentItemId,
@@ -1141,6 +1149,7 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
       tab.busyHarnesses.join("\u0000") === other.busyHarnesses.join("\u0000") &&
       (tab.doneHarnesses ?? []).join("\u0000") ===
         (other.doneHarnesses ?? []).join("\u0000") &&
+      tab.needs === other.needs &&
       tab.files.join("\u0000") === other.files.join("\u0000") &&
       tab.multiPane === other.multiPane &&
       tab.fileFocused === other.fileFocused &&
@@ -1897,13 +1906,12 @@ function Workspace({
           );
         },
         (batches) => {
-          const previous = sessionsRef.current;
           const textOnly = [...batches.values()].every((events) =>
             events.every(
               (event) => event.type === "message.delta" || event.type === "reasoning.delta",
             ),
           );
-          const next = sessionState.update(
+          sessionState.update(
             (current) => {
               const updated = current.map((session) => {
                 const events = batches.get(session.id);
@@ -1923,7 +1931,6 @@ function Workspace({
             },
             textOnly,
           );
-          if (!textOnly && next !== previous) syncDockBadge(next);
         },
       ),
   );
@@ -2429,22 +2436,6 @@ function Workspace({
     return !!focused && ids.has(focused.id);
   }, [activeTab, currentProjectDock, runningTerminals]);
 
-  const nextApprovalSessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      if (sessionNeedsInput(session)) {
-        ids.add(session.id);
-        if (session.orchestrationLeadId) ids.add(session.orchestrationLeadId);
-      }
-    }
-    return ids;
-  }, [sessions]);
-  const approvalSessionIdsRef = useRef(nextApprovalSessionIds);
-  if (!setsEqual(approvalSessionIdsRef.current, nextApprovalSessionIds)) {
-    approvalSessionIdsRef.current = nextApprovalSessionIds;
-  }
-  const approvalSessionIds = approvalSessionIdsRef.current;
-
   const activeSessionId = inboxViewOpen
     ? inboxAskPortal?.sessionId
     : shownMonoSessionId && monoShownSessionFocused
@@ -2459,17 +2450,48 @@ function Workspace({
     () => sessions.filter((session) => !session.ephemeral),
     [sessions],
   );
-  useInputNotifications(promptableSessions, activeSessionId);
+  // Slot 5: the one needs-you state (rows, tabs, title, Dock, banners).
+  const needs = useNeedsYou(sessions, activeSessionId);
+  const [smokeLedgerOn] = useState(needsSmokeLedgerOn);
+  const nextApprovalSessionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [id, kind] of needs.bySession) {
+      if (kind === "approval" || kind === "question") ids.add(id);
+    }
+    return ids;
+  }, [needs.bySession]);
+  const approvalSessionIdsRef = useRef(nextApprovalSessionIds);
+  if (!setsEqual(approvalSessionIdsRef.current, nextApprovalSessionIds)) {
+    approvalSessionIdsRef.current = nextApprovalSessionIds;
+  }
+  const approvalSessionIds = approvalSessionIdsRef.current;
 
   // Cache the OS decision so a turn ending later can skip a denied banner.
   useEffect(() => {
     if (loadNotificationsEnabled()) void probeNotificationPermission();
   }, []);
-  const unseenFinishedIds = useUnseenFinishedSessions(
+  const finishedIds = useUnseenFinishedSessions(
     sessions,
     busySessionIds,
     activeSessionId,
   );
+  // A failed turn or a limit is not "done": it shows as its needs-you kind.
+  const nextUnseenFinishedIds = useMemo(() => {
+    let out: Set<string> | undefined;
+    for (const id of finishedIds) {
+      const kind = needs.bySession.get(id);
+      if (kind === "failed" || kind === "limit") {
+        out ??= new Set(finishedIds);
+        out.delete(id);
+      }
+    }
+    return out ?? finishedIds;
+  }, [finishedIds, needs.bySession]);
+  const unseenFinishedRef = useRef(nextUnseenFinishedIds);
+  if (!setsEqual(unseenFinishedRef.current, nextUnseenFinishedIds)) {
+    unseenFinishedRef.current = nextUnseenFinishedIds;
+  }
+  const unseenFinishedIds = unseenFinishedRef.current;
   const monoSessionIds = useMemo(
     () =>
       new Set(
@@ -2531,17 +2553,12 @@ function Workspace({
     useState<HTMLSpanElement | null>(null);
 
   useEffect(() => {
-    syncDockBadge(sessions);
-  }, [sessions]);
-
-  useEffect(() => {
     let unlisten: (() => void) | undefined;
     void getCurrentWindow()
       .onFocusChanged(({ payload: focused }) => {
         setWindowFocused(focused);
         if (focused) {
           flushForegroundHarnessEvents();
-          syncDockBadge(sessionsRef.current);
           if (
             document.activeElement === document.body &&
             !projectTerminalFocusedRef.current &&
@@ -8269,7 +8286,6 @@ function Workspace({
           session.id === sessionId ? { ...session, busy: true } : session,
         );
         sessionsRef.current = locked;
-        syncDockBadge(locked);
         setSessions(locked);
       }
 
@@ -8964,7 +8980,11 @@ function Workspace({
             );
             const visible = sessionId === activeSessionIdRef.current;
             // A habit's hidden run speaks through its Mono's chat instead.
-            if (finished && !isHabitRun(sessionId))
+            if (
+              finished &&
+              !isHabitRun(sessionId) &&
+              runtimeFor(sessionId)?.snapshot().phase !== "failed"
+            )
               void announceSessionFinished(finished, visible);
           }, 0);
           notifyReviewChanged(sessionId);
@@ -11232,7 +11252,6 @@ function Workspace({
             : session,
         );
         sessionsRef.current = unsupported;
-        syncDockBadge(unsupported);
         setSessions(unsupported);
         return true;
       }
@@ -11249,7 +11268,6 @@ function Workspace({
           : session,
       );
       sessionsRef.current = started;
-      syncDockBadge(started);
       setSessions(started);
 
       void (async () => {
@@ -11297,7 +11315,6 @@ function Workspace({
             session.id === sessionId ? { ...session, busy: false } : session,
           );
           sessionsRef.current = finished;
-          syncDockBadge(finished);
           setSessions(finished);
         }
       })();
@@ -11808,7 +11825,12 @@ function Workspace({
             const finished = sessionsRef.current.find(
               (s) => s.id === sessionId,
             );
-            if (finished && !isHabitRun(sessionId))
+            // A failed turn gets its own "failed" banner from needs-you.
+            if (
+              finished &&
+              !isHabitRun(sessionId) &&
+              runtimeFor(sessionId)?.snapshot().phase !== "failed"
+            )
               void announceSessionFinished(
                 finished,
                 sessionId === activeSessionIdRef.current,
@@ -12935,7 +12957,13 @@ function Workspace({
   const orderedTitleTabs: TitleTab[] = orderByIds(
     [
       ...deckProjectTabs.map((tab) =>
-        toTitleTab(tab, sessions, dirtyFiles, unseenFinishedIds),
+        toTitleTab(
+          tab,
+          sessions,
+          dirtyFiles,
+          unseenFinishedIds,
+          needs.bySession,
+        ),
       ),
       ...(insetLayout
         ? openAppViews
@@ -14954,6 +14982,7 @@ function Workspace({
   };
   const workspaceTitleBar = (
     <TitleBar
+      needsCount={needs.count}
       // A Mono in full view stands apart from the project's tabs, except
       // in the inset layout, where it is one of them.
       tabs={monoCovers && !insetLayout ? NO_TITLE_TABS : titleTabs}
@@ -15029,8 +15058,62 @@ function Workspace({
     />
   );
 
+  // Slot 5: the sidebar header's bell and Tidy. Kept stable through
+  // streaming so the memoized sidebar still skips text-only batches.
+  const lookupSession = useCallback(
+    (sessionId: string) =>
+      sessionsRef.current.find((session) => session.id === sessionId),
+    [],
+  );
+  const needsSessionIds = useMemo(
+    () => new Set(needs.bySession.keys()),
+    [needs.bySession],
+  );
+  const tidyProjectPaths = useMemo(
+    () => recents.map((recent) => recent.path),
+    [recents],
+  );
+  const tidyOpenIds = useMemo(() => openSessionIds(tabs), [tabs]);
+  const needsControls = useMemo(
+    () => (
+      <>
+        <NeedsYouControl
+          items={needs.items}
+          count={needs.count}
+          doneIds={unseenFinishedIds}
+          lookup={lookupSession}
+          onOpenSession={onOpenApprovalSession}
+        />
+        <TidyControl
+          projectPaths={tidyProjectPaths}
+          activeSessionId={activeSessionId}
+          busySessionIds={busySessionIds}
+          needsSessionIds={needsSessionIds}
+          openSessionIds={tidyOpenIds}
+          onArchive={onArchiveHistorySession}
+          onOpenSession={onOpenApprovalSession}
+        />
+      </>
+    ),
+    [
+      needs.items,
+      needs.count,
+      unseenFinishedIds,
+      lookupSession,
+      onOpenApprovalSession,
+      tidyProjectPaths,
+      activeSessionId,
+      busySessionIds,
+      needsSessionIds,
+      tidyOpenIds,
+      onArchiveHistorySession,
+    ],
+  );
+
   const sessionSidebar = (
     <Sidebar
+      needsBySession={needs.bySession}
+      needsControls={needsControls}
       cwd={sidebarCwd}
       gitCwd={gitCwd}
       worktreeTabStats={worktreeTabStats}
@@ -15818,6 +15901,12 @@ function Workspace({
             chipHost={pressureChipHost}
             insetChip={insetLayout}
           />
+          {smokeLedgerOn ? (
+            <NeedsSmokeLedger
+              ledger={needs.ledger}
+              version={needs.ledgerVersion}
+            />
+          ) : null}
           <ApprovalToasts
             notices={hiddenApprovalToasts}
             topOffset={
@@ -15934,6 +16023,7 @@ function toTitleTab(
   sessions: Session[],
   dirtyFiles: Set<string>,
   unseenFinishedIds: ReadonlySet<string>,
+  needsBySession: ReadonlyMap<string, NeedsKind>,
 ): TitleTab {
   const paneIds = leafIds(tab.layout);
   const multiPane = paneIds.length > 1;
@@ -15959,10 +16049,18 @@ function toTitleTab(
   const ordered = focused
     ? [focused, ...tabSessions.filter((session) => session.id !== focused.id)]
     : tabSessions;
+  let needs: NeedsKind | undefined;
   for (const session of ordered) {
+    const kind = needsBySession.get(session.id);
+    if (
+      kind &&
+      (!needs || NEEDS_KINDS.indexOf(kind) < NEEDS_KINDS.indexOf(needs))
+    ) {
+      needs = kind;
+    }
     if (
       session.busy &&
-      !sessionNeedsInput(session) &&
+      !kind &&
       !busySeen.has(session.harness)
     ) {
       busySeen.add(session.harness);
@@ -16037,6 +16135,7 @@ function toTitleTab(
     harnesses,
     busyHarnesses,
     doneHarnesses,
+    needs,
     files,
     multiPane,
     fileFocused,

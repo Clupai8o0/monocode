@@ -67,6 +67,8 @@ import {
   APP_VIEW_LABELS,
   type AppView,
 } from "../../features/workspace/model/appViewTabs";
+import { titleWithNeeds, type NeedsKind } from "../../features/needsYou/model/needsYou";
+import { NEEDS_LOOK } from "../../features/needsYou/ui/needsLook";
 
 const APP_VIEW_ICONS = {
   search: Search,
@@ -92,6 +94,8 @@ export type Tab = {
   busyHarnesses: HarnessId[];
   /** Harnesses with a finished response that has not been focused yet. */
   doneHarnesses?: HarnessId[];
+  /** Slot 5: the most urgent needs-you case among this tab's sessions. */
+  needs?: NeedsKind;
   /** Open file basenames, active files first. */
   files: string[];
   /** Split layout with more than one pane in this tab. */
@@ -115,6 +119,8 @@ type Props = {
   tabs: Tab[];
   activeId: string;
   cwd: string;
+  /** Slot 5: sessions that need the user; leads the window title. */
+  needsCount?: number;
   /**
    * The Mono filling the main area. It takes the tabs' place, and nothing
    * project-scoped belongs beside it.
@@ -357,8 +363,10 @@ function TitleTabItem({
   const { headline, meta, tooltip } = tabCopy(tab);
   const fileIcon = tab.files[0];
   const AppViewIcon = tab.appView ? APP_VIEW_ICONS[tab.appView] : null;
-  const accessibleTooltip =
-    (tab.doneHarnesses?.length ?? 0) > 0
+  const needsLook = tab.needs ? NEEDS_LOOK[tab.needs] : undefined;
+  const accessibleTooltip = needsLook
+    ? `${tooltip} · ${needsLook.label}`
+    : (tab.doneHarnesses?.length ?? 0) > 0
       ? `${tooltip} · Response complete`
       : tooltip;
 
@@ -416,6 +424,12 @@ function TitleTabItem({
       >
         {AppViewIcon ? (
           <AppViewIcon className="size-3.5 shrink-0" strokeWidth={1.75} />
+        ) : needsLook ? (
+          <needsLook.Icon
+            data-tab-needs={tab.needs}
+            className={`size-3.5 shrink-0 ${needsLook.className}`}
+            strokeWidth={2}
+          />
         ) : tab.mono ? (
           <MonoRailMascot
             name={tab.mono.mascot}
@@ -744,6 +758,7 @@ function TitleBarComponent({
   tabs,
   activeId,
   cwd,
+  needsCount = 0,
   mono,
   content,
   onToggleMonoOverview,
@@ -908,14 +923,14 @@ function TitleBarComponent({
             : activeTab.project
       : "";
     const project = cwd ? basename(cwd) : "";
-    if (activeName && project && activeName !== project) {
-      return `${activeName} — ${project} — MonoCode`;
-    }
-    if (project) {
-      return `${project} — MonoCode`;
-    }
-    return "MonoCode";
-  }, [activeTab, cwd]);
+    const plain =
+      activeName && project && activeName !== project
+        ? `${activeName} — ${project} — MonoCode`
+        : project
+          ? `${project} — MonoCode`
+          : "MonoCode";
+    return titleWithNeeds(plain, needsCount);
+  }, [activeTab, cwd, needsCount]);
 
   useEffect(() => {
     document.title = systemTitle;

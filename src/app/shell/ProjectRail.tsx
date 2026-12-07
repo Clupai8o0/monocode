@@ -96,6 +96,7 @@ import {
 import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
 import { useProjectMenu } from "./useProjectMenu";
 import { MonoRailSection, type MonoRailProps } from "./MonoRailSection";
+import { useProjectNeeds } from "../../features/needsYou/model/projectNeeds";
 
 type Props = {
   visible?: boolean;
@@ -931,6 +932,7 @@ function ProjectCard({
   groupMascots: Record<string, string>;
 }) {
   const fallbackName = basename(item.path);
+  const needsCount = useProjectNeeds(item.path);
   const key = projectKey(item.path);
   const seed = projectName(item.path);
   const name = resolveTabGroupLabel(key, groupLabels, fallbackName);
@@ -1041,6 +1043,15 @@ function ProjectCard({
         ) : (
           <span className={labelClassName}>{name}</span>
         )}
+        {needsCount > 0 ? (
+          <span
+            data-project-needs={needsCount}
+            title={`${needsCount} ${needsCount === 1 ? "needs" : "need"} you`}
+            className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-semibold leading-none tabular-nums text-black"
+          >
+            {needsCount > 9 ? "9+" : needsCount}
+          </span>
+        ) : null}
         {machine ? (
           <span className="min-w-0 flex-1 truncate text-[11px] leading-tight text-content/45">
             {machine.name}

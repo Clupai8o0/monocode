@@ -108,6 +108,11 @@ export function runtimeFor(sessionId: string): SessionRuntime | undefined {
   return runtimes.get(sessionId);
 }
 
+/** Every live runtime, by session id (slot 5: the needs-you model reads them all). */
+export function listRuntimes(): ReadonlyMap<string, SessionRuntime> {
+  return runtimes;
+}
+
 /**
  * The runtime that owns the chat's turns now. `eligible` says whether the chat
  * runs on a runtime at all; one left from before a switch to another provider
