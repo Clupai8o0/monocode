@@ -429,6 +429,9 @@ fn desktop_model_name(id: &str) -> Option<&'static str> {
         "fx:zai/glm-5.2-fast" | "zai/glm-5.2-fast" => "GLM 5.2 Fast",
         "hermes:default" => "Configured model",
         "antigravity:gemini-3.8-flash-high" | "gemini-3.8-flash-high" => "Gemini 3.8 Flash (High)",
+        "antigravity:gemini-4-neon" | "gemini-4-neon" => "Gemini 4 Neon",
+        "antigravity:gemini-4-carbon" | "gemini-4-carbon" => "Gemini 4 Carbon",
+        "antigravity:gemini-4-hydrogen" | "gemini-4-hydrogen" => "Gemini 4 Hydrogen",
         "devin:adaptive" | "adaptive" => "Adaptive",
         _ => return None,
     })

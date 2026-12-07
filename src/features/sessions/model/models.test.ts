@@ -578,7 +578,7 @@ describe("live catalog overlays", () => {
   it("skips a paused bundled default before any live catalog lands", async () => {
     resetHarnessModelOverlays();
     resetPausedRoutesCache();
-    expect(defaultModelId("antigravity")).toBe("antigravity:gemini-3.8-flash-high");
+    expect(defaultModelId("antigravity")).toBe("antigravity:gemini-4-neon");
     vi.mocked(invoke).mockResolvedValueOnce({ "agy:gemini": "owner" });
     await loadPausedRoutes();
     expect(defaultModelId("antigravity")).toBe("antigravity:claude-sonnet-5-5");

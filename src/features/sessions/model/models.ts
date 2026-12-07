@@ -61,6 +61,23 @@ const DEEPSEEK_EFFORT: ModelSetting = {
   ],
 };
 
+/**
+ * `agy acp` advertises a `thought_level` option of `low`, `medium`, `high`
+ * and `xhigh`, starting on `high`. Used until the live catalog lands.
+ */
+const ANTIGRAVITY_EFFORT: ModelSetting = {
+  id: "effort",
+  label: "Effort",
+  kind: "select",
+  value: "high",
+  options: [
+    { value: "low", label: "Low" },
+    { value: "medium", label: "Medium" },
+    { value: "high", label: "High" },
+    { value: "xhigh", label: "Extra" },
+  ],
+};
+
 export const MODELS: AgentModel[] = [
   {
     id: "claude:opus-5-5",
@@ -298,6 +315,28 @@ export const MODELS: AgentModel[] = [
     nativeId: "deepseek-official/deepseek-flash",
     settings: [DEEPSEEK_EFFORT],
   },
+  // `agy acp` model ids, as its `model` config option lists them.
+  {
+    id: "antigravity:gemini-4-neon",
+    harness: "antigravity",
+    name: "Gemini 4 Neon",
+    nativeId: "gemini-4-neon",
+    settings: [ANTIGRAVITY_EFFORT],
+  },
+  {
+    id: "antigravity:gemini-4-carbon",
+    harness: "antigravity",
+    name: "Gemini 4 Carbon",
+    nativeId: "gemini-4-carbon",
+    settings: [ANTIGRAVITY_EFFORT],
+  },
+  {
+    id: "antigravity:gemini-4-hydrogen",
+    harness: "antigravity",
+    name: "Gemini 4 Hydrogen",
+    nativeId: "gemini-4-hydrogen",
+    settings: [ANTIGRAVITY_EFFORT],
+  },
   {
     id: "antigravity:gemini-3.8-flash-high",
     harness: "antigravity",
@@ -373,7 +412,7 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   fx: "fx:zai/glm-5.2-fast",
   hermes: "hermes:default",
   deepseek: "deepseek:deepseek-official/deepseek-v4-flash",
-  antigravity: "antigravity:gemini-3.8-flash-high",
+  antigravity: "antigravity:gemini-4-neon",
   devin: "devin:adaptive",
   vivobook: "vivobook:opus-5-5",
 };
