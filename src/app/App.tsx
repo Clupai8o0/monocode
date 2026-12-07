@@ -7691,9 +7691,18 @@ function Workspace({
         operatorCommand.matched ||
         mono ||
         operatorEnabledInThread(current.blocks);
-      const monoFirstTurn =
-        mono &&
-        !current.blocks.some((block) => block.role === "user" && !block.draft);
+      // Non-full-access Codex sandboxes block loopback unless /operator
+      // enables network access, so default app access skips sandboxed Codex.
+      const defaultSessionAppAccess =
+        !current.inboxAsk &&
+        !current.orchestrationLeadId &&
+        !orchestrator.run(sessionId) &&
+        looksLikeProject(current.cwd) &&
+        (current.harness !== "codex" || current.runtimeMode === "full-access");
+      const sessionFirstTurn = !current.blocks.some(
+        (block) => block.role === "user" && !block.draft,
+      );
+      const monoFirstTurn = mono && sessionFirstTurn;
       const promptText = operatorCommand.matched
         ? operatorCommand.text.trim() ||
           "Explain what you can do in MonoCode with the app CLI."
@@ -8755,7 +8764,7 @@ function Workspace({
               controlsAgents:
                 operatorAccess ||
                 orchestrator.run(sessionId)?.status === "active",
-              appAccess: operatorAccess,
+              appAccess: operatorAccess || defaultSessionAppAccess,
               text,
               attachments: turnAttachments,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
@@ -8854,8 +8863,23 @@ function Workspace({
           if (operatorCommand.matched || handAgent) {
             const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
             appContext.push(
-              `<monocode_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start sessions, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start appear in the user's sidebar under this session without opening; the user opens them when they want. Only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`,
+              `<monocode_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start sessions, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. \`models.list\` also lists configured accounts; pass \`"account"\` (an account ID, label like \`"cx"\`, \`"main"\`, \`"other"\`, or \`"auto"\`) and optional \`"role":"worker"|"lead"\` to \`sessions.start\` to target a specific account. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start open in the background without stealing focus; only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`,
             );
+          } else if (
+            defaultSessionAppAccess &&
+            !operatorAccess &&
+            sessionFirstTurn &&
+            !rawCommand
+          ) {
+            const exePath = await invoke<string>("app_cli_path").catch(
+              () => null,
+            );
+            if (exePath) {
+              const cli = `${shellPath(exePath)} app`;
+              appContext.push(
+                `<monocode_app>\nYou can inspect providers/accounts and start a session in this project (including on another configured account) without /operator via the local CLI: \`${cli} models.list\` and \`${cli} sessions.start\`. Pass \`"account"\` (account ID, label like \`"cx"\`, \`"main"\`, \`"other"\`, or \`"auto"\`) and optional \`"role":"worker"|"lead"\` to \`sessions.start\`. Started sessions open as background tabs without stealing focus unless \`"reveal":true\` is set. Other app CLI actions still require /operator. The CLI uses a session credential already in your environment; never print it.\n</monocode_app>`,
+              );
+            }
           }
           // A Mono reads who it is ahead of the message, so it never takes it
           // for something the user pasted. A command must stay first.
@@ -12566,12 +12590,17 @@ function Workspace({
             ),
           );
         };
+        const fullAppAccess =
+          isMonoSession(source.id) ||
+          isHabitRun(source.id) ||
+          operatorEnabledInThread(source.blocks);
         const promise = handleAgentApp(
           source,
           payload.requestId,
           payload.action,
           payload.input,
           {
+            accessScope: fullAppAccess ? "full" : "sessions-start",
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {
                 const created =
@@ -12626,16 +12655,16 @@ function Workspace({
                   )
                 : undefined;
               try {
-                // Started sessions wait in the sidebar, under the session
-                // that started them, until the user opens one. Only an
-                // explicit split, or a reveal from a regular session, puts
-                // one in the workspace.
+                // Mono launches wait in the sidebar until opened. Regular
+                // sessions open a background tab in the tab bar without
+                // stealing focus unless reveal:true or a split was requested.
                 await launchQuickSessionRef.current(
                   launch,
                   id,
                   placement,
                   onSettled,
-                  !!placement || (!isMonoSession(source.id) && launch.reveal),
+                  !!placement ||
+                    (!isMonoSession(source.id) && !launch.sidebarHidden),
                 );
                 rememberLaunch();
                 onSettled?.accept();

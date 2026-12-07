@@ -16,6 +16,7 @@ import {
   type ProviderAccountIdentity,
 } from "./providerAccountIdentity";
 import {
+  DEFAULT_PROVIDER_ACCOUNT_ID,
   providerAccounts,
   supportsAccountProfiles,
   type ProviderAccountProvider,
@@ -64,7 +65,11 @@ export function useAutoAccount(provider: ProviderAccountProvider): boolean {
   );
 }
 
-type SmokeAccount = { plan?: string; headroom?: number | null };
+type SmokeAccount = {
+  plan?: string;
+  email?: string;
+  headroom?: number | null;
+};
 
 function smokeAccounts(): Record<string, SmokeAccount> | null {
   try {
@@ -88,6 +93,17 @@ export function cachedAccountPlan(
   const smoke = smokeAccounts();
   if (smoke) return smoke[key]?.plan ?? null;
   return identities.get(key)?.plan ?? null;
+}
+
+/** Email for an account, from the smoke seed or the identity cache. */
+export function cachedAccountEmail(
+  provider: ProviderAccountProvider,
+  accountId: string,
+): string | null {
+  const key = `${provider}:${accountId}`;
+  const smoke = smokeAccounts();
+  if (smoke) return smoke[key]?.email ?? null;
+  return identities.get(key)?.email ?? null;
 }
 
 /** Every account of `provider` as the picker sees it, from caches only. */
@@ -126,6 +142,140 @@ export function autoAccountPick(
   const candidates = accountCandidates(provider);
   if (candidates.length < 2) return null;
   return pickAccount({ provider, candidates, role, exclude });
+}
+
+export type ResolvedAccount = {
+  id: string;
+  label: string;
+  pick?: { chip: string; reason: string };
+};
+
+/**
+ * Resolve an account choice for `sessions.start`.
+ *
+ * - Omitted: uses `autoAccountPick(provider, role)` (returns null when Auto is
+ *   off or the provider has only one login, so callers keep the project default).
+ * - `"auto"`: picks by plan and headroom even if the Auto toggle is off.
+ * - `"other"`: picks another configured account, excluding `sourceAccountId`.
+ * - Anything else: matches exact ID, unique case-insensitive label or cached
+ *   email, `"main"` -> default, or `"cx"` -> the sole non-default Claude profile.
+ */
+export function resolveRequestedAccount(input: {
+  provider: ProviderAccountProvider;
+  requested?: string;
+  role: AccountRole;
+  sourceAccountId?: string;
+}): ResolvedAccount | null {
+  const { provider, requested, role, sourceAccountId } = input;
+  const accounts = providerAccounts(provider);
+  const labelOf = (id: string) =>
+    accounts.find((entry) => entry.id === id)?.label ?? "Default account";
+
+  if (requested === undefined) {
+    const pick = autoAccountPick(provider, role);
+    if (!pick) return null;
+    return {
+      id: pick.id,
+      label: labelOf(pick.id),
+      pick: { chip: pick.chip, reason: pick.reason },
+    };
+  }
+
+  const needle = requested.trim();
+  const lower = needle.toLowerCase();
+  const candidates = accountCandidates(provider);
+
+  if (lower === "auto") {
+    if (supportsAccountProfiles(provider) && candidates.length >= 2) {
+      const pick = pickAccount({ provider, candidates, role });
+      if (pick) {
+        return {
+          id: pick.id,
+          label: labelOf(pick.id),
+          pick: { chip: pick.chip, reason: pick.reason },
+        };
+      }
+    }
+    return {
+      id: DEFAULT_PROVIDER_ACCOUNT_ID,
+      label: labelOf(DEFAULT_PROVIDER_ACCOUNT_ID),
+    };
+  }
+
+  if (lower === "other") {
+    const exclude = [sourceAccountId ?? DEFAULT_PROVIDER_ACCOUNT_ID];
+    const pick = supportsAccountProfiles(provider)
+      ? pickAccount({ provider, candidates, role, exclude })
+      : null;
+    if (!pick) {
+      throw new Error(
+        `No other ${provider} account is configured; add one in Settings > Accounts or run models.list`,
+      );
+    }
+    return {
+      id: pick.id,
+      label: labelOf(pick.id),
+      pick: { chip: pick.chip, reason: pick.reason },
+    };
+  }
+
+  const byId = accounts.find((entry) => entry.id === needle);
+  if (byId) return { id: byId.id, label: byId.label };
+
+  const byLabel = accounts.filter(
+    (entry) => entry.label.toLowerCase() === lower,
+  );
+  if (byLabel.length === 1) {
+    return { id: byLabel[0].id, label: byLabel[0].label };
+  }
+  if (byLabel.length > 1) {
+    throw new Error(
+      `Multiple ${provider} accounts share label "${needle}"; pass the exact account ID from models.list`,
+    );
+  }
+
+  const byEmail = accounts.filter(
+    (entry) => cachedAccountEmail(provider, entry.id)?.toLowerCase() === lower,
+  );
+  if (byEmail.length === 1) {
+    return { id: byEmail[0].id, label: byEmail[0].label };
+  }
+  if (byEmail.length > 1) {
+    throw new Error(
+      `Multiple ${provider} accounts share email "${needle}"; pass the exact account ID from models.list`,
+    );
+  }
+
+  if (lower === "main") {
+    return {
+      id: DEFAULT_PROVIDER_ACCOUNT_ID,
+      label: labelOf(DEFAULT_PROVIDER_ACCOUNT_ID),
+    };
+  }
+
+  if (lower === "cx" && provider === "claude") {
+    const extra = accounts.filter(
+      (entry) => entry.id !== DEFAULT_PROVIDER_ACCOUNT_ID,
+    );
+    if (extra.length === 1) {
+      return { id: extra[0].id, label: extra[0].label };
+    }
+    if (extra.length === 0) {
+      throw new Error(
+        "No second Claude account is configured; add cx in Settings > Accounts",
+      );
+    }
+    throw new Error(
+      "Multiple non-default Claude accounts exist; pass the exact account ID from models.list",
+    );
+  }
+
+  const available = accounts
+    .map((entry) => `${entry.id} (${entry.label})`)
+    .join(", ");
+  throw new Error(
+    `Unknown ${provider} account "${needle}". Available: ${available}; run models.list`,
+  );
 }
 
 /**

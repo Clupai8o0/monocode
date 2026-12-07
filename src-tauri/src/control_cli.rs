@@ -116,7 +116,8 @@ const APP_ACTIONS: [&str; 32] = [
     "habits.remove",
     "chat.card",
 ];
-const APP_USAGE: &str = r#"MonoCode app access — use in a thread enabled by /operator.
+const APP_USAGE: &str = r#"MonoCode app access — models.list and sessions.start work in any project
+session; all other actions require /operator in the thread.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -125,7 +126,7 @@ sessions.*, worktrees.* and folders.* actions to choose which one. It may be
 left out when the Mono has a single project.
 
 Actions:
-  models.list    {}  Available providers, models, settings and permission modes.
+  models.list    {}  Available providers, configured accounts, models, settings and permission modes.
   sessions.list  {}  Project sessions with IDs, busy status, hasDraft and archived.
   sessions.read  {"sessionId":"...","before":"<turnId>","limit":3,"maxChars":1200}
                   Read up to 3 recent user/assistant exchanges. Tools and
@@ -142,12 +143,17 @@ Actions:
                   drafts are preserved; send or remove one in MonoCode first.
                   Reuse --request-id on retries.
   sessions.start {"prompt":"...","harness":"codex","model":"codex:...",
-                  "effort":"high","reveal":false,
+                  "effort":"high","account":"cx","role":"worker","reveal":false,
                   "workspaceMode":"current","worktreeCwd":"<path>","draft":false,
                   "placement":"right",
                   "besideSessionId":"<visible session ID>"}
-                  Start a session with the prompt. It waits in the sidebar,
-                  under the calling session, until the user opens it. Set
+                  Start a session with the prompt. Regular sessions open it as
+                  a background tab without stealing focus; Monos place it in
+                  the sidebar until opened. Optional "account" targets a
+                  configured provider account (exact ID from models.list, label
+                  such as "cx", cached email, "main", "other", or "auto").
+                  Optional "role" ("worker" default, or "lead") guides Auto
+                  account picking. Set
                   reveal:true or placement right or down only when the user
                   asks to see it open; a split puts it beside a visible
                   session pane. A split defaults to the

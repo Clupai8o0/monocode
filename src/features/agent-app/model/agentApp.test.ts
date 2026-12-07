@@ -12,6 +12,8 @@ import {
 import type { Note } from "../../notes";
 import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
+import { saveProviderAccount } from "../../providers/model/providerAccounts";
+import { SMOKE_ACCOUNTS_KEY } from "../../providers/model/autoAccount";
 import { handleAgentApp, notePreview, canAccessAgentAppProject, type AgentAppHost } from "./agentApp";
 
 vi.mock("../../../integrations/harness/core/availability", () => ({
@@ -1513,5 +1515,163 @@ describe("agent app commands", () => {
         host,
       ),
     ).rejects.toThrow("body is required");
+  });
+
+  it("lists configured accounts in models.list and targets them in sessions.start", async () => {
+    const { source, host } = fixture();
+    saveProviderAccount({
+      id: "account-codex-plus",
+      provider: "codex",
+      label: "Plus",
+    });
+    localStorage.setItem(
+      SMOKE_ACCOUNTS_KEY,
+      JSON.stringify({
+        "codex:default": { plan: "Pro Lite", email: "main@example.com", headroom: 50 },
+        "codex:account-codex-plus": { plan: "Free", email: "plus@example.com", headroom: 90 },
+      }),
+    );
+
+    const listed = (await handleAgentApp(
+      source,
+      "models-1",
+      "models.list",
+      {},
+      host,
+    )) as {
+      harnesses: Array<{
+        id: string;
+        accounts?: Array<{ id: string; label: string; isDefault: boolean; plan?: string; email?: string; headroom?: number }>;
+      }>;
+    };
+    const codex = listed.harnesses.find((entry) => entry.id === "codex");
+    expect(codex?.accounts).toEqual([
+      {
+        id: "default",
+        label: "Default account",
+        isDefault: true,
+        plan: "Pro Lite",
+        email: "main@example.com",
+        headroom: 50,
+      },
+      {
+        id: "account-codex-plus",
+        label: "Plus",
+        isDefault: false,
+        plan: "Free",
+        email: "plus@example.com",
+        headroom: 90,
+      },
+    ]);
+
+    // Default role on Auto picks the worker (lowest plan with room)
+    const workerStart = (await handleAgentApp(
+      source,
+      "start-auto",
+      "sessions.start",
+      { prompt: "Do worker task" },
+      host,
+    )) as { account?: string; accountPick?: { chip: string } };
+    expect(workerStart.account).toBe("account-codex-plus");
+    expect(workerStart.accountPick?.chip).toBe("Free · worker");
+    expect(host.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sessionPatch: expect.objectContaining({
+          providerAccountId: "account-codex-plus",
+        }),
+      }),
+      "app-lead-start-auto",
+    );
+
+    // Explicit account by label or "main" pins providerAccountId directly
+    const pinned = (await handleAgentApp(
+      source,
+      "start-main",
+      "sessions.start",
+      { prompt: "Use main", account: "main" },
+      host,
+    )) as { account?: string; accountPick?: unknown };
+    expect(pinned.account).toBe("default");
+    expect(pinned.accountPick).toBeUndefined();
+
+    // "other" excludes source's current account
+    source.providerAccountId = "default";
+    const other = (await handleAgentApp(
+      source,
+      "start-other",
+      "sessions.start",
+      { prompt: "Use other", account: "other" },
+      host,
+    )) as { account?: string };
+    expect(other.account).toBe("account-codex-plus");
+
+    // Rejects invalid role and unknown account
+    await expect(
+      handleAgentApp(
+        source,
+        "bad-role",
+        "sessions.start",
+        { prompt: "x", role: "boss" },
+        host,
+      ),
+    ).rejects.toThrow("role must be lead or worker");
+
+    await expect(
+      handleAgentApp(
+        source,
+        "bad-acct",
+        "sessions.start",
+        { prompt: "x", account: "nope" },
+        host,
+      ),
+    ).rejects.toThrow('Unknown codex account "nope"');
+  });
+
+  it("allows only models.list and sessions.start under default sessions-start scope", async () => {
+    const { source, host } = fixture();
+    host.accessScope = "sessions-start";
+
+    await expect(
+      handleAgentApp(source, "m1", "models.list", {}, host),
+    ).resolves.toMatchObject({ harnesses: expect.any(Array) });
+
+    await expect(
+      handleAgentApp(source, "s1", "sessions.start", { prompt: "Run in tab" }, host),
+    ).resolves.toMatchObject({ id: "app-lead-s1", submitted: true });
+
+    // Restricted callers cannot escalate runtimeMode above their own mode
+    source.runtimeMode = "auto-accept-edits";
+    await expect(
+      handleAgentApp(
+        source,
+        "s-esc",
+        "sessions.start",
+        { prompt: "Escalate", runtimeMode: "full-access" },
+        host,
+      ),
+    ).rejects.toThrow("cannot raise runtimeMode above auto-accept-edits without /operator");
+
+    await expect(
+      handleAgentApp(
+        source,
+        "s-same",
+        "sessions.start",
+        { prompt: "Same or lower", runtimeMode: "supervised" },
+        host,
+      ),
+    ).resolves.toMatchObject({ id: "app-lead-s-same", submitted: true });
+
+    for (const blocked of [
+      ["sessions.list", {}],
+      ["sessions.read", { sessionId: "other" }],
+      ["sessions.send", { sessionId: "other", prompt: "hi" }],
+      ["sessions.delete", { sessionId: "other" }],
+      ["worktrees.list", {}],
+      ["notes.list", {}],
+    ] as const) {
+      await expect(
+        handleAgentApp(source, `blk-${blocked[0]}`, blocked[0], { ...blocked[1] }, host),
+      ).rejects.toThrow(`${blocked[0]} requires /operator in this session`);
+    }
   });
 });

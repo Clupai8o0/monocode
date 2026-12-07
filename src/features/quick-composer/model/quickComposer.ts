@@ -72,16 +72,18 @@ export type QuickLaunch = {
   worktreeCwd?: string;
   /** Bring the new session forward instead of starting it quietly. */
   reveal: boolean;
-  /** Slot 6: in-app only (never sent between windows): fields a handoff seeds. */
-  sessionPatch?: Pick<
-    Session,
-    | "title"
-    | "providerAccountId"
-    | "accountPick"
-    | "handedOffFrom"
-    | "mergeTarget"
-    | "branch"
-    | "workspaceMode"
+  /** Slot 6: in-app only (never sent between windows): fields a handoff or account pick seeds. */
+  sessionPatch?: Partial<
+    Pick<
+      Session,
+      | "title"
+      | "providerAccountId"
+      | "accountPick"
+      | "handedOffFrom"
+      | "mergeTarget"
+      | "branch"
+      | "workspaceMode"
+    >
   >;
 };
 

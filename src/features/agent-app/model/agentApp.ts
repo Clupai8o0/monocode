@@ -1,5 +1,16 @@
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { looksLikeProject } from "../../projects/model/recents";
+import type { AccountRole } from "../../providers/model/accountPick";
+import {
+  accountCandidates,
+  cachedAccountEmail,
+  resolveRequestedAccount,
+} from "../../providers/model/autoAccount";
+import {
+  DEFAULT_PROVIDER_ACCOUNT_ID,
+  selectedProviderAccountId,
+  supportsProviderAccounts,
+} from "../../providers/model/providerAccounts";
 import {
   mergeModelSettings,
   modelEffortSetting,
@@ -166,7 +177,15 @@ export type AgentAppHost = {
   ): Promise<string>;
   /** The clock entries are dated by; tests pin it. */
   now?(): Date;
+  /**
+   * "full" for Monos, habit runs and /operator threads; "sessions-start" for
+   * ordinary project sessions, which may inspect models/accounts and start a
+   * session in their own project without /operator.
+   */
+  accessScope?: "full" | "sessions-start";
 };
+
+const SESSIONS_START_SCOPE_ACTIONS = new Set(["models.list", "sessions.start"]);
 
 const FIELDS = new Map<string, readonly string[]>([
   ["models.list", []],
@@ -186,6 +205,8 @@ const FIELDS = new Map<string, readonly string[]>([
       "model",
       "modelSettings",
       "effort",
+      "account",
+      "role",
       "runtimeMode",
       "reveal",
       "workspaceMode",
@@ -452,6 +473,41 @@ function startLaunch(
   const runtimeMode = input.runtimeMode ?? source.runtimeMode;
   if (!RUNTIME_MODES.includes(runtimeMode as Session["runtimeMode"]))
     throw new Error(`runtimeMode must be one of: ${RUNTIME_MODES.join(", ")}`);
+  if (
+    host.accessScope === "sessions-start" &&
+    RUNTIME_MODES.indexOf(runtimeMode as Session["runtimeMode"]) >
+      RUNTIME_MODES.indexOf(source.runtimeMode)
+  ) {
+    throw new Error(
+      `sessions.start cannot raise runtimeMode above ${source.runtimeMode} without /operator`,
+    );
+  }
+  const requestedAccount = optionalString(input.account, "account", 128);
+  const requestedRole = optionalString(input.role, "role", 16);
+  if (
+    requestedRole !== undefined &&
+    requestedRole !== "lead" &&
+    requestedRole !== "worker"
+  ) {
+    throw new Error("role must be lead or worker");
+  }
+  const accountProvider = supportsProviderAccounts(chosenHarness)
+    ? chosenHarness
+    : undefined;
+  if (!accountProvider && (requestedAccount !== undefined || requestedRole !== undefined)) {
+    throw new Error(`${chosenHarness} does not support provider accounts`);
+  }
+  const resolvedAccount = accountProvider
+    ? resolveRequestedAccount({
+        provider: accountProvider,
+        requested: requestedAccount,
+        role: (requestedRole ?? "worker") as AccountRole,
+        sourceAccountId:
+          source.harness === accountProvider
+            ? (source.providerAccountId ?? selectedProviderAccountId(accountProvider, cwd))
+            : selectedProviderAccountId(accountProvider, cwd),
+      })
+    : null;
   const reveal = input.reveal ?? false;
   if (typeof reveal !== "boolean") throw new Error("reveal must be a boolean");
   const workspaceMode = input.workspaceMode ?? "current";
@@ -492,6 +548,14 @@ function startLaunch(
       ? { worktreeCwd: currentWorktree }
       : {}),
     ...(worktreeBase ? { worktreeBase } : {}),
+    ...(resolvedAccount
+      ? {
+          sessionPatch: {
+            providerAccountId: resolvedAccount.id,
+            ...(resolvedAccount.pick ? { accountPick: resolvedAccount.pick } : {}),
+          },
+        }
+      : {}),
   };
 }
 
@@ -948,6 +1012,12 @@ export async function handleAgentApp(
   host: AgentAppHost,
 ): Promise<unknown> {
   fields(action, input);
+  if (
+    host.accessScope === "sessions-start" &&
+    !SESSIONS_START_SCOPE_ACTIONS.has(action)
+  ) {
+    throw new Error(`${action} requires /operator in this session`);
+  }
   if (action.startsWith("artifacts."))
     return handleArtifacts(source, requestId, action, input, host);
   if (action.startsWith("soul."))
@@ -982,6 +1052,23 @@ export async function handleAgentApp(
         harnesses: HARNESSES.map((harness) => ({
           id: harness,
           available: isHarnessAvailable(harness),
+          ...(supportsProviderAccounts(harness)
+            ? {
+                accounts: accountCandidates(harness).map((candidate) => {
+                  const email = cachedAccountEmail(harness, candidate.id);
+                  return {
+                    id: candidate.id,
+                    label: candidate.label,
+                    isDefault: candidate.id === DEFAULT_PROVIDER_ACCOUNT_ID,
+                    ...(candidate.plan ? { plan: candidate.plan } : {}),
+                    ...(email ? { email } : {}),
+                    ...(candidate.headroom !== null
+                      ? { headroom: candidate.headroom }
+                      : {}),
+                  };
+                }),
+              }
+            : {}),
           models: modelsFor(harness).map((model) => ({
             id: model.id,
             name: model.name,
@@ -1119,6 +1206,12 @@ export async function handleAgentApp(
         cwd: launch.cwd,
         harness: launch.harness,
         model: launch.model,
+        ...(launch.sessionPatch?.providerAccountId
+          ? { account: launch.sessionPatch.providerAccountId }
+          : {}),
+        ...(launch.sessionPatch?.accountPick
+          ? { accountPick: launch.sessionPatch.accountPick }
+          : {}),
         submitted: !launch.draft,
         draft: !!launch.draft,
         ...(notifyMonoId ? { notifyOnComplete: true } : {}),
