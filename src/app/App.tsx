@@ -8131,6 +8131,9 @@ function Workspace({
                 ? { accountPick: { chip: autoPick.chip, reason: autoPick.reason } }
                 : {}),
               usageLimit: undefined,
+              // Slot 6: working on in a chat that handed off makes it live
+              // again, so a later limit shows and can hand off once more.
+              handedOffTo: undefined,
               worktreePreparing: createDraftWorktree
                 ? true
                 : selected.worktreePreparing,
