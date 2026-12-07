@@ -1,0 +1,161 @@
+{
+  "name": "handoff-limit",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerAccounts.v1": "{\"codex\": [{\"id\": \"account-cx\", \"provider\": \"codex\", \"label\": \"cx\"}]}",
+      "monocode.smoke.accounts": "{\"codex:default\": {\"plan\": \"pro\", \"headroom\": 50}, \"codex:account-cx\": {\"plan\": \"plus\", \"headroom\": 90}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] build the parser"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "text": "Pro \u00b7 lead",
+      "timeout": 5000,
+      "in": "[data-account-pick]"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:limit]] keep going"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Plus \u00b7 cx",
+      "timeout": 15000,
+      "in": "[data-handoff-start]"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-limit"
+    },
+    {
+      "do": "measure",
+      "name": "handoff-first-turn",
+      "in": "[data-transcript-content]",
+      "text": "You are continuing work",
+      "action": {
+        "do": "click",
+        "selector": "[data-handoff-start]"
+      },
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Working copy:",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handed-off-from]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "GPT-5.4 worked for",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "ompact",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "text": "Plus",
+      "timeout": 5000,
+      "in": "[data-account-pick]"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-fresh-session"
+    },
+    {
+      "do": "click",
+      "selector": "[data-handed-off-from] [data-handed-off-open]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handed-off-to]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-handoff-start]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-old-chat"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-session-list]",
+      "text": "Usage limit",
+      "timeout": 3000
+    }
+  ]
+}

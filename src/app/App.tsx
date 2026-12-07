@@ -7637,8 +7637,12 @@ function Workspace({
         ? current.harness
         : undefined;
       // Slot 6: a new chat on Auto takes the best plan with room (lead).
+      // Only before its first sent message: an older chat without a saved
+      // account stays on the default, where its provider thread lives.
       const autoPick =
-        accountProvider && !current.providerAccountId
+        accountProvider &&
+        !current.providerAccountId &&
+        !current.blocks.some((block) => block.role === "user" && !block.draft)
           ? autoAccountPick(accountProvider, "lead")
           : null;
       const providerAccountId = accountProvider
@@ -9661,7 +9665,11 @@ function Workspace({
   // Slot 6: keep plans and usage of every account warm, so Auto picks at once.
   useEffect(() => {
     void primeAccountCandidates();
-    return powerTimer(() => void primeAccountCandidates(), 5 * 60_000, "poll");
+    return powerTimer(
+      () => void primeAccountCandidates(undefined, true),
+      5 * 60_000,
+      "poll",
+    );
   }, []);
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
@@ -10435,10 +10443,13 @@ function Workspace({
             model: current.model,
             modelSettings: current.modelSettings,
             runtimeMode: current.runtimeMode,
+            // Same working copy: a chat in the project folder stays there, so
+            // the fresh session sees its uncommitted edits.
             ...(current.worktreeCwd ? { worktreeCwd: current.worktreeCwd } : {}),
             reveal: true,
             sessionPatch: {
               title,
+              ...(current.worktreeCwd ? {} : { workspaceMode: "current" }),
               ...(providerAccountId ? { providerAccountId } : {}),
               ...(pick
                 ? { accountPick: { chip: pick.chip, reason: pick.reason } }
@@ -10460,18 +10471,14 @@ function Workspace({
           undefined,
           true,
         );
-        const next = sessionsRef.current.map((session) =>
-          session.id === sessionId
-            ? markHandedOff(session, {
-                sessionId: id,
-                title,
-                reason: offer.reason,
-                at,
-              })
-            : session,
-        );
-        sessionsRef.current = next;
-        setSessions(next);
+        // Functional: the fresh session's first turn is still queued in state.
+        const link = { sessionId: id, title, reason: offer.reason, at };
+        const mark = (list: Session[]) =>
+          list.map((session) =>
+            session.id === sessionId ? markHandedOff(session, link) : session,
+          );
+        sessionsRef.current = mark(sessionsRef.current);
+        setSessions(mark);
       } catch (error) {
         report(error, "slot6.handoff");
         enqueueHarnessEvent(sessionId, {
@@ -10487,11 +10494,12 @@ function Workspace({
     [freshHandoffAccount],
   );
   const onDismissFreshHandoff = useCallback((sessionId: string) => {
-    const next = sessionsRef.current.map((session) =>
-      session.id === sessionId ? dismissHandoffOffer(session) : session,
-    );
-    sessionsRef.current = next;
-    setSessions(next);
+    const dismiss = (list: Session[]) =>
+      list.map((session) =>
+        session.id === sessionId ? dismissHandoffOffer(session) : session,
+      );
+    sessionsRef.current = dismiss(sessionsRef.current);
+    setSessions(dismiss);
   }, []);
   const onOpenHandoffSession = useCallback(
     async (sessionId: string) => {

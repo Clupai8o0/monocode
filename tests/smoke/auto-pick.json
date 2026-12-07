@@ -1,0 +1,64 @@
+{
+  "name": "auto-pick",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerAccounts.v1": "{\"codex\": [{\"id\": \"account-cx\", \"provider\": \"codex\", \"label\": \"cx\"}]}",
+      "monocode.smoke.accounts": "{\"codex:default\": {\"plan\": \"pro\", \"headroom\": 8}, \"codex:account-cx\": {\"plan\": \"plus\", \"headroom\": 90}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "hello"
+    },
+    {
+      "do": "measure",
+      "name": "send-to-chip",
+      "in": "[data-account-pick]",
+      "text": "Plus \u00b7 Pro at 8%",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Fake reply",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-low-top-plan"
+    }
+  ]
+}

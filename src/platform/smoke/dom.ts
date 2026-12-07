@@ -30,8 +30,13 @@ function visibleTexts(root: ParentNode): Map<Element, string> {
     texts.set(el, text);
     return text;
   };
-  for (const child of root.children) {
-    walk(child);
+  // A scoping element counts too, so `in` works on a leaf that holds the text.
+  if (root instanceof Element) {
+    walk(root);
+  } else {
+    for (const child of root.children) {
+      walk(child);
+    }
   }
   return texts;
 }

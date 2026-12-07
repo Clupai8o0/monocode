@@ -51,6 +51,7 @@ export type NeedsSession = Pick<
   | "blocks"
   | "pendingQuestion"
   | "usageLimit"
+  | "handedOffTo"
   | "inboxAsk"
   | "ephemeral"
   | "worktreeRemoved"
@@ -106,9 +107,9 @@ export type NeedsItem = {
  * - approval: each block whose `approval` is not `decided` (one item each).
  * - question: `pendingQuestion` (one item).
  * - limit: `usageLimit` set, or runtime phase `failed` with failure kind
- *   `limit`; but not when `usageLimit.resumeAtReset` is true, and not once
+ *   `limit`; but not when `usageLimit.resumeAtReset` is true, not once
  *   `now` >= the known reset time (`usageLimit.resetsAt` or
- *   `failure.resetsAt`).
+ *   `failure.resetsAt`), and not once the work was handed off (`handedOffTo`).
  * - failed: runtime phase `failed` with failure kind `start` or `crash`, and
  *   `failureKey` not in `seenFailures`.
  * - held: runtime `queuePaused` with `heldCount > 0`; or, with no runtime,
@@ -142,7 +143,7 @@ export function needsItems(input: NeedsInput): NeedsItem[] {
     }
     const failed = rt?.phase === "failed" ? rt.failure : undefined;
     const ul = s.usageLimit;
-    if (ul || failed?.kind === "limit") {
+    if ((ul || failed?.kind === "limit") && !s.handedOffTo) {
       const expired =
         (ul?.resetsAt !== undefined && now >= ul.resetsAt) ||
         (failed?.resetsAt !== undefined && now >= failed.resetsAt);

@@ -129,11 +129,13 @@ export function autoAccountPick(
 }
 
 /**
- * Fill the plan cache and refresh usage for every account, so the next pick
- * is instant. Cheap to call often: usage reads respect the cache's refetch gap.
+ * Fill the plan cache and usage for every account, so the next pick is
+ * instant. `force` refetches usage (the periodic refresh), so an account
+ * spent elsewhere stops looking free.
  */
 export async function primeAccountCandidates(
   providers: ProviderAccountProvider[] = ["claude", "codex"],
+  force = false,
 ): Promise<void> {
   if (smokeAccounts()) return;
   await Promise.all(
@@ -142,7 +144,7 @@ export async function primeAccountCandidates(
         const key = `${provider}:${account.id}`;
         const [identity] = await Promise.all([
           readProviderAccountIdentity(provider, account.id),
-          loadRateLimits(provider, account.id).catch(() => undefined),
+          loadRateLimits(provider, account.id, force).catch(() => undefined),
         ]);
         identities.set(key, identity);
       }),

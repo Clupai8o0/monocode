@@ -120,6 +120,16 @@ describe("needsItems", () => {
       expect(before).toBe(first);
       expect(after).toBe(first);
     });
+    it("clears once the work was handed off, even with the failed ending", () => {
+      const r = rt({ phase: "failed", failure: { kind: "limit" } });
+      const handedOffTo = {
+        sessionId: "s2",
+        title: "t",
+        reason: "limit" as const,
+        at: 1,
+      };
+      expect(run([sess({ handedOffTo })], { s1: r })).toEqual([]);
+    });
     it("is suppressed by resumeAtReset", () => {
       expect(run([sess({ usageLimit: { resumeAtReset: true } })])).toEqual([]);
     });
