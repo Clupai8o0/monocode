@@ -253,6 +253,14 @@ type Props = {
   queuedMessages?: QueuedMessage[];
   queueStatus?: MessageQueueStatus;
   usageLimit?: UsageLimit;
+  /** Slot 6: the limit notice's Hand off button. */
+  usageLimitHandOff?: {
+    onHandOff: () => void;
+    handOffTarget?: string;
+    handOffPreparing: boolean;
+  };
+  /** Slot 6: why Auto picked this chat's account. */
+  accountPick?: { chip: string; reason: string };
   hotkeys?: boolean;
   onFocus: () => void;
   onCwdChange: (cwd: string) => void;
@@ -382,6 +390,8 @@ export function Composer({
   queuedMessages = [],
   queueStatus,
   usageLimit,
+  usageLimitHandOff,
+  accountPick,
   onFocus,
   onCwdChange,
   onBranchChange,
@@ -1832,6 +1842,15 @@ export function Composer({
         </>
       )}
       <div className="ml-auto flex shrink-0 items-center">
+        {accountPick ? (
+          <span
+            className="mr-1.5 max-w-40 truncate text-[11px] text-content/40"
+            title={accountPick.reason}
+            data-account-pick
+          >
+            {accountPick.chip}
+          </span>
+        ) : null}
         <ContextMeter
           usage={context}
           usageTotals={usageTotals}
@@ -1865,6 +1884,7 @@ export function Composer({
           onResume={onUsageLimitResume}
           onResumeAtReset={onUsageLimitResumeAtReset}
           onDismiss={onUsageLimitDismiss}
+          {...usageLimitHandOff}
           modelPicker={
             onUsageLimitAccountChange ? (
               <UsageLimitAccountPicker

@@ -16,6 +16,20 @@ export const HANDOFF_OFFER_AGAIN_TOKENS = 50_000;
 /** An agent-written recap shorter than this is ignored (use the app's own). */
 export const MIN_AGENT_RECAP = 40;
 
+const CONTEXT_MARK_KEY = "monocode.handoff.contextMark";
+
+/** The context mark in use: a positive whole number in localStorage, or the default. */
+export function handoffContextMark(): number {
+  try {
+    const value = Number(localStorage.getItem(CONTEXT_MARK_KEY));
+    return Number.isFinite(value) && value > 0
+      ? Math.round(value)
+      : DEFAULT_CONTEXT_MARK;
+  } catch {
+    return DEFAULT_CONTEXT_MARK;
+  }
+}
+
 export type HandoffOffer =
   | { reason: "limit" }
   | { reason: "long"; contextUsed: number };
@@ -37,9 +51,23 @@ export function handoffOffer(
   session: Session,
   contextMark: number = DEFAULT_CONTEXT_MARK,
 ): HandoffOffer | null {
-  void session;
-  void contextMark;
-  throw new Error("not built");
+  if (
+    session.handedOffTo ||
+    session.ephemeral ||
+    session.inboxAsk ||
+    session.cwd.startsWith("remote://") ||
+    session.worktreeRemoved ||
+    session.busy
+  ) {
+    return null;
+  }
+  if (!session.blocks.some((b) => b.role === "user" && !b.draft)) return null;
+  if (session.usageLimit) return { reason: "limit" };
+  const used = session.context?.used;
+  if (used === undefined || used < contextMark) return null;
+  const dismissed = session.handoffDismissedAt;
+  if (dismissed && used < dismissed + HANDOFF_OFFER_AGAIN_TOKENS) return null;
+  return { reason: "long", contextUsed: used };
 }
 
 /**
@@ -70,8 +98,31 @@ export function buildFreshHandoffBrief(input: {
   /** A recap the old agent wrote, when it could be asked (not at a limit). */
   agentRecap?: string;
 }): string {
-  void input;
-  throw new Error("not built");
+  const { session, offer } = input;
+  const why =
+    offer.reason === "limit"
+      ? "hit its usage limit"
+      : offer.contextUsed === undefined
+        ? "grew long"
+        : `grew long (${Math.round(offer.contextUsed / 1000)}K tokens of context)`;
+  const workCwd = session.worktreeCwd || session.cwd;
+  const where = session.branch
+    ? `${workCwd} on branch ${session.branch}`
+    : workCwd;
+  const agent = input.agentRecap?.trim() ?? "";
+  const recap =
+    agent.length >= MIN_AGENT_RECAP
+      ? agent
+      : buildDeterministicHandoff(session).trim();
+  const sections = [
+    `You are continuing work from another session ("${session.title}"), which ${why}. ` +
+      "This is a fresh session: the old thread is not loaded. " +
+      "Pick up where it left off and do not redo finished work.",
+    `Working copy: ${where}. Run \`git status\` and ` +
+      "`git log --oneline -5` first to see what is already done.",
+  ];
+  if (recap) sections.push(`<handoff>\n${recap}\n</handoff>`);
+  return sections.join("\n\n");
 }
 
 /**
@@ -82,13 +133,14 @@ export function buildFreshHandoffBrief(input: {
  * object is not mutated).
  */
 export function markHandedOff(session: Session, to: HandedOffLink): Session {
-  void session;
-  void to;
-  throw new Error("not built");
+  const next: Session = { ...session, handedOffTo: to };
+  delete next.usageLimit;
+  delete next.mergeTarget;
+  delete next.handoffDismissedAt;
+  return next;
 }
 
 /** The chat after "Not now": remembers the context level so the offer waits. */
 export function dismissHandoffOffer(session: Session): Session {
-  void session;
-  throw new Error("not built");
+  return { ...session, handoffDismissedAt: session.context?.used ?? 0 };
 }

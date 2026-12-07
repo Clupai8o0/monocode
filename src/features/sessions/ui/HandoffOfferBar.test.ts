@@ -1,0 +1,140 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { HandedOffLink } from "../model/session";
+import { HandedOffNotice } from "./HandedOffNotice";
+import { HandoffOfferBar } from "./HandoffOfferBar";
+import { UsageLimitNotice } from "./UsageLimitNotice";
+
+const noop = () => {};
+const long = { reason: "long" as const, contextUsed: 152_400 };
+
+function bar(props: Partial<Parameters<typeof HandoffOfferBar>[0]> = {}) {
+  return renderToStaticMarkup(
+    createElement(HandoffOfferBar, { offer: long, onHandOff: noop, ...props }),
+  );
+}
+
+function link(reason: HandedOffLink["reason"]): HandedOffLink {
+  return { sessionId: "s2", title: "Fix the sidebar", reason, at: 1 };
+}
+
+describe("HandoffOfferBar", () => {
+  it("renders nothing for a usage limit offer", () => {
+    expect(bar({ offer: { reason: "limit" } })).toBe("");
+  });
+
+  it("shows the context size in thousands and the status root", () => {
+    const html = bar();
+    expect(html).toContain('data-handoff-offer="long"');
+    expect(html).toContain('role="status"');
+    expect(html).toContain("Long thread · 152K context");
+    expect(html).toContain("A fresh session keeps answers sharp.");
+    expect(html).toMatch(/data-handoff-start[^>]*>[\s\S]*Hand off</);
+  });
+
+  it("appends the target to the button", () => {
+    expect(bar({ target: "Pro · cx" })).toContain("Hand off to Pro · cx");
+  });
+
+  it("shows a busy, disabled button while preparing", () => {
+    const html = bar({ target: "Pro · cx", preparing: true });
+    expect(html).toContain("Writing brief…");
+    expect(html).not.toContain("Hand off to");
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-busy="true"/);
+  });
+
+  it("shows Not now only with onDismiss", () => {
+    expect(bar()).not.toContain("data-handoff-dismiss");
+    const html = bar({ onDismiss: noop });
+    expect(html).toContain("data-handoff-dismiss");
+    expect(html).toContain("Not now");
+  });
+});
+
+describe("UsageLimitNotice hand off", () => {
+  for (const variant of ["composer", "mono"] as const) {
+    it(`shows Hand off only with onHandOff (${variant})`, () => {
+      const without = renderToStaticMarkup(
+        createElement(UsageLimitNotice, { limit: {}, variant }),
+      );
+      expect(without).not.toContain("data-handoff-start");
+      const html = renderToStaticMarkup(
+        createElement(UsageLimitNotice, {
+          limit: {},
+          variant,
+          onHandOff: noop,
+          handOffTarget: "Pro · cx",
+        }),
+      );
+      expect(html).toContain("data-handoff-start");
+      expect(html).toContain("Hand off to Pro · cx");
+      // Right before the resume controls.
+      expect(html.indexOf("Hand off to")).toBeLessThan(html.indexOf("Resume"));
+    });
+  }
+
+  it("shows the preparing text", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsageLimitNotice, {
+        limit: {},
+        onHandOff: noop,
+        handOffPreparing: true,
+      }),
+    );
+    expect(html).toContain("Writing brief…");
+    expect(html).toContain('aria-busy="true"');
+  });
+});
+
+describe("HandedOffNotice", () => {
+  it("says where the work moved, with the reason", () => {
+    const limit = renderToStaticMarkup(
+      createElement(HandedOffNotice, { link: link("limit"), direction: "to" }),
+    );
+    expect(limit).toContain("data-handed-off-to");
+    expect(limit).not.toContain("data-handed-off-from");
+    expect(limit).toContain("Work moved to “Fix the sidebar”");
+    expect(limit).toContain("usage limit");
+    const longHtml = renderToStaticMarkup(
+      createElement(HandedOffNotice, { link: link("long"), direction: "to" }),
+    );
+    expect(longHtml).toContain("long thread");
+  });
+
+  it("says where the work came from, with the reason", () => {
+    const limit = renderToStaticMarkup(
+      createElement(HandedOffNotice, {
+        link: link("limit"),
+        direction: "from",
+      }),
+    );
+    expect(limit).toContain("data-handed-off-from");
+    expect(limit).not.toContain("data-handed-off-to");
+    expect(limit).toContain("Continues from “Fix the sidebar”");
+    expect(limit).toContain("usage limit");
+    const longHtml = renderToStaticMarkup(
+      createElement(HandedOffNotice, { link: link("long"), direction: "from" }),
+    );
+    expect(longHtml).toContain("long thread");
+  });
+
+  it("shows Open only with onOpen, and truncates the title", () => {
+    for (const direction of ["to", "from"] as const) {
+      const without = renderToStaticMarkup(
+        createElement(HandedOffNotice, { link: link("long"), direction }),
+      );
+      expect(without).not.toContain("data-handed-off-open");
+      expect(without).toMatch(/class="[^"]*min-w-0[^"]*truncate/);
+      const html = renderToStaticMarkup(
+        createElement(HandedOffNotice, {
+          link: link("long"),
+          direction,
+          onOpen: noop,
+        }),
+      );
+      expect(html).toContain("data-handed-off-open");
+      expect(html).toContain(">Open</button>");
+    }
+  });
+});

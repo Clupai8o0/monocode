@@ -71,8 +71,23 @@ fn claude_identity(dir: Option<PathBuf>) -> Option<ProviderAccountIdentity> {
 fn parse_claude_identity(config: &Value) -> Option<ProviderAccountIdentity> {
     let account = config.get("oauthAccount")?;
     // organizationType is e.g. "claude_max", "claude_pro", "claude_team".
-    let plan = text(account, "organizationType")
-        .map(|kind| capitalize(kind.strip_prefix("claude_").unwrap_or(&kind)));
+    let plan = text(account, "planDisplayName").or_else(|| {
+        text(account, "organizationType").map(|kind| {
+            let kind = kind.strip_prefix("claude_").unwrap_or(&kind);
+            if kind == "max" {
+                let tier = text(account, "organizationRateLimitTier").unwrap_or_default();
+                if tier.contains("20x") {
+                    "Max 20x".into()
+                } else if tier.contains("5x") {
+                    "Max 5x".into()
+                } else {
+                    "Max".into()
+                }
+            } else {
+                capitalize(kind)
+            }
+        })
+    });
     Some(ProviderAccountIdentity {
         email: text(account, "emailAddress"),
         name: text(account, "displayName").or_else(|| text(account, "fullName")),
@@ -117,7 +132,16 @@ fn parse_codex_identity(auth: &Value) -> Option<ProviderAccountIdentity> {
         name: text(&claims, "name"),
         plan: openai
             .and_then(|auth| text(auth, "chatgpt_plan_type"))
-            .map(|plan| capitalize(&plan)),
+            .map(|plan| match plan.to_ascii_lowercase().as_str() {
+                "pro" => "Pro".into(),
+                "prolite" | "pro_lite" => "Pro Lite".into(),
+                "plus" => "Plus".into(),
+                "free" => "Free".into(),
+                "team" => "Team".into(),
+                "business" => "Business".into(),
+                "enterprise" => "Enterprise".into(),
+                _ => capitalize(&plan),
+            }),
         organization,
     })
 }
@@ -183,6 +207,127 @@ mod tests {
     #[test]
     fn claude_without_oauth_account_is_signed_out() {
         assert_eq!(parse_claude_identity(&json!({ "numStartups": 3 })), None);
+    }
+
+    #[test]
+    fn claude_prefers_trimmed_plan_display_name() {
+        for account in [
+            json!({ "planDisplayName": "  Ultra  ", "organizationType": "claude_max" }),
+            json!({ "planDisplayName": "  Ultra  " }),
+        ] {
+            let config = json!({ "oauthAccount": account });
+            assert_eq!(
+                parse_claude_identity(&config),
+                identity(None, None, Some("Ultra"), None)
+            );
+        }
+    }
+
+    #[test]
+    fn claude_falls_back_from_blank_plan_display_name() {
+        for display_name in ["", " \t\n "] {
+            let config = json!({
+                "oauthAccount": {
+                    "planDisplayName": display_name,
+                    "organizationType": "claude_max",
+                    "organizationRateLimitTier": "default_claude_max_5x"
+                }
+            });
+            assert_eq!(
+                parse_claude_identity(&config),
+                identity(None, None, Some("Max 5x"), None)
+            );
+        }
+    }
+
+    #[test]
+    fn claude_distinguishes_max_rate_limit_tiers() {
+        for (tier, expected) in [
+            (Some("default_claude_max_20x"), "Max 20x"),
+            (Some("default_claude_max_5x"), "Max 5x"),
+            (Some("20x_5x"), "Max 20x"),
+            (Some("default_claude_max"), "Max"),
+            (None, "Max"),
+        ] {
+            let config = json!({
+                "oauthAccount": {
+                    "organizationType": "claude_max",
+                    "organizationRateLimitTier": tier
+                }
+            });
+            assert_eq!(
+                parse_claude_identity(&config),
+                identity(None, None, Some(expected), None),
+                "tier: {tier:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_formats_organization_plans() {
+        for (kind, expected) in [
+            ("claude_pro", "Pro"),
+            ("claude_team", "Team"),
+            ("claude_enterprise", "Enterprise"),
+            ("claude_free", "Free"),
+            ("claude_futurePlan", "FuturePlan"),
+            ("max", "Max"),
+            ("customPlan", "CustomPlan"),
+        ] {
+            let config = json!({ "oauthAccount": { "organizationType": kind } });
+            assert_eq!(
+                parse_claude_identity(&config),
+                identity(None, None, Some(expected), None),
+                "organization type: {kind}"
+            );
+        }
+    }
+
+    #[test]
+    fn claude_keeps_missing_plan_optional() {
+        for account in [
+            json!({}),
+            json!({ "planDisplayName": " \t ", "organizationType": " " }),
+            json!({ "organizationRateLimitTier": "default_claude_max_20x" }),
+        ] {
+            assert_eq!(
+                parse_claude_identity(&json!({ "oauthAccount": account })),
+                identity(None, None, None, None)
+            );
+        }
+    }
+
+    #[test]
+    fn codex_formats_plan_types_case_insensitively() {
+        for (plan, expected) in [
+            ("pro", "Pro"),
+            ("prolite", "Pro Lite"),
+            ("pro_lite", "Pro Lite"),
+            ("PRO", "Pro"),
+            ("ProLite", "Pro Lite"),
+            ("PRO_LITE", "Pro Lite"),
+            ("plus", "Plus"),
+            ("pLuS", "Plus"),
+            ("free", "Free"),
+            ("FREE", "Free"),
+            ("team", "Team"),
+            ("TEAM", "Team"),
+            ("business", "Business"),
+            ("BUSINESS", "Business"),
+            ("enterprise", "Enterprise"),
+            ("ENTERPRISE", "Enterprise"),
+            ("futurePlan", "FuturePlan"),
+            ("FUTURE_PLAN", "FUTURE_PLAN"),
+        ] {
+            let auth = codex_auth(json!({
+                "https://api.openai.com/auth": { "chatgpt_plan_type": plan }
+            }));
+            assert_eq!(
+                parse_codex_identity(&auth),
+                identity(None, None, Some(expected), None),
+                "plan type: {plan}"
+            );
+        }
     }
 
     #[test]

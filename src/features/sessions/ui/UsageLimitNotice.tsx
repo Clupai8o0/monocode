@@ -3,6 +3,7 @@ import { Clock, Gauge, Play, X } from "../../../shared/ui/icons";
 import type { UsageLimit } from "../model/session";
 import { formatUsageLimitReset, usageLimitWaiting } from "../model/usageLimit";
 import { powerTimer } from "../../power/model/powerTimers";
+import { HandOffButton } from "./HandoffOfferBar";
 
 const BUTTON =
   "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-content/10 hover:text-content";
@@ -15,6 +16,9 @@ export function UsageLimitNotice({
   variant = "composer",
   providerName,
   modelPicker,
+  onHandOff,
+  handOffTarget,
+  handOffPreparing,
 }: {
   limit: UsageLimit;
   onResume?: () => void;
@@ -23,6 +27,9 @@ export function UsageLimitNotice({
   variant?: "composer" | "mono";
   providerName?: string;
   modelPicker?: ReactNode;
+  onHandOff?: () => void;
+  handOffTarget?: string;
+  handOffPreparing?: boolean;
 }) {
   const [now, setNow] = useState(Date.now);
   const waiting = usageLimitWaiting(limit, now);
@@ -65,6 +72,13 @@ export function UsageLimitNotice({
           </span>
         )}
         {variant === "mono" ? null : modelPicker}
+        {variant === "mono" || !onHandOff ? null : (
+          <HandOffButton
+            target={handOffTarget}
+            preparing={handOffPreparing}
+            onHandOff={onHandOff}
+          />
+        )}
         {variant === "mono" ? null : (
           <ResumeControls
             limit={limit}
@@ -100,6 +114,13 @@ export function UsageLimitNotice({
           ) : null}
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             {modelPicker}
+            {onHandOff ? (
+              <HandOffButton
+                target={handOffTarget}
+                preparing={handOffPreparing}
+                onHandOff={onHandOff}
+              />
+            ) : null}
             <ResumeControls
               limit={limit}
               waiting={waiting}

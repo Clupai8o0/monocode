@@ -30,6 +30,7 @@ import type {
   BtwMessage,
   BtwThread,
   CodeRewind,
+  HandedOffLink,
   GeneratedImageMeta,
   HarnessId,
   HandoffMeta,
@@ -99,7 +100,7 @@ type SessionRecord = {
   contextUsed?: number | null;
   contextWindow?: number | null;
   usageTotals?: unknown;
-  worktreeMeta?: { mergeTarget?: string; codeRewind?: CodeRewind } | null;
+  worktreeMeta?: WorktreeMeta | null;
   branch?: string | null;
   worktreeCwd?: string | null;
   worktreeRemoved?: boolean;
@@ -126,13 +127,91 @@ type SessionUpsertPayload = {
   contextUsed?: number;
   contextWindow?: number;
   usageTotals?: SessionUsageTotals;
-  worktreeMeta?: { mergeTarget?: string; codeRewind?: CodeRewind };
+  worktreeMeta?: WorktreeMeta;
   branch?: string;
   worktreeCwd?: string;
   worktreeRemoved?: boolean;
   linkedWorkItem?: LinkedWorkItem;
   automationId?: string;
 };
+
+/**
+ * Free-form JSON the store keeps beside the session row. Slot 3 put the merge
+ * target and rewind here; slot 6 adds the handoff links and the Auto pick.
+ */
+type WorktreeMeta = {
+  mergeTarget?: string;
+  codeRewind?: CodeRewind;
+  handedOffTo?: HandedOffLink;
+  handedOffFrom?: HandedOffLink;
+  handoffDismissedAt?: number;
+  accountPick?: { chip: string; reason: string };
+};
+
+function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
+  const meta: WorktreeMeta = {
+    ...(session.mergeTarget ? { mergeTarget: session.mergeTarget } : {}),
+    ...(session.codeRewind ? { codeRewind: session.codeRewind } : {}),
+    ...(session.handedOffTo ? { handedOffTo: session.handedOffTo } : {}),
+    ...(session.handedOffFrom ? { handedOffFrom: session.handedOffFrom } : {}),
+    ...(session.handoffDismissedAt != null
+      ? { handoffDismissedAt: session.handoffDismissedAt }
+      : {}),
+    ...(session.accountPick ? { accountPick: session.accountPick } : {}),
+  };
+  return Object.keys(meta).length ? { worktreeMeta: meta } : {};
+}
+
+function sanitizeHandedOffLink(value: unknown): HandedOffLink | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const link = value as Record<string, unknown>;
+  if (
+    typeof link.sessionId !== "string" ||
+    !isPersistableId(link.sessionId) ||
+    typeof link.title !== "string" ||
+    (link.reason !== "limit" && link.reason !== "long") ||
+    typeof link.at !== "number" ||
+    !Number.isFinite(link.at)
+  )
+    return undefined;
+  return {
+    sessionId: link.sessionId,
+    title: link.title.slice(0, 300),
+    reason: link.reason,
+    at: link.at,
+  };
+}
+
+function sanitizeHandoffMeta(
+  meta: Record<string, unknown> | undefined,
+): Pick<
+  Session,
+  "handedOffTo" | "handedOffFrom" | "handoffDismissedAt" | "accountPick"
+> {
+  if (!meta) return {};
+  const to = sanitizeHandedOffLink(meta.handedOffTo);
+  const from = sanitizeHandedOffLink(meta.handedOffFrom);
+  const dismissed = meta.handoffDismissedAt;
+  const pick = meta.accountPick as Record<string, unknown> | undefined;
+  return {
+    ...(to ? { handedOffTo: to } : {}),
+    ...(from ? { handedOffFrom: from } : {}),
+    ...(typeof dismissed === "number" && Number.isFinite(dismissed)
+      ? { handoffDismissedAt: dismissed }
+      : {}),
+    ...(pick &&
+    typeof pick === "object" &&
+    typeof pick.chip === "string" &&
+    typeof pick.reason === "string"
+      ? {
+          accountPick: {
+            chip: pick.chip.slice(0, 120),
+            reason: pick.reason.slice(0, 300),
+          },
+        }
+      : {}),
+  };
+}
 
 /** Only real chats belong in project history — blank tabs stay ephemeral. */
 export function shouldPersistSession(session: Session): boolean {
@@ -186,14 +265,7 @@ function persistableMeta(
       ? { contextWindow: session.context.window }
       : {}),
     ...(session.usageTotals ? { usageTotals: session.usageTotals } : {}),
-    ...(session.mergeTarget || session.codeRewind
-      ? {
-          worktreeMeta: {
-            ...(session.mergeTarget ? { mergeTarget: session.mergeTarget } : {}),
-            ...(session.codeRewind ? { codeRewind: session.codeRewind } : {}),
-          },
-        }
-      : {}),
+    ...worktreeMetaFor(session),
     ...(session.branch ? { branch: session.branch } : {}),
     ...(session.worktreeCwd ? { worktreeCwd: session.worktreeCwd } : {}),
     ...(session.worktreeRemoved ? { worktreeRemoved: true } : {}),
@@ -1584,6 +1656,9 @@ export function recordToSession(record: SessionRecord): Session {
       : undefined;
   const mergeTarget = sanitizeMergeTarget(worktreeMeta?.mergeTarget);
   const codeRewind = sanitizeCodeRewind(worktreeMeta?.codeRewind);
+  const handoff = sanitizeHandoffMeta(
+    worktreeMeta as Record<string, unknown> | undefined,
+  );
   return {
     id: record.id,
     sidebarHidden: record.sidebarHidden === true || undefined,
@@ -1626,6 +1701,7 @@ export function recordToSession(record: SessionRecord): Session {
     ...(usageTotals ? { usageTotals } : {}),
     ...(mergeTarget ? { mergeTarget } : {}),
     ...(codeRewind ? { codeRewind } : {}),
+    ...handoff,
   };
 }
 

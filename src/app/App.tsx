@@ -391,6 +391,22 @@ import {
   wrapHandoffPrompt,
 } from "../features/sessions/model/handoff";
 import { requestOutgoingHandoff } from "../features/sessions/model/handoffTurn";
+import { powerTimer } from "../features/power/model/powerTimers";
+import {
+  autoAccountPick,
+  cachedAccountPlan,
+  primeAccountCandidates,
+} from "../features/providers/model/autoAccount";
+import { planShortName } from "../features/providers/model/accountPick";
+import {
+  buildFreshHandoffBrief,
+  dismissHandoffOffer,
+  handoffContextMark,
+  handoffOffer,
+  markHandedOff,
+  type HandoffOffer,
+} from "../features/sessions/model/freshHandoff";
+import type { FreshHandoffControls } from "../features/sessions/ui/freshHandoffControls";
 import {
   applyBtwHarnessEvent,
   btwTurnHarness,
@@ -516,6 +532,8 @@ import {
   DEFAULT_PROVIDER_ACCOUNT_ID,
   providerAccountExists,
   sameProviderAccountId,
+  providerAccountLabel,
+  supportsAccountProfiles,
   selectedProviderAccountId,
   supportsProviderAccounts,
   type ProviderAccountProvider,
@@ -7618,8 +7636,14 @@ function Workspace({
       const accountProvider = supportsProviderAccounts(current.harness)
         ? current.harness
         : undefined;
+      // Slot 6: a new chat on Auto takes the best plan with room (lead).
+      const autoPick =
+        accountProvider && !current.providerAccountId
+          ? autoAccountPick(accountProvider, "lead")
+          : null;
       const providerAccountId = accountProvider
         ? (current.providerAccountId ??
+          autoPick?.id ??
           selectedProviderAccountId(accountProvider, current.cwd))
         : undefined;
       if (
@@ -8099,6 +8123,9 @@ function Workspace({
             let next: Session = {
               ...selected,
               providerAccountId,
+              ...(autoPick
+                ? { accountPick: { chip: autoPick.chip, reason: autoPick.reason } }
+                : {}),
               usageLimit: undefined,
               worktreePreparing: createDraftWorktree
                 ? true
@@ -9631,6 +9658,11 @@ function Workspace({
   useQuickComposerLaunches(launchQuickSession);
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
+  // Slot 6: keep plans and usage of every account warm, so Auto picks at once.
+  useEffect(() => {
+    void primeAccountCandidates();
+    return powerTimer(() => void primeAccountCandidates(), 5 * 60_000, "poll");
+  }, []);
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
   const saveDraftRef = useRef(onSaveDraft);
@@ -10341,6 +10373,153 @@ function Workspace({
   mobileUsageActions.current = { resume: onUsageLimitResume, automatic: onUsageLimitResumeAtReset };
 
   const usageLimitSwitching = useRef(new Set<string>());
+  // Slot 6: hand a chat's work to a fresh session (no compaction). The old
+  // chat keeps its thread and says where the work went.
+  const [handoffPreparingId, setHandoffPreparingId] = useState<string | null>(
+    null,
+  );
+  const handoffStarting = useRef(new Set<string>());
+  const freshHandoffAccount = useCallback(
+    (session: Session, offer: HandoffOffer) => {
+      if (!supportsAccountProfiles(session.harness)) return null;
+      const current =
+        session.providerAccountId ??
+        selectedProviderAccountId(session.harness, session.cwd);
+      const pick = autoAccountPick(
+        session.harness,
+        "lead",
+        offer.reason === "limit" ? [current] : [],
+      );
+      if (!pick || sameProviderAccountId(pick.id, current)) return null;
+      return pick;
+    },
+    [],
+  );
+  const freshHandoffTarget = useCallback(
+    (session: Session, offer: HandoffOffer) => {
+      const pick = freshHandoffAccount(session, offer);
+      if (!pick || !supportsAccountProfiles(session.harness)) return undefined;
+      const plan = planShortName(cachedAccountPlan(session.harness, pick.id));
+      const label = providerAccountLabel(session.harness, pick.id);
+      return plan ? `${plan} · ${label}` : label;
+    },
+    [freshHandoffAccount],
+  );
+  const onFreshHandoff = useCallback(
+    async (sessionId: string) => {
+      const current = sessionsRef.current.find(
+        (session) => session.id === sessionId,
+      );
+      const offer = current ? handoffOffer(current, handoffContextMark()) : null;
+      if (!current || !offer || handoffStarting.current.has(sessionId)) return;
+      handoffStarting.current.add(sessionId);
+      setHandoffPreparingId(sessionId);
+      try {
+        const pick = freshHandoffAccount(current, offer);
+        const providerAccountId = supportsProviderAccounts(current.harness)
+          ? (pick?.id ??
+            current.providerAccountId ??
+            selectedProviderAccountId(current.harness, current.cwd))
+          : undefined;
+        const id = crypto.randomUUID();
+        const at = Date.now();
+        const title = `${current.title.replace(/ \(continued\)$/, "")} (continued)`;
+        // The app's own brief: asking the old agent would cost a turn on a
+        // full context (or fail at a limit) and miss the 3 s budget.
+        const brief = buildFreshHandoffBrief({ session: current, offer });
+        await launchQuickSessionRef.current(
+          {
+            prompt: brief,
+            cwd: current.cwd,
+            harness: current.harness,
+            model: current.model,
+            modelSettings: current.modelSettings,
+            runtimeMode: current.runtimeMode,
+            ...(current.worktreeCwd ? { worktreeCwd: current.worktreeCwd } : {}),
+            reveal: true,
+            sessionPatch: {
+              title,
+              ...(providerAccountId ? { providerAccountId } : {}),
+              ...(pick
+                ? { accountPick: { chip: pick.chip, reason: pick.reason } }
+                : {}),
+              handedOffFrom: {
+                sessionId: current.id,
+                title: current.title,
+                reason: offer.reason,
+                at,
+              },
+              ...(current.mergeTarget
+                ? { mergeTarget: current.mergeTarget }
+                : {}),
+              ...(current.branch ? { branch: current.branch } : {}),
+            },
+          },
+          id,
+          undefined,
+          undefined,
+          true,
+        );
+        const next = sessionsRef.current.map((session) =>
+          session.id === sessionId
+            ? markHandedOff(session, {
+                sessionId: id,
+                title,
+                reason: offer.reason,
+                at,
+              })
+            : session,
+        );
+        sessionsRef.current = next;
+        setSessions(next);
+      } catch (error) {
+        report(error, "slot6.handoff");
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: `Could not hand off: ${error instanceof Error ? error.message : String(error)}`,
+        });
+        flushHarnessEvents();
+      } finally {
+        handoffStarting.current.delete(sessionId);
+        setHandoffPreparingId((id) => (id === sessionId ? null : id));
+      }
+    },
+    [freshHandoffAccount],
+  );
+  const onDismissFreshHandoff = useCallback((sessionId: string) => {
+    const next = sessionsRef.current.map((session) =>
+      session.id === sessionId ? dismissHandoffOffer(session) : session,
+    );
+    sessionsRef.current = next;
+    setSessions(next);
+  }, []);
+  const onOpenHandoffSession = useCallback(
+    async (sessionId: string) => {
+      const session = await ensureOpenSession(sessionId).catch(() => null);
+      if (!session) return;
+      setSidebarTab("sessions", session.cwd);
+      await onSelectHistorySession(sessionId);
+    },
+    [ensureOpenSession, setSidebarTab, onSelectHistorySession],
+  );
+  const freshHandoffControls = useMemo<FreshHandoffControls>(
+    () => ({
+      contextMark: handoffContextMark(),
+      preparingId: handoffPreparingId,
+      targetFor: freshHandoffTarget,
+      onHandOff: (id) => void onFreshHandoff(id),
+      onDismiss: onDismissFreshHandoff,
+      onOpen: (id) => void onOpenHandoffSession(id),
+    }),
+    [
+      handoffPreparingId,
+      freshHandoffTarget,
+      onFreshHandoff,
+      onDismissFreshHandoff,
+      onOpenHandoffSession,
+    ],
+  );
+
   const onUsageLimitAccountChange = useCallback(
     async (sessionId: string, accountId: string) => {
       const session = sessionsRef.current.find(
@@ -14559,6 +14738,7 @@ function Workspace({
     onDismissRewind,
     onMergeBack,
     onAskAgentToFixMerge,
+    freshHandoff: freshHandoffControls,
     onUsageLimitResume,
     onUsageLimitResumeAtReset,
     onUsageLimitDismiss,

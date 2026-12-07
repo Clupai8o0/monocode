@@ -85,6 +85,11 @@ import type { MergeResult } from "../../source-control/model/worktreeMerge";
 import { UsageChips } from "../../../app/shell/UsageFooter";
 import type { RateLimitProvider } from "../../providers/model/rateLimits";
 import { MonoUsageLimitNotice } from "../../monos/ui/MonoUsageLimitNotice";
+import {
+  freshHandoffStrips,
+  limitHandOffProps,
+  type FreshHandoffControls,
+} from "./freshHandoffControls";
 import { QuestionForm } from "./QuestionForm";
 import {
   monoMessageDeliveries,
@@ -229,6 +234,8 @@ export type SessionPaneProps = {
   onMergeBack?: (sessionId: string) => Promise<MergeResult>;
   /** Slot 3: ask the agent to resolve a merge-back conflict. */
   onAskAgentToFixMerge?: (sessionId: string, conflicts: string[]) => void;
+  /** Slot 6: Hand off to a fresh session. */
+  freshHandoff?: FreshHandoffControls;
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
   onUsageLimitDismiss: (sessionId: string) => void;
@@ -373,6 +380,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onDismissRewind,
   onMergeBack,
   onAskAgentToFixMerge,
+  freshHandoff,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
   onUsageLimitDismiss,
@@ -865,6 +873,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
         onUsageLimitResumeAtReset(session.id, enabled)
       }
       onUsageLimitDismiss={() => onUsageLimitDismiss(session.id)}
+      usageLimitHandOff={limitHandOffProps(session, freshHandoff)}
+      accountPick={session.accountPick}
       providerAccountId={session.providerAccountId}
       onUsageLimitAccountChange={
         onUsageLimitAccountChange
@@ -891,6 +901,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
         />
       ) : null}
       {jobsStrip}
+      {freshHandoffStrips(session, freshHandoff)}
     </Composer>
   );
 

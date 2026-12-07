@@ -26,6 +26,7 @@ import {
   RUNTIME_MODES,
   type RuntimeMode,
   type WorkspaceMode,
+  type Session,
   type Attachment,
   harnessSupportsAttachments,
   type HarnessId,
@@ -71,6 +72,16 @@ export type QuickLaunch = {
   worktreeCwd?: string;
   /** Bring the new session forward instead of starting it quietly. */
   reveal: boolean;
+  /** Slot 6: in-app only (never sent between windows): fields a handoff seeds. */
+  sessionPatch?: Pick<
+    Session,
+    | "title"
+    | "providerAccountId"
+    | "accountPick"
+    | "handedOffFrom"
+    | "mergeTarget"
+    | "branch"
+  >;
 };
 
 /** The panel exists on macOS only; elsewhere the shortcut is never claimed. */

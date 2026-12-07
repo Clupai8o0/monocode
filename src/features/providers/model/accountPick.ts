@@ -46,9 +46,31 @@ export function planRank(
   provider: ProviderAccountProvider,
   plan: string | null | undefined,
 ): number {
-  void provider;
-  void plan;
-  throw new Error("not built");
+  const key = (plan ?? "").toLowerCase().replace(/[\s_-]+/g, "");
+  const table: Record<string, number> | undefined =
+    provider === "claude"
+      ? {
+          ultra: 1,
+          max20x: 2,
+          max5x: 3,
+          max: 4,
+          team: 5,
+          enterprise: 5,
+          pro: 6,
+          free: 9,
+        }
+      : provider === "codex"
+        ? {
+            pro: 1,
+            prolite: 2,
+            plus: 3,
+            team: 4,
+            business: 4,
+            enterprise: 4,
+            free: 9,
+          }
+        : undefined;
+  return table?.[key] ?? 7;
 }
 
 /**
@@ -57,8 +79,18 @@ export function planRank(
  * "ULTRA" -> "Ultra"). Null for missing or blank input.
  */
 export function planShortName(plan: string | null | undefined): string | null {
-  void plan;
-  throw new Error("not built");
+  const words = (plan ?? "")
+    .trim()
+    .split(/[\s_]+/)
+    .filter(Boolean);
+  if (words.length === 0) return null;
+  return words
+    .map((w) =>
+      /^\d/.test(w)
+        ? w.toLowerCase()
+        : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(),
+    )
+    .join(" ");
 }
 
 /**
@@ -93,6 +125,50 @@ export function pickAccount(input: {
   /** Account ids never to pick, e.g. the account that just hit its limit. */
   exclude?: string[];
 }): AccountPick | null {
-  void input;
-  throw new Error("not built");
+  const { provider, role } = input;
+  const floor = input.floor ?? DEFAULT_LEAD_FLOOR;
+  const skip = new Set(input.exclude ?? []);
+  const eligible = input.candidates
+    .map((c, order) => ({ c, order, rank: planRank(provider, c.plan) }))
+    .filter((e) => !e.c.blocked && !skip.has(e.c.id));
+  if (eligible.length === 0) return null;
+  const group = (h: number | null) => (h === null ? 1 : h > floor ? 0 : 2);
+  const sign = role === "lead" ? 1 : -1;
+  const ideal = [...eligible].sort(
+    (a, b) => sign * (a.rank - b.rank) || a.order - b.order,
+  )[0];
+  const picked = [...eligible].sort((a, b) => {
+    const g = group(a.c.headroom) - group(b.c.headroom);
+    if (g) return g;
+    const ha = a.c.headroom ?? 0;
+    const hb = b.c.headroom ?? 0;
+    if (group(a.c.headroom) === 2) {
+      return hb - ha || a.rank - b.rank || a.order - b.order;
+    }
+    return sign * (a.rank - b.rank) || hb - ha || a.order - b.order;
+  })[0];
+  const nameOf = (c: PickCandidate) => planShortName(c.plan) ?? c.label;
+  const name = nameOf(picked.c);
+  if (picked === ideal) {
+    return {
+      id: picked.c.id,
+      chip: `${name} · ${role}`,
+      reason: `Auto picked ${name} as the ${role}.`,
+    };
+  }
+  const idealName = nameOf(ideal.c);
+  const h = ideal.c.headroom;
+  if (h === null) {
+    return {
+      id: picked.c.id,
+      chip: `${name} · ${idealName} usage unknown`,
+      reason: `Auto picked ${name}: ${idealName} usage is unknown.`,
+    };
+  }
+  const pct = Math.round(h);
+  return {
+    id: picked.c.id,
+    chip: `${name} · ${idealName} at ${pct}%`,
+    reason: `Auto picked ${name}: ${idealName} has ${pct}% left.`,
+  };
 }

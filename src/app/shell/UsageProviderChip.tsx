@@ -32,9 +32,15 @@ import {
   type ProviderSignInState,
 } from "../../features/sessions/ui/ProviderSignInPanel";
 import {
+  supportsAccountProfiles,
   supportsProviderAccounts,
   type ProviderAccount,
+  type ProviderAccountProvider,
 } from "../../features/providers/model/providerAccounts";
+import {
+  setAutoAccount,
+  useAutoAccount,
+} from "../../features/providers/model/autoAccount";
 import {
   accountStatus,
   accountUsageKey,
@@ -320,6 +326,7 @@ export function UsageProviderChip({
         >
           {accountView === "accounts" ? (
             <ProviderAccountPicker
+              provider={accountProvider}
               providerLabel={providerLabel}
               accounts={accounts}
               identities={identities}
@@ -523,6 +530,7 @@ function AccountSwitchRow({
 }
 
 function ProviderAccountPicker({
+  provider,
   providerLabel,
   accounts,
   identities,
@@ -534,6 +542,7 @@ function ProviderAccountPicker({
   onManage,
   onSelect,
 }: {
+  provider?: ProviderAccountProvider;
   providerLabel: string;
   accounts: ProviderAccount[];
   identities: Record<string, ProviderAccountIdentity | null>;
@@ -562,6 +571,9 @@ function ProviderAccountPicker({
       <p className="mt-1 px-1 text-[10px] leading-4 text-content/40">
         Each conversation stays pinned to the account that started it.
       </p>
+      {provider && supportsAccountProfiles(provider) && accounts.length > 1 ? (
+        <AutoAccountRow provider={provider} />
+      ) : null}
       <div
         className="mt-2 flex flex-col gap-1"
         role="group"
@@ -662,6 +674,41 @@ function ProviderAccountPicker({
         </button>
       ) : null}
     </div>
+  );
+}
+
+/** Slot 6: new chats take the best plan with room (leads) when on. */
+function AutoAccountRow({ provider }: { provider: ProviderAccountProvider })
+{
+  const auto = useAutoAccount(provider);
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={auto}
+      data-account-auto={auto ? "on" : "off"}
+      className="mt-2 flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] text-content/70 hover:bg-content/[0.07] hover:text-content"
+      onClick={() => setAutoAccount(provider, !auto)}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block">Auto</span>
+        <span className="block text-[10px] text-content/40">
+          New chats start on the best plan with room.
+        </span>
+      </span>
+      <span
+        aria-hidden
+        className={`relative h-4 w-7 shrink-0 rounded-full transition-colors ${
+          auto ? "bg-accent" : "bg-content/20"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 size-3 rounded-full bg-white transition-[left] ${
+            auto ? "left-3.5" : "left-0.5"
+          }`}
+        />
+      </span>
+    </button>
   );
 }
 

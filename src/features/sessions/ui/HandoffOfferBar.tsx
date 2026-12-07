@@ -1,0 +1,89 @@
+import { CornerDownRight, MessageMultiple } from "../../../shared/ui/icons";
+import type { HandoffOffer } from "../model/freshHandoff";
+
+const BUTTON =
+  "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-content/10 hover:text-content disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent";
+
+/** "Hand off" / "Hand off to <target>" / "Writing brief…" while preparing. */
+export function handOffLabel(target?: string, preparing?: boolean): string {
+  if (preparing) return "Writing brief…";
+  return target ? `Hand off to ${target}` : "Hand off";
+}
+
+/** The "Hand off" button, shared by the long-thread bar and the limit notice. */
+export function HandOffButton({
+  target,
+  preparing,
+  onHandOff,
+}: {
+  target?: string;
+  preparing?: boolean;
+  onHandOff: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      title="Continue this work in a fresh session from a short brief"
+      onClick={onHandOff}
+      disabled={preparing}
+      aria-busy={preparing ? true : undefined}
+      className={BUTTON}
+      data-handoff-start
+    >
+      <CornerDownRight className="size-3.5" />
+      <span className="max-w-48 truncate">
+        {handOffLabel(target, preparing)}
+      </span>
+    </button>
+  );
+}
+
+/** Composer-top strip offering a fresh session once a thread grows long. */
+export function HandoffOfferBar({
+  offer,
+  target,
+  preparing,
+  onHandOff,
+  onDismiss,
+}: {
+  offer: HandoffOffer;
+  target?: string;
+  preparing?: boolean;
+  onHandOff: () => void;
+  onDismiss?: () => void;
+}) {
+  if (offer.reason !== "long") return null;
+  const k = Math.round(offer.contextUsed / 1000);
+  return (
+    <div
+      className="px-2 text-content/55"
+      data-handoff-offer="long"
+      role="status"
+    >
+      <div className="relative z-0 flex h-8 items-center gap-2 rounded-t-[10px] border border-b-0 border-content/10 bg-content/5 px-2 text-[12px]">
+        <MessageMultiple className="size-3.5 shrink-0 text-content/55" />
+        <span className="shrink-0 text-content/85">
+          {`Long thread · ${k}K context`}
+        </span>
+        <span className="min-w-0 flex-1 truncate">
+          A fresh session keeps answers sharp.
+        </span>
+        <HandOffButton
+          target={target}
+          preparing={preparing}
+          onHandOff={onHandOff}
+        />
+        {onDismiss ? (
+          <button
+            type="button"
+            onClick={onDismiss}
+            className={BUTTON}
+            data-handoff-dismiss
+          >
+            Not now
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
