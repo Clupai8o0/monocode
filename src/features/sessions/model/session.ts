@@ -296,6 +296,17 @@ export type UsageLimit = {
   resumeAtReset?: boolean;
 };
 
+/** Slot 6: one end of a handoff between two sessions. */
+export type HandedOffLink = {
+  sessionId: string;
+  /** The other session's title when the handoff happened. */
+  title: string;
+  /** Why the work moved: a usage limit, or a long thread past the context mark. */
+  reason: "limit" | "long";
+  /** Epoch ms. */
+  at: number;
+};
+
 /** Provider/model provenance captured when a user turn is submitted. */
 export type TurnModel = {
   harness: HarnessId;
@@ -536,6 +547,14 @@ export type Session = {
   providerAccountId?: string;
   /** Context-window level reported by the harness. Absent until it reports. */
   context?: ContextUsage;
+  /** Slot 6: this chat's work moved to a fresh session. */
+  handedOffTo?: HandedOffLink;
+  /** Slot 6: this chat continues work handed over from another session. */
+  handedOffFrom?: HandedOffLink;
+  /** Slot 6: context level (tokens) at which the user said "Not now" to Hand off. */
+  handoffDismissedAt?: number;
+  /** Slot 6: why Auto picked this chat's account, for the account chip. */
+  accountPick?: { chip: string; reason: string };
   /**
    * Composer switched providers, but the previous child is still live.
    * Handoff runs on the next send, not on picker change.
