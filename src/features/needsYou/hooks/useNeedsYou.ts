@@ -100,15 +100,16 @@ function nextReset(
 
 /**
  * Whether a failure or limit is news: its turn ended within the last minute.
- * No runtime (restored at launch) or no ending while idle: old news, no
- * banner. No ending while a turn is still in flight: not known yet.
+ * No runtime (restored at launch) or no ending: old news, no banner. A turn
+ * still in flight: not known yet.
  */
 function freshEnding(sessionId: string, now: number): boolean | undefined {
   const snapshot = runtimeFor(sessionId)?.snapshot();
   if (!snapshot) return false;
+  // lastEnding is still the previous turn's until this one ends.
+  if (BUSY_PHASES.has(snapshot.phase)) return undefined;
   const ending = snapshot.lastEnding;
-  if (!ending) return BUSY_PHASES.has(snapshot.phase) ? undefined : false;
-  return now - ending.at < FRESH_ENDING_MS;
+  return ending !== undefined && now - ending.at < FRESH_ENDING_MS;
 }
 
 function failureMessage(sessionId: string): string | undefined {

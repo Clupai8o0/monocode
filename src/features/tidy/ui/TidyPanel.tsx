@@ -127,10 +127,9 @@ export function TidyPanelContent({
       } else {
         // Keep Undo for the ones still archived, so it can be tried again.
         setResult({
-          text: `Could not restore ${failed.size}.`,
+          text: `Could not restore ${failed.size}. Try Undo again.`,
           archived: [...failed],
         });
-        setError("Some could not be restored. Try Undo again.");
       }
     } catch {
       setError("Could not restore them. They are in the Archived filter.");
