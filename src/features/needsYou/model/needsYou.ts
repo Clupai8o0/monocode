@@ -23,6 +23,10 @@ export const NEEDS_KINDS = [
 ] as const;
 export type NeedsKind = (typeof NEEDS_KINDS)[number];
 
+export function moreUrgent(a: NeedsKind, b: NeedsKind): boolean {
+  return NEEDS_KINDS.indexOf(a) < NEEDS_KINDS.indexOf(b);
+}
+
 /** Kinds that alert again once after `NEEDS_AGAIN_MS` unanswered. */
 export const REALERT_KINDS: ReadonlySet<NeedsKind> = new Set([
   "approval",
@@ -81,7 +85,9 @@ export type NeedsItem = {
    * - approval: `<sessionId>|approval|<requestId>`
    * - question: `<sessionId>|question|<requestId>`
    * - failed:   `failureKey(...)`
-   * - limit:    `<sessionId>|limit|<failed lastEnding.at or 0>` (not the reset time, which often arrives later)
+   * - limit:    `<sessionId>|limit` (one key for the whole limit: the session's
+   *             usageLimit, the failed ending and the reset time arrive at
+   *             different moments and must not re-light it)
    * - held:     `<sessionId>|held|<holdReason or "paused">`
    */
   key: string;
@@ -141,13 +147,9 @@ export function needsItems(input: NeedsInput): NeedsItem[] {
         (ul?.resetsAt !== undefined && now >= ul.resetsAt) ||
         (failed?.resetsAt !== undefined && now >= failed.resetsAt);
       if (!ul?.resumeAtReset && !expired) {
-        // Not keyed on resetsAt: the reset time often arrives after the limit
-        // itself, and that must not clear and re-light the same limit.
-        const ending = rt?.lastEnding;
-        add(
-          "limit",
-          `${id}|limit|${ending?.status === "failed" ? ending.at : 0}`,
-        );
+        // One key per limit: usageLimit, the failed ending and the reset time
+        // arrive separately, and none of them may clear and re-light it.
+        add("limit", `${id}|limit`);
       }
     }
     if (rt && failed && (failed.kind === "start" || failed.kind === "crash")) {
@@ -330,6 +332,51 @@ export function dueAgain(
     if (now - (firstSeen.get(it.key) as number) >= delay) {
       alerted.add(it.key);
       due.push(it);
+    }
+  }
+  return due;
+}
+
+/**
+ * Which cases get a banner now. One banner per case, and one at a time per
+ * session: a second case waits until the session's bannered case clears,
+ * then gets its own. `decided` is kept by the caller across updates (true =
+ * bannered, false = skipped because `worthBanner` said no); this updates it.
+ * `worthBanner` may answer `undefined` (not known yet, e.g. the turn is still
+ * ending): the case stays undecided and is asked again next time.
+ * Items come most urgent first, so a waiting case is picked in that order.
+ */
+export function bannersDue(
+  items: readonly NeedsItem[],
+  cleared: readonly NeedsItem[],
+  decided: Map<string, boolean>,
+  worthBanner: (item: NeedsItem) => boolean | undefined,
+): NeedsItem[] {
+  for (const item of cleared) {
+    decided.delete(item.key);
+  }
+  const covered = new Set<string>();
+  for (const item of items) {
+    if (decided.get(item.key)) {
+      covered.add(item.sessionId);
+    }
+  }
+  const due: NeedsItem[] = [];
+  for (const item of items) {
+    if (!BANNER_KINDS.has(item.kind) || decided.has(item.key)) {
+      continue;
+    }
+    if (covered.has(item.sessionId)) {
+      continue;
+    }
+    const worth = worthBanner(item);
+    if (worth === undefined) {
+      continue;
+    }
+    decided.set(item.key, worth);
+    if (worth) {
+      covered.add(item.sessionId);
+      due.push(item);
     }
   }
   return due;

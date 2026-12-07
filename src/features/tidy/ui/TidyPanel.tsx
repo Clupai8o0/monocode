@@ -33,7 +33,8 @@ type Props = {
   rows: readonly TidyRow[];
   now: number;
   onArchive: (ids: string[]) => Promise<{ archived: string[]; kept: number }>;
-  onUndo: (ids: string[]) => Promise<void>;
+  /** Resolves with the ids that could not be restored. */
+  onUndo: (ids: string[]) => Promise<string[]>;
   onOpen: (id: string) => void;
   onClose: () => void;
 };
@@ -64,9 +65,10 @@ export function TidyPanelContent({
   const count = (filter: CleanupFilter) =>
     listed.filter((row) => inFilter(row, filter)).length;
 
-  const [filter, setFilter] = useState<CleanupFilter>(() =>
-    firstFilledFilter(count),
-  );
+  // Follows the first filled filter until the user picks one: close lines
+  // are still being read when the panel opens.
+  const [chosen, setChosen] = useState<CleanupFilter | null>(null);
+  const filter = chosen ?? firstFilledFilter(count);
   // Only the user's own ticks; everything else follows `tickedByDefault`, so a
   // row that finishes reading its close line picks up its default.
   const [ticks, setTicks] = useState<ReadonlyMap<string, boolean>>(
@@ -83,7 +85,7 @@ export function TidyPanelContent({
   const tickedIds = shown.filter(isTicked).map((row) => row.id);
 
   const chooseFilter = (next: CleanupFilter) => {
-    setFilter(next);
+    setChosen(next);
     setTicks(new Map());
   };
 
@@ -117,10 +119,19 @@ export function TidyPanelContent({
     setBusy("undo");
     setError(null);
     try {
-      await onUndo(result.archived);
-      const back = new Set(result.archived);
+      const failed = new Set(await onUndo(result.archived));
+      const back = new Set(result.archived.filter((id) => !failed.has(id)));
       setRemoved((prev) => new Set([...prev].filter((id) => !back.has(id))));
-      setResult(null);
+      if (failed.size === 0) {
+        setResult(null);
+      } else {
+        // Keep Undo for the ones still archived, so it can be tried again.
+        setResult({
+          text: `Could not restore ${failed.size}.`,
+          archived: [...failed],
+        });
+        setError("Some could not be restored. Try Undo again.");
+      }
     } catch {
       setError("Could not restore them. They are in the Archived filter.");
     } finally {

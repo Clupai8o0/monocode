@@ -1,0 +1,213 @@
+{
+  "name": "tidy",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply close=\"Safe to close: nothing left to do.\"]] tidy-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: tidy-one",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply close=\"Safe to close, handover ready: .claude/handoff.md\"]] tidy-two"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: tidy-two",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] tidy-three"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: tidy-three",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-close-badge=\"safe\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-close-badge=\"handover\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-close-badges"
+    },
+    {
+      "do": "measure",
+      "name": "tidy-open",
+      "selector": "[data-tidy-panel]",
+      "timeout": 2000,
+      "action": {
+        "do": "click",
+        "selector": "[data-tidy-button]"
+      }
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tidy-button][data-tidy-ready=\"2\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tidy-filter=\"safe\"][aria-selected=\"true\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-tidy-safe"
+    },
+    {
+      "do": "click",
+      "selector": "[data-tidy-row] input[type=\"checkbox\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Archive 1",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "[data-tidy-archive]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tidy-undo]",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-archived"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tidy-button][data-tidy-ready=\"1\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-tidy-undo]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-tidy-undo]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-tidy-button][data-tidy-ready=\"2\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-undone"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-tidy-panel]",
+      "timeout": 2000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

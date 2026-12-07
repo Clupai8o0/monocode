@@ -37,7 +37,7 @@ function visibleTexts(root: ParentNode): Map<Element, string> {
 }
 
 export function isVisible(el: Element): boolean {
-  if (!(el instanceof HTMLElement)) return false;
+  if (!(el instanceof HTMLElement || el instanceof SVGElement)) return false;
   if (el.closest("[hidden]")) return false;
   const style = getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") return false;

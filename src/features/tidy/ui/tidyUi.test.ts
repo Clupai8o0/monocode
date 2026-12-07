@@ -79,7 +79,7 @@ function panel(rows: TidyRow[]) {
       rows,
       now: NOW,
       onArchive: vi.fn(),
-      onUndo: vi.fn(),
+      onUndo: vi.fn(async () => []),
       onOpen: vi.fn(),
       onClose: vi.fn(),
     }),

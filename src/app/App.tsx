@@ -2451,7 +2451,7 @@ function Workspace({
     [sessions],
   );
   // Slot 5: the one needs-you state (rows, tabs, title, Dock, banners).
-  const needs = useNeedsYou(sessions, activeSessionId);
+  const needs = useNeedsYou(sessions, activeSessionId, inspectedWorkerId);
   const [smokeLedgerOn] = useState(needsSmokeLedgerOn);
   const nextApprovalSessionIds = useMemo(() => {
     const ids = new Set<string>();

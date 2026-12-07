@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   NeedsLedger,
+  bannersDue,
   dueAgain,
   failureKey,
   needsBySession,
@@ -10,6 +11,7 @@ import {
   titleWithNeeds,
   type NeedsInput,
   type NeedsItem,
+  type NeedsKind,
   type NeedsSession,
   type RuntimeView,
 } from "./needsYou";
@@ -97,15 +99,16 @@ describe("needsItems", () => {
   describe("limit", () => {
     it("lights from usageLimit", () => {
       const items = run([sess({ usageLimit: { resetsAt: 5000 } })]);
-      expect(items.map((i) => i.key)).toEqual(["s1|limit|0"]);
-      expect(run([sess({ usageLimit: {} })])[0].key).toBe("s1|limit|0");
+      expect(items.map((i) => i.key)).toEqual(["s1|limit"]);
+      expect(run([sess({ usageLimit: {} })])[0].key).toBe("s1|limit");
     });
-    it("keeps its key when the reset time arrives later", () => {
+    it("keeps its key as usageLimit, the ending and the reset time arrive", () => {
       const r = rt({
         phase: "failed",
         failure: { kind: "limit" },
         lastEnding: { status: "failed", at: 42, kind: "limit" },
       });
+      const first = run([sess({ usageLimit: {} })], {}, { now: 1 })[0].key;
       const before = run([sess({ usageLimit: {} })], { s1: r }, { now: 1 })[0]
         .key;
       const after = run(
@@ -113,8 +116,9 @@ describe("needsItems", () => {
         { s1: { ...r, failure: { kind: "limit", resetsAt: 9000 } } },
         { now: 1 },
       )[0].key;
-      expect(before).toBe("s1|limit|42");
-      expect(after).toBe(before);
+      expect(first).toBe("s1|limit");
+      expect(before).toBe(first);
+      expect(after).toBe(first);
     });
     it("is suppressed by resumeAtReset", () => {
       expect(run([sess({ usageLimit: { resumeAtReset: true } })])).toEqual([]);
@@ -129,7 +133,7 @@ describe("needsItems", () => {
         phase: "failed",
         failure: { kind: "limit", resetsAt: 2000 },
       });
-      expect(run([sess()], { s1: r }, { now: 1999 })[0].key).toBe("s1|limit|0");
+      expect(run([sess()], { s1: r }, { now: 1999 })[0].key).toBe("s1|limit");
       expect(run([sess()], { s1: r }, { now: 2000 })).toEqual([]);
     });
     it("runtime failure kind limit is limit, not failed", () => {
@@ -229,8 +233,9 @@ describe("needsItems", () => {
             lastEnding: { status: "failed", at, kind: "limit" },
           }),
         })[0].key;
+      // A limit stays one case until it clears, even if a retry hits it again.
       expect(l(5000)).toBe(l(5000));
-      expect(l(5000)).not.toBe(l(6000));
+      expect(l(5000)).toBe(l(6000));
     });
   });
 });
@@ -349,3 +354,69 @@ describe("dueAgain", () => {
     expect(dueAgain([a, q], seen, alerted, 101, delay)).toEqual([a]);
   });
 });
+
+describe("bannersDue", () => {
+  const item = (
+    sessionId: string,
+    kind: NeedsKind,
+    n: number,
+  ): NeedsItem => ({
+    key: `${sessionId}|${kind}|${n}`,
+    sessionId,
+    projectPath: "/p",
+    kind,
+    requestId: n,
+  });
+  const yes = () => true;
+
+  it("banners each case once", () => {
+    const decided = new Map<string, boolean>();
+    const a = item("s1", "approval", 1);
+    expect(bannersDue([a], [], decided, yes)).toEqual([a]);
+    expect(bannersDue([a], [], decided, yes)).toEqual([]);
+  });
+
+  it("holds a session's second case until the first clears", () => {
+    const decided = new Map<string, boolean>();
+    const a = item("s1", "approval", 1);
+    const b = item("s1", "approval", 2);
+    const other = item("s2", "question", 3);
+    expect(bannersDue([a, b, other], [], decided, yes)).toEqual([a, other]);
+    // An unrelated update while the first still stands: still held.
+    expect(bannersDue([a, b, other], [], decided, yes)).toEqual([]);
+    expect(bannersDue([b, other], [a], decided, yes)).toEqual([b]);
+  });
+
+  it("a skipped case does not hold the session's others", () => {
+    const decided = new Map<string, boolean>();
+    const stale = item("s1", "failed", 1);
+    const ask = item("s1", "approval", 2);
+    expect(
+      bannersDue([stale, ask], [], decided, (i) => i.kind !== "failed"),
+    ).toEqual([ask]);
+    expect(decided.get(stale.key)).toBe(false);
+  });
+
+  it("asks again while the answer is not known yet", () => {
+    const decided = new Map<string, boolean>();
+    const l = item("s1", "limit", 0);
+    expect(bannersDue([l], [], decided, () => undefined)).toEqual([]);
+    expect(decided.has(l.key)).toBe(false);
+    expect(bannersDue([l], [], decided, yes)).toEqual([l]);
+  });
+
+  it("never banners held", () => {
+    expect(bannersDue([item("s1", "held", 1)], [], new Map(), yes)).toEqual(
+      [],
+    );
+  });
+
+  it("a case that clears and comes back is bannered again", () => {
+    const decided = new Map<string, boolean>();
+    const l = item("s1", "limit", 0);
+    expect(bannersDue([l], [], decided, yes)).toEqual([l]);
+    expect(bannersDue([], [l], decided, yes)).toEqual([]);
+    expect(bannersDue([l], [], decided, yes)).toEqual([l]);
+  });
+});
+

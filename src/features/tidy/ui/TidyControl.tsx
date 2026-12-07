@@ -110,12 +110,26 @@ export const TidyControl = memo(function TidyControl({
     open: openSessionIds.has(row.id),
   }));
 
+  // Read again before each archive: a session can start working, need the
+  // user or be opened while earlier ones are being archived.
+  const guard = useRef({ busySessionIds, needsSessionIds, activeSessionId });
+  guard.current = { busySessionIds, needsSessionIds, activeSessionId };
+  const inUse = (id: string) => {
+    const now = guard.current;
+    return (
+      now.activeSessionId === id ||
+      now.busySessionIds.has(id) ||
+      now.needsSessionIds.has(id)
+    );
+  };
+
   // Summaries of what this panel archived, so Undo can put the rows back.
   const archivedRows = useRef(new Map<string, SessionSummary>());
   const onArchiveIds = async (ids: string[]) => {
     const byId = new Map(latest.current.map((row) => [row.id, row]));
     const archived: string[] = [];
     for (const id of ids) {
+      if (inUse(id)) continue;
       if (!(await onArchive(id, true))) break;
       archived.push(id);
       const row = byId.get(id);
@@ -124,15 +138,21 @@ export const TidyControl = memo(function TidyControl({
     forgetCleanupRows(archived);
     return { archived, kept: ids.length - archived.length };
   };
+  /** Returns the ids that could not be restored. */
   const onUndo = async (ids: string[]) => {
     const restored: SessionSummary[] = [];
+    const failed: string[] = [];
     for (const id of ids) {
-      if (!(await onArchive(id, false))) continue;
+      if (!(await onArchive(id, false))) {
+        failed.push(id);
+        continue;
+      }
       const row = archivedRows.current.get(id);
       archivedRows.current.delete(id);
       if (row) restored.push({ ...row, archived: false });
     }
     restoreCleanupRows(restored);
+    return failed;
   };
 
   return (

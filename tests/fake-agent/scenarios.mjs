@@ -143,6 +143,8 @@ function parseScenario(text) {
     // ask=always: request approval even in full access, like a real
     // agent asking for an explicit escalation.
     askAlways: options.ask === "always",
+    // reply close="...": ends the reply on that line (a session's close line).
+    close: options.close,
     explicit: !!match,
   };
 }
@@ -400,7 +402,9 @@ export async function play(scenario, driver) {
     await driver.say(`Background job started. ${driver.describe()}\n`, 0);
   } else {
     await driver.say(
-      `**Fake reply**\n\n${driver.describe()}\n\nYou said: ${cleanPrompt(driver.prompt)}\n`,
+      `**Fake reply**\n\n${driver.describe()}\n\nYou said: ${cleanPrompt(driver.prompt)}\n${
+        scenario.close ? `\n${scenario.close}\n` : ""
+      }`,
     );
   }
   return "completed";

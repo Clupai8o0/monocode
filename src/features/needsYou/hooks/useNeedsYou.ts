@@ -13,10 +13,12 @@ import {
   subscribeWindowFocused,
 } from "../../notifications/model/notifications";
 import { runtimeFor } from "../../sessions/runtime/appRuntimes";
+import { BUSY_PHASES } from "../../sessions/runtime/runtimeTypes";
 import type { Session } from "../../sessions/model/session";
 import { powerTimer } from "../../power/model/powerTimers";
 import {
-  BANNER_KINDS,
+  bannersDue,
+  moreUrgent,
   dueAgain,
   NEEDS_AGAIN_MS,
   NeedsLedger,
@@ -96,9 +98,17 @@ function nextReset(
   return next;
 }
 
-function freshEnding(sessionId: string, now: number): boolean {
-  const ending = runtimeFor(sessionId)?.snapshot().lastEnding;
-  return !ending || now - ending.at < FRESH_ENDING_MS;
+/**
+ * Whether a failure or limit is news: its turn ended within the last minute.
+ * No runtime (restored at launch) or no ending while idle: old news, no
+ * banner. No ending while a turn is still in flight: not known yet.
+ */
+function freshEnding(sessionId: string, now: number): boolean | undefined {
+  const snapshot = runtimeFor(sessionId)?.snapshot();
+  if (!snapshot) return false;
+  const ending = snapshot.lastEnding;
+  if (!ending) return BUSY_PHASES.has(snapshot.phase) ? undefined : false;
+  return now - ending.at < FRESH_ENDING_MS;
 }
 
 function failureMessage(sessionId: string): string | undefined {
@@ -114,6 +124,8 @@ function failureMessage(sessionId: string): string | undefined {
 export function useNeedsYou(
   sessions: readonly Session[],
   activeSessionId: string | undefined,
+  /** The worker open in the active lead's agents panel, if any. */
+  inspectedWorkerId?: string | null,
 ): NeedsYouState {
   const runtimes = useSyncExternalStore(subscribeRuntimeViews, runtimeViews);
   const seen = useSyncExternalStore(subscribeSeenFailures, seenFailures);
@@ -143,52 +155,73 @@ export function useNeedsYou(
       Math.min(at - Date.now() + 50, 2 ** 31 - 1),
     );
     return () => clearTimeout(timer);
-  }, [sessions, runtimes]);
+    // clock: after one reset fires, schedule the next one.
+  }, [sessions, runtimes, clock]);
 
-  // Opening a failed chat (window focused) counts as seeing the failure.
+  // Opening a failed chat (window focused) counts as seeing the failure; so
+  // does a failed worker shown in the active lead's agents panel.
+  const inspectedLead = inspectedWorkerId
+    ? sessions.find((s) => s.id === inspectedWorkerId)?.orchestrationLeadId
+    : undefined;
+  const shownWorker =
+    inspectedLead && inspectedLead === activeSessionId
+      ? inspectedWorkerId
+      : undefined;
   useEffect(() => {
     if (!focused || !activeSessionId) return;
     const keys = items
       .filter(
-        (item) => item.kind === "failed" && item.sessionId === activeSessionId,
+        (item) =>
+          item.kind === "failed" &&
+          (item.sessionId === activeSessionId ||
+            item.sessionId === shownWorker),
       )
       .map((item) => item.key);
     if (keys.length > 0) markFailuresSeen(keys);
-  }, [items, activeSessionId, focused]);
+  }, [items, activeSessionId, shownWorker, focused]);
 
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const activeRef = useRef(activeSessionId);
   activeRef.current = activeSessionId;
 
-  // One banner per case as it lights up; at most one per session per update.
+  // One banner per case. A session shows one at a time: a second case
+  // waits until the first clears, then gets its own banner.
   const ledgerRef = useRef<NeedsLedger | null>(null);
   ledgerRef.current ??= new NeedsLedger();
   const ledger = ledgerRef.current;
   const [ledgerVersion, setLedgerVersion] = useState(0);
+  /** Decided keys: true = bannered, false = skipped (stale, no request id). */
+  const announcedRef = useRef(new Map<string, boolean>());
   useEffect(() => {
     const { lit, cleared } = ledger.update(items);
-    if (lit.length === 0 && cleared.length === 0) return;
-    setLedgerVersion((version) => version + 1);
+    if (lit.length > 0 || cleared.length > 0) {
+      setLedgerVersion((version) => version + 1);
+    }
+    // Runs on runtime changes too: a case waiting for its turn to end is
+    // decided once the ending arrives.
     const now = Date.now();
-    const bannered = new Set<string>();
-    for (const item of lit) {
-      if (!BANNER_KINDS.has(item.kind) || bannered.has(item.sessionId))
-        continue;
+    const due = bannersDue(
+      items,
+      cleared,
+      announcedRef.current,
+      (item) =>
+        item.kind === "approval" || item.kind === "question"
+          ? item.requestId !== undefined
+          : freshEnding(item.sessionId, now),
+    );
+    for (const item of due) {
       const session = sessionsRef.current.find((s) => s.id === item.sessionId);
       if (!session) continue;
       const visible = item.sessionId === activeRef.current;
       if (item.kind === "approval" || item.kind === "question") {
         if (item.requestId === undefined) continue;
-        bannered.add(item.sessionId);
         void announceSessionNeeds(
           session,
           { kind: item.kind, requestId: item.requestId },
           visible,
         );
       } else if (item.kind === "failed" || item.kind === "limit") {
-        if (!freshEnding(item.sessionId, now)) continue;
-        bannered.add(item.sessionId);
         void announceSessionNeeds(
           session,
           { kind: item.kind, message: failureMessage(item.sessionId) },
@@ -196,7 +229,7 @@ export function useNeedsYou(
         );
       }
     }
-  }, [items, ledger]);
+  }, [items, ledger, runtimes]);
 
   // Once more after 5 minutes unanswered, unless the chat is on screen.
   const firstSeenRef = useRef(new Map<string, number>());
@@ -268,12 +301,16 @@ export function useNeedsYou(
   }, [focused]);
 
   const bySession = useMemo(() => {
-    const map = needsBySession(items);
-    // A waiting worker also lights its lead (shown in the lead's panel).
+    const own = needsBySession(items);
+    const map = new Map(own);
+    // A waiting worker also lights its lead (shown in the lead's panel), when
+    // more urgent than what the lead already shows.
     for (const session of sessions) {
-      const kind = map.get(session.id);
+      const kind = own.get(session.id);
       const lead = session.orchestrationLeadId;
-      if (kind && lead && !map.has(lead)) map.set(lead, kind);
+      if (!kind || !lead) continue;
+      const current = map.get(lead);
+      if (!current || moreUrgent(kind, current)) map.set(lead, kind);
     }
     return map;
   }, [items, sessions]);
