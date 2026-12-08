@@ -1219,14 +1219,8 @@ function ConnectedRemoteSession({
   const moved = movedTo;
   const notice = moved
     ? { text: movedMessage(moved), detail: moved.branch ? `Branch ${moved.branch}.` : undefined }
-    : restart
-    ? {
-        text: `${machine.name} host ${hostStopPhrase(restart.reason)}${
-          restart.at ? ` at ${new Date(restart.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""
-        }.`,
-        detail: pending ? "Your message will be sent again; it reaches the agent once." : undefined,
-        action: { label: "Dismiss", run: () => machineLink(machine.id).ackRestart() },
-      }
+    // Offline now outranks a restart already past; the restart notice
+    // comes back once the machine does (seen in the s7 smoke run).
     : !online && link?.error !== undefined
       ? {
           text: pending
@@ -1235,6 +1229,14 @@ function ConnectedRemoteSession({
           detail: link.error,
           ...(pending && !sending ? { action: { label: "Cancel", run: cancelWaiting } } : {}),
         }
+    : restart
+    ? {
+        text: `${machine.name} host ${hostStopPhrase(restart.reason)}${
+          restart.at ? ` at ${new Date(restart.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""
+        }.`,
+        detail: pending ? "Your message will be sent again; it reaches the agent once." : undefined,
+        action: { label: "Dismiss", run: () => machineLink(machine.id).ackRestart() },
+      }
     : pending && !sending
     ? { text: "Waiting for the host to confirm your request.", detail: error,
         action: { label: "Retry", run: () => void retryPending() } }

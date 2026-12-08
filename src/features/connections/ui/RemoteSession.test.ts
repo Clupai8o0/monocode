@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { dropMachineLinks } from "../model/machineLink";
+import { dropMachineLinks, machineLink } from "../model/machineLink";
 import { invoke } from "@tauri-apps/api/core";
 import {
   SessionPane,
@@ -1116,6 +1116,46 @@ it("sends a message written while the machine is offline exactly once when it is
   expect(transcriptItems("Written offline")).toHaveLength(1);
   expect(container.textContent).not.toContain("is offline");
 }, 12_000);
+
+it("says the machine is offline even while an earlier restart notice is up", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let bootId = "boot-a";
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string } | undefined;
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    const result = await original(command, input);
+    if (command === "remote_request" && request?.method === "environment.describe")
+      return {
+        ...(result as HostDescriptor),
+        boot: {
+          bootId,
+          startedAt: 2,
+          ...(bootId === "boot-b" ? { lastStop: { at: 1, reason: "update" } } : {}),
+        },
+      };
+    return result;
+  });
+  await render();
+  await send("First");
+
+  bootId = "boot-b";
+  machineLink(machine.id).wake("test restart");
+  await vi.waitFor(() => expect(container.textContent).toContain("restarted for an update"), { timeout: 4_000 });
+
+  offline = true;
+  await send("Written offline");
+  await vi.waitFor(() => expect(container.textContent).toContain("is offline"), { timeout: 4_000 });
+  expect(container.textContent).toContain("Your message will send when it’s back.");
+
+  offline = false;
+  await vi.waitFor(
+    () => expect(commands.filter((command) => command.type === "send")).toHaveLength(2),
+    { timeout: 4_000 },
+  );
+  await vi.waitFor(() => expect(container.textContent).not.toContain("is offline"), { timeout: 4_000 });
+}, 15_000);
 
 it("reads a session again after a host read error instead of staying stale", async () => {
   const original = vi.mocked(invoke).getMockImplementation()!;
