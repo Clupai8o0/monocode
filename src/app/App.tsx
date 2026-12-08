@@ -50,8 +50,14 @@ import {
 } from "../features/agent-app/model/operatorPolicy";
 import {
   loadOperatorPolicy,
+  runVerify as runOperatorVerify,
   subscribeOperatorPolicy,
 } from "../features/agent-app/data/operatorPolicyStore";
+import {
+  formatTaskPatch,
+  TASK_PATCH_LIMIT,
+  type PatchFile,
+} from "../features/orchestration/model/orchestrationPatch";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
 import { submitWithSettlement } from "./model/managedSubmission";
 import {
@@ -461,6 +467,8 @@ import {
   notifyReviewChanged,
   prepareSessionCheckpoint,
   sessionCheckpointCleanupSafe,
+  sessionCheckpointFileDiff,
+  sessionCheckpointStatus,
 } from "../features/sessions/model/checkpoint";
 import { notifyDirsChanged } from "../features/files/model/fileTree";
 import {
@@ -12189,6 +12197,56 @@ function Workspace({
           harness,
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),
+      verifyCommand: (run) =>
+        operatorPolicyRef.current
+          ? operatorProject(
+              operatorPolicyRef.current,
+              orchestrationProjectCwd(run),
+            ).verifyCommand
+          : undefined,
+      // Rust reads the command from the policy file; the window never sends one.
+      runVerify: (run, task, _command, signal) =>
+        runOperatorVerify(
+          orchestrationProjectCwd(run),
+          task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run),
+          crypto.randomUUID(),
+          signal,
+        ),
+      // The worker's recorded checkpoint is what integration applies, so the
+      // reviewer sees exactly that change, in a shared checkout too.
+      taskDiff: async (run, task) => {
+        const cwd =
+          task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run);
+        await flushSessionCheckpoint(task.sessionId);
+        const { files } = await sessionCheckpointStatus(task.sessionId, cwd);
+        const diffs: PatchFile[] = [];
+        let size = 0;
+        for (const file of files) {
+          if (size >= TASK_PATCH_LIMIT) break;
+          const diff = await sessionCheckpointFileDiff(
+            task.sessionId,
+            cwd,
+            file.relative,
+          );
+          diffs.push(diff);
+          size += diff.original.length + diff.current.length;
+        }
+        return {
+          diff: formatTaskPatch(diffs),
+          files: files.map((file) => file.relative),
+        };
+      },
+      runReview: (run, task, reviewer, prompt, signal) =>
+        runHarnessTextPrompt({
+          harness: reviewer.harness,
+          cwd: task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run),
+          model: reviewer.model,
+          prompt,
+          intent: "plan",
+          ephemeral: true,
+          signal,
+          timeoutMs: 10 * 60_000,
+        }),
       createWorker: async (run, task) => {
         const projectCwd = orchestrationProjectCwd(run);
         const leadCheckoutCwd = orchestrationCheckoutCwd(run);

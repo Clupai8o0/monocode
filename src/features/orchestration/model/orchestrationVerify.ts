@@ -1,6 +1,10 @@
 import type { ControlOutcome, OrchestrationHost } from "./orchestration";
 import type { OrchestrationRun, OrchestrationTask } from "./orchestrationState";
 import { pickReviewer, reviewPrompt } from "./orchestrationReview";
+import type { HarnessId } from "../../sessions/model/session";
+
+/** Reviewers must not change files: Claude and Codex take the plan intent; the others refuse every tool permission. */
+const READ_ONLY_REVIEWERS: ReadonlySet<HarnessId> = new Set<HarnessId>(["claude", "codex", "cursor", "grok", "devin"]);
 
 export type VerifyOutcome = { exitCode: number | null; output: string; timedOut: boolean; ms: number };
 type Results = Pick<OrchestrationTask, "verify" | "review">;
@@ -50,7 +54,7 @@ export async function checkCompletedTask(
     }
   }
   if (host.runReview || host.taskDiff) {
-    const choices = host.choices().filter((choice) => run.allowedHarnesses.includes(choice.harness)).map((choice) => ({
+    const choices = host.choices().filter((choice) => READ_ONLY_REVIEWERS.has(choice.harness) && run.allowedHarnesses.includes(choice.harness)).map((choice) => ({
       ...choice,
       models: choice.models.filter((model) => !run.allowedModels || run.allowedModels.some((allowed) => allowed.harness === choice.harness && allowed.model === model.id)),
     }));
