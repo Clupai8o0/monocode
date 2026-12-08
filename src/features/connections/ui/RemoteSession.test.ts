@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { dropMachineLinks, machineLink } from "../model/machineLink";
 import { invoke } from "@tauri-apps/api/core";
 import {
   SessionPane,
@@ -14,6 +15,7 @@ import { preloadRemoteSession } from "./RemoteSession";
 import { rememberRemoteSession, remoteSessionFor } from "../model/connections";
 import "../model/remoteCommands";
 import type {
+  HostAccount,
   HostCommand,
   HostDescriptor,
   HostModelCatalog,
@@ -258,6 +260,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  dropMachineLinks();
   container.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
@@ -600,6 +603,26 @@ it("keeps a new session on its selected remote provider", async () => {
     harness: "cursor",
     model: cursor.id,
   });
+});
+
+it("never starts a new chat on a harness the host does not offer", async () => {
+  // The host's model list failed, so the tab's Cursor draft is never swapped
+  // for a host harness (the s7 smoke run sent Cursor to a codex/claude host).
+  // Claude only: the module's catalog cache may still hold earlier tests' models.
+  providers = ["claude"];
+  catalog = new Error("models.list timed out");
+  await render({ ...shell(), harness: "cursor", model: cursor.id, modelSettings: {} });
+  await send("Run on the host");
+  expect(commands.filter((command) => command.type === "create")).toEqual([]);
+});
+
+it("starts on the next host harness when the first has no models", async () => {
+  const sonnet: AgentModel = { id: "claude:sonnet-test", harness: "claude", name: "Sonnet Test", nativeId: "sonnet-test", settings: [] };
+  providers = ["codex", "claude"];
+  catalog = { models: { claude: [sonnet] }, errors: { codex: "Codex probe exited" } };
+  await render({ ...shell(), harness: "cursor", model: cursor.id, modelSettings: {} });
+  await send("Run on the host");
+  expect(commands[0]).toMatchObject({ type: "create", harness: "claude", model: sonnet.id });
 });
 
 it("drops settings from the tab that the host's model does not offer", async () => {
@@ -1062,6 +1085,184 @@ it.each([false, true])("retries a lost create response without duplicating the f
   expect(transcriptItems("Keep this first message")).toHaveLength(1);
 });
 
+it("sends a message written while the machine is offline exactly once when it is back", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  expect(commands.map((command) => command.type)).toEqual(["create", "send"]);
+
+  offline = true;
+  await send("Written offline");
+  await vi.waitFor(() => expect(container.textContent).toContain("is offline"), { timeout: 4_000 });
+  expect(container.textContent).toContain("Your message will send when it’s back.");
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(1);
+
+  offline = false;
+  await vi.waitFor(
+    () => expect(commands.filter((command) => command.type === "send")).toHaveLength(2),
+    { timeout: 4_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await settle();
+  const sends = commands.filter((command) => command.type === "send");
+  expect(sends).toHaveLength(2);
+  expect(sends[1]).toMatchObject({ text: "Written offline", sessionId: "host-session" });
+  expect(transcriptItems("Written offline")).toHaveLength(1);
+  expect(container.textContent).not.toContain("is offline");
+}, 12_000);
+
+it("says the machine is offline even while an earlier restart notice is up", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let bootId = "boot-a";
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string } | undefined;
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    const result = await original(command, input);
+    if (command === "remote_request" && request?.method === "environment.describe")
+      return {
+        ...(result as HostDescriptor),
+        boot: {
+          bootId,
+          startedAt: 2,
+          ...(bootId === "boot-b" ? { lastStop: { at: 1, reason: "update" } } : {}),
+        },
+      };
+    return result;
+  });
+  await render();
+  await send("First");
+
+  bootId = "boot-b";
+  machineLink(machine.id).wake("test restart");
+  await vi.waitFor(() => expect(container.textContent).toContain("restarted for an update"), { timeout: 4_000 });
+
+  offline = true;
+  await send("Written offline");
+  await vi.waitFor(() => expect(container.textContent).toContain("is offline"), { timeout: 4_000 });
+  expect(container.textContent).toContain("Your message will send when it’s back.");
+
+  offline = false;
+  await vi.waitFor(
+    () => expect(commands.filter((command) => command.type === "send")).toHaveLength(2),
+    { timeout: 4_000 },
+  );
+  await vi.waitFor(() => expect(container.textContent).not.toContain("is offline"), { timeout: 4_000 });
+}, 15_000);
+
+it("reads a session again after a host read error instead of staying stale", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let failReads = 0;
+  // A host with sessions.watch: changes are reported once, never polled.
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as
+      | { method?: string; params?: { known?: Record<string, number> } }
+      | undefined;
+    if (request?.method === "environment.describe") {
+      const described = (await original(command, input)) as { capabilities: string[] };
+      return { ...described, capabilities: [...described.capabilities, "sessions.watch"] };
+    }
+    if (request?.method === "sessions.watch") {
+      const known = request.params?.known ?? {};
+      const changed = host && known[host.session.id] !== undefined && known[host.session.id] !== host.revision
+        ? [{ id: host.session.id, revision: host.revision }]
+        : [];
+      if (!changed.length) await new Promise((resolve) => setTimeout(resolve, 50));
+      return { bootId: "boot", listRevision: 1, changed, timedOut: !changed.length };
+    }
+    if (failReads > 0 && request?.method === "sessions.sync") {
+      failReads -= 1;
+      throw new Error("Session transfer expired");
+    }
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  failReads = 1;
+  host = {
+    ...host!,
+    revision: host!.revision + 1,
+    session: {
+      ...host!.session,
+      blocks: [...host!.session.blocks, { id: "later", role: "assistant", text: "Arrived later" }],
+    },
+  };
+  await vi.waitFor(() => expect(failReads).toBe(0), { timeout: 6_000 });
+  await vi.waitFor(() => expect(container.textContent).toContain("Arrived later"), { timeout: 6_000 });
+}, 15_000);
+
+it("sends again once when a send was lost but the machine stayed reachable", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let dropNext = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string; params?: HostCommand } | undefined;
+    if (dropNext && request?.method === "commands.dispatch" && request.params?.type === "send") {
+      dropNext = false;
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    }
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  dropNext = true;
+  await send("Blip");
+  await vi.waitFor(
+    () => expect(commands.filter((command) => command.type === "send")).toHaveLength(2),
+    { timeout: 4_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await settle();
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(2);
+  expect(transcriptItems("Blip")).toHaveLength(1);
+}, 10_000);
+
+it("drops a message waiting offline when it is cancelled", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  offline = true;
+  await send("Never mind");
+  await vi.waitFor(() => expect(container.textContent).toContain("Waiting to send"), { timeout: 4_000 });
+  const cancel = [...container.querySelectorAll("button")].find((button) => button.textContent === "Cancel")!;
+  expect(cancel.disabled).toBe(false);
+  await act(async () => cancel.click());
+  expect(container.textContent).not.toContain("Waiting to send");
+  offline = false;
+  await vi.waitFor(() => expect(container.textContent).not.toContain("is offline"), { timeout: 4_000 });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await settle();
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(1);
+}, 12_000);
+
+it("says where a moved session went and takes no more turns", async () => {
+  await render();
+  await send("First");
+  host = {
+    ...host!,
+    revision: host!.revision + 1,
+    movedTo: { machine: "Mac", machineId: "local", sessionId: "local-1", branch: "feat/x", at: 1 },
+  };
+  await vi.waitFor(
+    () => expect(container.textContent).toContain("This session moved to Mac. Continue there."),
+    { timeout: 4_000 },
+  );
+  await send("Still here?");
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(1);
+});
+
 it("ignores a late create response after its tab has switched conversations", async () => {
   await render();
   let release!: () => void;
@@ -1073,4 +1274,87 @@ it("ignores a late create response after its tab has switched conversations", as
   expect(remoteSessionFor("shell")).toBe("different-session");
   expect(commands.map((command) => command.type)).toEqual(["create"]);
   expect(container.textContent).not.toContain("Pending first message");
+});
+
+const hostAccounts: HostAccount[] = [
+  { id: "work", provider: "codex", label: "Work" },
+  { id: "cl", provider: "claude", label: "Claude 2" },
+];
+/** Gives the mock host the `accounts` capability and an `accounts.list`. */
+function withHostAccounts(accounts: HostAccount[] = hostAccounts) {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string } | undefined;
+    if (command === "remote_request" && request?.method === "accounts.list")
+      return accounts;
+    const result = await original(command, input);
+    if (command === "remote_request" && request?.method === "environment.describe") {
+      const descriptor = result as HostDescriptor;
+      return {
+        ...descriptor,
+        capabilities: [...descriptor.capabilities, "accounts"],
+      };
+    }
+    return result;
+  });
+}
+const accountListCalls = () =>
+  vi.mocked(invoke).mock.calls.filter(
+    ([command, input]) =>
+      command === "remote_request" &&
+      (input as { method?: string }).method === "accounts.list",
+  );
+const accountItems = () => [
+  ...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+];
+const createCommand = () =>
+  commands.find((command) => command.type === "create") as
+    | Extract<HostCommand, { type: "create" }>
+    | undefined;
+
+it("shows no account picker when the host lists no accounts", async () => {
+  await render();
+  expect(byLabel("Account:")).toBeNull();
+  expect(accountListCalls()).toHaveLength(0);
+  await send("No accounts here");
+  expect(createCommand()).toBeDefined();
+  expect(createCommand()).not.toHaveProperty("accountId");
+});
+
+it("offers the host's accounts for the chat's provider and sends the chosen one", async () => {
+  withHostAccounts();
+  await render();
+  expect(accountListCalls().length).toBeGreaterThan(0);
+  const picker = byLabel("Account:")!;
+  expect(picker.textContent).toBe("Account: Default login");
+  await act(async () => picker.click());
+  expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+  expect(accountItems().map((item) => item.textContent)).toEqual([
+    "Default login",
+    "Work",
+  ]);
+  expect(accountItems()[0].getAttribute("aria-checked")).toBe("true");
+  await act(async () => accountItems()[1].click());
+  expect(byLabel("Account:")!.textContent).toBe("Account: Work");
+  await send("Use the work login");
+  expect(createCommand()).toMatchObject({ harness: "codex", accountId: "work" });
+  // Once the chat exists, its account is fixed.
+  expect(byLabel("Account:")).toBeNull();
+});
+
+it("sends no account when the default login is left chosen", async () => {
+  withHostAccounts();
+  await render();
+  expect(byLabel("Account:")).not.toBeNull();
+  await send("Use the default login");
+  expect(createCommand()).toBeDefined();
+  expect(createCommand()).not.toHaveProperty("accountId");
+  expect(byLabel("Account:")).toBeNull();
+});
+
+it("hides the account picker when no account matches the chat's provider", async () => {
+  withHostAccounts([{ id: "cl", provider: "claude", label: "Claude 2" }]);
+  await render();
+  expect(accountListCalls().length).toBeGreaterThan(0);
+  expect(byLabel("Account:")).toBeNull();
 });

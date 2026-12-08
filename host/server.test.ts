@@ -18,6 +18,7 @@ import { HostChildBackend } from "./child-backend";
 import { configureChildBackend } from "../src/integrations/harness/core/child";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
+import { addAccount } from "./accounts";
 
 const modelProbe = vi.hoisted(() => vi.fn());
 vi.mock("../src/integrations/harness/providers/codex/codexCatalog", () => ({
@@ -102,6 +103,7 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
   });
   return {
     url,
+    server,
     directory,
     engine,
     store,
@@ -116,6 +118,113 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
 }
 
 describe("remote host API", () => {
+  it("refuses a new chat on a harness the host did not find at startup", async () => {
+    // The engine has a codex provider, but discovery only found claude.
+    const s = await setup(["claude"]);
+    const refused = await s.call("commands.dispatch", { type: "create", commandId: "unoffered",
+      projectId: s.project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    expect(refused.value.error).toMatch(/codex is not available on this host; choose claude/);
+    expect(s.store.summaries(s.project.id)).toEqual([]);
+  });
+
+  it("advertises accounts and returns their public fields without homes", async () => {
+    const s = await setup();
+    expect((await s.call("accounts.list")).value.result).toEqual([]);
+    addAccount(s.directory, { id: "work", provider: "codex", label: "Work", home: s.directory });
+    expect((await s.call("environment.describe")).value.result.capabilities).toContain("accounts");
+    expect(await s.call("accounts.list")).toEqual({ status: 200, value: {
+      result: [{ id: "work", provider: "codex", label: "Work" }],
+    } });
+    expect((await s.call("accounts.list", {}, "invalid")).status).toBe(401);
+  });
+
+  it("reports broken account registries without exposing host paths", async () => {
+    const s = await setup();
+    writeFileSync(join(s.directory, "accounts.json"), JSON.stringify([
+      { id: "work", provider: "codex", label: "Work", home: "private-relative-path" },
+    ]));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await s.call("accounts.list");
+      expect(response.status).toBe(400);
+      expect(response.value.error).toContain("accounts.json");
+      expect(response.value.error).not.toContain("private-relative-path");
+      expect(response.value.error).not.toContain(s.directory);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+  it("describes its boot and supports watches through create, send, and delete", async () => {
+    const s = await setup();
+    const descriptor = (await s.call("environment.describe")).value.result;
+    expect(descriptor.boot).toEqual(s.engine.boot);
+    expect(descriptor.capabilities).toContain("sessions.watch");
+    expect(s.server.requestTimeout).toBeGreaterThan(25_000);
+    expect(s.server.headersTimeout).toBeLessThanOrEqual(s.server.requestTimeout);
+    expect(s.server.timeout).toBe(0);
+    const current = (await s.call("sessions.watch", { known: {} })).value.result;
+    expect(current).toMatchObject({ bootId: descriptor.boot.bootId, timedOut: false });
+    const creating = s.call("sessions.watch", { known: {}, listRevision: current.listRevision });
+    await vi.waitFor(() => expect(s.engine.pendingWatchCount).toBe(1));
+    const create = await s.call("commands.dispatch", { type: "create", commandId: "watch-create",
+      projectId: s.project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    const id = create.value.result.sessionId;
+    const created = (await creating).value.result;
+    expect(created.listRevision).toBe(current.listRevision + 1);
+    const sending = s.call("sessions.watch", { known: { [id]: 1 }, listRevision: created.listRevision });
+    await vi.waitFor(() => expect(s.engine.pendingWatchCount).toBe(1));
+    const start = performance.now();
+    await s.call("commands.dispatch", { type: "send", commandId: "watch-send", sessionId: id, text: "Work" });
+    expect((await sending).value.result.changed).toEqual([{ id, revision: 2 }]);
+    expect(performance.now() - start).toBeLessThan(200);
+    s.finish();
+    await vi.waitFor(() => expect(s.store.session(id).status).toBe("idle"));
+    const revision = s.store.session(id).revision;
+    const settled = (await s.call("sessions.watch", { known: {} })).value.result;
+    const deleting = s.call("sessions.watch", { known: { [id]: revision }, listRevision: settled.listRevision });
+    await vi.waitFor(() => expect(s.engine.pendingWatchCount).toBe(1));
+    await s.call("sessions.delete", { sessionId: id, projectId: s.project.id });
+    expect((await deleting).value.result).toMatchObject({
+      listRevision: settled.listRevision + 1, changed: [{ id, revision: -1 }], timedOut: false,
+    });
+  });
+
+  it("answers watch mismatches and timeouts and rejects invalid known revisions", async () => {
+    const s = await setup();
+    const current = (await s.call("sessions.watch", { known: {} })).value.result;
+    expect((await s.call("sessions.watch", { known: {}, listRevision: current.listRevision, bootId: "old" })).value.result)
+      .toMatchObject({ timedOut: false, changed: [] });
+    expect((await s.call("sessions.watch", { known: { missing: 1 }, listRevision: current.listRevision })).value.result)
+      .toMatchObject({ changed: [{ id: "missing", revision: -1 }] });
+    expect((await s.call("sessions.watch", { known: {}, listRevision: current.listRevision, timeoutMs: 10 })).value.result)
+      .toMatchObject({ timedOut: true, changed: [] });
+    expect((await s.call("sessions.watch", { known: { bad: 1.1 } })).status).toBe(400);
+  });
+
+  it("aborts a disconnected watch and clears its timer", async () => {
+    const s = await setup();
+    const current = (await s.call("sessions.watch", { known: {} })).value.result;
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    const cleared = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const req = request(s.url, { method: "POST", agent: false,
+        headers: { Authorization: `Bearer ${s.first.token}` } });
+      req.on("error", () => { /* expected when this client disconnects */ });
+      req.end(JSON.stringify({ version: 1, environmentId: s.store.environmentId,
+        method: "sessions.watch", params: { known: {}, listRevision: current.listRevision } }));
+      await vi.waitFor(() => expect(s.engine.pendingWatchCount).toBe(1));
+      const index = timer.mock.calls.findIndex((call) => call[1] === 25_000);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const handle = timer.mock.results[index].value;
+      req.destroy();
+      await vi.waitFor(() => expect(s.engine.pendingWatchCount).toBe(0));
+      expect(cleared).toHaveBeenCalledWith(handle);
+    } finally {
+      timer.mockRestore();
+      cleared.mockRestore();
+    }
+  });
+
   it("rejects a credential revoked while its request body is arriving", async () => {
     const s = await setup();
     const authenticated = vi.spyOn(s.store, "authenticated");

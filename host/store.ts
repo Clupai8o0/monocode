@@ -18,12 +18,14 @@ export class HostStore {
   readonly db: DatabaseSync;
   readonly environmentId: string;
   readonly attachmentDir: string;
+  readonly directory: string;
   // This process is the only session writer, so recently used snapshots are
   // served from memory instead of re-parsing whole transcripts. Callers must
   // treat returned values as immutable.
   private cache = new Map<string, HostSession>();
 
   constructor(path: string) {
+    this.directory = dirname(path);
     this.attachmentDir = join(dirname(path), "attachments");
     this.db = new DatabaseSync(path);
     this.db
@@ -37,6 +39,9 @@ export class HostStore {
     const columns = this.db.prepare("PRAGMA table_info(sessions)").all();
     if (!columns.some((column) => column.name === "summary"))
       this.db.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
+    if (!columns.some((column) => column.name === "provider_account")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN provider_account TEXT");
+    }
     this.db
       .prepare("INSERT OR IGNORE INTO metadata VALUES ('environmentId', ?)")
       .run(randomUUID());
@@ -110,6 +115,16 @@ export class HostStore {
     return value;
   }
 
+  /** Account that owns the native conversation, independent of next-turn settings. */
+  providerAccount(id: string): string | undefined {
+    const row = this.db.prepare("SELECT provider_account FROM sessions WHERE id=?").get(id);
+    return typeof row?.provider_account === "string" ? row.provider_account : undefined;
+  }
+
+  recordProviderAccount(id: string, account: string): void {
+    this.db.prepare("UPDATE sessions SET provider_account=? WHERE id=?").run(account, id);
+  }
+
   summaries(projectId: string): HostSessionSummary[] {
     return this.db
       .prepare("SELECT id, summary FROM sessions WHERE project_id=?")
@@ -179,13 +194,16 @@ export class HostStore {
     };
     this.db
       .prepare(
-        "INSERT INTO sessions (id, project_id, snapshot, summary) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot, summary=excluded.summary",
+        "INSERT INTO sessions (id, project_id, snapshot, summary, provider_account) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot, summary=excluded.summary, provider_account=COALESCE(sessions.provider_account, excluded.provider_account)",
       )
       .run(
         value.session.id,
         value.projectId,
         JSON.stringify(value),
         JSON.stringify(summary(value)),
+        value.session.providerSessionId
+          ? (previous ? previous.session.providerAccountId : value.session.providerAccountId) ?? "default"
+          : null,
       );
     this.db
       .prepare("INSERT INTO events VALUES (?, ?, ?)")
@@ -333,6 +351,8 @@ export function summary(value: HostSession): HostSessionSummary {
     createdAt: value.createdAt ?? value.updatedAt,
     archived: value.archived,
     pinned: value.pinned,
+    accountId: value.accountId,
+    movedTo: value.movedTo,
     linkedWorkItem: value.session.linkedWorkItem,
     needsInput: sessionNeedsInput(value.session),
     draft: value.session.blocks.some((block) => block.role === "user" && block.draft),

@@ -21,6 +21,9 @@ import { notifyGitChanged } from "../../../platform/tauri/fs";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
+import { holdMachineLink, machineLink, type LinkState } from "../model/machineLink";
+import { hostStopPhrase, movedMessage } from "../model/protocol";
+import { RemoteAccountPicker } from "./RemoteAccountPicker";
 import {
   clearPendingRemoteCommand,
   loadRemoteSession,
@@ -49,6 +52,7 @@ import {
   REMOTE_PROVIDERS,
   requireHostDescriptor,
   type CommandReceipt,
+  type HostAccount,
   type HostCommand,
   type HostDescriptor,
   type HostModelCatalog,
@@ -58,6 +62,13 @@ import {
   type RemoteMachine,
   type RemoteProvider,
 } from "../model/protocol";
+
+
+/** The request never reached the host, or its answer never came back. */
+function isTransportFailure(message: string) {
+  return message.startsWith("Machine is unreachable") ||
+    message.startsWith("The host request did not complete");
+}
 
 export type RemoteSessionOverrides = Partial<SessionPaneProps> & {
   remoteSession: boolean;
@@ -72,6 +83,8 @@ type Configuration = {
   model: string;
   settings: Record<string, string>;
   mode: RuntimeMode;
+  /** A named login on the host for a new chat; unset = its default login. */
+  accountId?: string;
 };
 
 type OptimisticTurn = {
@@ -202,6 +215,10 @@ function ConnectedRemoteSession({
   );
   const [online, setOnline] = useState(false);
   const [error, setError] = useState("");
+  // The machine link's state: why it is offline, and a host restart to say.
+  const [link, setLink] = useState<LinkState>();
+  // A read that failed for a reason other than the network, shown as is.
+  const [loadError, setLoadError] = useState("");
   const [sessionId, setSessionId] = useState(() => remoteSessionFor(shell.id));
   const boundSession = useRef(sessionId);
   const bindingVersion = useRef(0);
@@ -234,6 +251,8 @@ function ConnectedRemoteSession({
       : undefined,
   );
   const snapshotRef = useRef(snapshot);
+  // A send that never reached the host goes again after the next good probe.
+  const resendAfterProbe = useRef(false);
   snapshotRef.current = snapshot;
   const [refresh, setRefresh] = useState(0);
   const [catalog, setCatalog] = useState<HostModelCatalog | undefined>(() =>
@@ -300,6 +319,7 @@ function ConnectedRemoteSession({
     snapshot && snapshot.session.id === sessionId
       ? snapshot.session
       : undefined;
+  const movedTo = hostSession ? snapshot?.movedTo : undefined;
   useEffect(() => {
     if (hostSession) rememberRemotePendingWorktree(shell.id);
   }, [hostSession?.id, shell.id]);
@@ -323,10 +343,18 @@ function ConnectedRemoteSession({
     !hasHostBlock(pending.commandId);
   const busy =
     !!hostSession?.busy || unseenActive || (startingActive && !starting?.draft) || pendingSendActive;
-  // An accepted turn stays on screen until a sync shows the host's copy, so
-  // the transcript never drops it for a moment in between.
+  // An older host has no push; it is read faster while this turn runs.
   useEffect(() => {
-    if (starting && !starting.failed && hasHostBlock(starting.commandId))
+    if (!sessionId || !busy) return;
+    const link = machineLink(machine.id);
+    link.setRunning(sessionId, true);
+    return () => link.setRunning(sessionId, false);
+  }, [machine.id, sessionId, busy]);
+  // An accepted turn stays on screen until a sync shows the host's copy, so
+  // the transcript never drops it for a moment in between. A turn whose first
+  // try failed but whose resend reached the host is done too.
+  useEffect(() => {
+    if (starting && hasHostBlock(starting.commandId))
       setStarting(undefined);
   }, [hostSession, starting]);
   // A draft being removed leaves the transcript at once, as it does locally,
@@ -352,77 +380,142 @@ function ConnectedRemoteSession({
 
   useEffect(() => {
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let failed = 0;
     const version = bindingVersion.current;
     const stale = () => disposed || version !== bindingVersion.current ||
       (!!sessionId && deletingSession.current === sessionId);
+    // One link per machine watches every session on it; this tab reads its
+    // session when the link says it changed, instead of polling on a timer.
+    const { link, release } = holdMachineLink(machine.id);
     // Every request carries the expected host identity; describe again only
-    // after a failure, when the host may have been replaced.
+    // after the link was offline, when the host may have been replaced.
     let described = false;
-    const poll = async () => {
-      let active = false;
+    let loading = false;
+    let again = false;
+    // A host error (not the network) is retried with backoff, so a session
+    // whose read keeps failing neither loops nor stays stale for good.
+    let failures = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      // Hidden tabs read nothing; the effect runs again when shown.
+      if (!visible && snapshotRef.current?.session.id === sessionId) return;
+      if (loading) {
+        again = true;
+        return;
+      }
+      loading = true;
       try {
-        if (!described) {
-          const host = requireHostDescriptor(
-            await remoteRequest<HostDescriptor>(
-              machine.id,
-              "environment.describe",
-              { supportedProviders: REMOTE_PROVIDERS },
-            ),
-          );
-          if (host.environmentId !== machine.environmentId)
-            throw new Error(
-              "Host identity changed. Reconnect this machine before continuing.",
+        do {
+          again = false;
+          if (!described) {
+            const host = requireHostDescriptor(
+              await remoteRequest<HostDescriptor>(
+                machine.id,
+                "environment.describe",
+                { supportedProviders: REMOTE_PROVIDERS },
+              ),
             );
-          if (stale()) return;
-          cachedDescriptors.set(machine.id, host);
-          setDescriptor(host);
-          described = true;
-        }
-        const known =
-          snapshotRef.current?.session.id === sessionId
-            ? snapshotRef.current
+            if (host.environmentId !== machine.environmentId)
+              throw new Error(
+                "Host identity changed. Reconnect this machine before continuing.",
+              );
+            if (stale()) return;
+            cachedDescriptors.set(machine.id, host);
+            setDescriptor(host);
+            described = true;
+          }
+          const known =
+            snapshotRef.current?.session.id === sessionId
+              ? snapshotRef.current
+              : undefined;
+          const next = sessionId
+            ? await loadRemoteSession(machine.id, sessionId, known)
             : undefined;
-        const next = sessionId
-          ? await loadRemoteSession(machine.id, sessionId, known)
-          : undefined;
-        if (stale()) return;
-        if (next && next.projectId !== project.projectId)
-          throw new Error("This session belongs to a different host project");
-        setOnline(true);
-        reportRemoteMachineStatus(machine.id, true);
-        // A catalog request that failed while offline is retried on recovery.
-        if (failed) setCatalogRefresh((value) => value + 1);
-        failed = 0;
-        if (next && sessionId)
-          rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
-        setSnapshot(next);
-        if (next) onSnapshot?.(shell.id, next);
-        active = !!next?.session.busy;
+          if (stale()) return;
+          if (next && next.projectId !== project.projectId)
+            throw new Error("This session belongs to a different host project");
+          setLoadError("");
+          failures = 0;
+          if (next && sessionId) {
+            rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
+            link.setKnown(sessionId, next.revision);
+          }
+          setSnapshot(next);
+          if (next) onSnapshot?.(shell.id, next);
+        } while (again && !stale());
       } catch (reason) {
         if (stale()) return;
-        setOnline(false);
-        reportRemoteMachineStatus(machine.id, false);
         described = false;
-        failed++;
+        const message = String(reason).replace(/^Error: /, "");
+        console.warn("[monocode] remote session read failed", message);
+        // A transport failure is the link's to judge; anything else (identity,
+        // wrong project, a host error) is shown, then read again with backoff
+        // rather than on every watch (Grok and Codex reviews).
+        // The link counted this revision as seen; it was not. Watch from the
+        // revision the tab really has, so the change is reported again.
+        const rewind = () => {
+          if (sessionId)
+            link.setKnown(
+              sessionId,
+              snapshotRef.current?.session.id === sessionId ? snapshotRef.current.revision : -2,
+            );
+        };
+        if (isTransportFailure(message)) {
+          rewind();
+          link.wake("session read failed");
+        } else {
+          setLoadError(message);
+          const delay = Math.min(60_000, 2_000 * 2 ** failures);
+          failures += 1;
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (stale()) return;
+            rewind();
+            void load();
+          }, delay);
+        }
+      } finally {
+        loading = false;
       }
-      if (!disposed)
-        timer = setTimeout(
-          () => void poll(),
-          failed
-            ? Math.min(10_000, 750 * 2 ** Math.min(failed, 4))
-            : active
-              ? 750
-              : visible
-                ? 3_000
-                : 10_000,
-        );
     };
-    void poll();
+    const untrack = sessionId
+      ? link.track(
+          sessionId,
+          snapshotRef.current?.session.id === sessionId
+            ? snapshotRef.current.revision
+            : -2,
+          () => void load(),
+        )
+      : () => undefined;
+    // Only a recovery from a failure reloads; the first time the link comes
+    // up the mount load above is already on its way.
+    let wasDown = !link.state().online && link.state().error !== undefined;
+    const applyState = (state: LinkState) => {
+      if (stale()) return;
+      if (state.online && resendAfterProbe.current) {
+        resendAfterProbe.current = false;
+        queueMicrotask(() => void retryLatest.current());
+      }
+      setLink(state);
+      setOnline(state.online);
+      reportRemoteMachineStatus(machine.id, state.online);
+      if (state.online && wasDown) {
+        described = false;
+        // A catalog request that failed while offline is retried on recovery.
+        setCatalogRefresh((value) => value + 1);
+        void load();
+      }
+      wasDown = !state.online && state.error !== undefined;
+    };
+    const unstate = link.onState(applyState);
+    setLink(link.state());
+    setOnline(link.state().online);
+    void load();
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      clearTimeout(retryTimer);
+      untrack();
+      unstate();
+      release();
     };
   }, [
     machine.id,
@@ -459,6 +552,43 @@ function ConnectedRemoteSession({
     catalogRefresh,
   ]);
 
+  // The host's named logins, asked for only when it says it has them.
+  const [accounts, setAccounts] = useState<HostAccount[]>([]);
+  const listsAccounts = !!descriptor?.capabilities.includes("accounts");
+  useEffect(() => {
+    if (!listsAccounts) {
+      setAccounts([]);
+      return;
+    }
+    let disposed = false;
+    void remoteRequest<HostAccount[]>(machine.id, "accounts.list")
+      .then((value) => {
+        if (!disposed) setAccounts(Array.isArray(value) ? value : []);
+      })
+      .catch((reason) => {
+        if (disposed) return;
+        console.debug("[monocode] host accounts unavailable", String(reason));
+        setAccounts([]);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [machine.id, descriptor?.environmentId, listsAccounts, catalogRefresh]);
+  // An account belongs to one provider; switching the harness drops it.
+  useEffect(() => {
+    if (!draft.accountId) return;
+    const account = accounts.find((entry) => entry.id === draft.accountId);
+    if (account?.provider === draft.harness) return;
+    setDraft((current) =>
+      current.accountId === draft.accountId
+        ? { ...current, accountId: undefined }
+        : current,
+    );
+  }, [draft.harness, draft.accountId, accounts]);
+  const draftAccounts = accounts.filter(
+    (account) => account.provider === draft.harness,
+  );
+
   const providers = useMemo(
     () => (descriptor?.providers ?? []).filter(isRemoteProvider),
     [descriptor],
@@ -469,9 +599,14 @@ function ConnectedRemoteSession({
   // 1M context only on an account that has it.
   useEffect(() => {
     if (!online || sessionId || !catalog || !providers.length) return;
-    const harness = providers.includes(draft.harness)
+    // A provider whose model probe failed has no models to start with; use
+    // the next one that has (the Vivobook's Codex probe can fail on its own).
+    const usable = providers.filter(
+      (provider) => (catalog.models[provider] ?? []).length > 0,
+    );
+    const harness = usable.includes(draft.harness)
       ? draft.harness
-      : providers[0];
+      : (usable[0] ?? providers[0]);
     const models = catalog.models[harness] ?? [];
     const model =
       findRemoteModel(models, draft.model) ??
@@ -539,6 +674,9 @@ function ConnectedRemoteSession({
     followup?: HostCommand,
   ): Promise<CommandReceipt | undefined> => {
     if (sendingRef.current) return undefined;
+    // A moved session takes no more turns or settings here.
+    if (movedTo && command.type !== "cancel" && command.type !== "approve" && command.type !== "answer")
+      return undefined;
     const version = bindingVersion.current;
     sendingRef.current = true;
     setSending(true);
@@ -636,7 +774,13 @@ function ConnectedRemoteSession({
           ),
         );
       }
-      setError(message.replace(/^Error: /, ""));
+      const shown = message.replace(/^Error: /, "");
+      // The machine dropped out: the link finds out when it is back, the
+      // offline notice says so, and the command goes again then.
+      if (isTransportFailure(shown)) {
+        resendAfterProbe.current = true;
+        machineLink(machine.id).wake("send failed");
+      } else setError(shown);
       return undefined;
     } finally {
       sendingRef.current = false;
@@ -795,6 +939,7 @@ function ConnectedRemoteSession({
         model: draft.model,
         modelSettings: draft.settings,
         runtimeMode: draft.mode,
+        ...(draft.accountId ? { accountId: draft.accountId } : {}),
       }, turn, followup);
       if (version !== bindingVersion.current) return;
       if (!receipt) {
@@ -848,7 +993,11 @@ function ConnectedRemoteSession({
     planBlockId?: string,
   ): boolean => {
     if (
-      !online ||
+      // Offline, a message to an existing session is kept and sent on return.
+      // Attachments upload first, so those wait for the machine.
+      (!online && (!hostSession || attachments.length > 0)) ||
+      // A moved session lives on elsewhere; it takes no more turns here.
+      !!movedTo ||
       sending ||
       preparingRef.current ||
       pending ||
@@ -871,7 +1020,9 @@ function ConnectedRemoteSession({
     preparingRef.current = true;
     setStarting(turn);
     if (!hostSession) {
-      if (sessionId || !draft.model) {
+      // Until the host's harnesses are known, the draft may still hold this
+      // computer's harness (Cursor, say), which the host cannot run.
+      if (sessionId || !draft.model || !providers.includes(draft.harness)) {
         preparingRef.current = false;
         setStarting(undefined);
         return false;
@@ -1031,9 +1182,66 @@ function ConnectedRemoteSession({
       if (next) await run(next);
     }
   };
-  const notice = pending && !sending
+  // A request that failed because the machine was unreachable goes again,
+  // with the same command id, as soon as the machine is back; the host keeps
+  // one copy per id. Other failures wait for Retry.
+  const retryLatest = useRef(retryPending);
+  retryLatest.current = retryPending;
+  const down = !online && link?.error !== undefined;
+  const wasDown = useRef(false);
+  useEffect(() => {
+    if (down) {
+      wasDown.current = true;
+      return;
+    }
+    if (!online || !wasDown.current) return;
+    if (!pending) {
+      wasDown.current = false;
+      return;
+    }
+    // A request still in flight keeps the edge; its own failure resends.
+    if (sendingRef.current) {
+      resendAfterProbe.current = true;
+      return;
+    }
+    wasDown.current = false;
+    void retryLatest.current();
+  }, [down, online, pending?.commandId]);
+  const restart = link?.restart;
+  // A message kept while offline can be dropped instead of waiting.
+  const cancelWaiting = () => {
+    if (!pending || sendingRef.current) return;
+    clearPendingRemoteCommand(project.key, machine.environmentId, pending.commandId);
+    setPending(pendingRemoteCommand(project.key, machine.environmentId, sessionId ?? null, shell.id));
+    setUnseenSend((current) => current?.commandId === pending.commandId ? undefined : current);
+    setStarting(undefined);
+  };
+  const moved = movedTo;
+  const notice = moved
+    ? { text: movedMessage(moved), detail: moved.branch ? `Branch ${moved.branch}.` : undefined }
+    // Offline now outranks a restart already past; the restart notice
+    // comes back once the machine does (seen in the s7 smoke run).
+    : !online && link?.error !== undefined
+      ? {
+          text: pending
+            ? `Waiting to send: ${machine.name} is offline. Your message will send when it’s back.`
+            : `${machine.name} is offline.`,
+          detail: link.error,
+          ...(pending && !sending ? { action: { label: "Cancel", run: cancelWaiting } } : {}),
+        }
+    : restart
+    ? {
+        text: `${machine.name} host ${hostStopPhrase(restart.reason)}${
+          restart.at ? ` at ${new Date(restart.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""
+        }.`,
+        detail: pending ? "Your message will be sent again; it reaches the agent once." : undefined,
+        action: { label: "Dismiss", run: () => machineLink(machine.id).ackRestart() },
+      }
+    : pending && !sending
     ? { text: "Waiting for the host to confirm your request.", detail: error,
         action: { label: "Retry", run: () => void retryPending() } }
+    : loadError
+      ? { text: loadError, action: { label: "Dismiss", run: () => setLoadError("") } }
     : starting?.failed
       ? {
           text: `Couldn’t ${starting.draft ? "save the draft" : "send the message"} on ${machine.name}.`,
@@ -1147,7 +1355,7 @@ function ConnectedRemoteSession({
     });
   };
   const compact = () => {
-    if (!hostSession || busy || pending || changes || !online) return false;
+    if (!hostSession || movedTo || busy || pending || changes || !online) return false;
     void run(message(hostSession.id, "/compact"));
     return true;
   };
@@ -1284,13 +1492,26 @@ function ConnectedRemoteSession({
             {notice.action ? (
               <button
                 type="button"
-                disabled={!online && notice.action.label !== "Dismiss"}
+                disabled={!online && notice.action.label !== "Dismiss" && notice.action.label !== "Cancel"}
                 className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content disabled:opacity-40"
                 onClick={notice.action.run}
               >
                 {notice.action.label}
               </button>
             ) : null}
+          </div>
+        ) : null}
+        {!hostSession && draftAccounts.length ? (
+          <div
+            className="flex shrink-0 items-center gap-3 px-4 py-1 text-[12px] text-content/65"
+          >
+            <RemoteAccountPicker
+              accounts={draftAccounts}
+              accountId={draft.accountId}
+              onSelect={(accountId) =>
+                setDraft((current) => ({ ...current, accountId }))
+              }
+            />
           </div>
         ) : null}
         <div className="min-h-0 flex-1">{render(overrides)}</div>

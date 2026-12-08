@@ -80,11 +80,13 @@ export async function generateClaudePrContent(
 export async function generateClaudeBranchName(
   cwd: string,
   message: string,
+  providerAccountId?: string,
 ): Promise<string | null> {
   try {
     const output = await runClaudeTextPrompt({
       cwd,
       prompt: buildBranchNamePrompt(message),
+      providerAccountId,
       timeoutMs: GIT_TIMEOUT_MS,
     });
     return parseBranchName(output);

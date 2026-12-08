@@ -13,6 +13,7 @@ import { HostChildBackend } from "./child-backend";
 import { HostStore } from "./store";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
+import { addAccount } from "./accounts";
 import { discoverCodexModels } from "../src/integrations/harness/providers/codex/codexCatalog";
 import { discoverClaudeModels } from "../src/integrations/harness/providers/claude/claudeCatalog";
 import {
@@ -38,7 +39,7 @@ const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
 // Records what each turn actually received, so tests can prove that settings
 // applied between turns reach the provider.
 const record = value => require('node:fs').appendFileSync(require('node:path').join(__dirname, 'calls.log'), JSON.stringify(value) + '\\n');
-if (!process.argv.includes('app-server')) record({claudeArgs: process.argv.slice(2)});
+if (!process.argv.includes('app-server')) record({claudeArgs: process.argv.slice(2), accountHome: process.env.CLAUDE_CONFIG_DIR});
 // Isolated Claude text helpers announce readiness without a control request.
 if (process.argv.includes('--no-session-persistence') && !process.argv.includes('--session-id')) send({type: 'system', subtype: 'init', session_id: 'fixture-claude'});
 // Devin reports where \`devin auth login\` saved its key.
@@ -64,7 +65,7 @@ readline.createInterface({input: process.stdin}).on('line', line => {
   if (request.method === 'model/list') send({id: request.id, result: {data: [{model: 'fixture-model', displayName: 'Fixture model', supportedReasoningEfforts: ['low', 'high']}], nextCursor: null}});
   if (request.method === 'thread/start' || request.method === 'thread/resume') send({id: request.id, result: {thread: {id: 'fixture-thread'}}});
   if (request.method === 'turn/start') {
-    record({codexEffort: request.params.effort ?? null, codexInput: request.params.input});
+    record({codexEffort: request.params.effort ?? null, codexInput: request.params.input, accountHome: process.env.CODEX_HOME});
     send({id: request.id, result: {turn: {id: 'fixture-turn'}}});
     setTimeout(() => {
       send({method: 'item/agentMessage/delta', params: {threadId: 'fixture-thread', turnId: 'fixture-turn', itemId: 'message', delta: 'Headless Codex completed'}});
@@ -97,6 +98,7 @@ readline.createInterface({input: process.stdin}).on('line', line => {
 `;
 
 type FixtureCall = {
+  accountHome?: string;
   claudeArgs?: string[];
   codexEffort?: string | null;
   codexInput?: Array<{ type: string; text?: string }>;
@@ -158,7 +160,7 @@ describe("existing providers over headless process I/O", () => {
       hermes: binary,
       antigravity: binary,
       devin: binary,
-    });
+    }, directory);
     configureChildBackend(backend);
     release = await acquireHarnessBridge();
     store = new HostStore(join(directory, "host.db"));
@@ -195,6 +197,67 @@ describe("existing providers over headless process I/O", () => {
     expect(ompA).toEqual(ompB);
     expect(ompA[0]).toMatchObject({ id: "omp:openai/fixture-model" });
   });
+
+  it("runs a new codex chat on a named account and refuses a switch once started", async () => {
+    const project = await engine.openProject(directory);
+    const namedHomes = ["first", "second"].map((name) => join(directory, `codex-${name}`));
+    for (const [i, home] of namedHomes.entries()) {
+      mkdirSync(home);
+      addAccount(directory, { id: `codex-${i}`, provider: "codex", home });
+    }
+    const defaultHome = join(directory, "codex-default");
+    mkdirSync(defaultHome);
+    vi.stubEnv("CODEX_HOME", defaultHome);
+    const { sessionId } = engine.command({ type: "create", commandId: "named-codex",
+      projectId: project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    engine.command({ type: "configure", commandId: "pick-codex", sessionId,
+      model: "codex:test", runtimeMode: "supervised", modelSettings: {}, accountId: "codex-0" });
+    const before = readCalls().length;
+    engine.command({ type: "send", commandId: "named-codex-0", sessionId, text: "hello" });
+    await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"), { timeout: 4_000 });
+    expect(store.session(sessionId).session.blocks.at(-1)?.text).toContain("completed");
+    expect(readCalls().slice(before).some((call) => call.accountHome === namedHomes[0])).toBe(true);
+    expect(() => engine.command({ type: "configure", commandId: "switch-codex", sessionId,
+      model: "codex:test", runtimeMode: "supervised", modelSettings: {}, accountId: "codex-1" }))
+      .toThrow(/new chat/);
+  });
+
+  it.each(["claude"] as const)(
+    "runs and switches named %s accounts through the real provider adapter",
+    async (harness) => {
+      const project = await engine.openProject(directory);
+      const namedHomes = ["first", "second"].map((name) => join(directory, `${harness}-${name}`));
+      for (const [i, home] of namedHomes.entries()) {
+        mkdirSync(home);
+        addAccount(directory, { id: `${harness}-${i}`, provider: harness, home });
+      }
+      const defaultHome = join(directory, `${harness}-default`);
+      mkdirSync(defaultHome);
+      vi.stubEnv(harness === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME", defaultHome);
+      const homes = [defaultHome, ...namedHomes];
+      const { sessionId } = engine.command({ type: "create", commandId: `named-${harness}`,
+        projectId: project.id, harness, model: `${harness}:test`, runtimeMode: "supervised" });
+      for (let turn = 0; turn < 3; turn++) {
+        if (turn) {
+          if (harness === "claude") {
+            const transcript = join(homes[turn - 1], "projects", "fixture");
+            mkdirSync(transcript, { recursive: true });
+            writeFileSync(join(transcript, "fixture-claude.jsonl"), "native transcript");
+          }
+          engine.command({ type: "configure", commandId: `switch-${harness}-${turn}`, sessionId,
+            model: `${harness}:test`, runtimeMode: "supervised", modelSettings: {}, accountId: `${harness}-${turn - 1}` });
+        }
+        const before = readCalls().length;
+        engine.command({ type: "send", commandId: `named-${harness}-${turn}`, sessionId, text: "hello" });
+        await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"), { timeout: 4_000 });
+        expect(store.session(sessionId).session.blocks.at(-1)?.text).toContain("completed");
+        expect(readCalls().slice(before).some((call) => call.accountHome === homes[turn])).toBe(true);
+      }
+      if (harness === "claude") {
+        expect(readFileSync(join(homes[2], "projects", "fixture", "fixture-claude.jsonl"), "utf8")).toBe("native transcript");
+      }
+    },
+  );
 
   it.each(["codex", "claude"] as const)(
     "completes and resumes %s with no React or Tauri process",

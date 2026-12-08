@@ -9,7 +9,8 @@ await build({
   format: "esm",
   target: "node24",
   loader: { ".ps1": "text" },
-  define: { "import.meta.hot": "undefined" },
+  // The app's error log reads Vite's env, which Node does not have.
+  define: { "import.meta.hot": "undefined", "import.meta.env.DEV": "false" },
   sourcemap: true,
 });
 await copyFile("host/provider-guard.mjs", "build/host/provider-guard.mjs");

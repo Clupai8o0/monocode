@@ -23,15 +23,24 @@ import {
 } from "../src/features/sessions/model/session";
 import { namedWorktreeBranch } from "../src/features/source-control/model/worktrees";
 import {
+  hostInterruptedMessage,
+  HOST_ACCOUNT_ID,
+  movedMessage,
   isRemoteProvider,
+  type HostBoot,
+  type HostStopReason,
   type HostCommand,
   type HostSession,
   type CommandReceipt,
   type RemoteProvider,
+  type SessionWatchParams,
+  type SessionWatchResult,
 } from "../src/features/connections/model/protocol";
 import type { HostProvider } from "./providers";
-import { HostStore } from "./store";
+import { HostStore, summary } from "./store";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
+import { SessionWatches } from "./session-watch";
+import { accountEnv } from "./accounts";
 
 // Streamed output is written in batches. Anything a user may need to act on
 // (approvals, questions, errors, completion) is written immediately.
@@ -74,6 +83,13 @@ function modelSettings(value: unknown): Record<string, string> {
   return Object.fromEntries(entries) as Record<string, string>;
 }
 
+function accountId(value: unknown): string {
+  if (typeof value !== "string" || !HOST_ACCOUNT_ID.test(value)) {
+    throw new Error("Invalid account ID");
+  }
+  return value;
+}
+
 export function parseCommand(input: unknown): HostCommand {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("Invalid command");
@@ -103,6 +119,7 @@ export function parseCommand(input: unknown): HostCommand {
         ? { autoWorktreeBranch: v.autoWorktreeBranch as string }
         : {}),
       harness: v.harness,
+      ...(v.accountId !== undefined ? { accountId: accountId(v.accountId) } : {}),
       model: text(v.model, "model", 200),
       ...(v.modelSettings !== undefined
         ? { modelSettings: modelSettings(v.modelSettings) }
@@ -118,9 +135,29 @@ export function parseCommand(input: unknown): HostCommand {
       type: "configure",
       commandId,
       sessionId,
+      ...(v.accountId !== undefined ? { accountId: accountId(v.accountId) } : {}),
       model: text(v.model, "model", 200),
       modelSettings: modelSettings(v.modelSettings),
       runtimeMode: v.runtimeMode as Session["runtimeMode"],
+    };
+  }
+  if (v.type === "retire") {
+    if (!v.movedTo || typeof v.movedTo !== "object" || Array.isArray(v.movedTo)) {
+      throw new Error("Invalid move destination");
+    }
+    const move = v.movedTo as Record<string, unknown>;
+    if (!Number.isSafeInteger(move.at)) {
+      throw new Error("Invalid move timestamp");
+    }
+    return {
+      type: "retire", commandId, sessionId,
+      movedTo: {
+        machine: text(move.machine, "move machine", 200),
+        machineId: text(move.machineId, "move machine ID", 200),
+        sessionId: text(move.sessionId, "move session ID", 200),
+        at: move.at as number,
+        ...(move.branch !== undefined ? { branch: text(move.branch, "move branch", 255) } : {}),
+      },
     };
   }
   if (v.type === "compact") return { type: "compact", commandId, sessionId };
@@ -243,6 +280,11 @@ export function parseCommand(input: unknown): HostCommand {
   throw new Error("Unsupported command");
 }
 
+function listKey(value: HostSession): string {
+  const { revision: _revision, updatedAt: _updatedAt, ...rest } = summary(value);
+  return JSON.stringify(rest);
+}
+
 export class HostEngine {
   private switchingProjects = new Set<string>();
   private running = new Map<
@@ -260,31 +302,35 @@ export class HostEngine {
   >();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private closing = false;
+  private closeReason: HostStopReason = "stopped";
+  private listRevision = 1;
+  private revisions = new Map<string, number>();
+  private watches = new SessionWatches();
 
   constructor(
     readonly store: HostStore,
     private readonly providers: Partial<Record<RemoteProvider, HostProvider>>,
+    readonly boot: HostBoot = { bootId: randomUUID(), startedAt: Date.now() },
   ) {
     // Provider dispatch is not transactional with SQLite. Never replay a send
     // automatically after a crash; its external effects may already exist.
-    for (const value of store.sessions()) {
+    const sessions = store.sessions();
+    for (const value of sessions) {
+      this.revisions.set(value.session.id, value.revision);
+    }
+    for (const value of sessions) {
       if (value.status === "running") {
         this.save(
           this.settled(
             value,
             "interrupted",
-            "Host restarted. This turn was interrupted; inspect its work before continuing.",
+            hostInterruptedMessage(boot.lastStop?.reason ?? "crashed"),
             value.updatedAt,
           ),
           { type: "interrupted" },
         );
       }
-      if (value.session.providerSessionId)
-        this.provider(value.session.harness).bind(
-          value.session.id,
-          value.session.providerSessionId,
-          value.session.cwd,
-        );
+      this.bindProvider(value);
     }
   }
 
@@ -325,18 +371,72 @@ export class HostEngine {
     return provider;
   }
 
+  private bindProvider(value: HostSession): void {
+    const { session } = value;
+    if (!session.providerSessionId) {
+      return;
+    }
+    const provider = this.provider(session.harness);
+    const owner = this.store.providerAccount(session.id) ?? session.providerAccountId ?? "default";
+    provider.bind(session.id, session.providerSessionId, session.cwd, owner);
+  }
+
   private save(value: HostSession, event: unknown): HostSession {
-    return this.store.transaction(() =>
-      this.store.save(
+    const previous = this.store.session(value.session.id);
+    const saved = this.store.transaction(() => {
+      const saved = this.store.save(
         { ...value, revision: value.revision + 1, updatedAt: Date.now() },
         event,
-      ),
-    );
+      );
+      const batch = event as { type?: string; events?: HarnessEvent[] };
+      if (batch.type === "events" && batch.events?.some((event) => event.type === "session.providerBound")) {
+        this.store.recordProviderAccount(saved.session.id, saved.session.providerAccountId ?? "default");
+      }
+      return saved;
+    });
+    this.changed(saved, previous);
+    return saved;
+  }
+
+  private changed(value: HostSession, previous?: HostSession): void {
+    this.revisions.set(value.session.id, value.revision);
+    // The list shows each session's summary; any change in it but the
+    // revision and time stamp (status, title, needs-you, draft ...) is a list change.
+    if (!previous || listKey(previous) !== listKey(value)) {
+      this.listRevision++;
+    }
+    this.watches.notify();
+  }
+
+  /** Exposed for lifecycle diagnostics and cleanup assertions. */
+  get pendingWatchCount(): number {
+    return this.watches.size;
+  }
+
+  watch(params: SessionWatchParams, signal: AbortSignal): Promise<SessionWatchResult> {
+    return this.watches.watch(params, signal, () => ({
+      bootId: this.boot.bootId,
+      listRevision: this.listRevision,
+      changed: Object.entries(params.known).flatMap(([id, known]) => {
+        const revision = this.revisions.get(id) ?? -1;
+        return revision === known ? [] : [{ id, revision }];
+      }),
+      timedOut: false,
+    }));
+  }
+
+  deleteSession(id: string): void {
+    this.store.deleteSession(id);
+    this.revisions.delete(id);
+    this.listRevision++;
+    this.watches.notify();
   }
 
   updateSession(id: string, patch: Parameters<HostStore["updateSession"]>[1]) {
     this.flush(id);
+    const previous = this.store.session(id);
     const summary = this.store.updateSession(id, patch);
+    this.changed(this.store.session(id), previous);
     const live = this.live.get(id);
     if (live) live.value = this.store.session(id);
     return summary;
@@ -392,12 +492,7 @@ export class HostEngine {
             );
           this.live.delete(id);
           this.running.delete(id);
-          if (latest.session.providerSessionId)
-            provider.bind(
-              id,
-              latest.session.providerSessionId,
-              latest.session.cwd,
-            );
+          this.bindProvider(latest);
         } catch (error) {
           console.error(
             "Retrying session persistence:",
@@ -417,22 +512,25 @@ export class HostEngine {
     const signature = createHash("sha256")
       .update(JSON.stringify(command))
       .digest("hex");
-    const previous = this.store.receipt(command.commandId, signature);
-    if (previous) return previous;
+    const recorded = this.store.receipt(command.commandId, signature);
+    if (recorded) return recorded;
     // Commands apply to the latest state, including batched stream output.
     if (command.type !== "create") this.flush(command.sessionId);
     let effect: ((saved: HostSession) => void) | undefined;
-    const { receipt, saved } = this.store.transaction(() => {
+    const { receipt, saved, previous } = this.store.transaction(() => {
       let value: HostSession;
+      let previous: HostSession | undefined;
       if (command.type === "create") {
         const project = this.store.project(command.projectId);
         if (this.switchingProjects.has(project.id))
           throw new Error("Wait for the branch switch to finish");
         this.provider(command.harness);
+        accountEnv(this.store.directory, command.harness, command.accountId);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         const now = Date.now();
         value = {
           projectId: project.id,
+          accountId: command.accountId,
           autoWorktreeBranch: command.autoWorktreeBranch,
           revision: 0,
           status: "idle",
@@ -442,6 +540,7 @@ export class HostEngine {
             id: randomUUID(),
             cwd,
             harness: command.harness,
+            providerAccountId: command.accountId,
             model: command.model,
             runtimeMode: command.runtimeMode,
             modelSettings: command.modelSettings ?? {},
@@ -454,21 +553,50 @@ export class HostEngine {
         };
       } else {
         value = this.store.session(command.sessionId);
+        previous = value;
+        if (value.movedTo && ["send", "draft", "compact", "configure", "retire"].includes(command.type)) {
+          throw new Error(movedMessage(value.movedTo));
+        }
         if (
           (command.type === "send" || command.type === "compact") &&
           this.switchingProjects.has(value.projectId)
         )
           throw new Error("Wait for the branch switch to finish");
         const provider = this.provider(value.session.harness);
-        if (command.type === "configure") {
+        if (command.type === "retire") {
+          if (value.status === "running") {
+            throw new Error("Stop the turn before moving this session");
+          }
+          value = {
+            ...value,
+            movedTo: command.movedTo,
+            session: {
+              ...value.session,
+              blocks: [...value.session.blocks, { id: command.commandId, role: "system", text: movedMessage(command.movedTo) }],
+            },
+          };
+        } else if (command.type === "configure") {
           if (value.status === "running")
             throw new Error(
               "Wait for the current turn before changing settings",
             );
+          const selectedAccount = command.accountId ?? value.accountId;
+          // Claude history is copied to the new account's home; Codex history
+          // is not, so a started Codex chat would resume empty (Codex review).
+          if (
+            value.session.harness === "codex" &&
+            value.session.providerSessionId &&
+            (selectedAccount ?? "default") !== (value.accountId ?? "default")
+          ) {
+            throw new Error("Start a new chat to use another Codex account; this one would lose its history");
+          }
+          accountEnv(this.store.directory, value.session.harness, selectedAccount);
           value = {
             ...value,
+            accountId: selectedAccount,
             session: {
               ...value.session,
+              providerAccountId: selectedAccount,
               model: command.model,
               modelSettings: command.modelSettings,
               runtimeMode: command.runtimeMode,
@@ -702,8 +830,9 @@ export class HostEngine {
         revision: saved.revision,
       };
       this.store.recordReceipt(signature, result);
-      return { receipt: result, saved };
+      return { receipt: result, saved, previous };
     });
+    this.changed(saved, previous);
     const live = this.live.get(saved.session.id);
     if (live) live.value = saved;
     // A receipt means durable host acceptance, not provider completion.
@@ -720,7 +849,7 @@ export class HostEngine {
     const { id, cwd, harness, title } = value.session;
     if (generateTitle && provider.generateTitle) {
       void provider
-        .generateTitle({ sessionId: id, cwd, message })
+        .generateTitle({ sessionId: id, cwd, message, providerAccountId: value.session.providerAccountId })
         .then((generated) => {
           if (!generated) return;
           this.flush(id);
@@ -746,7 +875,7 @@ export class HostEngine {
     const temporary = value.autoWorktreeBranch;
     if (temporary && provider.generateBranchName) {
       void provider
-        .generateBranchName(cwd, message)
+        .generateBranchName(cwd, message, value.session.providerAccountId)
         .then(async (fragment) => {
           const branch = fragment ? namedWorktreeBranch(fragment) : null;
           if (!branch) return;
@@ -797,6 +926,7 @@ export class HostEngine {
               model: session.model,
               modelSettings: session.modelSettings,
               runtimeMode: session.runtimeMode,
+              providerAccountId: session.providerAccountId,
               intent,
               onEvent: (event) => this.event(session.id, runId!, event),
             };
@@ -828,7 +958,7 @@ export class HostEngine {
         const latest = this.store.session(session.id);
         if (latest.runId === runId) {
           const message = this.closing
-            ? "Host stopped. This turn was interrupted."
+            ? hostInterruptedMessage(this.closeReason)
             : active.persistenceFailed
               ? "Session storage failed during this turn. Inspect its work before continuing."
               : active.cancelled
@@ -846,9 +976,7 @@ export class HostEngine {
         this.running.delete(session.id);
         // stop/forget releases callbacks and native resources; bind only retained
         // provider conversation identity for an explicit future follow-up.
-        const persisted = this.store.session(session.id).session;
-        if (persisted.providerSessionId)
-          provider.bind(session.id, persisted.providerSessionId, persisted.cwd);
+        this.bindProvider(this.store.session(session.id));
       })
       .catch((error) => {
         clearTimeout(this.live.get(session.id)?.timer);
@@ -912,8 +1040,10 @@ export class HostEngine {
     return { ...value, status, session };
   }
 
-  async close(): Promise<void> {
+  async close(reason: HostStopReason = "stopped"): Promise<void> {
+    this.closeReason = reason;
     this.closing = true;
+    this.watches.close();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     await Promise.all(
@@ -922,5 +1052,14 @@ export class HostEngine {
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
+    // Title and branch helpers run outside a turn; a pending one would keep
+    // the host process alive until its own timeout (monocode-bugs#3).
+    await Promise.all(
+      Object.values(this.providers).map((provider) =>
+        provider.shutdown?.().catch((error) =>
+          console.error("[monocode] provider shutdown", error),
+        ),
+      ),
+    );
   }
 }

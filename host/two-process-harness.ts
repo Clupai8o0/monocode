@@ -253,13 +253,13 @@ import(${JSON.stringify(source)}).catch((error) => { console.error(error); proce
     });
   }
 
-  async stop(mode: "SIGKILL" | "stop") {
+  async stop(mode: "SIGKILL" | "stop" | "update") {
     const child = this.host;
     if (!child) {
       throw new Error("No host to stop");
     }
-    if (mode === "stop") {
-      await this.run("stop");
+    if (mode !== "SIGKILL") {
+      await this.run("stop", ...(mode === "update" ? ["--reason", "update"] : []));
       await poll(
         () => !existsSync(join(this.data, "running.json")),
         "lifecycle stop to release the data directory",

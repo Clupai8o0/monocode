@@ -1,3 +1,5 @@
+import { stopCodexTextPrompt } from "../src/integrations/harness/providers/codex/codexText";
+import { stopClaudeTextPrompt } from "../src/integrations/harness/providers/claude/claudeText";
 import * as codex from "../src/integrations/harness/providers/codex/codex";
 import * as claude from "../src/integrations/harness/providers/claude/claude";
 import * as cursor from "../src/integrations/harness/providers/cursor/cursor";
@@ -39,15 +41,18 @@ export interface HostProvider {
   compact?(input: CompactContextInput): Promise<void>;
   cancel(id: string): Promise<void>;
   stop(id: string): Promise<void>;
-  bind(id: string, providerId: string, cwd: string): void;
+  bind(id: string, providerId: string, cwd: string, providerAccountId?: string): void;
   approve(id: string, request: number, decision: ApprovalDecision): void;
   answer(id: string, request: number, reply: UserQuestionReply): void;
   generateTitle?(input: {
     sessionId: string;
     cwd: string;
     message: string;
+    providerAccountId?: string;
   }): Promise<GeneratedSessionTitle | null>;
-  generateBranchName?(cwd: string, message: string): Promise<string | null>;
+  generateBranchName?(cwd: string, message: string, providerAccountId?: string): Promise<string | null>;
+  /** Stops helper processes (title and branch generation) so the host can exit. */
+  shutdown?(): Promise<void>;
 }
 
 export const hostProviders: Record<RemoteProvider, HostProvider> = {
@@ -61,6 +66,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     answer: codex.respondCodexQuestion,
     generateTitle: generateCodexSessionTitle,
     generateBranchName: generateCodexBranchName,
+    shutdown: stopCodexTextPrompt,
   },
   claude: {
     send: claude.sendClaudeTurn,
@@ -72,6 +78,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     answer: claude.respondClaudeQuestion,
     generateTitle: generateClaudeSessionTitle,
     generateBranchName: generateClaudeBranchName,
+    shutdown: stopClaudeTextPrompt,
   },
   cursor: {
     send: cursor.sendCursorTurn,

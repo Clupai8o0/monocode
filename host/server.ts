@@ -9,10 +9,13 @@ import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
   HOST_PROTOCOL_VERSION,
+  SESSION_WATCH_MAX_MS,
   type HostModelCatalog,
   type RemoteProvider,
+  type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
 import { HostEngine } from "./engine";
+import { listAccounts } from "./accounts";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
@@ -192,7 +195,10 @@ export function createHostServer(
     return catalog;
   };
   return createServer(
-    { requestTimeout: 20_000, headersTimeout: 10_000, maxHeaderSize: 8192 },
+    // requestTimeout bounds request input; keepAliveTimeout applies only after
+    // a response. Neither should cut short an active 25-second watch response.
+    { requestTimeout: SESSION_WATCH_MAX_MS + 10_000, headersTimeout: 10_000,
+      keepAliveTimeout: 5_000, maxHeaderSize: 8192 },
     async (request, response) => {
       if (request.url === "/lifecycle" && lifecycle) {
         lifecycle(request, response);
@@ -259,6 +265,7 @@ export function createHostServer(
               environmentId: engine.store.environmentId,
               name: hostname(),
               platform: process.platform,
+              boot: engine.boot,
               // Older clients validate this list against Codex and Claude only.
               providers: providers.filter((provider) =>
                 Array.isArray(params.supportedProviders)
@@ -267,6 +274,8 @@ export function createHostServer(
               ),
               capabilities: [
                 "sessions",
+                "accounts",
+                "sessions.watch",
                 "projects.browse",
                 "models.list",
                 "approvals",
@@ -295,6 +304,15 @@ export function createHostServer(
               ],
             };
             break;
+          case "accounts.list": {
+            try {
+              result = listAccounts(engine.store.directory).map(({ id, provider, label }) => ({ id, provider, label }));
+            } catch (error) {
+              console.error("Could not list host accounts:", error);
+              throw new Error("Could not read accounts.json on this host; check its format and permissions");
+            }
+            break;
+          }
           case "projects.list":
             result = engine.store.projects();
             break;
@@ -369,7 +387,7 @@ export function createHostServer(
             const current = engine.store.session(sessionId);
             if (current.projectId !== params.projectId)
               throw new Error("Session does not belong to this project");
-            engine.store.deleteSession(sessionId);
+            engine.deleteSession(sessionId);
             result = { deleted: true };
             break;
           }
@@ -384,6 +402,22 @@ export function createHostServer(
                   : undefined,
               ),
             );
+            break;
+          }
+          case "sessions.watch": {
+            const controller = new AbortController();
+            const disconnected = () => controller.abort();
+            // IncomingMessage.close also fires when its body finishes normally.
+            // ServerResponse.close tracks the lifetime of this response/socket.
+            response.once("close", disconnected);
+            try {
+              if (response.destroyed) {
+                controller.abort();
+              }
+              result = await engine.watch(params as SessionWatchParams, controller.signal);
+            } finally {
+              response.off("close", disconnected);
+            }
             break;
           }
           case "sessions.syncChunk":
@@ -408,6 +442,15 @@ export function createHostServer(
             break;
           }
           case "commands.dispatch":
+            // A new chat may only use a harness this host found at startup;
+            // others would start and fail at once (seen in the s7 smoke run).
+            if (
+              params.type === "create" &&
+              !providers.includes(params.harness as RemoteProvider)
+            )
+              throw new Error(
+                `${String(params.harness)} is not available on this host; choose ${providers.join(" or ") || "another harness"}`,
+              );
             result = engine.command(params);
             break;
           case "attachments.upload":

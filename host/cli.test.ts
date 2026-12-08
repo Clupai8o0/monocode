@@ -15,6 +15,28 @@ import { join, resolve } from "node:path";
 
 const exec = promisify(execFile);
 
+it("manages named accounts from the CLI", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-cli-accounts-"));
+  const run = (...args: string[]) => exec(process.execPath,
+    [resolve("build/host/monocode-host.mjs"), ...args, "--data-dir", directory], { timeout: 10_000 });
+  try {
+    expect((await run("--help")).stdout).toContain("accounts add");
+    expect(JSON.parse((await run("accounts", "list")).stdout)).toEqual([]);
+    await run("accounts", "add", "work", "--provider", "claude", "--home", directory, "--label", "Work Claude");
+    expect(JSON.parse((await run("accounts", "list")).stdout)).toEqual([
+      { id: "work", provider: "claude", home: directory, label: "Work Claude" },
+    ]);
+    await expect(run("accounts", "add", "work", "--provider", "claude", "--home", directory)).rejects.toThrow("already exists");
+    await expect(run("accounts", "add", "bad", "--provider", "grok", "--home", directory)).rejects.toThrow(/provider/);
+    await expect(run("accounts", "add", "bad", "--provider", "codex")).rejects.toThrow(/home/);
+    await run("accounts", "remove", "work");
+    expect(JSON.parse((await run("accounts", "list")).stdout)).toEqual([]);
+    expect(existsSync(join(directory, "host.db"))).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it(
   "starts detached, authenticates a device, revokes it, and stops independently of the launcher",
   async () => {

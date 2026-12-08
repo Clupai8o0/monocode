@@ -1,3 +1,4 @@
+import { holdMachineLink } from "./machineLink";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import {
@@ -291,10 +292,6 @@ export function useRemoteMachines(enabled = true): {
 
 const STATUS = "monocode:remote-machine-status";
 const machineOnline = new Map<string, boolean>();
-const statusWatchers = new Map<
-  string,
-  { count: number; timer?: ReturnType<typeof setTimeout> }
->();
 
 /** Records whether a machine answered its latest request, for every view
  * that shows its connection state. */
@@ -304,37 +301,20 @@ export function reportRemoteMachineStatus(machineId: string, online: boolean) {
   window.dispatchEvent(new Event(STATUS));
 }
 
+/** The machine's link reports reachability for every view that shows it. */
 function watchMachineStatus(machineId: string): () => void {
-  const existing = statusWatchers.get(machineId);
-  if (existing) {
-    existing.count++;
-  } else {
-    const watcher: { count: number; timer?: ReturnType<typeof setTimeout> } =
-      { count: 1 };
-    statusWatchers.set(machineId, watcher);
-    let failures = 0;
-    const poll = async () => {
-      try {
-        await remoteRequest(machineId, "environment.describe");
-        failures = 0;
-        reportRemoteMachineStatus(machineId, true);
-      } catch {
-        failures = Math.min(4, failures + 1);
-        reportRemoteMachineStatus(machineId, false);
-      }
-      if (statusWatchers.get(machineId) === watcher)
-        watcher.timer = setTimeout(
-          () => void poll(),
-          failures ? Math.min(30_000, 3_000 * 2 ** failures) : 15_000,
-        );
-    };
-    void poll();
-  }
+  const { link, release } = holdMachineLink(machineId);
+  const report = () => {
+    const state = link.state();
+    // Unknown until the link's first request settles.
+    if (state.online || state.error !== undefined)
+      reportRemoteMachineStatus(machineId, state.online);
+  };
+  report();
+  const unsubscribe = link.onState(report);
   return () => {
-    const watcher = statusWatchers.get(machineId);
-    if (!watcher || --watcher.count > 0) return;
-    clearTimeout(watcher.timer);
-    statusWatchers.delete(machineId);
+    unsubscribe();
+    release();
   };
 }
 
@@ -410,39 +390,54 @@ export function useRemoteProjectSessions(
     setLoaded(false);
     if (!remote || !machine) return;
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    let failures = 0;
-    const poll = async () => {
-      try {
-        const next = await remoteRequest<HostSessionSummary[]>(
-          machine.id,
-          "sessions.list",
-          { projectId: remote.projectId },
-        );
-        if (disposed) return;
-        failures = 0;
-        setSessions(next);
-        setLoaded(true);
-        try {
-          localStorage.setItem(historyKey(project), JSON.stringify(next));
-          window.dispatchEvent(new Event(REMOTE_HISTORY_UPDATED));
-        } catch {
-          /* the list is refetched next time */
-        }
-      } catch {
-        // Keep the cached list and back off while SSH is unavailable.
-        failures = Math.min(4, failures + 1);
+    let loading = false;
+    let again = false;
+    const { link, release } = holdMachineLink(machine.id);
+    // The machine's one watch says when the list changed; a failed read is
+    // read again when the link is back online.
+    const load = async () => {
+      if (loading) {
+        again = true;
+        return;
       }
-      if (!disposed)
-        timer = setTimeout(
-          () => void poll(),
-          failures ? Math.min(30_000, 3_000 * 2 ** failures) : 3_000,
-        );
+      loading = true;
+      try {
+        do {
+          again = false;
+          const next = await remoteRequest<HostSessionSummary[]>(
+            machine.id,
+            "sessions.list",
+            { projectId: remote.projectId },
+          );
+          if (disposed) return;
+          setSessions(next);
+          setLoaded(true);
+          try {
+            localStorage.setItem(historyKey(project), JSON.stringify(next));
+            window.dispatchEvent(new Event(REMOTE_HISTORY_UPDATED));
+          } catch (reason) {
+            console.debug("[monocode] remote session list cache", reason);
+          }
+        } while (again && !disposed);
+      } catch (reason) {
+        // Keep the cached list while the machine is unreachable.
+        console.debug("[monocode] remote session list", reason);
+      } finally {
+        loading = false;
+      }
     };
-    void poll();
+    let wasOnline = link.state().online;
+    const unlist = link.onListChange(() => void load());
+    const unstate = link.onState((state) => {
+      if (state.online && !wasOnline) void load();
+      wasOnline = state.online;
+    });
+    void load();
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      unlist();
+      unstate();
+      release();
     };
   }, [project, remote?.projectId, machine?.id, refresh]);
   return { machine, sessions, loaded };

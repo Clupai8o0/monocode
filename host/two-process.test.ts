@@ -3,6 +3,8 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   applySessionSync,
+  hostInterruptedMessage,
+  type HostDescriptor,
   type HostSession,
   type SessionSync,
 } from "../src/features/connections/model/protocol";
@@ -134,9 +136,11 @@ describe.each(["codex", "claude"] as const)(
       expect(revisions).toEqual([...revisions].sort((a, b) => a - b));
     });
 
-    for (const lifecycle of ["SIGKILL", "stop"] as const) {
+    for (const lifecycle of ["SIGKILL", "stop", "update"] as const) {
       it(`interrupts a hanging turn after ${lifecycle} and accepts the next message`, async () => {
         const { host, sessionId, until } = await setup(provider);
+        const before = await host.rpc<HostDescriptor>("environment.describe", {});
+        expect(before.boot?.lastStop).toBeUndefined();
         await host.send(sessionId, "[[fake:hang]]");
         const running = await until(
           (value) =>
@@ -155,10 +159,16 @@ describe.each(["codex", "claude"] as const)(
         // Check before starting another host: recovery must not mask an orphan.
         await host.waitForAgentsToExit();
         await host.start();
+        const after = await host.rpc<HostDescriptor>("environment.describe", {});
+        expect(after.boot?.bootId).not.toBe(before.boot?.bootId);
+        expect(after.boot?.lastStop).toMatchObject({
+          reason: lifecycle === "SIGKILL" ? "crashed" : lifecycle === "update" ? "update" : "stopped",
+          at: lifecycle === "SIGKILL" ? null : expect.any(Number),
+        });
         const reason =
           lifecycle === "SIGKILL"
-            ? "Host restarted. This turn was interrupted; inspect its work before continuing."
-            : "Host stopped. This turn was interrupted.";
+            ? hostInterruptedMessage("crashed")
+            : hostInterruptedMessage(lifecycle === "update" ? "update" : "stopped");
         const interrupted = await until(
           (value) => value.status === "interrupted",
         );
@@ -169,6 +179,8 @@ describe.each(["codex", "claude"] as const)(
             (block) => block.role === "system" && block.text === reason,
           ),
         ).toHaveLength(1);
+        expect(interrupted.session.blocks.filter((block) => block.role === "system" && block.text.includes("This turn was interrupted")))
+          .toHaveLength(1);
         await host.send(sessionId, "[[fake:reply]] after interruption");
         const completed = await until((value) => value.status === "idle");
         expectSettled(completed, "idle");
@@ -184,10 +196,7 @@ describe.each(["codex", "claude"] as const)(
         expect(
           completed.session.blocks.filter((block) => block.text === reason),
         ).toHaveLength(1);
-        // Codex's process-exit defect is isolated below; these assertions must fail normally.
-        if (provider !== "codex" || lifecycle !== "stop") {
-          await host.waitForHostExit(stopped);
-        }
+        await host.waitForHostExit(stopped);
       });
     }
   },
@@ -213,8 +222,8 @@ describe("Codex graceful host process exit", () => {
     await host.waitForAgentsToExit();
   });
 
-  // BUG monocode-bugs#3: Codex's 45s title-generation timer survives lifecycle stop, keeping the host alive.
-  it.fails(
+  // monocode-bugs#3: Codex's 45s title-generation timer used to keep the host alive after stop.
+  it(
     "exits promptly after lifecycle stop during a Codex turn",
     async () => {
       await host.waitForHostExit(stopped);
