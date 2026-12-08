@@ -12,6 +12,7 @@ import type { Block, Session } from "../../sessions/model/session";
 import type { AgentModel } from "../../sessions/model/models";
 import { rememberRemoteProject } from "../model/remoteProjects";
 import { preloadRemoteSession } from "./RemoteSession";
+import { remoteSessionActions } from "../model/remoteSessionActions";
 import { rememberRemoteSession, remoteSessionFor } from "../model/connections";
 import "../model/remoteCommands";
 import type {
@@ -276,6 +277,7 @@ function dispatch(command: HostCommand) {
       revision: 1,
       status: "idle",
       updatedAt: 0,
+      ...(command.orchestrate ? { orchestrate: command.orchestrate } : {}),
       session: {
         id: "host-session",
         cwd: command.worktreeCwd ?? "/home/me/repo",
@@ -1357,4 +1359,86 @@ it("hides the account picker when no account matches the chat's provider", async
   await render();
   expect(accountListCalls().length).toBeGreaterThan(0);
   expect(byLabel("Account:")).toBeNull();
+});
+
+function withOrchestrate() {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string } | undefined;
+    const result = await original(command, input);
+    if (command === "remote_request" && request?.method === "environment.describe") {
+      const descriptor = result as HostDescriptor;
+      return {
+        ...descriptor,
+        capabilities: [...descriptor.capabilities, "sessions.orchestrate"],
+      };
+    }
+    return result;
+  });
+}
+
+it("starts a background orchestration run on the first turn and marks it in the header", async () => {
+  withOrchestrate();
+  await render();
+  await act(async () => byLabel("Add files or choose a mode")!.click());
+  const orchestrator = [
+    ...document.body.querySelectorAll<HTMLButtonElement>("button"),
+  ].find((button) => button.textContent?.includes("Orchestrator"))!;
+  expect(orchestrator).toBeDefined();
+  await act(async () => orchestrator.click());
+  await send("Coordinate the migration");
+  expect(commands.map((command) => command.type)).toEqual(["create", "send"]);
+  expect(commands[0]).toMatchObject({
+    type: "create",
+    orchestrate: {},
+  });
+  expect(commands[1]).toMatchObject({
+    type: "send",
+    text: "Coordinate the migration",
+    intent: "default",
+  });
+  expect(transcriptItems("Coordinate the migration")).toHaveLength(1);
+  expect(container.textContent).toContain("Background run");
+  await act(async () => byLabel("Add files or choose a mode")!.click());
+  expect(document.body.textContent).not.toContain("Orchestrator");
+});
+
+it("sends a later orchestrate turn as a default message", async () => {
+  withOrchestrate();
+  await render();
+  await send("First");
+  expect(container.textContent).not.toContain("Background run");
+  await act(async () => {
+    remoteSessionActions("shell")!.submit("Follow up", [], {
+      intent: "orchestrate",
+    });
+  });
+  await settle();
+  expect(commands.filter((command) => command.type === "create")).toHaveLength(1);
+  expect(commands.at(-1)).toMatchObject({
+    type: "send",
+    text: "Follow up",
+    intent: "default",
+  });
+});
+
+it("omits orchestrate from create when the host lacks the capability", async () => {
+  await render();
+  await act(async () => byLabel("Add files or choose a mode")!.click());
+  expect(document.body.textContent).not.toContain("Orchestrator");
+  await act(async () => {
+    remoteSessionActions("shell")!.submit("Run without capability", [], {
+      intent: "orchestrate",
+    });
+  });
+  await settle();
+  expect(commands.map((command) => command.type)).toEqual(["create", "send"]);
+  expect(createCommand()).toBeDefined();
+  expect(createCommand()).not.toHaveProperty("orchestrate");
+  expect(commands[1]).toMatchObject({
+    type: "send",
+    text: "Run without capability",
+    intent: "default",
+  });
+  expect(container.textContent).not.toContain("Background run");
 });

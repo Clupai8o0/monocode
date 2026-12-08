@@ -1748,4 +1748,88 @@ describe("Composer question focus", () => {
       window.removeEventListener("monocode:open-mcp-settings", onOpen);
     }
   });
+
+  it("offers Orchestrator for a remote composer only with the feature and before the chat starts", async () => {
+    const onSubmit = vi.fn(() => true);
+    const renderRemote = (orchestrate: boolean, remoteSessionStarted: boolean) =>
+      act(async () =>
+        root.render(
+          createElement(Composer, {
+            focused: true,
+            harness: "claude",
+            model: "claude-sonnet",
+            runtimeMode: "supervised",
+            executionCwd: "/repo",
+            remoteSession: true,
+            remoteFeatures: {
+              attachments: true,
+              plan: true,
+              draft: true,
+              orchestrate,
+            },
+            remoteSessionStarted,
+            hideProjectPicker: true,
+            hideBranchPicker: true,
+            onFocus: vi.fn(),
+            onCwdChange: vi.fn(),
+            onModelChange: vi.fn(),
+            onRuntimeModeChange: vi.fn(),
+            onSubmit,
+          }),
+        ),
+      );
+    const hasSlashOrchestrator = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+      ).some((button) => button.textContent?.includes("/orchestrator"));
+    const plusButton = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[aria-label="Add files or choose a mode"]',
+      )!;
+    const plusOrchestrator = () =>
+      Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          "[data-composer-plus] button",
+        ),
+      ).find((button) => button.textContent?.includes("Orchestrator"));
+
+    // Without the feature: hidden in both slash list and plus menu.
+    await renderRemote(false, false);
+    const textarea = container.querySelector("textarea")!;
+    await typeInto(textarea, "/orch");
+    expect(hasSlashOrchestrator()).toBe(false);
+    await act(async () => plusButton().click());
+    expect(document.querySelector("[data-composer-plus]")).not.toBeNull();
+    expect(plusOrchestrator()).toBeUndefined();
+    await act(async () => plusButton().click());
+
+    // With the feature and before the chat starts: shown in both, submits with intent "orchestrate".
+    await renderRemote(true, false);
+    await typeInto(textarea, "/orch");
+    expect(hasSlashOrchestrator()).toBe(true);
+    await typeInto(textarea, "");
+    await act(async () => plusButton().click());
+    const toggle = plusOrchestrator();
+    expect(toggle).toBeDefined();
+    await act(async () => toggle!.click());
+    await typeInto(textarea, "Coordinate background work");
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="Send"]')!
+        .click(),
+    );
+    expect(onSubmit).toHaveBeenLastCalledWith(
+      "Coordinate background work",
+      [],
+      { intent: "orchestrate" },
+    );
+
+    // Once the chat has started: hidden in both slash list and plus menu.
+    await renderRemote(true, true);
+    await typeInto(textarea, "/orch");
+    expect(hasSlashOrchestrator()).toBe(false);
+    await act(async () => plusButton().click());
+    expect(document.querySelector("[data-composer-plus]")).not.toBeNull();
+    expect(plusOrchestrator()).toBeUndefined();
+  });
 });

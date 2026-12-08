@@ -33,7 +33,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function setup(providers: RemoteProvider[] = ["codex"]) {
+async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string) {
   const directory = mkdtempSync(join(tmpdir(), "monocode-server-test-"));
   const store = new HostStore(join(directory, "host.db"));
   let turn: SendTurnInput | undefined;
@@ -53,7 +53,7 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
       approve: () => {},
       answer: () => {},
     },
-  });
+  }, undefined, { cliPath });
   // Follow production's canonicalization, including Windows 8.3 paths such
   // as RUNNER~1 in the CI runner's temporary directory.
   const project = await engine.openProject(directory);
@@ -154,11 +154,18 @@ describe("remote host API", () => {
       logged.mockRestore();
     }
   });
+  it("offers background orchestration only when started with the app's CLI path", async () => {
+    const s = await setup(["codex"], "/test/MonoCode");
+    const descriptor = (await s.call("environment.describe")).value.result;
+    expect(descriptor.capabilities).toContain("sessions.orchestrate");
+  });
   it("describes its boot and supports watches through create, send, and delete", async () => {
     const s = await setup();
     const descriptor = (await s.call("environment.describe")).value.result;
     expect(descriptor.boot).toEqual(s.engine.boot);
     expect(descriptor.capabilities).toContain("sessions.watch");
+    // Without the app's CLI path, leads could not call back, so none are offered.
+    expect(descriptor.capabilities).not.toContain("sessions.orchestrate");
     expect(s.server.requestTimeout).toBeGreaterThan(25_000);
     expect(s.server.headersTimeout).toBeLessThanOrEqual(s.server.requestTimeout);
     expect(s.server.timeout).toBe(0);

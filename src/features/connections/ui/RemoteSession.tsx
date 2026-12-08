@@ -72,7 +72,12 @@ function isTransportFailure(message: string) {
 
 export type RemoteSessionOverrides = Partial<SessionPaneProps> & {
   remoteSession: boolean;
-  remoteFeatures: { attachments: boolean; plan: boolean; draft: boolean };
+  remoteFeatures: {
+    attachments: boolean;
+    plan: boolean;
+    draft: boolean;
+    orchestrate: boolean;
+  };
   remoteSessionLoading: boolean;
   remoteSessionStarted: boolean;
   allowedModelHarnesses: readonly HarnessId[];
@@ -91,7 +96,7 @@ type OptimisticTurn = {
   commandId: string;
   text: string;
   attachments: Attachment[];
-  intent: "default" | "plan" | "build";
+  intent: "default" | "plan" | "build" | "orchestrate";
   draft?: boolean;
   draftBlockId?: string;
   planBlockId?: string;
@@ -555,6 +560,9 @@ function ConnectedRemoteSession({
   // The host's named logins, asked for only when it says it has them.
   const [accounts, setAccounts] = useState<HostAccount[]>([]);
   const listsAccounts = !!descriptor?.capabilities.includes("accounts");
+  const canOrchestrate = !!descriptor?.capabilities.includes(
+    "sessions.orchestrate",
+  );
   useEffect(() => {
     if (!listsAccounts) {
       setAccounts([]);
@@ -652,7 +660,7 @@ function ConnectedRemoteSession({
   const optimisticTurn = (
     text: string,
     attachments: Attachment[] = [],
-    intent: "default" | "plan" | "build" = "default",
+    intent: OptimisticTurn["intent"] = "default",
     draft = false,
     draftBlockId?: string,
     planBlockId?: string,
@@ -879,7 +887,7 @@ function ConnectedRemoteSession({
             turn.text,
             turn.commandId,
             refs,
-            turn.intent,
+            turn.intent === "orchestrate" ? "default" : turn.intent,
             turn.draftBlockId,
             turn.planBlockId,
           ),
@@ -928,7 +936,15 @@ function ConnectedRemoteSession({
       }
       const followup: Exclude<HostCommand, { type: "create" }> = turn.draft
         ? { type: "draft", commandId: turn.commandId, sessionId: "", text: turn.text, attachments: uploaded }
-        : message("", turn.text, turn.commandId, uploaded, turn.intent, turn.draftBlockId, turn.planBlockId);
+        : message(
+            "",
+            turn.text,
+            turn.commandId,
+            uploaded,
+            turn.intent === "orchestrate" ? "default" : turn.intent,
+            turn.draftBlockId,
+            turn.planBlockId,
+          );
       const receipt = await run({
         type: "create",
         commandId: crypto.randomUUID(),
@@ -940,6 +956,9 @@ function ConnectedRemoteSession({
         modelSettings: draft.settings,
         runtimeMode: draft.mode,
         ...(draft.accountId ? { accountId: draft.accountId } : {}),
+        ...(turn.intent === "orchestrate" && !turn.draft && canOrchestrate
+          ? { orchestrate: {} }
+          : {}),
       }, turn, followup);
       if (version !== bindingVersion.current) return;
       if (!receipt) {
@@ -1005,10 +1024,15 @@ function ConnectedRemoteSession({
       (!text.trim() && !attachments.length)
     )
       return false;
-    const intent =
+    const intent: OptimisticTurn["intent"] =
       options?.intent === "plan" || options?.intent === "build"
         ? options.intent
-        : "default";
+        : options?.intent === "orchestrate" &&
+            !hostSession &&
+            !asDraft &&
+            canOrchestrate
+          ? "orchestrate"
+          : "default";
     const turn = optimisticTurn(
       text,
       attachments,
@@ -1390,6 +1414,7 @@ function ConnectedRemoteSession({
       attachments: !!descriptor?.capabilities.includes("attachments.upload"),
       plan: !!descriptor?.capabilities.includes("sessions.plan"),
       draft: !!descriptor?.capabilities.includes("sessions.draft"),
+      orchestrate: canOrchestrate,
     },
     remoteSessionLoading: !!sessionId && !hostSession && !session.blocks.length,
     remoteSessionStarted: !!sessionId,
@@ -1512,6 +1537,11 @@ function ConnectedRemoteSession({
                 setDraft((current) => ({ ...current, accountId }))
               }
             />
+          </div>
+        ) : null}
+        {hostSession && snapshot?.orchestrate ? (
+          <div className="flex shrink-0 items-center gap-2 px-4 py-1 text-[11px] text-content/50">
+            <span>Background run</span>
           </div>
         ) : null}
         <div className="min-h-0 flex-1">{render(overrides)}</div>

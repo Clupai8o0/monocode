@@ -301,6 +301,9 @@ export function createHostServer(
                 "attachments.read",
                 "sessions.draft",
                 "sessions.plan",
+                // Leads call back through the app's CLI, so only an engine
+                // started with --cli-path (the app's own) can run them.
+                ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
               ],
             };
             break;

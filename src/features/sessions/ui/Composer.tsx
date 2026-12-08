@@ -233,7 +233,13 @@ type Props = {
   hideTopBar?: boolean;
   /** Keeps local file mentions, skills, and app modes off for host sessions. */
   remoteSession?: boolean;
-  remoteFeatures?: { attachments: boolean; plan: boolean; draft: boolean };
+  remoteFeatures?: {
+    attachments: boolean;
+    plan: boolean;
+    draft: boolean;
+    orchestrate: boolean;
+  };
+  remoteSessionStarted?: boolean;
   context?: ContextUsage;
   /** Session cost and cache totals for the context meter (slot 2). */
   usageTotals?: SessionUsageTotals;
@@ -373,6 +379,7 @@ export function Composer({
   hideTopBar = false,
   remoteSession = false,
   remoteFeatures,
+  remoteSessionStarted = false,
   context,
   usageTotals,
   compactSupported = false,
@@ -521,6 +528,9 @@ export function Composer({
   const [createError, setCreateError] = useState<string | null>(null);
   const [createBusy, setCreateBusy] = useState(false);
   const remote = remoteSession;
+  const orchestrateAvailable =
+    !hideTopBar &&
+    (!remote || (!!remoteFeatures?.orchestrate && !remoteSessionStarted));
   // Local indexes (files, skills) must never read a remote session's path.
   const localCwd = remote ? "" : executionCwd;
   // Inactive tabs stay mounted. Their composers let go of the project listing
@@ -584,12 +594,16 @@ export function Composer({
   const slashItems = useMemo(
     () =>
       remote
-        ? [...(remoteFeatures?.plan ? [PLAN_COMMAND] : []), COMPACT_COMMAND]
+        ? [
+            ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
+            ...(remoteFeatures?.plan ? [PLAN_COMMAND] : []),
+            COMPACT_COMMAND,
+          ]
         : [
             SESSION_FOLDER_COMMAND,
             MCP_COMMAND,
             OPERATOR_COMMAND,
-            ...(hideTopBar ? [] : [ORCHESTRATOR_COMMAND]),
+            ...(orchestrateAvailable ? [ORCHESTRATOR_COMMAND] : []),
             PLAN_COMMAND,
             ...(canSaveDraft && onSaveDraft ? [DRAFT_COMMAND] : []),
             COMPACT_COMMAND,
@@ -613,8 +627,8 @@ export function Composer({
       harness,
       skills,
       remote,
+      orchestrateAvailable,
       remoteFeatures?.plan,
-      hideTopBar,
       canSaveDraft,
       onSaveDraft,
     ],
@@ -676,7 +690,11 @@ export function Composer({
   const operatorActive =
     operatorSelected || leadingMode?.name === OPERATOR_COMMAND.name;
   const orchestrationActive =
-    orchestrationSelected || leadingMode?.name === ORCHESTRATOR_COMMAND.name;
+    orchestrateAvailable &&
+    (orchestrationSelected || leadingMode?.name === ORCHESTRATOR_COMMAND.name);
+  useEffect(() => {
+    if (!orchestrateAvailable) setOrchestrationSelected(false);
+  }, [orchestrateAvailable]);
   const draftActive = draftSelected || leadingMode?.name === DRAFT_COMMAND.name;
   const planActive = planSelected || leadingMode?.name === PLAN_COMMAND.name;
 
@@ -1426,7 +1444,7 @@ export function Composer({
         : value,
     );
     const orchestratorCommand =
-      !remote && !hideTopBar && !command.planning
+      orchestrateAvailable && !command.planning
         ? consumeOrchestratorCommand(command.text)
         : { text: command.text, matched: false };
     const text = isNativeCommandPrompt(orchestratorCommand.text, harness)
@@ -1458,7 +1476,8 @@ export function Composer({
         intent:
           planSelected || command.planning
             ? "plan"
-            : orchestrationSelected || orchestratorCommand.matched
+            : (orchestrateAvailable && orchestrationSelected) ||
+                orchestratorCommand.matched
               ? "orchestrate"
               : "default",
         ...(resendEdited
@@ -2313,7 +2332,7 @@ export function Composer({
                       ) : null}
                     </button>
                   ) : null}
-                  {!remote && !hideTopBar && (
+                  {orchestrateAvailable && (
                     <button
                       type="button"
                       aria-pressed={orchestrationActive}
