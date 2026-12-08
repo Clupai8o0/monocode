@@ -20,6 +20,7 @@ import {
 import { providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
 import { transferClaudeSession } from "./account-transfer";
+import { CONTROL_ENV } from "./control-grants";
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -110,6 +111,7 @@ export class HostChildBackend implements ChildBackend {
   constructor(
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
     private readonly directory = join(homedir(), ".monocode-host"),
+    private readonly sessionEnv: (id: string) => NodeJS.ProcessEnv = () => ({}),
   ) {
     this.events.setMaxListeners(0);
   }
@@ -175,6 +177,7 @@ export class HostChildBackend implements ChildBackend {
           timeout: 10_000,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
+          env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !CONTROL_ENV.some((name) => name === key.toUpperCase()))),
         });
         return stdout as T;
       }
@@ -353,6 +356,13 @@ export class HostChildBackend implements ChildBackend {
     }
     const launch = await providerLaunch(String(args.command), commandArgs);
     if (this.closing) throw new Error("Host is stopping");
+    const childEnv: NodeJS.ProcessEnv = { ...process.env, MONOCODE_HOST: "1", ...env };
+    for (const key of Object.keys(childEnv)) {
+      if (CONTROL_ENV.some((name) => name === key.toUpperCase())) {
+        delete childEnv[key];
+      }
+    }
+    Object.assign(childEnv, this.sessionEnv(id));
     const child = spawn(
       process.execPath,
       [
@@ -365,7 +375,7 @@ export class HostChildBackend implements ChildBackend {
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-        env: { ...process.env, MONOCODE_HOST: "1", ...env },
+        env: childEnv,
       },
     );
     this.children.set(id, child);

@@ -1,0 +1,222 @@
+import { randomUUID } from "node:crypto";
+import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
+import { HARNESSES, type HarnessId } from "../src/features/sessions/model/session";
+import { modelsFor } from "../src/features/sessions/model/models";
+import { setHarnessAvailability } from "../src/integrations/harness/core/availabilityState";
+import type { HarnessEvent } from "../src/integrations/harness/core/types";
+import type { RemoteProvider } from "../src/features/connections/model/protocol";
+import type { HostEngine } from "./engine";
+import { ControlGrants } from "./control-grants";
+import type { ControlCall } from "./control-server";
+import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
+import { operatorProject } from "../src/features/agent-app/model/operatorPolicy";
+import { orchestrationStorage } from "./orchestration-storage";
+import { OrchestrationWorktrees } from "./orchestration-worktrees";
+import { handleEngineApp } from "./agent-app";
+
+export type EngineControlOptions = {
+  cliPath?: string;
+  operatorPolicyPath?: string;
+  availableProviders?: RemoteProvider[];
+};
+
+/** The only adapter between a background run and its engine-owned sessions. */
+export class EngineOrchestrationHost implements OrchestrationHost {
+  readonly worktrees: OrchestrationWorktrees;
+
+  constructor(private readonly engine: HostEngine, private readonly control: EngineControl) {
+    this.worktrees = new OrchestrationWorktrees(engine.store.directory);
+  }
+
+  session(id: string) {
+    const value = this.engine.session(id)?.session;
+    // Acceptance already marks a turn busy; its provider hasn't started yet.
+    return value && this.control.startingLeads.has(id) ? { ...value, busy: false } : value;
+  }
+  sessions() { return this.engine.sessions().map((value) => value.session); }
+  choices() { return this.control.choices(); }
+  async createWorker(run: Parameters<OrchestrationHost["createWorker"]>[0], task: Parameters<OrchestrationHost["createWorker"]>[1]) {
+    if (this.control.stopping) {
+      throw new Error("Host is stopping");
+    }
+    const prepared = await this.worktrees.prepare(run, task);
+    const lead = this.engine.session(run.leadId)!;
+    this.engine.command({
+      type: "create", commandId: `worker-create-${task.sessionId}`, projectId: lead.projectId,
+      worktreeCwd: prepared.workspace.checkoutCwd, harness: task.harness,
+      model: task.model, modelSettings: task.modelSettings ?? {}, runtimeMode: lead.session.runtimeMode,
+      accountId: task.harness === lead.session.harness ? lead.accountId : undefined,
+    }, { sessionId: task.sessionId, orchestrationLeadId: run.leadId });
+    return prepared;
+  }
+  integrateWorker(...args: Parameters<OrchestrationHost["integrateWorker"]>) { return this.worktrees.integrate(...args); }
+  cleanupWorker(...args: Parameters<OrchestrationHost["cleanupWorker"]>) { return this.worktrees.cleanup(...args); }
+  submit(id: string, text: string, done: (outcome: ControlOutcome) => void): void {
+    if (this.control.stopping) {
+      throw new Error("Host is stopping");
+    }
+    this.control.completions.set(id, done);
+    try {
+      this.engine.command({ type: "send", commandId: randomUUID(), sessionId: id, text }, { managed: true });
+    } catch (error) {
+      this.control.completions.delete(id);
+      throw error;
+    }
+  }
+  async stop(id: string): Promise<void> {
+    if (!this.control.startingLeads.has(id)) {
+      await this.engine.stopSession(id);
+    }
+  }
+  async steer(): Promise<void> {
+    throw new Error("Steering is not available for background workers yet; use message after it stops");
+  }
+  respondApproval(id: string, requestId: number, decision: "allow" | "deny"): void {
+    const runId = this.engine.session(id)?.runId;
+    this.engine.command({ type: "approve", commandId: randomUUID(), sessionId: id, runId, requestId, decision });
+  }
+  answerQuestion(id: string, requestId: number, reply: Parameters<OrchestrationHost["answerQuestion"]>[2]): void {
+    const runId = this.engine.session(id)?.runId;
+    this.engine.command({ type: "answer", commandId: randomUUID(), sessionId: id, runId, requestId, reply });
+  }
+}
+
+export class EngineControl {
+  readonly orchestrator: Orchestrator;
+  readonly grants: ControlGrants;
+  readonly ready: Promise<void>;
+  readonly completions = new Map<string, (outcome: ControlOutcome) => void>();
+  readonly policy: HostOperatorPolicy;
+  endpoint = "";
+  readonly startingLeads = new Set<string>();
+  stopping = false;
+  private available: RemoteProvider[];
+  private transitions = new Set<Promise<void>>();
+
+  constructor(private readonly engine: HostEngine, readonly options: EngineControlOptions, providers: RemoteProvider[]) {
+    this.available = options.availableProviders ?? providers;
+    setHarnessAvailability(Object.fromEntries(HARNESSES.map((id) => [id, this.available.includes(id)])) as Record<HarnessId, boolean>);
+    this.policy = new HostOperatorPolicy(options.operatorPolicyPath);
+    this.orchestrator = new Orchestrator(orchestrationStorage(engine.store.directory, options.cliPath));
+    this.orchestrator.bind(new EngineOrchestrationHost(engine, this));
+    this.grants = new ControlGrants((id, namespace) => {
+      const session = engine.session(id);
+      if (!session || session.movedTo) {
+        return false;
+      }
+      if (namespace === "control") {
+        return !session.session.orchestrationLeadId && !!this.orchestrator.run(id);
+      }
+      if (session.status !== "running" || this.stopping) {
+        return false;
+      }
+      try {
+        const policy = this.policy.read();
+        return [engine.store.project(session.projectId).cwd, operatorSessionProject(engine.store, session, policy).cwd, session.session.cwd]
+          .every((cwd) => operatorProject(policy, cwd).operator);
+      } catch (error) {
+        // A malformed policy cannot grant cross-project access; the dispatcher
+        // reports the parse error there, while own-project calls still work.
+        if (!(error instanceof Error)) {
+          throw error;
+        }
+        return true;
+      }
+    });
+    this.ready = Promise.resolve().then(async () => {
+      for (const value of engine.store.sessions()) {
+        if (!value.session.orchestrationLeadId) {
+          await this.orchestrator.hydrate(value.session.id);
+        }
+      }
+    });
+    // Startup callers await ready; retain a rejection handler until they do.
+    void this.ready.catch((error) => console.error("Could not load background orchestration:", error));
+  }
+
+  choices() {
+    return this.available.map((harness) => ({ harness, models: modelsFor(harness) }));
+  }
+
+  async beforeTurn(id: string, text: string, ownerSend = false): Promise<string> {
+    await this.ready;
+    if (this.stopping) {
+      throw new Error("Host is stopping");
+    }
+    const value = this.engine.session(id)!;
+    const run = this.orchestrator.run(id);
+    // A new owner-authenticated send is an explicit resume; boot alone never replays work.
+    if (value.orchestrate && (!run || (run.status === "paused" && ownerSend))) {
+      this.startingLeads.add(id);
+      try {
+        await this.orchestrator.start(id, value.orchestrate.allowedHarnesses ?? this.available, value.orchestrate.maxWorkers ?? 3);
+      } finally {
+        this.startingLeads.delete(id);
+      }
+    }
+    if (value.orchestrate && this.orchestrator.run(id)?.status === "paused") {
+      throw new Error("Resume or stop orchestration before sending the lead another turn.");
+    }
+    return this.orchestrator.prompt(id, text);
+  }
+
+  childEnv(id: string): NodeJS.ProcessEnv {
+    const value = this.engine.session(id);
+    if (!value) {
+      return {}; // Catalog and title helpers receive no session credential.
+    }
+    const task = value.session.orchestrationLeadId && this.orchestrator.run(value.session.orchestrationLeadId)?.tasks.find((task) => task.sessionId === id);
+    return {
+      ...this.grants.env(id, this.endpoint, !value.session.orchestrationLeadId && !!this.orchestrator.run(id)),
+      ...(task && task.scratchDir ? { TMPDIR: task.scratchDir, TMP: task.scratchDir, TEMP: task.scratchDir } : {}),
+    };
+  }
+
+  async handle(call: ControlCall, signal?: AbortSignal): Promise<unknown> {
+    await this.ready;
+    signal?.throwIfAborted();
+    if (this.stopping) {
+      throw new Error("Host is stopping");
+    }
+    return call.namespace === "control"
+      ? this.orchestrator.handle(call.sessionId, call.requestId, call.action, call.input, signal)
+      : handleEngineApp(this.engine, this.policy, call.sessionId, call.action, call.input, call.requestId);
+  }
+
+  observe(id: string, event: HarnessEvent): void {
+    if (!this.stopping) {
+      this.orchestrator.observe(id, event);
+      this.orchestrator.sync();
+    }
+  }
+
+  settled(id: string, outcome: ControlOutcome): void {
+    const done = this.completions.get(id);
+    this.completions.delete(id);
+    if (!this.stopping) {
+      if (!done && outcome.status !== "completed" && this.orchestrator.run(id)?.status === "active") {
+        this.pauseLead(id, outcome.error ?? "The lead turn was stopped. Send a new turn to resume its retained workers.");
+      }
+      done?.(outcome);
+      this.orchestrator.sync();
+    }
+  }
+
+  pauseLead(id: string, reason: string): void {
+    if (this.stopping || this.orchestrator.run(id)?.status !== "active") {
+      return;
+    }
+    const transition = this.orchestrator.pauseRun(id, reason);
+    this.transitions.add(transition);
+    void transition.catch((error) => console.error("Could not pause background orchestration:", error))
+      .finally(() => this.transitions.delete(transition));
+  }
+
+  async close(): Promise<void> {
+    await this.ready;
+    await Promise.allSettled(this.transitions);
+    await this.orchestrator.drain();
+    this.completions.clear();
+    this.grants.clear();
+  }
+}

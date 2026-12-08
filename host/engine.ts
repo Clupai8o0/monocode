@@ -16,6 +16,7 @@ import type {
 import {
   HARNESS_LABEL,
   RUNTIME_MODES,
+  HARNESSES,
   canReplaceSessionTitle,
   formatSessionTitle,
   titleFromPrompt,
@@ -41,6 +42,7 @@ import { HostStore, summary } from "./store";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { accountEnv } from "./accounts";
+import { EngineControl, type EngineControlOptions } from "./orchestration";
 
 // Streamed output is written in batches. Anything a user may need to act on
 // (approvals, questions, errors, completion) is written immediately.
@@ -108,6 +110,21 @@ export function parseCommand(input: unknown): HostCommand {
         !/^mc\/[a-z0-9]{8}$/.test(v.autoWorktreeBranch))
     )
       throw new Error("Invalid automatically created worktree branch");
+    let orchestrate: Extract<HostCommand, { type: "create" }>["orchestrate"];
+    if (v.orchestrate !== undefined) {
+      const settings = v.orchestrate as Record<string, unknown> | null;
+      if (!settings || typeof settings !== "object" || Array.isArray(settings) ||
+        Object.keys(settings).some((key) => !["allowedHarnesses", "maxWorkers"].includes(key)) ||
+        (settings.maxWorkers !== undefined && (!Number.isInteger(settings.maxWorkers) || Number(settings.maxWorkers) < 1 || Number(settings.maxWorkers) > 4)) ||
+        (settings.allowedHarnesses !== undefined && (!Array.isArray(settings.allowedHarnesses) || !settings.allowedHarnesses.length ||
+          settings.allowedHarnesses.some((id) => !HARNESSES.includes(id as never))))) {
+        throw new Error("Invalid orchestration settings");
+      }
+      orchestrate = {
+        ...(settings.maxWorkers !== undefined ? { maxWorkers: Number(settings.maxWorkers) } : {}),
+        ...(settings.allowedHarnesses !== undefined ? { allowedHarnesses: [...new Set(settings.allowedHarnesses as Session["harness"][])] } : {}),
+      };
+    }
     return {
       type: "create",
       commandId,
@@ -125,6 +142,7 @@ export function parseCommand(input: unknown): HostCommand {
         ? { modelSettings: modelSettings(v.modelSettings) }
         : {}),
       runtimeMode: v.runtimeMode as Session["runtimeMode"],
+      ...(orchestrate ? { orchestrate } : {}),
     };
   }
   const sessionId = text(v.sessionId, "session ID");
@@ -286,10 +304,11 @@ function listKey(value: HostSession): string {
 }
 
 export class HostEngine {
+  readonly control: EngineControl;
   private switchingProjects = new Set<string>();
   private running = new Map<
     string,
-    { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean }
+    { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean; error?: string }
   >();
   /** Running sessions, including streamed events not yet written to disk. */
   private live = new Map<
@@ -311,6 +330,7 @@ export class HostEngine {
     readonly store: HostStore,
     private readonly providers: Partial<Record<RemoteProvider, HostProvider>>,
     readonly boot: HostBoot = { bootId: randomUUID(), startedAt: Date.now() },
+    controlOptions: EngineControlOptions = {},
   ) {
     // Provider dispatch is not transactional with SQLite. Never replay a send
     // automatically after a crash; its external effects may already exist.
@@ -331,6 +351,41 @@ export class HostEngine {
         );
       }
       this.bindProvider(value);
+    }
+    this.control = new EngineControl(this, controlOptions, Object.keys(providers) as RemoteProvider[]);
+  }
+
+  session(id: string): HostSession | undefined {
+    return this.live.get(id)?.value ?? (this.revisions.has(id) ? this.store.session(id) : undefined);
+  }
+
+  sessions(): HostSession[] {
+    return this.store.sessions().map((value) => this.live.get(value.session.id)?.value ?? value);
+  }
+
+  async stopSession(id: string): Promise<void> {
+    const value = this.session(id);
+    if (!value) {
+      return;
+    }
+    const active = this.running.get(id);
+    if (value.status === "running" && value.runId) {
+      this.command({ type: "cancel", commandId: randomUUID(), sessionId: id, runId: value.runId });
+      if (active) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            active.done,
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(() => reject(new Error("Session did not stop; its checkout was retained")), 10_000);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    } else {
+      await this.provider(value.session.harness).stop(id);
     }
   }
 
@@ -426,7 +481,13 @@ export class HostEngine {
   }
 
   deleteSession(id: string): void {
+    const run = this.control.orchestrator.forSession(id);
+    if (run && (run.status === "active" || run.status === "paused" ||
+      run.tasks.some((task) => task.status === "running" || task.status === "cancelling"))) {
+      throw new Error("Stop orchestration before deleting its lead or workers");
+    }
     this.store.deleteSession(id);
+    this.control.grants.revoke(id);
     this.revisions.delete(id);
     this.listRevision++;
     this.watches.notify();
@@ -439,6 +500,13 @@ export class HostEngine {
     this.changed(this.store.session(id), previous);
     const live = this.live.get(id);
     if (live) live.value = this.store.session(id);
+    if (patch.archived) {
+      if (this.session(id)?.status === "running") {
+        void this.stopSession(id).catch((error) => console.error("Could not stop archived session:", error));
+      } else {
+        this.control.pauseLead(id, "The lead was archived. Send a new turn to resume its retained workers.");
+      }
+    }
     return summary;
   }
 
@@ -491,8 +559,11 @@ export class HostEngine {
               { type: "interrupted", reason: "persistence failure" },
             );
           this.live.delete(id);
+          const active = this.running.get(id);
           this.running.delete(id);
           this.bindProvider(latest);
+          this.notifyCompletion(id, active?.cancelled ? "cancelled" : "failed",
+            active?.error ?? "Session storage failed during this turn. Inspect its work before continuing.");
         } catch (error) {
           console.error(
             "Retrying session persistence:",
@@ -506,7 +577,7 @@ export class HostEngine {
     this.retryTimers.set(id, timer);
   }
 
-  command(raw: unknown): CommandReceipt {
+  command(raw: unknown, internal?: { sessionId?: string; orchestrationLeadId?: string; managed?: boolean; agent?: boolean }): CommandReceipt {
     if (this.closing) throw new Error("Host is stopping");
     const command = parseCommand(raw);
     const signature = createHash("sha256")
@@ -514,6 +585,15 @@ export class HostEngine {
       .digest("hex");
     const recorded = this.store.receipt(command.commandId, signature);
     if (recorded) return recorded;
+    if ((command.type === "send" || command.type === "compact") && !internal?.managed) {
+      const own = this.control.orchestrator.run(command.sessionId);
+      const resume = command.type === "send" && !internal?.agent &&
+        own?.status === "paused" && !!this.session(command.sessionId)?.orchestrate;
+      const error = resume ? null : this.control.orchestrator.submissionError(command.sessionId);
+      if (error) {
+        throw new Error(error);
+      }
+    }
     // Commands apply to the latest state, including batched stream output.
     if (command.type !== "create") this.flush(command.sessionId);
     let effect: ((saved: HostSession) => void) | undefined;
@@ -525,28 +605,33 @@ export class HostEngine {
         if (this.switchingProjects.has(project.id))
           throw new Error("Wait for the branch switch to finish");
         this.provider(command.harness);
+        if (command.orchestrate && !this.control.options.cliPath) {
+          throw new Error("Background orchestration requires serve --cli-path <path>");
+        }
         accountEnv(this.store.directory, command.harness, command.accountId);
         const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         const now = Date.now();
         value = {
           projectId: project.id,
           accountId: command.accountId,
+          orchestrate: command.orchestrate,
           autoWorktreeBranch: command.autoWorktreeBranch,
           revision: 0,
           status: "idle",
           createdAt: now,
           updatedAt: now,
           session: {
-            id: randomUUID(),
+            id: internal?.sessionId ?? randomUUID(),
             cwd,
+            ...(internal?.orchestrationLeadId ? { orchestrationLeadId: internal.orchestrationLeadId } : {}),
             harness: command.harness,
             providerAccountId: command.accountId,
             model: command.model,
             runtimeMode: command.runtimeMode,
             modelSettings: command.modelSettings ?? {},
             title: "New remote session",
-            ...(command.autoWorktreeBranch
-              ? { branch: command.autoWorktreeBranch, worktreeCwd: cwd }
+            ...(cwd !== project.cwd
+              ? { ...(command.autoWorktreeBranch ? { branch: command.autoWorktreeBranch } : {}), worktreeCwd: cwd }
               : {}),
             blocks: [],
           },
@@ -756,6 +841,7 @@ export class HostEngine {
               command.type === "compact" ? null : command.text,
               command.type === "send" ? command.intent : undefined,
               attachments,
+              command.type === "send" && !internal?.agent && !internal?.managed,
             );
             if (firstTurn && command.type === "send") {
               this.generateFirstTurnNames(
@@ -774,6 +860,15 @@ export class HostEngine {
             effect = () => {
               const active = this.running.get(command.sessionId);
               if (active) active.cancelled = true;
+              if (!this.control.completions.has(command.sessionId)) {
+                this.control.pauseLead(command.sessionId, "The lead was stopped. Send a new turn to resume its retained workers.");
+              }
+              const fallback = setTimeout(() => {
+                if (this.running.get(command.sessionId) === active) {
+                  void provider.stop(command.sessionId).catch((error) => console.error("Could not stop cancelled provider:", error));
+                }
+              }, 2_000);
+              void active?.done.finally(() => clearTimeout(fallback));
               void provider
                 .cancel(command.sessionId)
                 .catch(() => provider.stop(command.sessionId));
@@ -909,10 +1004,11 @@ export class HostEngine {
     prompt: string | null,
     intent?: "default" | "plan" | "build",
     attachments: Session["blocks"][number]["attachments"] = [],
+    ownerSend = false,
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
-    const active = { runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false };
+    const active = { runId: runId!, done: Promise.resolve(), cancelled: false, persistenceFailed: false, error: undefined as string | undefined };
     this.running.set(session.id, active);
     this.live.set(session.id, { value, events: [] });
     active.done = Promise.resolve()
@@ -920,6 +1016,10 @@ export class HostEngine {
         let error: string | undefined;
         try {
           if (!this.closing && !active.cancelled) {
+            const prepared = await this.control.beforeTurn(session.id, prompt ?? "", ownerSend);
+            if (this.closing || active.cancelled) {
+              throw new Error("Turn stopped before provider startup");
+            }
             const input: HarnessSessionInput = {
               sessionId: session.id,
               cwd: session.cwd,
@@ -934,7 +1034,7 @@ export class HostEngine {
             else
               await provider.send({
                 ...input,
-                text: prompt,
+                text: prepared,
                 attachments: attachments?.map((file) =>
                   isVisionImage(file.mimeType) &&
                   file.path &&
@@ -949,6 +1049,10 @@ export class HostEngine {
           }
         } catch (reason) {
           error = reason instanceof Error ? reason.message : String(reason);
+        }
+        error ??= active.error;
+        if (active.persistenceFailed) {
+          error ??= "Session storage failed during this turn. Inspect its work before continuing.";
         }
         // Keep the session running until the old process has stopped. Otherwise
         // a follow-up can race cleanup and have its newly spawned child killed.
@@ -977,8 +1081,10 @@ export class HostEngine {
         // stop/forget releases callbacks and native resources; bind only retained
         // provider conversation identity for an explicit future follow-up.
         this.bindProvider(this.store.session(session.id));
+        this.notifyCompletion(session.id, active.cancelled ? "cancelled" : error ? "failed" : "completed", error);
       })
       .catch((error) => {
+        active.error = error instanceof Error ? error.message : String(error);
         clearTimeout(this.live.get(session.id)?.timer);
         console.error(
           "Session persistence failed; stopping its provider:",
@@ -989,13 +1095,32 @@ export class HostEngine {
       });
   }
 
+  private notifyCompletion(id: string, status: "completed" | "failed" | "cancelled", error?: string): void {
+    const blocks = this.store.session(id).session.blocks;
+    const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft);
+    this.control.settled(id, {
+      status, text: blocks.slice(start + 1).findLast((block) => block.role === "assistant")?.text ?? "",
+      ...(error ? { error } : {}),
+    });
+  }
+
   private event(id: string, runId: string, event: HarnessEvent): void {
     const live = this.live.get(id);
     if (!live || live.value.runId !== runId || live.value.status !== "running")
       return;
+    if (event.type === "session.error") {
+      const active = this.running.get(id);
+      if (active) {
+        active.error = event.message;
+      }
+    }
     const session = applyHarnessEvent(live.value.session, event);
-    if (session === live.value.session) return;
+    if (session === live.value.session) {
+      this.control.observe(id, event);
+      return;
+    }
     live.value = { ...live.value, session };
+    this.control.observe(id, event);
     live.events.push(event);
     if (!BATCHED.has(event.type))
       this.scheduledFlush(id, this.provider(session.harness));
@@ -1043,6 +1168,8 @@ export class HostEngine {
   async close(reason: HostStopReason = "stopped"): Promise<void> {
     this.closeReason = reason;
     this.closing = true;
+    this.control.stopping = true;
+    this.control.orchestrator.suspend();
     this.watches.close();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
@@ -1052,6 +1179,7 @@ export class HostEngine {
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
+    await this.control.close();
     // Title and branch helpers run outside a turn; a pending one would keep
     // the host process alive until its own timeout (monocode-bugs#3).
     await Promise.all(

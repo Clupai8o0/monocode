@@ -80,7 +80,7 @@ export type OrchestrationHost = {
   ): void;
   answerQuestion(id: string, requestId: number, reply: UserQuestionReply): void;
 };
-type Storage = {
+export type Storage = {
   save(run: OrchestrationRun): Promise<void>;
   load(id: string): Promise<OrchestrationRun | null>;
   enable(id: string, cwd: string): Promise<string>;
@@ -291,9 +291,23 @@ export class Orchestrator {
     { signature: string; promise: Promise<unknown> }
   >();
   private host: OrchestrationHost | null = null;
+  private suspended = false;
   constructor(private readonly store: Storage = storage) {}
   bind(host: OrchestrationHost) {
     this.host = host;
+  }
+  /** Freeze dispatch during host shutdown; hydrate recovers retained running tasks. */
+  suspend(): void {
+    this.suspended = true;
+  }
+  /** The background engine drains accepted work before closing its store. */
+  async drain(): Promise<void> {
+    await this.actions;
+    while (this.pumping || this.starting.size) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    await Promise.all([...this.writeChecks.values()].flatMap((checks) => [...checks]));
+    await this.saves;
   }
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -837,7 +851,9 @@ export class Orchestrator {
     requestId: string,
     action: string,
     input: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
+    signal?.throwIfAborted();
     checkFields(action, input);
     const signature = JSON.stringify({ action, input });
     const key = `${leadId}:${requestId}`;
@@ -859,10 +875,11 @@ export class Orchestrator {
         throw new Error("Request ID was already used with different input");
       return pending.promise;
     }
-    if (action === "wait") return this.wait(leadId, input);
+    if (action === "wait") return this.wait(leadId, input, signal);
     const result = this.actions
       .catch(() => undefined)
       .then(async () => {
+        signal?.throwIfAborted();
         const run = this.run(leadId);
         if (!run)
           throw new Error("No orchestration run was found for this lead");
@@ -1414,7 +1431,7 @@ export class Orchestrator {
         throw new Error("Unknown action. Run control --help.");
     }
   }
-  private async wait(leadId: string, input: Record<string, unknown>) {
+  private async wait(leadId: string, input: Record<string, unknown>, signal?: AbortSignal) {
     const run = this.run(leadId);
     if (!run) throw new Error("No orchestration run was found for this lead");
     const seconds = input.timeoutSeconds ?? 20;
@@ -1440,6 +1457,7 @@ export class Orchestrator {
         const finish = () => {
           clearTimeout(timer);
           unsubscribe();
+          signal?.removeEventListener("abort", finish);
           resolve();
         };
         const unsubscribe = this.subscribe(() => {
@@ -1447,11 +1465,15 @@ export class Orchestrator {
             finish();
         });
         const timer = setTimeout(finish, seconds * 1000);
+        signal?.addEventListener("abort", finish, { once: true });
+        if (signal?.aborted) finish();
       });
     }
+    signal?.throwIfAborted();
     return this.view(this.run(leadId)!);
   }
   private async pump() {
+    if (this.suspended) return;
     if (this.pumping) {
       this.pumpAgain = true;
       return;
@@ -1466,6 +1488,7 @@ export class Orchestrator {
           const run = this.run(initial.leadId);
           if (
             !run ||
+            this.suspended ||
             run.status !== "active" ||
             run.tasks.filter(activeTask).length >= run.maxWorkers
           )
@@ -1541,6 +1564,7 @@ export class Orchestrator {
             );
             if (
               this.run(run.leadId)?.status !== "active" ||
+              this.suspended ||
               this.run(run.leadId)?.tasks.find((entry) => entry.id === task.id)
                 ?.status !== "running"
             )
@@ -1598,6 +1622,7 @@ export class Orchestrator {
                 stage: "turn_submitted",
               });
           } catch (error) {
+            if (this.suspended) continue;
             await this.settle(
               run.leadId,
               task.id,
@@ -1627,6 +1652,7 @@ export class Orchestrator {
     outcome: ControlOutcome,
     dispatchId: string,
   ) {
+    if (this.suspended) return;
     let task = this.run(leadId)?.tasks.find((entry) => entry.id === taskId);
     if (!task || task.activeDispatchId !== dispatchId) return;
     if (task?.status === "cancelling") {
@@ -1639,6 +1665,7 @@ export class Orchestrator {
     if (task.status !== "running") return;
     // A fast final response must not make an unchecked write reviewable.
     await Promise.all(this.writeChecks.get(dispatchId) ?? []);
+    if (this.suspended) return;
     task = this.run(leadId)?.tasks.find((entry) => entry.id === taskId);
     if (
       !task ||
@@ -1835,6 +1862,10 @@ export class Orchestrator {
     ))
       await this.interruptTask(leadId, task.id, error);
   }
+  /** A host-owned lead has no window to pause its workers after a stopped turn. */
+  pauseRun(leadId: string, reason: string): Promise<void> {
+    return this.pause(leadId, reason);
+  }
   async stopRun(leadId: string) {
     const run = this.run(leadId);
     if (!run) return;
@@ -1968,6 +1999,7 @@ export class Orchestrator {
     });
   }
   sync() {
+    if (this.suspended) return;
     for (const run of this.runs) {
       if (run.status !== "active") continue;
       // A blocked worker changes no run state, so `wait` needs telling.
@@ -1995,7 +2027,7 @@ export class Orchestrator {
             const current = this.run(run.leadId);
             const session = this.host?.session(run.leadId);
             if (
-              !current ||
+              this.suspended || !current ||
               current.status !== "active" ||
               !session ||
               session.busy ||
@@ -2110,6 +2142,7 @@ export class Orchestrator {
     const dispatchId = task.activeDispatchId;
     if (!dispatchId) return;
     const stillRunning = () =>
+      !this.suspended &&
       this.run(run.leadId)?.status === "active" &&
       this.run(run.leadId)?.tasks.some(
         (entry) =>

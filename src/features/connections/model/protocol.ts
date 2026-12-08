@@ -1,4 +1,4 @@
-import type { Block, Session, RuntimeMode } from "../../sessions/model/session";
+import type { Block, Session, RuntimeMode, HarnessId } from "../../sessions/model/session";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import type { AgentModel } from "../../sessions/model/models";
 import type { LinkedWorkItem } from "../../sessions/model/session";
@@ -129,6 +129,8 @@ export type HostSession = {
   blockRevisions?: Record<string, number>;
   /** Slot 7: the named host account this session runs on; missing = default login. */
   accountId?: string;
+  /** A background lead; configuration survives host restarts, credentials do not. */
+  orchestrate?: { allowedHarnesses?: HarnessId[]; maxWorkers?: number };
   /** Slot 7: set once the session is retired by a move; sends are refused after it. */
   movedTo?: SessionMove;
 };
@@ -248,6 +250,7 @@ export type HostCommand =
       runtimeMode: RuntimeMode;
       /** Slot 7: a named account on the host (`HostAccount.id`); omitted = the host's default login. */
       accountId?: string;
+      orchestrate?: { allowedHarnesses?: HarnessId[]; maxWorkers?: number };
     }
   | {
       type: "configure";

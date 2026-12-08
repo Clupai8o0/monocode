@@ -33,6 +33,7 @@ import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
 import { recordHostBoot, recordHostStop } from "./boot";
 import { parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
+import { startControlServer } from "./control-server";
 
 process.umask(0o077);
 // npm-based providers can launch Node subprocesses without a separate Node
@@ -53,6 +54,8 @@ const directory = resolve(
   option("data-dir", join(homedir(), ".monocode-host")),
 );
 const port = Number(option("port", "3774"));
+const cliPath = option("cli-path", "");
+const operatorPolicyPath = option("operator-policy", "");
 const statePath = join(directory, "running.json");
 type Running = { pid: number; port: number; secret: string };
 const readRunning = (): Running | undefined => {
@@ -80,6 +83,7 @@ async function main() {
   accounts add <id> --provider claude|codex --home <dir> [--label <text>]
   accounts remove <id>  Remove a named account; keeps its home
 Options: --data-dir <directory> --port <port> (default 3774)
+Background agents: --cli-path <app executable> --operator-policy <policy file>
 Stop/uninstall: --reason stopped|update (default stopped)
 Connect another computer using an SSH forward to the loopback port.`);
     return;
@@ -183,6 +187,8 @@ Connect another computer using an SSH forward to the loopback port.`);
         directory,
         "--port",
         String(port),
+        ...(cliPath ? ["--cli-path", cliPath] : []),
+        ...(operatorPolicyPath ? ["--operator-policy", operatorPolicyPath] : []),
       ],
       {
         detached: true,
@@ -243,13 +249,14 @@ Connect another computer using an SSH forward to the loopback port.`);
     throw new Error("Unknown command; run with --help");
   }
   const releaseOwner = await acquireHostOwner(directory);
-  const backend = new HostChildBackend({}, directory);
+  const backend = new HostChildBackend({}, directory, (id) => engine?.control.childEnv(id) ?? {});
   let cleaned = false;
   let stopping = false;
   let stopRequested = false;
   let ready = false;
   let engine: HostEngine | undefined;
   let server: ReturnType<typeof createHostServer> | undefined;
+  let controlServer: Awaited<ReturnType<typeof startControlServer>> | undefined;
   let release = () => {};
   const onSignal = () => {
     stopRequested = true;
@@ -276,6 +283,8 @@ Connect another computer using an SSH forward to the loopback port.`);
     try {
       server?.close();
       server?.closeAllConnections();
+      await controlServer?.close();
+      controlServer = undefined;
       await engine?.close(reason);
       await backend.close();
       release();
@@ -310,7 +319,16 @@ Connect another computer using an SSH forward to the loopback port.`);
         return;
       }
     }
-    engine = new HostEngine(store, hostProviders, boot);
+    engine = new HostEngine(store, hostProviders, boot, {
+      cliPath: cliPath || undefined,
+      operatorPolicyPath: operatorPolicyPath || undefined,
+      availableProviders: available,
+    });
+    await engine.control.ready;
+    const control = engine.control;
+    controlServer = await startControlServer(control.grants, (call, signal) => control.handle(call, signal));
+    control.endpoint = controlServer.endpoint;
+    console.debug(`[monocode] control listening on ${controlServer.endpoint}`);
     const secret = randomBytes(32).toString("base64url");
     // A separate local administrative credential cannot be used as a paired
     // client credential, and is never sent to the desktop.
@@ -370,6 +388,8 @@ Connect another computer using an SSH forward to the loopback port.`);
       await stop();
       return;
     }
+    await controlServer?.close();
+    await engine?.close();
     await backend.close();
     cleanup();
     throw error;

@@ -1,7 +1,7 @@
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -65,6 +65,17 @@ function registeredSync(cwd: string): HostWorktree[] {
   }));
 }
 
+function projectWorktree(trees: HostWorktree[], projectCwd: string, actual: string): HostWorktree | undefined {
+  projectCwd = realpathSync.native(projectCwd);
+  const owner = trees.filter((tree) => projectCwd === tree.path || projectCwd.startsWith(`${tree.path}${sep}`))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (!owner) {
+    return undefined;
+  }
+  const prefix = relative(owner.path, projectCwd);
+  return trees.find((tree) => tree.path === actual || join(tree.path, prefix) === actual);
+}
+
 export function resolveHostWorktree(
   projectCwd: string,
   requested: unknown,
@@ -79,12 +90,10 @@ export function resolveHostWorktree(
     throw new Error("Invalid working copy");
   const actual = available(requested) ? realpathSync.native(requested) : requested;
   if (actual === projectCwd) return projectCwd;
-  const target = registeredSync(projectCwd).find(
-    (tree) => tree.path === actual,
-  );
-  if (!target || !available(target.path))
+  const target = projectWorktree(registeredSync(projectCwd), projectCwd, actual);
+  if (!target || !available(actual))
     throw new Error("Choose an available worktree of this project");
-  return realpathSync.native(target.path);
+  return realpathSync.native(actual);
 }
 
 export async function resolveHostWorktreeAsync(
@@ -102,7 +111,7 @@ export async function resolveHostWorktreeAsync(
   const actual = available(requested) ? realpathSync.native(requested) : requested;
   if (actual === projectCwd) return projectCwd;
   const listed = await hostWorktrees(projectCwd);
-  if (!listed.worktrees.some((tree) => tree.path === actual && !tree.missing))
+  if (!projectWorktree(listed.worktrees.filter((tree) => !tree.missing), projectCwd, actual))
     throw new Error("Choose an available worktree of this project");
   return actual;
 }
@@ -124,6 +133,18 @@ export async function hostWorktrees(cwd: string): Promise<HostWorktrees> {
     worktrees,
     defaultRoot: join(dirname(main.path), `${basename(main.path)}-worktrees`),
   };
+}
+
+/** Private detached workers are rooted in the host data directory. */
+export async function hostWorktreeHead(cwd: string): Promise<string> {
+  return (await exec("git", ["rev-parse", "--verify", "HEAD^{commit}"], options(cwd))).stdout.trim();
+}
+
+export async function createHostWorkerWorktree(cwd: string, path: string, requestedBase?: string): Promise<string> {
+  const base = requestedBase ?? await hostWorktreeHead(cwd);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  await exec("git", ["worktree", "add", "--detach", "--", path, base], options(cwd));
+  return base;
 }
 
 export async function createHostWorktree(
