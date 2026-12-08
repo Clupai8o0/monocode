@@ -7,9 +7,11 @@ import type { OrchestrationRun, OrchestrationTask, WorkerPreparation } from "../
 import { orchestrationCheckoutCwd, workspaceIdentity } from "../src/features/orchestration/model/orchestrationState";
 import { createHostWorkerWorktree, hostWorktrees, hostWorktreeHead } from "./git-worktrees";
 import { atomicPrivateWrite, safeId } from "./orchestration-storage";
+import { withoutControlEnv } from "./orchestration-verify";
 
 const exec = promisify(execFile);
-const options = (cwd: string) => ({ cwd, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+// A worker can set git filters or an fsmonitor; they never get the engine's tokens.
+const options = (cwd: string) => ({ cwd, env: withoutControlEnv(process.env), timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
 
 function reviewDiff(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -48,7 +50,7 @@ async function fileState(path: string): Promise<string | Buffer | null> {
 function apply(cwd: string, patch: Buffer, check: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", ["apply", ...(check ? ["--check"] : []), "-p1", "--binary", "--whitespace=nowarn", "-"], {
-      cwd, stdio: "pipe", timeout: 10_000,
+      cwd, env: withoutControlEnv(process.env), stdio: "pipe", timeout: 10_000,
     });
     let errors = "";
     child.stderr.on("data", (chunk) => { errors = (errors + String(chunk)).slice(-16_000); });
@@ -114,11 +116,13 @@ export class OrchestrationWorktrees {
     const files = shared ? task.touchedFiles ?? [] : ["."];
     if (!files.length) return { diff: "", files: [] };
     const temp = await mkdtemp(join(this.directory, "review-index-"));
-    const opts = { ...options(cwd), env: { ...process.env, GIT_INDEX_FILE: join(temp, "index") } };
+    const opts = { ...options(cwd), env: { ...options(cwd).env, GIT_INDEX_FILE: join(temp, "index") } };
+    // No worker-set hook or fsmonitor runs while the review index is built.
+    const quiet = ["-c", `core.hooksPath=${join(temp, "no-hooks")}`, "-c", "core.fsmonitor=false"];
     try {
-      await exec("git", ["read-tree", base], opts);
-      await exec("git", ["--literal-pathspecs", "add", "-A", "--", ...files], opts);
-      const args = ["--literal-pathspecs", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames"];
+      await exec("git", [...quiet, "read-tree", base], opts);
+      await exec("git", [...quiet, "--literal-pathspecs", "add", "-A", "--", ...files], opts);
+      const args = [...quiet, "--literal-pathspecs", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames"];
       const names = (await exec("git", [...args, "--name-only", "-z", base, "--", ...files], opts)).stdout.split("\0").filter(Boolean);
       const diff = await reviewDiff(cwd, [...args, base, "--", ...files], opts.env);
       return { diff, files: names };

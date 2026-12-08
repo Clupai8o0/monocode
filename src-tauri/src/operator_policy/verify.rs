@@ -182,7 +182,11 @@ fn policy_key(path: &str) -> String {
     } else {
         path.to_string()
     };
-    if slashed.len() >= 8 && slashed[..8].eq_ignore_ascii_case("//?/unc/") {
+    if slashed
+        .as_bytes()
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"//?/unc/"))
+    {
         slashed = format!("//{}", &slashed[8..]);
     } else if slashed.len() >= 7
         && slashed.starts_with("//?/")
@@ -370,7 +374,8 @@ pub fn run_command(
         let mut shell = Command::new("cmd.exe");
         shell
             .args(["/C", command])
-            .creation_flags(0x08000000 | 0x00000200);
+            // No window, new process group, suspended until it is in the job.
+            .creation_flags(0x08000000 | 0x00000200 | 0x00000004);
         shell
     };
     shell
@@ -405,6 +410,13 @@ pub fn run_command(
             let _ = child.wait();
             return Err(error);
         }
+    }
+    // Windows starts the shell suspended so nothing it spawns can escape the job.
+    #[cfg(windows)]
+    if let Err(error) = crate::windows::resume_child(child.id()) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error.to_string());
     }
     drop(group);
     let output_control = lease.control.clone();
@@ -492,6 +504,9 @@ mod tests {
             "//server/share/repo"
         );
         assert_eq!(policy_key("/"), "/");
+        // A multi-byte letter across byte 8 must not panic.
+        assert_eq!(policy_key("/abcdef\u{e9}/x"), "/abcdef\u{e9}/x");
+        assert_eq!(policy_key("//?/abc\u{e9}"), "//?/abc\u{e9}");
     }
 
     #[test]

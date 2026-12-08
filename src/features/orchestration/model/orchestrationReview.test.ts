@@ -30,6 +30,19 @@ describe("pickReviewer", () => {
     ])).toBeUndefined();
   });
 
+  it("counts Grok and Gemini once across harnesses", () => {
+    expect(pickReviewer("grok", "grok:grok-4.6", [
+      { harness: "cursor", models: [{ id: "cursor:grok-4.6", name: "Grok" }] },
+      { harness: "opencode", models: [{ id: "opencode:openrouter/x-ai/grok-4", name: "Grok" }] },
+    ])).toBeUndefined();
+    expect(pickReviewer("antigravity", "antigravity:gemini-4-carbon-high", [
+      { harness: "opencode", models: [{ id: "opencode:google/gemini-4", name: "Gemini" }, { id: "opencode:glm-5", name: "GLM" }] },
+    ])).toEqual({ harness: "opencode", model: "opencode:glm-5" });
+    expect(pickReviewer("codex", "o4-mini", [
+      { harness: "cursor", models: [{ id: "cursor:o3", name: "o3" }] },
+    ])).toBeUndefined();
+  });
+
   it("falls back to preferred vendor on another harness, then any different family", () => {
     expect(pickReviewer("codex", "gpt-6", [
       { harness: "opencode", models: [{ id: "other", name: "Other" }, { id: "opencode:anthropic/claude-sonnet", name: "Claude" }] },

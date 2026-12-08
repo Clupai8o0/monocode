@@ -53,7 +53,8 @@ describe("engine completion checks", () => {
     expect(task().review).toMatchObject({ harness: "codex", text: expect.any(String) });
     expect("text" in task().review! && task().review.text.length).toBeGreaterThan(0);
     expect(existsSync(join(f.cwd, "done.txt"))).toBe(false);
-    const saved = JSON.parse(readFileSync(join(f.directory, "orchestration", `${lead}.json`), "utf8"));
-    expect(saved.tasks[0].review.harness).toBe("codex");
+    // The run file is written after the in-memory update.
+    const saved = () => JSON.parse(readFileSync(join(f.directory, "orchestration", `${lead}.json`), "utf8"));
+    await vi.waitFor(() => expect(saved().tasks[0].review?.harness).toBe("codex"));
   });
 });

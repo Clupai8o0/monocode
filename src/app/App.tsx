@@ -56,7 +56,6 @@ import {
 import {
   formatTaskPatch,
   TASK_PATCH_LIMIT,
-  type PatchFile,
 } from "../features/orchestration/model/orchestrationPatch";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
 import { submitWithSettlement } from "./model/managedSubmission";
@@ -12197,13 +12196,23 @@ function Workspace({
           harness,
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),
-      verifyCommand: (run) =>
-        operatorPolicyRef.current
-          ? operatorProject(
-              operatorPolicyRef.current,
-              orchestrationProjectCwd(run),
-            ).verifyCommand
-          : undefined,
+      // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
+      verifyCommand: async (run) => {
+        const policy = await loadOperatorPolicy({ fresh: true });
+        const project = orchestrationProjectCwd(run);
+        const own = operatorProject(policy, project).verifyCommand;
+        if (own) return own;
+        // A rule also matches the project at its real location, as in Rust.
+        const canonicalPath = (path: string) =>
+          invoke<string>("operator_path_canonical", { path }).catch(
+            () => path,
+          );
+        const [resolved, realProject] = await Promise.all([
+          withCanonicalPaths(policy, canonicalPath),
+          canonicalPath(project),
+        ]);
+        return operatorProject(resolved, realProject).verifyCommand;
+      },
       // Rust reads the command from the policy file; the window never sends one.
       runVerify: (run, task, _command, signal) =>
         runOperatorVerify(
@@ -12219,28 +12228,24 @@ function Workspace({
           task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run);
         await flushSessionCheckpoint(task.sessionId);
         const { files } = await sessionCheckpointStatus(task.sessionId, cwd);
-        const diffs: PatchFile[] = [];
-        let size = 0;
+        // Budget by the patch the reviewer reads, not the two full files.
+        let diff = "";
         for (const file of files) {
-          if (size >= TASK_PATCH_LIMIT) break;
-          const diff = await sessionCheckpointFileDiff(
+          if (diff.length >= TASK_PATCH_LIMIT) break;
+          const change = await sessionCheckpointFileDiff(
             task.sessionId,
             cwd,
             file.relative,
           );
-          diffs.push(diff);
-          size += diff.original.length + diff.current.length;
+          diff += formatTaskPatch([change], TASK_PATCH_LIMIT - diff.length);
         }
-        return {
-          diff: formatTaskPatch(diffs),
-          files: files.map((file) => file.relative),
-        };
+        return { diff, files: files.map((file) => file.relative) };
       },
       runReview: (run, task, reviewer, prompt, signal) =>
         runHarnessTextPrompt({
           harness: reviewer.harness,
           cwd: task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run),
-          model: reviewer.model,
+          model: nativeModelId(reviewer.model),
           prompt,
           intent: "plan",
           ephemeral: true,

@@ -167,6 +167,36 @@ describe("local orchestration", () => {
     expect(await f.call("wait", { timeoutSeconds: 0 })).toMatchObject({ tasks: [{ review: { text: "No findings." } }] });
   });
 
+  it("waits for a verify command looked up asynchronously", async () => {
+    const f = setup();
+    f.host.verifyCommand = async () => "npm test";
+    f.host.runVerify = vi.fn(async () => ({ exitCode: 0, output: "PASS", timedOut: false, ms: 5 }));
+    await f.start();
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(f.host.runVerify).toHaveBeenCalledWith(expect.anything(), expect.anything(), "npm test", expect.any(AbortSignal));
+    expect(f.tasks()[0].verify).toMatchObject({ command: "npm test", passed: true });
+  });
+
+  it("skips review instead of reviewing an empty diff", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "claude", models: [{ id: "claude:test", name: "Worker" }] },
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+    ];
+    f.host.taskDiff = vi.fn(async () => ({ diff: "", files: [] }));
+    f.host.runReview = vi.fn(async () => "No findings.");
+    await f.start(["claude", "codex"]);
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(f.host.runReview).not.toHaveBeenCalled();
+    expect(f.tasks()[0].review).toEqual({ skipped: expect.stringContaining("no") });
+  });
+
   it("records skipped verify and review when neither is available", async () => {
     const f = setup();
     f.host.verifyCommand = () => undefined;

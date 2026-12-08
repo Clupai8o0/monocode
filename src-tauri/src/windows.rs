@@ -96,7 +96,7 @@ pub(crate) fn spawn_managed(
     Ok(child)
 }
 
-fn resume_child(pid: u32) -> io::Result<()> {
+pub(crate) fn resume_child(pid: u32) -> io::Result<()> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::{
         Diagnostics::ToolHelp::{

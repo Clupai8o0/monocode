@@ -23,7 +23,7 @@ export async function checkCompletedTask(
   if (host.verifyCommand || host.runVerify) {
     let command = "";
     try {
-      command = (host.verifyCommand?.(run) ?? "").trim();
+      command = ((await host.verifyCommand?.(run)) ?? "").trim();
       if (command) {
         await progress("verifying", results);
         signal.throwIfAborted();
@@ -69,9 +69,18 @@ export async function checkCompletedTask(
         if (!host.runReview) throw new Error("Review runner is unavailable");
         const changes = await host.taskDiff(run, task);
         signal.throwIfAborted();
-        const text = await host.runReview(run, task, reviewer, reviewPrompt(task, changes), signal);
-        signal.throwIfAborted();
-        results.review = { ...reviewer, text: text.slice(0, 12_000), at: Date.now() };
+        if (!changes.files.length && !changes.diff.trim()) {
+          // Reviewing nothing would read as a clean bill of health.
+          results.review = {
+            skipped: task.workspacePolicy === "shared"
+              ? "no recorded file changes (shell edits in a shared checkout are not tracked)"
+              : "no file changes",
+          };
+        } else {
+          const text = await host.runReview(run, task, reviewer, reviewPrompt(task, changes), signal);
+          signal.throwIfAborted();
+          results.review = { ...reviewer, text: text.slice(0, 12_000), at: Date.now() };
+        }
       } catch (error) {
         signal.throwIfAborted();
         results.review = { failed: messageOf(error).slice(0, 12_000) };

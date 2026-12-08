@@ -48,7 +48,7 @@ export type WorkerPreparation = {
   workspace: OrchestrationWorkspace;
 };
 export type OrchestrationHost = {
-  verifyCommand?(run: OrchestrationRun): string | undefined;
+  verifyCommand?(run: OrchestrationRun): string | undefined | Promise<string | undefined>;
   runVerify?(run: OrchestrationRun, task: OrchestrationTask, command: string, signal: AbortSignal): Promise<VerifyOutcome>;
   runReview?(run: OrchestrationRun, task: OrchestrationTask, reviewer: { harness: HarnessId; model: string }, prompt: string, signal: AbortSignal): Promise<string>;
   taskDiff?(run: OrchestrationRun, task: OrchestrationTask): Promise<{ diff: string; files: string[] }>;

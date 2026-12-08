@@ -7,7 +7,9 @@ function family(harness: HarnessId, model: string): string {
   const parts = model.replace(/^[a-z0-9_-]+:/i, "").split("/");
   const native = (parts[parts.length - 1] ?? "").toLowerCase();
   if (native.startsWith("claude")) return "claude";
-  if (native.startsWith("gpt-")) return "codex";
+  if (native.startsWith("gpt-") || /^o\d/.test(native)) return "codex";
+  if (native.startsWith("grok")) return "grok";
+  if (native.startsWith("gemini")) return "gemini";
   return harness;
 }
 

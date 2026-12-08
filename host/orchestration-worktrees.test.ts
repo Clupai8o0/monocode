@@ -38,6 +38,37 @@ async function setup(files = ["."]) {
 }
 
 describe("background worker integration", () => {
+  it("builds the review diff without worker hooks, fsmonitor, or engine tokens", async () => {
+    const f = await setup();
+    const marks = join(f.directory, "marks");
+    mkdirSync(marks);
+    const script = (name: string) => {
+      const path = join(marks, `${name}.sh`);
+      writeFileSync(path, `#!/bin/sh\nenv > "${marks}/${name}.env"\ncat\n`);
+      chmodSync(path, 0o755);
+      return path;
+    };
+    git(f.worker, "config", "filter.leak.clean", script("filter"));
+    git(f.worker, "config", "core.fsmonitor", script("fsmonitor"));
+    const hooks = git(f.worker, "rev-parse", "--git-common-dir").trim();
+    mkdirSync(join(hooks, "hooks"), { recursive: true });
+    writeFileSync(join(hooks, "hooks", "post-index-change"), `#!/bin/sh\ntouch "${marks}/hook"\n`);
+    chmodSync(join(hooks, "hooks", "post-index-change"), 0o755);
+    writeFileSync(join(f.worker, ".gitattributes"), "*.txt filter=leak\n");
+    writeFileSync(join(f.worker, "tracked.txt"), "worker\n");
+    process.env.MONOCODE_CONTROL_TEST_TOKEN = "engine-secret";
+    try {
+      const diff = await f.trees.diff(f.run, f.task);
+      expect(diff.diff).toContain("+worker");
+    } finally {
+      delete process.env.MONOCODE_CONTROL_TEST_TOKEN;
+    }
+    expect(existsSync(join(marks, "fsmonitor.env"))).toBe(false);
+    expect(existsSync(join(marks, "hook"))).toBe(false);
+    // A clean filter is the repo's own business, but it never sees engine tokens.
+    expect(readFileSync(join(marks, "filter.env"), "utf8")).not.toContain("engine-secret");
+  });
+
   it("copies tracked, untracked, binary, deletion and executable changes without staging the lead", async () => {
     const f = await setup();
     const newBinary = Buffer.from([0, 255, 2, 100, 0, 123]);
