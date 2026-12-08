@@ -578,9 +578,14 @@ function ConnectedRemoteSession({
   // 1M context only on an account that has it.
   useEffect(() => {
     if (!online || sessionId || !catalog || !providers.length) return;
-    const harness = providers.includes(draft.harness)
+    // A provider whose model probe failed has no models to start with; use
+    // the next one that has (the Vivobook's Codex probe can fail on its own).
+    const usable = providers.filter(
+      (provider) => (catalog.models[provider] ?? []).length > 0,
+    );
+    const harness = usable.includes(draft.harness)
       ? draft.harness
-      : providers[0];
+      : (usable[0] ?? providers[0]);
     const models = catalog.models[harness] ?? [];
     const model =
       findRemoteModel(models, draft.model) ??

@@ -608,11 +608,21 @@ it("keeps a new session on its selected remote provider", async () => {
 it("never starts a new chat on a harness the host does not offer", async () => {
   // The host's model list failed, so the tab's Cursor draft is never swapped
   // for a host harness (the s7 smoke run sent Cursor to a codex/claude host).
-  providers = ["codex", "claude"];
+  // Claude only: the module's catalog cache may still hold earlier tests' models.
+  providers = ["claude"];
   catalog = new Error("models.list timed out");
   await render({ ...shell(), harness: "cursor", model: cursor.id, modelSettings: {} });
   await send("Run on the host");
   expect(commands.filter((command) => command.type === "create")).toEqual([]);
+});
+
+it("starts on the next host harness when the first has no models", async () => {
+  const sonnet: AgentModel = { id: "claude:sonnet-test", harness: "claude", name: "Sonnet Test", nativeId: "sonnet-test", settings: [] };
+  providers = ["codex", "claude"];
+  catalog = { models: { claude: [sonnet] }, errors: { codex: "Codex probe exited" } };
+  await render({ ...shell(), harness: "cursor", model: cursor.id, modelSettings: {} });
+  await send("Run on the host");
+  expect(commands[0]).toMatchObject({ type: "create", harness: "claude", model: sonnet.id });
 });
 
 it("drops settings from the tab that the host's model does not offer", async () => {
