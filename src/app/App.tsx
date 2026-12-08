@@ -1898,10 +1898,14 @@ function Workspace({
   const operatorPolicyRef = useRef<OperatorPolicy | null>(null);
   useEffect(() => {
     let live = true;
+    // Only the newest read may land: an older one resolving after a save
+    // would otherwise put the previous policy back.
+    let latest = 0;
     const refresh = () => {
+      const read = ++latest;
       loadOperatorPolicy().then(
         (policy) => {
-          if (live) operatorPolicyRef.current = policy;
+          if (live && read === latest) operatorPolicyRef.current = policy;
         },
         (error: unknown) => {
           console.warn("Operator policy could not be read", error);
@@ -12587,11 +12591,36 @@ function Workspace({
         // second lock. Monos and habit runs keep their project list.
         const normalSource =
           !sourceMono && !isHabitRun(source.id) && !source.id.startsWith("mcp-");
-        const canCommunicate = async (cwd: string) =>
-          canAccessProject(cwd) ||
-          (normalSource &&
-            operatorReach(await loadOperatorPolicy(), source.cwd, cwd) ===
-              null);
+        // Read the policy file once per request: another window may have
+        // just changed it, and a file that fails to parse blocks the call.
+        let requestPolicy: Promise<OperatorPolicy> | undefined;
+        const policyNow = () =>
+          (requestPolicy ??= loadOperatorPolicy({ fresh: true }));
+        const canonicalPath = (path: string) =>
+          invoke<string>("operator_path_canonical", { path }).catch(
+            () => path,
+          );
+        // Monos, habit runs, inbox asks and leads never reach across projects.
+        const canCommunicate = async (target: Session) => {
+          if (canAccessProject(target.cwd)) return true;
+          if (
+            !normalSource ||
+            target.inboxAsk ||
+            target.orchestrationLeadId ||
+            isMonoSession(target.id) ||
+            isHabitRun(target.id)
+          )
+            return false;
+          const policy = await policyNow();
+          const [realSource, realTarget] = await Promise.all([
+            canonicalPath(source.cwd),
+            canonicalPath(target.cwd),
+          ]);
+          return (
+            operatorReach(policy, source.cwd, target.cwd) === null &&
+            operatorReach(policy, realSource, realTarget) === null
+          );
+        };
         const knownProjects = () => [
           ...loadRecents().map((project) => project.path),
           ...loadPinnedProjects(),
@@ -12673,8 +12702,9 @@ function Workspace({
           payload.action,
           payload.input,
           {
-            policy: loadOperatorPolicy,
+            policy: policyNow,
             projects: async () => knownProjects(),
+            canonical: canonicalPath,
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {
                 const created =
@@ -12777,6 +12807,7 @@ function Workspace({
                   busy: !!session.busy,
                   hasDraft: !!sessionDraftBlock(session),
                   archived: byId.get(session.id)?.archived ?? false,
+                  ...(session.inboxAsk ? { inboxAsk: true } : {}),
                 });
               }
               return [...byId.values()];
@@ -12787,7 +12818,7 @@ function Workspace({
                 (await getSession(id));
               return target &&
                 !target.orchestrationLeadId &&
-                (await canCommunicate(target.cwd))
+                (await canCommunicate(target))
                 ? target
                 : null;
             },
@@ -12800,7 +12831,7 @@ function Workspace({
               if (
                 !target ||
                 target.orchestrationLeadId ||
-                !(await canCommunicate(target.cwd)) ||
+                !(await canCommunicate(target)) ||
                 orchestrator.run(id)
               )
                 throw new Error("Session is unavailable in this project");
@@ -12871,7 +12902,7 @@ function Workspace({
               if (
                 !target ||
                 target.orchestrationLeadId ||
-                !(await canCommunicate(target.cwd)) ||
+                !(await canCommunicate(target)) ||
                 orchestrator.run(id)
               )
                 throw new Error("Session is unavailable in this project");

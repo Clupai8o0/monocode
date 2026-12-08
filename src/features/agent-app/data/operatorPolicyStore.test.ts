@@ -6,10 +6,20 @@ import {
 } from "../model/operatorPolicy";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const events = vi.hoisted(() => ({
+  handlers: new Map<string, () => void>(),
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: () => void) => {
+    events.handlers.set(name, handler);
+    return () => events.handlers.delete(name);
+  }),
+}));
 
 beforeEach(() => {
   vi.resetModules();
   vi.mocked(invoke).mockReset();
+  events.handlers.clear();
 });
 
 describe("operator policy store", () => {
@@ -118,5 +128,57 @@ describe("operator policy store", () => {
     await Promise.all([first, second]);
     expect(await loadOperatorPolicy()).toEqual(policy);
     expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the file again on a fresh load and caches the newer copy", async () => {
+    const client = JSON.stringify({ version: 1, clientFolders: ["/client"] });
+    vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValueOnce(client);
+    const { loadOperatorPolicy } = await import("./operatorPolicyStore");
+    expect(await loadOperatorPolicy()).toEqual(EMPTY_OPERATOR_POLICY);
+    expect((await loadOperatorPolicy({ fresh: true })).clientFolders).toEqual([
+      "/client",
+    ]);
+    expect((await loadOperatorPolicy()).clientFolders).toEqual(["/client"]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a save over a fresh read that started before it", async () => {
+    let finish!: (value: string | null) => void;
+    vi.mocked(invoke)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(undefined);
+    const { loadOperatorPolicy, saveOperatorPolicy } =
+      await import("./operatorPolicyStore");
+    const stale = loadOperatorPolicy({ fresh: true });
+    const policy: OperatorPolicy = {
+      version: 1,
+      clientFolders: ["/client"],
+      projects: {},
+    };
+    await saveOperatorPolicy(policy);
+    finish(null);
+    await stale;
+    expect(await loadOperatorPolicy()).toEqual(policy);
+  });
+
+  it("drops the cache and tells listeners when another window saves", async () => {
+    const client = JSON.stringify({ version: 1, clientFolders: ["/client"] });
+    vi.mocked(invoke).mockResolvedValueOnce(null).mockResolvedValueOnce(client);
+    const { loadOperatorPolicy, subscribeOperatorPolicy, OPERATOR_POLICY_CHANGED } =
+      await import("./operatorPolicyStore");
+    await loadOperatorPolicy();
+    const listener = vi.fn();
+    subscribeOperatorPolicy(listener);
+    await vi.waitFor(() =>
+      expect(events.handlers.has(OPERATOR_POLICY_CHANGED)).toBe(true),
+    );
+    events.handlers.get(OPERATOR_POLICY_CHANGED)!();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect((await loadOperatorPolicy()).clientFolders).toEqual(["/client"]);
   });
 });

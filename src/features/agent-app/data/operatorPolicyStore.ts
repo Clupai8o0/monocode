@@ -1,17 +1,55 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   parseOperatorPolicy,
   type OperatorPolicy,
 } from "../model/operatorPolicy";
 
-let cache: Promise<OperatorPolicy> | undefined;
-const listeners = new Set<() => void>();
+/** Rust sends this to every window after the policy file is saved. */
+export const OPERATOR_POLICY_CHANGED = "operator-policy-changed";
 
-export function loadOperatorPolicy(): Promise<OperatorPolicy> {
-  if (!cache) {
-    const pending = invoke<string | null>("operator_policy_load").then((text) =>
-      parseOperatorPolicy(text == null ? null : JSON.parse(text)),
+let cache: Promise<OperatorPolicy> | undefined;
+// Bumped by every save or outside change, so an older read never lands
+// in the cache after a newer policy.
+let generation = 0;
+const listeners = new Set<() => void>();
+let watching = false;
+
+function read(): Promise<OperatorPolicy> {
+  return invoke<string | null>("operator_policy_load").then((text) =>
+    parseOperatorPolicy(text == null ? null : JSON.parse(text)),
+  );
+}
+
+function notify(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/**
+ * The policy file's contents, cached for this window's UI. `fresh` reads
+ * the file now; the app CLI does so on every request, because another
+ * window may have changed the policy a moment ago.
+ */
+export function loadOperatorPolicy(
+  options: { fresh?: boolean } = {},
+): Promise<OperatorPolicy> {
+  if (options.fresh) {
+    const seen = generation;
+    const pending = read();
+    void pending.then(
+      (policy) => {
+        if (generation === seen) {
+          cache = Promise.resolve(policy);
+        }
+      },
+      () => {},
     );
+    return pending;
+  }
+  if (!cache) {
+    const pending = read();
     cache = pending;
     void pending.catch(() => {
       if (cache === pending) {
@@ -27,13 +65,32 @@ export async function saveOperatorPolicy(
 ): Promise<void> {
   const checked = parseOperatorPolicy(policy);
   await invoke("operator_policy_save", { text: JSON.stringify(checked) });
+  generation += 1;
   cache = Promise.resolve(checked);
-  for (const listener of listeners) {
-    listener();
+  notify();
+}
+
+/** Another window saved: drop the cache and tell this window's listeners. */
+function watchOtherWindows(): void {
+  if (watching) {
+    return;
+  }
+  watching = true;
+  try {
+    void listen(OPERATOR_POLICY_CHANGED, () => {
+      generation += 1;
+      cache = undefined;
+      notify();
+    }).catch(() => {
+      watching = false;
+    });
+  } catch {
+    watching = false;
   }
 }
 
 export function subscribeOperatorPolicy(listener: () => void): () => void {
+  watchOtherWindows();
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

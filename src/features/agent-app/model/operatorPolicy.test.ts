@@ -86,6 +86,19 @@ describe("operator policy", () => {
     ).toBeNull();
   });
 
+  it("matches client folders and rules whatever the letter case", () => {
+    expect(operatorProject(policy, "/A/Client/App").client).toBe(true);
+    expect(operatorProject(policy, "/a/PERSONAL-client").client).toBe(true);
+    expect(operatorProject(policy, "/a/Off").operator).toBe(false);
+    expect(operatorReach(policy, "/a/one", "/A/CLIENT/app")?.code).toBe(
+      "target-client",
+    );
+    // An exact key still wins over a case variant.
+    const both = withProjectRule(policy, "/a/Off", { operator: true });
+    expect(operatorProject(both, "/a/Off").operator).toBe(true);
+    expect(operatorProject(both, "/a/off").operator).toBe(false);
+  });
+
   it("allows personal projects to reach each other", () => {
     expect(operatorReach(policy, "/a/one", "/a/two")).toBeNull();
   });

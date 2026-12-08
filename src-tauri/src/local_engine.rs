@@ -31,6 +31,10 @@ const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
+/// App exit waits this long in all: a start in flight finishes first (it
+/// stops what it started once it sees the exit), then the stop command runs
+/// with its own bound. Past it, the recorded engine pid is sent SIGTERM.
+const EXIT_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -284,53 +288,72 @@ pub fn shutdown(app: &AppHandle) {
         return;
     }
     let resource_dir = app.path().resource_dir().ok();
-    let Ok(script_path) = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions))
-    else {
-        host.set_status(LocalEngineStatus::off(), "app exit (host script absent)");
-        return;
-    };
-    let cached_node = host
-        .last_node
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone()
-        .or_else(|| {
-            read_json::<AppEngineRecord>(&app_engine_path(&data_dir))
-                .map(|record| PathBuf::from(record.node_path))
-                .filter(|path| path.is_file())
-        });
+    let script_path = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
+    let handle = app.clone();
+    let stop_dir = data_dir.clone();
     let (tx, rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("local-engine-stop".into())
         .spawn(move || {
+            let host = handle.state::<LocalEngineHost>();
+            // Wait out a start in flight, so the engine it launches is
+            // stopped too instead of outliving the app.
+            let _guard = host.lock_lifecycle();
+            let cached_node = host
+                .last_node
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .or_else(|| {
+                    read_json::<AppEngineRecord>(&app_engine_path(&stop_dir))
+                        .map(|record| PathBuf::from(record.node_path))
+                        .filter(|path| path.is_file())
+                });
             let ops = SystemEngineOps;
-            let result = match cached_node {
-                Some(node) => Ok(node),
-                None => ops.resolve_node(env_node.as_deref()),
-            }
-            .and_then(|node| {
-                stop_engine(
-                    &ops,
-                    &node,
-                    &script_path,
-                    &data_dir,
-                    "stopped",
-                    EXIT_STOP_TIMEOUT,
-                )
+            let result = script_path.and_then(|script| {
+                match cached_node {
+                    Some(node) => Ok(node),
+                    None => ops.resolve_node(env_node.as_deref()),
+                }
+                .and_then(|node| {
+                    stop_engine(
+                        &ops,
+                        &node,
+                        &script,
+                        &stop_dir,
+                        "stopped",
+                        EXIT_STOP_TIMEOUT,
+                    )
+                })
             });
             let _ = tx.send(result);
         });
-    match rx.recv_timeout(EXIT_STOP_TIMEOUT) {
+    let outcome = rx.recv_timeout(EXIT_WAIT);
+    if !matches!(outcome, Ok(Ok(()))) {
+        terminate_recorded_engine(&data_dir);
+    }
+    match outcome {
         Ok(Ok(())) => host.set_status(LocalEngineStatus::off(), "app exit"),
         Ok(Err(err)) => host.set_status(
             LocalEngineStatus::off(),
-            &format!("app exit (stop reported: {err})"),
+            &format!("app exit (stop reported: {err}; sent SIGTERM)"),
         ),
         Err(_) => host.set_status(
             LocalEngineStatus::off(),
-            "app exit (stop bounded at 3s timeout)",
+            "app exit (stop timed out; sent SIGTERM)",
         ),
+    }
+}
+
+/// Last resort at exit: SIGTERM the pid in running.json, only while it is
+/// alive and still runs the host bundle (a reused pid is left alone).
+fn terminate_recorded_engine(data_dir: &std::path::Path) {
+    let Some(running) = read_json::<HostRunning>(&running_path(data_dir)) else {
+        return;
+    };
+    if running.pid > 0 && SystemEngineOps.is_pid_alive(running.pid) {
+        ops::terminate_host_pid(running.pid);
     }
 }
 

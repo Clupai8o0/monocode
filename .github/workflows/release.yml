@@ -92,7 +92,17 @@ jobs:
             process.env.RUNNER_TEMP + "/tauri.release.conf.json",
             JSON.stringify(
               {
-                bundle: { macOS: { signingIdentity: identity } },
+                // The Mac background engine runs the host bundle with the
+                // user's Node; ship it beside the app (local_engine/state.rs).
+                build: { beforeBuildCommand: "npm run build && npm run host:build" },
+                bundle: {
+                  macOS: { signingIdentity: identity },
+                  resources: {
+                    "macos/Assets.car": "Assets.car",
+                    "../build/host/monocode-host.mjs": "host/monocode-host.mjs",
+                    "../build/host/provider-guard.mjs": "host/provider-guard.mjs",
+                  },
+                },
                 plugins: {
                   updater: {
                     pubkey,

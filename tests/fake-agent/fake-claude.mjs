@@ -8,6 +8,7 @@ import {
   delay,
   editFile,
   runShell,
+  runShellCapture,
   fatal,
   FILE_CONTENT,
   longStream,
@@ -368,9 +369,14 @@ async function run(turn) {
           await delay(secs, signal);
           toolResult(id, SHELL_OUTPUT);
         },
-        shellEdit: async (command) => {
+        shellEdit: async (command, capture) => {
           signal.throwIfAborted();
           const id = tool("Bash", { command, description: "Fake shell edit" });
+          if (capture) {
+            const done = runShellCapture(command);
+            toolResult(id, `${done.stdout}${done.stderr}`);
+            return done;
+          }
           toolResult(id, runShell(command));
         },
         edit: async (path) => {

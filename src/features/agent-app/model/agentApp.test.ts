@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { newSession } from "../../sessions/model/session";
+import { newSession, type Session } from "../../sessions/model/session";
 import {
   resetHarnessModelOverlays,
   setHarnessModels,
@@ -2013,31 +2013,235 @@ describe("agent app commands", () => {
       }
     });
 
-    it.each([true, false])(
-      "allows same-project access for a client project with Operator=%s",
-      async (operator) => {
-        const { source, host, own } = policyFixture();
+    it("allows same-project access for a client project", async () => {
+      const { source, host, own } = policyFixture();
+      host.policy = async () => ({
+        version: 1,
+        clientFolders: [],
+        projects: { [source.cwd]: { client: true } },
+      });
+      await expect(
+        handleAgentApp(
+          source,
+          "client-own",
+          "sessions.read",
+          { sessionId: own.id },
+          host,
+        ),
+      ).resolves.toBeDefined();
+      await expect(
+        handleAgentApp(source, "client-list", "sessions.list", {}, host),
+      ).resolves.toMatchObject({
+        projects: [{ path: source.cwd, client: true }],
+      });
+    });
+
+    it.each([
+      ["sessions.list", {}],
+      ["sessions.read", { sessionId: "other" }],
+      ["sessions.send", { sessionId: "other", prompt: "Hi" }],
+      ["sessions.start", { prompt: "Hi" }],
+      ["notes.list", {}],
+      ["models.list", {}],
+    ])(
+      "blocks %s in the caller's own project once Operator is off",
+      async (action, input) => {
+        const { source, host } = policyFixture();
         host.policy = async () => ({
           version: 1,
           clientFolders: [],
-          projects: { [source.cwd]: { client: true, operator } },
+          projects: { [source.cwd]: { client: true, operator: false } },
         });
+        await expect(
+          handleAgentApp(source, "off-own", action, input, host),
+        ).rejects.toThrow("Operator is off in project.");
+        expect(host.send).not.toHaveBeenCalled();
+        expect(host.start).not.toHaveBeenCalled();
+      },
+    );
+
+    it("fails closed when the policy cannot be read, except for Monos", async () => {
+      const { source, host, own } = policyFixture();
+      host.policy = async () => {
+        throw new Error("Operator policy is malformed: version must be 1");
+      };
+      await expect(
+        handleAgentApp(
+          source,
+          "bad-policy",
+          "sessions.read",
+          { sessionId: own.id },
+          host,
+        ),
+      ).rejects.toThrow("Operator policy is malformed");
+      host.monoOf = () => ({ id: "mono", projects: [source.cwd] });
+      host.isMono = () => true;
+      await expect(
+        handleAgentApp(source, "bad-policy-mono", "sessions.list", {}, host),
+      ).resolves.toMatchObject({ cwd: source.cwd });
+    });
+
+    it("reads the policy once per request", async () => {
+      const { source, host, peer } = policyFixture();
+      const policy = host.policy!;
+      const spy = vi.fn(() => policy());
+      host.policy = spy;
+      await handleAgentApp(
+        source,
+        "once",
+        "sessions.send",
+        { sessionId: peer.id, prompt: "Hello" },
+        host,
+      );
+      expect(spy).toHaveBeenCalledTimes(1);
+      await handleAgentApp(source, "twice", "sessions.list", {}, host);
+      expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    function hiddenFixture() {
+      const base = policyFixture();
+      const { host, peer } = base;
+      const mono = { ...newSession("claude", peer.cwd), id: "mono" };
+      const habit = { ...newSession("claude", peer.cwd), id: "habit" };
+      const ask = {
+        ...newSession("claude", peer.cwd),
+        id: "ask",
+        inboxAsk: true,
+      } as Session;
+      const lead = {
+        ...newSession("claude", peer.cwd),
+        id: "lead-run",
+        orchestrationLeadId: "run-1",
+      } as Session;
+      const hidden = [mono, habit, ask, lead];
+      const lookup = host.session;
+      const listing = host.sessions;
+      host.session = vi.fn(
+        async (id) => hidden.find((s) => s.id === id) ?? lookup(id),
+      );
+      host.sessions = vi.fn(async (cwd) => [
+        ...(await listing(cwd)),
+        // The app's listing already leaves leads out.
+        ...hidden
+          .filter((s) => s.cwd === cwd && !s.orchestrationLeadId)
+          .map((s) => ({
+            id: s.id,
+            title: s.title,
+            harness: s.harness,
+            model: s.model,
+            busy: false,
+            hasDraft: false,
+            archived: false,
+            ...(s.inboxAsk ? { inboxAsk: true } : {}),
+          })),
+      ]);
+      host.isMono = (id) => id === mono.id;
+      host.isHabitRun = (id) => id === habit.id;
+      return { ...base, hidden };
+    }
+
+    it.each(["sessions.read", "sessions.send", "sessions.draft"])(
+      "hides Monos, habit runs, inbox asks and leads when the project is named for %s",
+      async (action) => {
+        const { source, host, peer, hidden } = hiddenFixture();
+        for (const target of hidden) {
+          for (const project of [peer.cwd, "peer"]) {
+            await expect(
+              handleAgentApp(
+                source,
+                `named-${target.id}`,
+                action,
+                {
+                  sessionId: target.id,
+                  project,
+                  ...(action === "sessions.read" ? {} : { prompt: "Hello" }),
+                },
+                host,
+              ),
+            ).rejects.toThrow("Session was not found");
+          }
+        }
+        expect(host.send).not.toHaveBeenCalled();
+        expect(host.draft).not.toHaveBeenCalled();
+      },
+    );
+
+    it("leaves Monos, habit runs, inbox asks and leads out of another project's listing", async () => {
+      const { source, host, peer } = hiddenFixture();
+      const result = (await handleAgentApp(
+        source,
+        "list-peer",
+        "sessions.list",
+        { project: peer.cwd },
+        host,
+      )) as { sessions: { id: string }[] };
+      expect(result.sessions.map((s) => s.id)).toEqual([peer.id]);
+    });
+
+    it("checks the wall on the real path behind a symlink or a retyped case", async () => {
+      const { source, host, client } = policyFixture();
+      const linked = { ...newSession("codex", "/tmp/link"), id: "linked" };
+      const lookup = host.session;
+      const listing = host.sessions;
+      host.session = vi.fn(async (id) =>
+        id === linked.id ? linked : lookup(id),
+      );
+      host.sessions = vi.fn(async (cwd) =>
+        cwd === linked.cwd
+          ? [
+              {
+                id: linked.id,
+                title: linked.title,
+                harness: linked.harness,
+                model: linked.model,
+                busy: false,
+                hasDraft: false,
+                archived: false,
+              },
+            ]
+          : listing(cwd),
+      );
+      host.canonical = async (path) =>
+        path === "/tmp/link" || path === "/Clients/Customer"
+          ? client.cwd
+          : path;
+      for (const project of ["/tmp/link", "/Clients/Customer"]) {
         await expect(
           handleAgentApp(
             source,
-            "client-own",
-            "sessions.read",
-            { sessionId: own.id },
+            "via-link",
+            "sessions.start",
+            { project, prompt: "Review" },
             host,
           ),
-        ).resolves.toBeDefined();
-        await expect(
-          handleAgentApp(source, "client-list", "sessions.list", {}, host),
-        ).resolves.toMatchObject({
-          projects: [{ path: source.cwd, client: true }],
-        });
-      },
-    );
+        ).rejects.toThrow("client project (customer)");
+      }
+      await expect(
+        handleAgentApp(
+          source,
+          "linked-id",
+          "sessions.read",
+          { sessionId: linked.id },
+          host,
+        ),
+      ).rejects.toThrow(/^Session was not found$/);
+      expect(host.start).not.toHaveBeenCalled();
+    });
+
+    it("starts an unlisted path at its real location", async () => {
+      const { source, host } = policyFixture();
+      host.canonical = async (path) =>
+        path === "/tmp/Personal/App" ? "/tmp/personal/app" : path;
+      await expect(
+        handleAgentApp(
+          source,
+          "real-path",
+          "sessions.start",
+          { project: "/tmp/Personal/App", prompt: "Review" },
+          host,
+        ),
+      ).resolves.toMatchObject({ cwd: "/tmp/personal/app" });
+    });
 
     it.each([
       "sessions.stop",

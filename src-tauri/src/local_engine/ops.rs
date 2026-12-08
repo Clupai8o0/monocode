@@ -210,3 +210,31 @@ fn system_pid_alive(pid: u32) -> bool {
         }
     }
 }
+
+/// Sends SIGTERM to `pid` when its command line runs the host bundle.
+/// Returns whether a signal was sent. Windows: no-op (the engine there is
+/// not started yet).
+pub(super) fn terminate_host_pid(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return false;
+        }
+        let Ok(output) = std::process::Command::new("/bin/ps")
+            .args(["-o", "command=", "-p", &pid.to_string()])
+            .output()
+        else {
+            return false;
+        };
+        if !String::from_utf8_lossy(&output.stdout).contains("monocode-host") {
+            return false;
+        }
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+

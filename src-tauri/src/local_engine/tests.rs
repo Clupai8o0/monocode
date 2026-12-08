@@ -411,3 +411,25 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
     guard.node = None;
     assert!(!running_path(&paths.data_dir).exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn exit_fallback_signals_only_the_host_bundle() {
+    use std::process::Command;
+    let mut other = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    assert!(!super::ops::terminate_host_pid(other.id()));
+    assert!(other.try_wait().unwrap().is_none());
+    let _ = other.kill();
+    let _ = other.wait();
+
+    let dir = std::env::temp_dir().join(format!("monocode-exit-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("monocode-host.sh");
+    std::fs::write(&script, "sleep 5\nsleep 5\n").unwrap();
+    let mut host = Command::new("/bin/sh").arg(&script).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(super::ops::terminate_host_pid(host.id()));
+    let status = host.wait().unwrap();
+    assert!(!status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}

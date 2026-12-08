@@ -89,8 +89,10 @@ import {
 } from "../../monos/model/monoMemory";
 import {
   EMPTY_OPERATOR_POLICY,
+  operatorProject,
   operatorReach,
   reachableProjects,
+  type OperatorDenial,
   type OperatorPolicy,
 } from "./operatorPolicy";
 
@@ -102,6 +104,8 @@ export type AppSessionListing = {
   busy: boolean;
   hasDraft: boolean;
   archived: boolean;
+  /** A side conversation from the inbox; never listed to other projects. */
+  inboxAsk?: boolean;
 };
 
 export type AppSessionPlacement = {
@@ -118,8 +122,18 @@ export type AgentAppHost = {
   ): Promise<void>;
   sessions(cwd: string): Promise<AppSessionListing[]>;
   session(id: string): Promise<Session | null>;
+  /**
+   * The Operator policy. Read fresh for each request (another window may
+   * have changed it); a rejection blocks normal sessions' app access.
+   */
   policy?(): Promise<OperatorPolicy>;
   projects?(): Promise<string[]>;
+  /**
+   * The real path on disk (symlinks resolved, true letter case), or the
+   * path unchanged when it does not exist. Policy checks use it so a
+   * symlink or a retyped path cannot slip past a client wall.
+   */
+  canonical?(path: string): Promise<string>;
   readConversation?(
     session: Session,
     options: SessionReadOptions,
@@ -361,7 +375,7 @@ async function requireProject(
         "project must be an absolute path without empty, . or .. segments",
       );
     }
-    const policy = await (host.policy?.() ?? EMPTY_OPERATOR_POLICY);
+    const policy = await operatorPolicy(host);
     const known = await (host.projects?.() ?? []);
     const byPath = known.find((path) => pathKey(path) === pathKey(named));
     const byName = [
@@ -369,10 +383,12 @@ async function requireProject(
         known.filter((path) => projectName(path) === named).map(pathKey),
       ),
     ];
+    // A path no project list knows is used as it is on disk, so a symlink
+    // or a retyped letter case lands on the folder the wall is about.
     const target =
       byPath ??
       (isPath
-        ? named
+        ? await (host.canonical?.(named) ?? named)
         : byName.length === 1
           ? known.find((path) => pathKey(path) === byName[0])
           : undefined);
@@ -389,7 +405,7 @@ async function requireProject(
         `${ownOnlyAction} only works in this session's own project`,
       );
     }
-    const denial = operatorReach(policy, source.cwd, target);
+    const denial = await reachDenial(host, source.cwd, target);
     if (denial) throw new Error(denial.message);
     return target;
   }
@@ -423,6 +439,72 @@ function normalSession(source: Session, host: AgentAppHost): boolean {
   );
 }
 
+function operatorPolicy(host: AgentAppHost): Promise<OperatorPolicy> {
+  return host.policy?.() ?? Promise.resolve(EMPTY_OPERATOR_POLICY);
+}
+
+/** The wall between two paths, checked as given and as they are on disk. */
+async function reachDenial(
+  host: AgentAppHost,
+  sourcePath: string,
+  targetPath: string,
+): Promise<OperatorDenial | null> {
+  const policy = await operatorPolicy(host);
+  const given = operatorReach(policy, sourcePath, targetPath);
+  if (given || !host.canonical) return given;
+  const [source, target] = await Promise.all([
+    host.canonical(sourcePath),
+    host.canonical(targetPath),
+  ]);
+  return operatorReach(policy, source, target);
+}
+
+/** Never reached from another project: these chats can hold any project's work. */
+function hiddenAcrossProjects(
+  session: Pick<Session, "id"> & {
+    inboxAsk?: unknown;
+    orchestrationLeadId?: unknown;
+  },
+  host: AgentAppHost,
+): boolean {
+  return !!(
+    session.inboxAsk ||
+    session.orchestrationLeadId ||
+    host.isMono(session.id) ||
+    host.isHabitRun?.(session.id)
+  );
+}
+
+/**
+ * A normal session's app access follows its own project's Operator switch,
+ * read fresh on every call: switching it off mid-turn stops the next call,
+ * and a policy that cannot be read blocks the call instead of opening it.
+ */
+async function requireOperatorOn(
+  source: Session,
+  host: AgentAppHost,
+): Promise<void> {
+  if (!host.policy || !normalSession(source, host)) return;
+  const policy = await host.policy();
+  const paths = [source.cwd];
+  if (host.canonical) paths.push(await host.canonical(source.cwd));
+  for (const path of paths) {
+    const project = operatorProject(policy, path);
+    if (!project.operator)
+      throw new Error(`Operator is off in ${project.name}.`);
+  }
+}
+
+/** One policy read per request, however many checks it runs. */
+function withRequestPolicy(host: AgentAppHost): AgentAppHost {
+  const load = host.policy;
+  if (!load) return host;
+  let pending: Promise<OperatorPolicy> | undefined;
+  const scoped: AgentAppHost = Object.create(host);
+  scoped.policy = () => (pending ??= load.call(host));
+  return scoped;
+}
+
 /** A Mono's chat lives outside its projects; project access follows its roster. */
 export function canAccessAgentAppProject(
   source: Session,
@@ -442,26 +524,16 @@ async function projectSession(
   ownOnlyAction?: string,
 ): Promise<Session> {
   const cwd = await requireProject(source, input, host, ownOnlyAction);
-  if (
-    normalSession(source, host) &&
-    input.project === undefined &&
-    !ownOnlyAction
-  ) {
-    const target = await host.session(id);
-    if (!target) throw new Error("Session was not found");
-    // Same project: the listing check below decides, as before.
-    if (pathKey(target.cwd) !== pathKey(source.cwd)) {
-      // Monos, habit runs, inbox asks and leads are never reached by id
-      // from another project: a Mono's chat can hold any project's work.
-      if (
-        target.orchestrationLeadId ||
-        target.inboxAsk ||
-        host.isMono(target.id) ||
-        host.isHabitRun?.(target.id)
-      )
-        throw new Error("Session was not found");
-      const policy = await (host.policy?.() ?? EMPTY_OPERATOR_POLICY);
-      const denial = operatorReach(policy, source.cwd, target.cwd);
+  const normal = normalSession(source, host);
+  const byIdOnly = normal && input.project === undefined && !ownOnlyAction;
+  let scope = cwd;
+  if (byIdOnly) {
+    // An id alone may point into another project: find it, then check the
+    // wall. Walled targets read as missing, so their existence stays hidden.
+    const found = await host.session(id);
+    if (!found) throw new Error("Session was not found");
+    if (pathKey(found.cwd) !== pathKey(source.cwd)) {
+      const denial = await reachDenial(host, source.cwd, found.cwd);
       if (denial) {
         throw new Error(
           denial.code === "target-client" || denial.code === "target-off"
@@ -469,14 +541,24 @@ async function projectSession(
             : denial.message,
         );
       }
-      return target;
+      scope = found.cwd;
     }
   }
-  if (!(await host.sessions(cwd)).some((session) => session.id === id))
-    throw new Error("Session was not found in this project");
+  const missing = byIdOnly
+    ? "Session was not found"
+    : "Session was not found in this project";
+  if (!(await host.sessions(scope)).some((session) => session.id === id))
+    throw new Error(missing);
   const target = await host.session(id);
-  if (!target || pathKey(target.cwd) !== pathKey(cwd))
-    throw new Error("Session was not found in this project");
+  if (!target || pathKey(target.cwd) !== pathKey(scope)) throw new Error(missing);
+  // Monos, habit runs, inbox asks and leads stay out of reach from another
+  // project, whether the caller named the project or not.
+  if (
+    normal &&
+    pathKey(scope) !== pathKey(source.cwd) &&
+    hiddenAcrossProjects(target, host)
+  )
+    throw new Error(missing);
   return target;
 }
 
@@ -1100,9 +1182,11 @@ export async function handleAgentApp(
   requestId: string,
   action: string,
   input: Record<string, unknown>,
-  host: AgentAppHost,
+  appHost: AgentAppHost,
 ): Promise<unknown> {
   fields(action, input);
+  const host = withRequestPolicy(appHost);
+  await requireOperatorOn(source, host);
   if (action.startsWith("artifacts."))
     return handleArtifacts(source, requestId, action, input, host);
   if (action.startsWith("soul."))
@@ -1163,9 +1247,13 @@ export async function handleAgentApp(
       };
     case "sessions.list": {
       const cwd = await requireProject(source, input, host);
-      const sessions = await host.sessions(cwd);
-      if (!normalSession(source, host)) return { cwd, sessions };
-      const policy = await (host.policy?.() ?? EMPTY_OPERATOR_POLICY);
+      const listed = await host.sessions(cwd);
+      if (!normalSession(source, host)) return { cwd, sessions: listed };
+      const sessions =
+        pathKey(cwd) === pathKey(source.cwd)
+          ? listed
+          : listed.filter((session) => !hiddenAcrossProjects(session, host));
+      const policy = await operatorPolicy(host);
       const projects = reachableProjects(
         policy,
         source.cwd,

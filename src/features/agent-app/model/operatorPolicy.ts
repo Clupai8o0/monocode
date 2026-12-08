@@ -135,18 +135,40 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/**
+ * The rule for a path. An exact key wins; otherwise a key that differs only
+ * in letter case applies, because macOS and Windows folders ignore case and
+ * an agent could otherwise dodge a rule by retyping the path.
+ */
+function ruleFor(policy: OperatorPolicy, path: string): OperatorProjectRule {
+  const key = pathKey(path);
+  const exact = policy.projects[key];
+  if (exact) {
+    return exact;
+  }
+  const folded = key.toLowerCase();
+  for (const [other, rule] of Object.entries(policy.projects)) {
+    if (other.toLowerCase() === folded) {
+      return rule;
+    }
+  }
+  return {};
+}
+
 /** The effective settings for one project path. */
 export function operatorProject(
   policy: OperatorPolicy,
   path: string,
 ): OperatorProject {
-  const rule = policy.projects[pathKey(path)] ?? {};
+  const rule = ruleFor(policy, path);
   return {
     path,
     name: projectName(path),
     client:
       rule.client ??
-      policy.clientFolders.some((folder) => isEqualOrInside(path, folder)),
+      policy.clientFolders.some((folder) =>
+        isEqualOrInside(path.toLowerCase(), folder.toLowerCase()),
+      ),
     operator: rule.operator ?? true,
     ...(rule.verifyCommand ? { verifyCommand: rule.verifyCommand } : {}),
   };

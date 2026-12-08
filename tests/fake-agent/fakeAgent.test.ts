@@ -1,5 +1,6 @@
 import { once } from "node:events";
-import { readFile, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { launch, type Provider } from "./fakeAgent.testkit";
@@ -846,3 +847,89 @@ describe("naming prompts", () => {
     expect(scenarioFor("Do not call tools. [[fake:hang]]").name).toBe("hang");
   });
 });
+
+describe.each<Provider>(["claude", "codex"])(
+  "fake %s app scenario",
+  (provider) => {
+    const TOKEN = "s3cret-token-value";
+    async function fakeCli(failAction = "none") {
+      const dir = await mkdtemp(join(tmpdir(), "monocode-fake-cli-"));
+      const file = join(dir, "mono code");
+      await writeFile(
+        file,
+        `#!/bin/sh
+if [ "$1" = app ]; then shift; fi
+echo "args:$*" "\${MONOCODE_APP_TOKEN:+token-present}" >&2
+if [ "$1" = "${failAction}" ]; then echo oops >&2; exit 3; fi
+if [ "$1" = "sessions.list" ]; then echo '[{"id":"a","busy":true},{"id":"b"},{"id":"c"}]'; fi
+`,
+      );
+      await chmod(file, 0o755);
+      return `'${file}' app`;
+    }
+    const note = (cli: string) => `\n\nRun \`${cli} --help\` when you need it.`;
+    const env = { MONOCODE_APP_TOKEN: TOKEN, MONOCODE_APP_ENDPOINT: "http://x" };
+
+    it("runs the CLI named in the note and replies with its output", async () => {
+      const cli = await fakeCli();
+      const a = await launch(provider, { env });
+      await a.start(
+        `[[fake:app action=sessions.list json='{"q":"it"}']]${note(cli)}`,
+      );
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain("App CLI sessions.list exit 0");
+      expect(a.text()).toContain(
+        `args:sessions.list --json {"q":"it"} token-present`,
+      );
+      expect(a.text()).not.toContain(TOKEN);
+      expect(await readFile(a.log, "utf8")).not.toContain(TOKEN);
+    });
+
+    it("reports a failing exit code with stderr", async () => {
+      const cli = await fakeCli("sessions.list");
+      const a = await launch(provider, { env });
+      await a.start(`[[fake:app action=sessions.list]]${note(cli)}`);
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain("App CLI sessions.list exit 3");
+      expect(a.text()).toContain("oops");
+    });
+
+    it("to=other lists, then sends to the first idle session", async () => {
+      const cli = await fakeCli();
+      const a = await launch(provider, { env });
+      await a.start(`[[fake:app to=other prompt="hi there"]]${note(cli)}`);
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain("App CLI sessions.send exit 0");
+      expect(a.text()).toContain(
+        `args:sessions.send --json {"sessionId":"b","prompt":"hi there"}`,
+      );
+    });
+
+    it("to=other skips this agent's own session id", async () => {
+      const cli = await fakeCli();
+      const a = await launch(provider, {
+        env: { ...env, MONOCODE_SESSION_ID: "a" },
+      });
+      await a.start(`[[fake:app to=other prompt=x]]${note(cli)}`);
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain(`"sessionId":"b"`);
+    });
+
+    it("replies when the note is missing", async () => {
+      const a = await launch(provider, { env });
+      await a.start("[[fake:app action=sessions.list]]");
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain("App CLI note missing.");
+    });
+
+    it("never runs inside a 'Do not call tools.' prompt", async () => {
+      const cli = await fakeCli();
+      const a = await launch(provider, { env });
+      await a.start(
+        `Do not call tools.\n[[fake:app action=sessions.list]]${note(cli)}`,
+      );
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).not.toContain("App CLI");
+    });
+  },
+);

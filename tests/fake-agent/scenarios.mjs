@@ -54,6 +54,7 @@ const names = new Set([
   "deaf",
   "late",
   "recall",
+  "app",
 ]);
 const token = /\[\[fake:([\s\S]*?)\]\]/;
 const started = performance.now();
@@ -94,7 +95,7 @@ export function abortable(promise, signal) {
 // Title and branch-name prompts quote the user's message and say "Do not call
 // tools." A real agent obeys, so file-writing scenarios must not run there:
 // they would change the worktree before the turn's before snapshot.
-const WRITING = new Set(["edit", "shell-write", "shell-rm"]);
+const WRITING = new Set(["edit", "shell-write", "shell-rm", "app"]);
 const NO_TOOLS = "Do not call tools.";
 
 export function scenarioFor(text = "") {
@@ -140,6 +141,11 @@ function parseScenario(text) {
     path: options.path ?? "fake-agent.txt",
     text: (options.text ?? "Written by shell.\n").replace(/\\n/g, "\n"),
     mode: options.mode,
+    action: options.action ?? "sessions.list",
+    json: options.json ?? "{}",
+    to: options.to,
+    appPrompt: options.prompt ?? "",
+    project: options.project,
     // ask=always: request approval even in full access, like a real
     // agent asking for an explicit escalation.
     askAlways: options.ask === "always",
@@ -319,6 +325,68 @@ export function runShell(command) {
   return done.stdout;
 }
 
+/** Like runShell, but reports a failing exit instead of throwing. */
+export function runShellCapture(command) {
+  const done = spawnSync("/bin/sh", ["-c", command], {
+    cwd: process.cwd(),
+    encoding: "utf8",
+    timeout: 20000,
+  });
+  return {
+    status: done.status ?? -1,
+    stdout: done.stdout ?? "",
+    stderr: done.stderr || (done.error ? String(done.error.message) : ""),
+  };
+}
+
+// The note holds a shell-quoted executable path followed by ` app`.
+const APP_NOTE = /Run `(.+? app) --help`/;
+
+function parseJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Runs the app CLI named by the note in the prompt; returns the reply text. */
+async function playApp(scenario, driver) {
+  const cli = driver.prompt.match(APP_NOTE)?.[1];
+  if (!cli) {
+    return "App CLI note missing.";
+  }
+  const run = (action, json) =>
+    driver.shellEdit(`${cli} ${action} --json ${shellQuote(json)}`, true);
+  let action = scenario.action;
+  let json = scenario.json;
+  if (scenario.project !== undefined) {
+    json = JSON.stringify({ ...parseJson(json), project: scenario.project });
+  }
+  if (scenario.to === "other") {
+    const listed = await run(
+      "sessions.list",
+      scenario.project === undefined
+        ? "{}"
+        : JSON.stringify({ project: scenario.project }),
+    );
+    const data = parseJson(listed.stdout);
+    const sessions = Array.isArray(data) ? data : (data?.sessions ?? []);
+    const own = process.env.MONOCODE_SESSION_ID;
+    const pick = sessions.find((s) =>
+      own ? s.id !== own : !(s.busy || s.status === "busy"),
+    );
+    if (!pick) {
+      return "No other session.";
+    }
+    action = "sessions.send";
+    json = JSON.stringify({ sessionId: pick.id, prompt: scenario.appPrompt });
+  }
+  const done = await run(action, json);
+  const body = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`;
+  return `App CLI ${action} exit ${done.status}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
+}
+
 export function editFile(path) {
   // This is the only scenario that writes outside the transcript/log store.
   const file = resolve(process.cwd(), path);
@@ -382,6 +450,8 @@ export async function play(scenario, driver) {
         : shellWriteCommand(path, scenario.text, scenario.mode);
     await driver.shellEdit(command);
     await driver.say(`Ran shell on ${path}. ${driver.describe()}\n`);
+  } else if (name === "app") {
+    await driver.say(`${await playApp(scenario, driver)}\n`);
   } else if (name === "approval") {
     const allowed =
       (!scenario.askAlways && driver.fullAccess()) ||

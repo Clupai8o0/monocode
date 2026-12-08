@@ -369,6 +369,7 @@ pub fn run() {
             control::control_load,
             operator_policy::operator_policy_load,
             operator_policy::operator_policy_save,
+            operator_policy::operator_path_canonical,
             control::control_scopes,
             control::control_write_path,
             control::control_attach_worker,

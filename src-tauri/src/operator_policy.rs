@@ -1,6 +1,6 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_POLICY_BYTES: usize = 256 * 1024;
 
@@ -17,9 +17,33 @@ pub fn operator_policy_load(app: AppHandle) -> Result<Option<String>, String> {
     load_at(&operator_policy_path(&app)?)
 }
 
+/// Sent to every window after a save, so each drops its cached copy.
+pub const OPERATOR_POLICY_CHANGED: &str = "operator-policy-changed";
+
 #[tauri::command]
 pub fn operator_policy_save(app: AppHandle, text: String) -> Result<(), String> {
-    save_at(&operator_policy_path(&app)?, &text)
+    save_at(&operator_policy_path(&app)?, &text)?;
+    let _ = app.emit(OPERATOR_POLICY_CHANGED, ());
+    Ok(())
+}
+
+/// The path as it is on disk: symlinks resolved and, on macOS, the true
+/// letter case. A path that does not exist (or is not local) comes back
+/// unchanged. The Operator wall checks this so a symlink or a retyped
+/// path cannot slip a session past a client project's wall.
+#[tauri::command]
+pub fn operator_path_canonical(path: String) -> String {
+    canonical(&path)
+}
+
+fn canonical(path: &str) -> String {
+    if path.is_empty() || path.starts_with("remote://") {
+        return path.to_string();
+    }
+    match std::fs::canonicalize(path) {
+        Ok(real) => real.to_string_lossy().into_owned(),
+        Err(_) => path.to_string(),
+    }
 }
 
 fn load_at(path: &Path) -> Result<Option<String>, String> {
@@ -68,6 +92,27 @@ fn save_at(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canonical_resolves_symlinks_and_keeps_unknown_paths() {
+        let dir = std::env::temp_dir().join(format!("monocode-canonical-{}", uuid::Uuid::new_v4()));
+        let real = dir.join("clients").join("acme");
+        std::fs::create_dir_all(&real).unwrap();
+        let real = std::fs::canonicalize(&real).unwrap();
+        let link = dir.join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        #[cfg(unix)]
+        assert_eq!(canonical(link.to_str().unwrap()), real.to_string_lossy());
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            canonical(&real.to_string_lossy().replace("clients/acme", "CLIENTS/Acme")),
+            real.to_string_lossy()
+        );
+        assert_eq!(canonical("/no/such/monocode/path"), "/no/such/monocode/path");
+        assert_eq!(canonical("remote://host/x"), "remote://host/x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     struct PolicyFile(PathBuf);
 

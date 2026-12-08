@@ -6,6 +6,7 @@ import {
   delay,
   editFile,
   runShell,
+  runShellCapture,
   fatal,
   FILE_CONTENT,
   longStream,
@@ -302,8 +303,15 @@ async function run(thread, turn) {
         item.exitCode = 0;
         finishItem(item);
       },
-      shellEdit: async (command) => {
+      shellEdit: async (command, capture) => {
         const item = shellStart(command);
+        if (capture) {
+          const done = runShellCapture(command);
+          item.aggregatedOutput = `${done.stdout}${done.stderr}`;
+          item.exitCode = done.status;
+          finishItem(item);
+          return done;
+        }
         item.aggregatedOutput = runShell(command);
         item.exitCode = 0;
         finishItem(item);
