@@ -77,6 +77,13 @@ describe("named host account commands", () => {
     turns[0].finish();
     await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
     expect(provider.bind).toHaveBeenLastCalledWith(sessionId, "native-thread", expect.any(String), "work");
+    if (harness === "codex") {
+      // Codex history stays in the old account's home, so a started chat keeps its account.
+      expect(() => engine.command(configure(sessionId, "other"))).toThrow(/new chat/);
+      expect(store.session(sessionId).accountId).toBe("work");
+      engine.command(configure(sessionId, "work"));
+      return;
+    }
     engine.command(configure(sessionId, "other"));
     expect(store.session(sessionId)).toMatchObject({ accountId: "other", session: { providerAccountId: "other" } });
     engine.command({ type: "send", commandId: "next", sessionId, text: "More work" });
@@ -125,7 +132,8 @@ describe("named host account commands", () => {
     await recovered.close();
   });
 
-  it.each(["claude", "codex"] as const)("retains the native %s account through configure, restart and a failed switch", async (harness) => {
+  // Codex refuses the switch once bound (see above), so this is Claude only.
+  it.each(["claude"] as const)("retains the native %s account through configure, restart and a failed switch", async (harness) => {
     const { engine, store, create, provider, turns } = setup(harness);
     const { sessionId } = engine.command(create);
     engine.command({ type: "send", commandId: "first", sessionId, text: "Work" });

@@ -581,6 +581,15 @@ export class HostEngine {
               "Wait for the current turn before changing settings",
             );
           const selectedAccount = command.accountId ?? value.accountId;
+          // Claude history is copied to the new account's home; Codex history
+          // is not, so a started Codex chat would resume empty (Codex review).
+          if (
+            value.session.harness === "codex" &&
+            value.session.providerSessionId &&
+            (selectedAccount ?? "default") !== (value.accountId ?? "default")
+          ) {
+            throw new Error("Start a new chat to use another Codex account; this one would lose its history");
+          }
           accountEnv(this.store.directory, value.session.harness, selectedAccount);
           value = {
             ...value,
