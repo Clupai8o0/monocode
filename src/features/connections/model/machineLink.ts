@@ -493,7 +493,8 @@ export class MachineLink {
             this.settle(commandId, new Error(message));
             continue;
           }
-          this.fail(message);
+          // Nobody holds the link any more: don't start retrying for them.
+          if (this.started) this.fail(message);
           break;
         }
       }

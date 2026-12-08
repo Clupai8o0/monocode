@@ -34,7 +34,7 @@ import {
   type SessionWatchResult,
 } from "../src/features/connections/model/protocol";
 import type { HostProvider } from "./providers";
-import { HostStore } from "./store";
+import { HostStore, summary } from "./store";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 
@@ -248,6 +248,11 @@ export function parseCommand(input: unknown): HostCommand {
   throw new Error("Unsupported command");
 }
 
+function listKey(value: HostSession): string {
+  const { revision: _revision, updatedAt: _updatedAt, ...rest } = summary(value);
+  return JSON.stringify(rest);
+}
+
 export class HostEngine {
   private switchingProjects = new Set<string>();
   private running = new Map<
@@ -352,9 +357,9 @@ export class HostEngine {
 
   private changed(value: HostSession, previous?: HostSession): void {
     this.revisions.set(value.session.id, value.revision);
-    if (!previous || previous.status !== value.status ||
-      previous.archived !== value.archived || previous.pinned !== value.pinned ||
-      previous.session.title !== value.session.title) {
+    // The list shows each session's summary; any change in it but the
+    // revision and time stamp (status, title, needs-you, draft ...) is a list change.
+    if (!previous || listKey(previous) !== listKey(value)) {
       this.listRevision++;
     }
     this.watches.notify();

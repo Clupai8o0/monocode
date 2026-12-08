@@ -181,14 +181,16 @@ describe("sessions.watch", () => {
     const current = await s.initial();
     vi.useFakeTimers();
     const waiting = s.engine.watch({ known: { [id]: 1 }, listRevision: current.listRevision }, s.signal);
-    // Settings change the known revision without changing list fields.
+    // A model change is shown in the list too, so it moves the list revision.
     s.engine.command({ type: "configure", commandId: "settings", sessionId: id,
       model: "codex:other", modelSettings: {}, runtimeMode: "supervised" });
-    expect((await waiting).changed).toEqual([{ id, revision: 2 }]);
+    const configured = await waiting;
+    expect(configured.changed).toEqual([{ id, revision: 2 }]);
+    expect(configured.listRevision).toBeGreaterThan(current.listRevision);
     expect(vi.getTimerCount()).toBe(0);
     expect(getEventListeners(s.signal, "abort")).toHaveLength(0);
     const controller = new AbortController();
-    const listOnly = s.engine.watch({ known: {}, listRevision: current.listRevision }, controller.signal);
+    const listOnly = s.engine.watch({ known: {}, listRevision: configured.listRevision }, controller.signal);
     const rejected = expect(listOnly).rejects.toMatchObject({ name: "AbortError" });
     s.engine.updateSession(id, { title: s.store.session(id).session.title });
     expect(s.engine.pendingWatchCount).toBe(1);

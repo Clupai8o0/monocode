@@ -1097,6 +1097,31 @@ it("sends a message written while the machine is offline exactly once when it is
   expect(container.textContent).not.toContain("is offline");
 }, 12_000);
 
+it("sends again once when a send was lost but the machine stayed reachable", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let dropNext = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string; params?: HostCommand } | undefined;
+    if (dropNext && request?.method === "commands.dispatch" && request.params?.type === "send") {
+      dropNext = false;
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    }
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  dropNext = true;
+  await send("Blip");
+  await vi.waitFor(
+    () => expect(commands.filter((command) => command.type === "send")).toHaveLength(2),
+    { timeout: 4_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await settle();
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(2);
+  expect(transcriptItems("Blip")).toHaveLength(1);
+}, 10_000);
+
 it("drops a message waiting offline when it is cancelled", async () => {
   const original = vi.mocked(invoke).getMockImplementation()!;
   let offline = false;

@@ -251,6 +251,8 @@ function ConnectedRemoteSession({
       : undefined,
   );
   const snapshotRef = useRef(snapshot);
+  // A send that never reached the host goes again after the next good probe.
+  const resendAfterProbe = useRef(false);
   snapshotRef.current = snapshot;
   const [refresh, setRefresh] = useState(0);
   const [catalog, setCatalog] = useState<HostModelCatalog | undefined>(() =>
@@ -442,6 +444,13 @@ function ConnectedRemoteSession({
         console.warn("[monocode] remote session read failed", message);
         // A transport failure is the link's to judge; anything else (identity,
         // wrong project, a host error) is shown as it is.
+        // The link counted this revision as seen; it was not. Watch from the
+        // revision the tab really has, so the change is reported again.
+        if (sessionId)
+          link.setKnown(
+            sessionId,
+            snapshotRef.current?.session.id === sessionId ? snapshotRef.current.revision : -2,
+          );
         if (isTransportFailure(message)) link.wake("session read failed");
         else setLoadError(message);
       } finally {
@@ -462,6 +471,10 @@ function ConnectedRemoteSession({
     let wasDown = !link.state().online && link.state().error !== undefined;
     const applyState = (state: LinkState) => {
       if (stale()) return;
+      if (state.online && resendAfterProbe.current) {
+        resendAfterProbe.current = false;
+        queueMicrotask(() => void retryLatest.current());
+      }
       setLink(state);
       setOnline(state.online);
       reportRemoteMachineStatus(machine.id, state.online);
@@ -735,8 +748,10 @@ function ConnectedRemoteSession({
       const shown = message.replace(/^Error: /, "");
       // The machine dropped out: the link finds out when it is back, the
       // offline notice says so, and the command goes again then.
-      if (isTransportFailure(shown)) machineLink(machine.id).wake("send failed");
-      else setError(shown);
+      if (isTransportFailure(shown)) {
+        resendAfterProbe.current = true;
+        machineLink(machine.id).wake("send failed");
+      } else setError(shown);
       return undefined;
     } finally {
       sendingRef.current = false;
@@ -950,7 +965,8 @@ function ConnectedRemoteSession({
   ): boolean => {
     if (
       // Offline, a message to an existing session is kept and sent on return.
-      (!online && !hostSession) ||
+      // Attachments upload first, so those wait for the machine.
+      (!online && (!hostSession || attachments.length > 0)) ||
       // A moved session lives on elsewhere; it takes no more turns here.
       !!movedTo ||
       sending ||
@@ -1154,7 +1170,7 @@ function ConnectedRemoteSession({
   const restart = link?.restart;
   // A message kept while offline can be dropped instead of waiting.
   const cancelWaiting = () => {
-    if (!pending) return;
+    if (!pending || sendingRef.current) return;
     clearPendingRemoteCommand(project.key, machine.environmentId, pending.commandId);
     setPending(pendingRemoteCommand(project.key, machine.environmentId, sessionId ?? null, shell.id));
     setUnseenSend((current) => current?.commandId === pending.commandId ? undefined : current);
@@ -1177,7 +1193,7 @@ function ConnectedRemoteSession({
             ? `Waiting to send: ${machine.name} is offline. Your message will send when it’s back.`
             : `${machine.name} is offline.`,
           detail: link.error,
-          ...(pending ? { action: { label: "Cancel", run: cancelWaiting } } : {}),
+          ...(pending && !sending ? { action: { label: "Cancel", run: cancelWaiting } } : {}),
         }
     : pending && !sending
     ? { text: "Waiting for the host to confirm your request.", detail: error,
