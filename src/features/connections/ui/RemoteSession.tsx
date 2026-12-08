@@ -22,7 +22,7 @@ import type { Worktree } from "../../source-control/model/worktrees";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
 import { holdMachineLink, machineLink, type LinkState } from "../model/machineLink";
-import { hostStopPhrase } from "../model/protocol";
+import { hostStopPhrase, movedMessage } from "../model/protocol";
 import { RemoteAccountPicker } from "./RemoteAccountPicker";
 import {
   clearPendingRemoteCommand,
@@ -317,6 +317,7 @@ function ConnectedRemoteSession({
     snapshot && snapshot.session.id === sessionId
       ? snapshot.session
       : undefined;
+  const movedTo = hostSession ? snapshot?.movedTo : undefined;
   useEffect(() => {
     if (hostSession) rememberRemotePendingWorktree(shell.id);
   }, [hostSession?.id, shell.id]);
@@ -950,6 +951,8 @@ function ConnectedRemoteSession({
     if (
       // Offline, a message to an existing session is kept and sent on return.
       (!online && !hostSession) ||
+      // A moved session lives on elsewhere; it takes no more turns here.
+      !!movedTo ||
       sending ||
       preparingRef.current ||
       pending ||
@@ -1149,7 +1152,18 @@ function ConnectedRemoteSession({
     if (pending && !sendingRef.current) void retryLatest.current();
   }, [down, online, pending?.commandId]);
   const restart = link?.restart;
-  const notice = restart
+  // A message kept while offline can be dropped instead of waiting.
+  const cancelWaiting = () => {
+    if (!pending) return;
+    clearPendingRemoteCommand(project.key, machine.environmentId, pending.commandId);
+    setPending(pendingRemoteCommand(project.key, machine.environmentId, sessionId ?? null, shell.id));
+    setUnseenSend((current) => current?.commandId === pending.commandId ? undefined : current);
+    setStarting(undefined);
+  };
+  const moved = movedTo;
+  const notice = moved
+    ? { text: movedMessage(moved), detail: moved.branch ? `Branch ${moved.branch}.` : undefined }
+    : restart
     ? {
         text: `${machine.name} host ${hostStopPhrase(restart.reason)}${
           restart.at ? ` at ${new Date(restart.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""
@@ -1160,9 +1174,10 @@ function ConnectedRemoteSession({
     : !online && link?.error !== undefined
       ? {
           text: pending
-            ? `${machine.name} is offline. Your message will send when it’s back.`
+            ? `Waiting to send: ${machine.name} is offline. Your message will send when it’s back.`
             : `${machine.name} is offline.`,
           detail: link.error,
+          ...(pending ? { action: { label: "Cancel", run: cancelWaiting } } : {}),
         }
     : pending && !sending
     ? { text: "Waiting for the host to confirm your request.", detail: error,
@@ -1419,7 +1434,7 @@ function ConnectedRemoteSession({
             {notice.action ? (
               <button
                 type="button"
-                disabled={!online && notice.action.label !== "Dismiss"}
+                disabled={!online && notice.action.label !== "Dismiss" && notice.action.label !== "Cancel"}
                 className="shrink-0 rounded-md px-2 py-1 text-content/70 hover:bg-content/8 hover:text-content disabled:opacity-40"
                 onClick={notice.action.run}
               >

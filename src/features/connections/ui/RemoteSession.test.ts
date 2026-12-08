@@ -1097,6 +1097,46 @@ it("sends a message written while the machine is offline exactly once when it is
   expect(container.textContent).not.toContain("is offline");
 }, 12_000);
 
+it("drops a message waiting offline when it is cancelled", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  offline = true;
+  await send("Never mind");
+  await vi.waitFor(() => expect(container.textContent).toContain("Waiting to send"), { timeout: 4_000 });
+  const cancel = [...container.querySelectorAll("button")].find((button) => button.textContent === "Cancel")!;
+  expect(cancel.disabled).toBe(false);
+  await act(async () => cancel.click());
+  expect(container.textContent).not.toContain("Waiting to send");
+  offline = false;
+  await vi.waitFor(() => expect(container.textContent).not.toContain("is offline"), { timeout: 4_000 });
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await settle();
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(1);
+}, 12_000);
+
+it("says where a moved session went and takes no more turns", async () => {
+  await render();
+  await send("First");
+  host = {
+    ...host!,
+    revision: host!.revision + 1,
+    movedTo: { machine: "Mac", machineId: "local", sessionId: "local-1", branch: "feat/x", at: 1 },
+  };
+  await vi.waitFor(
+    () => expect(container.textContent).toContain("This session moved to Mac. Continue there."),
+    { timeout: 4_000 },
+  );
+  await send("Still here?");
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(1);
+});
+
 it("ignores a late create response after its tab has switched conversations", async () => {
   await render();
   let release!: () => void;
