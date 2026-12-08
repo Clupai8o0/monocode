@@ -74,7 +74,9 @@ export type SmokeStep =
   /** Counts frames, timer fires and running animations over `ms` (idle work). */
   | { do: "activity"; name: string; ms: number }
   /** `save`: persist like a confirmed app quit first (quit-and-reopen tests). */
-  | { do: "quit"; save?: boolean };
+  | { do: "quit"; save?: boolean }
+  /** Reloads the window, then carries on with the next step. */
+  | { do: "reload" };
 
 export type StepRecord = {
   i: number;

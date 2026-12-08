@@ -3,6 +3,8 @@ import type { SmokeResult, StepRecord } from "./types";
 export function createSmokeResult(
   name: string,
   launchedAtMs: number,
+  /** A result saved before a `reload` step, to carry on from. */
+  from?: SmokeResult,
 ): {
   result: SmokeResult;
   mark: (label: string, ms: number) => void;
@@ -12,14 +14,14 @@ export function createSmokeResult(
   addTimings: (partial: Record<string, number>) => void;
   setOk: (ok: boolean) => void;
 } {
-  const marks: Record<string, number> = {};
-  const rss: Record<string, number> = {};
-  const timings: Record<string, number> = {};
-  const snapshots: string[] = [];
-  const steps: StepRecord[] = [];
+  const marks: Record<string, number> = { ...from?.marks };
+  const rss: Record<string, number> = { ...from?.rss };
+  const timings: Record<string, number> = { ...from?.timings };
+  const snapshots: string[] = [...(from?.snapshots ?? [])];
+  const steps: StepRecord[] = [...(from?.steps ?? [])];
   const result: SmokeResult = {
     name,
-    ok: true,
+    ok: from?.ok ?? true,
     launchedAtMs,
     marks,
     rss,

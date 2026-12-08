@@ -38,6 +38,7 @@ export type StepOutcome = {
   error?: string;
   snapshotPath?: string;
   quit?: boolean;
+  reload?: boolean;
   mark?: { name: string; ms: number };
   rss?: { name: string; bytes: number };
   timings?: Record<string, number>;
@@ -298,6 +299,8 @@ export async function runSmokeStep(
       }
       case "quit":
         return { ok: true, ms: ctx.now() - started, quit: true };
+      case "reload":
+        return { ok: true, ms: ctx.now() - started, reload: true };
       default:
         return {
           ok: false,

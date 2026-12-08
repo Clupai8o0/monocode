@@ -25,6 +25,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "lag",
   "activity",
   "quit",
+  "reload",
 ]);
 
 const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
@@ -40,6 +41,7 @@ const FORBIDDEN_MEASURE_ACTIONS = new Set([
   "lag",
   "activity",
   "quit",
+  "reload",
   "wait",
   "snapshot",
   "mark",
@@ -386,6 +388,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         throw new Error(`step ${index}: save must be a boolean`);
       }
       return record.save ? { do: "quit", save: true } : { do: "quit" };
+    case "reload":
+      return { do: "reload" };
     default:
       throw new Error(`step ${index}: unsupported step`);
   }

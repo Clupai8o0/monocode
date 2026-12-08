@@ -1,9 +1,31 @@
 import { createSmokeResult, serializeSmokeResult } from "./result";
 import { runSmokeStep, type StepContext, type StepInvoke } from "./steps";
-import type { SmokeScript } from "./types";
+import type { SmokeResult, SmokeScript } from "./types";
 import { parseSmokeScript } from "./validate";
 
 export const SMOKE_SEEDED_KEY = "monocode.smoke.seeded";
+/** Where a `reload` step leaves the run, for the reloaded page to resume. */
+export const SMOKE_RESUME_KEY = "monocode.smoke.resume";
+
+type SmokeResume = {
+  next: number;
+  deadline: number;
+  reloadedAt: number;
+  result: SmokeResult;
+};
+
+/** Reads and clears the saved place; null when this load is not a resume. */
+function takeResume(storage: Storage): SmokeResume | null {
+  const raw = storage.getItem(SMOKE_RESUME_KEY);
+  if (raw === null) return null;
+  storage.removeItem(SMOKE_RESUME_KEY);
+  try {
+    const parsed = JSON.parse(raw) as SmokeResume;
+    return Number.isInteger(parsed.next) && parsed.result ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 export type SmokeRunnerDeps = {
   invoke: StepInvoke;
@@ -114,7 +136,12 @@ export async function runSmokeScript(
     return;
   }
 
-  const tracker = createSmokeResult(script.name, config.launchedAtMs);
+  const resume = takeResume(deps.sessionStorage);
+  const tracker = createSmokeResult(
+    script.name,
+    config.launchedAtMs,
+    resume?.result,
+  );
   // Steps start once the boot splash is gone, so nothing matches UI that is
   // still covered; the wait also gives the start-time number.
   if (deps.uiReadyAt) {
@@ -128,7 +155,11 @@ export async function runSmokeScript(
       );
       return;
     }
-    tracker.mark("ui-ready", ready - config.launchedAtMs);
+    if (resume) {
+      tracker.mark(`reload-${resume.next - 1}-ui-ready`, ready - resume.reloadedAt);
+    } else {
+      tracker.mark("ui-ready", ready - config.launchedAtMs);
+    }
   }
   const ctx: StepContext = {
     launchedAtMs: config.launchedAtMs,
@@ -139,8 +170,8 @@ export async function runSmokeScript(
 
   // Checked between steps; every waiting step has its own timeout, and
   // scripts/smoke.mjs kills the app if a step never returns.
-  const deadline = deps.now() + script.timeoutMs;
-  for (let i = 0; i < script.steps.length; i += 1) {
+  const deadline = resume?.deadline ?? deps.now() + script.timeoutMs;
+  for (let i = resume?.next ?? 0; i < script.steps.length; i += 1) {
     if (deps.now() >= deadline) {
       tracker.setOk(false);
       tracker.addStep({
@@ -195,6 +226,18 @@ export async function runSmokeScript(
       return;
     } else {
       tracker.addStep({ i, do: step.do, ok: true, ms: outcome.ms });
+    }
+
+    if (outcome.reload) {
+      const saved: SmokeResume = {
+        next: i + 1,
+        deadline,
+        reloadedAt: deps.now(),
+        result: tracker.result,
+      };
+      deps.sessionStorage.setItem(SMOKE_RESUME_KEY, JSON.stringify(saved));
+      deps.reload();
+      return;
     }
 
     if (outcome.quit) {

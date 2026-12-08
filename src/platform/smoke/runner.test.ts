@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   runSmokeScript,
+  SMOKE_RESUME_KEY,
   SMOKE_SEEDED_KEY,
   type SmokeRunnerDeps,
 } from "./runner";
@@ -131,6 +132,44 @@ describe("runSmokeScript", () => {
     const result = JSON.parse(payload);
     expect(result.marks.ready).toBe(4000);
     expect(result.rss.idle).toBe(1000);
+    expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
+  });
+
+  it("reloads mid-script, then resumes after the reload step with its results", async () => {
+    session.setItem(SMOKE_SEEDED_KEY, "1");
+    const config = {
+      launchedAtMs: 1000,
+      script: {
+        name: "reloading",
+        steps: [
+          { do: "mark", name: "before" },
+          { do: "reload" },
+          { do: "mark", name: "after" },
+          { do: "quit" },
+        ],
+      },
+    };
+    await runSmokeScript(config, deps({ uiReadyAt: async () => 2000 }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalledWith("smoke_exit", expect.anything());
+    expect(session.getItem(SMOKE_RESUME_KEY)).not.toBeNull();
+
+    await runSmokeScript(
+      config,
+      deps({ now: () => 7000, uiReadyAt: async () => 6500 }),
+    );
+    expect(session.getItem(SMOKE_RESUME_KEY)).toBeNull();
+    const payload = invoke.mock.calls.find(
+      ([cmd]) => cmd === "smoke_write",
+    )?.[1]?.contents as string;
+    const result = JSON.parse(payload);
+    expect(result.steps.map((s: { i: number }) => s.i)).toEqual([0, 1, 2, 3]);
+    expect(result.marks).toMatchObject({
+      "ui-ready": 1000,
+      before: 4000,
+      "reload-1-ui-ready": 1500,
+      after: 6000,
+    });
     expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
   });
 
