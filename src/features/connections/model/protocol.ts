@@ -25,7 +25,76 @@ export type HostDescriptor = {
   providers: RemoteProvider[];
   capabilities: string[];
   platform?: "win32" | "darwin" | "linux";
+  /** Slot 7: identifies this run of the host. Older hosts omit it. */
+  boot?: HostBoot;
 };
+
+/** Why the previous run of the host ended. */
+export type HostStopReason = "stopped" | "update" | "crashed" | "rebooted";
+export const HOST_STOP_REASONS: readonly HostStopReason[] = [
+  "stopped",
+  "update",
+  "crashed",
+  "rebooted",
+];
+
+/**
+ * One run of the host process. `bootId` changes on every start; the app
+ * compares it to notice a restart it did not see happen.
+ */
+export type HostBoot = {
+  bootId: string;
+  startedAt: number;
+  /** The previous run's end. Missing on the first run in a data directory. */
+  lastStop?: {
+    /** When it stopped; null when it crashed or the machine went down. */
+    at: number | null;
+    reason: HostStopReason;
+  };
+};
+
+/** Short phrase for a stop reason, e.g. "Host restarted (crashed)". */
+export function hostStopPhrase(reason: HostStopReason): string {
+  switch (reason) {
+    case "stopped":
+      return "was stopped";
+    case "update":
+      return "restarted for an update";
+    case "crashed":
+      return "crashed and restarted";
+    case "rebooted":
+      return "restarted after the machine rebooted";
+  }
+}
+
+/** The system line written into a turn the host cut short. */
+export function hostInterruptedMessage(reason: HostStopReason): string {
+  return `Host ${hostStopPhrase(reason)}. This turn was interrupted; inspect its work before continuing.`;
+}
+
+/**
+ * `sessions.watch`: one long-poll per machine. The host answers as soon as a
+ * known session's revision differs from `known`, the session list changes, or
+ * `timeoutMs` passes (max 25 s).
+ */
+export type SessionWatchParams = {
+  /** Session id -> the revision the app holds. */
+  known: Record<string, number>;
+  /** The list revision the app holds; omit to get the current one at once. */
+  listRevision?: number;
+  /** The bootId the app last saw; a different one answers at once. */
+  bootId?: string;
+  timeoutMs?: number;
+};
+export type SessionWatchResult = {
+  bootId: string;
+  /** Bumped when a session is created, deleted, archived, renamed or its status changes. */
+  listRevision: number;
+  /** Known sessions whose revision differs, with the host's revision (-1 = deleted). */
+  changed: { id: string; revision: number }[];
+  timedOut: boolean;
+};
+export const SESSION_WATCH_MAX_MS = 25_000;
 export type HostProject = { id: string; cwd: string; name: string };
 export type HostDirectory = {
   path: string;
