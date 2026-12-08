@@ -131,6 +131,7 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
   session.onEvent = input.onEvent;
   const timeoutMs = input.timeoutMs ?? REQUEST_TIMEOUT_MS;
   let abortHandler: (() => void) | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   const abortPromise = input.signal
     ? new Promise<void>((_, reject) => {
         abortHandler = () => {
@@ -168,7 +169,7 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
     await Promise.race([
       turnPromise,
       new Promise<void>((_, reject) => {
-        setTimeout(
+        timeout = setTimeout(
           () => reject(new Error("Codex text generation timed out")),
           timeoutMs,
         );
@@ -184,6 +185,7 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
     if (session.closed) await dropLive();
     throw error;
   } finally {
+    clearTimeout(timeout);
     if (abortHandler && input.signal) {
       input.signal.removeEventListener("abort", abortHandler);
     }
@@ -453,6 +455,9 @@ async function dropLive(): Promise<void> {
   live = null;
   if (current) {
     current.closed = true;
+    current.turnFailed?.(new Error("Codex text generator stopped"));
+    current.turnDone = null;
+    current.turnFailed = null;
     current.rpc.close();
   }
   unwatchChild(TEXT_CHILD_ID);

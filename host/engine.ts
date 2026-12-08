@@ -922,5 +922,14 @@ export class HostEngine {
       ),
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
+    // Title and branch helpers run outside a turn; a pending one would keep
+    // the host process alive until its own timeout (monocode-bugs#3).
+    await Promise.all(
+      Object.values(this.providers).map((provider) =>
+        provider.shutdown?.().catch((error) =>
+          console.error("[monocode] provider shutdown", error),
+        ),
+      ),
+    );
   }
 }

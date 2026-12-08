@@ -173,6 +173,7 @@ async function promptOnLive(input: {
   session.toolsById = new Map();
   const timeoutMs = input.timeoutMs ?? REQUEST_TIMEOUT_MS;
   let abortHandler: (() => void) | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   const abortPromise = input.signal
     ? new Promise<never>((_, reject) => {
         const cancel = () => {
@@ -204,7 +205,7 @@ async function promptOnLive(input: {
     await Promise.race([
       turnPromise,
       new Promise<void>((_, reject) => {
-        setTimeout(
+        timeout = setTimeout(
           () => reject(new Error("Claude text generation timed out")),
           timeoutMs,
         );
@@ -219,6 +220,7 @@ async function promptOnLive(input: {
     if (session.closed) await dropLive();
     throw error;
   } finally {
+    clearTimeout(timeout);
     if (abortHandler && input.signal) {
       input.signal.removeEventListener("abort", abortHandler);
     }

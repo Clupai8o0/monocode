@@ -184,10 +184,7 @@ describe.each(["codex", "claude"] as const)(
         expect(
           completed.session.blocks.filter((block) => block.text === reason),
         ).toHaveLength(1);
-        // Codex's process-exit defect is isolated below; these assertions must fail normally.
-        if (provider !== "codex" || lifecycle !== "stop") {
-          await host.waitForHostExit(stopped);
-        }
+        await host.waitForHostExit(stopped);
       });
     }
   },
@@ -213,8 +210,8 @@ describe("Codex graceful host process exit", () => {
     await host.waitForAgentsToExit();
   });
 
-  // BUG monocode-bugs#3: Codex's 45s title-generation timer survives lifecycle stop, keeping the host alive.
-  it.fails(
+  // monocode-bugs#3: Codex's 45s title-generation timer used to keep the host alive after stop.
+  it(
     "exits promptly after lifecycle stop during a Codex turn",
     async () => {
       await host.waitForHostExit(stopped);
