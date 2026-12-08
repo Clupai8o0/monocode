@@ -371,17 +371,45 @@ describe("MachineLink", () => {
     h.last().resolve({ capabilities: [], boot: { bootId: "b1", startedAt: 1 } });
     await h.flush();
     expect(link.state().legacy).toBe(true);
+    const describes = () => h.calls.filter((c) => c.method === "environment.describe").length;
     for (let i = 1; i <= 2; i++) {
       h.advance(2_999);
       expect(cb).toHaveBeenCalledTimes(i - 1);
       h.advance(1);
       expect(cb).toHaveBeenCalledTimes(i);
       expect(cb).toHaveBeenLastCalledWith(4);
-      expect(h.last().method).toBe("environment.describe");
-      h.last().resolve({ capabilities: [], boot: { bootId: "b1", startedAt: 1 } });
       await h.flush();
     }
+    // Ticks inside 15 s only read; the host is described again after that.
+    expect(describes()).toBe(1);
+    for (let i = 0; i < 4; i++) {
+      h.advance(3_000);
+      await h.flush();
+    }
+    expect(describes()).toBe(2);
     expect(h.pendingCalls("sessions.watch")).toHaveLength(0);
+    link.stop();
+  });
+
+  it("legacy host: a running turn is read every 750 ms, even across re-tracking", async () => {
+    const h = harness();
+    const link = h.link();
+    const cb = vi.fn();
+    let untrack = link.track("a", 4, cb);
+    link.start();
+    h.last().resolve({ capabilities: [], boot: { bootId: "b1", startedAt: 1 } });
+    await h.flush();
+    link.setRunning("a", true);
+    h.advance(3_000);
+    await h.flush();
+    const before = cb.mock.calls.length;
+    untrack();
+    untrack = link.track("a", 4, cb);
+    h.advance(3_000);
+    await h.flush();
+    expect(cb.mock.calls.length - before).toBeGreaterThanOrEqual(3);
+    link.setRunning("a", false);
+    untrack();
     link.stop();
   });
 

@@ -46,7 +46,10 @@ export type SettledCallback = (
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 10_000];
 const TICK_MS = 5_000;
 const SLEEP_GAP_MS = 15_000;
+const LEGACY_RUNNING_MS = 750;
 const LEGACY_BUSY_MS = 3_000;
+/** A legacy tick re-describes only this often; other ticks only read. */
+const LEGACY_DESCRIBE_MS = 15_000;
 const LEGACY_IDLE_MS = 10_000;
 const REJECTED = "Host rejected request:";
 const OUTBOX_KEY = "monocode.remote-outbox.v1:";
@@ -73,6 +76,8 @@ export class MachineLink {
   private known: Record<string, number> = {};
   private listRevision: number | undefined;
   private tracked = new Map<string, Tracked>();
+  private running = new Set<string>();
+  private describedAt = 0;
   private stateCbs = new Set<(s: LinkState) => void>();
   private listCbs = new Set<() => void>();
   private settledCbs = new Set<SettledCallback>();
@@ -106,6 +111,9 @@ export class MachineLink {
     this.started = false;
     this.gen += 1;
     this.clearTimers();
+    // Nobody holds the link now; the next start judges the machine afresh,
+    // and keeps the boot it last saw so a restart meanwhile is still noticed.
+    this.current = { online: false, legacy: false, boot: this.current.boot };
     this.log("stop");
   }
 
@@ -140,6 +148,22 @@ export class MachineLink {
         delete this.known[sessionId];
       }
     };
+  }
+
+  /**
+   * Marks a tracked session as running a turn. Watch hosts push changes
+   * anyway; a legacy host is polled faster while any turn runs.
+   */
+  setRunning(sessionId: string, running: boolean): void {
+    if (running === this.running.has(sessionId)) {
+      return;
+    }
+    if (running) {
+      this.running.add(sessionId);
+      this.rewatch(`running ${sessionId}`);
+    } else {
+      this.running.delete(sessionId);
+    }
   }
 
   setKnown(sessionId: string, revision: number): void {
@@ -224,6 +248,7 @@ export class MachineLink {
   /** Starts a fresh describe + watch at once; anything in flight is ignored. */
   private begin(reason: string): void {
     this.gen += 1;
+    this.describedAt = 0;
     this.clearLoopTimers();
     this.log("begin", { reason, gen: this.gen });
     void this.run(this.gen);
@@ -231,7 +256,16 @@ export class MachineLink {
 
   /** Replaces the watch in flight with one that has the current `known`. */
   private rewatch(reason: string): void {
-    if (!this.started || !this.current.online || this.current.legacy) {
+    if (!this.started || !this.current.online) {
+      return;
+    }
+    if (this.current.legacy) {
+      // A legacy host waiting out its idle pause polls at the busy pace now.
+      if (this.legacyTimer !== undefined) {
+        this.deps.clearTimeout(this.legacyTimer);
+        this.legacyTimer = undefined;
+        this.scheduleLegacy(this.gen);
+      }
       return;
     }
     if (this.backoffTimer !== undefined) {
@@ -244,6 +278,11 @@ export class MachineLink {
 
   private async run(gen: number, describe = true): Promise<void> {
     try {
+      if (describe && this.current.legacy && this.current.online &&
+          this.deps.now() - this.describedAt < LEGACY_DESCRIBE_MS) {
+        this.scheduleLegacy(gen);
+        return;
+      }
       if (describe) {
         const described = await this.deps.request<HostDescriptor>(
           "environment.describe",
@@ -252,6 +291,7 @@ export class MachineLink {
         if (gen !== this.gen) {
           return;
         }
+        this.describedAt = this.deps.now();
         this.onDescribed(described);
         if (this.current.legacy) {
           this.scheduleLegacy(gen);
@@ -344,13 +384,20 @@ export class MachineLink {
   }
 
   private scheduleLegacy(gen: number): void {
-    const wait = this.tracked.size > 0 ? LEGACY_BUSY_MS : LEGACY_IDLE_MS;
+    const running = [...this.running].some((id) => this.tracked.has(id));
+    const wait = running
+      ? LEGACY_RUNNING_MS
+      : this.tracked.size > 0 ? LEGACY_BUSY_MS : LEGACY_IDLE_MS;
     this.legacyTimer = this.deps.setTimeout(() => {
       this.legacyTimer = undefined;
       if (gen !== this.gen) {
         return;
       }
       this.fireAllKnown();
+      // An older host has no list revision: treat every tick as a change.
+      for (const cb of [...this.listCbs]) {
+        this.safe(() => cb(), "list callback");
+      }
       void this.run(gen);
     }, wait);
   }
@@ -551,4 +598,54 @@ export function machineLink(machineId: string): MachineLink {
     links.set(machineId, link);
   }
   return link;
+}
+
+const holders = new Map<string, number>();
+const stopping = new Map<string, ReturnType<typeof setTimeout>>();
+/** A tab re-binding releases and holds again at once; don't restart for it. */
+const RELEASE_GRACE_MS = 2_000;
+
+/**
+ * Starts the machine's link and keeps it running while anyone holds it.
+ * Call the returned function to let go; the last one out stops the link.
+ */
+export function holdMachineLink(machineId: string): {
+  link: MachineLink;
+  release: () => void;
+} {
+  const link = machineLink(machineId);
+  holders.set(machineId, (holders.get(machineId) ?? 0) + 1);
+  const pendingStop = stopping.get(machineId);
+  if (pendingStop !== undefined) {
+    clearTimeout(pendingStop);
+    stopping.delete(machineId);
+  }
+  link.start();
+  let released = false;
+  return {
+    link,
+    release: () => {
+      if (released) return;
+      released = true;
+      const left = (holders.get(machineId) ?? 1) - 1;
+      if (left > 0) {
+        holders.set(machineId, left);
+        return;
+      }
+      holders.delete(machineId);
+      stopping.set(machineId, setTimeout(() => {
+        stopping.delete(machineId);
+        if (!holders.has(machineId)) link.stop();
+      }, RELEASE_GRACE_MS));
+    },
+  };
+}
+
+/** Stops and forgets every link; tests use it to start each case clean. */
+export function dropMachineLinks(): void {
+  for (const timer of stopping.values()) clearTimeout(timer);
+  stopping.clear();
+  holders.clear();
+  for (const link of links.values()) link.stop();
+  links.clear();
 }

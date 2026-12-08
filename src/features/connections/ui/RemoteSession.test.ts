@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { dropMachineLinks } from "../model/machineLink";
 import { invoke } from "@tauri-apps/api/core";
 import {
   SessionPane,
@@ -258,6 +259,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  dropMachineLinks();
   container.remove();
   document.body.innerHTML = "";
   vi.unstubAllGlobals();
