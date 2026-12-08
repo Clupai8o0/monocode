@@ -30,6 +30,8 @@ import {
 import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
+import { recordHostBoot, recordHostStop } from "./boot";
+import { parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
 
 process.umask(0o077);
 // npm-based providers can launch Node subprocesses without a separate Node
@@ -56,19 +58,6 @@ const readRunning = (): Running | undefined => {
   if (!existsSync(statePath)) return;
   return JSON.parse(readFileSync(statePath, "utf8")) as Running;
 };
-const lifecycle = async (state: Running, action: "status" | "stop") => {
-  const response = await fetch(`http://127.0.0.1:${state.port}/lifecycle`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${state.secret}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ action }),
-    signal: AbortSignal.timeout(5_000),
-  });
-  if (!response.ok) throw new Error("Could not verify the running host");
-};
-
 async function main() {
   if (command === "--version") {
     console.log(version);
@@ -87,6 +76,7 @@ async function main() {
   devices               List paired devices
   revoke <device-id>    Revoke a device credential
 Options: --data-dir <directory> --port <port> (default 3774)
+Stop/uninstall: --reason stopped|update (default stopped)
 Connect another computer using an SSH forward to the loopback port.`);
     return;
   }
@@ -100,13 +90,17 @@ Connect another computer using an SSH forward to the loopback port.`);
     return;
   }
   if (command === "service" && args[1] === "uninstall") {
-    const notes = await uninstallService();
-    // Also stops a manually started host, or one the service manager left.
+    const reason = parseStopReason(option("reason", "stopped"));
+    // Send the reason before the service manager can deliver SIGTERM.
     const state = readRunning();
     if (state) {
-      await lifecycle(state, "stop").catch(() => undefined);
-      for (let i = 0; i < 200 && existsSync(statePath); i++)
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      await requestLifecycle(state, "stop", reason).catch((error) => {
+        console.error("Could not stop via lifecycle; removing the service:", error);
+      });
+    }
+    const notes = await uninstallService();
+    if (state) {
+      await waitForHostStop(directory, reason);
     }
     console.log(
       [
@@ -135,12 +129,16 @@ Connect another computer using an SSH forward to the loopback port.`);
     return;
   }
   if (command === "status" || command === "stop") {
+    const reason = command === "stop" ? parseStopReason(option("reason", "stopped")) : undefined;
     const state = readRunning();
     if (!state) {
       console.log("Host is stopped");
       return;
     }
-    await lifecycle(state, command);
+    await requestLifecycle(state, command, reason);
+    if (command === "stop") {
+      await waitForHostStop(directory, reason!);
+    }
     console.log(
       command === "stop"
         ? "Host is stopping"
@@ -220,30 +218,73 @@ Connect another computer using an SSH forward to the loopback port.`);
   }
   const releaseOwner = await acquireHostOwner(directory);
   const backend = new HostChildBackend();
-  let cleanup = () => {
+  let cleaned = false;
+  let stopping = false;
+  let stopRequested = false;
+  let ready = false;
+  let engine: HostEngine | undefined;
+  let server: ReturnType<typeof createHostServer> | undefined;
+  let release = () => {};
+  const onSignal = () => {
+    stopRequested = true;
+    if (ready) {
+      void stop();
+    }
+  };
+  const cleanup = () => {
+    if (cleaned) {
+      return;
+    }
+    cleaned = true;
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
     rmSync(statePath, { force: true });
     store.close();
     releaseOwner();
   };
+  const stop = async (reason: StopReason = "stopped") => {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    server?.close();
+    server?.closeAllConnections();
+    await engine?.close();
+    await backend.close();
+    release();
+    recordHostStop(directory, reason);
+    cleanup();
+  };
+  // Signals during discovery are honored at the next startup await boundary,
+  // before another resource is opened or the running state is published.
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
   try {
+    const boot = recordHostBoot(directory);
     configureChildBackend(backend);
-    const release = await acquireHarnessBridge();
+    release = await acquireHarnessBridge();
+    if (stopRequested) {
+      await stop();
+      return;
+    }
     const available: RemoteProvider[] = [];
     for (const provider of REMOTE_PROVIDERS) {
       try {
         await backend.resolve(provider);
         available.push(provider);
-      } catch {
-        /* report via descriptor */
+      } catch (error) {
+        console.debug(`[monocode] ${provider} unavailable during discovery:`, error);
+      }
+      if (stopRequested) {
+        await stop();
+        return;
       }
     }
-    const engine = new HostEngine(store, hostProviders);
+    engine = new HostEngine(store, hostProviders, boot);
     const secret = randomBytes(32).toString("base64url");
-    let stopping = false;
-    let stop: () => Promise<void>;
     // A separate local administrative credential cannot be used as a paired
     // client credential, and is never sent to the desktop.
-    const server = createHostServer(engine, available, (request, response) => {
+    server = createHostServer(engine, available, (request, response) => {
       if (
         request.method !== "POST" ||
         request.headers.origin ||
@@ -259,55 +300,46 @@ Connect another computer using an SSH forward to the loopback port.`);
       });
       request.on("end", () => {
         try {
-          const action = JSON.parse(body).action;
+          const { action, reason } = JSON.parse(body);
           if (action !== "status" && action !== "stop") {
             response.writeHead(400).end();
             return;
           }
+          const parsedReason = action === "stop" ? parseStopReason(reason) : undefined;
           response.end("{}");
-          if (action === "stop") void stop();
-        } catch {
+          if (action === "stop") void stop(parsedReason);
+        } catch (error) {
+          console.error("Invalid host lifecycle request:", error);
           response.writeHead(400).end();
         }
       });
     });
-    stop = async () => {
-      if (stopping) return;
-      stopping = true;
-      server.close();
-      server.closeAllConnections();
-      await engine.close();
-      await backend.close();
-      release();
-      cleanup();
-    };
+    const listeningServer = server;
     await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, "127.0.0.1", resolve);
+      listeningServer.once("error", reject);
+      listeningServer.listen(port, "127.0.0.1", resolve);
     });
+    if (stopRequested) {
+      await stop();
+      return;
+    }
     writeFileSync(
       statePath,
       JSON.stringify({ pid: process.pid, port, secret }),
       { mode: 0o600 },
     );
-    process.once("SIGTERM", () => {
-      void stop();
-    });
-    process.once("SIGINT", () => {
-      void stop();
-    });
+    ready = true;
     console.log(
       `MonoCode Host ${store.environmentId} listening on 127.0.0.1:${port}`,
     );
     console.log(
       `Providers: ${available.join(", ") || "none found; install and authenticate a supported provider on this host"}`,
     );
-    cleanup = () => {
-      rmSync(statePath, { force: true });
-      store.close();
-      releaseOwner();
-    };
   } catch (error) {
+    if (stopRequested) {
+      await stop();
+      return;
+    }
     await backend.close();
     cleanup();
     throw error;

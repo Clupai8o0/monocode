@@ -63,7 +63,7 @@ SH
 fi
 
 if [ "$EXISTED" = 1 ] && [ "$FORCE_UPGRADE" = 1 ]; then
-  "$ENTRY" service uninstall >/dev/null
+  "$ENTRY" service uninstall --reason update >/dev/null
 fi
 "$ENTRY" service install --port "$HOST_PORT" >/dev/null
 "$ENTRY" connection-info

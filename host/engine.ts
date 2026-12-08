@@ -23,15 +23,20 @@ import {
 } from "../src/features/sessions/model/session";
 import { namedWorktreeBranch } from "../src/features/source-control/model/worktrees";
 import {
+  hostInterruptedMessage,
   isRemoteProvider,
+  type HostBoot,
   type HostCommand,
   type HostSession,
   type CommandReceipt,
   type RemoteProvider,
+  type SessionWatchParams,
+  type SessionWatchResult,
 } from "../src/features/connections/model/protocol";
 import type { HostProvider } from "./providers";
 import { HostStore } from "./store";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
+import { SessionWatches } from "./session-watch";
 
 // Streamed output is written in batches. Anything a user may need to act on
 // (approvals, questions, errors, completion) is written immediately.
@@ -260,20 +265,28 @@ export class HostEngine {
   >();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private closing = false;
+  private listRevision = 1;
+  private revisions = new Map<string, number>();
+  private watches = new SessionWatches();
 
   constructor(
     readonly store: HostStore,
     private readonly providers: Partial<Record<RemoteProvider, HostProvider>>,
+    readonly boot: HostBoot = { bootId: randomUUID(), startedAt: Date.now() },
   ) {
     // Provider dispatch is not transactional with SQLite. Never replay a send
     // automatically after a crash; its external effects may already exist.
-    for (const value of store.sessions()) {
+    const sessions = store.sessions();
+    for (const value of sessions) {
+      this.revisions.set(value.session.id, value.revision);
+    }
+    for (const value of sessions) {
       if (value.status === "running") {
         this.save(
           this.settled(
             value,
             "interrupted",
-            "Host restarted. This turn was interrupted; inspect its work before continuing.",
+            hostInterruptedMessage(boot.lastStop?.reason ?? "crashed"),
             value.updatedAt,
           ),
           { type: "interrupted" },
@@ -326,17 +339,56 @@ export class HostEngine {
   }
 
   private save(value: HostSession, event: unknown): HostSession {
-    return this.store.transaction(() =>
+    const previous = this.store.session(value.session.id);
+    const saved = this.store.transaction(() =>
       this.store.save(
         { ...value, revision: value.revision + 1, updatedAt: Date.now() },
         event,
       ),
     );
+    this.changed(saved, previous);
+    return saved;
+  }
+
+  private changed(value: HostSession, previous?: HostSession): void {
+    this.revisions.set(value.session.id, value.revision);
+    if (!previous || previous.status !== value.status ||
+      previous.archived !== value.archived || previous.pinned !== value.pinned ||
+      previous.session.title !== value.session.title) {
+      this.listRevision++;
+    }
+    this.watches.notify();
+  }
+
+  /** Exposed for lifecycle diagnostics and cleanup assertions. */
+  get pendingWatchCount(): number {
+    return this.watches.size;
+  }
+
+  watch(params: SessionWatchParams, signal: AbortSignal): Promise<SessionWatchResult> {
+    return this.watches.watch(params, signal, () => ({
+      bootId: this.boot.bootId,
+      listRevision: this.listRevision,
+      changed: Object.entries(params.known).flatMap(([id, known]) => {
+        const revision = this.revisions.get(id) ?? -1;
+        return revision === known ? [] : [{ id, revision }];
+      }),
+      timedOut: false,
+    }));
+  }
+
+  deleteSession(id: string): void {
+    this.store.deleteSession(id);
+    this.revisions.delete(id);
+    this.listRevision++;
+    this.watches.notify();
   }
 
   updateSession(id: string, patch: Parameters<HostStore["updateSession"]>[1]) {
     this.flush(id);
+    const previous = this.store.session(id);
     const summary = this.store.updateSession(id, patch);
+    this.changed(this.store.session(id), previous);
     const live = this.live.get(id);
     if (live) live.value = this.store.session(id);
     return summary;
@@ -417,13 +469,14 @@ export class HostEngine {
     const signature = createHash("sha256")
       .update(JSON.stringify(command))
       .digest("hex");
-    const previous = this.store.receipt(command.commandId, signature);
-    if (previous) return previous;
+    const recorded = this.store.receipt(command.commandId, signature);
+    if (recorded) return recorded;
     // Commands apply to the latest state, including batched stream output.
     if (command.type !== "create") this.flush(command.sessionId);
     let effect: ((saved: HostSession) => void) | undefined;
-    const { receipt, saved } = this.store.transaction(() => {
+    const { receipt, saved, previous } = this.store.transaction(() => {
       let value: HostSession;
+      let previous: HostSession | undefined;
       if (command.type === "create") {
         const project = this.store.project(command.projectId);
         if (this.switchingProjects.has(project.id))
@@ -454,6 +507,7 @@ export class HostEngine {
         };
       } else {
         value = this.store.session(command.sessionId);
+        previous = value;
         if (
           (command.type === "send" || command.type === "compact") &&
           this.switchingProjects.has(value.projectId)
@@ -702,8 +756,9 @@ export class HostEngine {
         revision: saved.revision,
       };
       this.store.recordReceipt(signature, result);
-      return { receipt: result, saved };
+      return { receipt: result, saved, previous };
     });
+    this.changed(saved, previous);
     const live = this.live.get(saved.session.id);
     if (live) live.value = saved;
     // A receipt means durable host acceptance, not provider completion.
@@ -914,6 +969,7 @@ export class HostEngine {
 
   async close(): Promise<void> {
     this.closing = true;
+    this.watches.close();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     await Promise.all(
