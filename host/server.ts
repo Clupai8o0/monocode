@@ -15,6 +15,7 @@ import {
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
 import { HostEngine } from "./engine";
+import { listAccounts } from "./accounts";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
@@ -273,6 +274,7 @@ export function createHostServer(
               ),
               capabilities: [
                 "sessions",
+                "accounts",
                 "sessions.watch",
                 "projects.browse",
                 "models.list",
@@ -302,6 +304,15 @@ export function createHostServer(
               ],
             };
             break;
+          case "accounts.list": {
+            try {
+              result = listAccounts(engine.store.directory).map(({ id, provider, label }) => ({ id, provider, label }));
+            } catch (error) {
+              console.error("Could not list host accounts:", error);
+              throw new Error("Could not read accounts.json on this host; check its format and permissions");
+            }
+            break;
+          }
           case "projects.list":
             result = engine.store.projects();
             break;

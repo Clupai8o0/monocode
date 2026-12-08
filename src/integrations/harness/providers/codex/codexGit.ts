@@ -80,11 +80,13 @@ export async function generateCodexPrContent(
 export async function generateCodexBranchName(
   cwd: string,
   message: string,
+  providerAccountId?: string,
 ): Promise<string | null> {
   try {
     const output = await runCodexTextPrompt({
       cwd,
       prompt: buildBranchNamePrompt(message),
+      providerAccountId,
       timeoutMs: GIT_TIMEOUT_MS,
     });
     return parseBranchName(output);

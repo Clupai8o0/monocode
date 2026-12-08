@@ -7,6 +7,51 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { HostChildBackend } from "./child-backend";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
+import { addAccount } from "./accounts";
+
+it.each(["claude", "codex"] as const)("spawns %s using its named login and removes inherited credentials", async (provider) => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-child-account-"));
+  const file = join(directory, "environment.cjs");
+  addAccount(directory, { id: "work", provider, home: directory });
+  const backend = new HostChildBackend({}, directory);
+  const lines: string[] = [];
+  const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  const credentials = provider === "claude"
+    ? ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
+    : ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"];
+  writeFileSync(file, `console.log(JSON.stringify({
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    CLAUDE_SECURESTORAGE_CONFIG_DIR: process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR,
+    CODEX_HOME: process.env.CODEX_HOME,
+    credentials: ${JSON.stringify(credentials)}.map(key => key in process.env)
+  })); setInterval(() => {}, 1000);`);
+  for (const key of credentials) {
+    vi.stubEnv(key, "inherited-test-secret");
+  }
+  try {
+    const args = { sessionId: "named", command: file, args: [], cwd: directory, binaryProvider: provider };
+    await backend.invoke("harness_spawn", { ...args, account: { provider, id: "work" } });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    const env = JSON.parse(lines[0]);
+    expect(env[provider === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"]).toBe(directory);
+    if (provider === "claude") {
+      expect(env.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBe(directory);
+    }
+    expect(env.credentials).toEqual(credentials.map(() => false));
+    for (const key of credentials) {
+      expect(process.env[key]).toBe("inherited-test-secret");
+    }
+    await expect(backend.invoke("harness_spawn", { ...args, account: { provider, id: "missing" } }))
+      .rejects.toThrow('Unknown account "missing" on this host');
+    await expect(backend.invoke("harness_spawn", { ...args, account: { provider: provider === "claude" ? "codex" : "claude", id: "work" } }))
+      .rejects.toThrow(/provider/);
+  } finally {
+    vi.unstubAllEnvs();
+    unlisten();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it("resolves every provider and runs only allowed provider commands", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-catalog-test-"));

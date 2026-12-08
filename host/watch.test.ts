@@ -204,12 +204,12 @@ describe("sessions.watch", () => {
     const id = s.create();
     s.engine.command({ type: "send", commandId: "closing-send", sessionId: id, text: "Work" });
     await vi.waitFor(() => expect(s.turn()).toBeDefined());
-    await s.engine.close();
+    await s.engine.close("update");
     const recovered = new HostEngine(s.store, { codex: s.provider }, {
       bootId: "next", startedAt: 20_000, lastStop: { at: 15_000, reason: "update" },
     });
     expect(s.store.session(id).session.blocks.filter((block) => block.role === "system"))
-      .toEqual([expect.objectContaining({ text: "Host stopped. This turn was interrupted." })]);
+      .toEqual([expect.objectContaining({ text: hostInterruptedMessage("update") })]);
     await recovered.close();
   });
 

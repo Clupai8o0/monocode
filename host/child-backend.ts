@@ -18,6 +18,8 @@ import {
   type RemoteProvider,
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
+import { accountEnv } from "./accounts";
+import { transferClaudeSession } from "./account-transfer";
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -107,6 +109,7 @@ export class HostChildBackend implements ChildBackend {
 
   constructor(
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
+    private readonly directory = join(homedir(), ".monocode-host"),
   ) {
     this.events.setMaxListeners(0);
   }
@@ -147,6 +150,13 @@ export class HostChildBackend implements ChildBackend {
       } as T;
     }
     switch (command) {
+      case "provider_session_transfer": {
+        if (args.provider !== "claude") {
+          throw new Error("Host transcript transfer is only supported for Claude");
+        }
+        await transferClaudeSession(this.directory, args);
+        return undefined as T;
+      }
       case "harness_exec": {
         const provider = args.binaryProvider;
         if (!isRemoteProvider(provider))
@@ -325,11 +335,11 @@ export class HostChildBackend implements ChildBackend {
     if (this.closing) throw new Error("Host is stopping");
     await this.kill(id);
     if (this.closing) throw new Error("Host is stopping");
-    const account = args.account as { id?: string } | undefined;
-    if (account?.id && account.id !== "default")
-      throw new Error(
-        "Named provider accounts are not supported by this host yet",
-      );
+    const account = args.account as { provider: string; id?: string } | undefined;
+    if (account && args.binaryProvider && account.provider !== args.binaryProvider) {
+      throw new Error("Account provider does not match the session provider");
+    }
+    const env = account ? accountEnv(this.directory, account.provider, account.id) : {};
     let commandArgs = args.args as string[];
     if (args.devinAskEdits) {
       if (
@@ -355,7 +365,7 @@ export class HostChildBackend implements ChildBackend {
         stdio: ["pipe", "pipe", "pipe", "pipe"],
         detached: process.platform !== "win32",
         windowsHide: true,
-        env: { ...process.env, MONOCODE_HOST: "1" },
+        env: { ...process.env, MONOCODE_HOST: "1", ...env },
       },
     );
     this.children.set(id, child);

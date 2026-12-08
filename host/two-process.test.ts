@@ -168,7 +168,7 @@ describe.each(["codex", "claude"] as const)(
         const reason =
           lifecycle === "SIGKILL"
             ? hostInterruptedMessage("crashed")
-            : "Host stopped. This turn was interrupted.";
+            : hostInterruptedMessage(lifecycle === "update" ? "update" : "stopped");
         const interrupted = await until(
           (value) => value.status === "interrupted",
         );

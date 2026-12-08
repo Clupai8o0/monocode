@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostEngine } from "./engine";
 import { HostStore } from "./store";
+import { addAccount } from "./accounts";
 import {
   createHostWorktree,
   hostWorktrees,
@@ -35,6 +36,7 @@ it.each([false, true])("applies generated worktree names only to retained sessio
     "initial",
   );
   const store = new HostStore(join(cwd, "host.db"));
+  addAccount(cwd, { id: "work", provider: "codex", home: cwd });
   const title = vi.fn(async () => ({
     title: "Fix remote naming",
     workItem: null,
@@ -71,6 +73,7 @@ it.each([false, true])("applies generated worktree names only to retained sessio
     harness: "codex",
     model: "codex:test",
     runtimeMode: "supervised",
+    accountId: "work",
   });
   engine.command({
     type: "send",
@@ -79,6 +82,7 @@ it.each([false, true])("applies generated worktree names only to retained sessio
     text: "Fix remote session and worktree naming",
   });
   await vi.waitFor(() => expect(branch).toHaveBeenCalledTimes(1));
+  expect(branch).toHaveBeenCalledWith(tree.path, "Fix remote session and worktree naming", "work");
   if (deleted) {
     await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
     store.deleteSession(sessionId);

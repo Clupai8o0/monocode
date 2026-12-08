@@ -19,6 +19,7 @@ import {
 } from "../src/integrations/harness/core/child";
 import { HostChildBackend } from "./child-backend";
 import { HostStore } from "./store";
+import { addAccount, listAccounts, removeAccount } from "./accounts";
 import { acquireHostOwner } from "./owner";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
@@ -75,6 +76,9 @@ async function main() {
   pair --name <device>  Issue a device credential (shown once)
   devices               List paired devices
   revoke <device-id>    Revoke a device credential
+  accounts list         Print named host accounts (JSON)
+  accounts add <id> --provider claude|codex --home <dir> [--label <text>]
+  accounts remove <id>  Remove a named account; keeps its home
 Options: --data-dir <directory> --port <port> (default 3774)
 Stop/uninstall: --reason stopped|update (default stopped)
 Connect another computer using an SSH forward to the loopback port.`);
@@ -85,6 +89,28 @@ Connect another computer using an SSH forward to the loopback port.`);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (process.platform === "win32") await protectWindowsDirectory(directory);
   else chmodSync(directory, 0o700);
+  if (command === "accounts") {
+    if (args[1] === "list") {
+      console.log(JSON.stringify(listAccounts(directory)));
+    } else if (args[1] === "add" || args[1] === "remove") {
+      const id = args[2];
+      if (!id || id.startsWith("--")) {
+        throw new Error("Provide an account ID");
+      }
+      if (args[1] === "remove") {
+        removeAccount(directory, id);
+      } else {
+        const provider = option("provider", "");
+        if (provider !== "claude" && provider !== "codex") {
+          throw new Error("Invalid account provider; use claude or codex");
+        }
+        addAccount(directory, { id, provider, home: option("home", ""), label: option("label", id) });
+      }
+    } else {
+      throw new Error("Use: accounts list, accounts add, or accounts remove");
+    }
+    return;
+  }
   if (command === "connection-info") {
     console.log(JSON.stringify(await connectionInfo(directory)));
     return;
@@ -217,7 +243,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     throw new Error("Unknown command; run with --help");
   }
   const releaseOwner = await acquireHostOwner(directory);
-  const backend = new HostChildBackend();
+  const backend = new HostChildBackend({}, directory);
   let cleaned = false;
   let stopping = false;
   let stopRequested = false;
@@ -250,7 +276,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     try {
       server?.close();
       server?.closeAllConnections();
-      await engine?.close();
+      await engine?.close(reason);
       await backend.close();
       release();
     } finally {
@@ -277,7 +303,7 @@ Connect another computer using an SSH forward to the loopback port.`);
         await backend.resolve(provider);
         available.push(provider);
       } catch (error) {
-        console.debug(`[monocode] ${provider} unavailable during discovery:`, error);
+        console.debug(`[monocode] ${provider} unavailable during discovery: ${error instanceof Error ? error.message : String(error)}`);
       }
       if (stopRequested) {
         await stop();

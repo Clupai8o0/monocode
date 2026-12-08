@@ -18,6 +18,7 @@ import { HostChildBackend } from "./child-backend";
 import { configureChildBackend } from "../src/integrations/harness/core/child";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
+import { addAccount } from "./accounts";
 
 const modelProbe = vi.hoisted(() => vi.fn());
 vi.mock("../src/integrations/harness/providers/codex/codexCatalog", () => ({
@@ -117,6 +118,33 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
 }
 
 describe("remote host API", () => {
+  it("advertises accounts and returns their public fields without homes", async () => {
+    const s = await setup();
+    expect((await s.call("accounts.list")).value.result).toEqual([]);
+    addAccount(s.directory, { id: "work", provider: "codex", label: "Work", home: s.directory });
+    expect((await s.call("environment.describe")).value.result.capabilities).toContain("accounts");
+    expect(await s.call("accounts.list")).toEqual({ status: 200, value: {
+      result: [{ id: "work", provider: "codex", label: "Work" }],
+    } });
+    expect((await s.call("accounts.list", {}, "invalid")).status).toBe(401);
+  });
+
+  it("reports broken account registries without exposing host paths", async () => {
+    const s = await setup();
+    writeFileSync(join(s.directory, "accounts.json"), JSON.stringify([
+      { id: "work", provider: "codex", label: "Work", home: "private-relative-path" },
+    ]));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await s.call("accounts.list");
+      expect(response.status).toBe(400);
+      expect(response.value.error).toContain("accounts.json");
+      expect(response.value.error).not.toContain("private-relative-path");
+      expect(response.value.error).not.toContain(s.directory);
+    } finally {
+      logged.mockRestore();
+    }
+  });
   it("describes its boot and supports watches through create, send, and delete", async () => {
     const s = await setup();
     const descriptor = (await s.call("environment.describe")).value.result;

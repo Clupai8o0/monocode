@@ -41,15 +41,16 @@ export interface HostProvider {
   compact?(input: CompactContextInput): Promise<void>;
   cancel(id: string): Promise<void>;
   stop(id: string): Promise<void>;
-  bind(id: string, providerId: string, cwd: string): void;
+  bind(id: string, providerId: string, cwd: string, providerAccountId?: string): void;
   approve(id: string, request: number, decision: ApprovalDecision): void;
   answer(id: string, request: number, reply: UserQuestionReply): void;
   generateTitle?(input: {
     sessionId: string;
     cwd: string;
     message: string;
+    providerAccountId?: string;
   }): Promise<GeneratedSessionTitle | null>;
-  generateBranchName?(cwd: string, message: string): Promise<string | null>;
+  generateBranchName?(cwd: string, message: string, providerAccountId?: string): Promise<string | null>;
   /** Stops helper processes (title and branch generation) so the host can exit. */
   shutdown?(): Promise<void>;
 }
