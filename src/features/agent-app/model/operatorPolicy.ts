@@ -155,29 +155,45 @@ function ruleFor(policy: OperatorPolicy, path: string): OperatorProjectRule {
   return {};
 }
 
+/** Rust's `policy_key`: Windows device prefixes (`//?/`, `//?/UNC/`) are dropped. */
+function verifyKey(path: string): string {
+  const windows =
+    /^[A-Za-z]:[\\/]/.test(path) ||
+    path.startsWith("\\\\") ||
+    path.startsWith("//");
+  let key = windows ? path.replace(/\\/g, "/") : path;
+  if (/^\/\/\?\/unc\//i.test(key)) {
+    key = `//${key.slice(8)}`;
+  } else if (/^\/\/\?\/[A-Za-z]:\//.test(key)) {
+    key = key.slice(4);
+  }
+  key = key.replace(/\/+$/, "") || "/";
+  return windows || /^[A-Za-z]:$/.test(key) ? key.toLowerCase() : key;
+}
+
 /**
  * The verify command Rust runs for a project: the rule at the path itself wins,
  * even without a command, and a rule at its real location applies only when
- * there is none.
+ * there is none. Keys are tried in Rust's sorted order.
  */
 export async function operatorVerifyCommand(
   policy: OperatorPolicy,
   project: string,
   canonical: (path: string) => string | Promise<string>,
 ): Promise<string | undefined> {
-  const keys = Object.keys(policy.projects);
-  const key = pathKey(project);
+  const keys = Object.keys(policy.projects).sort();
+  const key = verifyKey(project);
   const own =
-    keys.find((path) => pathKey(path) === key) ??
-    keys.find((path) => pathKey(path).toLowerCase() === key.toLowerCase());
+    keys.find((path) => verifyKey(path) === key) ??
+    keys.find((path) => verifyKey(path).toLowerCase() === key.toLowerCase());
   if (own !== undefined) {
     return policy.projects[own].verifyCommand;
   }
   const real = async (path: string) => {
     try {
-      return pathKey(await canonical(path)).toLowerCase();
+      return verifyKey(await canonical(path)).toLowerCase();
     } catch {
-      return pathKey(path).toLowerCase();
+      return verifyKey(path).toLowerCase();
     }
   };
   const target = await real(project);

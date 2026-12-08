@@ -284,4 +284,27 @@ describe("operatorVerifyCommand", () => {
     };
     expect(await operatorVerifyCommand(rules, "/gone", broken)).toBeUndefined();
   });
+
+  it("tries keys in Rust's sorted order and drops Windows device prefixes", async () => {
+    const folded: OperatorPolicy = {
+      version: 1,
+      clientFolders: [],
+      projects: { "/repo": {}, "/Repo": { verifyCommand: "npm test" } },
+    };
+    // Rust's map is sorted, so "/Repo" comes before "/repo".
+    expect(await operatorVerifyCommand(folded, "/REPO", (path) => path)).toBe("npm test");
+    const device: OperatorPolicy = {
+      version: 1,
+      clientFolders: [],
+      projects: { "C:/alias": { verifyCommand: "make" }, "\\\\?\\C:\\repo": {} },
+    };
+    const alias = (path: string) => path.replace(/^C:\/alias/i, "C:/repo");
+    expect(await operatorVerifyCommand(device, "C:/repo", alias)).toBeUndefined();
+    const unc: OperatorPolicy = {
+      version: 1,
+      clientFolders: [],
+      projects: { "//Server/Share/Repo": { verifyCommand: "npm test" } },
+    };
+    expect(await operatorVerifyCommand(unc, "\\\\?\\UNC\\Server\\Share\\Repo\\", () => "/none")).toBe("npm test");
+  });
 });
