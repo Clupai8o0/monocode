@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   expandTemplate,
@@ -156,8 +156,12 @@ async function main() {
 
   const { executable } = smokeAppPaths(repoRoot);
   const timeoutMs = Number(script.timeoutMs) > 0 ? Number(script.timeoutMs) : 120_000;
+  // The background engine finds agents on PATH, so the fake agents must come
+  // first or a smoke run would start a real, billed agent.
+  const fakeAgents = join(repoRoot, "tests", "fake-agent", "bin");
   const env = {
     ...process.env,
+    PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
     MONOCODE_SMOKE: appScript,
     MONOCODE_SMOKE_OUT: outDir,
   };
