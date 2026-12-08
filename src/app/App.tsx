@@ -42,6 +42,16 @@ import {
   type AppSessionListing,
   type AppSessionPlacement,
 } from "../features/agent-app/model/agentApp";
+import {
+  operatorProject,
+  operatorReach,
+  type OperatorPolicy,
+} from "../features/agent-app/model/operatorPolicy";
+import {
+  loadOperatorPolicy,
+  subscribeOperatorPolicy,
+} from "../features/agent-app/data/operatorPolicyStore";
+import { operatorNote } from "../features/agent-app/model/operatorNote";
 import { submitWithSettlement } from "./model/managedSubmission";
 import {
   submitAfterProjectSync,
@@ -1883,6 +1893,28 @@ function Workspace({
     canForward: false,
   });
   const turnGen = useRef(new Map<string, number>());
+  // Last good Operator policy, for the synchronous send path. The CLI
+  // handler reads the store itself, so a malformed file fails closed there.
+  const operatorPolicyRef = useRef<OperatorPolicy | null>(null);
+  useEffect(() => {
+    let live = true;
+    const refresh = () => {
+      loadOperatorPolicy().then(
+        (policy) => {
+          if (live) operatorPolicyRef.current = policy;
+        },
+        (error: unknown) => {
+          console.warn("Operator policy could not be read", error);
+        },
+      );
+    };
+    refresh();
+    const unsubscribe = subscribeOperatorPolicy(refresh);
+    return () => {
+      live = false;
+      unsubscribe();
+    };
+  }, []);
   const editedResends = useRef(createEditedResendCoordinator()).current;
   const lastPersisted = useRef(new Map<string, string>());
   const lastBoundProvider = useRef(new Map<string, string>());
@@ -7681,19 +7713,37 @@ function Workspace({
       }
       // The Mono has app access in every turn, without the command.
       const mono = isMonoSession(sessionId);
+      // A project's Operator switch wins over /operator for normal sessions.
+      // An unread policy leaves Operator on here; the CLI handler refuses
+      // every call until the policy file parses.
+      const projectOperatorOn =
+        !operatorPolicyRef.current ||
+        operatorProject(operatorPolicyRef.current, current.cwd).operator;
+      if (operatorCommand.matched && !mono && !projectOperatorOn) {
+        enqueueHarnessEvent(sessionId, {
+          type: "status",
+          text: `Operator is off in ${projectName(current.cwd)}. Turn it on from the project's menu.`,
+        });
+        flushHarnessEvents();
+        return false;
+      }
       const queuedMonoMessage =
         mono && options?.queuedMessageId
           ? current.queuedMessages?.find(
               (message) => message.id === options.queuedMessageId,
             )
           : undefined;
+      // /operator still opts a sandboxed Codex thread into network access.
       const operatorAccess =
-        operatorCommand.matched ||
         mono ||
-        operatorEnabledInThread(current.blocks);
-      // Non-full-access Codex sandboxes block loopback unless /operator
-      // enables network access, so default app access skips sandboxed Codex.
+        (projectOperatorOn &&
+          (operatorCommand.matched ||
+            operatorEnabledInThread(current.blocks)));
+      // Every other session has app access by default. Non-full-access Codex
+      // sandboxes block loopback unless /operator enables network access, so
+      // default access skips sandboxed Codex.
       const defaultSessionAppAccess =
+        projectOperatorOn &&
         !current.inboxAsk &&
         !current.orchestrationLeadId &&
         !orchestrator.run(sessionId) &&
@@ -8860,24 +8910,36 @@ function Workspace({
           ) {
             appContext.push(monoContext(agentLook, agentFiles, agentPlan));
           }
+          const operatorClient =
+            !!operatorPolicyRef.current &&
+            operatorProject(operatorPolicyRef.current, current.cwd).client;
           if (operatorCommand.matched || handAgent) {
             const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
             appContext.push(
-              `<monocode_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start sessions, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. \`models.list\` also lists configured accounts; pass \`"account"\` (an account ID, label like \`"cx"\`, \`"main"\`, \`"other"\`, or \`"auto"\`) and optional \`"role":"worker"|"lead"\` to \`sessions.start\` to target a specific account. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start open in the background without stealing focus; only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`,
+              operatorNote({
+                cli,
+                reason: handAgent ? "mono" : "command",
+                client: operatorClient,
+              }),
             );
           } else if (
-            defaultSessionAppAccess &&
-            !operatorAccess &&
+            (defaultSessionAppAccess || operatorAccess) &&
             sessionFirstTurn &&
             !rawCommand
           ) {
             const exePath = await invoke<string>("app_cli_path").catch(
-              () => null,
+              (error: unknown) => {
+                console.warn("App CLI path is unavailable", error);
+                return null;
+              },
             );
             if (exePath) {
-              const cli = `${shellPath(exePath)} app`;
               appContext.push(
-                `<monocode_app>\nYou can inspect providers/accounts and start a session in this project (including on another configured account) without /operator via the local CLI: \`${cli} models.list\` and \`${cli} sessions.start\`. Pass \`"account"\` (account ID, label like \`"cx"\`, \`"main"\`, \`"other"\`, or \`"auto"\`) and optional \`"role":"worker"|"lead"\` to \`sessions.start\`. Started sessions open as background tabs without stealing focus unless \`"reveal":true\` is set. Other app CLI actions still require /operator. The CLI uses a session credential already in your environment; never print it.\n</monocode_app>`,
+                operatorNote({
+                  cli: `${shellPath(exePath)} app`,
+                  reason: mono ? "mono" : "default",
+                  client: operatorClient,
+                }),
               );
             }
           }
@@ -12520,6 +12582,21 @@ function Workspace({
           monoForSession(source.id) ?? findMono(habitRunMono(source.id) ?? "");
         const canAccessProject = (cwd: string) =>
           canAccessAgentAppProject(source, cwd, sourceMono?.projects);
+        // A normal session may also reach other projects the Operator policy
+        // allows; handleAgentApp checks the same rule first, so this is the
+        // second lock. Monos and habit runs keep their project list.
+        const normalSource =
+          !sourceMono && !isHabitRun(source.id) && !source.id.startsWith("mcp-");
+        const canCommunicate = async (cwd: string) =>
+          canAccessProject(cwd) ||
+          (normalSource &&
+            operatorReach(await loadOperatorPolicy(), source.cwd, cwd) ===
+              null);
+        const knownProjects = () => [
+          ...loadRecents().map((project) => project.path),
+          ...loadPinnedProjects(),
+          ...listMonos().flatMap((mono) => mono.projects),
+        ];
         const sourceTurn = turnGen.current.get(source.id) ?? 0;
         const sourceTurns = isMonoSession(source.id)
           ? groupMonoTurns(source.blocks)
@@ -12590,17 +12667,14 @@ function Workspace({
             ),
           );
         };
-        const fullAppAccess =
-          isMonoSession(source.id) ||
-          isHabitRun(source.id) ||
-          operatorEnabledInThread(source.blocks);
         const promise = handleAgentApp(
           source,
           payload.requestId,
           payload.action,
           payload.input,
           {
-            accessScope: fullAppAccess ? "full" : "sessions-start",
+            policy: loadOperatorPolicy,
+            projects: async () => knownProjects(),
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {
                 const created =
@@ -12713,7 +12787,7 @@ function Workspace({
                 (await getSession(id));
               return target &&
                 !target.orchestrationLeadId &&
-                canAccessProject(target.cwd)
+                (await canCommunicate(target.cwd))
                 ? target
                 : null;
             },
@@ -12726,7 +12800,7 @@ function Workspace({
               if (
                 !target ||
                 target.orchestrationLeadId ||
-                !canAccessProject(target.cwd) ||
+                !(await canCommunicate(target.cwd)) ||
                 orchestrator.run(id)
               )
                 throw new Error("Session is unavailable in this project");
@@ -12797,7 +12871,7 @@ function Workspace({
               if (
                 !target ||
                 target.orchestrationLeadId ||
-                !canAccessProject(target.cwd) ||
+                !(await canCommunicate(target.cwd)) ||
                 orchestrator.run(id)
               )
                 throw new Error("Session is unavailable in this project");

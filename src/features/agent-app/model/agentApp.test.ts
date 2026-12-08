@@ -20,6 +20,14 @@ vi.mock("../../../integrations/harness/core/availability", () => ({
   isHarnessAvailable: (id: string) => id === "codex",
 }));
 
+const testPlatform = vi.hoisted(() => ({ windows: false }));
+vi.mock("../../../platform/tauri/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../platform/tauri/platform")>()),
+  get IS_WIN() {
+    return testPlatform.windows;
+  },
+}));
+
 const note: Note = {
   id: "n1",
   slug: "plan",
@@ -60,6 +68,7 @@ vi.stubGlobal("localStorage", {
 });
 
 beforeEach(() => {
+  testPlatform.windows = false;
   localStorage.clear();
   setHarnessModels("codex", [
     {
@@ -629,7 +638,7 @@ describe("agent app commands", () => {
         { sessionId: "missing" },
         host,
       ),
-    ).rejects.toThrow("not found in this project");
+    ).rejects.toThrow("Session was not found");
   });
 
   it("sends a follow-up only to a listed idle session", async () => {
@@ -665,7 +674,7 @@ describe("agent app commands", () => {
         { sessionId: "missing", prompt: "hello" },
         host,
       ),
-    ).rejects.toThrow("not found in this project");
+    ).rejects.toThrow("Session was not found");
     expect(host.send).toHaveBeenCalledTimes(1);
   });
 
@@ -702,7 +711,7 @@ describe("agent app commands", () => {
         { sessionId: "missing", prompt: "Not there" },
         host,
       ),
-    ).rejects.toThrow("not found in this project");
+    ).rejects.toThrow("Session was not found");
     expect(host.draft).toHaveBeenCalledTimes(1);
   });
 
@@ -1627,19 +1636,23 @@ describe("agent app commands", () => {
     ).rejects.toThrow('Unknown codex account "nope"');
   });
 
-  it("allows only models.list and sessions.start under default sessions-start scope", async () => {
+  it("allows non-Mono actions by default without /operator", async () => {
     const { source, host } = fixture();
-    host.accessScope = "sessions-start";
 
     await expect(
       handleAgentApp(source, "m1", "models.list", {}, host),
     ).resolves.toMatchObject({ harnesses: expect.any(Array) });
 
     await expect(
-      handleAgentApp(source, "s1", "sessions.start", { prompt: "Run in tab" }, host),
+      handleAgentApp(
+        source,
+        "s1",
+        "sessions.start",
+        { prompt: "Run in tab" },
+        host,
+      ),
     ).resolves.toMatchObject({ id: "app-lead-s1", submitted: true });
 
-    // Restricted callers cannot escalate runtimeMode above their own mode
     source.runtimeMode = "auto-accept-edits";
     await expect(
       handleAgentApp(
@@ -1649,7 +1662,7 @@ describe("agent app commands", () => {
         { prompt: "Escalate", runtimeMode: "full-access" },
         host,
       ),
-    ).rejects.toThrow("cannot raise runtimeMode above auto-accept-edits without /operator");
+    ).resolves.toMatchObject({ id: "app-lead-s-esc", submitted: true });
 
     await expect(
       handleAgentApp(
@@ -1661,7 +1674,7 @@ describe("agent app commands", () => {
       ),
     ).resolves.toMatchObject({ id: "app-lead-s-same", submitted: true });
 
-    for (const blocked of [
+    for (const allowed of [
       ["sessions.list", {}],
       ["sessions.read", { sessionId: "other" }],
       ["sessions.send", { sessionId: "other", prompt: "hi" }],
@@ -1670,8 +1683,398 @@ describe("agent app commands", () => {
       ["notes.list", {}],
     ] as const) {
       await expect(
-        handleAgentApp(source, `blk-${blocked[0]}`, blocked[0], { ...blocked[1] }, host),
-      ).rejects.toThrow(`${blocked[0]} requires /operator in this session`);
+        handleAgentApp(
+          source,
+          `allowed-${allowed[0].replaceAll(".", "-")}`,
+          allowed[0],
+          { ...allowed[1] },
+          host,
+        ),
+      ).resolves.toBeDefined();
     }
+  });
+
+  describe("Operator project walls", () => {
+    function policyFixture() {
+      const { source, host } = fixture();
+      const peer = { ...newSession("codex", "/tmp/peer"), id: "peer" };
+      const client = {
+        ...newSession("codex", "/clients/customer"),
+        id: "client",
+      };
+      const off = { ...newSession("codex", "/tmp/off"), id: "off" };
+      const own = { ...newSession("codex", source.cwd), id: "other" };
+      host.session = vi.fn(
+        async (id) => [own, peer, client, off].find((s) => s.id === id) ?? null,
+      );
+      host.sessions = vi.fn(async (cwd) =>
+        [own, peer, client, off]
+          .filter((s) => s.cwd === cwd)
+          .map((s) => ({
+            id: s.id,
+            title: s.title,
+            harness: s.harness,
+            model: s.model,
+            busy: false,
+            hasDraft: false,
+            archived: false,
+          })),
+      );
+      host.projects = async () => [
+        peer.cwd,
+        client.cwd,
+        off.cwd,
+        source.cwd,
+        `${peer.cwd}/`,
+      ];
+      host.policy = async () => ({
+        version: 1,
+        clientFolders: ["/clients"],
+        projects: { [off.cwd]: { operator: false } },
+      });
+      return { source, host, peer, client, off, own };
+    }
+
+    it.each(["sessions.read", "sessions.send", "sessions.draft"])(
+      "allows personal to personal by id for %s",
+      async (action) => {
+        const { source, host, peer } = policyFixture();
+        await expect(
+          handleAgentApp(
+            source,
+            "peer-id",
+            action,
+            {
+              sessionId: peer.id,
+              ...(action === "sessions.read" ? {} : { prompt: "Hello" }),
+            },
+            host,
+          ),
+        ).resolves.toBeDefined();
+        if (action === "sessions.send") {
+          expect(host.send).toHaveBeenCalledWith(
+            peer.id,
+            "Hello",
+            "app-lead-peer-id",
+          );
+        }
+      },
+    );
+
+    it.each(["sessions.read", "sessions.send", "sessions.draft"])(
+      "hides Monos, habit runs and inbox asks in other projects by id for %s",
+      async (action) => {
+        const { source, host, peer } = policyFixture();
+        const mono = { ...newSession("claude", "/tmp/mono-home"), id: "mono" };
+        const habit = { ...newSession("claude", peer.cwd), id: "habit" };
+        const ask = { ...newSession("claude", peer.cwd), id: "ask", inboxAsk: true };
+        const listed = [mono, habit, ask];
+        const lookup = host.session;
+        host.session = vi.fn(
+          async (id) => listed.find((s) => s.id === id) ?? lookup(id),
+        );
+        host.isMono = (id) => id === mono.id;
+        host.isHabitRun = (id) => id === habit.id;
+        for (const id of listed.map((s) => s.id)) {
+          await expect(
+            handleAgentApp(
+              source,
+              `hidden-${id}`,
+              action,
+              {
+                sessionId: id,
+                ...(action === "sessions.read" ? {} : { prompt: "Hello" }),
+              },
+              host,
+            ),
+          ).rejects.toThrow("Session was not found");
+        }
+        expect(host.send).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(["sessions.read", "sessions.send", "sessions.draft"])(
+      "hides client and off targets by id for %s",
+      async (action) => {
+        const { source, host, client, off } = policyFixture();
+        for (const id of [client.id, off.id, "missing"]) {
+          await expect(
+            handleAgentApp(
+              source,
+              "hidden-id",
+              action,
+              {
+                sessionId: id,
+                ...(action === "sessions.read" ? {} : { prompt: "Hello" }),
+              },
+              host,
+            ),
+          ).rejects.toThrow(/^Session was not found$/);
+        }
+        expect(host.send).not.toHaveBeenCalled();
+        expect(host.draft).not.toHaveBeenCalled();
+      },
+    );
+
+    it("gives client callers the source-client reason on an id lookup", async () => {
+      const { source, host, peer, client } = policyFixture();
+      source.cwd = client.cwd;
+      await expect(
+        handleAgentApp(
+          source,
+          "client-out",
+          "sessions.read",
+          { sessionId: peer.id },
+          host,
+        ),
+      ).rejects.toThrow(
+        "customer is a client project, so this session can only reach sessions in customer.",
+      );
+    });
+
+    it.each(["/clients/customer", "customer"])(
+      "gives an explicit client project %s its denial message",
+      async (project) => {
+        const { source, host, client } = policyFixture();
+        await expect(
+          handleAgentApp(
+            source,
+            "client-explicit",
+            "sessions.read",
+            { sessionId: client.id, project },
+            host,
+          ),
+        ).rejects.toThrow(
+          "That session is in a client project (customer), which other projects cannot reach.",
+        );
+      },
+    );
+
+    it("shows reachable projects in own-first order and lists a named project", async () => {
+      const { source, host, peer } = policyFixture();
+      const projects = [
+        { name: "project", path: source.cwd, client: false },
+        { name: "peer", path: peer.cwd, client: false },
+      ];
+      await expect(
+        handleAgentApp(source, "own-list", "sessions.list", {}, host),
+      ).resolves.toMatchObject({ cwd: source.cwd, projects });
+      await expect(
+        handleAgentApp(
+          source,
+          "peer-list",
+          "sessions.list",
+          { project: "peer" },
+          host,
+        ),
+      ).resolves.toMatchObject({
+        cwd: peer.cwd,
+        projects,
+        sessions: [{ id: peer.id }],
+      });
+    });
+
+    it("rejects unknown or ambiguous project names with reachable choices", async () => {
+      const { source, host } = policyFixture();
+      host.projects = async () => ["/a/peer", "/b/peer", "/clients/customer"];
+      for (const project of ["missing", "peer"]) {
+        await expect(
+          handleAgentApp(source, "name", "sessions.list", { project }, host),
+        ).rejects.toThrow(/project.*peer/);
+      }
+      await expect(
+        handleAgentApp(
+          source,
+          "hidden-name",
+          "sessions.list",
+          { project: "missing" },
+          host,
+        ),
+      ).rejects.not.toThrow("customer");
+    });
+
+    it("starts in a reachable project named by the caller", async () => {
+      const { source, host, peer } = policyFixture();
+      await handleAgentApp(
+        source,
+        "peer-start",
+        "sessions.start",
+        { project: "peer", prompt: "Review" },
+        host,
+      );
+      expect(host.start).toHaveBeenCalledWith(
+        expect.objectContaining({ cwd: peer.cwd }),
+        "app-lead-peer-start",
+      );
+    });
+
+    it.each([
+      "/tmp/../clients/customer",
+      "/tmp/off/.",
+      "../clients/customer",
+      "relative/project",
+      "C:\\personal\\..\\clients\\customer",
+      "/tmp//off",
+      "//clients/customer",
+      "remote://host//clients/customer",
+    ])("rejects project path aliases before launching: %s", async (project) => {
+      const { source, host } = policyFixture();
+      await expect(
+        handleAgentApp(
+          source,
+          "alias",
+          "sessions.start",
+          { project, prompt: "Review" },
+          host,
+        ),
+      ).rejects.toThrow(
+        "project must be an absolute path without empty, . or .. segments",
+      );
+      expect(host.start).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "C://clients/customer",
+      "C:////clients/customer",
+      "\\\\?\\C:\\clients\\customer",
+      "//?/C:/clients/customer",
+      "/\\server\\clients\\customer",
+      "\\/server/clients/customer",
+    ])("rejects drive path aliases on Windows: %s", async (project) => {
+      testPlatform.windows = true;
+      const { source, host } = policyFixture();
+      await expect(
+        handleAgentApp(
+          source,
+          "drive-alias",
+          "sessions.start",
+          { project, prompt: "Review" },
+          host,
+        ),
+      ).rejects.toThrow(
+        "project must be an absolute path without empty, . or .. segments",
+      );
+      expect(host.start).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      "C:/personal/app",
+      "\\\\server\\personal\\app",
+      "//server/personal/app",
+    ])("accepts canonical Windows project paths: %s", async (project) => {
+      testPlatform.windows = true;
+      const { source, host } = policyFixture();
+      await expect(
+        handleAgentApp(
+          source,
+          "windows-path",
+          "sessions.start",
+          { project, prompt: "Review" },
+          host,
+        ),
+      ).resolves.toMatchObject({ cwd: project });
+    });
+
+    it.each([
+      "sessions.list",
+      "sessions.start",
+      "sessions.read",
+      "sessions.send",
+      "sessions.draft",
+    ])("denies source-off cross-project %s", async (action) => {
+      const { source, host, peer } = policyFixture();
+      host.policy = async () => ({
+        version: 1,
+        clientFolders: [],
+        projects: { [source.cwd]: { operator: false } },
+      });
+      for (const project of [undefined, peer.cwd]) {
+        if (
+          project === undefined &&
+          ["sessions.list", "sessions.start"].includes(action)
+        ) {
+          continue;
+        }
+        const input = {
+          ...(project ? { project } : {}),
+          ...(action === "sessions.list" ? {} : { prompt: "Hello" }),
+          ...(["sessions.read", "sessions.send", "sessions.draft"].includes(
+            action,
+          )
+            ? { sessionId: peer.id }
+            : {}),
+        };
+        if (action === "sessions.read") {
+          delete (input as { prompt?: string }).prompt;
+        }
+        await expect(
+          handleAgentApp(source, "off-out", action, input, host),
+        ).rejects.toThrow("Operator is off in project.");
+      }
+    });
+
+    it.each([true, false])(
+      "allows same-project access for a client project with Operator=%s",
+      async (operator) => {
+        const { source, host, own } = policyFixture();
+        host.policy = async () => ({
+          version: 1,
+          clientFolders: [],
+          projects: { [source.cwd]: { client: true, operator } },
+        });
+        await expect(
+          handleAgentApp(
+            source,
+            "client-own",
+            "sessions.read",
+            { sessionId: own.id },
+            host,
+          ),
+        ).resolves.toBeDefined();
+        await expect(
+          handleAgentApp(source, "client-list", "sessions.list", {}, host),
+        ).resolves.toMatchObject({
+          projects: [{ path: source.cwd, client: true }],
+        });
+      },
+    );
+
+    it.each([
+      "sessions.stop",
+      "sessions.archive",
+      "sessions.delete",
+      "folders.list",
+      "folders.move",
+      "worktrees.list",
+      "worktrees.create",
+    ])("keeps %s in the caller's own project", async (action) => {
+      const { source, host, peer } = policyFixture();
+      const input = {
+        project: peer.cwd,
+        ...(action.startsWith("sessions.") || action === "folders.move"
+          ? { sessionId: peer.id }
+          : {}),
+        ...(action === "folders.move" ? { newFolderName: "Peers" } : {}),
+        ...(action === "worktrees.create" ? { branch: "feature" } : {}),
+      };
+      await expect(
+        handleAgentApp(source, "manage-peer", action, input, host),
+      ).rejects.toThrow(`${action} only works in this session's own project`);
+    });
+
+    it("keeps Mono and habit project-roster behavior even when policy denies it", async () => {
+      const { source, host, client } = policyFixture();
+      host.monoOf = () => ({ id: "mono", projects: [client.cwd] });
+      for (const mono of [true, false]) {
+        host.isMono = () => mono;
+        host.isHabitRun = () => !mono;
+        await expect(
+          handleAgentApp(source, "mono-list", "sessions.list", {}, host),
+        ).resolves.toEqual({
+          cwd: client.cwd,
+          sessions: await host.sessions(client.cwd),
+        });
+      }
+    });
   });
 });

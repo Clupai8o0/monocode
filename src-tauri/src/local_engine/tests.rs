@@ -1,0 +1,413 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::boot::{boot_or_reuse, stop_engine, EnginePaths};
+use super::ops::{CommandOutput, DescribeCheck, EngineOps, SystemEngineOps};
+use super::state::{
+    app_engine_path, credential_path, decide_reuse, is_disabled_by_env, parse_node_version,
+    read_json, resolve_host_script, running_path, upsert_local_engine_machine, write_private_json,
+    AppCredential, AppEngineRecord, ReuseDecision,
+};
+use super::{EXIT_STOP_TIMEOUT, LOCAL_ENGINE_MACHINE_ID, LOCAL_ENGINE_MACHINE_NAME};
+use crate::remote::{self, StoredMachine};
+
+struct TempFixture {
+    root: PathBuf,
+}
+
+impl TempFixture {
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("monocode-local-engine-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        Self { root }
+    }
+
+    fn paths(&self, script_contents: &[u8]) -> EnginePaths {
+        let script_path = self.root.join("monocode-host.mjs");
+        std::fs::write(&script_path, script_contents).unwrap();
+        EnginePaths {
+            data_dir: self.root.join("engine"),
+            script_path,
+            cli_path: self.root.join("monocode-bin"),
+            operator_policy_path: self.root.join("operator-policy.json"),
+            machines_store_path: self.root.join("remote-machines.json"),
+        }
+    }
+}
+
+impl Drop for TempFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+struct FakeEngineOps {
+    node_path: PathBuf,
+    node_version: String,
+    alive_pids: Mutex<HashSet<u32>>,
+    next_port: Mutex<u16>,
+    environment_id: String,
+    issued_tokens: Mutex<Vec<String>>,
+    accepted_tokens: Mutex<HashSet<String>>,
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl FakeEngineOps {
+    fn new(version: &str, port: u16) -> Self {
+        Self {
+            node_path: PathBuf::from("/fake/bin/node"),
+            node_version: version.to_string(),
+            alive_pids: Mutex::new(HashSet::new()),
+            next_port: Mutex::new(port),
+            environment_id: "env-local-1".into(),
+            issued_tokens: Mutex::new(Vec::new()),
+            accepted_tokens: Mutex::new(HashSet::new()),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn recorded_commands(&self) -> Vec<String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|args| {
+                if args.first().map(String::as_str) == Some("--version") {
+                    "--version".to_string()
+                } else {
+                    args.get(1).cloned().unwrap_or_default()
+                }
+            })
+            .collect()
+    }
+}
+
+impl EngineOps for FakeEngineOps {
+    fn resolve_node(&self, env_override: Option<&str>) -> Result<PathBuf, String> {
+        match env_override {
+            Some(path) => Ok(PathBuf::from(path)),
+            None => Ok(self.node_path.clone()),
+        }
+    }
+
+    fn run_node(
+        &self,
+        _node: &Path,
+        args: &[String],
+        _timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        self.calls.lock().unwrap().push(args.to_vec());
+        if args.first().map(String::as_str) == Some("--version") {
+            return Ok(CommandOutput {
+                success: true,
+                stdout: format!("{}\n", self.node_version),
+                stderr: String::new(),
+            });
+        }
+        let subcommand = args.get(1).map(String::as_str).unwrap_or("");
+        match subcommand {
+            "stop" => Ok(CommandOutput {
+                success: true,
+                stdout: "Host is stopped\n".into(),
+                stderr: String::new(),
+            }),
+            "start" => {
+                let port_idx = args.iter().position(|a| a == "--port").unwrap();
+                let dir_idx = args.iter().position(|a| a == "--data-dir").unwrap();
+                assert!(args.iter().any(|a| a == "--cli-path"));
+                assert!(args.iter().any(|a| a == "--operator-policy"));
+                let port: u16 = args[port_idx + 1].parse().unwrap();
+                let data_dir = PathBuf::from(&args[dir_idx + 1]);
+                std::fs::create_dir_all(&data_dir).unwrap();
+                let pid = 4242;
+                self.alive_pids.lock().unwrap().insert(pid);
+                std::fs::write(
+                    running_path(&data_dir),
+                    serde_json::to_vec(&json!({ "pid": pid, "port": port, "secret": "adm" })).unwrap(),
+                )
+                .unwrap();
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: format!("Host started on 127.0.0.1:{port}\n"),
+                    stderr: String::new(),
+                })
+            }
+            "pair" => {
+                let mut issued = self.issued_tokens.lock().unwrap();
+                let n = issued.len() + 1;
+                let token = format!("tok_{n:039}");
+                assert_eq!(token.len(), 43);
+                issued.push(token.clone());
+                self.accepted_tokens.lock().unwrap().insert(token.clone());
+                Ok(CommandOutput {
+                    success: true,
+                    stdout: format!(
+                        "{}\n",
+                        json!({
+                            "id": format!("dev-{n}"),
+                            "token": token,
+                            "environmentId": self.environment_id,
+                        })
+                    ),
+                    stderr: String::new(),
+                })
+            }
+            other => Err(format!("Unexpected command {other}")),
+        }
+    }
+
+    fn is_pid_alive(&self, pid: u32) -> bool {
+        self.alive_pids.lock().unwrap().contains(&pid)
+    }
+
+    fn free_loopback_port(&self) -> Result<u16, String> {
+        let mut p = self.next_port.lock().unwrap();
+        let out = *p;
+        *p += 1;
+        Ok(out)
+    }
+
+    fn check_describe(&self, _port: u16, token: &str) -> DescribeCheck {
+        if self.accepted_tokens.lock().unwrap().contains(token) {
+            DescribeCheck::Ok {
+                environment_id: self.environment_id.clone(),
+            }
+        } else {
+            DescribeCheck::Unauthorized(401)
+        }
+    }
+}
+
+#[test]
+fn node_version_parsing_enforces_22_13_minimum() {
+    assert!(parse_node_version("v22.12.0").is_err());
+    assert!(parse_node_version("v22.12.9").is_err());
+    assert!(parse_node_version("v20.18.0").is_err());
+    assert!(parse_node_version("not-node").is_err());
+    assert_eq!(parse_node_version("v22.13.0").unwrap(), (22, 13, 0));
+    assert_eq!(parse_node_version("v24.15.0\n").unwrap(), (24, 15, 0));
+    assert_eq!(parse_node_version("v26.4.0").unwrap(), (26, 4, 0));
+}
+
+#[test]
+fn reuse_decision_checks_live_pid_bundle_hash_and_state_files() {
+    let fixture = TempFixture::new();
+    let dir = fixture.root.join("engine");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Missing files -> restart.
+    assert!(matches!(
+        decide_reuse(&dir, "hash-a", |_| true),
+        ReuseDecision::Restart { .. }
+    ));
+
+    std::fs::write(
+        running_path(&dir),
+        serde_json::to_vec(&json!({ "pid": 9001, "port": 3880, "secret": "s" })).unwrap(),
+    )
+    .unwrap();
+    // Missing app-engine.json -> restart.
+    assert!(matches!(
+        decide_reuse(&dir, "hash-a", |_| true),
+        ReuseDecision::Restart { .. }
+    ));
+
+    write_private_json(
+        &app_engine_path(&dir),
+        &AppEngineRecord {
+            bundle_hash: "hash-a".into(),
+            port: 3880,
+            node_path: "/usr/local/bin/node".into(),
+        },
+    )
+    .unwrap();
+
+    // Live pid + matching hash -> reuse.
+    assert_eq!(
+        decide_reuse(&dir, "hash-a", |pid| pid == 9001),
+        ReuseDecision::Reuse {
+            pid: 9001,
+            port: 3880
+        }
+    );
+
+    // Dead pid -> restart.
+    assert!(matches!(
+        decide_reuse(&dir, "hash-a", |_| false),
+        ReuseDecision::Restart { .. }
+    ));
+
+    // Different bundle hash -> restart.
+    assert!(matches!(
+        decide_reuse(&dir, "hash-b", |pid| pid == 9001),
+        ReuseDecision::Restart { .. }
+    ));
+}
+
+#[test]
+fn machine_upsert_keeps_single_local_engine_and_updates_port() {
+    let fixture = TempFixture::new();
+    let store_file = fixture.root.join("remote-machines.json");
+    let lock = Mutex::new(());
+
+    remote::write(
+        &store_file,
+        &[StoredMachine {
+            id: "remote-linux".into(),
+            name: "Vivobook".into(),
+            endpoint: "http://127.0.0.1:3774".into(),
+            environment_id: "env-remote".into(),
+            token: "r".repeat(43),
+            ssh: None,
+        }],
+    )
+    .unwrap();
+
+    upsert_local_engine_machine(&lock, &store_file, 4501, "env-mac", &"t".repeat(43)).unwrap();
+    let first = remote::read(&store_file).unwrap();
+    assert_eq!(first.len(), 2);
+    let local = first.iter().find(|m| m.id == LOCAL_ENGINE_MACHINE_ID).unwrap();
+    assert_eq!(local.name, LOCAL_ENGINE_MACHINE_NAME);
+    assert_eq!(local.endpoint, "http://127.0.0.1:4501");
+    assert!(local.ssh.is_none());
+
+    upsert_local_engine_machine(&lock, &store_file, 4502, "env-mac", &"u".repeat(43)).unwrap();
+    let second = remote::read(&store_file).unwrap();
+    assert_eq!(second.len(), 2);
+    assert_eq!(
+        second.iter().filter(|m| m.id == LOCAL_ENGINE_MACHINE_ID).count(),
+        1
+    );
+    let updated = second.iter().find(|m| m.id == LOCAL_ENGINE_MACHINE_ID).unwrap();
+    assert_eq!(updated.endpoint, "http://127.0.0.1:4502");
+    assert_eq!(updated.token, "u".repeat(43));
+}
+
+#[test]
+fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
+    let fixture = TempFixture::new();
+    let paths = fixture.paths(b"export const host = 1;\n");
+    let store_lock = Mutex::new(());
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+
+    let first = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
+    assert_eq!(first.port, 5100);
+    assert!(!first.reused);
+    assert_eq!(ops.recorded_commands(), vec!["--version", "stop", "start", "pair"]);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for file in [credential_path(&paths.data_dir), app_engine_path(&paths.data_dir)] {
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{} mode was {mode:o}", file.display());
+        }
+    }
+
+    // Second launch with live pid and same script hash reuses without stop/start/pair.
+    let second = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
+    assert_eq!(second.port, 5100);
+    assert!(second.reused);
+    assert_eq!(
+        ops.recorded_commands(),
+        vec!["--version", "stop", "start", "pair", "--version"]
+    );
+
+    // Revoke token -> next check receives 401 and pairs again once.
+    ops.accepted_tokens.lock().unwrap().clear();
+    let third = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
+    assert!(third.reused);
+    assert_eq!(ops.issued_tokens.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn off_switch_recognizes_zero_only() {
+    assert!(is_disabled_by_env(Some("0")));
+    assert!(is_disabled_by_env(Some(" 0 ")));
+    assert!(!is_disabled_by_env(Some("1")));
+    assert!(!is_disabled_by_env(None));
+}
+
+#[test]
+#[ignore]
+fn real_host_engine_starts_pairs_describes_and_stops() {
+    struct StopGuard {
+        node: Option<PathBuf>,
+        script: PathBuf,
+        data_dir: PathBuf,
+    }
+    impl Drop for StopGuard {
+        fn drop(&mut self) {
+            if let Some(node) = &self.node {
+                let _ = stop_engine(
+                    &SystemEngineOps,
+                    node,
+                    &self.script,
+                    &self.data_dir,
+                    "stopped",
+                    EXIT_STOP_TIMEOUT,
+                );
+            }
+        }
+    }
+
+    let fixture = TempFixture::new();
+    let script_path = resolve_host_script(None, true)
+        .expect("build/host/monocode-host.mjs must exist (run `npm run host:build`)");
+    let paths = EnginePaths {
+        data_dir: fixture.root.join("engine"),
+        script_path: script_path.clone(),
+        cli_path: std::env::current_exe().unwrap(),
+        operator_policy_path: fixture.root.join("operator-policy.json"),
+        machines_store_path: fixture.root.join("remote-machines.json"),
+    };
+    let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
+    let ops = SystemEngineOps;
+    let store_lock = Mutex::new(());
+
+    let resolved_node = ops.resolve_node(env_node.as_deref()).unwrap();
+    let mut guard = StopGuard {
+        node: Some(resolved_node),
+        script: script_path,
+        data_dir: paths.data_dir.clone(),
+    };
+
+    let outcome = boot_or_reuse(&ops, &paths, &store_lock, env_node.as_deref(), false).unwrap();
+    assert!(!outcome.reused);
+    assert!(outcome.port > 0);
+
+    let cred: AppCredential = read_json(&credential_path(&paths.data_dir)).unwrap();
+    let desc = remote::rpc_status(
+        &format!("http://127.0.0.1:{}", outcome.port),
+        &cred.token,
+        Some(&cred.environment_id),
+        "environment.describe",
+        json!({}),
+    )
+    .unwrap_or_else(|e| panic!("environment.describe failed: {}", e.message));
+    assert_eq!(desc.get("protocolVersion").and_then(Value::as_u64), Some(1));
+    assert_eq!(
+        desc.get("environmentId").and_then(Value::as_str),
+        Some(cred.environment_id.as_str())
+    );
+
+    let reused = boot_or_reuse(&ops, &paths, &store_lock, env_node.as_deref(), false).unwrap();
+    assert!(reused.reused);
+    assert_eq!(reused.port, outcome.port);
+
+    stop_engine(
+        &ops,
+        &outcome.node_path,
+        &paths.script_path,
+        &paths.data_dir,
+        "stopped",
+        EXIT_STOP_TIMEOUT,
+    )
+    .unwrap();
+    guard.node = None;
+    assert!(!running_path(&paths.data_dir).exists());
+}

@@ -116,10 +116,16 @@ const APP_ACTIONS: [&str; 32] = [
     "habits.remove",
     "chat.card",
 ];
-const APP_USAGE: &str = r#"MonoCode app access — models.list and sessions.start work in any project
-session; all other actions require /operator in the thread.
+const APP_USAGE: &str = r#"MonoCode app access — on in every project session unless the project's
+Operator switch is off.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
+
+Other projects: sessions.list returns the projects this session can reach. Add
+"project":"<path or name>" to sessions.list, sessions.read, sessions.send,
+sessions.draft or sessions.start to work in one of them. Stopping, archiving,
+deleting, folders and worktrees stay in this session's own project. Client
+projects are walled off: they see only their own sessions and are never listed.
 
 A Mono works on several projects: add "project":"<path or name>" to the
 sessions.*, worktrees.* and folders.* actions to choose which one. It may be
@@ -134,12 +140,12 @@ Actions:
                   pass nextBefore from a result for older exchanges. maxChars
                   caps each message (200-6000, default 1200).
   sessions.send  {"sessionId":"...","prompt":"...","notifyOnComplete":true}
-                  Submit a follow-up to an idle session in this project.
+                  Submit a follow-up to an idle session.
                   A busy session is rejected. Reuse --request-id on retries.
                   Optional notifyOnComplete:true asks for a completion report
                   in the calling Mono's chat. It waits until that Mono is idle.
   sessions.draft {"sessionId":"...","prompt":"..."}
-                  Save an unsent draft in an idle project session. Existing
+                  Save an unsent draft in an idle session. Existing
                   drafts are preserved; send or remove one in MonoCode first.
                   Reuse --request-id on retries.
   sessions.start {"prompt":"...","harness":"codex","model":"codex:...",

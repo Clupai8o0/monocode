@@ -1,0 +1,212 @@
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+use crate::remote;
+
+#[derive(Clone, Debug)]
+pub(super) struct CommandOutput {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum DescribeCheck {
+    Ok { environment_id: String },
+    Unauthorized(u16),
+    Unreachable(String),
+    Rejected(String),
+}
+
+pub(super) trait EngineOps: Send + Sync {
+    fn resolve_node(&self, env_override: Option<&str>) -> Result<PathBuf, String>;
+    fn run_node(
+        &self,
+        node: &Path,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String>;
+    fn is_pid_alive(&self, pid: u32) -> bool;
+    fn free_loopback_port(&self) -> Result<u16, String>;
+    fn check_describe(&self, port: u16, token: &str) -> DescribeCheck;
+}
+
+pub(super) struct SystemEngineOps;
+
+impl EngineOps for SystemEngineOps {
+    fn resolve_node(&self, env_override: Option<&str>) -> Result<PathBuf, String> {
+        if let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+            let expanded = crate::fs::expand_home(raw);
+            let candidate = if !expanded.is_absolute() && expanded.components().count() == 1 {
+                crate::harness::resolve_gui_binary(raw).unwrap_or(expanded)
+            } else {
+                expanded
+            };
+            if !candidate.is_file() {
+                return Err(format!(
+                    "MONOCODE_ENGINE_NODE does not point to a file: {}",
+                    candidate.display()
+                ));
+            }
+            return Ok(candidate);
+        }
+        crate::harness::resolve_gui_binary("node").ok_or_else(|| {
+            "Node.js 22.13 or newer was not found on your login PATH. Install Node.js 22.13+ or set MONOCODE_ENGINE_NODE."
+                .into()
+        })
+    }
+
+    fn run_node(
+        &self,
+        node: &Path,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        let mut cmd = Command::new(node);
+        crate::harness::apply_gui_env(&mut cmd);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd
+            .spawn()
+            .map_err(|error| format!("Failed to launch {}: {error}", node.display()))?;
+        let stdout_rx = spawn_pipe_reader(child.stdout.take());
+        let stderr_rx = spawn_pipe_reader(child.stderr.take());
+        let deadline = Instant::now() + timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let stdout = stdout_rx
+                        .recv_timeout(Duration::from_millis(250))
+                        .unwrap_or_default();
+                    let stderr = stderr_rx
+                        .recv_timeout(Duration::from_millis(250))
+                        .unwrap_or_default();
+                    return Ok(CommandOutput {
+                        success: status.success(),
+                        stdout,
+                        stderr,
+                    });
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(format!(
+                            "Node command timed out after {:.1}s",
+                            timeout.as_secs_f32()
+                        ));
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Failed while waiting for Node: {error}"));
+                }
+            }
+        }
+    }
+
+    fn is_pid_alive(&self, pid: u32) -> bool {
+        system_pid_alive(pid)
+    }
+
+    fn free_loopback_port(&self) -> Result<u16, String> {
+        crate::harness::harness_free_port()
+    }
+
+    fn check_describe(&self, port: u16, token: &str) -> DescribeCheck {
+        let endpoint = format!("http://127.0.0.1:{port}");
+        match remote::rpc_status(&endpoint, token, None, "environment.describe", json!({})) {
+            Ok(result) => {
+                if result.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
+                    return DescribeCheck::Rejected("Incompatible host protocol version".into());
+                }
+                match result
+                    .get("environmentId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(id) => DescribeCheck::Ok {
+                        environment_id: id.to_string(),
+                    },
+                    None => DescribeCheck::Rejected("Host identity is missing".into()),
+                }
+            }
+            Err(remote::RpcFailure {
+                status: Some(code @ (401 | 403)),
+                ..
+            }) => DescribeCheck::Unauthorized(code),
+            Err(failure) if failure.unreachable => DescribeCheck::Unreachable(failure.message),
+            Err(failure) => DescribeCheck::Rejected(failure.message),
+        }
+    }
+}
+
+fn spawn_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    if let Some(mut reader) = pipe {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = reader.read_to_end(&mut buf);
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+    } else {
+        let _ = tx.send(String::new());
+    }
+    rx
+}
+
+fn system_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if pid > i32::MAX as u32 {
+            return false;
+        }
+        unsafe {
+            let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+            let size = std::mem::size_of_val(&info) as i32;
+            let rc = libc::proc_pidinfo(
+                pid as i32,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                &mut info as *mut _ as *mut _,
+                size,
+            );
+            rc == size && info.pbi_status != 5
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        pid <= i32::MAX as u32 && unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE_CODE: u32 = 259;
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE_CODE
+        }
+    }
+}

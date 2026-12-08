@@ -25,6 +25,7 @@ mod jira;
 mod jsonc;
 mod linear;
 mod link_preview;
+mod local_engine;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,7 @@ mod mono_chat;
 mod mono_transcript;
 mod notes;
 mod notifications;
+mod operator_policy;
 mod pasteboard;
 mod pi_usage;
 mod power;
@@ -289,6 +291,7 @@ pub fn run() {
         .manage(pty::PtyHost::new())
         .manage(editor_watch::EditorWatch::default())
         .manage(remote::RemoteConnections::default())
+        .manage(local_engine::LocalEngineHost::from_env())
         .manage(window_transfer::WindowTransferState::new())
         .manage(smoke)
         .setup(|app| {
@@ -300,6 +303,7 @@ pub fn run() {
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
             control::init(app.handle())?;
+            local_engine::start_background(app.handle());
             mobile_access::init(app.handle())?;
             reminders::init(app.handle());
             checkpoint::init(app.handle())?;
@@ -356,11 +360,15 @@ pub fn run() {
             remote::remote_ssh_poll,
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
+            local_engine::local_engine_status,
+            local_engine::local_engine_restart,
             control::control_enable,
             control::control_disable,
             control::control_reply,
             control::control_save,
             control::control_load,
+            operator_policy::operator_policy_load,
+            operator_policy::operator_policy_save,
             control::control_scopes,
             control::control_write_path,
             control::control_attach_worker,
@@ -750,6 +758,7 @@ pub fn run() {
             window::request_quit(handle);
         }
         tauri::RunEvent::Exit => {
+            local_engine::shutdown(handle);
             handle.state::<remote::RemoteConnections>().shutdown();
             reap_harness_children(handle);
         }

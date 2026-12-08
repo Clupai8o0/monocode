@@ -1,4 +1,5 @@
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
+import { IS_WIN } from "../../../platform/tauri/platform";
 import { looksLikeProject } from "../../projects/model/recents";
 import type { AccountRole } from "../../providers/model/accountPick";
 import {
@@ -86,6 +87,12 @@ import {
   supersedeMemoryEntry,
   topicName,
 } from "../../monos/model/monoMemory";
+import {
+  EMPTY_OPERATOR_POLICY,
+  operatorReach,
+  reachableProjects,
+  type OperatorPolicy,
+} from "./operatorPolicy";
 
 export type AppSessionListing = {
   id: string;
@@ -111,7 +118,12 @@ export type AgentAppHost = {
   ): Promise<void>;
   sessions(cwd: string): Promise<AppSessionListing[]>;
   session(id: string): Promise<Session | null>;
-  readConversation?(session: Session, options: SessionReadOptions): Promise<ReturnType<typeof sessionConversationPage>>;
+  policy?(): Promise<OperatorPolicy>;
+  projects?(): Promise<string[]>;
+  readConversation?(
+    session: Session,
+    options: SessionReadOptions,
+  ): Promise<ReturnType<typeof sessionConversationPage>>;
   send(
     id: string,
     prompt: string,
@@ -177,15 +189,7 @@ export type AgentAppHost = {
   ): Promise<string>;
   /** The clock entries are dated by; tests pin it. */
   now?(): Date;
-  /**
-   * "full" for Monos, habit runs and /operator threads; "sessions-start" for
-   * ordinary project sessions, which may inspect models/accounts and start a
-   * session in their own project without /operator.
-   */
-  accessScope?: "full" | "sessions-start";
 };
-
-const SESSIONS_START_SCOPE_ACTIONS = new Set(["models.list", "sessions.start"]);
 
 const FIELDS = new Map<string, readonly string[]>([
   ["models.list", []],
@@ -314,22 +318,80 @@ function noteTags(value: unknown): string[] {
 }
 
 /**
- * The project an action works in. A session works in its own; a Mono works on
- * several, so it names one with "project" (its path or name), and may leave it
- * out when it has one project or is in one of its own.
+ * Normal sessions follow Operator policy; Monos and habits keep their roster.
+ * Management actions pass their name to stay in a normal caller's own project.
  */
-function requireProject(
+async function requireProject(
   source: Session,
   input: Record<string, unknown>,
   host: AgentAppHost,
-): string {
+  ownOnlyAction?: string,
+): Promise<string> {
   const mono = host.monoOf?.(source.id);
   const named = optionalString(input.project, "project", 4096);
   if (!mono) {
-    if (named) throw new Error("project is only for a Mono");
+    if (named && !normalSession(source, host))
+      throw new Error("project is only for a Mono");
     if (!looksLikeProject(source.cwd))
       throw new Error("Choose a project folder in this session first");
-    return source.cwd;
+    if (!named) return source.cwd;
+    const isPath = named.includes("/") || named.includes("\\");
+    const parts = named
+      .replace(/^remote:\/\/[^/]+\//, "/")
+      .replace(/\\/g, "/")
+      .split("/");
+    const windowsUnc =
+      IS_WIN &&
+      /^(?:\/\/|\\\\)[^/\\]/.test(named) &&
+      !/^[/\\]{2}[?.][/\\]/.test(named);
+    if (
+      isPath &&
+      (!/^(?:\/|[a-z]:[\\/]|\\\\|remote:\/\/)/i.test(named) ||
+        parts.some(
+          (part, index) =>
+            part === "." ||
+            part === ".." ||
+            (part === "" &&
+              index > 0 &&
+              index < parts.length - 1 &&
+              !(windowsUnc && index === 1)),
+        ))
+    ) {
+      throw new Error(
+        "project must be an absolute path without empty, . or .. segments",
+      );
+    }
+    const policy = await (host.policy?.() ?? EMPTY_OPERATOR_POLICY);
+    const known = await (host.projects?.() ?? []);
+    const byPath = known.find((path) => pathKey(path) === pathKey(named));
+    const byName = [
+      ...new Set(
+        known.filter((path) => projectName(path) === named).map(pathKey),
+      ),
+    ];
+    const target =
+      byPath ??
+      (isPath
+        ? named
+        : byName.length === 1
+          ? known.find((path) => pathKey(path) === byName[0])
+          : undefined);
+    if (!target) {
+      const choices = reachableProjects(policy, source.cwd, known)
+        .map(({ name }) => name)
+        .join(", ");
+      throw new Error(
+        `Unknown or ambiguous project "${named}". Reachable projects: ${choices}`,
+      );
+    }
+    if (ownOnlyAction && pathKey(target) !== pathKey(source.cwd)) {
+      throw new Error(
+        `${ownOnlyAction} only works in this session's own project`,
+      );
+    }
+    const denial = operatorReach(policy, source.cwd, target);
+    if (denial) throw new Error(denial.message);
+    return target;
   }
   const choices = () =>
     mono.projects.length
@@ -339,11 +401,10 @@ function requireProject(
     const byPath = mono.projects.find(
       (path) => pathKey(path) === pathKey(named),
     );
-    const byName = mono.projects.filter(
-      (path) => projectName(path) === named,
-    );
+    const byName = mono.projects.filter((path) => projectName(path) === named);
     const match = byPath ?? (byName.length === 1 ? byName[0] : undefined);
-    if (!match) throw new Error(`Not one of your projects. Yours: ${choices()}`);
+    if (!match)
+      throw new Error(`Not one of your projects. Yours: ${choices()}`);
     return match;
   }
   const own = mono.projects.find(
@@ -352,6 +413,14 @@ function requireProject(
   if (own) return own;
   if (mono.projects.length === 1) return mono.projects[0];
   throw new Error(`Pass "project" to choose one. Yours: ${choices()}`);
+}
+
+function normalSession(source: Session, host: AgentAppHost): boolean {
+  return !(
+    host.monoOf?.(source.id) ||
+    host.isMono(source.id) ||
+    host.isHabitRun?.(source.id)
+  );
 }
 
 /** A Mono's chat lives outside its projects; project access follows its roster. */
@@ -370,8 +439,39 @@ async function projectSession(
   id: string,
   input: Record<string, unknown>,
   host: AgentAppHost,
+  ownOnlyAction?: string,
 ): Promise<Session> {
-  const cwd = requireProject(source, input, host);
+  const cwd = await requireProject(source, input, host, ownOnlyAction);
+  if (
+    normalSession(source, host) &&
+    input.project === undefined &&
+    !ownOnlyAction
+  ) {
+    const target = await host.session(id);
+    if (!target) throw new Error("Session was not found");
+    // Same project: the listing check below decides, as before.
+    if (pathKey(target.cwd) !== pathKey(source.cwd)) {
+      // Monos, habit runs, inbox asks and leads are never reached by id
+      // from another project: a Mono's chat can hold any project's work.
+      if (
+        target.orchestrationLeadId ||
+        target.inboxAsk ||
+        host.isMono(target.id) ||
+        host.isHabitRun?.(target.id)
+      )
+        throw new Error("Session was not found");
+      const policy = await (host.policy?.() ?? EMPTY_OPERATOR_POLICY);
+      const denial = operatorReach(policy, source.cwd, target.cwd);
+      if (denial) {
+        throw new Error(
+          denial.code === "target-client" || denial.code === "target-off"
+            ? "Session was not found"
+            : denial.message,
+        );
+      }
+      return target;
+    }
+  }
   if (!(await host.sessions(cwd)).some((session) => session.id === id))
     throw new Error("Session was not found in this project");
   const target = await host.session(id);
@@ -414,12 +514,12 @@ function fileInMonoFolder(
   );
 }
 
-function startLaunch(
+async function startLaunch(
   source: Session,
   input: Record<string, unknown>,
   host: AgentAppHost,
-): QuickLaunch {
-  const cwd = requireProject(source, input, host);
+): Promise<QuickLaunch> {
+  const cwd = await requireProject(source, input, host);
   const prompt = agentPrompt(input.prompt);
   const draft = input.draft ?? false;
   if (typeof draft !== "boolean") throw new Error("draft must be a boolean");
@@ -473,15 +573,6 @@ function startLaunch(
   const runtimeMode = input.runtimeMode ?? source.runtimeMode;
   if (!RUNTIME_MODES.includes(runtimeMode as Session["runtimeMode"]))
     throw new Error(`runtimeMode must be one of: ${RUNTIME_MODES.join(", ")}`);
-  if (
-    host.accessScope === "sessions-start" &&
-    RUNTIME_MODES.indexOf(runtimeMode as Session["runtimeMode"]) >
-      RUNTIME_MODES.indexOf(source.runtimeMode)
-  ) {
-    throw new Error(
-      `sessions.start cannot raise runtimeMode above ${source.runtimeMode} without /operator`,
-    );
-  }
   const requestedAccount = optionalString(input.account, "account", 128);
   const requestedRole = optionalString(input.role, "role", 16);
   if (
@@ -527,7 +618,7 @@ function startLaunch(
     cwd,
     prompt,
     // Only a Mono's own preference hides what it starts. A regular session
-    // with /operator has no Mono, and its launches belong in the sidebar.
+    // has no Mono, and its launches belong in the sidebar.
     ...(startingMono && startingMono.showStartedSessionsInSidebar !== true
       ? { sidebarHidden: true }
       : {}),
@@ -1012,12 +1103,6 @@ export async function handleAgentApp(
   host: AgentAppHost,
 ): Promise<unknown> {
   fields(action, input);
-  if (
-    host.accessScope === "sessions-start" &&
-    !SESSIONS_START_SCOPE_ACTIONS.has(action)
-  ) {
-    throw new Error(`${action} requires /operator in this session`);
-  }
   if (action.startsWith("artifacts."))
     return handleArtifacts(source, requestId, action, input, host);
   if (action.startsWith("soul."))
@@ -1077,8 +1162,16 @@ export async function handleAgentApp(
         })),
       };
     case "sessions.list": {
-      const cwd = requireProject(source, input, host);
-      return { cwd, sessions: await host.sessions(cwd) };
+      const cwd = await requireProject(source, input, host);
+      const sessions = await host.sessions(cwd);
+      if (!normalSession(source, host)) return { cwd, sessions };
+      const policy = await (host.policy?.() ?? EMPTY_OPERATOR_POLICY);
+      const projects = reachableProjects(
+        policy,
+        source.cwd,
+        await (host.projects?.() ?? []),
+      ).map(({ name, path, client }) => ({ name, path, client }));
+      return { cwd, sessions, projects };
     }
     case "sessions.read": {
       const id = requiredString(input.sessionId, "sessionId", 256);
@@ -1138,7 +1231,7 @@ export async function handleAgentApp(
         throw new Error("Cannot stop, archive or delete the calling session");
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
         throw new Error("Invalid request ID");
-      const target = await projectSession(source, id, input, host);
+      const target = await projectSession(source, id, input, host, action);
       if (
         target.orchestrationLeadId ||
         host.isMono(id) ||
@@ -1161,7 +1254,7 @@ export async function handleAgentApp(
         throw new Error(
           "request ID must use letters, digits, underscores or hyphens",
         );
-      const launch = startLaunch(source, input, host);
+      const launch = await startLaunch(source, input, host);
       const notifyMonoId = completionRecipient(source, input, host, true);
       if (input.worktreeCwd !== undefined) {
         const chosen = (await host.worktrees(launch.cwd)).worktrees.find(
@@ -1218,9 +1311,9 @@ export async function handleAgentApp(
       };
     }
     case "worktrees.list":
-      return host.worktrees(requireProject(source, input, host));
+      return host.worktrees(await requireProject(source, input, host, action));
     case "worktrees.create": {
-      const cwd = requireProject(source, input, host);
+      const cwd = await requireProject(source, input, host, action);
       const branch = requiredString(input.branch, "branch", 400);
       const existing = input.existing ?? false;
       if (typeof existing !== "boolean")
@@ -1231,7 +1324,7 @@ export async function handleAgentApp(
       return host.createWorktree(cwd, branch, base ?? "HEAD", existing);
     }
     case "folders.list": {
-      const cwd = requireProject(source, input, host);
+      const cwd = await requireProject(source, input, host, action);
       return {
         cwd,
         folders: loadSessionFolders(cwd).map(({ id, name, sessionIds }) => ({
@@ -1242,7 +1335,7 @@ export async function handleAgentApp(
       };
     }
     case "folders.move": {
-      const cwd = requireProject(source, input, host);
+      const cwd = await requireProject(source, input, host, action);
       const sessionId = requiredString(input.sessionId, "sessionId", 256);
       const folderId = optionalString(input.folderId, "folderId", 256);
       const newFolderName = optionalString(

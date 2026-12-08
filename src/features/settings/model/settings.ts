@@ -45,6 +45,7 @@ export type SettingsSectionId =
   | "mcp"
   | "skills"
   | "monos"
+  | "operator"
   | "inbox"
   | "worktrees"
   | "archive";
@@ -153,6 +154,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     description:
       "The resident agent beside your tabs, and which projects have one.",
     keywords: "mono resident agent mascot claim project title bar",
+  },
+  {
+    id: "operator",
+    group: "agents",
+    label: "Operator",
+    description: "Which sessions can see and message each other.",
+    keywords: "client, wall, verify, operator, sessions",
   },
   {
     id: "inbox",

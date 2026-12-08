@@ -630,6 +630,7 @@ describe("settings navigation", () => {
       "mcp",
       "skills",
       "monos",
+      "operator",
       "inbox",
       "archive",
       "worktrees",

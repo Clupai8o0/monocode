@@ -6,9 +6,12 @@ import {
   FolderOpen,
   FolderTree,
   ImagePlus,
+  Lock,
+  MessageMultiple,
   Pin,
   PinOff,
   Settings,
+  Terminal,
   Trash2,
 } from "../../shared/ui/icons";
 import {
@@ -76,6 +79,15 @@ import { useProjectNotificationPreferences } from "../../features/notifications/
 import { useNotificationProjects } from "../../features/notifications/hooks/useNotificationProjects";
 import { updateNotificationPreferences } from "../../features/notifications/model/notificationPreferences";
 import type { ExplorerMenuItem } from "../../features/files/ui/ExplorerMenu";
+import { useOperatorPolicy } from "../../features/agent-app/hooks/useOperatorPolicy";
+import {
+  isEqualOrInside,
+  operatorProject,
+  withProjectRule,
+  type OperatorProject,
+  type OperatorProjectRule,
+} from "../../features/agent-app/model/operatorPolicy";
+import { VerifyCommandForm } from "./VerifyCommandForm";
 
 const REVEAL_LABEL = IS_MAC
   ? "Reveal in Finder"
@@ -92,6 +104,8 @@ function projectMenuExtraItems(
   projectGroups: ProjectGroup[],
   currentProjectGroupId: string | undefined,
   railOptions: boolean,
+  /** null while the Operator policy has not loaded; its items stay disabled. */
+  operator: OperatorProject | null,
 ): TabGroupMenuExtraItem[] {
   const groupSubmenu: ExplorerMenuItem[] = [
     { kind: "item", id: "project-group:new", label: "New group…" },
@@ -176,6 +190,31 @@ function projectMenuExtraItems(
       icon: Settings,
     });
   }
+  items.push(
+    {
+      id: "operator-client",
+      label: "Client project",
+      description:
+        "Other projects can't see its sessions; its sessions only see this project.",
+      icon: Lock,
+      checked: operator?.client ?? false,
+      disabled: !operator,
+    },
+    {
+      id: "operator-access",
+      label: "Operator",
+      description: "Sessions here can list and message other sessions.",
+      icon: MessageMultiple,
+      checked: operator?.operator ?? true,
+      disabled: !operator,
+    },
+    {
+      id: "operator-verify",
+      label: "Verify command…",
+      icon: Terminal,
+      disabled: !operator,
+    },
+  );
   if (canRemove) {
     items.push(
       { id: "archive", label: "Archive", icon: Archive, sepBefore: true },
@@ -226,7 +265,11 @@ export function useProjectMenu({
     project: string;
     name: string;
   } | null>(null);
+  const [verifyMenu, setVerifyMenu] = useState<
+    (Point & { path: string }) | null
+  >(null);
   const [menuError, setMenuError] = useState<string | null>(null);
+  const operatorPolicy = useOperatorPolicy();
   const [externalEditors, setExternalEditors] = useState<
     ExternalEditor[] | null
   >(null);
@@ -287,6 +330,32 @@ export function useProjectMenu({
     restoreFocus();
   };
 
+  const closeVerifyMenu = () => {
+    setVerifyMenu(null);
+    restoreFocus();
+  };
+
+  /** Saves an Operator rule; the menu stays open until the save lands. */
+  const saveOperatorRule = (path: string, change: Partial<OperatorProjectRule>) => {
+    const policy = operatorPolicy.policy;
+    if (!policy) {
+      return;
+    }
+    void operatorPolicy
+      .save(withProjectRule(policy, path, change))
+      .then(() => {
+        setProjectMenu(null);
+        restoreFocus();
+      })
+      .catch((error: unknown) => {
+        setMenuError(
+          `Could not save the Operator setting: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      });
+  };
+
   const open = (
     path: string,
     x: number,
@@ -297,6 +366,7 @@ export function useProjectMenu({
     onOpen?.();
     setGroupMenu(null);
     setNotificationMenu(null);
+    setVerifyMenu(null);
     setProjectMenu({ x, y, path, projectKey: projectKey(path) });
   };
 
@@ -321,6 +391,7 @@ export function useProjectMenu({
     setProjectMenu(null);
     setGroupMenu(null);
     setNotificationMenu(null);
+    setVerifyMenu(null);
   };
 
   const dismiss = () => {
@@ -377,6 +448,29 @@ export function useProjectMenu({
           setMenuError(error instanceof Error ? error.message : String(error));
         });
       return false;
+    } else if (action === "operator-client") {
+      const policy = operatorPolicy.policy;
+      if (!policy) return false;
+      if (operatorProject(policy, path).client) {
+        // Under a client folder only an explicit false turns it off.
+        const byFolder = policy.clientFolders.some((folder) =>
+          isEqualOrInside(path, folder),
+        );
+        saveOperatorRule(path, { client: byFolder ? false : undefined });
+      } else {
+        saveOperatorRule(path, { client: true });
+      }
+      return false;
+    } else if (action === "operator-access") {
+      const policy = operatorPolicy.policy;
+      if (!policy) return false;
+      saveOperatorRule(path, {
+        operator: operatorProject(policy, path).operator ? false : undefined,
+      });
+      return false;
+    } else if (action === "operator-verify") {
+      if (!operatorPolicy.policy) return false;
+      setVerifyMenu({ x: projectMenu.x, y: projectMenu.y, path });
     } else if (action === "notifications-settings") {
       onOpenNotificationSettings?.(path);
     } else if (action === "pin" || action === "unpin") {
@@ -459,6 +553,9 @@ export function useProjectMenu({
             loadProjectGroupAssignments(),
           ),
           railOptions,
+          operatorPolicy.policy
+            ? operatorProject(operatorPolicy.policy, projectMenu.path)
+            : null,
         )}
         footer={
           menuError ? (
@@ -568,6 +665,46 @@ export function useProjectMenu({
           />
         </Popover>
       ) : null}
+      {verifyMenu ? (
+        <Popover
+          key={verifyMenu.path}
+          anchor={{ x: verifyMenu.x, y: verifyMenu.y }}
+          gap={0}
+          width={300}
+          role="dialog"
+          aria-label="Verify command"
+          onDismiss={closeVerifyMenu}
+          className="space-y-1 overflow-y-auto p-3"
+        >
+          <p
+            className="truncate px-1 text-[11px] text-content/45"
+            title={verifyMenu.path}
+          >
+            {projectName(verifyMenu.path)}
+          </p>
+          <VerifyCommandForm
+            initial={
+              operatorPolicy.policy
+                ? (operatorProject(operatorPolicy.policy, verifyMenu.path)
+                    .verifyCommand ?? "")
+                : ""
+            }
+            onCancel={closeVerifyMenu}
+            onSave={async (command) => {
+              const policy = operatorPolicy.policy;
+              if (!policy) {
+                throw new Error("The Operator settings have not loaded yet.");
+              }
+              await operatorPolicy.save(
+                withProjectRule(policy, verifyMenu.path, {
+                  verifyCommand: command || undefined,
+                }),
+              );
+              closeVerifyMenu();
+            }}
+          />
+        </Popover>
+      ) : null}
       {removing ? (
         <RemoveProjectDialog
           name={removing.name}
@@ -609,6 +746,7 @@ export function useProjectMenu({
       projectMenu != null ||
       groupMenu != null ||
       notificationMenu != null ||
+      verifyMenu != null ||
       removing != null ||
       backgroundProject != null,
     element,

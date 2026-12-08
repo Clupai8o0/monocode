@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import {
+  EMPTY_OPERATOR_POLICY,
+  operatorProject,
+  operatorReach,
+  parseOperatorPolicy,
+  reachableProjects,
+  withProjectRule,
+  type OperatorPolicy,
+} from "./operatorPolicy";
+
+const policy: OperatorPolicy = {
+  version: 1,
+  clientFolders: ["/a/client"],
+  projects: {
+    "/a/personal-client": { client: true },
+    "/a/client/exception": { client: false },
+    "/a/off": { operator: false },
+  },
+};
+
+describe("operator policy", () => {
+  it.each([
+    ["/a/client", true],
+    ["/a/client/nested/project", true],
+    ["/a/clientele", false],
+    ["/a/personal-client", true],
+    ["/a/client/exception", false],
+  ])("classifies %s as client=%s", (path, client) => {
+    expect(operatorProject(policy, path)).toMatchObject({ path, client });
+  });
+
+  it("defaults Operator on and carries the project's verification command", () => {
+    const next = withProjectRule(policy, "/a/personal", {
+      verifyCommand: "npm test",
+    });
+    expect(operatorProject(next, "/a/personal/")).toEqual({
+      path: "/a/personal/",
+      name: "personal",
+      client: false,
+      operator: true,
+      verifyCommand: "npm test",
+    });
+    expect(operatorProject(policy, "/a/off").operator).toBe(false);
+  });
+
+  it.each([
+    ["/a/off", "/a/client", "source-off", "Operator is off in off."],
+    [
+      "/a/client",
+      "/a/off",
+      "source-client",
+      "client is a client project, so this session can only reach sessions in client.",
+    ],
+    ["/a/personal", "/a/off", "target-off", "Operator is off in off."],
+    [
+      "/a/personal",
+      "/a/client",
+      "target-client",
+      "That session is in a client project (client), which other projects cannot reach.",
+    ],
+  ])("checks reach from %s to %s", (source, target, code, message) => {
+    expect(operatorReach(policy, source, target)).toEqual({ code, message });
+  });
+
+  it("checks off before client on each side", () => {
+    const both = withProjectRule(policy, "/a/client", { operator: false });
+    expect(operatorReach(both, "/a/client", "/a/off")?.code).toBe("source-off");
+    expect(operatorReach(both, "/a/personal", "/a/client")?.code).toBe(
+      "target-off",
+    );
+  });
+
+  it.each(["/a/client", "/a/off"])(
+    "always reaches the same project %s",
+    (path) => {
+      expect(operatorReach(policy, path, `${path}/`)).toBeNull();
+    },
+  );
+
+  it("compares Windows project and client-folder paths by their keys", () => {
+    const windows = { ...policy, clientFolders: ["C:\\Client"] };
+    expect(operatorProject(windows, "c:/client/nested").client).toBe(true);
+    expect(
+      operatorReach(windows, "C:\\Client\\App", "c:/client/app/"),
+    ).toBeNull();
+  });
+
+  it("allows personal projects to reach each other", () => {
+    expect(operatorReach(policy, "/a/one", "/a/two")).toBeNull();
+  });
+
+  it("lists own first, deduplicates paths and retains reachable known order", () => {
+    const projects = reachableProjects(policy, "/a/own", [
+      "/a/two",
+      "/a/client",
+      "/a/own/",
+      "/a/off",
+      "/a/two/",
+      "/a/one",
+    ]);
+    expect(projects.map(({ path }) => path)).toEqual([
+      "/a/own",
+      "/a/two",
+      "/a/one",
+    ]);
+    expect(reachableProjects(policy, "/a/off", ["/a/one"])).toEqual([
+      operatorProject(policy, "/a/off"),
+    ]);
+  });
+
+  it.each([null, undefined, {}, { version: 1 }])(
+    "defaults missing policy fields: %j",
+    (raw) => {
+      expect(parseOperatorPolicy(raw)).toEqual(EMPTY_OPERATOR_POLICY);
+    },
+  );
+
+  it("drops extra fields, normalizes project keys and trims verification commands", () => {
+    expect(
+      parseOperatorPolicy({
+        version: 1,
+        clientFolders: ["/a/client"],
+        ignored: true,
+        projects: {
+          "/a/project/": {
+            client: false,
+            operator: true,
+            verifyCommand: "  npm test  ",
+            ignored: 4,
+          },
+          "/a/empty": { verifyCommand: " " },
+        },
+      }),
+    ).toEqual({
+      version: 1,
+      clientFolders: ["/a/client"],
+      projects: {
+        "/a/project": {
+          client: false,
+          operator: true,
+          verifyCommand: "npm test",
+        },
+        "/a/empty": {},
+      },
+    });
+  });
+
+  it.each([
+    false,
+    1,
+    "{}",
+    [],
+    { version: 2 },
+    { version: null },
+    { clientFolders: null },
+    { clientFolders: [1] },
+    { projects: [] },
+    { projects: null },
+    { projects: { a: null } },
+    { projects: { a: [] } },
+    { projects: { a: { client: "yes" } } },
+    { projects: { a: { operator: 0 } } },
+    { projects: { a: { verifyCommand: false } } },
+    { projects: { a: { verifyCommand: "x".repeat(2001) } } },
+  ])("refuses malformed policy: %j", (raw) => {
+    expect(() => parseOperatorPolicy(raw)).toThrow(
+      /^Operator policy is malformed: .+/,
+    );
+  });
+
+  it("accepts a verification command at the length limit after trimming", () => {
+    expect(
+      parseOperatorPolicy({
+        projects: { a: { verifyCommand: ` ${"x".repeat(2000)} ` } },
+      }).projects.a.verifyCommand,
+    ).toHaveLength(2000);
+  });
+
+  it("changes rules immutably, clears fields and removes the last field's rule", () => {
+    const next = withProjectRule(policy, "/a/off/", { client: true });
+    expect(next.projects["/a/off"]).toEqual({ operator: false, client: true });
+    expect(policy.projects["/a/off"]).toEqual({ operator: false });
+    expect(next).not.toBe(policy);
+    expect(next.projects).not.toBe(policy.projects);
+    const cleared = withProjectRule(next, "/a/off", { operator: undefined });
+    expect(cleared.projects["/a/off"]).toEqual({ client: true });
+    expect(
+      withProjectRule(cleared, "/a/off", { client: undefined }).projects,
+    ).not.toHaveProperty("/a/off");
+    expect(withProjectRule(policy, "/a/missing", {})).toEqual(policy);
+  });
+});

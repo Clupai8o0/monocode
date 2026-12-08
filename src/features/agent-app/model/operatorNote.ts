@@ -1,0 +1,28 @@
+/** Why this thread has app access; decides the note's first sentence. */
+export type OperatorNoteReason = "mono" | "command" | "default";
+
+export type OperatorNoteInput = {
+  /** Shell-quoted path to the CLI, followed by ` app`. */
+  cli: string;
+  reason: OperatorNoteReason;
+  /** The session's project is a client project (walled off). */
+  client?: boolean;
+};
+
+const LEADS: Record<OperatorNoteReason, string> = {
+  mono: "App access is always enabled in this thread.",
+  command:
+    "The user's Operator command enables app access in this thread, including later turns without the command.",
+  default: "App access is on in this thread.",
+};
+
+/** The `<monocode_app>` note a turn carries when it first gets app access. */
+export function operatorNote({ cli, reason, client }: OperatorNoteInput): string {
+  const reach =
+    reason === "mono"
+      ? ""
+      : client
+        ? " This is a client project: you can only reach sessions in this project, and other projects cannot see it."
+        : ` \`sessions.list\` also returns the other projects you can reach; pass \`"project"\` (a path or name from that list) to \`sessions.list\`, \`sessions.read\`, \`sessions.send\`, \`sessions.draft\` or \`sessions.start\` to work there. Stopping, archiving or deleting sessions, folders and worktrees stay in this project. Client projects are walled off and never listed.`;
+  return `<monocode_app>\n${LEADS[reason]} You can start sessions, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields.${reach} \`models.list\` also lists configured accounts; pass \`"account"\` (an account ID, label like \`"cx"\`, \`"main"\`, \`"other"\`, or \`"auto"\`) and optional \`"role":"worker"|"lead"\` to \`sessions.start\` to target a specific account. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start open in the background without stealing focus; only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`;
+}

@@ -1,5 +1,6 @@
 import {
   AppWindow,
+  Check,
   ChevronRight,
   ImagePlus,
   SquarePlus,
@@ -44,6 +45,8 @@ export type TabGroupMenuExtraItem = {
   danger?: boolean;
   sepBefore?: boolean;
   disabled?: boolean;
+  /** Set (true or false) to make the row a checkable item. */
+  checked?: boolean;
   submenu?: ExplorerMenuItem[];
 };
 
@@ -443,7 +446,8 @@ function MenuRow({
   onHover,
   expanded,
 }: {
-  item: MenuItem & Pick<TabGroupMenuExtraItem, "disabled" | "submenu" | "description">;
+  item: MenuItem &
+    Pick<TabGroupMenuExtraItem, "disabled" | "submenu" | "description" | "checked">;
   onPick: (anchor: HTMLButtonElement) => void;
   onHover?: (anchor: HTMLButtonElement) => void;
   expanded?: boolean;
@@ -452,7 +456,8 @@ function MenuRow({
   return (
     <button
       type="button"
-      role="menuitem"
+      role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+      aria-checked={item.checked}
       disabled={item.disabled}
       aria-haspopup={item.submenu ? "menu" : undefined}
       aria-expanded={item.submenu ? expanded : undefined}
@@ -484,6 +489,9 @@ function MenuRow({
           </span>
         ) : null}
       </span>
+      {item.checked ? (
+        <Check className="size-3.5 shrink-0 text-content/70" strokeWidth={1.75} />
+      ) : null}
       {item.submenu ? (
         <ChevronRight className="size-3.5 shrink-0 text-content/50" strokeWidth={1.75} />
       ) : null}

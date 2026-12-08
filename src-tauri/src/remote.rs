@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, State};
 
 #[derive(Default)]
 pub struct RemoteConnections {
-    store: Mutex<()>,
+    pub(crate) store: Mutex<()>,
     tunnels: Tunnels,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
 }
@@ -38,14 +38,14 @@ impl RemoteConnections {
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredMachine {
-    id: String,
-    name: String,
-    endpoint: String,
-    environment_id: String,
-    token: String,
+pub(crate) struct StoredMachine {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) endpoint: String,
+    pub(crate) environment_id: String,
+    pub(crate) token: String,
     #[serde(default)]
-    ssh: Option<SshTarget>,
+    pub(crate) ssh: Option<SshTarget>,
 }
 
 #[derive(Clone, Serialize)]
@@ -92,7 +92,7 @@ fn endpoint(value: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-fn read(path: &Path) -> Result<Vec<StoredMachine>, String> {
+pub(crate) fn read(path: &Path) -> Result<Vec<StoredMachine>, String> {
     match std::fs::read(path) {
         Ok(bytes) => {
             serde_json::from_slice(&bytes).map_err(|_| "Remote connection store is invalid".into())
@@ -102,7 +102,7 @@ fn read(path: &Path) -> Result<Vec<StoredMachine>, String> {
     }
 }
 
-fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
+pub(crate) fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing connection directory")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let temporary = parent.join(format!("remote-machines-{}.tmp", uuid::Uuid::new_v4()));
@@ -131,13 +131,19 @@ fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
 /// (`host/sync-transfer.ts`), so it bounds memory without limiting transcripts.
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
-fn rpc(
+pub(crate) struct RpcFailure {
+    pub(crate) status: Option<u16>,
+    pub(crate) unreachable: bool,
+    pub(crate) message: String,
+}
+
+pub(crate) fn rpc_status(
     endpoint: &str,
     token: &str,
     environment_id: Option<&str>,
     method: &str,
     params: Value,
-) -> Result<Value, String> {
+) -> Result<Value, RpcFailure> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(std::time::Duration::from_secs(5))
@@ -153,12 +159,19 @@ fn rpc(
         Ok(response) => response,
         Err(ureq::Error::Status(_, response)) => response,
         Err(ureq::Error::Transport(error)) if connection_refused(&error) => {
-            return Err(
-                "Machine is unreachable. Check the host and SSH tunnel, then reconnect.".into(),
-            )
+            return Err(RpcFailure {
+                status: None,
+                unreachable: true,
+                message: "Machine is unreachable. Check the host and SSH tunnel, then reconnect."
+                    .into(),
+            })
         }
         Err(_) => {
-            return Err("The host request did not complete. Retry to confirm its result.".into())
+            return Err(RpcFailure {
+                status: None,
+                unreachable: false,
+                message: "The host request did not complete. Retry to confirm its result.".into(),
+            })
         }
     };
     let status = response.status();
@@ -167,21 +180,52 @@ fn rpc(
         .into_reader()
         .take(MAX_RESPONSE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| RpcFailure {
+            status: Some(status),
+            unreachable: false,
+            message: e.to_string(),
+        })?;
     if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-        return Err("Host response is too large".into());
+        return Err(RpcFailure {
+            status: Some(status),
+            unreachable: false,
+            message: "Host response is too large".into(),
+        });
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid host response")?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| RpcFailure {
+        status: Some(status),
+        unreachable: false,
+        message: "Invalid host response".into(),
+    })?;
     if let Some(error) = value.get("error").and_then(Value::as_str) {
-        return Err(format!("Host rejected request: {error}"));
+        return Err(RpcFailure {
+            status: Some(status),
+            unreachable: false,
+            message: format!("Host rejected request: {error}"),
+        });
     }
     if status != 200 {
-        return Err(format!("Host returned HTTP {status}"));
+        return Err(RpcFailure {
+            status: Some(status),
+            unreachable: false,
+            message: format!("Host returned HTTP {status}"),
+        });
     }
-    value
-        .get("result")
-        .cloned()
-        .ok_or_else(|| "Invalid host response".into())
+    value.get("result").cloned().ok_or_else(|| RpcFailure {
+        status: Some(status),
+        unreachable: false,
+        message: "Invalid host response".into(),
+    })
+}
+
+fn rpc(
+    endpoint: &str,
+    token: &str,
+    environment_id: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    rpc_status(endpoint, token, environment_id, method, params).map_err(|error| error.message)
 }
 
 // Only a refused connection proves the local forwarding listener is gone.
@@ -200,7 +244,7 @@ fn connection_refused(error: &ureq::Transport) -> bool {
     false
 }
 
-fn store_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn store_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app
         .path()
         .app_data_dir()
@@ -327,30 +371,45 @@ pub fn remote_request(
     } else {
         None
     };
-    let endpoint = tunnel_lease
+    let mut active_machine = machine;
+    let first_endpoint = tunnel_lease
         .as_ref()
         .map(|lease| lease.endpoint.as_str())
-        .unwrap_or(&machine.endpoint);
-    let response = rpc(
-        endpoint,
-        &machine.token,
-        Some(&machine.environment_id),
+        .unwrap_or(&active_machine.endpoint);
+    let mut response = rpc_status(
+        first_endpoint,
+        &active_machine.token,
+        Some(&active_machine.environment_id),
         &method,
-        params,
+        params.clone(),
     );
-    if response
-        .as_ref()
-        .err()
-        .is_some_and(|error| error.starts_with("Machine is unreachable"))
+    if active_machine.id == crate::local_engine::LOCAL_ENGINE_MACHINE_ID
+        && tunnel_lease.is_none()
+        && response
+            .as_ref()
+            .err()
+            .is_some_and(|error| matches!(error.status, Some(401 | 403)))
     {
-        if let Some(lease) = &tunnel_lease {
-            state.tunnels.invalidate(&machine.id, lease);
+        if let Ok(repaired) = crate::local_engine::repair_credential(&app, &state) {
+            active_machine = repaired;
+            response = rpc_status(
+                &active_machine.endpoint,
+                &active_machine.token,
+                Some(&active_machine.environment_id),
+                &method,
+                params,
+            );
         }
     }
-    let result = response?;
+    if response.as_ref().err().is_some_and(|error| error.unreachable) {
+        if let Some(lease) = &tunnel_lease {
+            state.tunnels.invalidate(&active_machine.id, lease);
+        }
+    }
+    let result = response.map_err(|error| error.message)?;
     if method == "environment.describe"
         && result.get("environmentId").and_then(Value::as_str)
-            != Some(machine.environment_id.as_str())
+            != Some(active_machine.environment_id.as_str())
     {
         return Err("Host identity changed. Add this machine again before continuing.".into());
     }
