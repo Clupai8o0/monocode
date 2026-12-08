@@ -683,6 +683,8 @@ pub fn run() {
             resources::resource_usage,
             resources::resource_processes,
             resources::resource_stop_tool,
+            resources::resource_idle_sessions,
+            resources::resource_close_idle_sessions,
             chat_background::remove_chat_background,
             chat_background::save_project_chat_background,
             chat_background::remove_project_chat_background,

@@ -24,6 +24,7 @@ it("monitors silently without a footer and closes its dialog when the footer dis
     if (command === "resource_usage")
       return { cpuPercent: 95, memoryPressure: 1 };
     if (command === "resource_processes") return [];
+    if (command === "resource_idle_sessions") return [];
     throw new Error(command);
   });
   const container = document.createElement("div");
@@ -110,6 +111,7 @@ it("only lists processes when opened and stops a tool only after its button is c
   invoke.mockImplementation(async (command: string) => {
     if (command === "resource_usage") return { cpuPercent, memoryPressure: 1 };
     if (command === "resource_processes") return rows;
+    if (command === "resource_idle_sessions") return [];
     if (command === "resource_stop_tool") return;
     throw new Error(command);
   });
@@ -202,6 +204,351 @@ it("only lists processes when opened and stops a tool only after its button is c
     expect(document.body.textContent).toContain("Usage is back to normal");
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(chipHost.querySelector("button")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("surfaces idle agent sessions in the footer and closes them on click", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let idleRows = [
+    {
+      pid: 201,
+      identity: "201:100:0",
+      account: "main",
+      name: "panoptic-a1",
+      cwd: "/Users/clupa/Documents/projects/upwork/panoptic",
+      idleMs: 8 * 3_600_000,
+      memoryBytes: 600 * 1024 * 1024,
+      sessionCount: 1,
+      ownedByMonocode: false,
+      monocodeSessionId: null,
+    },
+    {
+      pid: 202,
+      identity: "202:100:0",
+      account: "cx",
+      name: "monocode-b2",
+      cwd: "/Users/clupa/Documents/projects/monocode",
+      idleMs: 7 * 3_600_000,
+      memoryBytes: 500 * 1024 * 1024,
+      sessionCount: 1,
+      ownedByMonocode: false,
+      monocodeSessionId: null,
+    },
+    {
+      pid: 203,
+      identity: "203:100:0",
+      account: "agy",
+      name: "brain-c3",
+      cwd: "/Users/clupa/Documents/Obsidian/brain",
+      idleMs: 6 * 3_600_000,
+      memoryBytes: 400 * 1024 * 1024,
+      sessionCount: 1,
+      ownedByMonocode: false,
+      monocodeSessionId: null,
+    },
+  ];
+  invoke.mockImplementation(
+    async (command: string, args?: Record<string, unknown>) => {
+      if (command === "resource_usage") {
+        return {
+          cpuPercent: 15,
+          memoryPressure: 1,
+          swapUsedPercent: 60,
+          idleSessionsCount: idleRows.length,
+          idleSessionsBytes: idleRows.reduce(
+            (sum, row) => sum + row.memoryBytes,
+            0,
+          ),
+        };
+      }
+      if (command === "resource_processes") return [];
+      if (command === "resource_idle_sessions") {
+        return idleRows;
+      }
+      if (command === "resource_close_idle_sessions") {
+        const targets = args?.targets as
+          | { pid: number; identity: string }[]
+          | null;
+        if (targets?.length) {
+          const ids = new Set(targets.map((t) => t.identity));
+          const removed = idleRows.filter((row) => ids.has(row.identity));
+          idleRows = idleRows.filter((row) => !ids.has(row.identity));
+          return {
+            closed: removed.length,
+            skipped: 0,
+            freedBytes: removed.reduce((sum, row) => sum + row.memoryBytes, 0),
+            errors: [],
+          };
+        }
+        const freedBytes = idleRows.reduce(
+          (sum, row) => sum + row.memoryBytes,
+          0,
+        );
+        const closed = idleRows.length;
+        idleRows = [];
+        return { closed, skipped: 0, freedBytes, errors: [] };
+      }
+      throw new Error(command);
+    },
+  );
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  const onPressureChange = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions: { current: [] },
+          onStopAgent: vi.fn(),
+          onStopSession: vi.fn(),
+          onPressureChange,
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(3_500));
+    expect(onPressureChange).not.toHaveBeenCalledWith(true);
+    expect(chipHost.textContent).toContain("3 idle · 1.5 GB");
+    expect(
+      invoke.mock.calls.some(([command]) => command !== "resource_usage"),
+    ).toBe(false);
+
+    await act(async () => chipHost.querySelector("button")!.click());
+    expect(invoke).toHaveBeenCalledWith("resource_idle_sessions", {
+      minIdleHours: 6,
+    });
+    expect(document.querySelectorAll("[data-idle-session]")).toHaveLength(3);
+
+    const closeOne = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Close idle session panoptic-a1 (PID 201)"]',
+    )!;
+    await act(async () => closeOne.click());
+    expect(invoke).toHaveBeenCalledWith("resource_close_idle_sessions", {
+      minIdleHours: 6,
+      targets: [{ pid: 201, identity: "201:100:0" }],
+    });
+    expect(document.querySelectorAll("[data-idle-session]")).toHaveLength(2);
+    expect(document.body.textContent).toContain("Asked 1 idle session to exit");
+
+    const closeAll = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Close all idle sessions (6h+)"]',
+    )!;
+    await act(async () => closeAll.click());
+    expect(invoke).toHaveBeenCalledWith("resource_close_idle_sessions", {
+      minIdleHours: 6,
+      targets: [
+        { pid: 202, identity: "202:100:0" },
+        { pid: 203, identity: "203:100:0" },
+      ],
+    });
+    expect(document.querySelectorAll("[data-idle-session]")).toHaveLength(0);
+    expect(document.body.textContent).toContain(
+      "Asked 2 idle sessions to exit",
+    );
+    expect(chipHost.querySelector("button")).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("shows idle refresh errors and disables close controls until refresh succeeds", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  let failIdleFetch = true;
+  const idleRow = {
+    pid: 301,
+    identity: "301:100:0",
+    account: "main",
+    name: "panoptic-z9",
+    cwd: "/Users/clupa/Documents/projects/upwork/panoptic",
+    idleMs: 7 * 3_600_000,
+    memoryBytes: 700 * 1024 * 1024,
+    sessionCount: 1,
+    ownedByMonocode: false,
+    monocodeSessionId: null,
+  };
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "resource_usage") {
+      return {
+        cpuPercent: 10,
+        memoryPressure: 1,
+        swapUsedPercent: 40,
+        idleSessionsCount: 1,
+        idleSessionsBytes: idleRow.memoryBytes,
+      };
+    }
+    if (command === "resource_processes") return [];
+    if (command === "resource_idle_sessions") {
+      if (failIdleFetch) throw new Error("ps failed");
+      return [idleRow];
+    }
+    throw new Error(command);
+  });
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions: { current: [] },
+          onStopAgent: vi.fn(),
+          onStopSession: vi.fn(),
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(3_500));
+    await act(async () => chipHost.querySelector("button")!.click());
+    expect(document.body.textContent).toContain(
+      "Couldn't refresh idle sessions",
+    );
+    expect(document.body.textContent).not.toContain("No sessions idle");
+
+    // Next refresh succeeds: controls become enabled.
+    failIdleFetch = false;
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(document.body.textContent).not.toContain(
+      "Couldn't refresh idle sessions",
+    );
+    const closeAll = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Close all idle sessions (6h+)"]',
+    )!;
+    const closeRow = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Close idle session panoptic-z9 (PID 301)"]',
+    )!;
+    expect(closeAll.disabled).toBe(false);
+    expect(closeRow.disabled).toBe(false);
+
+    // Subsequent refresh failure disables close buttons on stale rows.
+    failIdleFetch = true;
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(document.body.textContent).toContain(
+      "Couldn't refresh idle sessions",
+    );
+    expect(closeAll.disabled).toBe(true);
+    expect(closeRow.disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("disables close controls while a newly selected idle threshold is refreshing", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const row6h = {
+    pid: 401,
+    identity: "401:100:0",
+    account: "main",
+    name: "old-a1",
+    cwd: "/repo/a",
+    idleMs: 8 * 3_600_000,
+    memoryBytes: 600 * 1024 * 1024,
+    sessionCount: 1,
+    ownedByMonocode: false,
+    monocodeSessionId: null,
+  };
+  const row1h = {
+    pid: 402,
+    identity: "402:100:0",
+    account: "cx",
+    name: "recent-b2",
+    cwd: "/repo/b",
+    idleMs: 2 * 3_600_000,
+    memoryBytes: 300 * 1024 * 1024,
+    sessionCount: 1,
+    ownedByMonocode: false,
+    monocodeSessionId: null,
+  };
+  let resolve1h!: (rows: (typeof row6h)[]) => void;
+  invoke.mockImplementation(
+    async (command: string, args?: Record<string, unknown>) => {
+      if (command === "resource_usage") {
+        return {
+          cpuPercent: 10,
+          memoryPressure: 1,
+          swapUsedPercent: 40,
+          idleSessionsCount: 1,
+          idleSessionsBytes: row6h.memoryBytes,
+        };
+      }
+      if (command === "resource_processes") return [];
+      if (command === "resource_idle_sessions") {
+        if (args?.minIdleHours === 1) {
+          return new Promise((resolve) => {
+            resolve1h = resolve;
+          });
+        }
+        return [row6h];
+      }
+      throw new Error(command);
+    },
+  );
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions: { current: [] },
+          onStopAgent: vi.fn(),
+          onStopSession: vi.fn(),
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(3_500));
+    await act(async () => chipHost.querySelector("button")!.click());
+    const select = document.querySelector<HTMLSelectElement>(
+      '[aria-label="Idle session threshold"]',
+    )!;
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="Close all idle sessions (6h+)"]',
+      )!.disabled,
+    ).toBe(false);
+
+    // Switching threshold to 1h disables close controls until the 1h list finishes loading.
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLSelectElement.prototype,
+        "value",
+      )!.set!;
+      setter.call(select, "1");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="Close all idle sessions (1h+)"]',
+      )!.disabled,
+    ).toBe(true);
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="Close idle session old-a1 (PID 401)"]',
+      )!.disabled,
+    ).toBe(true);
+
+    await act(async () => resolve1h([row6h, row1h]));
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        '[aria-label="Close all idle sessions (1h+)"]',
+      )!.disabled,
+    ).toBe(false);
+    expect(document.querySelectorAll("[data-idle-session]")).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());
     container.remove();
