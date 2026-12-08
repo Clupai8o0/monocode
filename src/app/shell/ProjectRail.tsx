@@ -980,6 +980,7 @@ function ProjectCard({
     <div
       ref={(el) => sortable.setItemRef(item.path, el)}
       data-selected={selected || undefined}
+      data-project-path={item.path}
       className={`reorder-item project-reorder-item group relative flex touch-none items-stretch rounded-md px-2 h-8 ${
         selected ? "bg-selection-strong text-content" : "opacity-65"
       } cursor-default`}

@@ -230,6 +230,45 @@ export function reachableProjects(
   return projects;
 }
 
+/**
+ * The policy with each client folder and project key also listed at its real
+ * location (symlinks resolved), so `/tmp/x` and `/private/tmp/x` get the same
+ * rule. Original entries are kept and win over a resolved twin.
+ */
+export async function withCanonicalPaths(
+  policy: OperatorPolicy,
+  canonical: (path: string) => Promise<string>,
+): Promise<OperatorPolicy> {
+  if (CANONICAL.has(policy)) {
+    return policy;
+  }
+  const resolve = (path: string) => canonical(path).catch(() => path);
+  const keys = Object.keys(policy.projects);
+  const [folders, resolvedKeys] = await Promise.all([
+    Promise.all(policy.clientFolders.map(resolve)),
+    Promise.all(keys.map(resolve)),
+  ]);
+  const clientFolders = [...policy.clientFolders];
+  for (const folder of folders) {
+    if (!clientFolders.some((known) => pathKey(known) === pathKey(folder))) {
+      clientFolders.push(folder);
+    }
+  }
+  const projects = { ...policy.projects };
+  resolvedKeys.forEach((path, index) => {
+    const key = pathKey(path);
+    if (!(key in projects)) {
+      projects[key] = policy.projects[keys[index]];
+    }
+  });
+  const result = { ...policy, clientFolders, projects };
+  CANONICAL.add(result);
+  return result;
+}
+
+/** Policies already expanded by `withCanonicalPaths`. */
+const CANONICAL = new WeakSet<OperatorPolicy>();
+
 /** A copy of the policy with one project's rule changed; `undefined` clears a field. */
 export function withProjectRule(
   policy: OperatorPolicy,

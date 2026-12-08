@@ -861,7 +861,7 @@ describe.each<Provider>(["claude", "codex"])(
 if [ "$1" = app ]; then shift; fi
 echo "args:$*" "\${MONOCODE_APP_TOKEN:+token-present}" >&2
 if [ "$1" = "${failAction}" ]; then echo oops >&2; exit 3; fi
-if [ "$1" = "sessions.list" ]; then echo '[{"id":"a","busy":true},{"id":"b"},{"id":"c"}]'; fi
+if [ "$1" = "sessions.list" ]; then echo '{"ok":true,"result":{"sessions":[{"id":"a","busy":true},{"id":"s","self":true},{"id":"b","title":"claude · one"},{"id":"c","title":"claude · peer-two"}]}}'; fi
 `,
       );
       await chmod(file, 0o755);
@@ -905,14 +905,21 @@ if [ "$1" = "sessions.list" ]; then echo '[{"id":"a","busy":true},{"id":"b"},{"i
       );
     });
 
-    it("to=other skips this agent's own session id", async () => {
+    it("to=<title> sends to the peer whose title matches", async () => {
       const cli = await fakeCli();
-      const a = await launch(provider, {
-        env: { ...env, MONOCODE_SESSION_ID: "a" },
-      });
-      await a.start(`[[fake:app to=other prompt=x]]${note(cli)}`);
+      const a = await launch(provider, { env });
+      await a.start(`[[fake:app to=peer-two prompt=x]]${note(cli)}`);
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain(`"sessionId":"c"`);
+    });
+
+    it("never picks the caller's own session", async () => {
+      const cli = await fakeCli();
+      const a = await launch(provider, { env });
+      await a.start(`[[fake:app to=claude prompt=x]]${note(cli)}`);
       await a.wait(() => a.ends().length === 1);
       expect(a.text()).toContain(`"sessionId":"b"`);
+      expect(a.text()).not.toContain(`"sessionId":"s"`);
     });
 
     it("replies when the note is missing", async () => {

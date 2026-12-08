@@ -1874,6 +1874,36 @@ describe("agent app commands", () => {
       });
     });
 
+    it("marks only the caller's own session as self", async () => {
+      const { source, host } = policyFixture();
+      const listed = host.sessions;
+      host.sessions = vi.fn(async (cwd: string) => [
+        ...(await listed(cwd)),
+        {
+          id: source.id,
+          title: source.title,
+          harness: source.harness,
+          model: source.model,
+          busy: true,
+          hasDraft: false,
+          archived: false,
+        },
+      ]);
+      const result = (await handleAgentApp(
+        source,
+        "self-list",
+        "sessions.list",
+        {},
+        host,
+      )) as { sessions: { id: string; self?: boolean }[] };
+      expect(
+        result.sessions.map(({ id, self }) => ({ id, self: !!self })),
+      ).toEqual([
+        { id: "other", self: false },
+        { id: source.id, self: true },
+      ]);
+    });
+
     it("rejects unknown or ambiguous project names with reachable choices", async () => {
       const { source, host } = policyFixture();
       host.projects = async () => ["/a/peer", "/b/peer", "/clients/customer"];
@@ -2226,6 +2256,45 @@ describe("agent app commands", () => {
         ),
       ).rejects.toThrow(/^Session was not found$/);
       expect(host.start).not.toHaveBeenCalled();
+    });
+
+    it("applies policy paths written through a symlink at their real location", async () => {
+      const { source, host, peer } = policyFixture();
+      const real = (path: string) => path.replace(/^\/link\//, "/real/");
+      const client = { ...newSession("codex", "/real/clients/x"), id: "rc" };
+      const off = { ...newSession("codex", "/real/off"), id: "ro" };
+      host.session = vi.fn(
+        async (id) => [peer, client, off].find((s) => s.id === id) ?? null,
+      );
+      host.canonical = async (path) => real(path);
+      host.policy = async () => ({
+        version: 1,
+        clientFolders: ["/link/clients"],
+        projects: { "/link/off": { operator: false } },
+      });
+      for (const id of [client.id, off.id]) {
+        await expect(
+          handleAgentApp(source, "real-id", "sessions.read", { sessionId: id }, host),
+        ).rejects.toThrow(/^Session was not found$/);
+      }
+      await expect(
+        handleAgentApp(
+          source,
+          "real-start",
+          "sessions.start",
+          { project: "/real/clients/y", prompt: "Review" },
+          host,
+        ),
+      ).rejects.toThrow("client project");
+      await expect(
+        handleAgentApp(
+          { ...source, cwd: "/real/off" },
+          "real-off",
+          "sessions.list",
+          {},
+          host,
+        ),
+      ).rejects.toThrow("Operator is off in off.");
     });
 
     it("starts an unlisted path at its real location", async () => {

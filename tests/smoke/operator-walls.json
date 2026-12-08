@@ -1,0 +1,93 @@
+{
+  "name": "operator-walls",
+  "timeoutMs": 300000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
+    }
+  },
+  "steps": [
+    { "do": "write", "path": "{{project}}-client/README.md", "text": "client\n" },
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] peer-one"
+    },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "You said: peer-one", "timeout": 30000 },
+
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app to=peer-one prompt=ping-from-two]] two"
+    },
+    {
+      "do": "measure",
+      "name": "new-session-messages-peer",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "App CLI sessions.send exit 0",
+      "timeout": 30000
+    },
+    { "do": "snapshot", "name": "01-new-session-sent-to-peer" },
+    { "do": "press", "key": "Control+Shift+Tab" },
+    { "do": "wait", "ms": 500 },
+    { "do": "waitFor", "text": "You said: ping-from-two", "timeout": 30000 },
+    { "do": "wait", "ms": 800 },
+    { "do": "snapshot", "name": "02-peer-got-message" },
+
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"project\":\"{{project}}-client\",\"prompt\":\"client-secret\"}']] start-client"
+    },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "App CLI sessions.start exit 0", "timeout": 30000 },
+    { "do": "waitFor", "selector": "[data-project-path$=\"-client\"]", "timeout": 15000 },
+    { "do": "snapshot", "name": "03-client-project-session" },
+
+    { "do": "press", "selector": "[data-project-path$=\"-client\"]", "key": "Shift+F10" },
+    { "do": "click", "text": "Client project" },
+    { "do": "wait", "ms": 500 },
+    { "do": "snapshot", "name": "04-marked-client" },
+
+    { "do": "click", "selector": "[data-project-path=\"{{project}}\"] > button" },
+    { "do": "wait", "ms": 500 },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.list json='{\"project\":\"{{project}}-client\"}']] peek"
+    },
+    {
+      "do": "measure",
+      "name": "personal-list-client-denied",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "which other projects cannot reach",
+      "timeout": 30000
+    },
+    { "do": "snapshot", "name": "05-personal-cannot-read-client" },
+    { "do": "rss", "name": "end" },
+    { "do": "quit" }
+  ]
+}

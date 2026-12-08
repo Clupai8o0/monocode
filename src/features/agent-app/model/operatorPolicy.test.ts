@@ -5,6 +5,7 @@ import {
   operatorReach,
   parseOperatorPolicy,
   reachableProjects,
+  withCanonicalPaths,
   withProjectRule,
   type OperatorPolicy,
 } from "./operatorPolicy";
@@ -202,5 +203,56 @@ describe("operator policy", () => {
       withProjectRule(cleared, "/a/off", { client: undefined }).projects,
     ).not.toHaveProperty("/a/off");
     expect(withProjectRule(policy, "/a/missing", {})).toEqual(policy);
+  });
+});
+
+describe("withCanonicalPaths", () => {
+  const real = async (path: string) => path.replace(/^\/tmp(?=\/|$)/, "/private/tmp");
+
+  it("adds each folder and rule at its real location", async () => {
+    const expanded = await withCanonicalPaths(
+      {
+        version: 1,
+        clientFolders: ["/tmp/clients"],
+        projects: { "/tmp/off": { operator: false } },
+      },
+      real,
+    );
+    expect(operatorProject(expanded, "/private/tmp/clients/x").client).toBe(true);
+    expect(operatorProject(expanded, "/private/tmp/off").operator).toBe(false);
+    expect(operatorProject(expanded, "/tmp/off").operator).toBe(false);
+  });
+
+  it("keeps an explicit rule over a resolved twin", async () => {
+    const expanded = await withCanonicalPaths(
+      {
+        version: 1,
+        clientFolders: [],
+        projects: {
+          "/tmp/app": { client: true },
+          "/private/tmp/app": { client: false },
+        },
+      },
+      real,
+    );
+    expect(operatorProject(expanded, "/private/tmp/app").client).toBe(false);
+    expect(operatorProject(expanded, "/tmp/app").client).toBe(true);
+  });
+
+  it("keeps the original path when resolving fails, and expands once", async () => {
+    let calls = 0;
+    const failing = async (path: string) => {
+      calls += 1;
+      if (path === "/gone") throw new Error("missing");
+      return real(path);
+    };
+    const expanded = await withCanonicalPaths(
+      { version: 1, clientFolders: ["/gone", "/tmp/c"], projects: {} },
+      failing,
+    );
+    expect(expanded.clientFolders).toEqual(["/gone", "/tmp/c", "/private/tmp/c"]);
+    const before = calls;
+    expect(await withCanonicalPaths(expanded, failing)).toBe(expanded);
+    expect(calls).toBe(before);
   });
 });

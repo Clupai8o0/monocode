@@ -92,6 +92,7 @@ import {
   operatorProject,
   operatorReach,
   reachableProjects,
+  withCanonicalPaths,
   type OperatorDenial,
   type OperatorPolicy,
 } from "./operatorPolicy";
@@ -106,6 +107,8 @@ export type AppSessionListing = {
   archived: boolean;
   /** A side conversation from the inbox; never listed to other projects. */
   inboxAsk?: boolean;
+  /** Set by `sessions.list` on the caller's own session. */
+  self?: boolean;
 };
 
 export type AppSessionPlacement = {
@@ -499,9 +502,15 @@ async function requireOperatorOn(
 function withRequestPolicy(host: AgentAppHost): AgentAppHost {
   const load = host.policy;
   if (!load) return host;
+  const canonical = host.canonical?.bind(host);
   let pending: Promise<OperatorPolicy> | undefined;
   const scoped: AgentAppHost = Object.create(host);
-  scoped.policy = () => (pending ??= load.call(host));
+  scoped.policy = () =>
+    (pending ??= load
+      .call(host)
+      .then((policy) =>
+        canonical ? withCanonicalPaths(policy, canonical) : policy,
+      ));
   return scoped;
 }
 
@@ -1247,7 +1256,9 @@ export async function handleAgentApp(
       };
     case "sessions.list": {
       const cwd = await requireProject(source, input, host);
-      const listed = await host.sessions(cwd);
+      const listed = (await host.sessions(cwd)).map((session) =>
+        session.id === source.id ? { ...session, self: true } : session,
+      );
       if (!normalSession(source, host)) return { cwd, sessions: listed };
       const sessions =
         pathKey(cwd) === pathKey(source.cwd)

@@ -45,6 +45,7 @@ import {
 import {
   operatorProject,
   operatorReach,
+  withCanonicalPaths,
   type OperatorPolicy,
 } from "../features/agent-app/model/operatorPolicy";
 import {
@@ -12593,13 +12594,16 @@ function Workspace({
           !sourceMono && !isHabitRun(source.id) && !source.id.startsWith("mcp-");
         // Read the policy file once per request: another window may have
         // just changed it, and a file that fails to parse blocks the call.
-        let requestPolicy: Promise<OperatorPolicy> | undefined;
-        const policyNow = () =>
-          (requestPolicy ??= loadOperatorPolicy({ fresh: true }));
         const canonicalPath = (path: string) =>
           invoke<string>("operator_path_canonical", { path }).catch(
             () => path,
           );
+        // Rules and client folders also apply at their real location.
+        let requestPolicy: Promise<OperatorPolicy> | undefined;
+        const policyNow = () =>
+          (requestPolicy ??= loadOperatorPolicy({ fresh: true }).then(
+            (policy) => withCanonicalPaths(policy, canonicalPath),
+          ));
         // Monos, habit runs, inbox asks and leads never reach across projects.
         const canCommunicate = async (target: Session) => {
           if (canAccessProject(target.cwd)) return true;

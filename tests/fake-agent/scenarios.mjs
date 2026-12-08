@@ -363,21 +363,28 @@ async function playApp(scenario, driver) {
   if (scenario.project !== undefined) {
     json = JSON.stringify({ ...parseJson(json), project: scenario.project });
   }
-  if (scenario.to === "other") {
+  if (scenario.to !== undefined) {
     const listed = await run(
       "sessions.list",
       scenario.project === undefined
         ? "{}"
         : JSON.stringify({ project: scenario.project }),
     );
-    const data = parseJson(listed.stdout);
+    // The app CLI wraps output as {"ok":true,"result":{cwd,sessions,...}}.
+    const parsed = parseJson(listed.stdout);
+    const data = parsed?.result ?? parsed;
     const sessions = Array.isArray(data) ? data : (data?.sessions ?? []);
-    const own = process.env.MONOCODE_SESSION_ID;
-    const pick = sessions.find((s) =>
-      own ? s.id !== own : !(s.busy || s.status === "busy"),
-    );
+    const peers = sessions.filter((s) => !s.self && !s.archived);
+    // to=other takes the first idle peer; any other value matches a title.
+    const pick =
+      scenario.to === "other"
+        ? (peers.find((s) => !s.busy) ?? peers[0])
+        : peers.find((s) => String(s.title ?? "").includes(scenario.to));
     if (!pick) {
-      return "No other session.";
+      const output = `${listed.stdout}${listed.stderr}`.trim();
+      return output
+        ? `No other session. sessions.list exit ${listed.status}\n\n\`\`\`\n${output.slice(0, 4000)}\n\`\`\``
+        : "No other session.";
     }
     action = "sessions.send";
     json = JSON.stringify({ sessionId: pick.id, prompt: scenario.appPrompt });
