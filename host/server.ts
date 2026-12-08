@@ -442,6 +442,15 @@ export function createHostServer(
             break;
           }
           case "commands.dispatch":
+            // A new chat may only use a harness this host found at startup;
+            // others would start and fail at once (seen in the s7 smoke run).
+            if (
+              params.type === "create" &&
+              !providers.includes(params.harness as RemoteProvider)
+            )
+              throw new Error(
+                `${String(params.harness)} is not available on this host; choose ${providers.join(" or ") || "another harness"}`,
+              );
             result = engine.command(params);
             break;
           case "attachments.upload":

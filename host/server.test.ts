@@ -118,6 +118,15 @@ async function setup(providers: RemoteProvider[] = ["codex"]) {
 }
 
 describe("remote host API", () => {
+  it("refuses a new chat on a harness the host did not find at startup", async () => {
+    // The engine has a codex provider, but discovery only found claude.
+    const s = await setup(["claude"]);
+    const refused = await s.call("commands.dispatch", { type: "create", commandId: "unoffered",
+      projectId: s.project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    expect(refused.value.error).toMatch(/codex is not available on this host; choose claude/);
+    expect(s.store.summaries(s.project.id)).toEqual([]);
+  });
+
   it("advertises accounts and returns their public fields without homes", async () => {
     const s = await setup();
     expect((await s.call("accounts.list")).value.result).toEqual([]);

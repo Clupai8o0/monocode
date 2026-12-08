@@ -994,7 +994,9 @@ function ConnectedRemoteSession({
     preparingRef.current = true;
     setStarting(turn);
     if (!hostSession) {
-      if (sessionId || !draft.model) {
+      // Until the host's harnesses are known, the draft may still hold this
+      // computer's harness (Cursor, say), which the host cannot run.
+      if (sessionId || !draft.model || !providers.includes(draft.harness)) {
         preparingRef.current = false;
         setStarting(undefined);
         return false;

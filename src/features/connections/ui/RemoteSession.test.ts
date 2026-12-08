@@ -605,6 +605,16 @@ it("keeps a new session on its selected remote provider", async () => {
   });
 });
 
+it("never starts a new chat on a harness the host does not offer", async () => {
+  // The host's model list failed, so the tab's Cursor draft is never swapped
+  // for a host harness (the s7 smoke run sent Cursor to a codex/claude host).
+  providers = ["codex", "claude"];
+  catalog = new Error("models.list timed out");
+  await render({ ...shell(), harness: "cursor", model: cursor.id, modelSettings: {} });
+  await send("Run on the host");
+  expect(commands.filter((command) => command.type === "create")).toEqual([]);
+});
+
 it("drops settings from the tab that the host's model does not offer", async () => {
   await render({
     ...shell(),
