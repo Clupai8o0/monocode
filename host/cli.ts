@@ -247,13 +247,17 @@ Connect another computer using an SSH forward to the loopback port.`);
       return;
     }
     stopping = true;
-    server?.close();
-    server?.closeAllConnections();
-    await engine?.close();
-    await backend.close();
-    release();
-    recordHostStop(directory, reason);
-    cleanup();
+    try {
+      server?.close();
+      server?.closeAllConnections();
+      await engine?.close();
+      await backend.close();
+      release();
+    } finally {
+      // A provider that fails to stop must not turn a clean stop into a crash.
+      recordHostStop(directory, reason);
+      cleanup();
+    }
   };
   // Signals during discovery are honored at the next startup await boundary,
   // before another resource is opened or the running state is published.

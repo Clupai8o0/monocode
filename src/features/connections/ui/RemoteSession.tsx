@@ -648,6 +648,9 @@ function ConnectedRemoteSession({
     followup?: HostCommand,
   ): Promise<CommandReceipt | undefined> => {
     if (sendingRef.current) return undefined;
+    // A moved session takes no more turns or settings here.
+    if (movedTo && command.type !== "cancel" && command.type !== "approve" && command.type !== "answer")
+      return undefined;
     const version = bindingVersion.current;
     sendingRef.current = true;
     setSending(true);
@@ -1164,8 +1167,17 @@ function ConnectedRemoteSession({
       return;
     }
     if (!online || !wasDown.current) return;
+    if (!pending) {
+      wasDown.current = false;
+      return;
+    }
+    // A request still in flight keeps the edge; its own failure resends.
+    if (sendingRef.current) {
+      resendAfterProbe.current = true;
+      return;
+    }
     wasDown.current = false;
-    if (pending && !sendingRef.current) void retryLatest.current();
+    void retryLatest.current();
   }, [down, online, pending?.commandId]);
   const restart = link?.restart;
   // A message kept while offline can be dropped instead of waiting.
@@ -1313,7 +1325,7 @@ function ConnectedRemoteSession({
     });
   };
   const compact = () => {
-    if (!hostSession || busy || pending || changes || !online) return false;
+    if (!hostSession || movedTo || busy || pending || changes || !online) return false;
     void run(message(hostSession.id, "/compact"));
     return true;
   };

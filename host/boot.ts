@@ -59,7 +59,6 @@ export function recordHostBoot(
       (options.systemBootTime ?? systemBootTime)() > stop.at
       ? { ...stop, reason: "rebooted" }
       : stop;
-    rmSync(markerPath);
   } else if (existsSync(bootPath)) {
     const previous = JSON.parse(readFileSync(bootPath, "utf8")) as HostBoot;
     boot.lastStop = {
@@ -68,6 +67,8 @@ export function recordHostBoot(
     };
   }
   writeRecord(bootPath, { bootId: boot.bootId, startedAt: boot.startedAt });
+  // Only once the new boot is on disk: a crash before this keeps the marker.
+  rmSync(markerPath, { force: true });
   return boot;
 }
 

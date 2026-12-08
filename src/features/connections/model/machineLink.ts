@@ -352,6 +352,11 @@ export class MachineLink {
     this.patch(patch, restarted ? "restart detected" : "describe ok");
     if (restarted) {
       this.fireAll(Number.NaN);
+      // A new host counts list revisions afresh; the numbers may collide.
+      this.listRevision = undefined;
+      for (const cb of [...this.listCbs]) {
+        this.safe(() => cb(), "list callback");
+      }
     }
     void this.flush();
   }

@@ -156,7 +156,9 @@ describe("MachineLink", () => {
     const h = harness();
     const link = h.link();
     const cb = vi.fn();
+    const list = vi.fn();
     link.track("a", 1, cb);
+    link.onListChange(list);
     await online(h, link);
     h.last().resolve(watchResult({ bootId: "b2" }));
     await h.flush();
@@ -167,6 +169,8 @@ describe("MachineLink", () => {
     await h.flush();
     expect(link.state().restart).toMatchObject({ reason: "update", at: null });
     expect(cb).toHaveBeenCalledWith(Number.NaN);
+    // The new host's list revisions start over, so the list reloads.
+    expect(list).toHaveBeenCalled();
     link.ackRestart();
     expect(link.state().restart).toBeUndefined();
     link.stop();
