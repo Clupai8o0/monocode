@@ -3,6 +3,7 @@ import { HARNESSES, type HarnessId, type Session } from "../../sessions/model/se
 import { pathKey } from "../../../shared/lib/paths";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import { pendingApprovalForSession } from "../../notifications/model/approvalToast";
+import { checkCompletedTask, taskCheckSummary, type VerifyOutcome } from "./orchestrationVerify";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import {
   validateOrchestrationSettings,
@@ -47,6 +48,10 @@ export type WorkerPreparation = {
   workspace: OrchestrationWorkspace;
 };
 export type OrchestrationHost = {
+  verifyCommand?(run: OrchestrationRun): string | undefined;
+  runVerify?(run: OrchestrationRun, task: OrchestrationTask, command: string, signal: AbortSignal): Promise<VerifyOutcome>;
+  runReview?(run: OrchestrationRun, task: OrchestrationTask, reviewer: { harness: HarnessId; model: string }, prompt: string, signal: AbortSignal): Promise<string>;
+  taskDiff?(run: OrchestrationRun, task: OrchestrationTask): Promise<{ diff: string; files: string[] }>;
   session(id: string): Session | undefined;
   sessions(): Session[];
   choices(): { harness: HarnessId; models: { id: string; name: string }[] }[];
@@ -286,6 +291,8 @@ export class Orchestrator {
   private announced = new Map<string, Set<string>>();
   /** Async write checks are isolated per dispatch, including retries. */
   private writeChecks = new Map<string, Set<Promise<void>>>();
+  private taskChecks = new Map<string, AbortController>();
+  private settlements = new Map<string, Promise<void>>();
   private inflight = new Map<
     string,
     { signature: string; promise: Promise<unknown> }
@@ -299,6 +306,7 @@ export class Orchestrator {
   /** Freeze dispatch during host shutdown; hydrate recovers retained running tasks. */
   suspend(): void {
     this.suspended = true;
+    for (const controller of this.taskChecks.values()) controller.abort();
   }
   /** The background engine drains accepted work before closing its store. */
   async drain(): Promise<void> {
@@ -307,6 +315,7 @@ export class Orchestrator {
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
     }
     await Promise.all([...this.writeChecks.values()].flatMap((checks) => [...checks]));
+    await Promise.allSettled(this.settlements.values());
     await this.saves;
   }
   subscribe = (listener: () => void) => {
@@ -367,6 +376,9 @@ export class Orchestrator {
     } catch (error) {
       const current = this.run(run.leadId)!;
       const running = current.tasks.filter(activeTask);
+      for (const task of running) {
+        if (task.activeDispatchId) this.taskChecks.get(task.activeDispatchId)?.abort();
+      }
       this.runs = this.runs.map((entry) =>
         entry.leadId === run.leadId
           ? {
@@ -755,6 +767,8 @@ export class Orchestrator {
                   ...task,
                   status: "queued" as const,
                   error: undefined,
+                  verify: undefined,
+                  review: undefined,
                   delivered: true,
                   accepted: false,
                   activeDispatchId: undefined,
@@ -914,6 +928,7 @@ export class Orchestrator {
       recovery: run.status === "active" ? undefined : this.inactiveReason(run),
       tasks: run.tasks.map((task) => ({
         ...task,
+        stage: run.dispatches?.find((dispatch) => dispatch.id === (task.activeDispatchId ?? task.lastDispatchId))?.stage,
         prompt: undefined,
         scopes: undefined,
         waitingFor: this.waitingFor(run, task),
@@ -1027,6 +1042,7 @@ export class Orchestrator {
         const target = task();
         return {
           ...target,
+          stage: run.dispatches?.find((dispatch) => dispatch.id === (target.activeDispatchId ?? target.lastDispatchId))?.stage,
           runStatus: run.status,
           recovery:
             run.status === "active" ? undefined : this.inactiveReason(run),
@@ -1141,6 +1157,8 @@ export class Orchestrator {
             accepted: false,
             result: "",
             error: undefined,
+            verify: undefined,
+            review: undefined,
             recoveryPrompt: undefined,
             delivered: true,
             activeDispatchId: undefined,
@@ -1187,6 +1205,8 @@ export class Orchestrator {
             accepted: false,
             result: "",
             error: undefined,
+            verify: undefined,
+            review: undefined,
             recoveryPrompt: undefined,
             delivered: true,
             activeDispatchId: undefined,
@@ -1204,6 +1224,13 @@ export class Orchestrator {
                 ? "It has not started yet, so edit it with message instead."
                 : "Send it a fresh turn with message."
             }`,
+          );
+        const stage = this.run(run.leadId)?.dispatches?.find(
+          (dispatch) => dispatch.id === target.activeDispatchId,
+        )?.stage;
+        if (stage === "verifying" || stage === "reviewing")
+          throw new Error(
+            `${target.title} has finished its turn and is ${stage}; wait for checks to settle or cancel it.`,
           );
         const guidance = text(input.text, "text");
         await this.host!.steer(target.sessionId, guidance);
@@ -1533,6 +1560,8 @@ export class Orchestrator {
                 ? {
                     ...entry,
                     status: "running",
+                    verify: undefined,
+                    review: undefined,
                     activeDispatchId: dispatchId,
                     acceptedDispatchId: undefined,
                   }
@@ -1616,6 +1645,7 @@ export class Orchestrator {
             if (
               this.run(run.leadId)?.tasks.find((entry) => entry.id === task.id)
                 ?.activeDispatchId === dispatchId
+              && !this.settlements.has(dispatchId)
             )
               await this.patchDispatch(run.leadId, dispatchId, {
                 state: "running",
@@ -1652,6 +1682,21 @@ export class Orchestrator {
     outcome: ControlOutcome,
     dispatchId: string,
   ) {
+    if (this.settlements.has(dispatchId)) return;
+    const pending = Promise.resolve().then(() => this.settleTurn(leadId, taskId, outcome, dispatchId));
+    this.settlements.set(dispatchId, pending);
+    try {
+      await pending;
+    } finally {
+      this.settlements.delete(dispatchId);
+    }
+  }
+  private async settleTurn(
+    leadId: string,
+    taskId: string,
+    outcome: ControlOutcome,
+    dispatchId: string,
+  ) {
     if (this.suspended) return;
     let task = this.run(leadId)?.tasks.find((entry) => entry.id === taskId);
     if (!task || task.activeDispatchId !== dispatchId) return;
@@ -1674,13 +1719,44 @@ export class Orchestrator {
     )
       return;
     this.writeChecks.delete(dispatchId);
-    const run = this.run(leadId)!;
+    let results: Pick<OrchestrationTask, "verify" | "review"> = {};
+    if (outcome.status === "completed" && this.host) {
+      const controller = new AbortController();
+      this.taskChecks.set(dispatchId, controller);
+      try {
+        const checked = await checkCompletedTask(this.host, this.run(leadId)!, task, outcome, controller.signal, async (stage, patch) => {
+          controller.signal.throwIfAborted();
+          const current = this.run(leadId);
+          const target = current?.tasks.find((entry) => entry.id === taskId);
+          if (!current || this.suspended || current.status !== "active" || target?.status !== "running" || target.activeDispatchId !== dispatchId) {
+            controller.abort();
+            throw new Error("The task stopped before its checks finished.");
+          }
+          await this.commit({
+            ...current,
+            tasks: current.tasks.map((entry) => entry.id === taskId ? { ...entry, ...patch } : entry),
+            dispatches: (current.dispatches ?? []).map((entry) => entry.id === dispatchId ? { ...entry, state: "running", stage, updatedAt: Date.now() } : entry),
+          });
+        });
+        outcome = checked.outcome;
+        results = checked.results;
+      } catch (error) {
+        if (controller.signal.aborted || this.suspended) return;
+        throw error;
+      } finally {
+        this.taskChecks.delete(dispatchId);
+      }
+    }
+    const run = this.run(leadId);
+    task = run?.tasks.find((entry) => entry.id === taskId);
+    if (!run || this.suspended || run.status !== "active" || task?.status !== "running" || task.activeDispatchId !== dispatchId) return;
     await this.commit({
       ...run,
       tasks: run.tasks.map((entry) =>
         entry.id === taskId
           ? {
               ...entry,
+              ...results,
               status: outcome.status,
               result: outcome.text.slice(-20_000),
               error: outcome.error,
@@ -1705,7 +1781,9 @@ export class Orchestrator {
           : dispatch,
       ),
     });
-    if (outcome.status === "failed")
+    // Verification failures retain even an unchanged checkout for correction;
+    // asynchronous cleanup must never remove a checkout after message reuses it.
+    if (outcome.status === "failed" && !results.verify)
       await this.cleanupUnchangedWorker(leadId, taskId);
     void this.pump();
     this.sync();
@@ -1714,6 +1792,7 @@ export class Orchestrator {
     const task = this.run(leadId)?.tasks.find((entry) => entry.id === taskId);
     if (!task || task.status === "cancelled") return;
     const dispatchId = task.activeDispatchId;
+    if (dispatchId) this.taskChecks.get(dispatchId)?.abort();
     if (activeTask(task)) {
       await this.patchTask(leadId, taskId, {
         status: "cancelling",
@@ -1756,6 +1835,7 @@ export class Orchestrator {
     const task = this.run(leadId)?.tasks.find((entry) => entry.id === taskId);
     if (!task || task.status !== "running") return;
     const dispatchId = task.activeDispatchId;
+    if (dispatchId) this.taskChecks.get(dispatchId)?.abort();
     await this.patchTask(leadId, taskId, {
       status: "cancelling",
       error: reason,
@@ -1797,6 +1877,7 @@ export class Orchestrator {
     const task = this.run(leadId)?.tasks.find((entry) => entry.id === taskId);
     if (!task || task.status !== "running") return;
     const dispatchId = task.activeDispatchId;
+    if (dispatchId) this.taskChecks.get(dispatchId)?.abort();
     await this.patchTask(leadId, taskId, {
       status: "cancelling",
       error: reason,
@@ -1849,6 +1930,9 @@ export class Orchestrator {
   ) {
     const run = this.run(leadId);
     if (!run || run.status !== "active") return;
+    for (const task of run.tasks) {
+      if (task.activeDispatchId) this.taskChecks.get(task.activeDispatchId)?.abort();
+    }
     await this.commit({
       ...(patch ? patch(run) : run),
       status: "paused",
@@ -1869,6 +1953,9 @@ export class Orchestrator {
   async stopRun(leadId: string) {
     const run = this.run(leadId);
     if (!run) return;
+    for (const task of run.tasks) {
+      if (task.activeDispatchId) this.taskChecks.get(task.activeDispatchId)?.abort();
+    }
     let saveError: unknown;
     await this.commit({ ...run, status: "stopped" }).catch((error: unknown) => {
       saveError = error;
@@ -2069,10 +2156,10 @@ export class Orchestrator {
               new Set([...seen, ...waiting.map((entry) => entry.key)]),
             );
             const summary = results
-              .map(
-                (task) =>
-                  `${task.id} — ${task.title}: ${task.status}\n${task.error ?? ""}\n${task.result.slice(-4000)}`,
-              )
+              .map((task) => {
+                const checks = taskCheckSummary(task);
+                return `${task.id} — ${task.title}: ${task.status}\n${task.error ?? ""}\n${task.result.slice(-4000)}${checks ? `\n${checks}` : ""}`;
+              })
               .join("\n\n");
             const asks = waiting
               .map(
@@ -2177,8 +2264,19 @@ export class Orchestrator {
           ].some((scope) =>
             scopeContains(orchestrationPathKey(scope), normalized),
           )
-        )
+        ) {
+          if (
+            (task.writeScopes ?? task.scopes).some((scope) =>
+              scopeContains(orchestrationPathKey(scope), normalized),
+            )
+          ) {
+            const latest = this.run(run.leadId)?.tasks.find((entry) => entry.id === task.id);
+            if (latest) {
+              await this.patchTask(run.leadId, task.id, { touchedFiles: [...new Set([...(latest.touchedFiles ?? []), resolved])] });
+            }
+          }
           continue;
+        }
         await this.blockTask(
           run.leadId,
           task.id,

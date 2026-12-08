@@ -13,12 +13,13 @@ import { hostProviders } from "./providers";
 import { startControlServer } from "./control-server";
 import type { ControlCall } from "./control-server";
 import { request } from "./control-client.testkit";
+import { resetHarnessModelOverlays, setHarnessModels } from "../src/features/sessions/model/models";
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", args, { cwd, encoding: "utf8" });
 }
 
-export async function orchestrationFixture(tcp = false) {
+export async function orchestrationFixture(tcp = false, withCodex = false) {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "monocode-orchestration-")));
   const cwd = join(directory, "project");
   mkdirSync(cwd);
@@ -36,17 +37,27 @@ process.env.FAKE_AGENT_SPEED = '0.02';
 fs.appendFileSync(${JSON.stringify(registry)}, JSON.stringify({cwd:process.cwd(), env:Object.fromEntries(Object.entries(process.env).filter(([key])=>key.startsWith('MONOCODE_') || ['TMP','TEMP','TMPDIR'].includes(key)))})+'\\n');
 import(${JSON.stringify(pathToFileURL(resolve("tests/fake-agent/fake-claude.mjs")).href)});
 `, { mode: 0o700 });
+  const codexBinary = join(directory, "codex");
+  writeFileSync(codexBinary, `#!/usr/bin/env node
+process.env.FAKE_AGENT_HOME = ${JSON.stringify(join(directory, "fake-home"))};
+process.env.FAKE_AGENT_SPEED = '0.02';
+import(${JSON.stringify(pathToFileURL(resolve("tests/fake-agent/fake-codex.mjs")).href)});
+`, { mode: 0o700 });
   let store!: HostStore;
   let engine!: HostEngine;
   let backend!: HostChildBackend;
   let release: (() => void) | undefined;
   let server: Awaited<ReturnType<typeof startControlServer>> | undefined;
   async function boot() {
+    if (withCodex) setHarnessModels("codex", [{ id: "codex:gpt-fake", nativeId: "gpt-fake", name: "Fake GPT", harness: "codex" }]);
     store = new HostStore(join(directory, "host.db"));
-    engine = new HostEngine(store, { claude: { ...hostProviders.claude, generateTitle: undefined, generateBranchName: undefined } }, undefined, {
+    engine = new HostEngine(store, {
+      claude: { ...hostProviders.claude, generateTitle: undefined, generateBranchName: undefined },
+      ...(withCodex ? { codex: { ...hostProviders.codex, generateTitle: undefined, generateBranchName: undefined } } : {}),
+    }, undefined, {
       cliPath: "/test/MonoCode", operatorPolicyPath: policyPath,
     });
-    backend = new HostChildBackend({ claude: binary }, directory, (id) => engine.control.childEnv(id));
+    backend = new HostChildBackend({ claude: binary, codex: codexBinary }, directory, (id) => engine.control.childEnv(id));
     configureChildBackend(backend);
     release = await acquireHarnessBridge();
     if (tcp) {
@@ -66,6 +77,7 @@ import(${JSON.stringify(pathToFileURL(resolve("tests/fake-agent/fake-claude.mjs"
     release = undefined;
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     store.close();
+    if (withCodex) resetHarnessModelOverlays();
   }
   try {
     await boot();

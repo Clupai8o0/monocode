@@ -292,6 +292,7 @@ pub fn run() {
         .manage(editor_watch::EditorWatch::default())
         .manage(remote::RemoteConnections::default())
         .manage(local_engine::LocalEngineHost::from_env())
+        .manage(operator_policy::VerifyRuns::default())
         .manage(window_transfer::WindowTransferState::new())
         .manage(smoke)
         .setup(|app| {
@@ -370,6 +371,8 @@ pub fn run() {
             operator_policy::operator_policy_load,
             operator_policy::operator_policy_save,
             operator_policy::operator_path_canonical,
+            operator_policy::operator_verify_run,
+            operator_policy::operator_verify_cancel,
             control::control_scopes,
             control::control_write_path,
             control::control_attach_worker,

@@ -3,6 +3,36 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_POLICY_BYTES: usize = 256 * 1024;
+mod verify;
+pub use verify::{VerifyOutcome, VerifyRuns};
+
+#[tauri::command]
+pub async fn operator_verify_run(
+    app: AppHandle,
+    state: tauri::State<'_, VerifyRuns>,
+    project: String,
+    cwd: String,
+    run_id: String,
+) -> Result<VerifyOutcome, String> {
+    let command = verify::command_at(&operator_policy_path(&app)?, &project)?;
+    let lease = state.start(run_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        verify::run_command(
+            Path::new(&cwd),
+            &command,
+            lease,
+            std::time::Duration::from_secs(600),
+            std::env::vars_os().collect(),
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn operator_verify_cancel(state: tauri::State<'_, VerifyRuns>, run_id: String) {
+    state.cancel(&run_id);
+}
 
 pub fn operator_policy_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app
@@ -106,10 +136,17 @@ mod tests {
         assert_eq!(canonical(link.to_str().unwrap()), real.to_string_lossy());
         #[cfg(target_os = "macos")]
         assert_eq!(
-            canonical(&real.to_string_lossy().replace("clients/acme", "CLIENTS/Acme")),
+            canonical(
+                &real
+                    .to_string_lossy()
+                    .replace("clients/acme", "CLIENTS/Acme")
+            ),
             real.to_string_lossy()
         );
-        assert_eq!(canonical("/no/such/monocode/path"), "/no/such/monocode/path");
+        assert_eq!(
+            canonical("/no/such/monocode/path"),
+            "/no/such/monocode/path"
+        );
         assert_eq!(canonical("remote://host/x"), "remote://host/x");
         std::fs::remove_dir_all(&dir).unwrap();
     }

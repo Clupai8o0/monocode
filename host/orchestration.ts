@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
 import { HARNESSES, type HarnessId } from "../src/features/sessions/model/session";
 import { modelsFor } from "../src/features/sessions/model/models";
@@ -13,6 +14,19 @@ import { operatorProject } from "../src/features/agent-app/model/operatorPolicy"
 import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
+import { accountEnv } from "./accounts";
+import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
+import { runVerifyCommand } from "./orchestration-verify";
+import { pathKey } from "../src/shared/lib/paths";
+
+// A path that cannot be resolved is compared as written, like the window does.
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
 
 export type EngineControlOptions = {
   cliPath?: string;
@@ -35,6 +49,32 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   }
   sessions() { return this.engine.sessions().map((value) => value.session); }
   choices() { return this.control.choices(); }
+  verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
+    const policy = this.control.policy.read();
+    const project = orchestrationProjectCwd(run);
+    const own = operatorProject(policy, project).verifyCommand;
+    if (own) {
+      return own;
+    }
+    // A rule saved under a symlinked path still applies at the real location.
+    const real = pathKey(canonicalPath(project));
+    const key = Object.keys(policy.projects).find((path) => pathKey(canonicalPath(path)) === real);
+    return key ? policy.projects[key]?.verifyCommand : undefined;
+  }
+  runVerify(run: Parameters<NonNullable<OrchestrationHost["runVerify"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runVerify"]>>[1], command: string, signal: AbortSignal) {
+    const worker = this.engine.session(task.sessionId);
+    return runVerifyCommand(task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run), command, {
+      ...process.env, MONOCODE_HOST: "1", ...accountEnv(this.engine.store.directory, task.harness, worker?.accountId),
+      ...this.control.childEnv(task.sessionId),
+    }, signal);
+  }
+  taskDiff(...args: Parameters<NonNullable<OrchestrationHost["taskDiff"]>>) { return this.worktrees.diff(...args); }
+  runReview(run: Parameters<NonNullable<OrchestrationHost["runReview"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runReview"]>>[1], reviewer: Parameters<NonNullable<OrchestrationHost["runReview"]>>[2], prompt: string, signal: AbortSignal) {
+    return this.engine.runTextPrompt(reviewer.harness, {
+      cwd: task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run), model: reviewer.model,
+      prompt, intent: "plan", ephemeral: true, signal, timeoutMs: 10 * 60_000,
+    });
+  }
   async createWorker(run: Parameters<OrchestrationHost["createWorker"]>[0], task: Parameters<OrchestrationHost["createWorker"]>[1]) {
     if (this.control.stopping) {
       throw new Error("Host is stopping");

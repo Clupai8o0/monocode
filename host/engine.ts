@@ -43,6 +43,8 @@ import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { accountEnv } from "./accounts";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
+import { runReviewText } from "./orchestration-review";
+import type { TextPromptInput } from "../src/integrations/harness/core/registry";
 
 // Streamed output is written in batches. Anything a user may need to act on
 // (approvals, questions, errors, completion) is written immediately.
@@ -424,6 +426,10 @@ export class HostEngine {
     const provider = this.providers[id as RemoteProvider];
     if (!provider) throw new Error(`${id} is not available on this host`);
     return provider;
+  }
+
+  runTextPrompt(harness: string, input: TextPromptInput): Promise<string> {
+    return runReviewText(this.provider(harness), input);
   }
 
   private bindProvider(value: HostSession): void {

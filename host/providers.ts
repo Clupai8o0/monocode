@@ -1,5 +1,6 @@
-import { stopCodexTextPrompt } from "../src/integrations/harness/providers/codex/codexText";
-import { stopClaudeTextPrompt } from "../src/integrations/harness/providers/claude/claudeText";
+import { runCodexTextPrompt, stopCodexTextPrompt } from "../src/integrations/harness/providers/codex/codexText";
+import { runClaudeTextPrompt, stopClaudeTextPrompt } from "../src/integrations/harness/providers/claude/claudeText";
+import type { TextPromptInput } from "../src/integrations/harness/core/registry";
 import * as codex from "../src/integrations/harness/providers/codex/codex";
 import * as claude from "../src/integrations/harness/providers/claude/claude";
 import * as cursor from "../src/integrations/harness/providers/cursor/cursor";
@@ -37,6 +38,7 @@ import {
 import { respondQuestion as respondPiQuestion } from "../src/integrations/harness/providers/pi/piFamily";
 
 export interface HostProvider {
+  runTextPrompt?(input: TextPromptInput): Promise<string>;
   send(input: SendTurnInput): Promise<void>;
   compact?(input: CompactContextInput): Promise<void>;
   cancel(id: string): Promise<void>;
@@ -57,6 +59,7 @@ export interface HostProvider {
 
 export const hostProviders: Record<RemoteProvider, HostProvider> = {
   codex: {
+    runTextPrompt: runCodexTextPrompt,
     send: codex.sendCodexTurn,
     compact: codex.compactCodexContext,
     cancel: codex.cancelCodexTurn,
@@ -69,6 +72,7 @@ export const hostProviders: Record<RemoteProvider, HostProvider> = {
     shutdown: stopCodexTextPrompt,
   },
   claude: {
+    runTextPrompt: runClaudeTextPrompt,
     send: claude.sendClaudeTurn,
     compact: claude.compactClaudeContext,
     cancel: claude.cancelClaudeTurn,

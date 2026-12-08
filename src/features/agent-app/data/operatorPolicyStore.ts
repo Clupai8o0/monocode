@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import type { VerifyOutcome } from "../../orchestration/model/orchestrationVerify";
 import {
   parseOperatorPolicy,
   type OperatorPolicy,
@@ -7,6 +8,32 @@ import {
 
 /** Rust sends this to every window after the policy file is saved. */
 export const OPERATOR_POLICY_CHANGED = "operator-policy-changed";
+
+/** Rust obtains the shell command from policy; JS supplies only project identity. */
+export async function runVerify(
+  project: string,
+  cwd: string,
+  runId: string,
+  signal: AbortSignal,
+): Promise<VerifyOutcome> {
+  signal.throwIfAborted();
+  const cancel = () => {
+    void invoke("operator_verify_cancel", { runId }).catch((error) => {
+      console.error("Could not cancel verification:", error);
+    });
+  };
+  // invoke sends the start before cancel, including an abort in this turn.
+  const pending = invoke<VerifyOutcome>("operator_verify_run", { project, cwd, runId });
+  signal.addEventListener("abort", cancel, { once: true });
+  if (signal.aborted) cancel();
+  try {
+    const result = await pending;
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
 
 let cache: Promise<OperatorPolicy> | undefined;
 // Bumped by every save or outside change, so an older read never lands

@@ -41,6 +41,8 @@ export type DispatchStage =
   | "accepted"
   | "session_prepared"
   | "turn_submitted"
+  | "verifying"
+  | "reviewing"
   | "settled"
   | "integration_started"
   | "integrated"
@@ -70,6 +72,8 @@ export type OrchestrationTask = {
   modelSettings?: Record<string, string>;
   prompt: string;
   files: string[];
+  /** Concrete writes reported by the worker, used to review shared checkouts. */
+  touchedFiles?: string[];
   /** Logical scopes in the lead checkout, used for scheduling overlap. */
   scopes: string[];
   /** The same scopes resolved inside this worker's isolated checkout. */
@@ -80,6 +84,16 @@ export type OrchestrationTask = {
   accepted: boolean;
   result: string;
   error?: string;
+  verify?: {
+    command: string;
+    passed: boolean;
+    exitCode: number | null;
+    output: string;
+    ms: number;
+    at: number;
+  } | { skipped: string };
+  review?: { harness: HarnessId; model: string; text: string; at: number }
+    | { skipped: string } | { failed: string };
   /** A retained worker can continue safely with this recovery turn. */
   recoveryPrompt?: string;
   delivered: boolean;

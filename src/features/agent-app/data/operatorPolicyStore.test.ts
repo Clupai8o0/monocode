@@ -23,6 +23,39 @@ beforeEach(() => {
 });
 
 describe("operator policy store", () => {
+  it("runs policy verification and forwards aborts to Rust", async () => {
+    let finish!: (value: unknown) => void;
+    vi.mocked(invoke).mockImplementation((name) => name === "operator_verify_run"
+      ? new Promise((resolve) => { finish = resolve; })
+      : Promise.resolve(undefined) as never);
+    const { runVerify } = await import("./operatorPolicyStore");
+    const abort = new AbortController();
+    const pending = runVerify("/project", "/checkout", "run-1", abort.signal);
+    expect(invoke).toHaveBeenCalledWith("operator_verify_run", { project: "/project", cwd: "/checkout", runId: "run-1" });
+    abort.abort();
+    expect(invoke).toHaveBeenCalledWith("operator_verify_cancel", { runId: "run-1" });
+    finish({ exitCode: 0, output: "late", timedOut: false, ms: 2 });
+    await expect(pending).rejects.toThrow();
+  });
+
+  it("returns verify results and removes the abort listener when finished", async () => {
+    const result = { exitCode: 0, output: "pass", timedOut: false, ms: 2 };
+    vi.mocked(invoke).mockResolvedValue(result);
+    const { runVerify } = await import("./operatorPolicyStore");
+    const abort = new AbortController();
+    expect(await runVerify("/project", "/checkout", "run-2", abort.signal)).toEqual(result);
+    abort.abort();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start verification if already aborted", async () => {
+    const { runVerify } = await import("./operatorPolicyStore");
+    const abort = new AbortController();
+    abort.abort();
+    await expect(runVerify("/project", "/checkout", "run-3", abort.signal)).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("loads a missing file as the empty policy and caches the result", async () => {
     vi.mocked(invoke).mockResolvedValue(null);
     const { loadOperatorPolicy } = await import("./operatorPolicyStore");

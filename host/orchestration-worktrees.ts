@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { lstat, mkdir, readFile, readlink, rm, realpath } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readlink, rm, realpath } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { join, posix, relative } from "node:path";
 import { promisify } from "node:util";
@@ -10,6 +10,22 @@ import { atomicPrivateWrite, safeId } from "./orchestration-storage";
 
 const exec = promisify(execFile);
 const options = (cwd: string) => ({ cwd, timeout: 10_000, maxBuffer: 64 * 1024 * 1024 });
+
+function reviewDiff(cwd: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000, windowsHide: true });
+    let diff = "";
+    let errors = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      if (diff.length < 120_001) {
+        diff = (diff + chunk).slice(0, 120_001);
+      }
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { errors = (errors + chunk).slice(-8000); });
+    child.on("error", reject);
+    child.on("close", (code) => code === 0 ? resolve(diff) : reject(new Error(`Could not read task diff: ${errors || `git exited ${code}`}`)));
+  });
+}
 
 async function fileState(path: string): Promise<string | Buffer | null> {
   try {
@@ -67,6 +83,11 @@ export class OrchestrationWorktrees {
   async prepare(run: OrchestrationRun, task: OrchestrationTask): Promise<WorkerPreparation> {
     const paths = this.paths(run, task);
     const cwd = orchestrationCheckoutCwd(run);
+    if (task.workspacePolicy === "shared") {
+      if (!task.workspace) await atomicPrivateWrite(paths.base, await hostWorktreeHead(cwd));
+      await mkdir(paths.scratch, { recursive: true, mode: 0o700 });
+      return { scratchDir: paths.scratch, workspace: workspaceIdentity(run.cwd, cwd) };
+    }
     const leadRoot = await realpath((await exec("git", ["rev-parse", "--show-toplevel"], options(cwd))).stdout.trim());
     const prefix = relative(leadRoot, await realpath(cwd));
     const existing = (await hostWorktrees(cwd)).worktrees.find((tree) => tree.path === paths.checkout && !tree.missing);
@@ -82,6 +103,28 @@ export class OrchestrationWorktrees {
       scratchDir: paths.scratch,
       workspace: workspaceIdentity(run.cwd, join(paths.checkout, prefix)),
     };
+  }
+
+  /** Build a private index so reviewing never stages the user's changes. */
+  async diff(run: OrchestrationRun, task: OrchestrationTask): Promise<{ diff: string; files: string[] }> {
+    const paths = this.paths(run, task);
+    const shared = task.workspacePolicy === "shared";
+    const cwd = await realpath(shared ? task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run) : paths.checkout);
+    const base = (await readFile(paths.base, "utf8")).trim();
+    const files = shared ? task.touchedFiles ?? [] : ["."];
+    if (!files.length) return { diff: "", files: [] };
+    const temp = await mkdtemp(join(this.directory, "review-index-"));
+    const opts = { ...options(cwd), env: { ...process.env, GIT_INDEX_FILE: join(temp, "index") } };
+    try {
+      await exec("git", ["read-tree", base], opts);
+      await exec("git", ["--literal-pathspecs", "add", "-A", "--", ...files], opts);
+      const args = ["--literal-pathspecs", "diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-renames"];
+      const names = (await exec("git", [...args, "--name-only", "-z", base, "--", ...files], opts)).stdout.split("\0").filter(Boolean);
+      const diff = await reviewDiff(cwd, [...args, base, "--", ...files], opts.env);
+      return { diff, files: names };
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
   }
 
   async integrate(run: OrchestrationRun, task: OrchestrationTask): Promise<{ files: string[]; alreadyApplied: number }> {

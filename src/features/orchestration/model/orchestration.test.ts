@@ -83,9 +83,9 @@ function setup() {
     input: Record<string, unknown> = {},
     id = `request-${++request}`,
   ) => manager.handle("lead", id, action, input);
-  const start = async () => {
+  const start = async (allowed: Parameters<Orchestrator["start"]>[1] = ["codex"]) => {
     lead.busy = false;
-    await manager.start("lead", ["codex"], 2);
+    await manager.start("lead", allowed, 2);
     lead.busy = true;
   };
   const delegate = (files: string[], extra = {}) =>
@@ -132,6 +132,138 @@ describe("worker assignment prompts", () => {
 });
 
 describe("local orchestration", () => {
+  it("gates completion on verify, exposes the tail, and reviews a correction with another family", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:test", name: "Review" }] },
+    ];
+    f.host.verifyCommand = () => "npm test";
+    f.host.runVerify = vi.fn()
+      .mockResolvedValueOnce({ exitCode: 1, output: "x".repeat(9000) + "FAIL tail", timedOut: false, ms: 12 })
+      .mockResolvedValueOnce({ exitCode: 0, output: "PASS", timedOut: false, ms: 10 });
+    f.host.taskDiff = vi.fn(async () => ({ diff: "+fix", files: ["src/a.ts"] }));
+    f.host.runReview = vi.fn(async () => "No findings.");
+    await f.start(["codex", "claude"]);
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.has(f.tasks()[0].sessionId)).toBe(true));
+    const first = f.tasks()[0];
+    f.completions.get(first.sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("failed"));
+    const got = await f.call("get", { taskId: first.id }) as typeof first;
+    expect(got.error).toBe("Verify failed: npm test exited 1");
+    expect(got.verify).toMatchObject({ passed: false, exitCode: 1, output: expect.stringContaining("FAIL tail") });
+    expect("output" in got.verify! && got.verify.output).toHaveLength(8000);
+    expect(f.host.runReview).not.toHaveBeenCalled();
+    expect(f.host.cleanupWorker).not.toHaveBeenCalled();
+    await f.call("message", { taskId: first.id, text: "Fix failing test" });
+    await vi.waitFor(() => expect(f.tasks()[0].activeDispatchId).not.toBe(first.activeDispatchId));
+    await vi.waitFor(() => expect(f.host.submit).toHaveBeenCalledTimes(2));
+    f.completions.get(first.sessionId)!({ status: "completed", text: "fixed" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(f.tasks()[0].verify).toMatchObject({ passed: true });
+    expect(f.tasks()[0].review).toMatchObject({ harness: "claude", text: "No findings." });
+    expect(f.host.runReview).toHaveBeenCalledWith(expect.anything(), expect.anything(), { harness: "claude", model: "claude:test" }, expect.stringContaining("+fix"), expect.any(AbortSignal));
+    expect(await f.call("wait", { timeoutSeconds: 0 })).toMatchObject({ tasks: [{ review: { text: "No findings." } }] });
+  });
+
+  it("records skipped verify and review when neither is available", async () => {
+    const f = setup();
+    f.host.verifyCommand = () => undefined;
+    f.host.runReview = vi.fn();
+    await f.start();
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(f.tasks()[0].verify).toEqual({ skipped: "no verify command" });
+    expect(f.tasks()[0].review).toEqual({ skipped: "no different model available" });
+  });
+
+  it("reports verify timeouts clearly", async () => {
+    const f = setup();
+    f.host.verifyCommand = () => "npm test";
+    f.host.runVerify = async () => ({ exitCode: null, output: "partial log", timedOut: true, ms: 600_000 });
+    await f.start();
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("failed"));
+    expect(f.tasks()[0].error).toBe("Verify failed: npm test timed out after 10 min");
+    expect(f.tasks()[0].verify).toMatchObject({ passed: false, exitCode: null, output: "partial log" });
+  });
+
+  it("completes when the reviewer errors, preserving its failure", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:test", name: "Review" }] },
+    ];
+    f.host.taskDiff = async () => ({ diff: "+fix", files: ["a"] });
+    f.host.runReview = async () => { throw new Error("review unavailable"); };
+    await f.start(["codex", "claude"]);
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(f.tasks()[0].review).toEqual({ failed: "review unavailable" });
+  });
+
+  it.each(["verifying", "reviewing"] as const)("cancels during %s without a late result", async (stage) => {
+    const f = setup();
+    let finish!: () => void;
+    let signal!: AbortSignal;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:test", name: "Review" }] },
+    ];
+    if (stage === "verifying") {
+      f.host.verifyCommand = () => "test";
+      f.host.runVerify = async (_run, _task, _command, abort) => {
+        signal = abort;
+        await pending;
+        return { exitCode: 0, output: "late", timedOut: false, ms: 1 };
+      };
+    } else {
+      f.host.taskDiff = async () => ({ diff: "+a", files: ["a"] });
+      f.host.runReview = async (_run, _task, _reviewer, _prompt, abort) => {
+        signal = abort;
+        await pending;
+        return "late";
+      };
+    }
+    await f.start(["codex", "claude"]);
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.manager.run("lead")!.dispatches!.at(-1)!.stage).toBe(stage));
+    expect(f.tasks()[0].status).toBe("running");
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    await f.call("cancel", { taskId: f.tasks()[0].id });
+    expect(signal.aborted).toBe(true);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(f.tasks()[0].status).toBe("cancelled");
+    expect(f.tasks()[0].review).toBeUndefined();
+    expect(f.tasks()[0].result).not.toContain("late");
+  });
+
+  it.each(["verifying", "reviewing"] as const)("reloads %s as an interrupted turn", async (stage) => {
+    const f = setup();
+    await f.start();
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    const run = structuredClone(f.manager.run("lead")!);
+    run.dispatches![0].stage = stage;
+    f.saved.set("lead", run);
+    const reloaded = new Orchestrator(f.store);
+    reloaded.bind(f.host);
+    await reloaded.hydrate("lead");
+    expect(reloaded.run("lead")!.tasks[0].status).toBe("interrupted");
+    expect(reloaded.run("lead")!.dispatches![0].state).toBe("interrupted");
+  });
+
   it("stops and forgets a deleted lead without persisting it again", async () => {
     const f = setup();
     await f.start();
