@@ -357,8 +357,17 @@ async function playApp(scenario, driver) {
   if (!cli) {
     return "App CLI note missing.";
   }
-  const run = (action, json) =>
-    driver.shellEdit(`${cli} ${action} --json ${shellQuote(json)}`, true);
+  // Each call's wall time goes in the reply so a smoke can check speed budgets.
+  const timings = [];
+  const run = async (action, json) => {
+    const begun = performance.now();
+    const done = await driver.shellEdit(
+      `${cli} ${action} --json ${shellQuote(json)}`,
+      true,
+    );
+    timings.push(`${action} ${Math.round(performance.now() - begun)} ms`);
+    return done;
+  };
   let action = scenario.action;
   let json = scenario.json;
   if (scenario.project !== undefined) {
@@ -392,7 +401,7 @@ async function playApp(scenario, driver) {
   }
   const done = await run(action, json);
   const body = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`;
-  return `App CLI ${action} exit ${done.status}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
+  return `App CLI ${action} exit ${done.status}\n\nTimings: ${timings.join(", ")}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
 }
 
 const CONTROL_NOTE = /Run `(.+? control) --help`/;
@@ -403,12 +412,14 @@ async function playControl(scenario, driver) {
   if (!cli) {
     return "Control CLI note missing.";
   }
+  const begun = performance.now();
   const done = await driver.shellEdit(
     `${cli} ${scenario.action} --json ${shellQuote(scenario.json)}`,
     true,
   );
+  const ms = Math.round(performance.now() - begun);
   const body = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`;
-  return `Control CLI ${scenario.action} exit ${done.status}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
+  return `Control CLI ${scenario.action} exit ${done.status}\n\nTimings: ${scenario.action} ${ms} ms\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
 }
 
 export function editFile(path) {
