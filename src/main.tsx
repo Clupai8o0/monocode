@@ -61,7 +61,10 @@ function dismissBootSplash() {
   const splash = document.getElementById("boot-splash");
   if (!splash || splash.dataset.dismissed === "1") return;
   splash.dataset.dismissed = "1";
+  let faded = false;
   const fade = () => {
+    if (faded) return;
+    faded = true;
     activateWindowAppearance();
     splash.classList.add("boot-splash-out");
     window.setTimeout(() => {
@@ -78,6 +81,9 @@ function dismissBootSplash() {
   requestAnimationFrame(() => {
     requestAnimationFrame(fade);
   });
+  // No frames run while the display sleeps or the window is hidden, so the
+  // splash would stay and the app would never count as ready.
+  window.setTimeout(fade, 1000);
 }
 
 function BootGate({ children }: { children: React.ReactNode }) {

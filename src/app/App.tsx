@@ -806,12 +806,14 @@ import {
   OPEN_REMOTE_PROJECT_EVENT,
   REMOTE_HISTORY_UPDATED,
   cachedRemoteSessionSummary,
+  refreshRemoteMachines,
   rememberRemotePendingWorktree,
   rememberRemoteSession,
   remotePendingWorktree,
   remoteTabCwd,
   remoteSessionFor,
 } from "../features/connections/model/connections";
+import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1304,6 +1306,14 @@ function Workspace({
   // What the overview's Changes tab was last asked to show.
   const [monoChangesRequest, setMonoChangesRequest] =
     useState<MonoChangesRequest>({});
+  useEffect(() => {
+    // The engine registers "This Mac · background" a few seconds after launch;
+    // a machine list read before that must be read again.
+    const listening = listen(LOCAL_ENGINE_STATUS_EVENT, refreshRemoteMachines);
+    return () => {
+      void listening.then((unlisten) => unlisten());
+    };
+  }, []);
   useEffect(() => {
     const listening = listen<string>(
       ARTIFACT_DELETED_EVENT,

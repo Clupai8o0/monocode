@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::remote::{self, RemoteConnections, StoredMachine};
 use boot::{boot_or_reuse, pair_once, stop_engine, EnginePaths};
@@ -26,6 +26,9 @@ mod tests;
 
 pub const LOCAL_ENGINE_MACHINE_ID: &str = "local-engine";
 pub const LOCAL_ENGINE_MACHINE_NAME: &str = "This Mac · background";
+/// Sent to the window when a start or restart settles, so a machine list read
+/// before the engine registered itself is read again.
+pub const LOCAL_ENGINE_STATUS_EVENT: &str = "monocode:local-engine-status";
 const PAIR_DEVICE_NAME: &str = "MonoCode app";
 const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
@@ -214,7 +217,11 @@ fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEn
             host.set_status(LocalEngineStatus::failed(error), &format!("{trigger} failed"))
         }
     }
-    host.current_status()
+    let status = host.current_status();
+    if let Err(error) = app.emit(LOCAL_ENGINE_STATUS_EVENT, &status) {
+        eprintln!("[local-engine] could not tell the window the engine state: {error}");
+    }
+    status
 }
 
 pub fn start_background(app: &AppHandle) {

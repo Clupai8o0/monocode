@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export const LOCAL_ENGINE_MACHINE_ID = "local-engine";
+/** Sent by the app when the background engine settles after a start or
+ *  restart (must match `LOCAL_ENGINE_STATUS_EVENT` in local_engine.rs). */
+export const LOCAL_ENGINE_STATUS_EVENT = "monocode:local-engine-status";
 
 export const LOCAL_ENGINE_STATES = [
   "off",
