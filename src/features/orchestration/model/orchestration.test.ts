@@ -249,6 +249,66 @@ describe("local orchestration", () => {
     expect(f.tasks()[0].result).not.toContain("late");
   });
 
+  it("cancelling during verify stops the check and no late result lands", async () => {
+    const f = setup();
+    let finish!: () => void;
+    let signal!: AbortSignal;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:test", name: "Review" }] },
+    ];
+    f.host.verifyCommand = () => "npm test";
+    f.host.runVerify = async (_run, _task, _command, abort) => {
+      signal = abort;
+      await pending;
+      return { exitCode: 0, output: "late pass", timedOut: false, ms: 1 };
+    };
+    f.host.taskDiff = async () => ({ diff: "+a", files: ["a"] });
+    f.host.runReview = vi.fn(async () => "late review");
+    await f.start(["codex", "claude"]);
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    const task = f.tasks()[0];
+    f.completions.get(task.sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.manager.run("lead")!.dispatches!.at(-1)!.stage).toBe("verifying"));
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    expect(signal.aborted).toBe(false);
+    await f.call("cancel", { taskId: task.id });
+    expect(signal.aborted).toBe(true);
+    expect(f.tasks()[0].status).toBe("cancelled");
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const got = await f.call("get", { taskId: task.id }) as typeof task;
+    expect(got.status).toBe("cancelled");
+    expect(got.verify).not.toMatchObject({ passed: true });
+    expect(f.host.runReview).not.toHaveBeenCalled();
+  });
+
+  it("a reload while reviewing marks the task interrupted, not completed", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:test", name: "Review" }] },
+    ];
+    f.host.taskDiff = async () => ({ diff: "+a", files: ["a"] });
+    f.host.runReview = vi.fn(() => new Promise<string>(() => {}));
+    await f.start(["codex", "claude"]);
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.manager.run("lead")!.dispatches!.at(-1)!.stage).toBe("reviewing"));
+    await vi.waitFor(() => expect(f.saved.get("lead")!.dispatches!.at(-1)!.stage).toBe("reviewing"));
+    expect(f.saved.get("lead")!.tasks[0].status).toBe("running");
+    const reloaded = new Orchestrator(f.store);
+    reloaded.bind(f.host);
+    await reloaded.hydrate("lead");
+    const run = reloaded.run("lead")!;
+    expect(run.tasks[0].status).toBe("interrupted");
+    expect(run.status).toBe("paused");
+    expect(run.tasks[0].review).toBeUndefined();
+  });
+
   it.each(["verifying", "reviewing"] as const)("reloads %s as an interrupted turn", async (stage) => {
     const f = setup();
     await f.start();
