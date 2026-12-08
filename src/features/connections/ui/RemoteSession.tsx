@@ -61,6 +61,13 @@ import {
   type RemoteProvider,
 } from "../model/protocol";
 
+
+/** The request never reached the host, or its answer never came back. */
+function isTransportFailure(message: string) {
+  return message.startsWith("Machine is unreachable") ||
+    message.startsWith("The host request did not complete");
+}
+
 export type RemoteSessionOverrides = Partial<SessionPaneProps> & {
   remoteSession: boolean;
   remoteFeatures: { attachments: boolean; plan: boolean; draft: boolean };
@@ -430,11 +437,7 @@ function ConnectedRemoteSession({
         console.warn("[monocode] remote session read failed", message);
         // A transport failure is the link's to judge; anything else (identity,
         // wrong project, a host error) is shown as it is.
-        if (
-          message.startsWith("Machine is unreachable") ||
-          message.startsWith("The host request did not complete")
-        )
-          link.wake("session read failed");
+        if (isTransportFailure(message)) link.wake("session read failed");
         else setLoadError(message);
       } finally {
         loading = false;
@@ -687,7 +690,11 @@ function ConnectedRemoteSession({
           ),
         );
       }
-      setError(message.replace(/^Error: /, ""));
+      const shown = message.replace(/^Error: /, "");
+      // The machine dropped out: the link finds out when it is back, the
+      // offline notice says so, and the command goes again then.
+      if (isTransportFailure(shown)) machineLink(machine.id).wake("send failed");
+      else setError(shown);
       return undefined;
     } finally {
       sendingRef.current = false;

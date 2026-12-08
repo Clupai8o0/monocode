@@ -1064,6 +1064,38 @@ it.each([false, true])("retries a lost create response without duplicating the f
   expect(transcriptItems("Keep this first message")).toHaveLength(1);
 });
 
+it("sends a message written while the machine is offline exactly once when it is back", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let offline = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (offline && command === "remote_request")
+      throw new Error("Machine is unreachable. Check the host and SSH tunnel, then reconnect.");
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  expect(commands.map((command) => command.type)).toEqual(["create", "send"]);
+
+  offline = true;
+  await send("Written offline");
+  await vi.waitFor(() => expect(container.textContent).toContain("is offline"), { timeout: 4_000 });
+  expect(container.textContent).toContain("Your message will send when it’s back.");
+  expect(commands.filter((command) => command.type === "send")).toHaveLength(1);
+
+  offline = false;
+  await vi.waitFor(
+    () => expect(commands.filter((command) => command.type === "send")).toHaveLength(2),
+    { timeout: 4_000 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await settle();
+  const sends = commands.filter((command) => command.type === "send");
+  expect(sends).toHaveLength(2);
+  expect(sends[1]).toMatchObject({ text: "Written offline", sessionId: "host-session" });
+  expect(transcriptItems("Written offline")).toHaveLength(1);
+  expect(container.textContent).not.toContain("is offline");
+}, 12_000);
+
 it("ignores a late create response after its tab has switched conversations", async () => {
   await render();
   let release!: () => void;
