@@ -938,5 +938,28 @@ if [ "$1" = "sessions.list" ]; then echo '{"ok":true,"result":{"sessions":[{"id"
       await a.wait(() => a.ends().length === 1);
       expect(a.text()).not.toContain("App CLI");
     });
+
+    it("control runs the lead's control CLI from the orchestration note", async () => {
+      const app = await fakeCli();
+      const control = app.replace(/ app$/, " control");
+      const a = await launch(provider, { env });
+      // A worker prompt with its own token is written with JSON escapes so the
+      // lead's token still ends at the first "]]".
+      await a.start(
+        `[[fake:control action=delegate json='{"title":"t","prompt":"\\u005b\\u005bfake:long\\u005d\\u005d"}']]\n\n<monocode_orchestration>\nCoordinate using ${control}. Run \`${control} --help\` before your first command.`,
+      );
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain("Control CLI delegate exit 0");
+      expect(a.text()).toContain(
+        `args:control delegate --json {"title":"t","prompt":"\\u005b\\u005bfake:long\\u005d\\u005d"}`,
+      );
+    });
+
+    it("control replies when the orchestration note is missing", async () => {
+      const a = await launch(provider, { env });
+      await a.start("[[fake:control action=list]]");
+      await a.wait(() => a.ends().length === 1);
+      expect(a.text()).toContain("Control CLI note missing.");
+    });
   },
 );

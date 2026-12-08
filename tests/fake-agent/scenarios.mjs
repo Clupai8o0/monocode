@@ -55,6 +55,7 @@ const names = new Set([
   "late",
   "recall",
   "app",
+  "control",
 ]);
 const token = /\[\[fake:([\s\S]*?)\]\]/;
 const started = performance.now();
@@ -95,7 +96,7 @@ export function abortable(promise, signal) {
 // Title and branch-name prompts quote the user's message and say "Do not call
 // tools." A real agent obeys, so file-writing scenarios must not run there:
 // they would change the worktree before the turn's before snapshot.
-const WRITING = new Set(["edit", "shell-write", "shell-rm", "app"]);
+const WRITING = new Set(["edit", "shell-write", "shell-rm", "app", "control"]);
 const NO_TOOLS = "Do not call tools.";
 
 export function scenarioFor(text = "") {
@@ -394,6 +395,22 @@ async function playApp(scenario, driver) {
   return `App CLI ${action} exit ${done.status}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
 }
 
+const CONTROL_NOTE = /Run `(.+? control) --help`/;
+
+/** A lead's orchestration call: control ACTION --json JSON, like the app CLI. */
+async function playControl(scenario, driver) {
+  const cli = driver.prompt.match(CONTROL_NOTE)?.[1];
+  if (!cli) {
+    return "Control CLI note missing.";
+  }
+  const done = await driver.shellEdit(
+    `${cli} ${scenario.action} --json ${shellQuote(scenario.json)}`,
+    true,
+  );
+  const body = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`;
+  return `Control CLI ${scenario.action} exit ${done.status}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
+}
+
 export function editFile(path) {
   // This is the only scenario that writes outside the transcript/log store.
   const file = resolve(process.cwd(), path);
@@ -459,6 +476,8 @@ export async function play(scenario, driver) {
     await driver.say(`Ran shell on ${path}. ${driver.describe()}\n`);
   } else if (name === "app") {
     await driver.say(`${await playApp(scenario, driver)}\n`);
+  } else if (name === "control") {
+    await driver.say(`${await playControl(scenario, driver)}\n`);
   } else if (name === "approval") {
     const allowed =
       (!scenario.askAlways && driver.fullAccess()) ||
