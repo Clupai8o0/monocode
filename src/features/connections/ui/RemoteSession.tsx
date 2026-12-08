@@ -391,6 +391,10 @@ function ConnectedRemoteSession({
     let described = false;
     let loading = false;
     let again = false;
+    // A host error (not the network) is retried with backoff, so a session
+    // whose read keeps failing neither loops nor stays stale for good.
+    let failures = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
       // Hidden tabs read nothing; the effect runs again when shown.
       if (!visible && snapshotRef.current?.session.id === sessionId) return;
@@ -430,6 +434,7 @@ function ConnectedRemoteSession({
           if (next && next.projectId !== project.projectId)
             throw new Error("This session belongs to a different host project");
           setLoadError("");
+          failures = 0;
           if (next && sessionId) {
             rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
             link.setKnown(sessionId, next.revision);
@@ -443,18 +448,31 @@ function ConnectedRemoteSession({
         const message = String(reason).replace(/^Error: /, "");
         console.warn("[monocode] remote session read failed", message);
         // A transport failure is the link's to judge; anything else (identity,
-        // wrong project, a host error) is shown as it is, and not retried in
-        // a loop every watch (Grok review).
-        if (isTransportFailure(message)) {
-          // The link counted this revision as seen; it was not. Watch from the
-          // revision the tab really has, so the change is reported again.
+        // wrong project, a host error) is shown, then read again with backoff
+        // rather than on every watch (Grok and Codex reviews).
+        // The link counted this revision as seen; it was not. Watch from the
+        // revision the tab really has, so the change is reported again.
+        const rewind = () => {
           if (sessionId)
             link.setKnown(
               sessionId,
               snapshotRef.current?.session.id === sessionId ? snapshotRef.current.revision : -2,
             );
+        };
+        if (isTransportFailure(message)) {
+          rewind();
           link.wake("session read failed");
-        } else setLoadError(message);
+        } else {
+          setLoadError(message);
+          const delay = Math.min(60_000, 2_000 * 2 ** failures);
+          failures += 1;
+          clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            if (stale()) return;
+            rewind();
+            void load();
+          }, delay);
+        }
       } finally {
         loading = false;
       }
@@ -494,6 +512,7 @@ function ConnectedRemoteSession({
     void load();
     return () => {
       disposed = true;
+      clearTimeout(retryTimer);
       untrack();
       unstate();
       release();

@@ -1117,6 +1117,47 @@ it("sends a message written while the machine is offline exactly once when it is
   expect(container.textContent).not.toContain("is offline");
 }, 12_000);
 
+it("reads a session again after a host read error instead of staying stale", async () => {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let failReads = 0;
+  // A host with sessions.watch: changes are reported once, never polled.
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as
+      | { method?: string; params?: { known?: Record<string, number> } }
+      | undefined;
+    if (request?.method === "environment.describe") {
+      const described = (await original(command, input)) as { capabilities: string[] };
+      return { ...described, capabilities: [...described.capabilities, "sessions.watch"] };
+    }
+    if (request?.method === "sessions.watch") {
+      const known = request.params?.known ?? {};
+      const changed = host && known[host.session.id] !== undefined && known[host.session.id] !== host.revision
+        ? [{ id: host.session.id, revision: host.revision }]
+        : [];
+      if (!changed.length) await new Promise((resolve) => setTimeout(resolve, 50));
+      return { bootId: "boot", listRevision: 1, changed, timedOut: !changed.length };
+    }
+    if (failReads > 0 && request?.method === "sessions.sync") {
+      failReads -= 1;
+      throw new Error("Session transfer expired");
+    }
+    return original(command, input);
+  });
+  await render();
+  await send("First");
+  failReads = 1;
+  host = {
+    ...host!,
+    revision: host!.revision + 1,
+    session: {
+      ...host!.session,
+      blocks: [...host!.session.blocks, { id: "later", role: "assistant", text: "Arrived later" }],
+    },
+  };
+  await vi.waitFor(() => expect(failReads).toBe(0), { timeout: 6_000 });
+  await vi.waitFor(() => expect(container.textContent).toContain("Arrived later"), { timeout: 6_000 });
+}, 15_000);
+
 it("sends again once when a send was lost but the machine stayed reachable", async () => {
   const original = vi.mocked(invoke).getMockImplementation()!;
   let dropNext = false;
