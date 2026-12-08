@@ -173,6 +173,36 @@ describe("runSmokeScript", () => {
     expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 0 });
   });
 
+  it("keeps the steps before a reload when the app is not ready after it", async () => {
+    session.setItem(SMOKE_SEEDED_KEY, "1");
+    const config = {
+      launchedAtMs: 1000,
+      script: {
+        name: "reload-stuck",
+        steps: [
+          { do: "mark", name: "before" },
+          { do: "reload" },
+          { do: "quit" },
+        ],
+      },
+    };
+    await runSmokeScript(config, deps({ uiReadyAt: async () => 2000 }));
+    await runSmokeScript(config, deps({ uiReadyAt: async () => null }));
+    const payload = invoke.mock.calls.find(
+      ([cmd]) => cmd === "smoke_write",
+    )?.[1]?.contents as string;
+    const result = JSON.parse(payload);
+    expect(result.ok).toBe(false);
+    expect(result.marks).toMatchObject({ before: expect.any(Number) });
+    expect(result.steps.at(-1)).toMatchObject({
+      i: 1,
+      do: "reload",
+      ok: false,
+      error: "the app never signalled monocode:ui-ready",
+    });
+    expect(invoke).toHaveBeenCalledWith("smoke_exit", { code: 1 });
+  });
+
   it("writes a failed result and exits when the script is invalid", async () => {
     await runSmokeScript(
       { launchedAtMs: 1, script: { name: "bad", steps: [{ do: "typo" }] } },

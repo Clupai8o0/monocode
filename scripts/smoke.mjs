@@ -129,6 +129,9 @@ async function main() {
   await writeFile(appScript, JSON.stringify(script, null, 2));
 
   if (!noBuild) {
+    // Debug builds start the background engine from build/host, which
+    // `tauri build` does not rebuild; without this a smoke runs a stale engine.
+    await run("npm", ["run", "host:build"], { cwd: repoRoot });
     await run(
       "npx",
       [

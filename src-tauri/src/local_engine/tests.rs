@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -6,7 +7,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::boot::{boot_or_reuse, stop_engine, EnginePaths};
-use super::ops::{CommandOutput, DescribeCheck, EngineOps, SystemEngineOps};
+use super::ops::{smoke_engine_path, CommandOutput, DescribeCheck, EngineOps, SystemEngineOps};
 use super::state::{
     app_engine_path, credential_path, decide_reuse, is_disabled_by_env, parse_node_version,
     read_json, resolve_host_script, running_path, upsert_local_engine_machine, write_private_json,
@@ -485,4 +486,22 @@ fn exit_fallback_signals_only_the_host_bundle() {
     let status = host.wait().unwrap();
     assert!(!status.success());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn smoke_engine_path_puts_the_runner_path_first() {
+    let joined = |parts: &[&str]| std::env::join_paths(parts).unwrap();
+    let path = smoke_engine_path(
+        Some(joined(&["/fake/bin", "/usr/bin"])),
+        joined(&["/opt/homebrew/bin", "/usr/bin"]),
+    )
+    .unwrap();
+    let parts: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    assert_eq!(parts[0], PathBuf::from("/fake/bin"));
+    assert_eq!(parts[2], PathBuf::from("/opt/homebrew/bin"));
+    assert_eq!(smoke_engine_path(None, joined(&["/usr/bin"])), None);
+    assert_eq!(
+        smoke_engine_path(Some(OsString::new()), joined(&["/usr/bin"])),
+        None
+    );
 }

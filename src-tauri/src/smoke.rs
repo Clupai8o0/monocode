@@ -256,6 +256,9 @@ pub fn smoke_exit(
 ) -> Result<(), String> {
     state.active()?;
     finish_exit(code, || {
+        // process::exit skips RunEvent::Exit, so stop the background engine
+        // here too; otherwise every smoke run leaves one running.
+        crate::local_engine::shutdown(&app);
         app.state::<crate::remote::RemoteConnections>().shutdown();
         crate::reap_harness_children(&app);
         app.cleanup_before_exit();

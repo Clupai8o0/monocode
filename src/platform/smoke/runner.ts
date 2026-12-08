@@ -107,12 +107,14 @@ async function failBeforeSteps(
   name: string,
   launchedAtMs: number,
   error: unknown,
+  /** Set after a `reload`: the steps before it stay in the result. */
+  resume?: SmokeResume,
 ): Promise<void> {
-  const tracker = createSmokeResult(name, launchedAtMs);
+  const tracker = createSmokeResult(name, launchedAtMs, resume?.result);
   tracker.setOk(false);
   tracker.addStep({
-    i: -1,
-    do: "start",
+    i: resume ? resume.next - 1 : -1,
+    do: resume ? "reload" : "start",
     ok: false,
     ms: 0,
     error: error instanceof Error ? error.message : String(error),
@@ -152,6 +154,7 @@ export async function runSmokeScript(
         script.name,
         config.launchedAtMs,
         new Error("the app never signalled monocode:ui-ready"),
+        resume ?? undefined,
       );
       return;
     }

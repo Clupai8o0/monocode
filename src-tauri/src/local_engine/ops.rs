@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -74,6 +75,14 @@ impl EngineOps for SystemEngineOps {
     ) -> Result<CommandOutput, String> {
         let mut cmd = Command::new(node);
         crate::harness::apply_gui_env(&mut cmd);
+        if std::env::var_os("MONOCODE_SMOKE").is_some() {
+            if let Some(path) = smoke_engine_path(
+                std::env::var_os("PATH"),
+                crate::harness::gui_search_path().into(),
+            ) {
+                cmd.env("PATH", path);
+            }
+        }
         cmd.args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -171,6 +180,17 @@ impl EngineOps for SystemEngineOps {
             terminate_host_pid(pid);
         }
     }
+}
+
+/// A smoke run hands the app a PATH with its fake agents first. The engine
+/// normally searches the login shell's PATH first, which finds the real CLIs
+/// and would run real, billed turns, so in a smoke run the inherited PATH leads.
+pub(super) fn smoke_engine_path(inherited: Option<OsString>, gui: OsString) -> Option<OsString> {
+    let inherited = inherited.filter(|path| !path.is_empty())?;
+    let parts: Vec<PathBuf> = std::env::split_paths(&inherited)
+        .chain(std::env::split_paths(&gui))
+        .collect();
+    std::env::join_paths(parts).ok()
 }
 
 fn spawn_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
