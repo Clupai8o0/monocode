@@ -35,6 +35,10 @@ pub(super) trait EngineOps: Send + Sync {
     fn is_pid_alive(&self, pid: u32) -> bool;
     fn free_loopback_port(&self) -> Result<u16, String>;
     fn check_describe(&self, port: u16, token: &str) -> DescribeCheck;
+    /// SIGTERMs every host `serve` still running for `data_dir`, including
+    /// one that came up after its `start` call gave up, before running.json
+    /// named it.
+    fn stop_strays(&self, data_dir: &Path);
 }
 
 pub(super) struct SystemEngineOps;
@@ -149,6 +153,12 @@ impl EngineOps for SystemEngineOps {
             Err(failure) => DescribeCheck::Rejected(failure.message),
         }
     }
+
+    fn stop_strays(&self, data_dir: &Path) {
+        for pid in host_serve_pids(data_dir) {
+            terminate_host_pid(pid);
+        }
+    }
 }
 
 fn spawn_pipe_reader(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<String> {
@@ -211,6 +221,50 @@ fn system_pid_alive(pid: u32) -> bool {
     }
 }
 
+/// PIDs of host `serve` processes started for exactly `data_dir`, from the
+/// process list. Windows: none (the engine there is not started yet).
+pub(super) fn host_serve_pids(data_dir: &Path) -> Vec<u32> {
+    #[cfg(unix)]
+    {
+        let Ok(output) = std::process::Command::new("/bin/ps")
+            .args(["-axww", "-o", "pid=,command="])
+            .output()
+        else {
+            return Vec::new();
+        };
+        serve_pids_in(&String::from_utf8_lossy(&output.stdout), data_dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = data_dir;
+        Vec::new()
+    }
+}
+
+/// Parses `ps -o pid=,command=` output. A line counts only when it runs the
+/// host bundle's `serve` with `--data-dir` equal to `data_dir` (not a longer
+/// path that starts with it).
+pub(super) fn serve_pids_in(listing: &str, data_dir: &Path) -> Vec<u32> {
+    let flag = format!("--data-dir {}", data_dir.to_string_lossy());
+    listing
+        .lines()
+        .filter_map(|line| {
+            let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
+            let command = command.trim_start();
+            let at = command.find(&flag)?;
+            let rest = &command[at + flag.len()..];
+            if !(rest.is_empty() || rest.starts_with(' ')) {
+                return None;
+            }
+            if !command.contains("monocode-host") || !command.contains(" serve ") {
+                return None;
+            }
+            let pid: u32 = pid.parse().ok()?;
+            (pid != 0 && pid != std::process::id()).then_some(pid)
+        })
+        .collect()
+}
+
 /// Sends SIGTERM to `pid` when its command line runs the host bundle.
 /// Returns whether a signal was sent. Windows: no-op (the engine there is
 /// not started yet).
@@ -221,7 +275,7 @@ pub(super) fn terminate_host_pid(pid: u32) -> bool {
             return false;
         }
         let Ok(output) = std::process::Command::new("/bin/ps")
-            .args(["-o", "command=", "-p", &pid.to_string()])
+            .args(["-ww", "-o", "command=", "-p", &pid.to_string()])
             .output()
         else {
             return false;

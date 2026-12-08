@@ -54,6 +54,8 @@ struct FakeEngineOps {
     issued_tokens: Mutex<Vec<String>>,
     accepted_tokens: Mutex<HashSet<String>>,
     calls: Mutex<Vec<Vec<String>>>,
+    fail_start: Mutex<bool>,
+    stray_stops: Mutex<Vec<PathBuf>>,
 }
 
 impl FakeEngineOps {
@@ -67,6 +69,8 @@ impl FakeEngineOps {
             issued_tokens: Mutex::new(Vec::new()),
             accepted_tokens: Mutex::new(HashSet::new()),
             calls: Mutex::new(Vec::new()),
+            fail_start: Mutex::new(false),
+            stray_stops: Mutex::new(Vec::new()),
         }
     }
 
@@ -115,6 +119,9 @@ impl EngineOps for FakeEngineOps {
                 stdout: "Host is stopped\n".into(),
                 stderr: String::new(),
             }),
+            "start" if *self.fail_start.lock().unwrap() => {
+                Err("Timed out after 20s".into())
+            }
             "start" => {
                 let port_idx = args.iter().position(|a| a == "--port").unwrap();
                 let dir_idx = args.iter().position(|a| a == "--data-dir").unwrap();
@@ -169,6 +176,10 @@ impl EngineOps for FakeEngineOps {
         let out = *p;
         *p += 1;
         Ok(out)
+    }
+
+    fn stop_strays(&self, data_dir: &Path) {
+        self.stray_stops.lock().unwrap().push(data_dir.to_path_buf());
     }
 
     fn check_describe(&self, _port: u16, token: &str) -> DescribeCheck {
@@ -325,6 +336,31 @@ fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
 }
 
 #[test]
+fn failed_start_stops_an_engine_that_comes_up_late() {
+    let fixture = TempFixture::new();
+    let paths = fixture.paths(b"export const host = 1;\n");
+    let store_lock = Mutex::new(());
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    *ops.fail_start.lock().unwrap() = true;
+    assert!(boot_or_reuse(&ops, &paths, &store_lock, None, false).is_err());
+    assert_eq!(*ops.stray_stops.lock().unwrap(), vec![paths.data_dir.clone()]);
+}
+
+#[test]
+fn stray_engine_scan_matches_only_this_data_dir() {
+    let dir = Path::new("/Users/a/Library/Application Support/app/engine");
+    let listing = format!(
+        "  101 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d} --port 5100\n\
+           102 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d}2 --port 5101\n\
+           103 /usr/bin/node /x/monocode-host.mjs start --data-dir {d} --port 5102\n\
+           104 /usr/bin/node /x/other.mjs serve --data-dir {d} --port 5103\n\
+           105 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d}\n",
+        d = dir.display()
+    );
+    assert_eq!(super::ops::serve_pids_in(&listing, dir), vec![101, 105]);
+}
+
+#[test]
 fn off_switch_recognizes_zero_only() {
     assert!(is_disabled_by_env(Some("0")));
     assert!(is_disabled_by_env(Some(" 0 ")));
@@ -399,6 +435,15 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
     assert!(reused.reused);
     assert_eq!(reused.port, outcome.port);
 
+    // The exit sweep finds the real engine by its command line.
+    #[cfg(unix)]
+    {
+        let running: super::state::HostRunning =
+            serde_json::from_slice(&std::fs::read(running_path(&paths.data_dir)).unwrap())
+                .unwrap();
+        assert_eq!(super::ops::host_serve_pids(&paths.data_dir), vec![running.pid]);
+    }
+
     stop_engine(
         &ops,
         &outcome.node_path,
@@ -410,6 +455,8 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
     .unwrap();
     guard.node = None;
     assert!(!running_path(&paths.data_dir).exists());
+    #[cfg(unix)]
+    assert!(super::ops::host_serve_pids(&paths.data_dir).is_empty());
 }
 
 #[cfg(unix)]

@@ -284,6 +284,7 @@ pub fn shutdown(app: &AppHandle) {
             EngineState::Starting | EngineState::Running
         )
     {
+        SystemEngineOps.stop_strays(&data_dir);
         host.set_status(LocalEngineStatus::off(), "app exit (already stopped)");
         return;
     }
@@ -330,9 +331,12 @@ pub fn shutdown(app: &AppHandle) {
             let _ = tx.send(result);
         });
     let outcome = rx.recv_timeout(EXIT_WAIT);
+    // Whatever stop reported, nothing for this data dir outlives the app:
+    // the recorded engine, or one whose start gave up before recording it.
     if !matches!(outcome, Ok(Ok(()))) {
         terminate_recorded_engine(&data_dir);
     }
+    SystemEngineOps.stop_strays(&data_dir);
     match outcome {
         Ok(Ok(())) => host.set_status(LocalEngineStatus::off(), "app exit"),
         Ok(Err(err)) => host.set_status(

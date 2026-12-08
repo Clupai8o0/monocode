@@ -263,12 +263,21 @@ pub(super) fn boot_or_reuse(
         "--operator-policy".into(),
         paths.operator_policy_path.to_string_lossy().into_owned(),
     ];
-    let start_out = ops.run_node(&node_path, &start_args, CLI_TIMEOUT)?;
-    if !start_out.success {
-        return Err(format!(
-            "Local engine failed to start: {}",
-            command_error(&start_out)
-        ));
+    // A start that fails or times out may still leave its detached engine
+    // coming up; stop it now rather than let it run unrecorded.
+    match ops.run_node(&node_path, &start_args, CLI_TIMEOUT) {
+        Ok(out) if out.success => {}
+        Ok(out) => {
+            ops.stop_strays(&paths.data_dir);
+            return Err(format!(
+                "Local engine failed to start: {}",
+                command_error(&out)
+            ));
+        }
+        Err(err) => {
+            ops.stop_strays(&paths.data_dir);
+            return Err(err);
+        }
     }
     write_private_json(
         &app_engine_path(&paths.data_dir),
