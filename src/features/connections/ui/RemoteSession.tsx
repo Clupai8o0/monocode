@@ -443,16 +443,18 @@ function ConnectedRemoteSession({
         const message = String(reason).replace(/^Error: /, "");
         console.warn("[monocode] remote session read failed", message);
         // A transport failure is the link's to judge; anything else (identity,
-        // wrong project, a host error) is shown as it is.
-        // The link counted this revision as seen; it was not. Watch from the
-        // revision the tab really has, so the change is reported again.
-        if (sessionId)
-          link.setKnown(
-            sessionId,
-            snapshotRef.current?.session.id === sessionId ? snapshotRef.current.revision : -2,
-          );
-        if (isTransportFailure(message)) link.wake("session read failed");
-        else setLoadError(message);
+        // wrong project, a host error) is shown as it is, and not retried in
+        // a loop every watch (Grok review).
+        if (isTransportFailure(message)) {
+          // The link counted this revision as seen; it was not. Watch from the
+          // revision the tab really has, so the change is reported again.
+          if (sessionId)
+            link.setKnown(
+              sessionId,
+              snapshotRef.current?.session.id === sessionId ? snapshotRef.current.revision : -2,
+            );
+          link.wake("session read failed");
+        } else setLoadError(message);
       } finally {
         loading = false;
       }
