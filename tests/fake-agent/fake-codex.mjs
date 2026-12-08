@@ -84,6 +84,18 @@ const emit = createWire(async (frame) => {
     });
     return;
   }
+  // Model discovery: one signed-in account and the one fake model.
+  if (frame.method === "account/read") {
+    respond({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
+    return;
+  }
+  if (frame.method === "model/list") {
+    respond({
+      data: [{ model: defaultModel, displayName: "Fake Codex", isDefault: true }],
+      nextCursor: null,
+    });
+    return;
+  }
   if (frame.method === "thread/start" || frame.method === "thread/resume") {
     const resume = frame.method === "thread/resume";
     if (resume && threads.get(params.threadId)?.active) {

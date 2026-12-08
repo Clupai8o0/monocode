@@ -28,6 +28,7 @@ import {
   mapCodexNotification,
   toCodexApprovalDecision,
 } from "../../src/integrations/harness/providers/codex/codexProtocol";
+import { parseCodexModelList } from "../../src/integrations/harness/providers/codex/codexCatalog";
 import {
   codexQuestionResponse,
   codexQuestions,
@@ -667,6 +668,16 @@ it("Codex marks an interrupted tool item failed, not completed", async () => {
       f.params.item.type === "commandExecution",
   );
   expect(done.params.item.status).toBe("failed");
+});
+
+it("Codex lists its one model for catalog discovery", async () => {
+  const a = await launch("codex");
+  const account = await a.rpc("account/read", {});
+  expect(account.result).toMatchObject({ account: { type: "chatgpt" } });
+  const listed = await a.rpc("model/list", {});
+  expect(parseCodexModelList(listed.result.data)).toEqual([
+    { id: "codex:fake-codex", harness: "codex", name: "Fake Codex", nativeId: "fake-codex" },
+  ]);
 });
 
 it("Codex answers an interrupt even while initialization is delayed", async () => {

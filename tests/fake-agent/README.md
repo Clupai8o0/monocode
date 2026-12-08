@@ -140,6 +140,9 @@ and its real-frame tests; they do not claim complete CLI implementations.
 - Transcript storage and counting terminal failed/interrupted turns are local
   fixture conventions, not the real CLIs' on-disk formats. Text and usage are
   deterministic; generated session IDs, log times, and filesystem paths vary.
+- Codex `account/read` always reports a signed-in account, and `model/list`
+  returns one page with the launch model (`fake-codex` by default), so the app's
+  model discovery finds Codex without any real login.
 - Codex steer acknowledgement is a scripted text response within the same turn;
   it does not change an in-flight tool or release a pending approval/question.
 - A background shell's completion delay starts after the foreground result,
