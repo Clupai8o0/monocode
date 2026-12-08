@@ -127,7 +127,32 @@ export type HostSession = {
   autoWorktreeBranch?: string;
   /** Host-only: the revision at which each block last changed. */
   blockRevisions?: Record<string, number>;
+  /** Slot 7: the named host account this session runs on; missing = default login. */
+  accountId?: string;
+  /** Slot 7: set once the session is retired by a move; sends are refused after it. */
+  movedTo?: SessionMove;
 };
+
+/** Where a session's work went after a move (a handoff, not a copy). */
+export type SessionMove = {
+  /** Display name of the machine, e.g. "Vivobook" or "This Mac". */
+  machine: string;
+  /** Remote machine id, or "local" for the Mac. */
+  machineId: string;
+  sessionId: string;
+  branch?: string;
+  at: number;
+};
+
+/** A named login on the host, set up with `monocode-host accounts add`. */
+export type HostAccount = {
+  id: string;
+  provider: "claude" | "codex";
+  label: string;
+};
+export const HOST_ACCOUNT_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const movedMessage = (move: SessionMove) =>
+  `This session moved to ${move.machine}. Continue there.`;
 export type HostSessionSummary = Omit<
   HostSession,
   "session" | "blockRevisions"
@@ -221,6 +246,8 @@ export type HostCommand =
       model: string;
       modelSettings?: Record<string, string>;
       runtimeMode: RuntimeMode;
+      /** Slot 7: a named account on the host (`HostAccount.id`); omitted = the host's default login. */
+      accountId?: string;
     }
   | {
       type: "configure";
@@ -229,6 +256,15 @@ export type HostCommand =
       model: string;
       modelSettings: Record<string, string>;
       runtimeMode: RuntimeMode;
+      /** Slot 7: switch the session's account; applies from the next turn. */
+      accountId?: string;
+    }
+  | {
+      /** Slot 7: the work moved elsewhere; the session refuses sends from now on. */
+      type: "retire";
+      commandId: string;
+      sessionId: string;
+      movedTo: SessionMove;
     }
   | { type: "compact"; commandId: string; sessionId: string }
   | {
