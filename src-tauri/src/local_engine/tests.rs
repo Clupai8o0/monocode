@@ -348,16 +348,19 @@ fn failed_start_stops_an_engine_that_comes_up_late() {
 
 #[test]
 fn stray_engine_scan_matches_only_this_data_dir() {
+    use super::ops::host_command_pids_in;
     let dir = Path::new("/Users/a/Library/Application Support/app/engine");
     let listing = format!(
         "  101 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d} --port 5100\n\
            102 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d}2 --port 5101\n\
-           103 /usr/bin/node /x/monocode-host.mjs start --data-dir {d} --port 5102\n\
+           103 /usr/bin/node /x/monocode-host.mjs start --data-dir {d} --port 5102 --cli-path /a\n\
            104 /usr/bin/node /x/other.mjs serve --data-dir {d} --port 5103\n\
-           105 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d}\n",
+           105 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d} backup --port 5104\n\
+           106 /usr/bin/node /x/monocode-host.mjs serve --data-dir {d}\n",
         d = dir.display()
     );
-    assert_eq!(super::ops::serve_pids_in(&listing, dir), vec![101, 105]);
+    assert_eq!(host_command_pids_in(&listing, dir, "serve"), vec![101]);
+    assert_eq!(host_command_pids_in(&listing, dir, "start"), vec![103]);
 }
 
 #[test]
@@ -441,7 +444,10 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
         let running: super::state::HostRunning =
             serde_json::from_slice(&std::fs::read(running_path(&paths.data_dir)).unwrap())
                 .unwrap();
-        assert_eq!(super::ops::host_serve_pids(&paths.data_dir), vec![running.pid]);
+        assert_eq!(
+            super::ops::host_command_pids(&paths.data_dir, "serve"),
+            vec![running.pid]
+        );
     }
 
     stop_engine(
@@ -456,7 +462,7 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
     guard.node = None;
     assert!(!running_path(&paths.data_dir).exists());
     #[cfg(unix)]
-    assert!(super::ops::host_serve_pids(&paths.data_dir).is_empty());
+    assert!(super::ops::host_command_pids(&paths.data_dir, "serve").is_empty());
 }
 
 #[cfg(unix)]

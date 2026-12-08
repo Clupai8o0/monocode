@@ -155,7 +155,19 @@ impl EngineOps for SystemEngineOps {
     }
 
     fn stop_strays(&self, data_dir: &Path) {
-        for pid in host_serve_pids(data_dir) {
+        // A `start` still running could spawn its engine after the sweep, so
+        // stop it and let it exit first, then sweep the engines.
+        let starting = host_command_pids(data_dir, "start");
+        for &pid in &starting {
+            terminate_host_pid(pid);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while starting.iter().any(|&pid| self.is_pid_alive(pid))
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        for pid in host_command_pids(data_dir, "serve") {
             terminate_host_pid(pid);
         }
     }
@@ -221,9 +233,10 @@ fn system_pid_alive(pid: u32) -> bool {
     }
 }
 
-/// PIDs of host `serve` processes started for exactly `data_dir`, from the
-/// process list. Windows: none (the engine there is not started yet).
-pub(super) fn host_serve_pids(data_dir: &Path) -> Vec<u32> {
+/// PIDs of host bundle processes running `subcommand` (`start` or `serve`)
+/// for exactly `data_dir`, from the process list. Windows: none (the engine
+/// there is not started yet).
+pub(super) fn host_command_pids(data_dir: &Path, subcommand: &str) -> Vec<u32> {
     #[cfg(unix)]
     {
         let Ok(output) = std::process::Command::new("/bin/ps")
@@ -232,31 +245,26 @@ pub(super) fn host_serve_pids(data_dir: &Path) -> Vec<u32> {
         else {
             return Vec::new();
         };
-        serve_pids_in(&String::from_utf8_lossy(&output.stdout), data_dir)
+        host_command_pids_in(&String::from_utf8_lossy(&output.stdout), data_dir, subcommand)
     }
     #[cfg(not(unix))]
     {
-        let _ = data_dir;
+        let _ = (data_dir, subcommand);
         Vec::new()
     }
 }
 
-/// Parses `ps -o pid=,command=` output. A line counts only when it runs the
-/// host bundle's `serve` with `--data-dir` equal to `data_dir` (not a longer
-/// path that starts with it).
-pub(super) fn serve_pids_in(listing: &str, data_dir: &Path) -> Vec<u32> {
-    let flag = format!("--data-dir {}", data_dir.to_string_lossy());
+/// Parses `ps -o pid=,command=` output. `ps` joins argv with spaces, so a line
+/// counts only when it runs the host bundle with `<subcommand> --data-dir
+/// <data_dir> --port`, the order both the app and `start` use; a longer
+/// directory such as `<data_dir> backup` does not match.
+pub(super) fn host_command_pids_in(listing: &str, data_dir: &Path, subcommand: &str) -> Vec<u32> {
+    let needle = format!(" {subcommand} --data-dir {} --port ", data_dir.to_string_lossy());
     listing
         .lines()
         .filter_map(|line| {
             let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
-            let command = command.trim_start();
-            let at = command.find(&flag)?;
-            let rest = &command[at + flag.len()..];
-            if !(rest.is_empty() || rest.starts_with(' ')) {
-                return None;
-            }
-            if !command.contains("monocode-host") || !command.contains(" serve ") {
+            if !command.contains("monocode-host") || !command.contains(&needle) {
                 return None;
             }
             let pid: u32 = pid.parse().ok()?;
