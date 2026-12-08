@@ -75,7 +75,8 @@ impl EngineOps for SystemEngineOps {
     ) -> Result<CommandOutput, String> {
         let mut cmd = Command::new(node);
         crate::harness::apply_gui_env(&mut cmd);
-        if std::env::var_os("MONOCODE_SMOKE").is_some() {
+        // Smoke mode only exists in debug builds; a release build ignores it.
+        if cfg!(debug_assertions) && std::env::var_os("MONOCODE_SMOKE").is_some() {
             if let Some(path) = smoke_engine_path(
                 std::env::var_os("PATH"),
                 crate::harness::gui_search_path().into(),
