@@ -44,6 +44,7 @@ import {
 } from "../features/agent-app/model/agentApp";
 import {
   operatorProject,
+  operatorVerifyCommand,
   operatorReach,
   withCanonicalPaths,
   type OperatorPolicy,
@@ -12197,22 +12198,12 @@ function Workspace({
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),
       // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
-      verifyCommand: async (run) => {
-        const policy = await loadOperatorPolicy({ fresh: true });
-        const project = orchestrationProjectCwd(run);
-        const own = operatorProject(policy, project).verifyCommand;
-        if (own) return own;
-        // A rule also matches the project at its real location, as in Rust.
-        const canonicalPath = (path: string) =>
-          invoke<string>("operator_path_canonical", { path }).catch(
-            () => path,
-          );
-        const [resolved, realProject] = await Promise.all([
-          withCanonicalPaths(policy, canonicalPath),
-          canonicalPath(project),
-        ]);
-        return operatorProject(resolved, realProject).verifyCommand;
-      },
+      verifyCommand: async (run) =>
+        operatorVerifyCommand(
+          await loadOperatorPolicy({ fresh: true }),
+          orchestrationProjectCwd(run),
+          (path) => invoke<string>("operator_path_canonical", { path }),
+        ),
       // Rust reads the command from the policy file; the window never sends one.
       runVerify: (run, task, _command, signal) =>
         runOperatorVerify(

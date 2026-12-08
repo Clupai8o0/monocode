@@ -155,6 +155,40 @@ function ruleFor(policy: OperatorPolicy, path: string): OperatorProjectRule {
   return {};
 }
 
+/**
+ * The verify command Rust runs for a project: the rule at the path itself wins,
+ * even without a command, and a rule at its real location applies only when
+ * there is none.
+ */
+export async function operatorVerifyCommand(
+  policy: OperatorPolicy,
+  project: string,
+  canonical: (path: string) => string | Promise<string>,
+): Promise<string | undefined> {
+  const keys = Object.keys(policy.projects);
+  const key = pathKey(project);
+  const own =
+    keys.find((path) => pathKey(path) === key) ??
+    keys.find((path) => pathKey(path).toLowerCase() === key.toLowerCase());
+  if (own !== undefined) {
+    return policy.projects[own].verifyCommand;
+  }
+  const real = async (path: string) => {
+    try {
+      return pathKey(await canonical(path)).toLowerCase();
+    } catch {
+      return pathKey(path).toLowerCase();
+    }
+  };
+  const target = await real(project);
+  for (const path of keys) {
+    if ((await real(path)) === target) {
+      return policy.projects[path].verifyCommand;
+    }
+  }
+  return undefined;
+}
+
 /** The effective settings for one project path. */
 export function operatorProject(
   policy: OperatorPolicy,

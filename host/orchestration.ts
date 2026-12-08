@@ -10,14 +10,13 @@ import type { HostEngine } from "./engine";
 import { ControlGrants } from "./control-grants";
 import type { ControlCall } from "./control-server";
 import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
-import { operatorProject } from "../src/features/agent-app/model/operatorPolicy";
+import { operatorProject, operatorVerifyCommand } from "../src/features/agent-app/model/operatorPolicy";
 import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
 import { accountEnv } from "./accounts";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
-import { pathKey } from "../src/shared/lib/paths";
 
 // A path that cannot be resolved is compared as written, like the window does.
 function canonicalPath(path: string): string {
@@ -51,16 +50,8 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   choices() { return this.control.choices(); }
   loadChoices() { return this.control.loadCatalog(); }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
-    const policy = this.control.policy.read();
-    const project = orchestrationProjectCwd(run);
-    const own = operatorProject(policy, project).verifyCommand;
-    if (own) {
-      return own;
-    }
-    // A rule saved under a symlinked path still applies at the real location.
-    const real = pathKey(canonicalPath(project));
-    const key = Object.keys(policy.projects).find((path) => pathKey(canonicalPath(path)) === real);
-    return key ? policy.projects[key]?.verifyCommand : undefined;
+    // Same rule order as the window and Rust; a symlinked rule applies at the real path.
+    return operatorVerifyCommand(this.control.policy.read(), orchestrationProjectCwd(run), canonicalPath);
   }
   runVerify(run: Parameters<NonNullable<OrchestrationHost["runVerify"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runVerify"]>>[1], command: string, signal: AbortSignal) {
     const worker = this.engine.session(task.sessionId);

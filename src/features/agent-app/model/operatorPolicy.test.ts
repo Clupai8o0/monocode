@@ -3,6 +3,7 @@ import {
   EMPTY_OPERATOR_POLICY,
   operatorProject,
   operatorReach,
+  operatorVerifyCommand,
   parseOperatorPolicy,
   reachableProjects,
   withCanonicalPaths,
@@ -254,5 +255,33 @@ describe("withCanonicalPaths", () => {
     const before = calls;
     expect(await withCanonicalPaths(expanded, failing)).toBe(expanded);
     expect(calls).toBe(before);
+  });
+});
+
+describe("operatorVerifyCommand", () => {
+  const real = (path: string) => path.replace(/^\/alias(?=\/|$)/, "/real");
+
+  it("follows Rust: the rule at the path wins, even without a command", async () => {
+    const rules: OperatorPolicy = {
+      version: 1,
+      clientFolders: [],
+      projects: { "/alias": { client: true }, "/real": { verifyCommand: "npm test" } },
+    };
+    expect(await operatorVerifyCommand(rules, "/alias", real)).toBeUndefined();
+    expect(await operatorVerifyCommand(rules, "/real", real)).toBe("npm test");
+  });
+
+  it("matches case, then the real location, and survives a failed lookup", async () => {
+    const rules: OperatorPolicy = {
+      version: 1,
+      clientFolders: [],
+      projects: { "/Work/App": { verifyCommand: "make" }, "/real": { verifyCommand: "npm test" } },
+    };
+    expect(await operatorVerifyCommand(rules, "/work/app", real)).toBe("make");
+    expect(await operatorVerifyCommand(rules, "/alias", real)).toBe("npm test");
+    const broken = async () => {
+      throw new Error("missing");
+    };
+    expect(await operatorVerifyCommand(rules, "/gone", broken)).toBeUndefined();
   });
 });
