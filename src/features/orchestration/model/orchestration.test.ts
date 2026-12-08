@@ -180,6 +180,31 @@ describe("local orchestration", () => {
     expect(f.tasks()[0].verify).toMatchObject({ command: "npm test", passed: true });
   });
 
+  it("loads discovered models before delegating and picking a reviewer", async () => {
+    const f = setup();
+    let codex: { id: string; name: string }[] = [];
+    f.host.choices = () => [
+      { harness: "claude", models: [{ id: "claude:test", name: "Worker" }] },
+      { harness: "codex", models: codex },
+    ];
+    f.host.loadChoices = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      codex = [{ id: "codex:found", name: "Found" }];
+    });
+    f.host.taskDiff = vi.fn(async () => ({ diff: "+x", files: ["src/a.ts"] }));
+    f.host.runReview = vi.fn(async () => "No findings.");
+    await f.start(["claude", "codex"]);
+    // Codex has no models until discovery ends, so delegate must wait for it.
+    await f.delegate(["src"], { model: "codex:found" });
+    await f.delegate(["docs"], { harness: "claude", model: "claude:test" });
+    await vi.waitFor(() => expect(f.completions.size).toBe(2));
+    const claudeTask = f.tasks()[1];
+    f.completions.get(claudeTask.sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[1].status).toBe("completed"));
+    expect(f.tasks()[0].model).toBe("codex:found");
+    expect(f.tasks()[1].review).toMatchObject({ harness: "codex", model: "codex:found" });
+  });
+
   it("skips review instead of reviewing an empty diff", async () => {
     const f = setup();
     f.host.choices = () => [

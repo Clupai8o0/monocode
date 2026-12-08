@@ -54,6 +54,7 @@ export async function checkCompletedTask(
     }
   }
   if (host.runReview || host.taskDiff) {
+    await host.loadChoices?.();
     const choices = host.choices().filter((choice) => READ_ONLY_REVIEWERS.has(choice.harness) && run.allowedHarnesses.includes(choice.harness)).map((choice) => ({
       ...choice,
       models: choice.models.filter((model) => !run.allowedModels || run.allowedModels.some((allowed) => allowed.harness === choice.harness && allowed.model === model.id)),

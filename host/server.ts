@@ -194,6 +194,8 @@ export function createHostServer(
     }
     return catalog;
   };
+  // Background runs pick workers and reviewers without the window asking first.
+  engine.control.catalog = () => models();
   return createServer(
     // requestTimeout bounds request input; keepAliveTimeout applies only after
     // a response. Neither should cut short an active 25-second watch response.

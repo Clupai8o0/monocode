@@ -49,6 +49,8 @@ export type WorkerPreparation = {
 };
 export type OrchestrationHost = {
   verifyCommand?(run: OrchestrationRun): string | undefined | Promise<string | undefined>;
+  /** Fill in discovered models before choices() is read; the engine has no bundled Codex list. */
+  loadChoices?(): Promise<void>;
   runVerify?(run: OrchestrationRun, task: OrchestrationTask, command: string, signal: AbortSignal): Promise<VerifyOutcome>;
   runReview?(run: OrchestrationRun, task: OrchestrationTask, reviewer: { harness: HarnessId; model: string }, prompt: string, signal: AbortSignal): Promise<string>;
   taskDiff?(run: OrchestrationRun, task: OrchestrationTask): Promise<{ diff: string; files: string[] }>;
@@ -719,6 +721,8 @@ export class Orchestrator {
     );
     if (!Number.isInteger(maxWorkers) || maxWorkers < 1 || maxWorkers > 4)
       throw new Error("Choose 1 to 4 workers");
+    // Warm the model list now; delegate and review wait for it.
+    void this.host!.loadChoices?.();
     const available = this.host!.choices().map((choice) => choice.harness);
     if (
       !allowedHarnesses.length ||
@@ -1062,6 +1066,7 @@ export class Orchestrator {
           throw new Error(
             `Harness "${harness}" is not allowed in this run. Allowed: ${listed(run.allowedHarnesses)}.`,
           );
+        await this.host!.loadChoices?.();
         const choice = this.host!.choices().find(
           (entry) => entry.harness === harness,
         );

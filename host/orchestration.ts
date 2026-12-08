@@ -49,6 +49,7 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   }
   sessions() { return this.engine.sessions().map((value) => value.session); }
   choices() { return this.control.choices(); }
+  loadChoices() { return this.control.loadCatalog(); }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     const policy = this.control.policy.read();
     const project = orchestrationProjectCwd(run);
@@ -174,8 +175,20 @@ export class EngineControl {
     void this.ready.catch((error) => console.error("Could not load background orchestration:", error));
   }
 
+  /** Set by the server: runs model discovery, which fills modelsFor. */
+  catalog?: () => Promise<unknown>;
+
   choices() {
     return this.available.map((harness) => ({ harness, models: modelsFor(harness) }));
+  }
+
+  async loadCatalog() {
+    try {
+      await this.catalog?.();
+    } catch (error) {
+      // A provider that fails discovery just offers no models.
+      console.debug("[monocode] model catalog unavailable:", error instanceof Error ? error.message : String(error));
+    }
   }
 
   async beforeTurn(id: string, text: string, ownerSend = false): Promise<string> {
