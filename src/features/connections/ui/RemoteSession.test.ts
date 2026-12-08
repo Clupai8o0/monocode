@@ -15,6 +15,7 @@ import { preloadRemoteSession } from "./RemoteSession";
 import { rememberRemoteSession, remoteSessionFor } from "../model/connections";
 import "../model/remoteCommands";
 import type {
+  HostAccount,
   HostCommand,
   HostDescriptor,
   HostModelCatalog,
@@ -1107,4 +1108,87 @@ it("ignores a late create response after its tab has switched conversations", as
   expect(remoteSessionFor("shell")).toBe("different-session");
   expect(commands.map((command) => command.type)).toEqual(["create"]);
   expect(container.textContent).not.toContain("Pending first message");
+});
+
+const hostAccounts: HostAccount[] = [
+  { id: "work", provider: "codex", label: "Work" },
+  { id: "cl", provider: "claude", label: "Claude 2" },
+];
+/** Gives the mock host the `accounts` capability and an `accounts.list`. */
+function withHostAccounts(accounts: HostAccount[] = hostAccounts) {
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    const request = input as { method?: string } | undefined;
+    if (command === "remote_request" && request?.method === "accounts.list")
+      return accounts;
+    const result = await original(command, input);
+    if (command === "remote_request" && request?.method === "environment.describe") {
+      const descriptor = result as HostDescriptor;
+      return {
+        ...descriptor,
+        capabilities: [...descriptor.capabilities, "accounts"],
+      };
+    }
+    return result;
+  });
+}
+const accountListCalls = () =>
+  vi.mocked(invoke).mock.calls.filter(
+    ([command, input]) =>
+      command === "remote_request" &&
+      (input as { method?: string }).method === "accounts.list",
+  );
+const accountItems = () => [
+  ...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+];
+const createCommand = () =>
+  commands.find((command) => command.type === "create") as
+    | Extract<HostCommand, { type: "create" }>
+    | undefined;
+
+it("shows no account picker when the host lists no accounts", async () => {
+  await render();
+  expect(byLabel("Account:")).toBeNull();
+  expect(accountListCalls()).toHaveLength(0);
+  await send("No accounts here");
+  expect(createCommand()).toBeDefined();
+  expect(createCommand()).not.toHaveProperty("accountId");
+});
+
+it("offers the host's accounts for the chat's provider and sends the chosen one", async () => {
+  withHostAccounts();
+  await render();
+  expect(accountListCalls().length).toBeGreaterThan(0);
+  const picker = byLabel("Account:")!;
+  expect(picker.textContent).toBe("Account: Default login");
+  await act(async () => picker.click());
+  expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+  expect(accountItems().map((item) => item.textContent)).toEqual([
+    "Default login",
+    "Work",
+  ]);
+  expect(accountItems()[0].getAttribute("aria-checked")).toBe("true");
+  await act(async () => accountItems()[1].click());
+  expect(byLabel("Account:")!.textContent).toBe("Account: Work");
+  await send("Use the work login");
+  expect(createCommand()).toMatchObject({ harness: "codex", accountId: "work" });
+  // Once the chat exists, its account is fixed.
+  expect(byLabel("Account:")).toBeNull();
+});
+
+it("sends no account when the default login is left chosen", async () => {
+  withHostAccounts();
+  await render();
+  expect(byLabel("Account:")).not.toBeNull();
+  await send("Use the default login");
+  expect(createCommand()).toBeDefined();
+  expect(createCommand()).not.toHaveProperty("accountId");
+  expect(byLabel("Account:")).toBeNull();
+});
+
+it("hides the account picker when no account matches the chat's provider", async () => {
+  withHostAccounts([{ id: "cl", provider: "claude", label: "Claude 2" }]);
+  await render();
+  expect(accountListCalls().length).toBeGreaterThan(0);
+  expect(byLabel("Account:")).toBeNull();
 });

@@ -23,6 +23,7 @@ import { useProjectBranchesState } from "../../source-control/hooks/useProjectBr
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
 import { holdMachineLink, machineLink, type LinkState } from "../model/machineLink";
 import { hostStopPhrase } from "../model/protocol";
+import { RemoteAccountPicker } from "./RemoteAccountPicker";
 import {
   clearPendingRemoteCommand,
   loadRemoteSession,
@@ -51,6 +52,7 @@ import {
   REMOTE_PROVIDERS,
   requireHostDescriptor,
   type CommandReceipt,
+  type HostAccount,
   type HostCommand,
   type HostDescriptor,
   type HostModelCatalog,
@@ -81,6 +83,8 @@ type Configuration = {
   model: string;
   settings: Record<string, string>;
   mode: RuntimeMode;
+  /** A named login on the host for a new chat; unset = its default login. */
+  accountId?: string;
 };
 
 type OptimisticTurn = {
@@ -513,6 +517,43 @@ function ConnectedRemoteSession({
     catalogRefresh,
   ]);
 
+  // The host's named logins, asked for only when it says it has them.
+  const [accounts, setAccounts] = useState<HostAccount[]>([]);
+  const listsAccounts = !!descriptor?.capabilities.includes("accounts");
+  useEffect(() => {
+    if (!listsAccounts) {
+      setAccounts([]);
+      return;
+    }
+    let disposed = false;
+    void remoteRequest<HostAccount[]>(machine.id, "accounts.list")
+      .then((value) => {
+        if (!disposed) setAccounts(Array.isArray(value) ? value : []);
+      })
+      .catch((reason) => {
+        if (disposed) return;
+        console.debug("[monocode] host accounts unavailable", String(reason));
+        setAccounts([]);
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [machine.id, descriptor?.environmentId, listsAccounts, catalogRefresh]);
+  // An account belongs to one provider; switching the harness drops it.
+  useEffect(() => {
+    if (!draft.accountId) return;
+    const account = accounts.find((entry) => entry.id === draft.accountId);
+    if (account?.provider === draft.harness) return;
+    setDraft((current) =>
+      current.accountId === draft.accountId
+        ? { ...current, accountId: undefined }
+        : current,
+    );
+  }, [draft.harness, draft.accountId, accounts]);
+  const draftAccounts = accounts.filter(
+    (account) => account.provider === draft.harness,
+  );
+
   const providers = useMemo(
     () => (descriptor?.providers ?? []).filter(isRemoteProvider),
     [descriptor],
@@ -853,6 +894,7 @@ function ConnectedRemoteSession({
         model: draft.model,
         modelSettings: draft.settings,
         runtimeMode: draft.mode,
+        ...(draft.accountId ? { accountId: draft.accountId } : {}),
       }, turn, followup);
       if (version !== bindingVersion.current) return;
       if (!receipt) {
@@ -1384,6 +1426,19 @@ function ConnectedRemoteSession({
                 {notice.action.label}
               </button>
             ) : null}
+          </div>
+        ) : null}
+        {!hostSession && draftAccounts.length ? (
+          <div
+            className="flex shrink-0 items-center gap-3 px-4 py-1 text-[12px] text-content/65"
+          >
+            <RemoteAccountPicker
+              accounts={draftAccounts}
+              accountId={draft.accountId}
+              onSelect={(accountId) =>
+                setDraft((current) => ({ ...current, accountId }))
+              }
+            />
           </div>
         ) : null}
         <div className="min-h-0 flex-1">{render(overrides)}</div>
