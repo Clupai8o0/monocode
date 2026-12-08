@@ -55,6 +55,6 @@ Optional top-level `project` makes `scripts/smoke.mjs` build a fresh temp folder
 | `git` | `args`, `cwd` (`{{project}}`), `expect` or `expectNot`, `timeout` | Run git and poll until trimmed stdout contains (or lacks) the text |
 | `write` | `path`, `text` (optional `repeat`) or `delete: true` | Write the file by temp file + rename (how agents and editors save), or delete it, from outside the app. Also allowed as a `measure` action |
 
-`path` and `cwd` accept `{{project}}` and `{{worktree}}`. `{{worktree}}` resolves when the step runs to the newest non-main entry of `git -C {{project}} worktree list --porcelain`, else the newest folder in `<project parent>/<project name>-worktrees/`.
+`path` and `cwd` accept `{{project}}` and `{{worktree}}`. Any step may use `{{appData}}`, the smoke app's data folder (e.g. `{{appData}}/operator-policy.json`). `{{worktree}}` resolves when the step runs to the newest non-main entry of `git -C {{project}} worktree list --porcelain`, else the newest folder in `<project parent>/<project name>-worktrees/`.
 
 Both steps need a `project`: the Node runner executes them (`scripts/smoke-host.mjs`). The app drops `host-<id>.req.json` in the proof folder via `smoke_write` and polls `smoke_read` for the `.res.json` reply.

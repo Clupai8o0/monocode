@@ -1,0 +1,175 @@
+{
+  "name": "background-verify-review",
+  "timeoutMs": 300000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "write",
+      "path": "{{appData}}/operator-policy.json",
+      "text": "{\"version\": 1, \"projects\": {\"{{project}}\": {\"verifyCommand\": \"test -f done.txt\"}}}\n"
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"Open project\"]"
+    },
+    {
+      "do": "click",
+      "text": "Open folder on a machine…"
+    },
+    {
+      "do": "waitFor",
+      "text": "This Mac · background",
+      "timeout": 60000
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Folder path on the machine\"]",
+      "text": "{{project}}"
+    },
+    {
+      "do": "click",
+      "selector": "form[aria-label=\"Open folder on a machine\"] button[type=\"submit\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Current checkout",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-keyshortcuts$=\".\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-keyshortcuts$=\".\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Model"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "click",
+      "selector": "nav[aria-label=\"Providers\"] button[aria-label=\"Claude Code\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "Sonnet 5"
+    },
+    {
+      "do": "waitFor",
+      "text": "Sonnet 5",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "text": "Sonnet 5"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-keyshortcuts$=\".\"][aria-label^=\"Claude Code\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "00-background-project"
+    },
+    {
+      "do": "type",
+      "selector": "textarea",
+      "text": "/orchestrator [[fake:control action=delegate json='{\"title\":\"done-worker\",\"harness\":\"claude\",\"model\":\"claude:sonnet-5\",\"files\":[\"done.txt\"],\"prompt\":\"\\u005b\\u005bfake:edit path=done.txt\\u005d\\u005d\"}']] lead"
+    },
+    {
+      "do": "measure",
+      "name": "lead-delegates",
+      "action": {
+        "do": "press",
+        "selector": "textarea",
+        "key": "Enter"
+      },
+      "text": "Control CLI delegate exit 0",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-lead-delegated"
+    },
+    {
+      "do": "waitFor",
+      "text": "Worker results are ready",
+      "timeout": 90000
+    },
+    {
+      "do": "waitFor",
+      "text": "Verify passed: test -f done.txt",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "text": "Review (codex/",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "snapshot",
+      "name": "02-verified-and-reviewed"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/done.txt",
+      "missing": true
+    },
+    {
+      "do": "rss",
+      "name": "end"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

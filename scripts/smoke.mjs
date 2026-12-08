@@ -74,7 +74,10 @@ async function loadScript(scriptPath) {
     throw new Error(`project path cannot hold quotes or backslashes: ${project}`);
   }
   return {
-    script: parseScript(expandTemplate(raw, { project })),
+    // {{appData}} is the smoke app's data folder, e.g. for its operator policy.
+    script: parseScript(
+      expandTemplate(raw, { project, appData: smokeDataPaths()[0] }),
+    ),
     project,
   };
 }
