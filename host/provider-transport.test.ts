@@ -198,7 +198,31 @@ describe("existing providers over headless process I/O", () => {
     expect(ompA[0]).toMatchObject({ id: "omp:openai/fixture-model" });
   });
 
-  it.each(["codex", "claude"] as const)(
+  it("runs a new codex chat on a named account and refuses a switch once started", async () => {
+    const project = await engine.openProject(directory);
+    const namedHomes = ["first", "second"].map((name) => join(directory, `codex-${name}`));
+    for (const [i, home] of namedHomes.entries()) {
+      mkdirSync(home);
+      addAccount(directory, { id: `codex-${i}`, provider: "codex", home });
+    }
+    const defaultHome = join(directory, "codex-default");
+    mkdirSync(defaultHome);
+    vi.stubEnv("CODEX_HOME", defaultHome);
+    const { sessionId } = engine.command({ type: "create", commandId: "named-codex",
+      projectId: project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" });
+    engine.command({ type: "configure", commandId: "pick-codex", sessionId,
+      model: "codex:test", runtimeMode: "supervised", modelSettings: {}, accountId: "codex-0" });
+    const before = readCalls().length;
+    engine.command({ type: "send", commandId: "named-codex-0", sessionId, text: "hello" });
+    await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"), { timeout: 4_000 });
+    expect(store.session(sessionId).session.blocks.at(-1)?.text).toContain("completed");
+    expect(readCalls().slice(before).some((call) => call.accountHome === namedHomes[0])).toBe(true);
+    expect(() => engine.command({ type: "configure", commandId: "switch-codex", sessionId,
+      model: "codex:test", runtimeMode: "supervised", modelSettings: {}, accountId: "codex-1" }))
+      .toThrow(/new chat/);
+  });
+
+  it.each(["claude"] as const)(
     "runs and switches named %s accounts through the real provider adapter",
     async (harness) => {
       const project = await engine.openProject(directory);
