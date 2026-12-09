@@ -136,10 +136,10 @@ describe("model settings memory", () => {
     });
   });
 
-  it("remembers extra-high and fast across models that support them", () => {
+  it("remembers fast across models, holding a new Claude session's effort to High", () => {
     saveLastModelSettings({ effort: "xhigh", fast: "true" });
     expect(preferredModelSettings(opus)).toEqual({
-      effort: "xhigh",
+      effort: "high",
       fast: "true",
     });
     expect(preferredModelSettings(haiku)).toEqual({ thinking: "false" });
@@ -159,6 +159,13 @@ describe("model settings memory", () => {
     saveLastModelSettings({ effort: "xhigh", fast: "true" });
     expect(
       preferredModelSettings(opus, { effort: "high", fast: "false" }),
+    ).toEqual({
+      effort: "high",
+      fast: "true",
+    });
+    // A session already above High keeps its own level on a model switch.
+    expect(
+      preferredModelSettings(opus, { effort: "xhigh", fast: "false" }),
     ).toEqual({
       effort: "xhigh",
       fast: "true",

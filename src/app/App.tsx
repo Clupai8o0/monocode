@@ -9253,6 +9253,9 @@ function Workspace({
               !endedForEffortRaise(finished)
             )
               void announceSessionFinished(finished, visible);
+            // A reply that stopped to ask for more effort is being sent on:
+            // the turn is not done, so neither lead nor worker hears of it.
+            if (finished && endedForEffortRaise(finished)) return;
             if (finished?.startedBy) postHandbackRef.current(sessionId);
             if (finished?.lead)
               void checkLeadNudgeRef.current(sessionId).catch(console.error);

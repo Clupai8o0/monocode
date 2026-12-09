@@ -1,3 +1,4 @@
+import { cappedStartSettings } from "./effortCap";
 import type { HarnessId } from "./session";
 import { HARNESSES } from "./session";
 import { loadProjectProviderSettings } from "./projectProviders";
@@ -604,10 +605,15 @@ export function preferredModelSettings(
   current?: Record<string, string>,
 ): Record<string, string> {
   if (modelsFor(model.harness).length === 0) return { ...current };
-  return mergeModelSettings(model, {
-    ...current,
-    ...loadLastModelSettings(),
-  });
+  // A new session starts at most on High (or the session's own level):
+  // the reply's Effort line raises it when a task needs more.
+  const stored = cappedStartSettings(
+    loadLastModelSettings(),
+    modelEffortSetting(model)?.id,
+    current,
+    model.harness === "claude",
+  );
+  return mergeModelSettings(model, { ...current, ...stored });
 }
 
 export function loadLastModelSettings(): Record<string, string> {

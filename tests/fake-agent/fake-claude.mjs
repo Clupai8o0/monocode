@@ -146,6 +146,8 @@ const emit = createWire(async (frame) => {
         models: catalog.map((entry) => ({
           ...entry,
           description: `Scripted agent; effort=${effort}`,
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
         })),
         model,
         effort,

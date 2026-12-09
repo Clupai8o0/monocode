@@ -127,15 +127,21 @@ const RESUME_TEXT = /^Continue at [\w-]+ effort\.$/;
  * The model's option for a level: that level, else the nearest one above it
  * (never under what was asked), else the model's highest.
  */
+/** Rank of a level, reading provider aliases (Cursor's `extra-high`) as theirs. */
+function effortRank(value: string): number {
+  const name = value.toLowerCase();
+  return EFFORT_RANK.indexOf(name === "extra-high" ? "xhigh" : name);
+}
+
 function optionFor(
   options: readonly { value: string }[],
   needed: string,
 ): string | null {
-  const want = EFFORT_RANK.indexOf(needed);
+  const want = effortRank(needed);
   const ranked = options
     .map((option) => ({
       value: option.value,
-      rank: EFFORT_RANK.indexOf(option.value.toLowerCase()),
+      rank: effortRank(option.value),
     }))
     .filter((option) => option.rank >= 0)
     .sort((a, b) => a.rank - b.rank);
@@ -176,8 +182,8 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
   const chosen = optionFor(setting.options, needed);
   // Max stays a manual pick: the model's line switches to Extra High at most.
   const value = chosen && cappedAutoOption(setting.options, chosen, current);
-  const from = EFFORT_RANK.indexOf(current.toLowerCase());
-  const to = value ? EFFORT_RANK.indexOf(value.toLowerCase()) : -1;
+  const from = effortRank(current);
+  const to = value ? effortRank(value) : -1;
   if (!value || from < 0 || to < 0 || to === from) {
     return null;
   }
@@ -214,8 +220,8 @@ export function resumeLevelFor(
   if (!line || !setting || !stoppedAtRange(blocks, start + 1, blocks.length)) {
     return null;
   }
-  const now = EFFORT_RANK.indexOf(line.now);
-  if (now < 0 || EFFORT_RANK.indexOf(line.needed) <= now) {
+  const now = effortRank(line.now);
+  if (now < 0 || effortRank(line.needed) <= now) {
     return null;
   }
   if (!change && RESUME_TEXT.test(session.blocks[start].text.trim())) {
@@ -294,8 +300,8 @@ export function endedForEffortRaise(session: Session): boolean {
   if (!line || !stoppedAtRange(blocks, start + 1, end)) {
     return false;
   }
-  const now = EFFORT_RANK.indexOf(line.now);
-  if (now < 0 || EFFORT_RANK.indexOf(line.needed) <= now) {
+  const now = effortRank(line.now);
+  if (now < 0 || effortRank(line.needed) <= now) {
     return false;
   }
   return (
