@@ -11997,6 +11997,12 @@ function Workspace({
       );
     },
     (sessionId, text, intent) => {
+      // An orchestrator worker's turn is settled by its run: the new level
+      // applies to its next task, and nothing is sent on its behalf.
+      if (orchestrator.submissionError(sessionId)) {
+        console.info(`[effort] ${sessionId}: managed worker, not sending on`);
+        return;
+      }
       onSubmit(sessionId, text, [], intent ? { intent } : undefined);
     },
   );
@@ -12455,12 +12461,15 @@ function Workspace({
             if (
               finished &&
               !isHabitRun(sessionId) &&
-              runtimeFor(sessionId)?.snapshot().phase !== "failed"
+              runtimeFor(sessionId)?.snapshot().phase !== "failed" &&
+              !endedForEffortRaise(finished)
             )
               void announceSessionFinished(
                 finished,
                 sessionId === activeSessionIdRef.current,
               );
+            // An effort send-on follows: the work is not done yet.
+            if (finished && endedForEffortRaise(finished)) return;
             if (ended?.startedBy) postHandbackRef.current(sessionId, undefined, ended);
           }, 0);
           notifyReviewChanged(sessionId);

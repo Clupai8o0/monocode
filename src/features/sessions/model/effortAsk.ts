@@ -1,5 +1,6 @@
 import { isMonoSession } from "../../monos/model/mono";
-import { findModel, modelEffortSetting } from "./models";
+import { findModel, modelEffortSetting, resolveModel } from "./models";
+import type { AgentModel } from "./models";
 import type { Session } from "./session";
 import { cappedAutoOption } from "./effortCap";
 import {
@@ -133,6 +134,23 @@ function effortRank(value: string): number {
   return EFFORT_RANK.indexOf(name === "extra-high" ? "xhigh" : name);
 }
 
+/**
+ * The session's model, also when the live catalog only lists it under a
+ * moving alias (`claude:opus` for `claude:opus-5-5`). An unknown model is
+ * not swapped for the harness default.
+ */
+function sessionModel(session: Session): AgentModel | undefined {
+  const exact = findModel(session.model);
+  if (exact) {
+    return exact;
+  }
+  const resolved = resolveModel(session.harness, session.model);
+  const slug = (id: string) => id.slice(id.indexOf(":") + 1).replace(/^claude-/, "");
+  const want = slug(session.model);
+  const got = slug(resolved.nativeId ?? resolved.id);
+  return want.startsWith(got) || got.startsWith(want) ? resolved : undefined;
+}
+
 function optionFor(
   options: readonly { value: string }[],
   needed: string,
@@ -173,7 +191,7 @@ function effortChangeFrom(session: Session, start: number): EffortChange | null 
     start + 1,
     session.blocks.length,
   );
-  const model = findModel(session.model);
+  const model = sessionModel(session);
   const setting = model && modelEffortSetting(model);
   if (!needed || !setting) {
     return null;
@@ -215,7 +233,7 @@ export function resumeLevelFor(
   const blocks = session.blocks;
   const lineAt = lastEffortLine(blocks, start + 1, blocks.length);
   const line = lineAt >= 0 ? parseEffortLine(blocks[lineAt].text) : null;
-  const model = findModel(session.model);
+  const model = sessionModel(session);
   const setting = model && modelEffortSetting(model);
   if (!line || !setting || !stoppedAtRange(blocks, start + 1, blocks.length)) {
     return null;
@@ -270,7 +288,7 @@ function justSentOn(session: Pick<Session, "blocks">): boolean {
  * itself a send-on and asked again without a change is a real stop.
  */
 export function endedForEffortRaise(session: Session): boolean {
-  const model = findModel(session.model);
+  const model = sessionModel(session);
   if (!eligible(session) || !model || !modelEffortSetting(model)) {
     return false;
   }
