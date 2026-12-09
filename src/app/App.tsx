@@ -12003,6 +12003,13 @@ function Workspace({
         console.info(`[effort] ${sessionId}: managed worker, not sending on`);
         return;
       }
+      // A remote host gets settings only from its picker: a send-on would
+      // run at the old level.
+      const target = sessionsRef.current.find((s) => s.id === sessionId);
+      if (target && remoteProjectFor(target.cwd)) {
+        console.info(`[effort] ${sessionId}: remote session, not sending on`);
+        return;
+      }
       onSubmit(sessionId, text, [], intent ? { intent } : undefined);
     },
   );
