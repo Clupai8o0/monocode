@@ -24,12 +24,10 @@ pub async fn statusline_run(
         let home = Path::new(&home);
         let config_dir = match account_id.as_deref() {
             Some(id) if id != "default" => {
-                let path = crate::harness::provider_account_path(&app, "claude", id)?;
-                if path.exists() {
-                    std::fs::canonicalize(&path).map_err(|error| error.to_string())?
-                } else {
-                    path
-                }
+                // The path sessions launch with, not its realpath: Claude keys
+                // its Keychain login on this exact string (a cx profile is a
+                // symlink to ~/.claude-exec).
+                crate::harness::provider_account_path(&app, "claude", id)?
             }
             _ => home.join(".claude"),
         };
@@ -113,6 +111,16 @@ fn run(cwd: &str, input: &str, config_dir: &Path, home: &Path) -> Result<Option<
         return Err("status line input exceeds 64 KB".into());
     }
     let default_config_dir = home.join(".claude");
+    // An account folder that resolves to ~/.claude is the default login; never
+    // export CLAUDE_CONFIG_DIR for it (that changes Claude's credential lookup).
+    let config_dir = if config_dir != default_config_dir
+        && std::fs::canonicalize(config_dir).ok().is_some()
+        && std::fs::canonicalize(config_dir).ok() == std::fs::canonicalize(&default_config_dir).ok()
+    {
+        default_config_dir.as_path()
+    } else {
+        config_dir
+    };
     let command = match config_command(config_dir)? {
         Some(command) => Some(command),
         None if config_dir != default_config_dir => config_command(&default_config_dir)?,
@@ -135,7 +143,9 @@ fn run(cwd: &str, input: &str, config_dir: &Path, home: &Path) -> Result<Option<
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     if config_dir != default_config_dir {
-        command_builder.env("CLAUDE_CONFIG_DIR", config_dir);
+        command_builder
+            .env("CLAUDE_CONFIG_DIR", config_dir)
+            .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", config_dir);
     }
     #[cfg(unix)]
     {

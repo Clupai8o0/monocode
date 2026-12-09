@@ -50,3 +50,14 @@ describe("continueElsewhereAuto", () => {
     expect(continueElsewhereAuto()).toBe(false);
   });
 });
+
+describe("roomFrom", () => {
+  it("knows room from headroom, a used-up harness, and Cursor's plan bars", async () => {
+    const { roomFrom } = await import("./continueElsewhere");
+    expect(roomFrom({ headrooms: [null, 0.8], quotaUntil: undefined })).toBe(true);
+    expect(roomFrom({ headrooms: [0, 0], quotaUntil: null })).toBe(false);
+    expect(roomFrom({ headrooms: [null], quotaUntil: undefined })).toBe(null);
+    expect(roomFrom({ headrooms: [], quotaUntil: undefined, cursorBars: [{ usedPercent: 100 }, { usedPercent: 100 }] })).toBe(false);
+    expect(roomFrom({ headrooms: [], quotaUntil: undefined, cursorBars: [{ usedPercent: 100 }, { usedPercent: 40 }] })).toBe(true);
+  });
+});

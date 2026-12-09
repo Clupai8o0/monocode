@@ -8,6 +8,7 @@ import {
 } from "../../features/providers/model/rateLimits";
 import { barClass } from "../../features/providers/ui/ProviderAccountUsage";
 import {
+  CURSOR_USAGE_MAX_AGE_MS,
   loadCursorUsage,
   useCursorUsage,
   type CursorUsageBar,
@@ -41,6 +42,8 @@ export function CursorUsageChip({
 
   useEffect(() => {
     void loadCursorUsage();
+    // Spending moves while a session runs; refresh once the cached answer is stale.
+    return powerTimer(() => void loadCursorUsage(true), CURSOR_USAGE_MAX_AGE_MS, "poll");
   }, []);
 
   useEffect(() => {

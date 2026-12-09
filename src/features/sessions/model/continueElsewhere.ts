@@ -75,3 +75,22 @@ export function useContinueElsewhereAuto(): boolean {
     () => false,
   );
 }
+
+/**
+ * Whether a harness has room, from what the caches know: true when a usable
+ * account (or a Cursor plan bar) has room left, false when all are used up,
+ * null when unknown.
+ */
+export function roomFrom(input: {
+  headrooms: (number | null)[];
+  quotaUntil: number | null | undefined;
+  cursorBars?: { usedPercent: number }[] | null;
+}): boolean | null {
+  const { headrooms, quotaUntil, cursorBars } = input;
+  if (cursorBars && cursorBars.length) {
+    return cursorBars.some((bar) => bar.usedPercent < 100);
+  }
+  if (headrooms.some((h) => h != null && h > 0)) return true;
+  if (quotaUntil !== undefined) return false;
+  return null;
+}

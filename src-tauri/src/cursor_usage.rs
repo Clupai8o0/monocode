@@ -23,47 +23,54 @@ pub enum CursorUsageResult {
 #[tauri::command]
 pub async fn cursor_usage() -> CursorUsageResult {
     tauri::async_runtime::spawn_blocking(|| {
-        let Some(token) = cursor_access_token() else {
+        let tokens = cursor_access_tokens();
+        if tokens.is_empty() {
             return unavailable("Cursor Agent is not signed in");
-        };
-        let response = ureq::post(CURSOR_USAGE_URL)
-            .set("Authorization", &format!("Bearer {token}"))
-            .set("Content-Type", "application/json")
-            .set("Connect-Protocol-Version", "1")
-            .timeout(Duration::from_secs(15))
-            .send_string("{}");
-        match response {
-            Ok(response) => {
-                let mut body = String::new();
-                match response
-                    .into_reader()
-                    .take(MAX_OUTPUT)
-                    .read_to_string(&mut body)
-                {
-                    Ok(_) => CursorUsageResult::Ok { body },
-                    Err(_) => error("Cursor's usage could not be read"),
-                }
-            }
-            Err(ureq::Error::Status(401 | 403, _)) => {
-                unavailable("Cursor Agent sign-in expired; run `agent login`")
-            }
-            Err(ureq::Error::Status(code, _)) => error(&format!("Cursor answered HTTP {code}")),
-            Err(_) => error("Could not reach Cursor"),
         }
+        // A stale auth.json must not hide a live Keychain login: on 401/403,
+        // try the next stored token before calling the sign-in expired.
+        let mut last = unavailable("Cursor Agent sign-in expired; run `agent login`");
+        for token in tokens {
+            let response = ureq::post(CURSOR_USAGE_URL)
+                .set("Authorization", &format!("Bearer {token}"))
+                .set("Content-Type", "application/json")
+                .set("Connect-Protocol-Version", "1")
+                .timeout(Duration::from_secs(15))
+                .send_string("{}");
+            match response {
+                Ok(response) => {
+                    let mut body = String::new();
+                    return match response
+                        .into_reader()
+                        .take(MAX_OUTPUT)
+                        .read_to_string(&mut body)
+                    {
+                        Ok(_) => CursorUsageResult::Ok { body },
+                        Err(_) => error("Cursor's usage could not be read"),
+                    };
+                }
+                Err(ureq::Error::Status(401 | 403, _)) => {
+                    last = unavailable("Cursor Agent sign-in expired; run `agent login`");
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    return error(&format!("Cursor answered HTTP {code}"));
+                }
+                Err(_) => return error("Could not reach Cursor"),
+            }
+        }
+        last
     })
     .await
     .unwrap_or_else(|_| error("Could not read usage"))
 }
 
-fn cursor_access_token() -> Option<String> {
-    for path in cursor_auth_paths() {
-        if let Some(token) = read_cursor_auth_file(&path) {
-            return Some(token);
-        }
-    }
+/// Every stored Cursor token, Keychain first on macOS (the CLI's live login),
+/// then auth.json files, without duplicates.
+fn cursor_access_tokens() -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
     #[cfg(target_os = "macos")]
     {
-        let token = crate::rate_limits::security_output(&[
+        if let Some(token) = crate::rate_limits::security_output(&[
             "find-generic-password".into(),
             "-s".into(),
             "cursor-access-token".into(),
@@ -72,12 +79,19 @@ fn cursor_access_token() -> Option<String> {
             "-w".into(),
         ])
         .map(|token| token.trim().to_owned())
-        .filter(|token| !token.is_empty());
-        if token.is_some() {
-            return token;
+        .filter(|token| !token.is_empty())
+        {
+            tokens.push(token);
         }
     }
-    None
+    for path in cursor_auth_paths() {
+        if let Some(token) = read_cursor_auth_file(&path) {
+            if !tokens.contains(&token) {
+                tokens.push(token);
+            }
+        }
+    }
+    tokens
 }
 
 fn cursor_auth_paths() -> Vec<std::path::PathBuf> {

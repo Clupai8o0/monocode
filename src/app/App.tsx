@@ -443,10 +443,12 @@ import {
   harnessQuotaUntil,
   primeAccountCandidates,
 } from "../features/providers/model/autoAccount";
-import { planShortName } from "../features/providers/model/accountPick";
+import { pickAccount, planShortName } from "../features/providers/model/accountPick";
+import { getCursorUsage } from "../features/providers/model/cursorUsage";
 import {
   continueElsewhereAuto,
   continueElsewhereTarget,
+  roomFrom,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
 import { defaultModelId } from "../features/sessions/model/models";
@@ -1058,6 +1060,29 @@ type Submit = (
   attachments?: Attachment[],
   options?: SubmitOptions,
 ) => SubmissionAcceptance;
+
+/**
+ * Slot 11b: the account a cross-harness handoff starts on. Picks by room even
+ * with Auto off, and within the project's rules (meter-only seats only where
+ * they belong); null keeps the project's selected account.
+ */
+function elsewherePick(harness: HarnessId, cwd: string | undefined)
+{
+  const candidates = accountCandidates(
+    harness as ProviderAccountProvider,
+    Date.now(),
+    cwd,
+  );
+  if (candidates.filter((c) => !c.blocked).length < 2) {
+    return null;
+  }
+  return pickAccount({
+    provider: harness as ProviderAccountProvider,
+    candidates,
+    role: "lead",
+    exclude: [],
+  });
+}
 
 function withPlanStatus(
   session: Session,
@@ -10808,6 +10833,8 @@ function Workspace({
     null,
   );
   const handoffStarting = useRef(new Set<string>());
+  // Slot 11b: sessions an automatic continue has started from or created.
+  const autoHandoffTried = useRef(new Set<string>());
   const freshHandoffAccount = useCallback(
     (session: Session, offer: HandoffOffer) => {
       if (!supportsAccountProfiles(session.harness)) return null;
@@ -10843,12 +10870,22 @@ function Workspace({
       const policy = operatorPolicyRef.current;
       return continueElsewhereTarget({
         from: session.harness,
-        client: !!policy && operatorProject(policy, session.cwd).client,
+        // No policy loaded yet: assume a client project (Claude and Codex
+        // only) rather than risk sending client work elsewhere.
+        client: !policy || operatorProject(policy, session.cwd).client,
         installed: isHarnessAvailable,
-        hasRoom: (harness) =>
-          harnessQuotaUntil(harness, now, session.cwd) === undefined
-            ? null
-            : false,
+        hasRoom: (harness) => {
+          const cursor = harness === "cursor" ? getCursorUsage() : null;
+          return roomFrom({
+            headrooms: supportsProviderAccounts(harness)
+              ? accountCandidates(harness as ProviderAccountProvider, now, session.cwd)
+                  .filter((c) => !c.blocked)
+                  .map((c) => c.headroom)
+              : [],
+            quotaUntil: harnessQuotaUntil(harness, now, session.cwd),
+            cursorBars: cursor?.status === "ok" ? cursor.bars : null,
+          });
+        },
       });
     },
     [freshHandoffAccount],
@@ -10877,7 +10914,7 @@ function Workspace({
         const harness = elsewhere ?? current.harness;
         const pick = elsewhere
           ? supportsAccountProfiles(elsewhere)
-            ? autoAccountPick(elsewhere, "lead")
+            ? elsewherePick(elsewhere, current.cwd)
             : null
           : freshHandoffAccount(current, offer);
         const providerAccountId = supportsProviderAccounts(harness)
@@ -10892,6 +10929,9 @@ function Workspace({
         const id = crypto.randomUUID();
         const at = Date.now();
         const title = `${current.title.replace(/ \(continued\)$/, "")} (continued)`;
+        // An automatic move happens once per chain: the new session never
+        // moves on by itself, so two limited harnesses cannot ping-pong.
+        if (auto) autoHandoffTried.current.add(id);
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
         const brief = buildFreshHandoffBrief({ session: current, offer });
@@ -10957,7 +10997,6 @@ function Workspace({
   // Slot 11b: with the setting on, a limited chat with nowhere else on its
   // own harness moves to another harness once, without the click.
   const continueAuto = useContinueElsewhereAuto();
-  const autoHandoffTried = useRef(new Set<string>());
   useEffect(() => {
     if (!continueAuto) return;
     for (const session of sessions) {
