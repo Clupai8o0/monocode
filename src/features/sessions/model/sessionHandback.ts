@@ -39,17 +39,94 @@ export type HandbackMeta = {
   at: number;
 };
 
+const BRIEF_KEYS = new Set(["goal", "files", "branch", "check"]);
+const BRANCH_RE = /^[\w./-]{1,200}$/;
+const BRIEF_CLOSING =
+  'When you finish, end your reply with a line "Check: passed" or "Check: failed" and what you ran, and a line "Risks: ..." if there are any.';
+const CHECK_LINE_RE = /^\s*check:\s*(passed|failed|pass|fail)\b(.*)$/i;
+const RISKS_LINE_RE = /^\s*risks?:\s*(.*)$/i;
+
 /** Parse the CLI's `brief` field. Throws an Error with a plain message on bad input. */
 export function parseBrief(input: unknown): SessionBrief {
-  void input;
-  throw new Error("not implemented");
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new Error("brief must be an object");
+  }
+  const rec = input as Record<string, unknown>;
+  for (const key of Object.keys(rec)) {
+    if (!BRIEF_KEYS.has(key)) {
+      throw new Error(`brief does not take ${key}`);
+    }
+  }
+
+  if (typeof rec.goal !== "string") {
+    throw new Error("brief.goal must be text under 2000 characters");
+  }
+  const goal = rec.goal.trim();
+  if (goal.length < 1 || goal.length > 2000) {
+    throw new Error("brief.goal must be text under 2000 characters");
+  }
+
+  const brief: SessionBrief = { goal };
+
+  if (rec.files !== undefined) {
+    if (!Array.isArray(rec.files) || rec.files.length > 50) {
+      throw new Error("brief.files must be a list of paths");
+    }
+    const files: string[] = [];
+    for (const item of rec.files) {
+      if (typeof item !== "string") {
+        throw new Error("brief.files must be a list of paths");
+      }
+      const trimmed = item.trim();
+      if (trimmed.length < 1 || trimmed.length > 500) {
+        throw new Error("brief.files must be a list of paths");
+      }
+      files.push(trimmed);
+    }
+    if (files.length > 0) {
+      brief.files = files;
+    }
+  }
+
+  if (rec.branch !== undefined) {
+    if (typeof rec.branch !== "string") {
+      throw new Error("brief.branch must be a branch name");
+    }
+    const branch = rec.branch.trim();
+    if (!BRANCH_RE.test(branch)) {
+      throw new Error("brief.branch must be a branch name");
+    }
+    brief.branch = branch;
+  }
+
+  if (rec.check !== undefined) {
+    if (typeof rec.check !== "string") {
+      throw new Error("brief.check must be text under 500 characters");
+    }
+    const check = rec.check.trim();
+    if (check.length < 1 || check.length > 500) {
+      throw new Error("brief.check must be text under 500 characters");
+    }
+    brief.check = check;
+  }
+
+  return brief;
 }
 
 /** The worker's first message: the brief as a short card, then the prompt. */
 export function briefText(brief: SessionBrief, prompt: string): string {
-  void brief;
-  void prompt;
-  throw new Error("not implemented");
+  const lines = ["Brief", `Goal: ${brief.goal}`];
+  if (brief.files && brief.files.length > 0) {
+    lines.push(`Files: ${brief.files.join(", ")}`);
+  }
+  if (brief.branch) {
+    lines.push(`Branch: ${brief.branch}`);
+  }
+  if (brief.check) {
+    lines.push(`Check: ${brief.check}`);
+  }
+  lines.push("", prompt, "", BRIEF_CLOSING);
+  return lines.join("\n");
 }
 
 /** The handback for a worker whose turn just ended. */
@@ -58,17 +135,81 @@ export function handbackFromWorker(
   outcome: HandbackMeta["outcome"],
   at: number,
 ): HandbackMeta {
-  void worker;
-  void outcome;
-  void at;
-  throw new Error("not implemented");
+  let lastReply: Block | undefined;
+  for (let i = worker.blocks.length - 1; i >= 0; i--) {
+    if (worker.blocks[i].role === "assistant") {
+      lastReply = worker.blocks[i];
+      break;
+    }
+  }
+
+  let check: HandbackCheck = "not reported";
+  let checkDetail: string | undefined;
+  let risks: string | undefined;
+  let changed: string | undefined;
+
+  if (lastReply) {
+    const keptLines: string[] = [];
+    for (const line of lastReply.text.split(/\r?\n/)) {
+      const checkMatch = CHECK_LINE_RE.exec(line);
+      if (checkMatch) {
+        check = checkMatch[1].toLowerCase().startsWith("pass")
+          ? "passed"
+          : "failed";
+        const detail = checkMatch[2]
+          .replace(/^[\s\-:\u2013\u2014]+/, "")
+          .trim()
+          .slice(0, 200);
+        checkDetail = detail || undefined;
+        continue;
+      }
+      const risksMatch = RISKS_LINE_RE.exec(line);
+      if (risksMatch) {
+        const rawRisks = risksMatch[1].trim();
+        risks =
+          !rawRisks || rawRisks.toLowerCase() === "none"
+            ? undefined
+            : rawRisks.slice(0, 300);
+        continue;
+      }
+      keptLines.push(line);
+    }
+
+    const firstParagraph = keptLines
+      .join("\n")
+      .split(/\n\s*\n/)
+      .map((p) => p.replace(/\s+/g, " ").trim())
+      .find((p) => p.length > 0);
+    if (firstParagraph) {
+      changed = firstParagraph.slice(0, 400);
+    }
+  }
+
+  const branch = worker.branch ?? worker.brief?.branch;
+  const checkName = worker.brief?.check;
+  const meta: HandbackMeta = {
+    workerId: worker.id,
+    title: worker.title || "Untitled session",
+    ...(branch ? { branch } : {}),
+    ...(checkName ? { checkName } : {}),
+    check,
+    ...(checkDetail ? { checkDetail } : {}),
+    ...(changed ? { changed } : {}),
+    ...(risks ? { risks } : {}),
+    outcome,
+    at,
+  };
+  return meta;
 }
 
 /** The handback block for the lead's chat. */
 export function handbackBlock(meta: HandbackMeta, id: string): Block {
-  void meta;
-  void id;
-  throw new Error("not implemented");
+  return {
+    id,
+    role: "system",
+    text: `Handback from ${meta.title}: check ${meta.check}`,
+    handback: meta,
+  };
 }
 
 /**
@@ -80,8 +221,14 @@ export function addHandback(
   meta: HandbackMeta,
   id: string,
 ): Session {
-  void lead;
-  void meta;
-  void id;
-  throw new Error("not implemented");
+  const exists = lead.blocks.some(
+    (b) => b.handback?.workerId === meta.workerId && b.handback.at === meta.at,
+  );
+  if (exists) {
+    return lead;
+  }
+  return {
+    ...lead,
+    blocks: [...lead.blocks, handbackBlock(meta, id)],
+  };
 }
