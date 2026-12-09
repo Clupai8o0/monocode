@@ -58,9 +58,12 @@ import {
   isEffortSetting,
   settingLabel,
 } from "./EffortMenu";
+import { EffortMeter } from "./EffortMeter";
 import "./ModelPicker.css";
 
 type Props = {
+  sessionId?: string;
+  busy?: boolean;
   harness: HarnessId;
   model: string;
   values: Record<string, string>;
@@ -261,6 +264,8 @@ function modelGroups(tab: ModelPickerTab, models: AgentModel[]): ModelGroup[] {
 
 /** Model selection and settings control shared by the composer and session toolbar. */
 export function ModelPicker({
+  sessionId,
+  busy,
   harness,
   model,
   values,
@@ -772,36 +777,46 @@ export function ModelPicker({
           )}
         </button>
         {!triggerLabel && triggerEffortSetting && triggerEffortLabel ? (
-          <button
-            ref={setEffortButton}
-            type="button"
-            data-effort-chip
-            title={`${settingLabel(triggerEffortSetting)}: ${triggerEffortLabel}`}
-            aria-haspopup="menu"
-            aria-expanded={effortOpen}
-            aria-label={`Effort ${triggerEffortLabel}`}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => toggleEffortMenu()}
-            className={
-              variant === "text"
-                ? textControlClass(effortOpen, "shrink-0")
-                : variant === "plain"
-                  ? `-mr-1.5 flex h-7 shrink-0 items-center rounded-md px-1.5 text-[12px] transition-colors ${
-                      effortOpen ? "bg-content/8" : "hover:bg-content/6"
-                    }`
-                  : `flex h-6.5 shrink-0 items-center rounded-md px-1.5 transition-colors ${
-                      effortOpen
-                        ? "bg-selection-hover text-content"
-                        : "bg-selection text-content hover:bg-selection-hover"
-                    }`
-            }
-          >
-            <span
-              className={`shrink-0 text-content/50 ${variant === "pill" ? "text-[11px]" : ""} ${labelClassName}`}
+          <>
+            <EffortMeter
+              sessionId={sessionId}
+              harness={current.harness}
+              model={current.id}
+              values={values}
+              busy={busy}
+              onClick={toggleEffortMenu}
+            />
+            <button
+              ref={setEffortButton}
+              type="button"
+              data-effort-chip
+              title={`${settingLabel(triggerEffortSetting)}: ${triggerEffortLabel}`}
+              aria-haspopup="menu"
+              aria-expanded={effortOpen}
+              aria-label={`Effort ${triggerEffortLabel}`}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => toggleEffortMenu()}
+              className={
+                variant === "text"
+                  ? textControlClass(effortOpen, "shrink-0")
+                  : variant === "plain"
+                    ? `-mr-1.5 flex h-7 shrink-0 items-center rounded-md px-1.5 text-[12px] transition-colors ${
+                        effortOpen ? "bg-content/8" : "hover:bg-content/6"
+                      }`
+                    : `flex h-6.5 shrink-0 items-center rounded-md px-1.5 transition-colors ${
+                        effortOpen
+                          ? "bg-selection-hover text-content"
+                          : "bg-selection text-content hover:bg-selection-hover"
+                      }`
+              }
             >
-              {triggerEffortLabel}
-            </span>
-          </button>
+              <span
+                className={`shrink-0 text-content/50 ${variant === "pill" ? "text-[11px]" : ""} ${labelClassName}`}
+              >
+                {triggerEffortLabel}
+              </span>
+            </button>
+          </>
         ) : null}
       </span>
 

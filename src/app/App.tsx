@@ -1,3 +1,8 @@
+import { useEffortAsks } from "../features/sessions/hooks/useEffortAsks";
+import {
+  endedForEffortRaise,
+  withEffortChange,
+} from "../features/sessions/model/effortAsk";
 import { recoverMobileUsage } from "../features/mobile/model/mobileUsageLimit";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
@@ -9238,7 +9243,8 @@ function Workspace({
             if (
               finished &&
               !isHabitRun(sessionId) &&
-              runtimeFor(sessionId)?.snapshot().phase !== "failed"
+              runtimeFor(sessionId)?.snapshot().phase !== "failed" &&
+              !endedForEffortRaise(finished)
             )
               void announceSessionFinished(finished, visible);
             if (finished?.startedBy) postHandbackRef.current(sessionId);
@@ -11969,8 +11975,26 @@ function Workspace({
     [flushHarnessEvents],
   );
 
+  // Slot 11a: a reply's Effort line sets the next turn's effort (not saved
+  // as the default), and a reply that stopped to ask for more is sent on.
+  const { noteStop: noteEffortStop } = useEffortAsks(
+    sessions,
+    (sessionId, change) => {
+      const current = sessionsRef.current.find((s) => s.id === sessionId);
+      if (current && !current.pendingSwitch)
+        applyLiveSettings(withEffortChange(current, change));
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? withEffortChange(s, change) : s)),
+      );
+    },
+    (sessionId, text, intent) => {
+      onSubmit(sessionId, text, [], intent ? { intent } : undefined);
+    },
+  );
+
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
+      noteEffortStop(sessionId);
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
       if (remote && remoteProjectFor(remote.cwd)) {
         remoteSessionActions(sessionId)?.stop();

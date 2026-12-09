@@ -775,6 +775,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
       hideTopBar={!!session.inboxAsk}
       context={session.context}
       usageTotals={session.usageTotals}
+      statusSession={session}
       quoteRequest={quoteRequest}
       initialDraft={
         draftRef.current ??

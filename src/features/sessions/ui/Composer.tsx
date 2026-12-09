@@ -100,6 +100,8 @@ import {
 import { AccessPicker } from "./AccessPicker";
 import { ComposerRunner } from "./ComposerRunner";
 import { ContextMeter } from "./ContextMeter";
+import { CompactionsLabel, StatusStrip } from "./StatusStrip";
+import { useSessionStatus, type StatusSession } from "../model/statusStrip";
 import { AttachmentChip } from "./AttachmentChip";
 import { LargePasteNote } from "./LargePasteNote";
 import {
@@ -250,6 +252,8 @@ type Props = {
   context?: ContextUsage;
   /** Session cost and cache totals for the context meter (slot 2). */
   usageTotals?: SessionUsageTotals;
+  /** Session snapshot for the status strip (artifact links + Claude statusline). */
+  statusSession?: StatusSession;
   compactSupported?: boolean;
   quoteRequest?: QuoteRequest;
   initialDraft?: string;
@@ -389,6 +393,7 @@ export function Composer({
   remoteSessionStarted = false,
   context,
   usageTotals,
+  statusSession,
   compactSupported = false,
   quoteRequest,
   initialDraft,
@@ -475,6 +480,7 @@ export function Composer({
   // re-render with the latest draft (remote sessions on every poll), so keep
   // the mount-time value; the effect below applies later changes.
   const [mountDraft] = useState(initialDraft);
+  const status = useSessionStatus(statusSession, enabled && !hideTopBar);
   const { branches: draftBranches } = useProjectBranchesState(
     executionCwd,
     draftWorkspace && enabled && !busy,
@@ -1923,15 +1929,19 @@ export function Composer({
           />
         </>
       )}
-      <div className="ml-auto flex shrink-0 items-center">
+      <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-1.5">
+        {status ? <StatusStrip status={status} /> : null}
         {accountPick ? (
           <span
-            className="mr-1.5 max-w-40 truncate text-[11px] text-content/40"
+            className="max-w-40 shrink-0 truncate text-[11px] text-content/40"
             title={accountPick.reason}
             data-account-pick
           >
             {accountPick.chip}
           </span>
+        ) : null}
+        {status?.data?.compactions ? (
+          <CompactionsLabel compactions={status.data.compactions} />
         ) : null}
         <ContextMeter
           usage={context}
@@ -2527,6 +2537,8 @@ export function Composer({
             >
               <div className="flex shrink-0 items-center gap-1">
                 <ModelPicker
+                  sessionId={sessionId}
+                  busy={busy}
                   harness={harness}
                   model={model}
                   values={modelSettings}
