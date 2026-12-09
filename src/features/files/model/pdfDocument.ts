@@ -41,7 +41,9 @@ export async function openPdf(
     useWasm: false,
     enableXfa: false,
     useSystemFonts: true,
-    // Embedded fonts would load as blob: FontFaces, which the app CSP refuses.
-    disableFontFace: true,
+    // Font faces stay on: turning them off drew page 1 in 2.3 s instead of
+    // 0.5 s. The app CSP refuses their blob: URLs, so the canvas uses the
+    // fallback pdf.js picks and the selectable text uses system fonts.
+    disableFontFace: false,
   });
 }
