@@ -84,6 +84,8 @@ export function PdfView({
 
     (async () => {
       const bytes = await readBinaryFile(path);
+      // pdf.js transfers (detaches) the buffer, so measure it first.
+      const byteLength = bytes.byteLength;
       if (cancelled) return;
       task = await openPdf(bytes);
       if (cancelled) {
@@ -105,7 +107,7 @@ export function PdfView({
         doc,
         pageCount: doc.numPages,
         defaultSize,
-        size: bytes.byteLength,
+        size: byteLength,
       });
       // Let in-flight page draws from the old document settle before destroying.
       if (previous) {
@@ -549,7 +551,6 @@ function PdfPage({
         canvas.width = target.width;
         canvas.height = target.height;
         canvas.getContext("2d")?.drawImage(target, 0, 0);
-        drawnRef.current = { doc, scale, pixelRatio };
         setRendered(true);
         setFailed(false);
         const container = textRef.current;
@@ -570,13 +571,21 @@ function PdfPage({
             });
             await textLayer.render();
             if (!cancelled) {
+              // Cached only once the text is in too, so a draw cut short by
+              // scrolling away or hiding the tab runs again on return.
+              drawnRef.current = { doc, scale, pixelRatio };
               const end = document.createElement("div");
               end.className = "endOfContent";
               container.append(end);
             }
           } catch {
-            if (!cancelled) container.replaceChildren();
+            if (!cancelled) {
+              container.replaceChildren();
+              drawnRef.current = { doc, scale, pixelRatio };
+            }
           }
+        } else {
+          drawnRef.current = { doc, scale, pixelRatio };
         }
       } catch {
         if (!cancelled) {

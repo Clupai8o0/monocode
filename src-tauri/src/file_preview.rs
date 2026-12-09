@@ -283,6 +283,9 @@ fn response(status: u16, mime: &str, body: Vec<u8>, id: Option<&str>) -> Respons
         .header("Cache-Control", "no-store")
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
+        // The frame has an opaque origin, so module scripts and web fonts are
+        // cross-origin loads; the id in the URL is what guards the files.
+        .header("Access-Control-Allow-Origin", "*")
         .body(body)
         .expect("valid file preview response headers")
 }
@@ -338,6 +341,7 @@ mod tests {
         assert_eq!(response.headers()["Cache-Control"], "no-store");
         assert_eq!(response.headers()["X-Content-Type-Options"], "nosniff");
         assert_eq!(response.headers()["Referrer-Policy"], "no-referrer");
+        assert_eq!(response.headers()["Access-Control-Allow-Origin"], "*");
         let csp = response.headers()["Content-Security-Policy"]
             .to_str()
             .unwrap();
