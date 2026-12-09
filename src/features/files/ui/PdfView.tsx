@@ -549,6 +549,8 @@ function PdfPage({
         // Draw offscreen and copy over, so the old image stays up meanwhile.
         await task.promise;
         if (cancelled) return;
+        // The canvas and text change from here; cache again only when both are done.
+        drawnRef.current = null;
         canvas.width = target.width;
         canvas.height = target.height;
         canvas.getContext("2d")?.drawImage(target, 0, 0);
