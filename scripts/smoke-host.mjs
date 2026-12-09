@@ -91,10 +91,10 @@ async function runMcpStep(step, { executable, appData }) {
       if (!result || !Array.isArray(result.content)) {
         throw new Error(`MCP call ${index} returned no tool result`);
       }
-      if (result.isError !== (call.expectError ?? false)) {
-        throw new Error(`MCP call ${index}: isError was ${result.isError}, wanted ${call.expectError ?? false}`);
-      }
       const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+      if (result.isError !== (call.expectError ?? false)) {
+        throw new Error(`MCP call ${index}: isError was ${result.isError}, wanted ${call.expectError ?? false}: ${text.slice(0, 300)}`);
+      }
       if (call.expect !== undefined && !text.includes(call.expect)) {
         throw new Error(`MCP call ${index}: reply lacks ${JSON.stringify(call.expect)}`);
       }

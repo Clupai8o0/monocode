@@ -47,6 +47,10 @@
       "timeout": 30000
     },
     {
+      "do": "wait",
+      "ms": 2500
+    },
+    {
       "do": "mcp",
       "name": "mcp-off",
       "token": "mcm_5555555555555555555555555555555555555555555555555555555555555555",
@@ -56,7 +60,7 @@
           "arguments": {
             "project": "{{project}}"
           },
-          "expect": "turned off",
+          "expect": "access is off",
           "expectError": true
         }
       ]
@@ -64,7 +68,7 @@
     {
       "do": "write",
       "path": "{{appData}}/mcp-access.json",
-      "text": "{\"enabled\":true,\"clients\":[{\"id\":\"c1\",\"name\":\"codex\",\"level\":\"supervised\",\"projects\":[\"{{project}}\"],\"tokenHash\":\"e447b1e3b72cf326bfdc956c32c5bc52c1e4e4ba25eed5b5993bf0294644513b\",\"createdAt\":1},{\"id\":\"c2\",\"name\":\"mixed\",\"level\":\"supervised\",\"projects\":[\"{{project}}\",\"{{project}}-client\"],\"tokenHash\":\"ed0d27bdfa6da6dad304af1da2e3b93a324fc9bcf5c2a4b47ba2a4f7acf018b6\",\"createdAt\":1}]}"
+      "text": "{\"enabled\": true, \"clients\": [{\"id\": \"c1\", \"name\": \"codex\", \"level\": \"full\", \"projects\": [\"{{project}}\"], \"tokenHash\": \"e447b1e3b72cf326bfdc956c32c5bc52c1e4e4ba25eed5b5993bf0294644513b\", \"createdAt\": 1}, {\"id\": \"c2\", \"name\": \"mixed\", \"level\": \"supervised\", \"projects\": [\"{{project}}\", \"{{project}}-client\"], \"tokenHash\": \"ed0d27bdfa6da6dad304af1da2e3b93a324fc9bcf5c2a4b47ba2a4f7acf018b6\", \"createdAt\": 1}, {\"id\": \"c3\", \"name\": \"careful\", \"level\": \"supervised\", \"projects\": [\"{{project}}\"], \"tokenHash\": \"61163c6b79574fffc59a45c255ff14b34fe61abefca1d8e210a30019d862c9fc\", \"createdAt\": 1}]}"
     },
     {
       "do": "write",
@@ -96,6 +100,28 @@
             "project": "{{project}}"
           },
           "expect": "peer-one"
+        }
+      ]
+    },
+    {
+      "do": "mcp",
+      "name": "mcp-ceiling",
+      "token": "mcm_8888888888888888888888888888888888888888888888888888888888888888",
+      "bind": {
+        "name": "peer",
+        "project": "{{project}}",
+        "title": "peer-one"
+      },
+      "calls": [
+        {
+          "tool": "monocode_sessions_send",
+          "arguments": {
+            "project": "{{project}}",
+            "sessionId": "{{bind:peer}}",
+            "prompt": "nope"
+          },
+          "expect": "above this outside agent",
+          "expectError": true
         }
       ]
     },
