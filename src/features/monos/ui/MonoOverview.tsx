@@ -15,8 +15,15 @@ import { artifactLabel, type ArtifactCard } from "../../artifacts/artifacts";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type { MonoSpawnedSession, Session } from "../../sessions/model/session";
 import { findMono, type MonoLook, type MonoState } from "../model/mono";
-import { daysFrom, monoTurnTimes } from "../model/monoContributions";
-import { useMonoContributions, useMonoTurnTimes } from "../hooks/useMonoContributions";
+import {
+  daysFrom,
+  monoTurnTimes,
+  rememberMonoWorkers,
+} from "../model/monoContributions";
+import {
+  useMonoContributions,
+  useMonoTurnTimes,
+} from "../hooks/useMonoContributions";
 import { pastChats } from "../model/monoPastChats";
 import { HABITS_MAX } from "../model/monoHabits";
 import { MonoCalendar } from "./MonoCalendar";
@@ -176,7 +183,10 @@ export function MonoOverview({
     () => [
       ...pastChats(monoId).map((chat) => chat.id),
       ...(monoSessionId ? [monoSessionId] : []),
-      ...launches.map((launch) => launch.sessionId),
+      ...rememberMonoWorkers(
+        monoId,
+        launches.map((launch) => launch.sessionId),
+      ),
     ],
     [monoId, monoSessionId, launches],
   );

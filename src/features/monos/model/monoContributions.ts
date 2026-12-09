@@ -175,3 +175,41 @@ export function monoTurnTimes(blocks: readonly Block[]): number[] {
   }
   return times;
 }
+
+const WORKER_KEY = "monocode:mono-worker-ids";
+const MAX_WORKERS = 2000;
+
+/**
+ * Every worker a Mono has started, remembered as its chat pages load, so the
+ * calendar keeps counting workers whose turns are no longer on the loaded page.
+ * Returns the full remembered list, newest last.
+ */
+export function rememberMonoWorkers(
+  monoId: string,
+  sessionIds: readonly string[],
+): string[] {
+  let all: Record<string, string[]> = {};
+  try {
+    const parsed: unknown = JSON.parse(
+      localStorage.getItem(WORKER_KEY) ?? "{}",
+    );
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      all = parsed as Record<string, string[]>;
+    }
+  } catch {
+    all = {};
+  }
+  const known = Array.isArray(all[monoId])
+    ? all[monoId].filter((id) => typeof id === "string")
+    : [];
+  const added = sessionIds.filter((id) => !known.includes(id));
+  if (added.length === 0) return known;
+  const next = [...known, ...added].slice(-MAX_WORKERS);
+  all[monoId] = next;
+  try {
+    localStorage.setItem(WORKER_KEY, JSON.stringify(all));
+  } catch {
+    // Storage full or blocked: the loaded page still counts.
+  }
+  return next;
+}
