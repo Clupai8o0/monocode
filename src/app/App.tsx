@@ -8961,6 +8961,17 @@ function Workspace({
           if (handbacks.length) {
             appContext.push(
               `<handbacks>\nSessions you started finished a turn since the user's last message. The user has seen these cards.\n${handbacks
+                .map((raw) => {
+                  const clean = (text: string) => text.replace(/[<>]/g, " ");
+                  return {
+                    ...raw,
+                    title: clean(raw.title),
+                    branch: raw.branch && clean(raw.branch),
+                    checkDetail: raw.checkDetail && clean(raw.checkDetail),
+                    changed: raw.changed && clean(raw.changed),
+                    risks: raw.risks && clean(raw.risks),
+                  };
+                })
                 .map(
                   (h) =>
                     `- ${h.title} (session ${h.workerId}${h.branch ? `, branch ${h.branch}` : ""}): turn ${h.outcome}, check ${h.check}${h.checkDetail ? ` (${h.checkDetail})` : ""}${h.changed ? `. ${h.changed}` : ""}${h.risks ? ` Risks: ${h.risks}` : ""}`,
@@ -9213,6 +9224,11 @@ function Workspace({
                   : stopped;
               }),
             );
+            if (sessionsRef.current.find((s) => s.id === sessionId)?.startedBy)
+              window.setTimeout(
+                () => postHandbackRef.current(sessionId, "failed"),
+                0,
+              );
           }
         })
         .finally(() => {
@@ -9410,6 +9426,7 @@ function Workspace({
     (workerId: string, outcome?: HandbackMeta["outcome"]) => void
   >(() => undefined);
   const handbackWrites = useRef(new Map<string, Promise<void>>());
+  const handedBack = useRef(new Set<string>());
   const decideMonoBlockRef = useRef<
     (
       monoId: string,
@@ -9451,6 +9468,18 @@ function Workspace({
     const worker = sessionsRef.current.find((s) => s.id === workerId);
     const leadId = worker?.startedBy;
     if (!worker || !leadId || leadId === workerId) return;
+    // One card per worker turn, whichever end path (finish, stop, error)
+    // gets here first.
+    let turnStart: string | undefined;
+    for (let i = worker.blocks.length - 1; i >= 0; i--) {
+      if (worker.blocks[i].role === "user") {
+        turnStart = worker.blocks[i].id;
+        break;
+      }
+    }
+    const turnKey = `${workerId}:${turnStart ?? ""}`;
+    if (handedBack.current.has(turnKey)) return;
+    handedBack.current.add(turnKey);
     const phase = runtimeFor(workerId)?.snapshot().phase;
     const last = worker.blocks[worker.blocks.length - 1];
     const outcome =
@@ -9494,6 +9523,10 @@ function Workspace({
           return;
         }
         const stored = await getSession(leadId);
+        if (sessionsRef.current.some((s) => s.id === leadId)) {
+          deliverHandback(leadId, meta, attempt);
+          return;
+        }
         if (!stored) return;
         const next = addHandback(stored, meta, crypto.randomUUID());
         if (next !== stored) await upsertSession(next);
@@ -11758,13 +11791,9 @@ function Workspace({
           })
         : Promise.resolve();
       void cancelling.catch(console.error);
-      // A runtime reports its own stop; other providers drop the turn's
-      // finish here, so a started session hands back from the cancel.
-      if (session?.startedBy && !chatRuntime(sessionId, session)) {
-        void cancelling
-          .catch(() => undefined)
-          .then(() => postHandbackRef.current(sessionId, "stopped"));
-      }
+      // The new generation drops the turn's own finish, so a started
+      // session hands back here, from the transcript as it stopped.
+      if (session?.startedBy) postHandbackRef.current(sessionId, "stopped");
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;

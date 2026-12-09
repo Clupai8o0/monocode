@@ -109,8 +109,8 @@ export function cachedAccountEmail(
 
 /**
  * Slot 6b: the client's Codex seat ("codex-3", or a meter-only "meter-..."
- * account) is for Panoptic only. Auto never picks it, and an explicit pick
- * works only from a Panoptic folder.
+ * account) is for Panoptic only: outside a Panoptic folder Auto never picks
+ * it and an explicit pick is refused. Inside one it is used first.
  */
 export function meterOnlyAccount(
   provider: ProviderAccountProvider,
@@ -125,9 +125,11 @@ export function meterOnlyAccount(
   );
 }
 
-/** True when `cwd` is inside a folder named Panoptic (any case). */
+/** True when `cwd` is inside a Panoptic folder (`panoptic`, `panoptic-app`; not `panopticon`). */
 export function panopticFolder(cwd: string | undefined): boolean {
-  return !!cwd && cwd.split(/[\\/]+/).some((part) => /^panoptic/i.test(part));
+  return (
+    !!cwd && cwd.split(/[\\/]+/).some((part) => /^panoptic($|[-_.])/i.test(part))
+  );
 }
 
 /** Every account of `provider` as the picker sees it, from caches only. */
