@@ -2324,7 +2324,10 @@ function Workspace({
     for (const item of history) {
       sources.push({
         id: item.id,
-        title: item.title,
+        // Stored titles carry a "Claude · " prefix; replies name the bare one.
+        title: item.title
+          ? sessionDisplayTitle(item.title, item.harness)
+          : undefined,
         providerSessionId: item.providerSessionId,
       });
     }
@@ -2332,7 +2335,10 @@ function Workspace({
       if (item.ephemeral) continue;
       sources.push({
         id: item.id,
-        title: item.title,
+        // Stored titles carry a "Claude · " prefix; replies name the bare one.
+        title: item.title
+          ? sessionDisplayTitle(item.title, item.harness)
+          : undefined,
         providerSessionId: item.providerSessionId,
       });
     }
