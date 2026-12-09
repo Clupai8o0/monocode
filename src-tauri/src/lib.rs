@@ -16,6 +16,7 @@ mod devin_usage;
 mod editor_watch;
 mod error_log;
 mod external_editor;
+mod file_preview;
 mod fs;
 mod gitlab;
 mod harness;
@@ -282,14 +283,26 @@ pub fn run() {
                 .with_filter(window::is_workspace_window)
                 .build(),
         )
-        .register_uri_scheme_protocol(artifacts::HTML_SCHEME, |ctx, request| {
-            artifacts::serve_html(ctx.app_handle(), &request)
-        })
+        .register_asynchronous_uri_scheme_protocol(
+            artifacts::HTML_SCHEME,
+            |ctx, request, responder| {
+                let app = ctx.app_handle().clone();
+                if request.uri().path().starts_with("/file-preview/") {
+                    // Project files are read from disk: keep that off the UI thread.
+                    std::thread::spawn(move || {
+                        responder.respond(file_preview::serve(&app, &request));
+                    });
+                } else {
+                    responder.respond(artifacts::serve_html(&app, &request));
+                }
+            },
+        )
         .manage(harness::HarnessHost::with_runtime_binary_paths(
             smoke.seeded_binary_paths(),
         ))
         .manage(pty::PtyHost::new())
         .manage(editor_watch::EditorWatch::default())
+        .manage(file_preview::FilePreviews::default())
         .manage(remote::RemoteConnections::default())
         .manage(local_engine::LocalEngineHost::from_env())
         .manage(operator_policy::VerifyRuns::default())
@@ -335,6 +348,8 @@ pub fn run() {
             menu::dispatch(app, event.id().as_ref());
         })
         .invoke_handler(tauri::generate_handler![
+            file_preview::file_preview_open,
+            file_preview::file_preview_close,
             smoke::smoke_config,
             smoke::smoke_snapshot,
             smoke::smoke_read,
