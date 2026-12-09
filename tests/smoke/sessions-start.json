@@ -1,0 +1,116 @@
+{
+  "name": "sessions-start",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerAccounts.v1": "{\"claude\": [{\"id\": \"account-cx\", \"provider\": \"claude\", \"label\": \"cx\"}], \"codex\": [{\"id\": \"account-codex-3\", \"provider\": \"codex\", \"label\": \"codex-3\"}]}",
+      "monocode.smoke.accounts": "{\"claude:default\": {\"plan\": \"Ultra\", \"headroom\": 50}, \"claude:account-cx\": {\"plan\": \"Pro\", \"headroom\": 90}, \"codex:default\": {\"plan\": \"Pro Lite\", \"headroom\": 60}, \"codex:account-codex-3\": {\"plan\": \"Team\", \"headroom\": 99}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start repeat=2 json='{\"prompt\":\"<<fake:reply close=Check:passed>> piece %n%\",\"brief\":{\"goal\":\"Piece %n% of the work\",\"branch\":\"feat/piece-%n%\",\"check\":\"fake-check-%n%\"}}']] lead asks for two workers"
+    },
+    {
+      "do": "measure",
+      "name": "lead-send-to-both-started",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "App CLI sessions.start exit 0",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Pro · worker",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "lead asks for two workers",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-lead-started-two-workers-focus-stays"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handback-card] [title=\"fake-check-1\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handback-card] [title=\"fake-check-2\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Check passed",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-two-handback-cards"
+    },
+    {
+      "do": "click",
+      "text": "Open tab"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Goal: Piece",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Check:passed",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-worker-tab-brief-first-message"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

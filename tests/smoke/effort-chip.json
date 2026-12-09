@@ -1,0 +1,112 @@
+{
+  "name": "effort-chip",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-effort-chip]",
+      "timeout": 10000
+    },
+    {
+      "do": "measure",
+      "name": "effort-click-to-list",
+      "action": {
+        "do": "click",
+        "selector": "[data-effort-chip]"
+      },
+      "selector": "[data-effort-menu]",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[aria-label=\"Model and settings\"]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-effort-list-only"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-effort-menu]",
+      "timeout": 2000
+    },
+    {
+      "do": "measure",
+      "name": "name-click-to-menu",
+      "action": {
+        "do": "click",
+        "selector": "[data-model-chip] > button:first-child"
+      },
+      "selector": "[aria-label=\"Model and settings\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-effort-menu]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-name-opens-model-menu"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[aria-label=\"Model and settings\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "press",
+      "key": "Meta+."
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label=\"Recently used models\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-cmd-period-opens-model-menu"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

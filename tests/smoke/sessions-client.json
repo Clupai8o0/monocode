@@ -1,0 +1,131 @@
+{
+  "name": "sessions-client",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerAccounts.v1": "{\"claude\": [{\"id\": \"account-cx\", \"provider\": \"claude\", \"label\": \"cx\"}], \"codex\": [{\"id\": \"account-codex-3\", \"provider\": \"codex\", \"label\": \"codex-3\"}]}",
+      "monocode.smoke.accounts": "{\"claude:default\": {\"plan\": \"Ultra\", \"headroom\": 50}, \"claude:account-cx\": {\"plan\": \"Pro\", \"headroom\": 90}, \"codex:default\": {\"plan\": \"Pro Lite\", \"headroom\": 60}, \"codex:account-codex-3\": {\"plan\": \"Team\", \"headroom\": 99}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "write",
+      "path": "{{appData}}/operator-policy.json",
+      "text": "{\"version\":1,\"clientFolders\":[],\"projects\":{\"{{project}}\":{\"client\":true}}}"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"x\",\"harness\":\"cursor\"}']] try cursor"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "is a client project; start a claude or codex session",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-client-refuses-cursor"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"x\",\"harness\":\"codex\",\"account\":\"codex-3\"}']] try codex-3"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "codex-3 is only for Panoptic projects",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-codex-3-refused"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"x\",\"project\":\"/tmp\"}']] try another project"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "client project",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-other-project-refused"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:reply>> in client\",\"harness\":\"codex\",\"role\":\"worker\"}']] client lead"
+    },
+    {
+      "do": "measure",
+      "name": "client-start",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "\"account\":\"default\"",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "\"harness\":\"codex\"",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-codex-worker-on-default-not-codex-3"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
