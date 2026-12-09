@@ -143,17 +143,22 @@ describe("model picker", () => {
       ),
     );
 
-    const trigger = container.querySelector<HTMLButtonElement>(
+    const chip = container.querySelector<HTMLElement>("[data-model-chip]")!;
+    expect(chip).not.toBeNull();
+    const trigger = chip.querySelector<HTMLButtonElement>(
       'button[aria-haspopup="menu"]',
     )!;
-    expect(trigger.textContent).toBe("Grok 4.6High");
-    expect(trigger.getAttribute("aria-label")).toBe(
-      "Grok Build Grok 4.6, effort High",
-    );
-    expect(trigger.querySelector(".text-content\\/50")?.textContent).toBe(
+    expect(trigger.textContent).toBe("Grok 4.6");
+    expect(trigger.getAttribute("aria-label")).toBe("Grok Build Grok 4.6");
+    expect(trigger.querySelector("svg")).not.toBeNull();
+    const effortChip = chip.querySelector<HTMLButtonElement>(
+      "button[data-effort-chip]",
+    )!;
+    expect(effortChip.textContent).toBe("High");
+    expect(effortChip.getAttribute("aria-label")).toBe("Effort High");
+    expect(effortChip.querySelector(".text-content\\/50")?.textContent).toBe(
       "High",
     );
-    expect(trigger.querySelector("svg")).not.toBeNull();
 
     act(() => trigger.click());
     const modelRow = [

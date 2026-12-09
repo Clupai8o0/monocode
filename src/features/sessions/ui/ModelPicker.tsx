@@ -22,7 +22,6 @@ import {
   coerceModelPickerTab,
   getModelSnapshot,
   getPickerVisibilitySnapshot,
-  isEffortSettingId,
   loadFavoriteModels,
   loadRecentModelChoices,
   saveFavoriteModels,
@@ -51,6 +50,14 @@ import { HarnessIcon } from "./HarnessIcon";
 import { Popover } from "../../../shared/ui/Popover";
 import { MOD } from "../../../platform/tauri/platform";
 import { keybindingPressed } from "../../settings/model/settings";
+import {
+  EffortMenu,
+  EffortTileShimmer,
+  SETTING_MENU_WIDTH,
+  effortTileTone,
+  isEffortSetting,
+  settingLabel,
+} from "./EffortMenu";
 import "./ModelPicker.css";
 
 type Props = {
@@ -100,7 +107,6 @@ type ModelGroup = {
 
 const MENU_WIDTH = 250;
 const MODEL_MENU_WIDTH = 310;
-const SETTING_MENU_WIDTH = 210;
 const SUBMENU_OVERLAP = -4;
 const SELF = "[data-model-picker]";
 
@@ -141,54 +147,6 @@ const PILL_ORDER = [
   "context",
 ];
 
-function isEffortSetting(setting: ModelSetting): boolean {
-  return isEffortSettingId(setting.id);
-}
-
-function effortTileTone(
-  setting: ModelSetting,
-  value: string,
-): "ultra" | "max" | undefined {
-  if (!isEffortSetting(setting)) return undefined;
-  const normalized = value.toLowerCase();
-  return normalized === "ultra"
-    ? "ultra"
-    : normalized === "max"
-      ? "max"
-      : undefined;
-}
-
-const EFFORT_TILE_COLUMNS = 32;
-const EFFORT_TILE_ROWS = 5;
-
-function EffortTileShimmer() {
-  return (
-    <span className="codex-effort-tiles" aria-hidden="true">
-      {Array.from(
-        { length: EFFORT_TILE_COLUMNS * EFFORT_TILE_ROWS },
-        (_, index) => {
-          const column = index % EFFORT_TILE_COLUMNS;
-          const row = Math.floor(index / EFFORT_TILE_COLUMNS);
-          const centerColumn = (EFFORT_TILE_COLUMNS - 1) / 2;
-          const centerRow = (EFFORT_TILE_ROWS - 1) / 2;
-          const distance = Math.hypot(
-            (column - centerColumn) / centerColumn,
-            (row - centerRow) / centerRow,
-          );
-          const filled = (index * 73 + index * index * 19 + 23) % 101 < 65;
-          return (
-            <span
-              key={index}
-              className={`codex-effort-tile${filled ? " codex-effort-tile--filled" : ""}`}
-              style={{ "--tile-distance": distance } as React.CSSProperties}
-            />
-          );
-        },
-      )}
-    </span>
-  );
-}
-
 function effortSetting(model: AgentModel): ModelSetting | undefined {
   return model.settings?.find(
     (setting) => setting.kind === "select" && isEffortSetting(setting),
@@ -217,12 +175,6 @@ function pillSettings(model: AgentModel): ModelSetting[] {
     const bi = PILL_ORDER.indexOf(b.id);
     return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
   });
-}
-
-function settingLabel(setting: ModelSetting): string {
-  return setting.id === "effort" || setting.id === "reasoning"
-    ? "Effort"
-    : setting.label;
 }
 
 function settingValue(
@@ -346,6 +298,10 @@ export function ModelPicker({
     projectProvidersRevision,
   );
   const [open, setOpen] = useState(false);
+  const [effortOpen, setEffortOpen] = useState(false);
+  const [effortButton, setEffortButton] = useState<HTMLButtonElement | null>(
+    null,
+  );
   const [tab, setTab] = useState<ModelPickerTab>(harness);
   const [active, setActive] = useState(0);
   const [activeModel, setActiveModel] = useState(0);
@@ -361,11 +317,13 @@ export function ModelPicker({
   const search = useRef<HTMLInputElement>(null);
   const onCloseRef = useRef(onClose);
   const openRef = useRef(open);
+  const effortOpenRef = useRef(effortOpen);
   const recentOpenRef = useRef(recentMenu != null);
   const currentRef = useRef<AgentModel | null>(null);
   const lastHotkey = useRef(0);
   onCloseRef.current = onClose;
   openRef.current = open;
+  effortOpenRef.current = effortOpen;
   recentOpenRef.current = recentMenu != null;
 
   const current = source.resolve(harness, model);
@@ -452,6 +410,7 @@ export function ModelPicker({
 
   const dismiss = (restore: boolean) => {
     setOpen(false);
+    setEffortOpen(false);
     setRecentMenu(null);
     setSubmenu(null);
     if (restore) onCloseRef.current?.();
@@ -460,8 +419,21 @@ export function ModelPicker({
   const togglePicker = () => {
     if (openRef.current) dismiss(true);
     else {
+      setEffortOpen(false);
       setRecentMenu(null);
       setOpen(true);
+    }
+  };
+
+  const toggleEffortMenu = () => {
+    if (effortOpenRef.current) {
+      setEffortOpen(false);
+      onCloseRef.current?.();
+    } else {
+      setOpen(false);
+      setSubmenu(null);
+      setRecentMenu(null);
+      setEffortOpen(true);
     }
   };
 
@@ -471,6 +443,7 @@ export function ModelPicker({
     const models = recentMenuModels(selected, source);
     const selectedIndex = models.findIndex((item) => item.id === selected.id);
     setOpen(false);
+    setEffortOpen(false);
     setSubmenu(null);
     setRecentActive(selectedIndex >= 0 ? selectedIndex : 0);
     setRecentMenu({ models });
@@ -491,6 +464,10 @@ export function ModelPicker({
     lastHotkey.current = now;
     toggleRecentMenu();
   };
+
+  useEffect(() => {
+    if (!triggerEffortSetting) setEffortOpen(false);
+  }, [triggerEffortSetting]);
 
   useEffect(() => {
     if (!open) return;
@@ -730,71 +707,114 @@ export function ModelPicker({
     activeRow != null &&
     activeRow.dataset.modelControlIndex === String(active);
 
+  const showEffortChip = Boolean(
+    !triggerLabel && triggerEffortSetting && triggerEffortLabel,
+  );
+
   return (
     <>
-      <button
-        ref={button}
-        type="button"
-        title={
-          triggerLabel
-            ? `${triggerLabel} · ${triggerTitle}`
-            : `${triggerTitle} · Recent models: right-click or ${MOD}.`
-        }
-        aria-label={
-          triggerLabel ??
-          `${HARNESS_TITLE[current.harness]}${
-            current.provider ? `, ${current.provider.name},` : ""
-          } ${current.name}${
-            triggerEffortLabel ? `, effort ${triggerEffortLabel}` : ""
-          }`
-        }
-        aria-keyshortcuts={`${MOD}.`}
-        aria-expanded={open || recentMenu != null}
-        aria-haspopup={hideSettings ? "dialog" : "menu"}
-        onMouseDown={(event) => event.preventDefault()}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          openRecentMenu();
-        }}
-        onClick={() => togglePicker()}
-        className={
-          variant === "text"
-            ? textControlClass(open, "shrink-0 gap-1.5")
-            : variant === "plain"
-              ? `-mx-1.5 flex h-7 shrink-0 items-center gap-2 rounded-md px-1.5 text-[12px] text-content/85 ${
-                  open ? "bg-content/8" : "hover:bg-content/6"
-                }`
-              : `flex h-6.5 shrink-0 items-center gap-1 rounded-md px-1.5 ${
-                  open
-                    ? "bg-selection text-content"
-                    : "bg-selection text-content hover:bg-selection-hover"
-                }`
-        }
+      <span
+        data-model-chip
+        className="inline-flex shrink-0 items-center gap-0.5"
       >
-        <HarnessIcon
-          harness={current.harness}
-          className={`${variant === "pill" ? "size-4" : "size-3.5"} shrink-0`}
-        />
-        <span
-          className={`whitespace-nowrap ${variant === "pill" ? "text-[11px]" : ""} ${labelClassName}`}
+        <button
+          ref={button}
+          type="button"
+          title={
+            triggerLabel
+              ? `${triggerLabel} · ${triggerTitle}`
+              : `${triggerTitle} · Recent models: right-click or ${MOD}.`
+          }
+          aria-label={
+            triggerLabel ??
+            `${HARNESS_TITLE[current.harness]}${
+              current.provider ? `, ${current.provider.name},` : ""
+            } ${current.name}`
+          }
+          aria-keyshortcuts={`${MOD}.`}
+          aria-expanded={open || recentMenu != null}
+          aria-haspopup={hideSettings ? "dialog" : "menu"}
+          onMouseDown={(event) => event.preventDefault()}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            openRecentMenu();
+          }}
+          onClick={() => togglePicker()}
+          className={
+            variant === "text"
+              ? textControlClass(open, "shrink-0 gap-1.5")
+              : variant === "plain"
+                ? `${showEffortChip ? "-ml-1.5" : "-mx-1.5"} flex h-7 shrink-0 items-center gap-2 rounded-md px-1.5 text-[12px] text-content/85 ${
+                    open ? "bg-content/8" : "hover:bg-content/6"
+                  }`
+                : `flex h-6.5 shrink-0 items-center gap-1 rounded-md px-1.5 ${
+                    open
+                      ? "bg-selection text-content"
+                      : "bg-selection text-content hover:bg-selection-hover"
+                  }`
+          }
         >
-          {triggerLabel ?? triggerModelName}
-        </span>
-        {!triggerLabel && triggerEffortLabel ? (
-          <span
-            className={`shrink-0 text-content/50 ${variant === "pill" ? "text-[11px]" : ""} ${labelClassName}`}
-          >
-            {triggerEffortLabel}
-          </span>
-        ) : null}
-        {variant === "text" ? null : (
-          <ChevronDown
-            className={`size-3 shrink-0 text-content/50 ${open ? "rotate-180" : ""}`}
-            strokeWidth={1.75}
+          <HarnessIcon
+            harness={current.harness}
+            className={`${variant === "pill" ? "size-4" : "size-3.5"} shrink-0`}
           />
-        )}
-      </button>
+          <span
+            className={`whitespace-nowrap ${variant === "pill" ? "text-[11px]" : ""} ${labelClassName}`}
+          >
+            {triggerLabel ?? triggerModelName}
+          </span>
+          {variant === "text" ? null : (
+            <ChevronDown
+              className={`size-3 shrink-0 text-content/50 ${open ? "rotate-180" : ""}`}
+              strokeWidth={1.75}
+            />
+          )}
+        </button>
+        {!triggerLabel && triggerEffortSetting && triggerEffortLabel ? (
+          <button
+            ref={setEffortButton}
+            type="button"
+            data-effort-chip
+            title={`${settingLabel(triggerEffortSetting)}: ${triggerEffortLabel}`}
+            aria-haspopup="menu"
+            aria-expanded={effortOpen}
+            aria-label={`Effort ${triggerEffortLabel}`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => toggleEffortMenu()}
+            className={
+              variant === "text"
+                ? textControlClass(effortOpen, "shrink-0")
+                : variant === "plain"
+                  ? `-mr-1.5 flex h-7 shrink-0 items-center rounded-md px-1.5 text-[12px] transition-colors ${
+                      effortOpen ? "bg-content/8" : "hover:bg-content/6"
+                    }`
+                  : `flex h-6.5 shrink-0 items-center rounded-md px-1.5 transition-colors ${
+                      effortOpen
+                        ? "bg-selection-hover text-content"
+                        : "bg-selection text-content hover:bg-selection-hover"
+                    }`
+            }
+          >
+            <span
+              className={`shrink-0 text-content/50 ${variant === "pill" ? "text-[11px]" : ""} ${labelClassName}`}
+            >
+              {triggerEffortLabel}
+            </span>
+          </button>
+        ) : null}
+      </span>
+
+      {effortOpen && triggerEffortSetting ? (
+        <EffortMenu
+          anchor={effortButton}
+          side={side}
+          setting={triggerEffortSetting}
+          value={settingValue(triggerEffortSetting, values)}
+          onPick={(value) => setSetting(triggerEffortSetting, value)}
+          onDismiss={() => setEffortOpen(false)}
+        />
+      ) : null}
 
       {open && hideSettings ? (
         <ModelFlyout

@@ -61,6 +61,7 @@ import { TurnChangesChip, turnCheckpointIds } from "./TurnChangesChip";
 import { RewindCodeAction } from "./RewindCodeConfirm";
 import { HandoffButton, SecondOpinionButton } from "./SecondOpinionButton";
 import { SecondOpinionCard } from "./SecondOpinionCard";
+import { HandbackCard } from "./HandbackCard";
 import { NoteMiniCard } from "../../notes/ui/NoteMiniCard";
 import { ArtifactCard } from "../../artifacts/ui/ArtifactCard";
 import { artifactCards } from "../../artifacts/artifacts";
@@ -2494,6 +2495,13 @@ const TranscriptBlock = memo(function TranscriptBlock({
   }
 
   if (block.role === "system") {
+    if (block.handback) {
+      return (
+        <div className={`${embedded ? "" : "px-4"} py-2`}>
+          <HandbackCard meta={block.handback} />
+        </div>
+      );
+    }
     if (block.interjection) {
       return <InterjectionDivider block={block} />;
     }
