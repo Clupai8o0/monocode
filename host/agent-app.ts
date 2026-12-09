@@ -103,6 +103,14 @@ export async function handleEngineApp(
     // Browser account preferences are deliberately not used by the host process.
     appInput = { ...input, ...(harness === "claude" || harness === "codex" ? { account: "default" } : {}) };
   }
+  if (rolePicked) {
+    if (input.account !== undefined && typeof input.account !== "string") {
+      throw new Error("account must be a string");
+    }
+    // The role picks the harness later; its account is resolved in start(), not by the browser resolver.
+    const { account: _account, ...rest } = input;
+    appInput = rest;
+  }
   const host: AgentAppHost = {
     isMono: () => false,
     policy: async () => policy,
@@ -158,6 +166,16 @@ export async function handleEngineApp(
         }
       }
       target = boundary ?? target;
+      if (rolePicked) {
+        const asked = input.account as string | undefined;
+        if (asked !== undefined && asked !== "default" &&
+          !listAccounts(engine.store.directory).some((account) => account.id === asked && account.provider === launch.harness)) {
+          throw new Error(`account ${asked} does not belong to ${launch.harness}; run models.list for its accounts`);
+        }
+        selectedAccount = asked ??
+          (launch.harness === sourceValue.session.harness ? sourceValue.accountId : undefined);
+        accountEnv(engine.store.directory, launch.harness, selectedAccount);
+      }
       startedId = `app-${boundedId(id)}`;
       engine.command({
         type: "create", commandId: `create-${boundedId(id)}`, projectId: target.id,

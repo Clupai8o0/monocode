@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { addAccount } from "./accounts";
 import { orchestrationFixture, git } from "./orchestration.testkit";
 import { APP_TURN_INACTIVE, CONTROL_ENV } from "./control-grants";
 
@@ -174,5 +175,42 @@ describe("background Operator", () => {
         }
       }
     }
+  });
+
+  describe("role-only sessions.start accounts", () => {
+    async function roleSetup() {
+      const f = await orchestrationFixture();
+      cleanups.push(() => f.close());
+      for (const [id, provider] of [["work", "claude"], ["other", "codex"]] as const) {
+        mkdirSync(join(f.directory, `home-${id}`));
+        addAccount(f.directory, { id, provider, home: join(f.directory, `home-${id}`) });
+      }
+      writeFileSync(f.policyPath, JSON.stringify({ version: 1, models: { frontend: [{ harness: "claude", model: "claude:sonnet-5", weight: 50 }] } }));
+      const source = f.engine.command({ type: "create", commandId: "src", projectId: f.store.projects()[0].id,
+        harness: "claude", model: "claude:sonnet-5", runtimeMode: "full-access", accountId: "work" }).sessionId;
+      return { f, source };
+    }
+
+    it("accepts an account models.list returned", async () => {
+      const { f, source } = await roleSetup();
+      const listed = await f.call(source, "models.list", {}, "app") as any;
+      expect(listed.harnesses[0].accounts.map((a: any) => a.id)).toContain("work");
+      const result = await f.call(source, "sessions.start", { prompt: "[[fake:hang]]", role: "frontend", account: "work" }, "app") as any;
+      expect(result.account).toBe("work");
+      expect(f.store.session(result.id).accountId).toBe("work");
+    });
+
+    it("inherits the source account when the role picks the same harness", async () => {
+      const { f, source } = await roleSetup();
+      const result = await f.call(source, "sessions.start", { prompt: "[[fake:hang]]", role: "frontend" }, "app") as any;
+      expect(result.account).toBe("work");
+      expect(f.store.session(result.id).accountId).toBe("work");
+    });
+
+    it("refuses an account of another harness", async () => {
+      const { f, source } = await roleSetup();
+      await expect(f.call(source, "sessions.start", { prompt: "x", role: "frontend", account: "other" }, "app"))
+        .rejects.toThrow("does not belong to claude");
+    });
   });
 });
