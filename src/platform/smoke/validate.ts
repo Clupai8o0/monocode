@@ -87,6 +87,18 @@ function parseScreenTarget(
   record: Record<string, unknown>,
   index: number,
 ): ScreenTarget {
+  if (record.message !== undefined) {
+    if (
+      record.text !== undefined ||
+      record.selector !== undefined ||
+      record.in !== undefined
+    ) {
+      throw new Error(
+        `step ${index}: message cannot be combined with text, selector, or in`,
+      );
+    }
+    return { message: requireString(record.message, "message", index) };
+  }
   if (record.selector !== undefined) {
     if (record.text !== undefined || record.in !== undefined) {
       throw new Error(`step ${index}: use text (with optional in) or selector`);

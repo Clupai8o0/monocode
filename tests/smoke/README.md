@@ -31,6 +31,8 @@ Options:
 | `rss` | Record resident memory |
 | `quit` | Write `result.json` and exit |
 
+Waiting steps (`waitFor`, `expect`, `expectNot`, `measure`) target `"text"` (optional `"in"` selector), `"selector"`, or `"message": "..."` (matches `window.postMessage` string or `JSON.stringify` data; `measure` only counts messages after its action starts).
+
 Optional `seed.localStorage` runs once, then reloads before steps.
 
 ## Proof

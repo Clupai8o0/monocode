@@ -32,11 +32,13 @@ export type WriteFileStep = {
 
 /**
  * What a waiting step looks for: visible text (optionally only inside
- * elements matching `in`), or a visible element matching `selector`.
+ * elements matching `in`), a visible element matching `selector`, or a
+ * `window.postMessage` payload containing `message`.
  */
 export type ScreenTarget =
-  | { text: string; in?: string; selector?: undefined }
-  | { selector: string; text?: undefined; in?: undefined };
+  | { text: string; in?: string; selector?: undefined; message?: undefined }
+  | { selector: string; text?: undefined; in?: undefined; message?: undefined }
+  | { message: string; text?: undefined; in?: undefined; selector?: undefined };
 
 export type SmokeStep =
   | ({ do: "waitFor"; timeout?: number } & ScreenTarget)

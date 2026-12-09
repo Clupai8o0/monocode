@@ -118,6 +118,53 @@ it("reads text, in, selector and gone targets", () => {
   ).toThrow(/gone must be a boolean/);
 });
 
+it("accepts message targets and rejects invalid or combined forms", () => {
+  const base = { name: "msg", timeoutMs: 1000 };
+  const steps = parseSmokeScript({
+    ...base,
+    steps: [
+      { do: "waitFor", message: "smoke:ok" },
+      { do: "expect", message: "smoke:ready" },
+      { do: "expectNot", message: "smoke:error" },
+      {
+        do: "measure",
+        name: "preview",
+        message: "smoke:painted",
+        action: { do: "click", text: "Open" },
+      },
+    ],
+  }).steps;
+  expect(steps[0]).toMatchObject({ do: "waitFor", message: "smoke:ok" });
+  expect(steps[1]).toMatchObject({ do: "expect", message: "smoke:ready" });
+  expect(steps[2]).toMatchObject({ do: "expectNot", message: "smoke:error" });
+  expect(steps[3]).toMatchObject({ do: "measure", message: "smoke:painted" });
+
+  expect(() =>
+    parseSmokeScript({ ...base, steps: [{ do: "waitFor", message: "" }] }),
+  ).toThrow(/step 0: message must be a non-empty string/);
+  expect(() =>
+    parseSmokeScript({ ...base, steps: [{ do: "waitFor", message: 123 }] }),
+  ).toThrow(/step 0: message must be a non-empty string/);
+  expect(() =>
+    parseSmokeScript({
+      ...base,
+      steps: [{ do: "waitFor", message: "smoke:ok", text: "hi" }],
+    }),
+  ).toThrow(/message cannot be combined with text, selector, or in/);
+  expect(() =>
+    parseSmokeScript({
+      ...base,
+      steps: [{ do: "expect", message: "smoke:ok", selector: ".box" }],
+    }),
+  ).toThrow(/message cannot be combined with text, selector, or in/);
+  expect(() =>
+    parseSmokeScript({
+      ...base,
+      steps: [{ do: "expectNot", message: "smoke:ok", in: ".box" }],
+    }),
+  ).toThrow(/message cannot be combined with text, selector, or in/);
+});
+
 describe("activity step", () => {
   it("parses name and a positive window", () => {
     const script = parseSmokeScript({

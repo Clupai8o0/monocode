@@ -52,6 +52,7 @@ export async function waitUntilDom(
     sleep: SleepFn;
     now: NowFn;
     root?: ParentNode;
+    subscribe?: (check: () => void) => () => void;
   },
 ): Promise<{ ok: boolean }> {
   const start = options.now();
@@ -63,11 +64,13 @@ export async function waitUntilDom(
 
   return new Promise((resolve) => {
     let settled = false;
+    let unsubscribe: (() => void) | undefined;
 
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
       observer.disconnect();
+      unsubscribe?.();
       resolve({ ok });
     };
 
@@ -82,6 +85,8 @@ export async function waitUntilDom(
       characterData: true,
       attributes: true,
     });
+    unsubscribe = options.subscribe?.(check);
+    if (settled) unsubscribe?.();
 
     const poll = async () => {
       while (!settled && options.now() - start <= options.timeoutMs) {

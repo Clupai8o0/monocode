@@ -1,6 +1,10 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runSmokeStep } from "./steps";
+import {
+  ensureSmokeMessageListener,
+  resetSmokeMessageLog,
+  runSmokeStep,
+} from "./steps";
 
 function stepCtx(overrides: {
   now?: () => number;
@@ -204,5 +208,136 @@ describe("press", () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.error).toContain("#missing");
     expect(keydown).not.toHaveBeenCalled();
+  });
+});
+
+describe("message targets", () => {
+  const realCtx = () => ({
+    launchedAtMs: 0,
+    now: () => performance.now(),
+    sleep: (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    invoke: vi.fn(),
+  });
+
+  async function postAndDeliver(data: unknown): Promise<void> {
+    ensureSmokeMessageListener();
+    const delivered = new Promise<void>((resolve) => {
+      window.addEventListener("message", () => resolve(), { once: true });
+    });
+    window.postMessage(data, "*");
+    await delivered;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+    resetSmokeMessageLog();
+  });
+
+  it("waitFor passes after window.postMessage and matches earlier or JSON messages", async () => {
+    const pending = runSmokeStep(
+      { do: "waitFor", message: "smoke:ok", timeout: 500 },
+      realCtx(),
+    );
+    window.postMessage("smoke:ok", "*");
+    expect(await pending).toMatchObject({ ok: true });
+
+    resetSmokeMessageLog();
+    await postAndDeliver("frame status: smoke:early");
+    expect(
+      await runSmokeStep(
+        { do: "expect", message: "smoke:early", timeout: 100 },
+        stepCtx(),
+      ),
+    ).toMatchObject({ ok: true });
+
+    resetSmokeMessageLog();
+    await postAndDeliver({ smoke: "json-ok", n: 1 });
+    expect(
+      await runSmokeStep(
+        { do: "waitFor", message: '"smoke":"json-ok"', timeout: 100 },
+        stepCtx(),
+      ),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("waitFor fails on timeout when no matching message arrives", async () => {
+    resetSmokeMessageLog();
+    await postAndDeliver("smoke:other");
+    const outcome = await runSmokeStep(
+      { do: "waitFor", message: "smoke:ok", timeout: 100 },
+      stepCtx(),
+    );
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error).toBe("not found: message smoke:ok");
+  });
+
+  it("measure ignores a message from before the action and passes on one posted by the action", async () => {
+    mockVisibleLayout();
+    resetSmokeMessageLog();
+    await postAndDeliver("smoke:painted");
+
+    document.body.innerHTML = `<button>Run</button>`;
+    const missed = await runSmokeStep(
+      {
+        do: "measure",
+        name: "preview-paint",
+        message: "smoke:painted",
+        action: { do: "click", text: "Run" },
+        timeout: 60,
+      },
+      realCtx(),
+    );
+    expect(missed.ok).toBe(false);
+    expect(missed.error).toBe("not found: message smoke:painted");
+
+    document.querySelector("button")!.addEventListener("click", () => {
+      setTimeout(() => {
+        window.postMessage("smoke:painted", "*");
+      }, 15);
+    });
+    const hit = await runSmokeStep(
+      {
+        do: "measure",
+        name: "preview-paint",
+        message: "smoke:painted",
+        action: { do: "click", text: "Run" },
+        timeout: 500,
+      },
+      realCtx(),
+    );
+    expect(hit.ok).toBe(true);
+    expect(hit.timings?.["preview-paint"]).toBeGreaterThanOrEqual(10);
+  });
+
+  it("expectNot passes when absent, fails when logged, and drops oldest past 500 entries", async () => {
+    resetSmokeMessageLog();
+    await postAndDeliver("smoke:ok");
+    expect(
+      await runSmokeStep(
+        { do: "expectNot", message: "smoke:bad", timeout: 100 },
+        stepCtx(),
+      ),
+    ).toMatchObject({ ok: true });
+
+    await postAndDeliver("smoke:bad:boom");
+    const present = await runSmokeStep(
+      { do: "expectNot", message: "smoke:bad", timeout: 100 },
+      stepCtx(),
+    );
+    expect(present.ok).toBe(false);
+    expect(present.error).toBe("still shown: message smoke:bad");
+
+    for (let i = 0; i < 500; i += 1) {
+      window.dispatchEvent(new MessageEvent("message", { data: "smoke:fill" }));
+    }
+    expect(
+      await runSmokeStep(
+        { do: "expectNot", message: "smoke:bad", timeout: 50 },
+        stepCtx(),
+      ),
+    ).toMatchObject({ ok: true });
   });
 });

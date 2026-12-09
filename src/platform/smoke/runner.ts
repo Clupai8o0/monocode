@@ -1,5 +1,10 @@
 import { createSmokeResult, serializeSmokeResult } from "./result";
-import { runSmokeStep, type StepContext, type StepInvoke } from "./steps";
+import {
+  resetSmokeMessageLog,
+  runSmokeStep,
+  type StepContext,
+  type StepInvoke,
+} from "./steps";
 import type { SmokeResult, SmokeScript } from "./types";
 import { parseSmokeScript } from "./validate";
 
@@ -138,6 +143,7 @@ export async function runSmokeScript(
     return;
   }
 
+  resetSmokeMessageLog();
   const resume = takeResume(deps.sessionStorage);
   const tracker = createSmokeResult(
     script.name,

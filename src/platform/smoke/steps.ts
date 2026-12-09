@@ -45,14 +45,85 @@ export type StepOutcome = {
 };
 
 const LAG_TICK_MS = 16;
+const MESSAGE_LOG_CAP = 500;
 
-function shown(target: ScreenTarget): boolean {
+type LoggedMessage = {
+  at: number;
+  seq: number;
+  text: string;
+};
+
+type MessageFloor = {
+  at: number;
+  seq: number;
+};
+
+const messageLog: LoggedMessage[] = [];
+const messageWaiters = new Set<() => void>();
+let messageSeq = 0;
+let listeningWindow: Window | null = null;
+
+function formatMessageData(data: unknown): string {
+  if (typeof data === "string") return data;
+  try {
+    return JSON.stringify(data) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function ensureSmokeMessageListener(): void {
+  if (typeof window === "undefined" || listeningWindow === window) return;
+  listeningWindow = window;
+  window.addEventListener("message", (event: MessageEvent) => {
+    messageLog.push({
+      at: performance.now(),
+      seq: ++messageSeq,
+      text: formatMessageData(event.data),
+    });
+    if (messageLog.length > MESSAGE_LOG_CAP) {
+      messageLog.shift();
+    }
+    for (const waiter of [...messageWaiters]) {
+      waiter();
+    }
+  });
+}
+
+export function resetSmokeMessageLog(): void {
+  messageLog.length = 0;
+  ensureSmokeMessageListener();
+}
+
+function subscribeSmokeMessages(onMessage: () => void): () => void {
+  ensureSmokeMessageListener();
+  messageWaiters.add(onMessage);
+  return () => {
+    messageWaiters.delete(onMessage);
+  };
+}
+
+function messageShown(needle: string, after?: MessageFloor): boolean {
+  ensureSmokeMessageListener();
+  return messageLog.some(
+    (entry) =>
+      (after === undefined ||
+        (entry.at >= after.at && entry.seq > after.seq)) &&
+      entry.text.includes(needle),
+  );
+}
+
+function shown(target: ScreenTarget, after?: MessageFloor): boolean {
+  if (target.message !== undefined) {
+    return messageShown(target.message, after);
+  }
   return target.selector !== undefined
     ? findBySelector(target.selector) !== null
     : textShown(target.text, target.in);
 }
 
 function describeTarget(target: ScreenTarget): string {
+  if (target.message !== undefined) return `message ${target.message}`;
   if (target.selector !== undefined) return `selector ${target.selector}`;
   return target.in ? `${target.text} (in ${target.in})` : target.text;
 }
@@ -258,6 +329,13 @@ export async function runSmokeStep(
         };
       }
       case "measure": {
+        if (step.message !== undefined) {
+          ensureSmokeMessageListener();
+        }
+        const messageFloor: MessageFloor = {
+          at: performance.now(),
+          seq: messageSeq,
+        };
         const t0 = ctx.now();
         const actionOutcome = await runSmokeStep(step.action, ctx);
         if (!actionOutcome.ok) {
@@ -267,12 +345,17 @@ export async function runSmokeStep(
             error: actionOutcome.error,
           };
         }
-        const wait = await waitUntilDom(() => shown(step) !== !!step.gone, {
-          timeoutMs: stepTimeout(step),
-          intervalMs: POLL_INTERVAL_MS,
-          sleep: ctx.sleep,
-          now: ctx.now,
-        });
+        const wait = await waitUntilDom(
+          () => shown(step, messageFloor) !== !!step.gone,
+          {
+            timeoutMs: stepTimeout(step),
+            intervalMs: POLL_INTERVAL_MS,
+            sleep: ctx.sleep,
+            now: ctx.now,
+            subscribe:
+              step.message !== undefined ? subscribeSmokeMessages : undefined,
+          },
+        );
         if (!wait.ok) {
           return {
             ok: false,
