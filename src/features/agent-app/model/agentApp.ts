@@ -143,6 +143,8 @@ export type AgentAppHost = {
   policy?(): Promise<OperatorPolicy>;
   /** Slot 8b: when every account of a harness is out of quota (see harnessQuotaUntil). */
   quotaUntil?(harness: HarnessId, cwd: string): number | null | undefined;
+  /** Slot 8b: reads the model lists a role table names before a role pick. */
+  loadModelCatalogs?(policy: OperatorPolicy, cwd: string): Promise<void>;
   projects?(): Promise<string[]>;
   /**
    * The real path on disk (symlinks resolved, true letter case), or the
@@ -628,12 +630,14 @@ async function pickLaunchRole(
   cwd: string,
   role: WorkerRole,
 ): Promise<{ harness: HarnessId; model: string; note?: string }> {
+  const policy = await operatorPolicy(host);
+  await host.loadModelCatalogs?.(policy, cwd).catch(() => undefined);
   const installed = HARNESSES.filter(isHarnessAvailable).map((harness) => ({
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
   const roles = buildRunModelRoles(
-    await operatorPolicy(host),
+    policy,
     cwd,
     installed,
     host.quotaUntil ? (harness) => host.quotaUntil!(harness, cwd) : undefined,

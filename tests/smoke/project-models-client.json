@@ -1,0 +1,96 @@
+{
+  "name": "project-models-client",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
+    }
+  },
+  "steps": [
+    {
+      "do": "write",
+      "path": "{{project}}-client/README.md",
+      "text": "client\n"
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"-client\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path$=\"-client\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "click",
+      "text": "Client project"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path$=\"-client\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "click",
+      "text": "Models for this project\u2026"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-models-dialog]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-models-dialog]",
+      "text": "Blocked \u00b7 client project",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-models-dialog]",
+      "text": "Codex",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-client-models-dialog"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

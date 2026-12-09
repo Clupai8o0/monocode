@@ -96,6 +96,7 @@ import {
 } from "../features/orchestration/model/orchestrationPlan";
 import { discoverOrchestrationSettings } from "../features/orchestration/model/orchestrationCatalog";
 import {
+  loadRoleCatalogs,
   windowModelRoles,
   windowRolePicker,
 } from "../features/orchestration/model/modelAvailability";
@@ -9056,6 +9057,7 @@ function Workspace({
             const rolePolicy = await loadOperatorPolicy({ fresh: true }).catch(
               () => EMPTY_OPERATOR_POLICY,
             );
+            await loadRoleCatalogs(rolePolicy, proposalDraft.cwd).catch(() => undefined);
             const pickRole = windowRolePicker(rolePolicy, proposalDraft.cwd);
             completedProposal = await completeOrRepairOrchestrationProposal(
               proposalDraft,
@@ -12457,11 +12459,12 @@ function Workspace({
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),
       // Slot 8b: Settings → Models and roles, read fresh for each pick.
-      modelRoles: async (run) =>
-        windowModelRoles(
-          await loadOperatorPolicy({ fresh: true }),
-          orchestrationProjectCwd(run),
-        ),
+      modelRoles: async (run) => {
+        const policy = await loadOperatorPolicy({ fresh: true });
+        const cwd = orchestrationProjectCwd(run);
+        await loadRoleCatalogs(policy, cwd).catch(() => undefined);
+        return windowModelRoles(policy, cwd);
+      },
       // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
       verifyCommand: async (run) =>
         operatorVerifyCommand(
@@ -13037,6 +13040,7 @@ function Workspace({
           {
             policy: policyNow,
             quotaUntil: (harness, cwd) => harnessQuotaUntil(harness, Date.now(), cwd),
+            loadModelCatalogs: loadRoleCatalogs,
             projects: async () => knownProjects(),
             canonical: canonicalPath,
             start: async (launch, id, placement, notifyMonoId) => {

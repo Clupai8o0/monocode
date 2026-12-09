@@ -469,3 +469,27 @@ describe("pickForRole speed", () => {
     expect(elapsedMs).toBeLessThan(1000);
   });
 });
+
+describe("pickForRole speed budget", () => {
+  it("picks in under 1 ms for a 12-row list", () => {
+    const entries = Array.from({ length: 12 }, (_, i) => ({
+      harness: (i % 2 ? "claude" : "codex") as "claude" | "codex",
+      model: `${i % 2 ? "claude" : "codex"}:m${i}`,
+      weight: (i * 7) % 100,
+    }));
+    const availability = {
+      installed: [
+        { harness: "claude" as const, models: entries.filter((e) => e.harness === "claude").map((e) => ({ id: e.model })) },
+        { harness: "codex" as const, models: entries.filter((e) => e.harness === "codex").map((e) => ({ id: e.model })) },
+      ],
+      client: false,
+      quotaUntil: (harness: string) => (harness === "codex" ? Date.now() + 60_000 : undefined),
+    };
+    const runs = 2000;
+    const start = performance.now();
+    for (let i = 0; i < runs; i++) pickForRole(entries, availability);
+    const each = (performance.now() - start) / runs;
+    console.info(`pickForRole: ${each.toFixed(4)} ms per pick`);
+    expect(each).toBeLessThan(1);
+  });
+});

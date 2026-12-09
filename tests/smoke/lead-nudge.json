@@ -1,0 +1,86 @@
+{
+  "name": "lead-nudge",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:shell-write path=big.ts lines=160>> lead writes it all\",\"role\":\"lead\",\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}']] start a lead"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "App CLI sessions.start exit 0",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handback-card]",
+      "timeout": 30000
+    },
+    {
+      "do": "click",
+      "text": "Open tab"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "waitFor",
+      "text": "with no hand-off",
+      "timeout": 60000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-lead-nudged"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Lead wrote 160+ lines itself. Reason: fake lead kept one tight refactor together",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-reason-in-run-summary"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
+import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
 import { LAYER } from "../../../shared/lib/layers";
 import { projectName } from "../../../shared/lib/paths";
 import { X } from "../../../shared/ui/icons";
@@ -33,8 +34,27 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
   const uid = useId();
   const titleId = `${uid}-title`;
 
+  const [, setCatalogsRead] = useState(0);
+
   useEffect(() => {
     closeRef.current?.focus();
+  }, []);
+
+  // Installed harnesses whose model list was never read would show no rows.
+  useEffect(() => {
+    let live = true;
+    const unread = HARNESSES.filter(
+      (harness) => isHarnessAvailable(harness) && modelsFor(harness).length === 0,
+    );
+    if (unread.length === 0) return;
+    void refreshHarnessCatalogs(unread)
+      .catch(() => undefined)
+      .then(() => {
+        if (live) setCatalogsRead((count) => count + 1);
+      });
+    return () => {
+      live = false;
+    };
   }, []);
 
   useEffect(() => {

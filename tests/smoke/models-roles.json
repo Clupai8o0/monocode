@@ -1,0 +1,149 @@
+{
+  "name": "models-roles",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.recentProjects": "[{\"path\": \"{{project}}-client\", \"openedAt\": 1}]",
+      "monocode.smoke.accounts": "{\"claude:default\": {\"plan\": \"Ultra\", \"headroom\": 50}, \"codex:default\": {\"plan\": \"Pro\", \"headroom\": 0, \"resetsAt\": \"+30m\"}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "write",
+      "path": "{{project}}-client/README.md",
+      "text": "client\n"
+    },
+    {
+      "do": "write",
+      "path": "{{appData}}/operator-policy.json",
+      "text": "{\"version\": 1, \"clientFolders\": [], \"models\": {\"frontend\": [{\"harness\": \"codex\", \"model\": \"codex:fake-codex\", \"weight\": 50}, {\"harness\": \"claude\", \"model\": \"claude:opus-5-5\", \"weight\": 50}, {\"harness\": \"claude\", \"model\": \"claude:sonnet-5\", \"weight\": 50}]}, \"projects\": {\"{{project}}-client\": {\"client\": true}}}"
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:reply>> piece\",\"role\":\"frontend\"}']] frontend piece"
+    },
+    {
+      "do": "measure",
+      "name": "role-start",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "\"model\":\"claude:opus-5-5\"",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Codex skipped: out of quota until",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-codex-out-of-quota-opus-picked"
+    },
+    {
+      "do": "measure",
+      "name": "settings-open",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label^=\"Settings (\"]"
+      },
+      "text": "Models and roles",
+      "timeout": 5000
+    },
+    {
+      "do": "measure",
+      "name": "models-page-open",
+      "action": {
+        "do": "click",
+        "text": "Models and roles"
+      },
+      "selector": "ul[aria-label=\"Frontend builder models\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "ul[aria-label=\"Frontend builder models\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "ul[aria-label=\"Frontend builder models\"] li:nth-child(3) button[aria-label=\"Move up\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "snapshot",
+      "name": "02-settings-sonnet-moved-up"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start json='{\"prompt\":\"<<fake:reply>> piece\",\"role\":\"frontend\"}']] frontend again"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "\"model\":\"claude:sonnet-5\"",
+      "timeout": 30000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-next-task-goes-to-sonnet"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
