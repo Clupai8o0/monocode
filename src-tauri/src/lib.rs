@@ -41,6 +41,7 @@ mod mobile_router;
 mod mono;
 #[cfg(target_os = "macos")]
 mod mono_chat;
+mod mono_contributions;
 mod mono_transcript;
 mod notes;
 mod notifications;
@@ -602,6 +603,7 @@ pub fn run() {
             pty::pty_status,
             pty::pty_kill,
             pty::pty_kill_all,
+            mono_contributions::mono_contributions,
             session_store::session_upsert,
             session_store::session_list_by_project,
             session_store::session_rebase_project,
