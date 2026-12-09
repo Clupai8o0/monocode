@@ -1,0 +1,46 @@
+{
+  "name": "kickoff-maker",
+  "timeoutMs": 240000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "mark", "name": "starters-seeded" },
+    { "do": "waitFor", "selector": "[aria-label^=\"Kickoff\"]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"Maker\"]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"Auditor\"]", "timeout": 10000 },
+    { "do": "snapshot", "name": "00-starter-monos-on-rail" },
+
+    { "do": "click", "selector": "[aria-label^=\"Kickoff\"]" },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Kickoff\"]", "timeout": 10000 },
+    { "do": "type", "selector": "textarea[placeholder=\"Message Kickoff\"]",
+      "text": "[[fake:app action=projects.create json='{\"name\":\"demo\",\"parent\":\"{{project}}-kick\"}']] make it" },
+    { "do": "press", "selector": "textarea[placeholder=\"Message Kickoff\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "App CLI projects.create exit 0", "timeout": 30000 },
+    { "do": "wait", "ms": 1500 },
+    { "do": "type", "selector": "textarea[placeholder=\"Message Kickoff\"]",
+      "text": "[[fake:app action=sessions.start json='{\"project\":\"{{project}}-kick/demo\",\"title\":\"0.1 Repo setup\",\"prompt\":\"Set up the repo\",\"draft\":true}']] draft it" },
+    { "do": "measure", "name": "kickoff-starts-session",
+      "action": { "do": "press", "selector": "textarea[placeholder=\"Message Kickoff\"]", "key": "Enter" },
+      "text": "App CLI sessions.start exit 0", "timeout": 30000 },
+    { "do": "snapshot", "name": "01-kickoff-started-session" },
+
+    { "do": "click", "selector": "[aria-label^=\"Maker\"]" },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Maker\"]", "timeout": 10000 },
+    { "do": "type", "selector": "textarea[placeholder=\"Message Maker\"]",
+      "text": "[[fake:app action=monos.make json='{\"name\":\"Releases\",\"mascot\":\"invader\",\"color\":3}']] make one" },
+    { "do": "measure", "name": "maker-makes-mono",
+      "action": { "do": "press", "selector": "textarea[placeholder=\"Message Maker\"]", "key": "Enter" },
+      "text": "App CLI monos.make exit 0", "timeout": 30000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"Releases\"]", "timeout": 10000 },
+    { "do": "snapshot", "name": "02-maker-made-releases" },
+    { "do": "rss", "name": "rss-after" },
+    { "do": "quit" }
+  ]
+}

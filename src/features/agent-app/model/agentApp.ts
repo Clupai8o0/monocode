@@ -266,6 +266,7 @@ const FIELDS = new Map<string, readonly string[]>([
     "sessions.start",
     [
       "prompt",
+      "title",
       "draft",
       "harness",
       "model",
@@ -826,6 +827,8 @@ async function startLaunch(
   const worktreeCwd = optionalString(input.worktreeCwd, "worktreeCwd");
   if (worktreeCwd && workspaceMode !== "current")
     throw new Error("worktreeCwd requires workspaceMode current");
+  // A title names a draft before its first turn (Kickoff's "0.1 Repo setup").
+  const title = optionalString(input.title, "title", 200);
   const startingMono = host.monoOf?.(source.id);
   const currentWorktree =
     worktreeCwd ||
@@ -838,6 +841,7 @@ async function startLaunch(
         }
       : {}),
     ...(startedBy ? { startedBy } : {}),
+    ...(title ? { title } : {}),
     ...(brief ? { brief } : {}),
     ...(requestedRole === "lead" ? { lead: { since: Date.now() } } : {}),
     ...(rolePick?.note ? { rolePickNote: rolePick.note } : {}),

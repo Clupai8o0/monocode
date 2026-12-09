@@ -1,3 +1,4 @@
+import { monoShowsIn } from "../../features/monos/starters/monoShowsIn";
 import {
   useEffect,
   useMemo,
@@ -28,7 +29,6 @@ import {
   monoLook,
   monoProjectsPhrase,
   monosSnapshot,
-  monoWorksOn,
   reorderMonos,
   saveMonoMascot,
   saveMonoName,
@@ -83,7 +83,7 @@ export function MonoRailSection({
 }) {
   const snapshot = useSyncExternalStore(subscribeMonos, monosSnapshot);
   const monos = useMemo(
-    () => listMonos().filter((mono) => !project || monoWorksOn(mono, project)),
+    () => listMonos().filter((mono) => !project || monoShowsIn(mono, project)),
     [snapshot, project],
   );
   const ids = monos.map((mono) => mono.id);

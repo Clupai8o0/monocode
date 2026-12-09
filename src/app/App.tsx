@@ -170,6 +170,8 @@ import {
   resolveMcpCall,
   type McpCaller,
 } from "../features/agent-app/model/mcpAccess";
+import { seedStarterMonos } from "../features/monos/starters/starterMono";
+import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
 import { MonoActivityView } from "../features/monos/ui/MonoActivityView";
 import {
@@ -1386,6 +1388,10 @@ function Workspace({
   // What the overview's Changes tab was last asked to show.
   const [monoChangesRequest, setMonoChangesRequest] =
     useState<MonoChangesRequest>({});
+  useEffect(() => {
+    // The starter Monos (Kickoff, Maker, ...) are made once, ever.
+    void seedStarterMonos();
+  }, []);
   useEffect(() => {
     // The engine registers "This Mac · background" a few seconds after launch;
     // a machine list read before that must be read again.
@@ -13271,6 +13277,12 @@ function Workspace({
             quotaUntil: (harness, cwd) => harnessQuotaUntil(harness, Date.now(), cwd),
             loadModelCatalogs: loadRoleCatalogs,
             projects: async () => knownProjects(),
+            // projects.create: a new, empty folder; create_path refuses one
+            // that exists.
+            createFolder: async (path) => {
+              const cut = path.lastIndexOf("/");
+              await createPath(path.slice(0, cut) || "/", path.slice(cut + 1), true);
+            },
             canonical: canonicalPath,
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {

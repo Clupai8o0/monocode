@@ -180,7 +180,7 @@ Actions:
                   Save an unsent draft in an idle session. Existing
                   drafts are preserved; send or remove one in MonoCode first.
                   Reuse --request-id on retries.
-  sessions.start {"prompt":"...","harness":"codex","model":"codex:...",
+  sessions.start {"prompt":"...","title":"0.1 Setup","harness":"codex","model":"codex:...",
                   "effort":"high","account":"cx","role":"worker","reveal":false,
                   "workspaceMode":"current","worktreeCwd":"<path>","draft":false,
                   "placement":"right",
