@@ -10,14 +10,30 @@ const MAX_OUTPUT: u64 = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 #[tauri::command]
-pub async fn statusline_run(cwd: String, input: String) -> Result<Option<String>, String> {
+pub async fn statusline_run(
+    app: tauri::AppHandle,
+    cwd: String,
+    input: String,
+    account_id: Option<String>,
+) -> Result<Option<String>, String> {
     if input.len() > MAX_INPUT {
         return Err("status line input exceeds 64 KB".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
         let home = crate::dirs_home().ok_or("Home directory not found")?;
         let home = Path::new(&home);
-        run(&cwd, &input, &home.join(".claude/settings.json"), home)
+        let config_dir = match account_id.as_deref() {
+            Some(id) if id != "default" => {
+                let path = crate::harness::provider_account_path(&app, "claude", id)?;
+                if path.exists() {
+                    std::fs::canonicalize(&path).map_err(|error| error.to_string())?
+                } else {
+                    path
+                }
+            }
+            _ => home.join(".claude"),
+        };
+        run(&cwd, &input, &config_dir, home)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -29,7 +45,7 @@ fn settings_command(settings: &str) -> Option<String> {
     (!command.trim().is_empty()).then(|| command.to_string())
 }
 
-fn transcript_input(input: &str, home: &Path) -> String {
+fn transcript_input(input: &str, config_dir: &Path) -> String {
     let Ok(serde_json::Value::Object(mut object)) = serde_json::from_str(input) else {
         return input.into();
     };
@@ -54,8 +70,8 @@ fn transcript_input(input: &str, home: &Path) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let path = home
-        .join(".claude/projects")
+    let path = config_dir
+        .join("projects")
         .join(project)
         .join(format!("{sid}.jsonl"));
     object.insert(
@@ -83,16 +99,26 @@ fn stop(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn run(cwd: &str, input: &str, settings: &Path, home: &Path) -> Result<Option<String>, String> {
-    if input.len() > MAX_INPUT {
-        return Err("status line input exceeds 64 KB".into());
-    }
-    let settings = match std::fs::read_to_string(settings) {
+fn config_command(config_dir: &Path) -> Result<Option<String>, String> {
+    let settings = match std::fs::read_to_string(config_dir.join("settings.json")) {
         Ok(settings) => settings,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
-    let Some(command) = settings_command(&settings) else {
+    Ok(settings_command(&settings))
+}
+
+fn run(cwd: &str, input: &str, config_dir: &Path, home: &Path) -> Result<Option<String>, String> {
+    if input.len() > MAX_INPUT {
+        return Err("status line input exceeds 64 KB".into());
+    }
+    let default_config_dir = home.join(".claude");
+    let command = match config_command(config_dir)? {
+        Some(command) => Some(command),
+        None if config_dir != default_config_dir => config_command(&default_config_dir)?,
+        None => None,
+    };
+    let Some(command) = command else {
         return Ok(None);
     };
     let workdir = Path::new(cwd);
@@ -108,6 +134,9 @@ fn run(cwd: &str, input: &str, settings: &Path, home: &Path) -> Result<Option<St
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if config_dir != default_config_dir {
+        command_builder.env("CLAUDE_CONFIG_DIR", config_dir);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -116,7 +145,7 @@ fn run(cwd: &str, input: &str, settings: &Path, home: &Path) -> Result<Option<St
     let mut child = command_builder.spawn().map_err(|error| error.to_string())?;
     let deadline = Instant::now() + TIMEOUT;
     let mut stdin = child.stdin.take().ok_or("status line stdin unavailable")?;
-    let input = transcript_input(input, home);
+    let input = transcript_input(input, config_dir);
     thread::spawn(move || {
         let _ = stdin.write_all(input.as_bytes());
     });
@@ -175,8 +204,8 @@ mod tests {
     fn fixture(command: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let home =
             std::env::temp_dir().join(format!("monocode-statusline-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&home).unwrap();
-        let settings = home.join("settings.json");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        let settings = home.join(".claude/settings.json");
         std::fs::write(
             &settings,
             json!({ "statusLine": { "command": command } }).to_string(),
@@ -208,7 +237,7 @@ mod tests {
         let input = json!({ "session_id": "abc-123_X", "cwd": "/repo/my.project_1", "other": 7 });
         let output: serde_json::Value = serde_json::from_str(&transcript_input(
             &input.to_string(),
-            std::path::Path::new("/home/test"),
+            std::path::Path::new("/home/test/.claude"),
         ))
         .unwrap();
         assert_eq!(
@@ -230,7 +259,7 @@ mod tests {
             r#"{"session_id":"safe"}"#,
         ] {
             assert_eq!(
-                transcript_input(input, std::path::Path::new("/home/test")),
+                transcript_input(input, std::path::Path::new("/home/test/.claude")),
                 input
             );
         }
@@ -243,17 +272,99 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn runs_shell_with_stdin_and_an_injectable_settings_path() {
-        let (home, settings) = fixture("cat");
+    fn named_account_transcript_paths_use_the_account_config_dir() {
+        let output: serde_json::Value = serde_json::from_str(&transcript_input(
+            r#"{"session_id":"abc-123_X","cwd":"/repo/my.project_1"}"#,
+            Path::new("/home/test/.claude-exec"),
+        ))
+        .unwrap();
         assert_eq!(
-            run("relative", "\nhello\r\nsecond", &settings, &home).unwrap(),
+            output["transcript_path"],
+            "/home/test/.claude-exec/projects/-repo-my-project-1/abc-123_X.jsonl"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn account_settings_fall_back_to_home_without_a_command() {
+        let (home, _) = fixture("printf home");
+        let config_dir = home.join("account");
+        assert_eq!(
+            run("", "", &config_dir, &home).unwrap(),
+            Some("home".into())
+        );
+        std::fs::create_dir_all(&config_dir).unwrap();
+        assert_eq!(
+            run("", "", &config_dir, &home).unwrap(),
+            Some("home".into())
+        );
+        for settings in [
+            "invalid",
+            "{}",
+            r#"{"statusLine":{"command":" "}}"#,
+            r#"{"statusLine":{"command":null}}"#,
+        ] {
+            std::fs::write(config_dir.join("settings.json"), settings).unwrap();
+            assert_eq!(
+                run("", "", &config_dir, &home).unwrap(),
+                Some("home".into())
+            );
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn account_settings_take_precedence_over_home() {
+        let (home, settings) = fixture("printf account");
+        let config_dir = home.join("account");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::rename(settings, config_dir.join("settings.json")).unwrap();
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            json!({ "statusLine": { "command": "printf home" } }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            run("", "", &config_dir, &home).unwrap(),
+            Some("account".into())
+        );
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn account_config_dir_reaches_the_status_command() {
+        let (home, settings) = fixture("printf %s \"$CLAUDE_CONFIG_DIR\"");
+        let config_dir = home.join("account");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::rename(&settings, config_dir.join("settings.json")).unwrap();
+        let expected = Some(config_dir.to_string_lossy().into_owned());
+        assert_eq!(run("", "", &config_dir, &home).unwrap(), expected);
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::rename(
+            config_dir.join("settings.json"),
+            home.join(".claude/settings.json"),
+        )
+        .unwrap();
+        assert_eq!(run("", "", &config_dir, &home).unwrap(), expected);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn runs_shell_with_stdin_and_an_injectable_config_dir() {
+        let (home, settings) = fixture("cat");
+        let config_dir = home.join(".claude");
+        assert_eq!(
+            run("relative", "\nhello\r\nsecond", &config_dir, &home).unwrap(),
             Some("hello".into())
         );
         let enriched = run(
             "",
             r#"{"session_id":"safe","cwd":"/repo"}"#,
-            &settings,
+            &config_dir,
             &home,
         )
         .unwrap()
@@ -273,22 +384,23 @@ mod tests {
         let cwd = home.join("project");
         std::fs::create_dir(&cwd).unwrap();
         assert_eq!(
-            run(cwd.to_str().unwrap(), "", &settings, &home).unwrap(),
+            run(cwd.to_str().unwrap(), "", &config_dir, &home).unwrap(),
             Some(cwd.canonicalize().unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
-            run("relative", "", &settings, &home).unwrap(),
+            run("relative", "", &config_dir, &home).unwrap(),
             Some(home.canonicalize().unwrap().to_string_lossy().into_owned())
         );
         assert_eq!(
-            run("/missing/statusline/dir", "", &settings, &home).unwrap(),
+            run("/missing/statusline/dir", "", &config_dir, &home).unwrap(),
             Some(home.canonicalize().unwrap().to_string_lossy().into_owned())
         );
+        std::fs::remove_file(&settings).unwrap();
         assert_eq!(
-            run("", "", &home.join("missing.json"), &home).unwrap(),
+            run("", "", &home.join("missing-config"), &home).unwrap(),
             None
         );
-        assert!(run("", &"x".repeat(64 * 1024 + 1), &settings, &home).is_err());
+        assert!(run("", &"x".repeat(64 * 1024 + 1), &config_dir, &home).is_err());
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -296,9 +408,10 @@ mod tests {
     #[cfg(unix)]
     fn bounds_stdout_and_times_out_even_when_a_grandchild_holds_the_pipes() {
         let (home, settings) = fixture("yes x");
+        let config_dir = home.join(".claude");
         crate::harness::gui_search_path();
         let started = std::time::Instant::now();
-        assert_eq!(run("", "", &settings, &home).unwrap(), Some("x".into()));
+        assert_eq!(run("", "", &config_dir, &home).unwrap(), Some("x".into()));
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         std::fs::write(
             &settings,
@@ -307,7 +420,7 @@ mod tests {
         .unwrap();
         let started = std::time::Instant::now();
         assert_eq!(
-            run("", &"x".repeat(64 * 1024), &settings, &home),
+            run("", &"x".repeat(64 * 1024), &config_dir, &home),
             Err("status line timed out".into())
         );
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
@@ -317,12 +430,12 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn times_out_when_the_shell_exits_but_a_descendant_keeps_stdout_open() {
-        let (home, settings) = fixture("sleep 30 &");
+        let (home, _) = fixture("sleep 30 &");
         // Exclude the existing GUI PATH helper's cold login-shell lookup from the process budget.
         crate::harness::gui_search_path();
         let started = Instant::now();
         assert_eq!(
-            run("", "", &settings, &home),
+            run("", "", &home.join(".claude"), &home),
             Err("status line timed out".into())
         );
         assert!(started.elapsed() < Duration::from_secs(5));

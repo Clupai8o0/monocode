@@ -11,6 +11,7 @@ mod codex_mono_store;
 mod control;
 pub mod control_cli;
 mod cursor_store;
+mod cursor_usage;
 mod devin_config;
 mod devin_usage;
 mod editor_watch;
@@ -33,6 +34,7 @@ mod macos;
 mod macos_background;
 mod mcp;
 mod menu;
+mod meter_accounts;
 mod mobile_access;
 mod mobile_router;
 mod mono;
@@ -583,6 +585,8 @@ pub fn run() {
             harness::provider_account_remove,
             account_identity::provider_account_identity,
             pi_usage::fetch_pi_usage,
+            meter_accounts::meter_accounts,
+            cursor_usage::cursor_usage,
             rate_limits::fetch_claude_usage,
             rate_limits::fetch_opencode_go_usage,
             devin_usage::fetch_devin_usage,

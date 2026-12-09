@@ -245,10 +245,11 @@ describe("useSessionStatus", () => {
       expect(invoke).toHaveBeenCalledTimes(1);
       const [command, payload] = invoke.mock.calls[0] as unknown as [
         string,
-        { cwd: string; input: string },
+        { cwd: string; input: string; accountId: string | null },
       ];
       expect(command).toBe("statusline_run");
       expect(payload.cwd).toBe("/repo-wt");
+      expect(payload.accountId).toBeNull();
       expect(JSON.parse(payload.input)).toMatchObject({
         hook_event_name: "Status",
         cwd: "/repo-wt",
@@ -259,6 +260,44 @@ describe("useSessionStatus", () => {
         line: '{"compactions": 2}',
         links: [],
       });
+    } finally {
+      probe.unmount();
+    }
+  });
+
+  it("refreshes with the selected account when only the account changes", async () => {
+    savePowerMode("never");
+    const session = newSession("claude", "/repo");
+    session.providerAccountId = "account-one";
+    const probe = await mountProbe(session, true);
+    try {
+      expect(invoke).toHaveBeenCalledWith(
+        "statusline_run",
+        expect.objectContaining({ cwd: "/repo", accountId: "account-one" }),
+      );
+      invoke.mockClear();
+      await probe.rerender({ ...session, providerAccountId: "account-two" });
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledWith(
+        "statusline_run",
+        expect.objectContaining({ accountId: "account-two" }),
+      );
+    } finally {
+      probe.unmount();
+    }
+  });
+
+  it("hides the previous account's status when account refresh is paused", async () => {
+    savePowerMode("never");
+    invoke.mockResolvedValue('{"account":"one","compactions":2}');
+    const session = newSession("claude", "/repo");
+    session.providerAccountId = "account-one";
+    const probe = await mountProbe(session, true);
+    try {
+      expect(probe.status()?.data?.account).toBe("one");
+      await probe.rerender({ ...session, providerAccountId: "account-two" }, false);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(probe.status()).toMatchObject({ data: null, line: null });
     } finally {
       probe.unmount();
     }

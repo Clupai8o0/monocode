@@ -1,0 +1,53 @@
+{
+  "name": "cursor-usage",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"cursor\", \"model\": \"cursor:auto\"}",
+      "monocode.smoke.cursorUsage": "{\"billingCycleEnd\": \"4102444800000\", \"planUsage\": {\"autoPercentUsed\": 40, \"apiPercentUsed\": 75}, \"displayMessage\": \"Pro plan\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-cursor-usage] [data-pool=\"API\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-cursor-usage] [data-pool=\"Auto\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "expect",
+      "in": "[data-cursor-usage]",
+      "text": "Auto"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cursor-usage]",
+      "text": "API"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-cursor-footer"
+    }
+  ]
+}

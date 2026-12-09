@@ -41,6 +41,8 @@ import {
   type UsageChipVariant,
 } from "./UsageProviderChip";
 import { PiUsage } from "./PiUsage";
+import { AllUsageChip } from "./AllUsage";
+import { CursorUsageChip } from "./CursorUsageChip";
 import {
   ProviderSignInPanel,
   type ProviderSignInState,
@@ -118,13 +120,14 @@ export function UsageFooter({
   const onTerminalClick = projectTerminalActive
     ? (onToggleProjectTerminal ?? onNewTerminal)
     : (onNewTerminal ?? onToggleProjectTerminal);
-  const ariaLabel = showUsage || session?.harness === "pi"
-    ? "Provider usage"
-    : showTerminals || showTerminalButton
-      ? "Terminals"
-      : session
-        ? "Session"
-        : undefined;
+  const ariaLabel =
+    showUsage || session?.harness === "pi" || session?.harness === "cursor"
+      ? "Provider usage"
+      : showTerminals || showTerminalButton
+        ? "Terminals"
+        : session
+          ? "Session"
+          : undefined;
 
   return (
     <footer
@@ -138,6 +141,7 @@ export function UsageFooter({
           : " h-7 border-t border-stroke px-3"
       }`}
     >
+      <AllUsageChip variant={inset ? "inset" : "footer"} />
       <UsageChips
         providers={providers}
         session={session}
@@ -477,6 +481,9 @@ export function UsageChips({
         variant={variant}
       />
     );
+  }
+  if (session?.harness === "cursor") {
+    return <CursorUsageChip variant={variant} />;
   }
   if (!showUsage) return <>{fallback}</>;
   return (

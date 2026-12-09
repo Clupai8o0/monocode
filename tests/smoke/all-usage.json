@@ -1,0 +1,102 @@
+{
+  "name": "all-usage",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerAccounts.v1": "{\"codex\": [{\"id\": \"account-plus\", \"provider\": \"codex\", \"label\": \"codex-plus\"}]}",
+      "monocode.smoke.meterAccounts": "[{\"provider\": \"codex\", \"id\": \"meter-codex-3\", \"home\": \"~/.codex-3\"}]",
+      "monocode.smoke.cursorUsage": "{\"billingCycleEnd\": \"4102444800000\", \"planUsage\": {\"autoPercentUsed\": 40, \"apiPercentUsed\": 75}, \"displayMessage\": \"Pro plan\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "measure",
+      "name": "all-panel-open",
+      "selector": "[data-usage-row=\"codex:meter-codex-3\"]",
+      "action": {
+        "do": "click",
+        "selector": "[data-all-usage]"
+      },
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row=\"codex:default\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row=\"codex:account-plus\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "expect",
+      "in": "[data-usage-row=\"codex:meter-codex-3\"]",
+      "text": "usage only"
+    },
+    {
+      "do": "expect",
+      "in": "[data-usage-row=\"codex:meter-codex-3\"]",
+      "text": "codex-3"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-usage-row=\"codex:meter-codex-3\"]",
+      "text": "5h",
+      "timeout": 20000
+    },
+    {
+      "do": "expect",
+      "text": "Cursor"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-all-panel"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-haspopup][aria-label*=\"Codex\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expectNot",
+      "text": "meter-codex-3",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "text": "usage only",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-account-menu"
+    }
+  ]
+}

@@ -205,15 +205,22 @@ export function useSessionStatus(
   );
   const [result, setResult] = useState<{
     sessionId: string;
+    accountId: string | null;
     line: string | null;
   } | null>(null);
   const line =
-    claude && session && result?.sessionId === session.id ? result.line : null;
+    claude &&
+    session &&
+    result?.sessionId === session.id &&
+    result.accountId === (session.providerAccountId ?? null)
+      ? result.line
+      : null;
   const data = useMemo(() => (line ? parseStatusData(line) : null), [line]);
   const latest = useRef(0);
 
   const sessionId = session?.id ?? "";
   const cwd = session ? session.worktreeCwd || session.cwd : "";
+  const accountId = session?.providerAccountId ?? null;
   const busy = Boolean(session?.busy);
 
   const input = useMemo(() => {
@@ -255,10 +262,10 @@ export function useSessionStatus(
       }
       // Only the newest call may set the line, so a slow older run can't win.
       const call = ++latest.current;
-      invoke<string | null>("statusline_run", { cwd, input })
+      invoke<string | null>("statusline_run", { cwd, input, accountId })
         .then((next) => {
           if (!cancelled && call === latest.current) {
-            setResult({ sessionId, line: next ?? null });
+            setResult({ sessionId, accountId, line: next ?? null });
           }
         })
         .catch(() => {
@@ -283,7 +290,7 @@ export function useSessionStatus(
       }
     };
     // `busy` refreshes when a turn starts and ends.
-  }, [input, visible, powerSaving, busy, cwd, sessionId]);
+  }, [input, visible, powerSaving, busy, cwd, accountId, sessionId]);
 
   const blocks = session?.blocks;
   // Keyed by content: `blocks` changes on every streamed token.
