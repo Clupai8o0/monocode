@@ -531,6 +531,7 @@ function PdfPage({
     let cancelled = false;
     let task: RenderTask | null = null;
     let textLayer: TextLayer | null = null;
+    // First draw right away; redraws (zoom, resize) wait for the gesture to settle.
     const timer = window.setTimeout(async () => {
       try {
         const page = await doc.getPage(number);
@@ -583,7 +584,7 @@ function PdfPage({
           setFailed(true);
         }
       }
-    }, 60);
+    }, drawn ? 60 : 0);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
