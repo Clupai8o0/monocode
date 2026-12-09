@@ -448,7 +448,9 @@ import { getCursorUsage } from "../features/providers/model/cursorUsage";
 import {
   continueElsewhereAuto,
   continueElsewhereTarget,
+  loadAutoHandoffTried,
   roomFrom,
+  saveAutoHandoffTried,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
 import { defaultModelId } from "../features/sessions/model/models";
@@ -1073,7 +1075,7 @@ function elsewherePick(harness: HarnessId, cwd: string | undefined)
     Date.now(),
     cwd,
   );
-  if (candidates.filter((c) => !c.blocked).length < 2) {
+  if (!candidates.some((c) => !c.blocked)) {
     return null;
   }
   return pickAccount({
@@ -10834,7 +10836,8 @@ function Workspace({
   );
   const handoffStarting = useRef(new Set<string>());
   // Slot 11b: sessions an automatic continue has started from or created.
-  const autoHandoffTried = useRef(new Set<string>());
+  // Kept across restarts, so a reopened limited session cannot move on again.
+  const autoHandoffTried = useRef(loadAutoHandoffTried());
   const freshHandoffAccount = useCallback(
     (session: Session, offer: HandoffOffer) => {
       if (!supportsAccountProfiles(session.harness)) return null;
@@ -10931,7 +10934,10 @@ function Workspace({
         const title = `${current.title.replace(/ \(continued\)$/, "")} (continued)`;
         // An automatic move happens once per chain: the new session never
         // moves on by itself, so two limited harnesses cannot ping-pong.
-        if (auto) autoHandoffTried.current.add(id);
+        if (auto) {
+          autoHandoffTried.current.add(id);
+          saveAutoHandoffTried(autoHandoffTried.current);
+        }
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
         const brief = buildFreshHandoffBrief({ session: current, offer });
@@ -11008,6 +11014,7 @@ function Workspace({
         continue;
       }
       autoHandoffTried.current.add(session.id);
+      saveAutoHandoffTried(autoHandoffTried.current);
       void onFreshHandoff(session.id, continueElsewhereAuto());
     }
   }, [sessions, continueAuto, freshHandoffElsewhere, onFreshHandoff]);

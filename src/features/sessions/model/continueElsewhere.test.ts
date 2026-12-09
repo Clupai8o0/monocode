@@ -57,7 +57,15 @@ describe("roomFrom", () => {
     expect(roomFrom({ headrooms: [null, 0.8], quotaUntil: undefined })).toBe(true);
     expect(roomFrom({ headrooms: [0, 0], quotaUntil: null })).toBe(false);
     expect(roomFrom({ headrooms: [null], quotaUntil: undefined })).toBe(null);
-    expect(roomFrom({ headrooms: [], quotaUntil: undefined, cursorBars: [{ usedPercent: 100 }, { usedPercent: 100 }] })).toBe(false);
-    expect(roomFrom({ headrooms: [], quotaUntil: undefined, cursorBars: [{ usedPercent: 100 }, { usedPercent: 40 }] })).toBe(true);
+    expect(roomFrom({ headrooms: [], quotaUntil: undefined, cursorBars: [{ label: "Auto", usedPercent: 100 }, { label: "API", usedPercent: 40 }] })).toBe(false);
+    expect(roomFrom({ headrooms: [], quotaUntil: undefined, cursorBars: [{ label: "Auto", usedPercent: 40 }, { label: "API", usedPercent: 100 }] })).toBe(true);
+  });
+});
+
+describe("auto handoff memory", () => {
+  it("keeps tried sessions across a reload", async () => {
+    const { loadAutoHandoffTried, saveAutoHandoffTried } = await import("./continueElsewhere");
+    saveAutoHandoffTried(new Set(["a", "b"]));
+    expect([...loadAutoHandoffTried()]).toEqual(["a", "b"]);
   });
 });

@@ -84,13 +84,39 @@ export function useContinueElsewhereAuto(): boolean {
 export function roomFrom(input: {
   headrooms: (number | null)[];
   quotaUntil: number | null | undefined;
-  cursorBars?: { usedPercent: number }[] | null;
+  cursorBars?: { label: string; usedPercent: number }[] | null;
 }): boolean | null {
   const { headrooms, quotaUntil, cursorBars } = input;
-  if (cursorBars && cursorBars.length) {
-    return cursorBars.some((bar) => bar.usedPercent < 100);
+  // A continued Cursor chat starts on the default (Auto pool) model, so the
+  // API pool's room does not count.
+  const autoBars = cursorBars?.filter((bar) => bar.label !== "API") ?? [];
+  if (autoBars.length) {
+    return autoBars.some((bar) => bar.usedPercent < 100);
   }
   if (headrooms.some((h) => h != null && h > 0)) return true;
   if (quotaUntil !== undefined) return false;
   return null;
+}
+
+const AUTO_TRIED_KEY = "monocode.handoff.continueElsewhere.tried";
+const AUTO_TRIED_MAX = 200;
+
+/** Sessions an automatic continue started from or created (kept across restarts). */
+export function loadAutoHandoffTried(): Set<string>
+{
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTO_TRIED_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((id) => typeof id === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function saveAutoHandoffTried(ids: Set<string>): void
+{
+  try {
+    localStorage.setItem(AUTO_TRIED_KEY, JSON.stringify([...ids].slice(-AUTO_TRIED_MAX)));
+  } catch {
+    // Storage full or blocked: the in-memory set still guards this run.
+  }
 }
