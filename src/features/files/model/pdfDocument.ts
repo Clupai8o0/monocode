@@ -41,6 +41,7 @@ export async function openPdf(
     useWasm: false,
     enableXfa: false,
     useSystemFonts: true,
-    disableFontFace: false,
+    // Embedded fonts would load as blob: FontFaces, which the app CSP refuses.
+    disableFontFace: true,
   });
 }

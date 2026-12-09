@@ -116,8 +116,16 @@ export function HtmlPreview({
           if (cancelled) {
             return;
           }
+          // A failed update (say the draft grew past the size cap) keeps
+          // the last good page up; the error shows only when nothing does.
+          if (state.shownId !== null) {
+            const shown = state.shownId;
+            closeExcept(state.retained, new Set([shown]));
+            state.currentId = shown;
+            setFrames((list) => list.filter((frame) => frame.id === shown));
+            return;
+          }
           closeExcept(state.retained);
-          state.shownId = null;
           state.currentId = null;
           setFrames([]);
           setError(errorMessage(reason));

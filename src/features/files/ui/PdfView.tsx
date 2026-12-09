@@ -515,7 +515,8 @@ function PdfPage({
     };
     const drawn = drawnRef.current;
     if (!visible || !near) {
-      if (drawn && drawn.doc !== doc) {
+      // Pages scrolled away or in a hidden tab give their bitmaps back.
+      if (drawn || (canvas && canvas.width > 0)) {
         clearDrawing();
         setFailed(false);
       }
