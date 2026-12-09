@@ -161,6 +161,11 @@ function parseScenario(text) {
     askAlways: options.ask === "always",
     // reply close="...": ends the reply on that line (a session's close line).
     close: options.close,
+    // context=N: the Codex token report says N tokens are in the window (slot 11b).
+    context:
+      options.context !== undefined && Number(options.context) > 0
+        ? Math.round(Number(options.context))
+        : undefined,
     explicit: !!match,
   };
 }

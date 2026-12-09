@@ -1,0 +1,50 @@
+{
+  "name": "codex-context",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    { "do": "expect", "text": "GPT-5.4" },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply context=120000]] how full is it"
+    },
+    {
+      "do": "measure",
+      "name": "codex-context-shown",
+      "selector": "[aria-label^=\"60% context used\"]",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "timeout": 20000
+    },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "snapshot", "name": "01-codex-60" },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply context=184000]] and now"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    { "do": "waitFor", "selector": "[aria-label^=\"92% context used\"]", "timeout": 20000 },
+    { "do": "waitFor", "selector": "[aria-label*=\"184K / 200K tokens\"]", "timeout": 5000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
+    { "do": "snapshot", "name": "02-codex-92" },
+    { "do": "rss", "name": "app-rss" }
+  ]
+}

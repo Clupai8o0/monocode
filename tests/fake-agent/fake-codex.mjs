@@ -441,7 +441,13 @@ async function run(thread, turn) {
   );
   notify("thread/tokenUsage/updated", {
     ...base,
-    tokenUsage: { last: CODEX_USAGE, total, modelContextWindow: 200000 },
+    tokenUsage: {
+      last: scenario.context
+        ? { ...CODEX_USAGE, totalTokens: scenario.context }
+        : CODEX_USAGE,
+      total,
+      modelContextWindow: 200000,
+    },
   });
   notify("turn/completed", {
     threadId,
