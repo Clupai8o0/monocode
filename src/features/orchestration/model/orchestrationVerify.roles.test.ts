@@ -67,4 +67,17 @@ describe("slot 8b: reviewers from the table", () => {
     const { results } = await go(h);
     expect(results.review).toEqual({ skipped: "no different model available (Cursor skipped: client project)" });
   });
+  it("runs the second reviewer when the first list has no usable model", async () => {
+    const lists = {
+      reviewer: [{ harness: "codex" as const, model: "gpt-6", weight: 50 }],
+      secondReviewer: [{ harness: "cursor" as const, model: "cursor:grok-4", weight: 50 }],
+    };
+    const { results } = await go(host({
+      list: (role) => lists[role as keyof typeof lists] ?? [],
+      explicit: (role) => role in lists,
+      availability: { installed: [], client: false },
+    }));
+    expect(results.review).toMatchObject({ skipped: expect.stringContaining("no different model") });
+    expect(results.secondReview).toMatchObject({ harness: "cursor", model: "cursor:grok-4" });
+  });
 });

@@ -43,7 +43,6 @@ import {
   type AppSessionPlacement,
 } from "../features/agent-app/model/agentApp";
 import {
-  EMPTY_OPERATOR_POLICY,
   operatorProject,
   operatorVerifyCommand,
   operatorReach,
@@ -93,6 +92,7 @@ import {
   validateOrchestrationSettings,
   withOrchestrationProposal,
   type OrchestrationProposal,
+  type RolePicker,
 } from "../features/orchestration/model/orchestrationPlan";
 import { discoverOrchestrationSettings } from "../features/orchestration/model/orchestrationCatalog";
 import {
@@ -9054,11 +9054,16 @@ function Workspace({
           acceptEditedResend();
           if (proposalDraft && !providerFailureSeen) {
             // Slot 8b: tasks labelled with a role get their worker from the table.
+            // A policy that cannot be read must not unlock outside models in a
+            // client project: role-only tasks then fail instead of picking.
             const rolePolicy = await loadOperatorPolicy({ fresh: true }).catch(
-              () => EMPTY_OPERATOR_POLICY,
+              () => null,
             );
-            await loadRoleCatalogs(rolePolicy, proposalDraft.cwd).catch(() => undefined);
-            const pickRole = windowRolePicker(rolePolicy, proposalDraft.cwd);
+            if (rolePolicy)
+              await loadRoleCatalogs(rolePolicy, proposalDraft.cwd).catch(() => undefined);
+            const pickRole: RolePicker = rolePolicy
+              ? windowRolePicker(rolePolicy, proposalDraft.cwd)
+              : () => ({ error: "Could not read the operator policy; pick a model for this task" });
             completedProposal = await completeOrRepairOrchestrationProposal(
               proposalDraft,
               nativeProposalText || proposalText,

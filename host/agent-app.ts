@@ -84,7 +84,12 @@ export async function handleEngineApp(
   let selectedAccount: string | undefined;
   let startedId: string | undefined;
   let appInput = input;
-  if (action === "sessions.start") {
+  // Slot 8b: a builder role with no harness or model is picked from the
+  // role table inside startLaunch; its harness is not known here yet.
+  const rolePicked = action === "sessions.start" &&
+    input.harness === undefined && input.model === undefined &&
+    typeof input.role === "string" && !["lead", "worker"].includes(input.role);
+  if (action === "sessions.start" && !rolePicked) {
     const harness = input.harness ?? sourceValue.session.harness;
     if (!engine.control.choices().some((choice) => choice.harness === harness)) {
       throw new Error(`${String(harness)} is not available on this host`);

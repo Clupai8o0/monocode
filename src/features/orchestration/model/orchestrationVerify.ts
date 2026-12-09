@@ -55,13 +55,14 @@ export async function checkCompletedTask(
     }
   }
   if (host.runReview || host.taskDiff) {
+    // Slot 8b: Settings → Models and roles picks the reviewers when the host has a table.
+    // Read first: it may load catalogs the choices below should include.
+    const roles = await host.modelRoles?.(run);
     await host.loadChoices?.();
     const choices = host.choices().filter((choice) => READ_ONLY_REVIEWERS.has(choice.harness) && run.allowedHarnesses.includes(choice.harness)).map((choice) => ({
       ...choice,
       models: choice.models.filter((model) => !run.allowedModels || run.allowedModels.some((allowed) => allowed.harness === choice.harness && allowed.model === model.id)),
     }));
-    // Slot 8b: Settings → Models and roles picks the reviewers when the host has a table.
-    const roles = await host.modelRoles?.(run);
     const workerFamily = modelFamily(task.harness, task.model);
     const fromTable = (role: "reviewer" | "secondReviewer", also?: Reviewer) => {
       const { pick, skipped } = pickForRole(
@@ -102,7 +103,10 @@ export async function checkCompletedTask(
       }
     };
     results.review = await review(first.reviewer, first.note);
-    if (roles?.explicit("secondReviewer") && "text" in results.review) {
+    // The second reviewer runs even when the first failed or had no model;
+    // only an empty diff (the first review skipped after reading it) stops it.
+    const emptyDiff = changes !== undefined && "skipped" in results.review;
+    if (roles?.explicit("secondReviewer") && !emptyDiff) {
       const second = fromTable("secondReviewer", first.reviewer);
       results.secondReview = await review(second.reviewer, second.note);
     }

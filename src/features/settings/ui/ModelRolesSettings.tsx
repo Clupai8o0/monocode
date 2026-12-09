@@ -1,4 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
+import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
+import { HARNESSES } from "../../sessions/model/session";
 import { projectName } from "../../../shared/lib/paths";
 import { ChevronDown, ChevronUp, X } from "../../../shared/ui/icons";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
@@ -70,7 +73,28 @@ function allInstalledChoices(): {
 
 /** Settings → Models and roles: ordered model lists per role, global or per project. */
 export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
-  const { policy, error, save } = useOperatorPolicy();
+  const { policy: saved, error, save } = useOperatorPolicy();
+  const [draft, setDraft] = useState<OperatorPolicy | null>(null);
+  const pending = useRef(0);
+  const chain = useRef<Promise<void>>(Promise.resolve());
+  const current = draft ?? saved;
+  // Installed harnesses whose model list was never read have nothing to add.
+  const [, setCatalogsRead] = useState(0);
+  useEffect(() => {
+    let live = true;
+    const unread = HARNESSES.filter(
+      (harness) => isHarnessAvailable(harness) && modelsFor(harness).length === 0,
+    );
+    if (unread.length === 0) return;
+    void refreshHarnessCatalogs(unread)
+      .catch(() => undefined)
+      .then(() => {
+        if (live) setCatalogsRead((count) => count + 1);
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
   const [projectScope, setProjectScope] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -81,39 +105,49 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
   const { installed, choices } = allInstalledChoices();
   const defaults = defaultModelRoleTable(installed);
 
+  // Edits build on the latest edit, not the last saved file, and saves run in
+  // order, so two quick edits cannot overwrite each other.
   const apply = (next: OperatorPolicy) => {
     setActionError(null);
-    save(next).catch((failure: unknown) => {
-      setActionError(`Could not save: ${errorText(failure)}`);
-    });
+    setDraft(next);
+    pending.current += 1;
+    chain.current = chain.current
+      .then(() => save(next))
+      .catch((failure: unknown) => {
+        setActionError(`Could not save: ${errorText(failure)}`);
+      })
+      .finally(() => {
+        pending.current -= 1;
+        if (pending.current === 0) setDraft(null);
+      });
   };
 
   const roles =
-    policy && activeCwd
-      ? operatorModelRoles(policy, activeCwd)
-      : { global: policy?.models, project: undefined };
+    current && activeCwd
+      ? operatorModelRoles(current, activeCwd)
+      : { global: current?.models, project: undefined };
   const globalModels = roles.global;
   const projectModels = roles.project;
 
   const saveRoleList = (role: ModelRole, entries: ModelRoleEntry[]) => {
-    if (!policy) return;
+    if (!current) return;
     if (editingProject && activeCwd) {
       const nextProjectModels: ModelRoleTable = {
         ...projectModels,
         [role]: entries,
       };
-      apply(withProjectRule(policy, activeCwd, { models: nextProjectModels }));
+      apply(withProjectRule(current, activeCwd, { models: nextProjectModels }));
     } else {
       const nextGlobalModels: ModelRoleTable = {
-        ...policy.models,
+        ...current.models,
         [role]: entries,
       };
-      apply({ ...policy, models: nextGlobalModels });
+      apply({ ...current, models: nextGlobalModels });
     }
   };
 
   const setForProject = (role: ModelRole) => {
-    if (!policy || !activeCwd) return;
+    if (!current || !activeCwd) return;
     const base = (globalModels?.[role] ?? defaults[role] ?? []).map((entry) => ({
       ...entry,
     }));
@@ -121,16 +155,16 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
       ...projectModels,
       [role]: base,
     };
-    apply(withProjectRule(policy, activeCwd, { models: nextProjectModels }));
+    apply(withProjectRule(current, activeCwd, { models: nextProjectModels }));
   };
 
   const useGlobalForProject = (role: ModelRole) => {
-    if (!policy || !activeCwd) return;
+    if (!current || !activeCwd) return;
     const nextProjectModels: ModelRoleTable = { ...projectModels };
     delete nextProjectModels[role];
     const hasRemaining = Object.keys(nextProjectModels).length > 0;
     apply(
-      withProjectRule(policy, activeCwd, {
+      withProjectRule(current, activeCwd, {
         models: hasRemaining ? nextProjectModels : undefined,
       }),
     );
@@ -149,7 +183,7 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
           {shownError}
         </p>
       ) : null}
-      {policy ? (
+      {current ? (
         <>
           {activeCwd && currentProjectName ? (
             <div className="mt-6 flex items-center justify-between gap-4 rounded-xl border border-content/10 bg-content/[0.03] px-4 py-3">
