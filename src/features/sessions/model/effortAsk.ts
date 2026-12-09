@@ -145,7 +145,7 @@ function sessionModel(session: Session): AgentModel | undefined {
     return exact;
   }
   const resolved = resolveModel(session.harness, session.model);
-  const slug = (id: string) => id.slice(id.indexOf(":") + 1).replace(/^claude-/, "");
+  const slug = (id: string) => id.slice(id.indexOf(":") + 1).replace(/^claude-/, "").replace(/\./g, "-");
   const want = slug(session.model);
   const got = slug(resolved.nativeId ?? resolved.id);
   return want.startsWith(got) || got.startsWith(want) ? resolved : undefined;
