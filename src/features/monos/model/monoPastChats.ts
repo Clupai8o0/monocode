@@ -1,0 +1,184 @@
+/**
+ * Past conversations a Mono has set aside when starting a fresh chat.
+ * A Mono's chat lives outside project folders, so its settings list these.
+ */
+export type PastChat = {
+  id: string;
+  title: string;
+  at: number;
+};
+
+const KEY = "monocode:mono-past-chats";
+const LEGACY_KEY = "monocode.fork.monoPastConversations";
+const MAX_PER_MONO = 50;
+const EMPTY: readonly PastChat[] = [];
+
+const listeners = new Set<() => void>();
+let cachedRaw: string | null | undefined;
+let cachedLegacyRaw: string | null | undefined;
+let cachedByMono = new Map<string, readonly PastChat[]>();
+
+function safeGet(key: string): string | null {
+  try {
+    return typeof localStorage === "undefined"
+      ? null
+      : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    // Storage blocked or full: search still finds the archived chat.
+  }
+}
+
+function parseEntry(raw: unknown): PastChat | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const record = raw as { id?: unknown; title?: unknown; at?: unknown };
+  if (typeof record.id !== "string" || !record.id) return null;
+  if (typeof record.title !== "string") return null;
+  const at =
+    typeof record.at === "number" && Number.isFinite(record.at) ? record.at : 0;
+  return { id: record.id, title: record.title, at };
+}
+
+function normalizeList(raw: unknown): PastChat[] {
+  if (!Array.isArray(raw)) return [];
+  const deduped = new Map<string, PastChat>();
+  for (const item of raw) {
+    const parsed = parseEntry(item);
+    if (!parsed) continue;
+    const existing = deduped.get(parsed.id);
+    if (!existing || parsed.at >= existing.at) {
+      deduped.set(parsed.id, parsed);
+    }
+  }
+  return [...deduped.values()]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_PER_MONO);
+}
+
+function parseRecord(raw: string | null): Record<string, PastChat[]> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const result: Record<string, PastChat[]> = {};
+    for (const [monoId, value] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      const list = normalizeList(value);
+      if (list.length > 0) result[monoId] = list;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+function readAll(): Record<string, PastChat[]> {
+  const raw = safeGet(KEY);
+  if (raw !== null) {
+    return parseRecord(raw);
+  }
+  const legacyRaw = safeGet(LEGACY_KEY);
+  if (legacyRaw === null) {
+    return {};
+  }
+  const migrated = parseRecord(legacyRaw);
+  // Migrate once so the old key is never re-read after items are removed.
+  safeSet(KEY, JSON.stringify(migrated));
+  return migrated;
+}
+
+function rebuildCache(): void {
+  const raw = safeGet(KEY);
+  const legacyRaw = raw === null ? safeGet(LEGACY_KEY) : null;
+  if (raw === cachedRaw && (raw !== null || legacyRaw === cachedLegacyRaw)) {
+    return;
+  }
+  const all = readAll();
+  cachedRaw = safeGet(KEY);
+  cachedLegacyRaw = cachedRaw === null ? safeGet(LEGACY_KEY) : null;
+  cachedByMono = new Map(Object.entries(all));
+}
+
+function writeAll(all: Record<string, PastChat[]>): void {
+  const serialized = JSON.stringify(all);
+  safeSet(KEY, serialized);
+  cachedRaw = safeGet(KEY) ?? serialized;
+  cachedLegacyRaw = null;
+  cachedByMono = new Map(Object.entries(all));
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+/** Past chats for a Mono, newest first. */
+export function pastChats(monoId: string): PastChat[] {
+  rebuildCache();
+  return [...(cachedByMono.get(monoId) ?? EMPTY)];
+}
+
+/** True when this session id is a chat some Mono set aside; its transcript lives in the Mono store. */
+export function isPastMonoChat(sessionId: string): boolean {
+  rebuildCache();
+  for (const chats of cachedByMono.values()) {
+    if (chats.some((chat) => chat.id === sessionId)) return true;
+  }
+  return false;
+}
+
+/** Stable snapshot for `useSyncExternalStore`. */
+export function pastChatsSnapshot(monoId: string): readonly PastChat[] {
+  rebuildCache();
+  return cachedByMono.get(monoId) ?? EMPTY;
+}
+
+export function rememberPastChat(monoId: string, chat: PastChat): void {
+  const all = readAll();
+  const rest = (all[monoId] ?? []).filter((entry) => entry.id !== chat.id);
+  all[monoId] = [chat, ...rest]
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MAX_PER_MONO);
+  writeAll(all);
+}
+
+export function forgetPastChat(monoId: string, id: string): void {
+  const all = readAll();
+  const rest = (all[monoId] ?? []).filter((entry) => entry.id !== id);
+  if (rest.length > 0) {
+    all[monoId] = rest;
+  } else {
+    delete all[monoId];
+  }
+  writeAll(all);
+}
+
+export function subscribePastChats(listener: () => void): () => void {
+  listeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === KEY || event.key === LEGACY_KEY) {
+      cachedRaw = undefined;
+      cachedLegacyRaw = undefined;
+      listener();
+    }
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}

@@ -7,6 +7,7 @@ import {
   RUNTIME_MODES,
   type RuntimeMode,
 } from "../../sessions/model/session";
+import { rememberPastChat, type PastChat } from "../model/monoPastChats";
 import { MonoSettingsDialog } from "./MonoSettingsDialog";
 
 vi.mock("../../sessions/ui/ModelPicker", () => ({
@@ -64,6 +65,11 @@ async function render(
   runtimeMode: RuntimeMode = "auto",
   busy = false,
   onReset?: () => Promise<void>,
+  extra: {
+    onNewChat?: () => Promise<void>;
+    pastChats?: readonly PastChat[];
+    onOpenPastChat?: (sessionId: string) => void;
+  } = {},
 ) {
   await act(async () =>
     root.render(
@@ -81,6 +87,7 @@ async function render(
         onModelSettingsChange: vi.fn(),
         onRuntimeModeChange,
         onReset,
+        ...extra,
         onClose,
       }),
     ),
@@ -199,4 +206,73 @@ it("explains when permissions take effect while the Mono is working", async () =
   expect(document.querySelector("[data-access-picker]")?.textContent).toContain(
     "Access changes apply to the next turn. Stop and resend to apply them now.",
   );
+});
+
+it("starts a new chat, disables while running, and shows an error on failure", async () => {
+  let rejectRun!: (reason: Error) => void;
+  const onNewChat = vi.fn(
+    () =>
+      new Promise<void>((_resolve, reject) => {
+        rejectRun = reject;
+      }),
+  );
+  await render("auto", false, undefined, { onNewChat });
+  expect(dialog().textContent).toContain(
+    "Start a fresh conversation. This one is kept under Past conversations.",
+  );
+  const start = button("New chat", dialog());
+  expect(start.disabled).toBe(false);
+
+  act(() => start.click());
+  expect(onNewChat).toHaveBeenCalledOnce();
+  expect(button("New chat", dialog()).disabled).toBe(true);
+
+  await act(async () => {
+    rejectRun(new Error("Disk full"));
+  });
+  expect(button("New chat", dialog()).disabled).toBe(false);
+  expect(dialog().querySelector('[role="alert"]')?.textContent).toContain(
+    "Disk full",
+  );
+});
+
+it("lists past conversations and opens the clicked one", async () => {
+  const onOpenPastChat = vi.fn();
+  const at = new Date(2026, 9, 15, 12).getTime();
+  await render("auto", false, undefined, {
+    pastChats: [
+      { id: "chat-2", title: "Release checklist", at },
+      { id: "chat-1", title: "Initial setup", at: at - 86_400_000 },
+    ],
+    onOpenPastChat,
+  });
+
+  const rows = [
+    ...dialog().querySelectorAll<HTMLButtonElement>("[data-mono-past-chat]"),
+  ];
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain("Release checklist");
+  expect(rows[0].textContent).toContain(new Date(at).toLocaleDateString());
+
+  act(() => rows[1].click());
+  expect(onOpenPastChat).toHaveBeenCalledWith("chat-1");
+});
+
+it("re-renders past conversations when the store changes", async () => {
+  const onOpenPastChat = vi.fn();
+  await render("auto", false, undefined, { onOpenPastChat });
+  expect(dialog().querySelector("[data-mono-past-chat]")).toBeNull();
+
+  act(() => {
+    rememberPastChat("mono-1", {
+      id: "chat-live",
+      title: "Saved thread",
+      at: Date.now(),
+    });
+  });
+
+  const row = dialog().querySelector<HTMLButtonElement>("[data-mono-past-chat]");
+  expect(row?.textContent).toContain("Saved thread");
+  act(() => row!.click());
+  expect(onOpenPastChat).toHaveBeenCalledWith("chat-live");
 });

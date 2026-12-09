@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
   Clock,
@@ -14,8 +14,11 @@ import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { artifactLabel, type ArtifactCard } from "../../artifacts/artifacts";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type { MonoSpawnedSession, Session } from "../../sessions/model/session";
-import type { MonoLook, MonoState } from "../model/mono";
+import { findMono, type MonoLook, type MonoState } from "../model/mono";
+import { daysFrom, monoTurnTimes } from "../model/monoContributions";
+import { useMonoContributions } from "../hooks/useMonoContributions";
 import { HABITS_MAX } from "../model/monoHabits";
+import { MonoCalendar } from "./MonoCalendar";
 import { HabitPage } from "./HabitPage";
 import { NewHabitPage } from "./NewHabitPage";
 import { habitActions, HabitsList, useHabits } from "./MonoHabits";
@@ -96,6 +99,10 @@ type Props = {
   onBackFromDocument?: () => void;
   onOpenFile?: (path: string) => void;
   onOpenDocument: (id: string) => void;
+  /** Optional override for the Mono chat's user turn timestamps (epoch ms). */
+  turnTimes?: readonly number[];
+  /** Changes when the Mono completes a new turn, refreshing git contributions. */
+  contributionsRefreshKey?: number;
   onClose: () => void;
   windowControls?: ReactNode;
 };
@@ -126,12 +133,41 @@ export function MonoOverview({
   onBackFromDocument = () => {},
   onOpenFile,
   onOpenDocument,
+  turnTimes,
+  contributionsRefreshKey,
   onClose,
   windowControls,
 }: Props) {
   const lock = useLockOverscroll<HTMLDivElement>();
   const habits = useHabits(monoId, state.status);
   const actions = habitActions(monoId);
+  const spawnedSessionIds = useMemo(
+    () => launches.map((launch) => launch.sessionId),
+    [launches],
+  );
+  const resolvedTurnTimes = useMemo(() => {
+    if (turnTimes) return turnTimes;
+    const monoSessionId = changes?.sessionId ?? findMono(monoId)?.sessionId;
+    const monoSession = monoSessionId
+      ? sessions.find((entry) => entry.id === monoSessionId)
+      : undefined;
+    return monoSession ? monoTurnTimes(monoSession.blocks) : [];
+  }, [turnTimes, changes?.sessionId, monoId, sessions]);
+  const refreshKey = contributionsRefreshKey ?? resolvedTurnTimes.length;
+  const contributions = useMonoContributions(
+    monoId,
+    spawnedSessionIds,
+    refreshKey,
+  );
+  const calendarDays = useMemo(
+    () =>
+      daysFrom(
+        contributions?.contributions ?? [],
+        Date.now(),
+        resolvedTurnTimes,
+      ),
+    [contributions, resolvedTurnTimes],
+  );
   const [routes, setRoutes] = useState<Route[]>([]);
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<SessionSidebarFilters>(
@@ -275,6 +311,11 @@ export function MonoOverview({
             </>
           }
         />
+        {tab !== "changes" ? (
+          <div className="shrink-0 px-3 pb-2 pt-2.5">
+            <MonoCalendar days={calendarDays} color={agent.color} />
+          </div>
+        ) : null}
         {tab === "sessions" && launches.length ? (
           <SessionSearchBar
             query={query}

@@ -67,6 +67,8 @@ export async function resetMonoSession(
     stop(id: string): Promise<Session | undefined>;
     remove(session: Session): Promise<void>;
     replace(session: Session): void;
+    /** Set: the old conversation is kept (archived, under Past conversations) instead of deleted. */
+    keep?(session: Session): Promise<void>;
   },
 ): Promise<Session> {
   const monoId = monoForSession(current.id)?.id;
@@ -79,8 +81,12 @@ export async function resetMonoSession(
     stopped.modelSettings,
   );
   // A failed deletion must leave the original conversation selected.
-  await host.remove(stopped);
-  forgetAgentContext(current.id);
+  if (host.keep) {
+    await host.keep(stopped);
+  } else {
+    await host.remove(stopped);
+    forgetAgentContext(current.id);
+  }
   forgetMonoRotation(current.id);
   if (monoId) saveMonoSessionId(monoId, fresh.id);
   host.replace(fresh);

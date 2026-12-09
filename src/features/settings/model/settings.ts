@@ -245,6 +245,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "ssh remote connect host server environment",
   },
   {
+    id: "mcp-access",
+    section: "mcp",
+    label: "Outside agents",
+    keywords: "mcp outside agents codex claude clients token access stop ceiling",
+  },
+  {
     id: "mcp-servers",
     section: "mcp",
     label: "MCP servers",

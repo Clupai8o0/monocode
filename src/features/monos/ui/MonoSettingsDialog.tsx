@@ -25,6 +25,11 @@ import {
   type MonoLook,
   type MonoState,
 } from "../model/mono";
+import {
+  pastChatsSnapshot,
+  subscribePastChats,
+  type PastChat,
+} from "../model/monoPastChats";
 import { ConfirmReset } from "./ConfirmReset";
 import { MemoryPage, SoulPage, useMonoFiles } from "./MonoFilePages";
 import { MonoProjects } from "./MonoProjects";
@@ -58,6 +63,9 @@ type Props = {
   onModelChange: (harness: HarnessId, model: string) => void;
   onModelSettingsChange: (settings: Record<string, string>) => void;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  onNewChat?: () => Promise<void>;
+  pastChats?: readonly PastChat[];
+  onOpenPastChat?: (sessionId: string) => void;
   onReset?: () => Promise<void>;
   onClose: () => void;
 };
@@ -142,6 +150,9 @@ function GeneralSection({
   onModelChange,
   onModelSettingsChange,
   onRuntimeModeChange,
+  onNewChat,
+  pastChats,
+  onOpenPastChat,
   onReset,
 }: Omit<Props, "status" | "initialSection" | "onClose">) {
   const lock = useLockOverscroll<HTMLDivElement>();
@@ -153,6 +164,10 @@ function GeneralSection({
     subscribeMonos,
     () => findMono(monoId)?.useSidebarFolders === true,
   );
+  const storedPastChats = useSyncExternalStore(subscribePastChats, () =>
+    pastChatsSnapshot(monoId),
+  );
+  const shownPastChats = pastChats ?? storedPastChats;
   return (
     <div
       ref={lock}
@@ -242,36 +257,106 @@ function GeneralSection({
         />
       </SettingGroup>
 
-      {onReset ? (
+      {shownPastChats.length > 0 && onOpenPastChat ? (
+        <>
+          <GroupHeading title="Past conversations" />
+          <div className="flex flex-col gap-0.5 rounded-xl border border-stroke bg-content/[0.02] p-1">
+            {shownPastChats.map((chat) => (
+              <button
+                key={chat.id}
+                type="button"
+                data-mono-past-chat=""
+                onClick={() => onOpenPastChat(chat.id)}
+                className="flex min-h-10 w-full items-center gap-4 rounded-lg px-2.5 py-2 text-left hover:bg-content/5 focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-content/90">
+                  {chat.title}
+                </span>
+                <span className="shrink-0 text-[12px] tabular-nums text-content/40">
+                  {new Date(chat.at).toLocaleDateString()}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+
+      {onNewChat || onReset ? (
         <>
           <GroupHeading title="Conversation" />
-          <ConfirmReset
-            label="Reset conversation"
-            title={`Reset ${agent.name}'s conversation?`}
-            body="All messages in this Mono's conversation will be deleted and any active reply will be stopped. This can't be undone."
-            kept="Its soul, memory and habits will be kept."
-            failure="Could not reset the conversation."
-            onConfirm={onReset}
-          >
-            {(open, ref) => (
-              <SettingGroup>
-                <SettingRow
-                  label="Reset conversation"
-                  description="Clear all messages and start fresh. Its soul, memory and habits stay."
-                >
-                  <button
-                    ref={ref}
-                    type="button"
-                    onClick={open}
-                    className="rounded-md border border-stroke px-3 py-1.5 text-[12px] text-red-400 hover:bg-red-500/10"
+          <div className="flex flex-col gap-1 rounded-xl border border-stroke bg-content/[0.02] py-1">
+            {onNewChat ? <NewChatRow onNewChat={onNewChat} /> : null}
+            {onReset ? (
+              <ConfirmReset
+                label="Reset conversation"
+                title={`Reset ${agent.name}'s conversation?`}
+                body="All messages in this Mono's conversation will be deleted and any active reply will be stopped. This can't be undone."
+                kept="Its soul, memory and habits will be kept."
+                failure="Could not reset the conversation."
+                onConfirm={onReset}
+              >
+                {(open, ref) => (
+                  <SettingRow
+                    label="Reset conversation"
+                    description="Clear all messages and start fresh. Its soul, memory and habits stay."
                   >
-                    Reset
-                  </button>
-                </SettingRow>
-              </SettingGroup>
-            )}
-          </ConfirmReset>
+                    <button
+                      ref={ref}
+                      type="button"
+                      onClick={open}
+                      className="rounded-md border border-stroke px-3 py-1.5 text-[12px] text-red-400 hover:bg-red-500/10"
+                    >
+                      Reset
+                    </button>
+                  </SettingRow>
+                )}
+              </ConfirmReset>
+            ) : null}
+          </div>
         </>
+      ) : null}
+    </div>
+  );
+}
+
+function NewChatRow({ onNewChat }: { onNewChat: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const start = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await onNewChat();
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : String(cause || "Could not start a new chat."),
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div>
+      <SettingRow
+        label="New chat"
+        description="Start a fresh conversation. This one is kept under Past conversations."
+      >
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void start()}
+          className="rounded-md border border-stroke px-3 py-1.5 text-[12px] text-content/85 hover:bg-content/5 disabled:pointer-events-none disabled:opacity-45"
+        >
+          New chat
+        </button>
+      </SettingRow>
+      {error ? (
+        <p role="alert" className="px-3 pb-2 text-[12px] text-red-400">
+          {error}
+        </p>
       ) : null}
     </div>
   );

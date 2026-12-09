@@ -1,0 +1,45 @@
+{
+  "name": "mono-past-calendar",
+  "timeoutMs": 240000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "[aria-label^=\"Dojo\"]", "timeout": 10000 },
+    { "do": "click", "selector": "[aria-label^=\"Dojo\"]" },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Dojo\"]", "timeout": 10000 },
+    { "do": "type", "selector": "textarea[placeholder=\"Message Dojo\"]",
+      "text": "[[fake:app action=monos.all json='{}']] first chat" },
+    { "do": "press", "selector": "textarea[placeholder=\"Message Dojo\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "App CLI monos.all exit", "timeout": 30000 },
+    { "do": "wait", "ms": 1500 },
+
+    { "do": "waitFor", "selector": "[data-mono-calendar] [data-day][data-count=\"1\"]", "timeout": 10000 },
+    { "do": "snapshot", "name": "01-mono-calendar" },
+
+    { "do": "click", "selector": "button[aria-label=\"Dojo settings\"]" },
+    { "do": "waitFor", "text": "Start a fresh conversation", "timeout": 5000 },
+    { "do": "measure", "name": "new-chat-keeps-old",
+      "action": { "do": "click", "text": "New chat" },
+      "selector": "[data-mono-past-chat]", "timeout": 15000 },
+    { "do": "snapshot", "name": "02-past-conversations" },
+    { "do": "measure", "name": "past-chat-reopens",
+      "action": { "do": "click", "selector": "[data-mono-past-chat]" },
+      "text": "App CLI monos.all exit", "timeout": 15000 },
+    { "do": "snapshot", "name": "03-past-chat-reopened" },
+
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "MCP", "timeout": 5000 },
+    { "do": "click", "text": "MCP" },
+    { "do": "waitFor", "text": "Allow outside agents", "timeout": 5000 },
+    { "do": "snapshot", "name": "04-settings-outside-agents" },
+    { "do": "rss", "name": "rss-after" },
+    { "do": "quit" }
+  ]
+}

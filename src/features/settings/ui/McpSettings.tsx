@@ -32,6 +32,7 @@ import {
   type McpServerRow,
   type McpSettingsSnapshot,
 } from "../model/mcpSettingsCache";
+import { McpAccessSection } from "./McpAccessSection";
 
 type Scope = McpConnection["scope"];
 type ServerRow = McpServerRow;
@@ -304,22 +305,25 @@ export function McpSettings({
   const [selection, setSelection] = useState({ initialCwd: cwd, project: cwd });
   const project = selection.initialCwd === cwd ? selection.project : cwd;
   return (
-    <McpConnections
-      key={project}
-      cwd={project}
-      projectPicker={
-        <SearchableProjectPicker
-          cwd={project}
-          railCwd={cwd}
-          recents={recents}
-          className="w-fit max-w-full shrink-0"
-          buttonClassName="h-7.5 max-w-full gap-2 bg-content/5 px-2.5 text-[13px] hover:bg-content/12 active:scale-[0.98]"
-          onSelectProject={(path) =>
-            setSelection({ initialCwd: cwd, project: path })
-          }
-        />
-      }
-    />
+    <div className="space-y-10">
+      <McpAccessSection recents={recents} />
+      <McpConnections
+        key={project}
+        cwd={project}
+        projectPicker={
+          <SearchableProjectPicker
+            cwd={project}
+            railCwd={cwd}
+            recents={recents}
+            className="w-fit max-w-full shrink-0"
+            buttonClassName="h-7.5 max-w-full gap-2 bg-content/5 px-2.5 text-[13px] hover:bg-content/12 active:scale-[0.98]"
+            onSelectProject={(path) =>
+              setSelection({ initialCwd: cwd, project: path })
+            }
+          />
+        }
+      />
+    </div>
   );
 }
 

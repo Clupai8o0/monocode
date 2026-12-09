@@ -266,3 +266,28 @@ it("opens a document over its tab with a way back", async () => {
   );
   expect(onBackFromDocument).toHaveBeenCalledOnce();
 });
+
+it("renders the contribution calendar with turns derived from the Mono session", async () => {
+  const now = Date.now();
+  await render("sessions", vi.fn(), {
+    ...changes(null),
+    sessions: [
+      {
+        id: "mono",
+        harness: "codex",
+        model: "codex:gpt-5.4",
+        modelSettings: {},
+        runtimeMode: "auto",
+        title: "Broski",
+        cwd: "/home",
+        blocks: [
+          { id: "u1", role: "user", text: "Check tests", startedAt: now },
+          { id: "a1", role: "assistant", text: "Done" },
+        ],
+      },
+    ],
+  });
+  const calendar = container.querySelector("[data-mono-calendar]");
+  expect(calendar).not.toBeNull();
+  expect(calendar?.textContent).toContain("1 contribution in the last 6 months");
+});

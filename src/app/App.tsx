@@ -170,6 +170,7 @@ import {
   resolveMcpCall,
   type McpCaller,
 } from "../features/agent-app/model/mcpAccess";
+import { rememberPastChat } from "../features/monos/model/monoPastChats";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
@@ -5436,7 +5437,7 @@ function Workspace({
   }, [onOpenMono]);
 
   const onResetMono = useCallback(
-    async (sessionId: string): Promise<void> => {
+    async (sessionId: string, keepOld = false): Promise<void> => {
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
@@ -5462,6 +5463,28 @@ function Workspace({
             setSessions(sessionsRef.current);
             return stopped;
           },
+          ...(keepOld
+            ? {
+                keep: async (stopped: Session) => {
+                  await flushSessionCheckpoint(sessionId);
+                  const saved = await upsertSession(stopped);
+                  if (!saved) {
+                    throw new Error("The conversation could not be saved.");
+                  }
+                  await setSessionArchived(sessionId, true);
+                  const monoId = monoForSession(sessionId)?.id;
+                  if (monoId) {
+                    rememberPastChat(monoId, {
+                      id: sessionId,
+                      title:
+                        sessionDisplayTitle(stopped.title, stopped.harness) ||
+                        "Conversation",
+                      at: Date.now(),
+                    });
+                  }
+                },
+              }
+            : {}),
           remove: async (stopped) => {
             await Promise.all(
               sessionChildHarnesses(stopped).map((harness) =>
@@ -5486,12 +5509,20 @@ function Workspace({
               session.id === sessionId ? fresh : session,
             );
             setSessions(sessionsRef.current);
-            setHistory((history) =>
-              history.filter((entry) => entry.id !== sessionId),
-            );
-            setStoredLinkedSessions((history) =>
-              history.filter((entry) => entry.id !== sessionId),
-            );
+            if (keepOld) {
+              setHistory((history) =>
+                history.map((entry) =>
+                  entry.id === sessionId ? { ...entry, archived: true } : entry,
+                ),
+              );
+            } else {
+              setHistory((history) =>
+                history.filter((entry) => entry.id !== sessionId),
+              );
+              setStoredLinkedSessions((history) =>
+                history.filter((entry) => entry.id !== sessionId),
+              );
+            }
             if (monoViewIdRef.current === sessionId) {
               monoViewRequest.current += 1;
               monoViewIdRef.current = fresh.id;
@@ -15719,6 +15750,12 @@ function Workspace({
           onRuntimeModeChange(monoViewSession.id, mode)
         }
         onReset={() => onResetMono(monoViewSession.id)}
+        onNewChat={() => onResetMono(monoViewSession.id, true)}
+        onOpenPastChat={(sessionId) => {
+          setMonoSettingsFor(null);
+          closeMonoView();
+          void onSelectHistorySession(sessionId);
+        }}
         onClose={() => setMonoSettingsFor(null)}
       />
     ) : null;

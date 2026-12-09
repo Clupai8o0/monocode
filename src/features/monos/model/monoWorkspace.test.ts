@@ -186,6 +186,20 @@ it("deletes the Mono's chat before replacing it with an empty provider session",
   });
 });
 
+it("keeps the old chat instead of deleting it when asked to", async () => {
+  const current = chat("kept");
+  const monoId = monoFor(current.cwd, current.id);
+  const stop = vi.fn(async () => current);
+  const remove = vi.fn(async () => {});
+  const keep = vi.fn(async () => {});
+  const replace = vi.fn();
+  const fresh = await resetMonoSession(current, { stop, remove, replace, keep });
+
+  expect(keep).toHaveBeenCalledExactlyOnceWith(current);
+  expect(remove).not.toHaveBeenCalled();
+  expect(sessionOf(monoId)).toBe(fresh.id);
+});
+
 it("keeps the original chat and context if deletion fails", async () => {
   const current = chat("resident");
   const monoId = monoFor(current.cwd, current.id);

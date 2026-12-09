@@ -1,6 +1,7 @@
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
 import { isMonoSession } from "../../monos/model/mono";
+import { isPastMonoChat } from "../../monos/model/monoPastChats";
 import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
 import {
   isWeakToolTitle,
@@ -724,7 +725,9 @@ export async function getSession(sessionId: string): Promise<Session | null> {
 /** Read the saved conversation without waiting for optional provider-log repairs. */
 export async function readSession(sessionId: string): Promise<Session | null> {
   const record = await invoke<SessionRecord | null>(
-    isMonoSession(sessionId) ? "mono_session_get" : "session_get",
+    isMonoSession(sessionId) || isPastMonoChat(sessionId)
+      ? "mono_session_get"
+      : "session_get",
     {
       sessionId,
     },
