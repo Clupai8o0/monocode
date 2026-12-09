@@ -9423,7 +9423,11 @@ function Workspace({
 
   // onApproval is created once; it reaches the current helper through this.
   const postHandbackRef = useRef<
-    (workerId: string, outcome?: HandbackMeta["outcome"]) => void
+    (
+      workerId: string,
+      outcome?: HandbackMeta["outcome"],
+      ended?: Session,
+    ) => void
   >(() => undefined);
   const handbackWrites = useRef(new Map<string, Promise<void>>());
   const handedBack = useRef(new Set<string>());
@@ -9464,8 +9468,10 @@ function Workspace({
   const postHandback = (
     workerId: string,
     forced?: HandbackMeta["outcome"],
+    // The worker as its turn ended, when a queued turn may start before this runs.
+    ended?: Session,
   ) => {
-    const worker = sessionsRef.current.find((s) => s.id === workerId);
+    const worker = ended ?? sessionsRef.current.find((s) => s.id === workerId);
     const leadId = worker?.startedBy;
     if (!worker || !leadId || leadId === workerId) return;
     // One card per worker turn, whichever end path (finish, stop, error)
@@ -12265,6 +12271,10 @@ function Workspace({
             updateSessionState(sessionsRef, setSessions, (prev) =>
               prev.map((s) => (s.id === sessionId ? stopStreaming(s) : s)),
             );
+          // Before settling, which can start the next queued turn.
+          const ended = owned
+            ? sessionsRef.current.find((s) => s.id === sessionId)
+            : undefined;
           handler.turnEnded(result);
           if (!owned) return;
           const cwd = cwdOf();
@@ -12282,7 +12292,7 @@ function Workspace({
                 finished,
                 sessionId === activeSessionIdRef.current,
               );
-            if (finished?.startedBy) postHandbackRef.current(sessionId);
+            if (ended?.startedBy) postHandbackRef.current(sessionId, undefined, ended);
           }, 0);
           notifyReviewChanged(sessionId);
           notifyGitChanged();
