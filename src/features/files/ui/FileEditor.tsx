@@ -40,6 +40,8 @@ import {
   useMarkdownMode,
 } from "../../sessions/ui/MarkdownModeToggle";
 import { loadFileViewMode, saveFileViewMode } from "../model/fileViewMode";
+import { isHtmlPath } from "../model/filePreview";
+import { HtmlPreview } from "./HtmlPreview";
 import { useColorScheme } from "../../../shared/hooks/useColorScheme";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { isLightScheme } from "../../settings/model/appearance";
@@ -122,6 +124,8 @@ type Props = {
   path: string;
   cwd: string;
   active: boolean;
+  /** On screen (its tab is the pane's current one), focused or not. */
+  visible?: boolean;
   showDiff?: boolean;
   navigation?: EditorNavigationRequest | null;
   onDirtyChange: (path: string, dirty: boolean) => void;
@@ -172,6 +176,7 @@ export function FileEditor({
   path,
   cwd,
   active,
+  visible = active,
   showDiff = false,
   navigation,
   onDirtyChange,
@@ -191,6 +196,7 @@ export function FileEditor({
   } | null>(null);
   const markdown = isMarkdownPath(path);
   const svg = isSvgPath(path);
+  const html = isHtmlPath(path);
   // Diff tabs open as source: the git gutter only renders in the editor.
   const [mode, setMode] = useMarkdownMode(
     showDiff ? `review:${path}` : path,
@@ -200,13 +206,13 @@ export function FileEditor({
   useEffect(() => {
     if (
       !navigation ||
-      (!markdown && !svg) ||
+      (!markdown && !svg && !html) ||
       sourceNavigationToken.current === navigation.token
     )
       return;
     sourceNavigationToken.current = navigation.token;
     setMode("source");
-  }, [markdown, svg, navigation, setMode]);
+  }, [markdown, svg, html, navigation, setMode]);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const saveGeneration = useRef(0);
   const loadGeneration = useRef(0);
@@ -631,7 +637,7 @@ export function FileEditor({
           changes. Line breaks are normalized in this view.
         </p>
       )}
-      {markdown || svg ? (
+      {markdown || svg || html ? (
         <MarkdownViewShell
           mode={mode}
           onModeChange={(next) => {
@@ -652,6 +658,13 @@ export function FileEditor({
                   documentPath={path}
                 />
               </FilePreviewSearch>
+            ) : html ? (
+              <HtmlPreview
+                source={draft}
+                path={path}
+                cwd={cwd}
+                active={visible && mode === "preview"}
+              />
             ) : (
               <SvgPreview source={draft} />
             )

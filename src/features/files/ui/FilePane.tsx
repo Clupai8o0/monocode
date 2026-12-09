@@ -18,7 +18,7 @@ import {
   type EditorPane,
   type FilePaneTab,
 } from "../../workspace/model/layout";
-import { isImagePath, isVideoPath } from "../model/filePreview";
+import { isImagePath, isPdfPath, isVideoPath } from "../model/filePreview";
 import type { TerminalMetaPatch } from "../../terminal/model/terminalTab";
 import type { EditorNavigationTarget } from "../../search/model/search";
 import { editorPathsEqual } from "../../search/model/search";
@@ -43,6 +43,10 @@ const CommitDiff = lazySurface(async () => {
 const FileEditor = lazySurface(async () => {
   const module = await import("./FileEditor");
   return { default: module.FileEditor };
+});
+const PdfView = lazySurface(async () => {
+  const module = await import("./PdfView");
+  return { default: module.PdfView };
 });
 const SessionChangesDiff = lazySurface(async () => {
   const module = await import("../../source-control/ui/SessionChangesDiff");
@@ -200,6 +204,12 @@ function FilePaneComponent({
                     onTerminalMetaChange?.(file.id, patch)
                   }
                 />
+              ) : isPdfPath(file.path) ? (
+                <PdfView
+                  path={file.path}
+                  cwd={file.cwd}
+                  visible={visible && file.id === pane.activeFileId}
+                />
               ) : isImagePath(file.path) || isVideoPath(file.path) ? (
                 <BinaryFileView
                   path={file.path}
@@ -212,6 +222,7 @@ function FilePaneComponent({
                   cwd={file.cwd}
                   showDiff={!!file.review}
                   active={focused && file.id === pane.activeFileId}
+                  visible={visible && file.id === pane.activeFileId}
                   navigation={
                     editorNavigation &&
                     editorPathsEqual(file.path, editorNavigation.path)

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   formatFileSize,
+  htmlPreviewUrl,
+  isHtmlPath,
   isImagePath,
+  isPdfPath,
   isVideoPath,
   sniffDocumentImageMime,
   sniffImageMime,
@@ -132,5 +135,34 @@ describe("formatFileSize", () => {
     expect(formatFileSize(48 * 1024)).toBe("48 KB");
     expect(formatFileSize(3 * 1024 * 1024)).toBe("3.0 MB");
     expect(formatFileSize(2 * 1024 * 1024 * 1024)).toBe("2.0 GB");
+  });
+});
+
+describe("isPdfPath and isHtmlPath", () => {
+  it("route PDFs to the PDF view and HTML to the HTML preview", () => {
+    expect(isPdfPath("/w/spec.pdf")).toBe(true);
+    expect(isPdfPath("/w/SCAN.PDF")).toBe(true);
+    expect(isPdfPath("/w/spec.pdf.md")).toBe(false);
+    expect(isPdfPath("/w/pdf")).toBe(false);
+    expect(isHtmlPath("/w/index.html")).toBe(true);
+    expect(isHtmlPath("/w/OLD.HTM")).toBe(true);
+    expect(isHtmlPath("/w/page.html.txt")).toBe(false);
+    expect(isHtmlPath("/w/html")).toBe(false);
+  });
+});
+
+describe("htmlPreviewUrl", () => {
+  it("keeps the folder hierarchy so relative assets resolve", () => {
+    const encode = (path: string, scheme: string) =>
+      `${scheme}://localhost/${encodeURIComponent(path)}`;
+    expect(
+      htmlPreviewUrl("file-preview/abc/site/My%20Page.html", encode),
+    ).toBe("monoartifact://localhost/file-preview/abc/site/My%20Page.html");
+  });
+
+  it("leaves URLs that are not built by encoding the path alone", () => {
+    expect(htmlPreviewUrl("file-preview/abc/a.html", () => "blob:x")).toBe(
+      "blob:x",
+    );
   });
 });

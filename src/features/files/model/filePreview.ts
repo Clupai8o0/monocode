@@ -1,3 +1,4 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { basename } from "../../../platform/tauri/fs";
 
 const IMAGE_EXTENSIONS = new Set([
@@ -99,6 +100,33 @@ export function sniffDocumentImageMime(
   if (extensionOf(path) !== ".svg" || bytes.includes(0)) return null;
   const text = new TextDecoder().decode(bytes.subarray(0, 64 * 1024));
   return /<svg[\s>]/i.test(text) ? "image/svg+xml" : null;
+}
+
+/** PDFs open in the page-by-page PDF view instead of the text editor. */
+export function isPdfPath(path: string): boolean {
+  return extensionOf(path) === ".pdf";
+}
+
+/** HTML stays editable text, with a sandboxed live preview beside it. */
+export function isHtmlPath(path: string): boolean {
+  const extension = extensionOf(path);
+  return extension === ".html" || extension === ".htm";
+}
+
+/**
+ * The frame URL for a native HTML preview page (`file-preview/<id>/<path>`).
+ *
+ * Tauri encodes the whole path, `/` included, because it normally serves one
+ * file. The preview needs its folders kept, so relative assets resolve the
+ * way they would on disk. The segments arrive already percent-encoded.
+ */
+export function htmlPreviewUrl(
+  urlPath: string,
+  toUrl: (path: string, scheme: string) => string = convertFileSrc,
+): string {
+  const url = toUrl(urlPath, "monoartifact");
+  const encoded = encodeURIComponent(urlPath);
+  return url.endsWith(encoded) ? url.slice(0, -encoded.length) + urlPath : url;
 }
 
 /** Byte count for the viewer footer, in the units a file manager would show. */
