@@ -20,9 +20,11 @@ import {
   providerAccounts,
   selectedProviderAccountId,
   supportsAccountProfiles,
+  supportsProviderAccounts,
   type ProviderAccountProvider,
 } from "./providerAccounts";
 import { getCachedRateLimits, loadRateLimits } from "./rateLimitsCache";
+import { exhaustedWindowResetAt } from "./rateLimits";
 
 const AUTO_KEY = "monocode.accounts.auto.v1";
 /** Smoke runs seed fake plans and usage: {"claude:default": {"plan": "Ultra", "headroom": 50}}. */
@@ -70,6 +72,8 @@ type SmokeAccount = {
   plan?: string;
   email?: string;
   headroom?: number | null;
+  /** Slot 8b: when an exhausted smoke account comes back (unix ms, or "+30m"). */
+  resetsAt?: number | string;
 };
 
 function smokeAccounts(): Record<string, SmokeAccount> | null {
@@ -368,4 +372,36 @@ export async function primeAccountCandidates(
       }),
     ),
   );
+}
+
+function smokeResetAt(value: SmokeAccount["resetsAt"], now: number): number | null {
+  if (typeof value === "number") return value;
+  const relative = typeof value === "string" ? /^\+(\d+)m$/.exec(value) : null;
+  return relative ? now + Number(relative[1]) * 60_000 : null;
+}
+
+/**
+ * Slot 8b: when every account of `harness` is out of quota, the time the
+ * first one comes back (null when unknown); undefined while any account has
+ * headroom or there is no usage data. From caches only, never the network.
+ */
+export function harnessQuotaUntil(
+  harness: string,
+  now = Date.now(),
+  cwd?: string,
+): number | null | undefined {
+  if (!supportsProviderAccounts(harness as never)) return undefined;
+  const provider = harness as ProviderAccountProvider;
+  const smoke = smokeAccounts();
+  const usable = accountCandidates(provider, now, cwd).filter((c) => !c.blocked);
+  if (!usable.length) return undefined;
+  let until: number | null = null;
+  for (const candidate of usable) {
+    if (candidate.headroom == null || candidate.headroom > 0) return undefined;
+    const reset = smoke
+      ? smokeResetAt(smoke[`${provider}:${candidate.id}`]?.resetsAt, now)
+      : exhaustedWindowResetAt(getCachedRateLimits(provider, candidate.id));
+    if (reset != null && reset > now) until = until == null ? reset : Math.min(until, reset);
+  }
+  return until;
 }

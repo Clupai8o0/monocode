@@ -14,6 +14,10 @@
  * - Personal projects reach each other.
  */
 import {
+  parseModelRoleTable,
+  type ModelRoleTable,
+} from "../../orchestration/model/modelRoles";
+import {
   isEqualOrInside,
   pathKey,
   projectName,
@@ -28,6 +32,8 @@ export type OperatorProjectRule = {
   operator?: boolean;
   /** Shell command that decides a worker task is done, run in its checkout. */
   verifyCommand?: string;
+  /** Slot 8b: per-role lists for this project; a role set here replaces the global one. */
+  models?: ModelRoleTable;
 };
 
 export type OperatorPolicy = {
@@ -36,6 +42,8 @@ export type OperatorPolicy = {
   clientFolders: string[];
   /** Keyed by `pathKey(projectPath)`. */
   projects: Record<string, OperatorProjectRule>;
+  /** Slot 8b: Settings → Models and roles, the global lists. */
+  models?: ModelRoleTable;
 };
 
 export type OperatorProject = {
@@ -122,12 +130,22 @@ export function parseOperatorPolicy(raw: unknown): OperatorPolicy {
         rule.verifyCommand = command;
       }
     }
+    // Lenient: a bad row is dropped, never the whole policy.
+    if (value.models !== undefined) {
+      const models = parseModelRoleTable(value.models);
+      if (Object.keys(models).length) {
+        rule.models = models;
+      }
+    }
     return [pathKey(path), rule];
   });
+  const models =
+    raw.models === undefined ? undefined : parseModelRoleTable(raw.models);
   return {
     version: OPERATOR_POLICY_VERSION,
     clientFolders: [...clientFolders],
     projects: Object.fromEntries(rules),
+    ...(models && Object.keys(models).length ? { models } : {}),
   };
 }
 
@@ -222,6 +240,14 @@ export function operatorProject(
     operator: rule.operator ?? true,
     ...(rule.verifyCommand ? { verifyCommand: rule.verifyCommand } : {}),
   };
+}
+
+/** Slot 8b: the global and this project's role lists, as stored. */
+export function operatorModelRoles(
+  policy: OperatorPolicy,
+  path: string,
+): { global?: ModelRoleTable; project?: ModelRoleTable } {
+  return { global: policy.models, project: ruleFor(policy, path).models };
 }
 
 /** null when a session in `sourcePath` may reach a session in `targetPath`. */
