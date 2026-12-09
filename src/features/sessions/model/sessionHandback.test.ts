@@ -119,6 +119,17 @@ describe("briefText", () => {
 });
 
 describe("handbackFromWorker", () => {
+  it("drops an empty branch and falls back to the brief's", () => {
+    const none = handbackFromWorker(worker([user("go")], { branch: "  " }), "done", 1);
+    expect(none.branch).toBeUndefined();
+    const fromBrief = handbackFromWorker(
+      worker([user("go")], { branch: "", brief: { goal: "g", branch: "feat/x" } }),
+      "done",
+      1,
+    );
+    expect(fromBrief.branch).toBe("feat/x");
+  });
+
   it("does not reuse an older turn's check when this turn has no reply", () => {
     const meta = handbackFromWorker(
       worker([user("go"), assistant("Done.\nCheck: passed", "a0"), user("again", "u2")]),

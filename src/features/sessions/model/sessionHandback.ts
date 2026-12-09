@@ -188,7 +188,9 @@ export function handbackFromWorker(
     }
   }
 
-  const branch = worker.branch ?? worker.brief?.branch;
+  // A worker in the shared checkout may have an empty branch: fall back to the
+  // brief's, and drop the field entirely when neither names one.
+  const branch = worker.branch?.trim() || worker.brief?.branch?.trim() || undefined;
   const checkName = worker.brief?.check;
   const meta: HandbackMeta = {
     workerId: worker.id,

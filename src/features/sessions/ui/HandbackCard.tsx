@@ -50,9 +50,9 @@ export function HandbackCard({ meta }: { meta: HandbackMeta }) {
         </span>
       </div>
 
-      {meta.branch || meta.checkDetail ? (
+      {meta.branch?.trim() || meta.checkDetail ? (
         <div className="mt-1 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[11.5px] leading-snug text-content/50">
-          {meta.branch ? (
+          {meta.branch?.trim() ? (
             <span className="min-w-0 truncate">
               Branch{" "}
               <code className="rounded bg-content/[0.06] px-1 py-0.5 font-mono text-[11px] text-content/70">
