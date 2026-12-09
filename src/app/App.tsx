@@ -568,6 +568,10 @@ import {
   ADD_TO_CHAT_EVENT,
   type AddToChatRequest,
 } from "../features/sessions/model/quoteDraft";
+import {
+  setSessionRefSources,
+  type SessionRefSource,
+} from "../features/sessions/model/sessionRefs";
 import { createSessionRemover } from "../features/sessions/model/sessionRemoval";
 import { shouldGenerateSessionTitle } from "../features/sessions/model/sessionTitle";
 import {
@@ -2283,7 +2287,7 @@ function Workspace({
   useEffect(() => {
     const openSessionForAddToChat = (event: Event) => {
       const detail = (event as CustomEvent<AddToChatRequest>).detail;
-      if (!detail?.text) return;
+      if (!detail?.text || detail.sessionId) return;
 
       const result = applyAddToChatRequest({
         sessions: sessionsRef.current,
@@ -2309,6 +2313,26 @@ function Workspace({
     return () =>
       window.removeEventListener(ADD_TO_CHAT_EVENT, openSessionForAddToChat);
   }, [sessionDefaults?.cwd, sessionDefaults?.runtimeMode]);
+
+  useEffect(() => {
+    const sources: SessionRefSource[] = [];
+    for (const item of history) {
+      sources.push({
+        id: item.id,
+        title: item.title,
+        providerSessionId: item.providerSessionId,
+      });
+    }
+    for (const item of sessions) {
+      if (item.ephemeral) continue;
+      sources.push({
+        id: item.id,
+        title: item.title,
+        providerSessionId: item.providerSessionId,
+      });
+    }
+    setSessionRefSources(sources);
+  }, [history, sessions]);
 
   const activeSkillContext = active
     ? nativeSkillContextForSession(active)

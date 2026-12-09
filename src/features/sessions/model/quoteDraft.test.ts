@@ -1,10 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
+  ADD_TO_CHAT_EVENT,
   acknowledgeQuoteRequest,
+  appendDraftLine,
   appendSelectionQuote,
   composerSeedForAddToChat,
   consumeQuoteRequest,
   isMarkdownBlockquotePosition,
+  removeDraftLine,
+  requestAddToChat,
+  type AddToChatRequest,
   type QuoteRequest,
 } from "./quoteDraft";
 
@@ -94,5 +99,101 @@ describe("acknowledgeQuoteRequest", () => {
     const current: QuoteRequest = { id: 2, text: "newer" };
     expect(acknowledgeQuoteRequest(current, 2)).toBeUndefined();
     expect(acknowledgeQuoteRequest(current, 1)).toBe(current);
+  });
+});
+
+describe("appendDraftLine", () => {
+  it("appends a line on its own line without quote markers", () => {
+    expect(appendDraftLine("", "Ship feature")).toBe("Ship feature");
+    expect(appendDraftLine("Ship feature", "Write tests")).toBe(
+      "Ship feature\nWrite tests",
+    );
+    expect(appendDraftLine("Intro\n", "Ship feature")).toBe(
+      "Intro\nShip feature",
+    );
+  });
+
+  it("does nothing when the line is already present", () => {
+    expect(appendDraftLine("  Ship feature  \nOther", "Ship feature")).toBe(
+      "  Ship feature  \nOther",
+    );
+  });
+});
+
+describe("removeDraftLine", () => {
+  it("removes a single matching line by trimmed comparison and tidies blank lines", () => {
+    expect(removeDraftLine("Ship feature", "Ship feature")).toBe("");
+    expect(removeDraftLine("Ship feature\nShip feature", "Ship feature")).toBe(
+      "Ship feature",
+    );
+    expect(removeDraftLine("Intro\n\n  Ship feature  ", "Ship feature")).toBe(
+      "Intro",
+    );
+    expect(removeDraftLine("Ship feature\n\nOutro", "Ship feature")).toBe(
+      "Outro",
+    );
+    expect(
+      removeDraftLine("Intro\n\nShip feature\n\nOutro", "Ship feature"),
+    ).toBe("Intro\n\nOutro");
+    expect(removeDraftLine("Keep me", "Missing")).toBe("Keep me");
+  });
+});
+
+describe("consumeQuoteRequest line modes", () => {
+  it("handles line and removeLine modes", () => {
+    expect(
+      consumeQuoteRequest("Intro", null, {
+        id: 10,
+        text: "Run tests",
+        mode: "line",
+      }),
+    ).toEqual({
+      draft: "Intro\nRun tests",
+      consumedId: 10,
+      changed: true,
+    });
+
+    expect(
+      consumeQuoteRequest("Intro\nRun tests", 10, {
+        id: 11,
+        text: "Run tests",
+        mode: "line",
+      }),
+    ).toEqual({
+      draft: "Intro\nRun tests",
+      consumedId: 11,
+      changed: false,
+    });
+
+    expect(
+      consumeQuoteRequest("Intro\nRun tests", 11, {
+        id: 12,
+        text: "Run tests",
+        mode: "removeLine",
+      }),
+    ).toEqual({
+      draft: "Intro",
+      consumedId: 12,
+      changed: true,
+    });
+  });
+
+  it("includes sessionId in requestAddToChat event detail when provided", () => {
+    const received: AddToChatRequest[] = [];
+    const dispatchEvent = vi.fn((event: Event) => {
+      received.push((event as CustomEvent<AddToChatRequest>).detail);
+      return true;
+    });
+    vi.stubGlobal("window", { dispatchEvent });
+    try {
+      requestAddToChat("Run tests", "line", "sess-42");
+      expect(dispatchEvent).toHaveBeenCalledTimes(1);
+      expect(dispatchEvent.mock.calls[0][0].type).toBe(ADD_TO_CHAT_EVENT);
+      expect(received).toEqual([
+        { text: "Run tests", mode: "line", sessionId: "sess-42" },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

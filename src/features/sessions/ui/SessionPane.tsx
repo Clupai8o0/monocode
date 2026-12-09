@@ -706,15 +706,19 @@ const LocalSessionPane = memo(function LocalSessionPane({
   );
 
   useEffect(() => {
-    if (!addToChatTarget) return;
     const onAdd = (event: Event) => {
       const detail = (event as CustomEvent<AddToChatRequest>).detail;
       if (!detail?.text) return;
+      if (detail.sessionId) {
+        if (detail.sessionId !== session.id) return;
+      } else if (!addToChatTarget) {
+        return;
+      }
       addSelectionToChat(detail.text, detail.mode);
     };
     window.addEventListener(ADD_TO_CHAT_EVENT, onAdd);
     return () => window.removeEventListener(ADD_TO_CHAT_EVENT, onAdd);
-  }, [addSelectionToChat, addToChatTarget]);
+  }, [addSelectionToChat, addToChatTarget, session.id]);
   const workCwd = sessionWorkCwd(session);
   const reviewHidden =
     remote ||

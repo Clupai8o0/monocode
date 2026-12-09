@@ -101,6 +101,13 @@ import { AccessPicker } from "./AccessPicker";
 import { ComposerRunner } from "./ComposerRunner";
 import { ContextMeter } from "./ContextMeter";
 import { AttachmentChip } from "./AttachmentChip";
+import { LargePasteNote } from "./LargePasteNote";
+import {
+  isLargePaste,
+  pastedFirstLine,
+  pastedTextFile,
+  type LargePaste,
+} from "../model/largePaste";
 import { BranchPicker } from "../../source-control/ui/BranchPicker";
 import { WorktreePicker } from "../../source-control/ui/WorktreePicker";
 import {
@@ -504,6 +511,7 @@ export function Composer({
       !!handoffCard,
   );
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [largePaste, setLargePaste] = useState<LargePaste | null>(null);
   const [pasteError, setPasteError] = useState<string | null>(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [planSelected, setPlanSelected] = useState(false);
@@ -833,6 +841,7 @@ export function Composer({
       attachmentsRef.current = next;
       draftRevisionRef.current += 1;
       setAttachments(next);
+      setLargePaste((current) => (current?.attachmentId === id ? null : current));
       setPasteError(null);
       syncHasValue(ref.current?.value ?? "", next);
       ref.current?.focus();
@@ -999,6 +1008,7 @@ export function Composer({
     setMention(null);
     setCreatingSkill(false);
     setCreateError(null);
+    setLargePaste(null);
     syncHasValue("", attachmentsRef.current);
   }, [draftResetToken, onDraftChange, syncHasValue]);
 
@@ -1280,6 +1290,7 @@ export function Composer({
     }
     attachmentsRef.current = [];
     setAttachments([]);
+    setLargePaste(null);
     setResendEdited(false);
     onEditingLastTurnChange?.(false);
     setPlusOpen(false);
@@ -1379,6 +1390,7 @@ export function Composer({
       setDraft("");
       onDraftChange?.("");
       setAttachments([]);
+      setLargePaste(null);
       setDraftSelected(false);
       setSelectedMcp([]);
       setPlusOpen(false);
@@ -1511,6 +1523,7 @@ export function Composer({
     borrowedAttachmentIdsRef.current.clear();
     attachmentsRef.current = [];
     setAttachments([]);
+    setLargePaste(null);
     setSelectedMcp([]);
     setResendEdited(false);
     onEditingLastTurnChange?.(false);
@@ -1689,6 +1702,25 @@ export function Composer({
     ref.current?.focus();
   };
 
+  const pasteLargeAsText = useCallback(() => {
+    if (!largePaste) return;
+    const { attachmentId, text } = largePaste;
+    const el = ref.current;
+    const start = el ? (el.selectionStart ?? el.value.length) : 0;
+    const end = el ? (el.selectionEnd ?? start) : 0;
+    removeAttachment(attachmentId);
+    setLargePaste(null);
+    if (!el) return;
+    el.setRangeText(text, start, end, "end");
+    resizeComposer(el);
+    draftRevisionRef.current += 1;
+    setDraft(el.value);
+    syncHasValue(el.value, attachmentsRef.current);
+    setSlash(null);
+    setMention(null);
+    el.focus();
+  }, [largePaste, removeAttachment, syncHasValue]);
+
   const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
     setPasteError(null);
     const messageFiles = messageFilesFromClipboard(e.clipboardData);
@@ -1717,8 +1749,39 @@ export function Composer({
       // the native clipboard.
       if (!attachmentsSupported) return;
       const text = e.clipboardData.getData("text/plain");
-      // Prose and whitespace alike are the webview's to insert.
-      if (text && !isFileReferenceText(text)) return;
+      if (text && !isFileReferenceText(text)) {
+        if (!isLargePaste(text)) return;
+        e.preventDefault();
+        const generation = pasteGenerationRef.current;
+        const file = pastedTextFile(text);
+        const firstLine = pastedFirstLine(text);
+        const size = file.size;
+        rememberAttachmentRead(
+          attachmentsFromFiles([file]).then((pasted) => {
+            if (pasteGenerationRef.current !== generation) {
+              pasted.forEach(revokeAttachment);
+              return;
+            }
+            const attached = pasted[0];
+            if (!attached) {
+              setPasteError("Could not attach the pasted text.");
+              return;
+            }
+            addAttachments([attached]);
+            if (
+              attachmentsRef.current.some((item) => item.id === attached.id)
+            ) {
+              setLargePaste({
+                attachmentId: attached.id,
+                text,
+                firstLine,
+                size,
+              });
+            }
+          }),
+        );
+        return;
+      }
       // A file URI becomes a chip, so it is kept out of the draft; with no text
       // at all the paste carried an image the webview cannot see.
       e.preventDefault();
@@ -2122,6 +2185,14 @@ export function Composer({
                 />
               ))}
             </div>
+          ) : null}
+
+          {largePaste &&
+          attachments.some((file) => file.id === largePaste.attachmentId) ? (
+            <LargePasteNote
+              paste={largePaste}
+              onPasteAsText={pasteLargeAsText}
+            />
           ) : null}
 
           {pasteError ? (

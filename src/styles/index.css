@@ -1785,6 +1785,15 @@ input,
   padding-inline-start: 1.5rem;
 }
 
+.agent-markdown input.task-pick {
+  accent-color: var(--color-accent);
+  cursor: pointer;
+}
+
+.agent-markdown input.task-pick:disabled {
+  cursor: default;
+}
+
 .inbox-comment-md.agent-markdown blockquote {
   margin: 0.4em 0;
   padding: 0.15em 0;

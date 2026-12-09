@@ -63,6 +63,10 @@ import {
   rehypeRestoreImageSources,
 } from "./documentImageSources";
 import { rehypeHardBreaks } from "./hardBreaks";
+import { rehypeTaskLabels } from "../model/taskPicks";
+import { rehypeSessionRefs } from "../model/sessionRefs";
+import { MarkdownBlockIndex, MarkdownTaskInput } from "./TaskPicks";
+import { MarkdownSpan } from "./SessionRefLink";
 import {
   pacedRevealPreferred,
   rehypeWordFade,
@@ -113,6 +117,14 @@ const MARKDOWN_REHYPE_PLUGINS: PluggableList = [
   defaultRehypePlugins.raw,
   defaultRehypePlugins.sanitize,
   MARKDOWN_HARDEN,
+  rehypeTaskLabels,
+  rehypeSessionRefs,
+];
+
+const PREVIEW_REHYPE_PLUGINS: PluggableList = [
+  defaultRehypePlugins.raw,
+  defaultRehypePlugins.sanitize,
+  MARKDOWN_HARDEN,
 ];
 
 // A project document keeps its image paths as written for MarkdownImage, which
@@ -153,6 +165,11 @@ const FADING_INBOX_MEDIA_REHYPE_PLUGINS: PluggableList = [
 
 const FADING_DOCUMENT_REHYPE_PLUGINS: PluggableList = [
   ...DOCUMENT_REHYPE_PLUGINS,
+  rehypeWordFade,
+];
+
+const FADING_PREVIEW_REHYPE_PLUGINS: PluggableList = [
+  ...PREVIEW_REHYPE_PLUGINS,
   rehypeWordFade,
 ];
 
@@ -592,7 +609,9 @@ const MARKDOWN_COMPONENTS = {
   a: MarkdownLink,
   code: MarkdownCode,
   img: MarkdownImage,
+  input: MarkdownTaskInput,
   source: MarkdownPictureSource,
+  span: MarkdownSpan,
 } satisfies Components;
 
 /**
@@ -616,7 +635,11 @@ function DirectionalBlock({ dir, ...props }: BlockProps) {
   // elements, so removing its spans can reconcile the existing block.
   // A fade-end key change also tears down nested code/media in lists and can
   // briefly collapse the reply, clamping the transcript's scroll position.
-  const block = <Block {...props} />;
+  const block = (
+    <MarkdownBlockIndex.Provider value={props.index}>
+      <Block {...props} />
+    </MarkdownBlockIndex.Provider>
+  );
   return dir ? (
     <div dir={dir} className="agent-markdown-block">
       {block}
@@ -638,6 +661,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({
   localMedia,
   hardBreaks,
   documentPath,
+  preview,
 }: {
   text: string;
   measurement?: StreamMeasurement;
@@ -657,6 +681,8 @@ export const AgentMarkdown = memo(function AgentMarkdown({
    * project, `cwd`.
    */
   documentPath?: string;
+  /** Render as a document/file preview without reply-only interactive plugins. */
+  preview?: boolean;
 }) {
   const [fileMenu, setFileMenu] = useState<FileLinkMenu | null>(null);
   const [fileActionError, setFileActionError] = useState<string | null>(null);
@@ -747,12 +773,16 @@ export const AgentMarkdown = memo(function AgentMarkdown({
       ? FADING_INBOX_MEDIA_REHYPE_PLUGINS
       : isDocument
         ? FADING_DOCUMENT_REHYPE_PLUGINS
-        : FADING_MARKDOWN_REHYPE_PLUGINS
+        : preview
+          ? FADING_PREVIEW_REHYPE_PLUGINS
+          : FADING_MARKDOWN_REHYPE_PLUGINS
     : remoteMedia
       ? INBOX_MEDIA_REHYPE_PLUGINS
       : isDocument
         ? DOCUMENT_REHYPE_PLUGINS
-        : MARKDOWN_REHYPE_PLUGINS;
+        : preview
+          ? PREVIEW_REHYPE_PLUGINS
+          : MARKDOWN_REHYPE_PLUGINS;
   // Hard breaks go last, so nothing after them undoes them, and after the word
   // fade, whose word spans would otherwise hide the newlines from them.
   const rehypePlugins = useMemo(
@@ -883,6 +913,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
           onOpenFile={onOpenFile}
           hardBreaks={hardBreaks}
           documentPath={documentPath}
+          preview
         />
       </div>
     </div>
