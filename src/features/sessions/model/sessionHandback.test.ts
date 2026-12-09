@@ -119,6 +119,16 @@ describe("briefText", () => {
 });
 
 describe("handbackFromWorker", () => {
+  it("does not reuse an older turn's check when this turn has no reply", () => {
+    const meta = handbackFromWorker(
+      worker([user("go"), assistant("Done.\nCheck: passed", "a0"), user("again", "u2")]),
+      "failed",
+      1000,
+    );
+    expect(meta.check).toBe("not reported");
+    expect(meta.changed).toBeUndefined();
+  });
+
   it("reads the check, risks and summary from the last reply", () => {
     const meta = handbackFromWorker(
       worker(

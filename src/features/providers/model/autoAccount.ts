@@ -18,6 +18,7 @@ import {
 import {
   DEFAULT_PROVIDER_ACCOUNT_ID,
   providerAccounts,
+  selectedProviderAccountId,
   supportsAccountProfiles,
   type ProviderAccountProvider,
 } from "./providerAccounts";
@@ -203,13 +204,23 @@ export function resolveRequestedAccount(input: {
     sourceAccountId,
     cwd,
   );
+  // With no pick, the session runs on the project's selected account, so
+  // that one has to pass the same wall.
+  const effective =
+    resolved ??
+    (() => {
+      const id = selectedProviderAccountId(provider, cwd);
+      const label =
+        providerAccounts(provider).find((entry) => entry.id === id)?.label ??
+        "Default account";
+      return { id, label };
+    })();
   if (
-    resolved &&
     !panopticFolder(cwd) &&
-    meterOnlyAccount(provider, { id: resolved.id, label: resolved.label })
+    meterOnlyAccount(provider, { id: effective.id, label: effective.label })
   ) {
     throw new Error(
-      `${resolved.label} is only for Panoptic projects; pick another ${provider} account`,
+      `${effective.label} is only for Panoptic projects; pick another ${provider} account`,
     );
   }
   return resolved;

@@ -12,8 +12,8 @@ import {
 import type { Note } from "../../notes";
 import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
-import { saveProviderAccount } from "../../providers/model/providerAccounts";
-import { SMOKE_ACCOUNTS_KEY } from "../../providers/model/autoAccount";
+import { saveProviderAccount, selectProviderAccount } from "../../providers/model/providerAccounts";
+import { SMOKE_ACCOUNTS_KEY, setAutoAccount } from "../../providers/model/autoAccount";
 import { handleAgentApp, notePreview, canAccessAgentAppProject, type AgentAppHost } from "./agentApp";
 
 const availableHarnesses = vi.hoisted(() => new Set(["codex"]));
@@ -2490,5 +2490,15 @@ describe("slot 6b: sessions a session starts", () => {
       host,
     )) as { account?: string };
     expect(inPanoptic.account).toBe("account-codex-3");
+  });
+
+  it("refuses a selected codex-3 seat when Auto is off and no account is named", async () => {
+    const { source, host } = fixture();
+    saveProviderAccount({ id: "account-codex-3", provider: "codex", label: "codex-3" });
+    setAutoAccount("codex", false);
+    selectProviderAccount("codex", source.cwd, "account-codex-3");
+    await expect(
+      handleAgentApp(source, "seat-fallback", "sessions.start", { prompt: "x" }, host),
+    ).rejects.toThrow("only for Panoptic projects");
   });
 });

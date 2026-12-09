@@ -9406,7 +9406,10 @@ function Workspace({
   );
 
   // onApproval is created once; it reaches the current helper through this.
-  const postHandbackRef = useRef<(workerId: string) => void>(() => undefined);
+  const postHandbackRef = useRef<
+    (workerId: string, outcome?: HandbackMeta["outcome"]) => void
+  >(() => undefined);
+  const handbackWrites = useRef(new Map<string, Promise<void>>());
   const decideMonoBlockRef = useRef<
     (
       monoId: string,
@@ -9441,22 +9444,34 @@ function Workspace({
   // Slot 6b: a session another session started reports back when its turn
   // ends: a handback card lands in the lead's chat, after the lead's own
   // turn if it is busy, and the lead reads it with its next message.
-  const postHandback = (workerId: string, attempt = 0) => {
+  const postHandback = (
+    workerId: string,
+    forced?: HandbackMeta["outcome"],
+  ) => {
     const worker = sessionsRef.current.find((s) => s.id === workerId);
     const leadId = worker?.startedBy;
     if (!worker || !leadId || leadId === workerId) return;
     const phase = runtimeFor(workerId)?.snapshot().phase;
     const last = worker.blocks[worker.blocks.length - 1];
     const outcome =
-      phase === "failed" || last?.notice === "error"
+      forced ??
+      (phase === "failed" || last?.notice === "error"
         ? "failed"
         : last?.notice === "interrupt"
           ? "stopped"
-          : "done";
-    const meta = handbackFromWorker(worker, outcome, Date.now());
+          : "done");
+    // Built once, from the turn that just ended: a later turn of the worker
+    // must not change a report still waiting for a busy lead.
+    deliverHandback(leadId, handbackFromWorker(worker, outcome, Date.now()), 0);
+  };
+  const deliverHandback = (
+    leadId: string,
+    meta: HandbackMeta,
+    attempt: number,
+  ) => {
     const lead = sessionsRef.current.find((s) => s.id === leadId);
     if (lead?.busy && attempt < 600) {
-      window.setTimeout(() => postHandback(workerId, attempt + 1), 1_000);
+      window.setTimeout(() => deliverHandback(leadId, meta, attempt + 1), 1_000);
       return;
     }
     if (lead) {
@@ -9469,10 +9484,24 @@ function Workspace({
       persistSession(next);
       return;
     }
-    void getSession(leadId).then((stored) => {
-      if (!stored || sessionsRef.current.some((s) => s.id === leadId)) return;
-      const next = addHandback(stored, meta, crypto.randomUUID());
-      if (next !== stored) persistSession(next);
+    // A closed lead: one read-append-write at a time per lead, so two
+    // workers finishing together do not overwrite each other's card.
+    const writes = handbackWrites.current;
+    const queued = (writes.get(leadId) ?? Promise.resolve())
+      .then(async () => {
+        if (sessionsRef.current.some((s) => s.id === leadId)) {
+          deliverHandback(leadId, meta, attempt);
+          return;
+        }
+        const stored = await getSession(leadId);
+        if (!stored) return;
+        const next = addHandback(stored, meta, crypto.randomUUID());
+        if (next !== stored) await upsertSession(next);
+      })
+      .catch(console.error);
+    writes.set(leadId, queued);
+    void queued.then(() => {
+      if (writes.get(leadId) === queued) writes.delete(leadId);
     });
   };
   postHandbackRef.current = postHandback;
@@ -11729,6 +11758,13 @@ function Workspace({
           })
         : Promise.resolve();
       void cancelling.catch(console.error);
+      // A runtime reports its own stop; other providers drop the turn's
+      // finish here, so a started session hands back from the cancel.
+      if (session?.startedBy && !chatRuntime(sessionId, session)) {
+        void cancelling
+          .catch(() => undefined)
+          .then(() => postHandbackRef.current(sessionId, "stopped"));
+      }
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;

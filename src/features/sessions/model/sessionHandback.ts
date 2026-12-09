@@ -136,7 +136,10 @@ export function handbackFromWorker(
   at: number,
 ): HandbackMeta {
   let lastReply: Block | undefined;
+  // Only this turn's reply: stop at the user message that started it, so a
+  // turn that failed before replying never reuses an older "Check: passed".
   for (let i = worker.blocks.length - 1; i >= 0; i--) {
+    if (worker.blocks[i].role === "user") break;
     if (worker.blocks[i].role === "assistant") {
       lastReply = worker.blocks[i];
       break;
