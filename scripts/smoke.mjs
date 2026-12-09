@@ -7,6 +7,8 @@ import {
   expandTemplate,
   serveHostSteps,
   setupProject,
+  routeMcpSteps,
+  mergeMcpResults,
 } from "./smoke-host.mjs";
 import {
   assertSmokeDataPath,
@@ -65,7 +67,7 @@ async function loadScript(scriptPath) {
   const raw = expandRepo(await readFile(scriptPath, "utf8"), repoRoot);
   const first = parseScript(raw);
   if (!first.project) {
-    return { script: first, project: null };
+    return { script: parseScript(expandTemplate(raw, { appData: smokeDataPaths()[0] })), project: null };
   }
   const project = first.project.from
     ? await reusedProject(first.project.from)
@@ -129,7 +131,8 @@ async function main() {
   }
   // The app reads the script itself, so it gets the copy with {{repo}} filled in.
   const appScript = join(outDir, "script.json");
-  await writeFile(appScript, JSON.stringify(script, null, 2));
+  const routed = routeMcpSteps(script);
+  await writeFile(appScript, JSON.stringify(routed.script, null, 2));
 
   if (!noBuild) {
     // Debug builds start the background engine from build/host, which
@@ -169,7 +172,9 @@ async function main() {
     MONOCODE_SMOKE_OUT: outDir,
   };
 
-  const host = project ? serveHostSteps(outDir, { project }) : null;
+  const host = serveHostSteps(outDir, {
+    project, executable, appData: smokeDataPaths()[0], mcpSteps: routed.mcpSteps,
+  });
   const exitCode = await new Promise((resolvePromise) => {
     // With a temp project the app opens that folder, not the repo.
     const child = spawn(executable, [], {
@@ -196,7 +201,8 @@ async function main() {
   const resultPath = join(outDir, "result.json");
   let summary = `smoke run finished with code ${exitCode}`;
   try {
-    const result = JSON.parse(await readFile(resultPath, "utf8"));
+    const result = mergeMcpResults(JSON.parse(await readFile(resultPath, "utf8")), routed.mcpSteps, host.marks);
+    await writeFile(resultPath, JSON.stringify(result, null, 2));
     summary = summarizeResult(result);
   } catch {
     summary += ` (no result at ${resultPath})`;

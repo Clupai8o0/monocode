@@ -18,10 +18,92 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { runClient, redactToken } from "./mcp-client.mjs";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const POLL_MS = 50;
 const GLOB_CHARS = /[*?]/;
+
+/** The page already supports file host steps; keep MCP routing in Node. */
+export function routeMcpSteps(script) {
+  const mcpSteps = new Map();
+  const steps = script.steps.map((step, index) => {
+    if (step.do !== "mcp") {
+      return step;
+    }
+    if (!Array.isArray(step.calls) || typeof step.token !== "string" || !step.token || typeof step.name !== "string" || !step.name) {
+      throw new Error("mcp steps need a token, calls array and timing name");
+    }
+    const path = `monocode-mcp-step:${index}`;
+    mcpSteps.set(path, step);
+    return { do: "file", path, missing: true, timeout: step.timeout ?? 45_000 * (step.calls.length + 2) };
+  });
+  return { script: { ...script, steps }, mcpSteps };
+}
+
+export function mergeMcpResults(result, mcpSteps, marks) {
+  return {
+    ...result,
+    marks: { ...result.marks, ...marks },
+    steps: result.steps?.map((step) => mcpSteps.has(`monocode-mcp-step:${step.i}`)
+      ? { ...step, do: "mcp" } : step),
+  };
+}
+
+const endpointFor = (appData) => join(appData, "mcp-endpoint");
+
+/**
+ * `bind: {name, project, title}` lists the project's sessions first and puts
+ * the id of the one whose title holds `title` in place of `{{bind:name}}`.
+ */
+async function bindSession(step, endpointFile, bin) {
+  const { name, project, title } = step.bind;
+  const replies = await runClient({
+    bin, token: step.token, endpointFile,
+    calls: [{ tool: "monocode_sessions_list", arguments: { project } }],
+  });
+  const text = replies[2]?.result?.content?.[0]?.text ?? "";
+  const found = (JSON.parse(text).sessions ?? []).find((entry) => String(entry.title).includes(title));
+  if (!found) throw new Error(`MCP bind: no session titled ${title}`);
+  return JSON.parse(JSON.stringify(step.calls).replaceAll(`{{bind:${name}}}`, found.id));
+}
+
+async function runMcpStep(step, { executable, appData }) {
+  if (!executable || !appData) {
+    return { ok: false, error: "MCP step needs the smoke binary and app data folder" };
+  }
+  const marks = {};
+  try {
+    if (step.bind) {
+      step = { ...step, calls: await bindSession(step, endpointFor(appData), executable) };
+    }
+    const replies = await runClient({
+      bin: executable, token: step.token, endpointFile: join(appData, "mcp-endpoint"), calls: step.calls,
+      onReply: (reply) => {
+        if (reply.id >= 3) {
+          marks[`${step.name}.${reply.id - 3}`] = reply.ms;
+        }
+      },
+    });
+    for (const [index, call] of step.calls.entries()) {
+      const reply = replies[index + 2];
+      const result = reply?.result;
+      if (!result || !Array.isArray(result.content)) {
+        throw new Error(`MCP call ${index} returned no tool result`);
+      }
+      if (result.isError !== (call.expectError ?? false)) {
+        throw new Error(`MCP call ${index}: isError was ${result.isError}, wanted ${call.expectError ?? false}`);
+      }
+      const text = result.content.filter((item) => item.type === "text").map((item) => item.text).join("\n");
+      if (call.expect !== undefined && !text.includes(call.expect)) {
+        throw new Error(`MCP call ${index}: reply lacks ${JSON.stringify(call.expect)}`);
+      }
+    }
+    return { ok: true, marks };
+  } catch (error) {
+    return redactToken({ ok: false, error: error.message, marks }, step.token);
+  }
+}
 
 export function expandTemplate(text, vars) {
   return Object.entries(vars).reduce(
@@ -219,7 +301,14 @@ function writeHostFile(step, project) {
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Polls the check until it passes or the timeout runs out. */
-export async function runHostStep(step, { project }) {
+export async function runHostStep(step, context) {
+  const { project, mcpSteps } = context;
+  if (step.do === "file" && mcpSteps?.has(step.path)) {
+    step = mcpSteps.get(step.path);
+  }
+  if (step.do === "mcp") {
+    return runMcpStep(step, context);
+  }
   if (!project) {
     return { ok: false, error: "this script has no project to check" };
   }
@@ -257,6 +346,7 @@ function writeAtomic(path, text) {
 /** Answers `host-<i>.req.json` files in outDir until stop() is called. */
 export function serveHostSteps(outDir, context) {
   const handled = new Set();
+  const marks = {};
   let busy = false;
   let stopped = false;
   async function tick() {
@@ -280,6 +370,7 @@ export function serveHostSteps(outDir, context) {
         }
         handled.add(name);
         const result = await runHostStep(step, context);
+        Object.assign(marks, result.marks);
         writeAtomic(join(outDir, `host-${match[1]}.res.json`), JSON.stringify(result));
       }
     } finally {
@@ -290,6 +381,7 @@ export function serveHostSteps(outDir, context) {
     tick().catch((error) => console.error("smoke host step failed:", error));
   }, POLL_MS);
   return {
+    marks,
     stop() {
       stopped = true;
       clearInterval(timer);

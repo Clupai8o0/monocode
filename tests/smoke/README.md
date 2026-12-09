@@ -61,3 +61,7 @@ Optional top-level `project` makes `scripts/smoke.mjs` build a fresh temp folder
 `path` and `cwd` accept `{{project}}` and `{{worktree}}`. Any step may use `{{appData}}`, the smoke app's data folder (e.g. `{{appData}}/operator-policy.json`). `{{worktree}}` resolves when the step runs to the newest non-main entry of `git -C {{project}} worktree list --porcelain`, else the newest folder in `<project parent>/<project name>-worktrees/`.
 
 Both steps need a `project`: the Node runner executes them (`scripts/smoke-host.mjs`). The app drops `host-<id>.req.json` in the proof folder via `smoke_write` and polls `smoke_read` for the `.res.json` reply.
+
+`{"do":"mcp","token":"...","calls":[{"tool":"monocode_projects_list","arguments":{},"expect":"/repo","expectError":false}],"name":"mcp"}` runs the stdio client against the smoke binary and `{{appData}}/mcp-endpoint`.
+Each call checks text and `isError` (`expectError` defaults to false), and records round-trip milliseconds as marks `mcp.0`, `mcp.1`, etc. in `result.json`; no `project` is needed.
+The Node runner routes MCP steps through the existing host-file handshake; access must already be enabled and the token created in the smoke profile.

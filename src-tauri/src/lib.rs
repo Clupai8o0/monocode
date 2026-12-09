@@ -33,6 +33,7 @@ mod macos;
 #[cfg(target_os = "macos")]
 mod macos_background;
 mod mcp;
+pub mod mcp_access;
 mod menu;
 mod meter_accounts;
 mod mobile_access;
@@ -382,6 +383,11 @@ pub fn run() {
             local_engine::local_engine_status,
             local_engine::local_engine_restart,
             control::control_enable,
+            mcp_access::mcp_access_state,
+            mcp_access::mcp_access_set_enabled,
+            mcp_access::mcp_client_create,
+            mcp_access::mcp_client_revoke,
+            mcp_access::mcp_access_log,
             control::control_disable,
             control::control_reply,
             control::control_save,

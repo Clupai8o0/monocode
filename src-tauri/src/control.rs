@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+mod mcp;
+
 const APP_TURN_INACTIVE: &str = "MonoCode app access is inactive. The CLI works only during an active agent turn, in a project whose Operator switch is on; a sandboxed Codex thread needs /operator once. Retrying this request now will not enable access.";
 
 #[derive(Clone)]
@@ -156,6 +158,8 @@ struct Event {
     request_id: String,
     action: String,
     input: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mcp_caller: Option<crate::mcp_access::Caller>,
 }
 
 fn request_grant(host: &Inner, namespace: &str, token: &str) -> Result<Grant, String> {
@@ -186,6 +190,13 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .to_string();
     let inner = Arc::new(Mutex::new(Inner::default()));
+    crate::mcp_access::write_private(
+        &app.path()
+            .app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join(crate::mcp_access::ENDPOINT_FILE),
+        &endpoint,
+    )?;
     app.manage(ControlHost {
         endpoint,
         inner: inner.clone(),
@@ -234,6 +245,9 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
         {
             return Err("Invalid input or request ID".into());
         }
+        if request.namespace == "mcp" {
+            return mcp::serve(request, app, inner);
+        }
         let id = uuid::Uuid::new_v4().to_string();
         let (tx, rx) = mpsc::channel();
         let grant = {
@@ -258,6 +272,7 @@ fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
             request_id: request.request_id,
             action: request.action,
             input: request.input,
+            mcp_caller: None,
         };
         let delivered = app.emit_to(grant.window.as_str(), "monocode-control-request", event);
         let result = if delivered.is_err() {
