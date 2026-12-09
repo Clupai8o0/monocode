@@ -407,6 +407,11 @@ import {
   userMessagesAfterHandoff,
   wrapHandoffPrompt,
 } from "../features/sessions/model/handoff";
+import {
+  addHandback,
+  handbackFromWorker,
+  type HandbackMeta,
+} from "../features/sessions/model/sessionHandback";
 import { requestOutgoingHandoff } from "../features/sessions/model/handoffTurn";
 import { powerTimer } from "../features/power/model/powerTimers";
 import {
@@ -5454,6 +5459,26 @@ function Workspace({
     ],
   );
 
+  // Slot 6b: a handback card opens the worker's tab, or its tab and the
+  // Changes panel to review the diff.
+  useEffect(() => {
+    const open = (event: Event, review: boolean) => {
+      const id = (event as CustomEvent<{ sessionId?: string }>).detail
+        ?.sessionId;
+      if (!id) return;
+      if (!focusOpenSession(id)) void onSelectHistorySession(id);
+      if (review) showRightPanel("changes");
+    };
+    const onOpen = (event: Event) => open(event, false);
+    const onReview = (event: Event) => open(event, true);
+    window.addEventListener("monocode:open-session", onOpen);
+    window.addEventListener("monocode:review-session-diff", onReview);
+    return () => {
+      window.removeEventListener("monocode:open-session", onOpen);
+      window.removeEventListener("monocode:review-session-diff", onReview);
+    };
+  }, [focusOpenSession, onSelectHistorySession, showRightPanel]);
+
   const onOpenMonoLaunchedSession = useCallback(
     async (sessionId: string) => {
       const session = await ensureOpenSession(sessionId);
@@ -8925,6 +8950,24 @@ function Workspace({
           if (habitPosts.length) {
             appContext.push(habitPostsContext(habitPosts));
           }
+          // Slot 6b: handbacks from sessions this one started, since the
+          // user last wrote, go out once with the next message.
+          const handbacks: HandbackMeta[] = [];
+          for (let i = current.blocks.length - 1; i >= 0; i--) {
+            const block = current.blocks[i];
+            if (block.role === "user" && !block.draft && !block.internal) break;
+            if (block.handback) handbacks.unshift(block.handback);
+          }
+          if (handbacks.length) {
+            appContext.push(
+              `<handbacks>\nSessions you started finished a turn since the user's last message. The user has seen these cards.\n${handbacks
+                .map(
+                  (h) =>
+                    `- ${h.title} (session ${h.workerId}${h.branch ? `, branch ${h.branch}` : ""}): turn ${h.outcome}, check ${h.check}${h.checkDetail ? ` (${h.checkDetail})` : ""}${h.changed ? `. ${h.changed}` : ""}${h.risks ? ` Risks: ${h.risks}` : ""}`,
+                )
+                .join("\n")}\n</handbacks>`,
+            );
+          }
           if (
             agentFiles &&
             agentLook &&
@@ -9129,6 +9172,7 @@ function Workspace({
               runtimeFor(sessionId)?.snapshot().phase !== "failed"
             )
               void announceSessionFinished(finished, visible);
+            if (finished?.startedBy) postHandbackRef.current(sessionId);
           }, 0);
           notifyReviewChanged(sessionId);
           notifyGitChanged();
@@ -9362,6 +9406,7 @@ function Workspace({
   );
 
   // onApproval is created once; it reaches the current helper through this.
+  const postHandbackRef = useRef<(workerId: string) => void>(() => undefined);
   const decideMonoBlockRef = useRef<
     (
       monoId: string,
@@ -9393,6 +9438,44 @@ function Workspace({
     persistSession(next);
     then?.(next);
   };
+  // Slot 6b: a session another session started reports back when its turn
+  // ends: a handback card lands in the lead's chat, after the lead's own
+  // turn if it is busy, and the lead reads it with its next message.
+  const postHandback = (workerId: string, attempt = 0) => {
+    const worker = sessionsRef.current.find((s) => s.id === workerId);
+    const leadId = worker?.startedBy;
+    if (!worker || !leadId || leadId === workerId) return;
+    const phase = runtimeFor(workerId)?.snapshot().phase;
+    const last = worker.blocks[worker.blocks.length - 1];
+    const outcome =
+      phase === "failed" || last?.notice === "error"
+        ? "failed"
+        : last?.notice === "interrupt"
+          ? "stopped"
+          : "done";
+    const meta = handbackFromWorker(worker, outcome, Date.now());
+    const lead = sessionsRef.current.find((s) => s.id === leadId);
+    if (lead?.busy && attempt < 600) {
+      window.setTimeout(() => postHandback(workerId, attempt + 1), 1_000);
+      return;
+    }
+    if (lead) {
+      const next = addHandback(lead, meta, crypto.randomUUID());
+      if (next === lead) return;
+      sessionsRef.current = sessionsRef.current.map((s) =>
+        s.id === leadId ? next : s,
+      );
+      setSessions(sessionsRef.current);
+      persistSession(next);
+      return;
+    }
+    void getSession(leadId).then((stored) => {
+      if (!stored || sessionsRef.current.some((s) => s.id === leadId)) return;
+      const next = addHandback(stored, meta, crypto.randomUUID());
+      if (next !== stored) persistSession(next);
+    });
+  };
+  postHandbackRef.current = postHandback;
   const decideMonoBlock = (
     monoId: string,
     blockId: string,
@@ -12134,6 +12217,7 @@ function Workspace({
                 finished,
                 sessionId === activeSessionIdRef.current,
               );
+            if (finished?.startedBy) postHandbackRef.current(sessionId);
           }, 0);
           notifyReviewChanged(sessionId);
           notifyGitChanged();

@@ -146,6 +146,7 @@ function parseScenario(text) {
     json: options.json ?? "{}",
     to: options.to,
     appPrompt: options.prompt ?? "",
+    repeat: options.repeat,
     project: options.project,
     // ask=always: request approval even in full access, like a real
     // agent asking for an explicit escalation.
@@ -399,9 +400,20 @@ async function playApp(scenario, driver) {
     action = "sessions.send";
     json = JSON.stringify({ sessionId: pick.id, prompt: scenario.appPrompt });
   }
-  const done = await run(action, json);
-  const body = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`;
-  return `App CLI ${action} exit ${done.status}\n\nTimings: ${timings.join(", ")}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
+  // `<<fake:...>>` in the JSON becomes `[[fake:...]]`, so a started session
+  // can get its own scenario without closing this token early.
+  json = json.replaceAll("<<fake:", "[[fake:").replaceAll(">>", "]]");
+  // repeat=N runs the action N times in one turn; %n% in the JSON is 1..N.
+  const times = Math.max(1, Math.min(10, Number(scenario.repeat ?? 1) || 1));
+  const results = [];
+  for (let n = 1; n <= times; n++) {
+    const done = await run(action, json.replaceAll("%n%", String(n)));
+    const body = `${done.stdout}${done.stderr ? `\n${done.stderr}` : ""}`;
+    results.push({ status: done.status, body });
+  }
+  const status = results.find((r) => r.status !== 0)?.status ?? 0;
+  const body = results.map((r) => r.body).join("\n");
+  return `App CLI ${action} exit ${status}\n\nTimings: ${timings.join(", ")}\n\n\`\`\`\n${body.slice(0, 4000)}\n\`\`\``;
 }
 
 const CONTROL_NOTE = /Run `(.+? control) --help`/;

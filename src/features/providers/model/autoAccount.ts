@@ -106,10 +106,34 @@ export function cachedAccountEmail(
   return identities.get(key)?.email ?? null;
 }
 
+/**
+ * Slot 6b: the client's Codex seat ("codex-3", or a meter-only "meter-..."
+ * account) is for Panoptic only. Auto never picks it, and an explicit pick
+ * works only from a Panoptic folder.
+ */
+export function meterOnlyAccount(
+  provider: ProviderAccountProvider,
+  account: { id: string; label: string },
+): boolean {
+  if (provider !== "codex") return false;
+  const norm = (text: string) => text.toLowerCase().replace(/[\s_]+/g, "-");
+  return (
+    account.id.startsWith("meter-") ||
+    /^codex-?3$/.test(norm(account.id)) ||
+    /^codex-?3$/.test(norm(account.label))
+  );
+}
+
+/** True when `cwd` is inside a folder named Panoptic (any case). */
+export function panopticFolder(cwd: string | undefined): boolean {
+  return !!cwd && cwd.split(/[\\/]+/).some((part) => /^panoptic/i.test(part));
+}
+
 /** Every account of `provider` as the picker sees it, from caches only. */
 export function accountCandidates(
   provider: ProviderAccountProvider,
   now = Date.now(),
+  cwd?: string,
 ): PickCandidate[] {
   const smoke = smokeAccounts();
   return providerAccounts(provider).map((account) => {
@@ -122,6 +146,9 @@ export function accountCandidates(
       label: account.label,
       plan: cachedAccountPlan(provider, account.id),
       headroom,
+      ...(meterOnlyAccount(provider, account) && !panopticFolder(cwd)
+        ? { blocked: true }
+        : {}),
     };
   });
 }
@@ -165,8 +192,36 @@ export function resolveRequestedAccount(input: {
   requested?: string;
   role: AccountRole;
   sourceAccountId?: string;
+  /** The new session's project; a meter-only account works only in Panoptic. */
+  cwd?: string;
 }): ResolvedAccount | null {
-  const { provider, requested, role, sourceAccountId } = input;
+  const { provider, requested, role, sourceAccountId, cwd } = input;
+  const resolved = resolveAccountChoice(
+    provider,
+    requested,
+    role,
+    sourceAccountId,
+    cwd,
+  );
+  if (
+    resolved &&
+    !panopticFolder(cwd) &&
+    meterOnlyAccount(provider, { id: resolved.id, label: resolved.label })
+  ) {
+    throw new Error(
+      `${resolved.label} is only for Panoptic projects; pick another ${provider} account`,
+    );
+  }
+  return resolved;
+}
+
+function resolveAccountChoice(
+  provider: ProviderAccountProvider,
+  requested: string | undefined,
+  role: AccountRole,
+  sourceAccountId: string | undefined,
+  cwd: string | undefined,
+): ResolvedAccount | null {
   const accounts = providerAccounts(provider);
   const labelOf = (id: string) =>
     accounts.find((entry) => entry.id === id)?.label ?? "Default account";
@@ -183,7 +238,7 @@ export function resolveRequestedAccount(input: {
 
   const needle = requested.trim();
   const lower = needle.toLowerCase();
-  const candidates = accountCandidates(provider);
+  const candidates = accountCandidates(provider, Date.now(), cwd);
 
   if (lower === "auto") {
     if (supportsAccountProfiles(provider) && candidates.length >= 2) {

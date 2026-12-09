@@ -3,6 +3,10 @@ import { IS_WIN } from "../../../platform/tauri/platform";
 import { looksLikeProject } from "../../projects/model/recents";
 import type { AccountRole } from "../../providers/model/accountPick";
 import {
+  briefText,
+  parseBrief,
+} from "../../sessions/model/sessionHandback";
+import {
   accountCandidates,
   cachedAccountEmail,
   resolveRequestedAccount,
@@ -208,6 +212,9 @@ export type AgentAppHost = {
   now?(): Date;
 };
 
+/** The only harnesses a client project may start sessions on. */
+const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
+
 const FIELDS = new Map<string, readonly string[]>([
   ["models.list", []],
   ["sessions.list", ["project"]],
@@ -228,6 +235,7 @@ const FIELDS = new Map<string, readonly string[]>([
       "effort",
       "account",
       "role",
+      "brief",
       "runtimeMode",
       "reveal",
       "workspaceMode",
@@ -620,6 +628,14 @@ async function startLaunch(
   const chosenHarness = harness as HarnessId;
   if (!isHarnessAvailable(chosenHarness))
     throw new Error(`${chosenHarness} is not available in MonoCode`);
+  // A client project's work stays with Claude and Codex.
+  if (
+    !CLIENT_HARNESSES.includes(chosenHarness) &&
+    operatorProject(await operatorPolicy(host), cwd).client
+  )
+    throw new Error(
+      `${projectName(cwd)} is a client project; start a claude or codex session there`,
+    );
   const requestedModel = optionalString(input.model, "model");
   const model = requestedModel
     ? modelsFor(chosenHarness).find((entry) => entry.id === requestedModel)
@@ -688,8 +704,13 @@ async function startLaunch(
           source.harness === accountProvider
             ? (source.providerAccountId ?? selectedProviderAccountId(accountProvider, cwd))
             : selectedProviderAccountId(accountProvider, cwd),
+        cwd,
       })
     : null;
+  const brief = input.brief === undefined ? undefined : parseBrief(input.brief);
+  // A regular session's launches report back to it when their turn ends;
+  // a Mono has its own completion notices.
+  const startedBy = normalSession(source, host) ? source.id : undefined;
   const reveal = input.reveal ?? false;
   if (typeof reveal !== "boolean") throw new Error("reveal must be a boolean");
   const workspaceMode = input.workspaceMode ?? "current";
@@ -705,9 +726,19 @@ async function startLaunch(
   const currentWorktree =
     worktreeCwd ||
     (pathKey(cwd) === pathKey(source.cwd) ? source.worktreeCwd : undefined);
+  const patch = {
+    ...(resolvedAccount
+      ? {
+          providerAccountId: resolvedAccount.id,
+          ...(resolvedAccount.pick ? { accountPick: resolvedAccount.pick } : {}),
+        }
+      : {}),
+    ...(startedBy ? { startedBy } : {}),
+    ...(brief ? { brief } : {}),
+  };
   return {
     cwd,
-    prompt,
+    prompt: brief ? briefText(brief, prompt) : prompt,
     // Only a Mono's own preference hides what it starts. A regular session
     // has no Mono, and its launches belong in the sidebar.
     ...(startingMono && startingMono.showStartedSessionsInSidebar !== true
@@ -730,14 +761,7 @@ async function startLaunch(
       ? { worktreeCwd: currentWorktree }
       : {}),
     ...(worktreeBase ? { worktreeBase } : {}),
-    ...(resolvedAccount
-      ? {
-          sessionPatch: {
-            providerAccountId: resolvedAccount.id,
-            ...(resolvedAccount.pick ? { accountPick: resolvedAccount.pick } : {}),
-          },
-        }
-      : {}),
+    ...(Object.keys(patch).length ? { sessionPatch: patch } : {}),
   };
 }
 
@@ -1406,6 +1430,8 @@ export async function handleAgentApp(
           : {}),
         submitted: !launch.draft,
         draft: !!launch.draft,
+        ...(launch.sessionPatch?.brief ? { brief: true } : {}),
+        ...(launch.sessionPatch?.startedBy ? { handback: true } : {}),
         ...(notifyMonoId ? { notifyOnComplete: true } : {}),
       };
     }

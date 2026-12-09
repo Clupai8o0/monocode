@@ -16,8 +16,9 @@ import { saveProviderAccount } from "../../providers/model/providerAccounts";
 import { SMOKE_ACCOUNTS_KEY } from "../../providers/model/autoAccount";
 import { handleAgentApp, notePreview, canAccessAgentAppProject, type AgentAppHost } from "./agentApp";
 
+const availableHarnesses = vi.hoisted(() => new Set(["codex"]));
 vi.mock("../../../integrations/harness/core/availability", () => ({
-  isHarnessAvailable: (id: string) => id === "codex",
+  isHarnessAvailable: (id: string) => availableHarnesses.has(id),
 }));
 
 const testPlatform = vi.hoisted(() => ({ windows: false }));
@@ -2349,5 +2350,145 @@ describe("agent app commands", () => {
         });
       }
     });
+  });
+});
+
+describe("slot 6b: sessions a session starts", () => {
+  afterEach(() => {
+    availableHarnesses.clear();
+    availableHarnesses.add("codex");
+    localStorage.removeItem(SMOKE_ACCOUNTS_KEY);
+  });
+
+  it("sends the brief as the first message and remembers the lead", async () => {
+    const { source, host } = fixture();
+    const result = (await handleAgentApp(
+      source,
+      "brief-1",
+      "sessions.start",
+      {
+        prompt: "Start with the lexer.",
+        brief: { goal: "Accept tabs", branch: "feat/tabs", check: "npm test" },
+      },
+      host,
+    )) as { brief?: boolean; handback?: boolean };
+    expect(result).toMatchObject({ brief: true, handback: true });
+    const launch = vi.mocked(host.start).mock.calls[0][0];
+    expect(launch.prompt).toMatch(/^Brief\nGoal: Accept tabs\n/);
+    expect(launch.prompt).toContain("Start with the lexer.");
+    expect(launch.reveal).toBe(false);
+    expect(launch.sessionPatch).toMatchObject({
+      startedBy: "lead",
+      brief: { goal: "Accept tabs", branch: "feat/tabs", check: "npm test" },
+    });
+  });
+
+  it("rejects a bad brief", async () => {
+    const { source, host } = fixture();
+    await expect(
+      handleAgentApp(
+        source,
+        "brief-bad",
+        "sessions.start",
+        { prompt: "x", brief: { goal: "" } },
+        host,
+      ),
+    ).rejects.toThrow("brief.goal");
+  });
+
+  it("does not ask a Mono's launches for a handback", async () => {
+    const { source, host } = fixture();
+    host.isMono = () => true;
+    host.monoOf = () => ({ id: "mono", projects: [source.cwd] });
+    await handleAgentApp(
+      source,
+      "mono-1",
+      "sessions.start",
+      { prompt: "x", notifyOnComplete: false },
+      host,
+    );
+    const launch = vi.mocked(host.start).mock.calls[0][0];
+    expect(launch.sessionPatch?.startedBy).toBeUndefined();
+  });
+
+  it("starts only Claude or Codex in a client project", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("cursor");
+    availableHarnesses.add("claude");
+    host.policy = async () => ({
+      version: 1,
+      clientFolders: ["/tmp"],
+      projects: {},
+    });
+    await expect(
+      handleAgentApp(
+        source,
+        "client-cursor",
+        "sessions.start",
+        { prompt: "x", harness: "cursor" },
+        host,
+      ),
+    ).rejects.toThrow("is a client project; start a claude or codex session");
+    await expect(
+      handleAgentApp(source, "client-codex", "sessions.start", { prompt: "x" }, host),
+    ).resolves.toMatchObject({ harness: "codex", cwd: source.cwd });
+    await expect(
+      handleAgentApp(
+        source,
+        "client-elsewhere",
+        "sessions.start",
+        { prompt: "x", project: "/elsewhere/other" },
+        host,
+      ),
+    ).rejects.toThrow();
+  });
+
+  it("never picks the Panoptic-only Codex seat outside Panoptic", async () => {
+    const { source, host } = fixture();
+    saveProviderAccount({ id: "account-codex-3", provider: "codex", label: "codex-3" });
+    localStorage.setItem(
+      SMOKE_ACCOUNTS_KEY,
+      JSON.stringify({
+        "codex:default": { plan: "Pro", headroom: 50 },
+        "codex:account-codex-3": { plan: "Team", headroom: 99 },
+      }),
+    );
+    // Team ranks below Pro, so a worker would take it if it were allowed.
+    const auto = (await handleAgentApp(
+      source,
+      "seat-auto",
+      "sessions.start",
+      { prompt: "x", account: "auto" },
+      host,
+    )) as { account?: string };
+    expect(auto.account).toBe("default");
+    const other = handleAgentApp(
+      source,
+      "seat-other",
+      "sessions.start",
+      { prompt: "x", account: "other" },
+      host,
+    );
+    await expect(other).rejects.toThrow("No other codex account");
+    await expect(
+      handleAgentApp(
+        source,
+        "seat-named",
+        "sessions.start",
+        { prompt: "x", account: "codex-3" },
+        host,
+      ),
+    ).rejects.toThrow("only for Panoptic projects");
+
+    const panoptic = newSession("codex", "/work/Panoptic/app", "codex:test");
+    panoptic.id = "pan";
+    const inPanoptic = (await handleAgentApp(
+      panoptic,
+      "seat-pan",
+      "sessions.start",
+      { prompt: "x", account: "codex-3" },
+      host,
+    )) as { account?: string };
+    expect(inPanoptic.account).toBe("account-codex-3");
   });
 });
