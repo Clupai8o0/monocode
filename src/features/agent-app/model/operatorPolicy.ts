@@ -345,6 +345,57 @@ export async function withCanonicalPaths(
 /** Policies already expanded by `withCanonicalPaths`. */
 const CANONICAL = new WeakSet<OperatorPolicy>();
 
+/**
+ * Is this a client project, by the path as written or at its real location?
+ * Walls resolve real paths, so `/tmp/x` and `/private/tmp/x` get one answer.
+ * A `canonical` that fails falls back to the path as written.
+ */
+export async function operatorProjectClient(
+  policy: OperatorPolicy,
+  path: string,
+  canonical: (path: string) => Promise<string>,
+): Promise<boolean> {
+  if (operatorProject(policy, path).client) {
+    return true;
+  }
+  try {
+    const [expanded, real] = await Promise.all([
+      withCanonicalPaths(policy, canonical),
+      canonical(path),
+    ]);
+    return operatorProject(expanded, real).client;
+  } catch {
+    return false;
+  }
+}
+
+/** `operatorProjectClient` for the engine, where the real path is a sync lookup. */
+export function operatorProjectClientSync(
+  policy: OperatorPolicy,
+  path: string,
+  canonical: (path: string) => string,
+): boolean {
+  if (operatorProject(policy, path).client) {
+    return true;
+  }
+  try {
+    const clientFolders = [...policy.clientFolders];
+    for (const folder of policy.clientFolders) {
+      clientFolders.push(canonical(folder));
+    }
+    const projects = { ...policy.projects };
+    for (const key of Object.keys(policy.projects)) {
+      const real = pathKey(canonical(key));
+      if (!(real in projects)) {
+        projects[real] = policy.projects[key];
+      }
+    }
+    return operatorProject({ ...policy, clientFolders, projects }, canonical(path)).client;
+  } catch {
+    return false;
+  }
+}
+
 /** A copy of the policy with one project's rule changed; `undefined` clears a field. */
 export function withProjectRule(
   policy: OperatorPolicy,

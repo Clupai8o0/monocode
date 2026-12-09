@@ -2,6 +2,7 @@
  * Slot 8b, window side: what can run right now for one project, from caches
  * (installed harnesses, catalogs, usage bars). The engine builds its own.
  */
+import { invoke } from "@tauri-apps/api/core";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
 import { harnessQuotaUntil } from "../../providers/model/autoAccount";
@@ -9,7 +10,7 @@ import { modelsFor } from "../../sessions/model/models";
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
 import {
   operatorModelRoles,
-  operatorProject,
+  operatorProjectClient,
   type OperatorPolicy,
 } from "../../agent-app/model/operatorPolicy";
 import {
@@ -33,14 +34,21 @@ export function installedModelChoices(): ModelAvailability["installed"] {
   }));
 }
 
+/** Whether `cwd` is a client project, by its path or its real location. */
+export function windowProjectClient(policy: OperatorPolicy, cwd: string): Promise<boolean> {
+  return operatorProjectClient(policy, cwd, (path) =>
+    invoke<string>("operator_path_canonical", { path }),
+  );
+}
+
 export function windowModelAvailability(
-  policy: OperatorPolicy,
   cwd: string,
+  client: boolean,
   now = Date.now(),
 ): ModelAvailability {
   return {
     installed: installedModelChoices(),
-    client: operatorProject(policy, cwd).client,
+    client,
     quotaUntil: (harness: HarnessId) => harnessQuotaUntil(harness, now, cwd),
   };
 }
@@ -49,10 +57,11 @@ export function windowModelAvailability(
 export function windowPickForRole(
   policy: OperatorPolicy,
   cwd: string,
+  client: boolean,
   role: ModelRole,
   options: { excludeFamily?: string } = {},
 ): RolePick {
-  const availability = windowModelAvailability(policy, cwd);
+  const availability = windowModelAvailability(cwd, client);
   const { global, project } = operatorModelRoles(policy, cwd);
   const list = effectiveRoleList(
     role,
@@ -64,9 +73,9 @@ export function windowPickForRole(
 }
 
 /** Slot 8b: fills a proposal's task from the role table, inside its catalog. */
-export function windowRolePicker(policy: OperatorPolicy, cwd: string): RolePicker {
+export function windowRolePicker(policy: OperatorPolicy, cwd: string, client: boolean): RolePicker {
   return (role, catalog) => {
-    const availability = windowModelAvailability(policy, cwd);
+    const availability = windowModelAvailability(cwd, client);
     const installed = availability.installed
       .map(({ harness, models }) => ({
         harness,
@@ -88,9 +97,9 @@ export function windowRolePicker(policy: OperatorPolicy, cwd: string): RolePicke
 }
 
 /** Slot 8b: a run's role lists for the Orchestrator (window host). */
-export function windowModelRoles(policy: OperatorPolicy, cwd: string): RunModelRoles {
+export function windowModelRoles(policy: OperatorPolicy, cwd: string, client: boolean): RunModelRoles {
   const now = Date.now();
-  return buildRunModelRoles(policy, cwd, installedModelChoices(), (harness) =>
+  return buildRunModelRoles(policy, cwd, client, installedModelChoices(), (harness) =>
     harnessQuotaUntil(harness, now, cwd),
   );
 }

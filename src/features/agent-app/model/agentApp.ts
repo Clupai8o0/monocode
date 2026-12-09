@@ -106,6 +106,7 @@ import {
   withCanonicalPaths,
   type OperatorDenial,
   type OperatorPolicy,
+  operatorProjectClient,
 } from "./operatorPolicy";
 
 export type AppSessionListing = {
@@ -465,6 +466,19 @@ function operatorPolicy(host: AgentAppHost): Promise<OperatorPolicy> {
   return host.policy?.() ?? Promise.resolve(EMPTY_OPERATOR_POLICY);
 }
 
+/** Client project by the path as written or its real location. */
+function clientProject(
+  host: AgentAppHost,
+  policy: OperatorPolicy,
+  cwd: string,
+): Promise<boolean> {
+  return operatorProjectClient(
+    policy,
+    cwd,
+    host.canonical ? (path) => host.canonical!(path) : async (path) => path,
+  );
+}
+
 /** The wall between two paths, checked as given and as they are on disk. */
 async function reachDenial(
   host: AgentAppHost,
@@ -636,9 +650,11 @@ async function pickLaunchRole(
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
+  const client = await clientProject(host, policy, cwd);
   const roles = buildRunModelRoles(
     policy,
     cwd,
+    client,
     installed,
     host.quotaUntil ? (harness) => host.quotaUntil!(harness, cwd) : undefined,
   );
@@ -689,7 +705,7 @@ async function startLaunch(
   // A client project's work stays with Claude and Codex.
   if (
     !CLIENT_HARNESSES.includes(chosenHarness) &&
-    operatorProject(await operatorPolicy(host), cwd).client
+    (await clientProject(host, await operatorPolicy(host), cwd))
   )
     throw new Error(
       `${projectName(cwd)} is a client project; start a claude or codex session there`,

@@ -2490,6 +2490,31 @@ describe("slot 6b: sessions a session starts", () => {
     expect(vi.mocked(host.start).mock.calls.at(-1)![0].sessionPatch?.lead?.since).toBeTypeOf("number");
   });
 
+  it("slot 8b: a role pick treats a client project reached by another path spelling as client", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("claude");
+    availableHarnesses.add("codex");
+    availableHarnesses.add("cursor");
+    const cursorModel = modelsFor("cursor")[0].id;
+    const codexModel = modelsFor("codex")[0].id;
+    source.cwd = "/tmp/x-client";
+    host.policy = async () => ({
+      version: 1 as const,
+      clientFolders: ["/private/tmp"],
+      projects: {},
+      models: {
+        frontend: [
+          { harness: "cursor" as const, model: cursorModel, weight: 90 },
+          { harness: "codex" as const, model: codexModel, weight: 50 },
+        ],
+      },
+    });
+    host.canonical = async (path) => (path.startsWith("/tmp") ? `/private${path}` : path);
+    await expect(
+      handleAgentApp(source, "role-c", "sessions.start", { prompt: "x", role: "frontend" }, host),
+    ).resolves.toMatchObject({ harness: "codex" });
+  });
+
   it("never picks the Panoptic-only Codex seat outside Panoptic", async () => {
     const { source, host } = fixture();
     saveProviderAccount({ id: "account-codex-3", provider: "codex", label: "codex-3" });

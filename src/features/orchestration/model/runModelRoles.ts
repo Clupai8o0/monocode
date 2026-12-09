@@ -4,7 +4,6 @@
  */
 import {
   operatorModelRoles,
-  operatorProject,
   type OperatorPolicy,
 } from "../../agent-app/model/operatorPolicy";
 import type { HarnessId } from "../../sessions/model/session";
@@ -18,6 +17,7 @@ import type { RunModelRoles } from "./orchestration";
 export function buildRunModelRoles(
   policy: OperatorPolicy,
   cwd: string,
+  client: boolean,
   installed: ModelAvailability["installed"],
   quotaUntil?: (harness: HarnessId) => number | null | undefined,
 ): RunModelRoles {
@@ -26,7 +26,7 @@ export function buildRunModelRoles(
   return {
     availability: {
       installed,
-      client: operatorProject(policy, cwd).client,
+      client,
       ...(quotaUntil ? { quotaUntil } : {}),
     },
     list: (role) => effectiveRoleList(role, global, project, defaults),

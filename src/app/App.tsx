@@ -98,6 +98,7 @@ import { discoverOrchestrationSettings } from "../features/orchestration/model/o
 import {
   loadRoleCatalogs,
   windowModelRoles,
+  windowProjectClient,
   windowRolePicker,
 } from "../features/orchestration/model/modelAvailability";
 import {
@@ -9062,7 +9063,11 @@ function Workspace({
             if (rolePolicy)
               await loadRoleCatalogs(rolePolicy, proposalDraft.cwd).catch(() => undefined);
             const pickRole: RolePicker = rolePolicy
-              ? windowRolePicker(rolePolicy, proposalDraft.cwd)
+              ? windowRolePicker(
+                  rolePolicy,
+                  proposalDraft.cwd,
+                  await windowProjectClient(rolePolicy, proposalDraft.cwd),
+                )
               : () => ({ error: "Could not read the operator policy; pick a model for this task" });
             completedProposal = await completeOrRepairOrchestrationProposal(
               proposalDraft,
@@ -12468,7 +12473,7 @@ function Workspace({
         const policy = await loadOperatorPolicy({ fresh: true });
         const cwd = orchestrationProjectCwd(run);
         await loadRoleCatalogs(policy, cwd).catch(() => undefined);
-        return windowModelRoles(policy, cwd);
+        return windowModelRoles(policy, cwd, await windowProjectClient(policy, cwd));
       },
       // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
       verifyCommand: async (run) =>

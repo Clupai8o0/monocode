@@ -10,7 +10,7 @@ import type { HostEngine } from "./engine";
 import { ControlGrants } from "./control-grants";
 import type { ControlCall } from "./control-server";
 import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
-import { operatorProject, operatorVerifyCommand } from "../src/features/agent-app/model/operatorPolicy";
+import { operatorProject, operatorProjectClientSync, operatorVerifyCommand } from "../src/features/agent-app/model/operatorPolicy";
 import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
@@ -52,7 +52,9 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   loadChoices() { return this.control.loadCatalog(); }
   /** Slot 8b: the same table the window reads; the engine keeps no usage bars, so no quota skips here. */
   modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0]) {
-    return buildRunModelRoles(this.control.policy.read(), orchestrationProjectCwd(run), this.control.choices());
+    const policy = this.control.policy.read();
+    const cwd = orchestrationProjectCwd(run);
+    return buildRunModelRoles(policy, cwd, operatorProjectClientSync(policy, cwd, canonicalPath), this.control.choices());
   }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     // Same rule order as the window and Rust; a symlinked rule applies at the real path.

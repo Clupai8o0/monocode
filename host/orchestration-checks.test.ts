@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { orchestrationFixture } from "./orchestration.testkit";
@@ -56,5 +56,18 @@ describe("engine completion checks", () => {
     // The run file is written after the in-memory update.
     const saved = () => JSON.parse(readFileSync(join(f.directory, "orchestration", `${lead}.json`), "utf8"));
     await vi.waitFor(() => expect(saved().tasks[0].review?.harness).toBe("codex"));
+  });
+});
+
+describe("engine model roles", () => {
+  it("treats a client project reached through a symlink as client", async () => {
+    const f = await orchestrationFixture();
+    cleanups.push(() => f.close());
+    const link = join(f.directory, "client-link");
+    symlinkSync(f.cwd, link);
+    writeFileSync(f.policyPath, JSON.stringify({ version: 1, clientFolders: [], projects: { [realpathSync(f.cwd)]: { client: true } } }));
+    const host = new EngineOrchestrationHost(f.engine, f.engine.control);
+    const run = { cwd: link } as Parameters<typeof host.modelRoles>[0];
+    expect(host.modelRoles(run).availability.client).toBe(true);
   });
 });

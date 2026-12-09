@@ -5,8 +5,8 @@ import { refreshHarnessCatalogs } from "../../../integrations/harness/core/regis
 import { LAYER } from "../../../shared/lib/layers";
 import { projectName } from "../../../shared/lib/paths";
 import { X } from "../../../shared/ui/icons";
-import type { OperatorPolicy } from "../../agent-app/model/operatorPolicy";
-import { windowModelAvailability } from "../../orchestration/model/modelAvailability";
+import { operatorProject, type OperatorPolicy } from "../../agent-app/model/operatorPolicy";
+import { windowModelAvailability, windowProjectClient } from "../../orchestration/model/modelAvailability";
 import {
   projectModelRows,
   type ProjectModelRow,
@@ -33,6 +33,18 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const uid = useId();
   const titleId = `${uid}-title`;
+
+  // The path as written first, then its real location (symlinks resolved).
+  const [client, setClient] = useState(() => operatorProject(policy, path).client);
+  useEffect(() => {
+    let live = true;
+    void windowProjectClient(policy, path).then((value) => {
+      if (live) setClient(value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [policy, path]);
 
   const [, setCatalogsRead] = useState(0);
 
@@ -100,7 +112,7 @@ export function ProjectModelsDialog({ path, name, policy, onClose }: Props) {
       name: model.name,
     })),
   }));
-  const availability = windowModelAvailability(policy, path);
+  const availability = windowModelAvailability(path, client);
   const rows = projectModelRows(all, availability);
 
   const groups: {
