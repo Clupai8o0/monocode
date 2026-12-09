@@ -164,6 +164,12 @@ import {
   MonoOverview,
   type MonoOverviewTab,
 } from "../features/monos/ui/MonoOverview";
+import {
+  mcpSource,
+  mcpWallDenial,
+  resolveMcpCall,
+  type McpCaller,
+} from "../features/agent-app/model/mcpAccess";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
 import { MonoActivityView } from "../features/monos/ui/MonoActivityView";
 import {
@@ -13084,6 +13090,7 @@ function Workspace({
       requestId: string;
       action: string;
       input: Record<string, unknown>;
+      mcpCaller?: McpCaller;
     }>("monocode-control-request", ({ payload }) => {
       const handle = async () => {
         if (payload.namespace === "control") {
@@ -13094,11 +13101,34 @@ function Workspace({
             payload.input,
           );
         }
-        if (payload.namespace !== "app")
+        // An outside agent over MCP: Rust already checked its switch, token
+        // and level. No session stands behind it, so one is made up for this
+        // call, in the project it named, after the client walls.
+        const mcpCall =
+          payload.namespace === "mcp" && payload.mcpCaller
+            ? resolveMcpCall(payload.mcpCaller, payload.action, payload.input)
+            : null;
+        if (payload.namespace !== "app" && !mcpCall)
           throw new Error("Unknown CLI namespace");
-        const source = sessionsRef.current.find(
-          (session) => session.id === payload.sessionId,
-        );
+        if (mcpCall && payload.mcpCaller) {
+          const denial = await mcpWallDenial(
+            await loadOperatorPolicy({ fresh: true }),
+            payload.mcpCaller,
+            mcpCall.cwd,
+            (path) => invoke<string>("operator_path_canonical", { path }),
+          );
+          if (denial) throw new Error(denial);
+          payload.input = mcpCall.input;
+        }
+        const source =
+          mcpCall && payload.mcpCaller
+            ? {
+                ...newDefaultSession(mcpCall.cwd, mcpCall.runtimeMode),
+                ...mcpSource(payload.mcpCaller, mcpCall.cwd, mcpCall.runtimeMode),
+              }
+            : sessionsRef.current.find(
+                (session) => session.id === payload.sessionId,
+              );
         if (
           !source ||
           source.inboxAsk ||

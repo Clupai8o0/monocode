@@ -1,3 +1,4 @@
+import { isMcpSource, mcpCeiling } from "./mcpAccess";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { IS_WIN } from "../../../platform/tauri/platform";
 import { looksLikeProject } from "../../projects/model/recents";
@@ -456,6 +457,7 @@ async function requireProject(
 
 function normalSession(source: Session, host: AgentAppHost): boolean {
   return !(
+    isMcpSource(source.id) ||
     host.monoOf?.(source.id) ||
     host.isMono(source.id) ||
     host.isHabitRun?.(source.id)
@@ -593,6 +595,9 @@ async function projectSession(
     throw new Error(missing);
   const target = await host.session(id);
   if (!target || pathKey(target.cwd) !== pathKey(scope)) throw new Error(missing);
+  // An outside agent sees only plain project sessions.
+  if (isMcpSource(source.id) && hiddenAcrossProjects(target, host))
+    throw new Error(missing);
   // Monos, habit runs, inbox asks and leads stay out of reach from another
   // project, whether the caller named the project or not.
   if (
@@ -1359,6 +1364,13 @@ export async function handleAgentApp(
       const listed = (await host.sessions(cwd)).map((session) =>
         session.id === source.id ? { ...session, self: true } : session,
       );
+      if (isMcpSource(source.id))
+        return {
+          cwd,
+          sessions: listed.filter(
+            (session) => !hiddenAcrossProjects(session, host),
+          ),
+        };
       if (!normalSession(source, host)) return { cwd, sessions: listed };
       const sessions =
         pathKey(cwd) === pathKey(source.cwd)
@@ -1393,7 +1405,8 @@ export async function handleAgentApp(
         );
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
         throw new Error("Invalid request ID");
-      await projectSession(source, id, input, host);
+      const sendTarget = await projectSession(source, id, input, host);
+      mcpCeiling(source, sendTarget.runtimeMode);
       const result = await host.send(
         id,
         prompt,
@@ -1437,6 +1450,7 @@ export async function handleAgentApp(
         host.isHabitRun?.(id)
       )
         throw new Error("Only regular project sessions can be managed here");
+      mcpCeiling(source, target.runtimeMode);
       if (action === "sessions.stop") {
         await host.stop(id);
         return { sessionId: id, stopped: true };
@@ -1454,6 +1468,7 @@ export async function handleAgentApp(
           "request ID must use letters, digits, underscores or hyphens",
         );
       const launch = await startLaunch(source, input, host);
+      mcpCeiling(source, launch.runtimeMode ?? source.runtimeMode);
       const notifyMonoId = completionRecipient(source, input, host, true);
       if (input.worktreeCwd !== undefined) {
         const chosen = (await host.worktrees(launch.cwd)).worktrees.find(

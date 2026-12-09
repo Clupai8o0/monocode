@@ -1,0 +1,144 @@
+/**
+ * Outside agents (Codex CLI, Claude Code) reaching MonoCode through
+ * `monocode mcp`. Rust checks the switch, the token and the level before the
+ * app sees a call (`mcp_access.rs`); this side checks the level again, pins
+ * the call to one of the client's projects, applies slot 8's client walls and
+ * the stop ceiling. No session stands behind an outside agent, so each call
+ * runs as a made-up session in the project it named, with id `mcp-<client>`.
+ */
+import {
+  RUNTIME_MODES,
+  type RuntimeMode,
+} from "../../sessions/model/session";
+import {
+  operatorProject,
+  operatorProjectClient,
+  pathKey,
+  projectName,
+  type OperatorPolicy,
+} from "./operatorPolicy";
+
+export type McpLevel = "read" | "supervised" | "full";
+
+export type McpCaller = {
+  id: string;
+  name: string;
+  level: McpLevel;
+  projects: string[];
+};
+
+export const MCP_SOURCE_PREFIX = "mcp-";
+
+const READ_ACTIONS = ["sessions.list", "sessions.read"];
+const ACT_ACTIONS = ["sessions.start", "sessions.send", "sessions.stop"];
+
+export const isMcpSource = (id: string) => id.startsWith(MCP_SOURCE_PREFIX);
+
+export function mcpActionAllowed(level: McpLevel, action: string): boolean {
+  return (
+    READ_ACTIONS.includes(action) ||
+    (level !== "read" && ACT_ACTIONS.includes(action))
+  );
+}
+
+/** Checks the call and pins it to one project on the client's list. */
+export function resolveMcpCall(
+  caller: McpCaller,
+  action: string,
+  input: Record<string, unknown>,
+): { cwd: string; runtimeMode: RuntimeMode; input: Record<string, unknown> } {
+  if (!mcpActionAllowed(caller.level, action))
+    throw new Error(`${action} is not allowed for ${caller.name}`);
+  const { project, ...rest } = input;
+  const names = caller.projects.map(projectName).join(", ");
+  if (typeof project !== "string" || !project)
+    throw new Error(`Name a project. ${caller.name} can use: ${names}`);
+  const byPath = caller.projects.find(
+    (path) => pathKey(path) === pathKey(project),
+  );
+  const byName = caller.projects.filter(
+    (path) => projectName(path) === project,
+  );
+  const cwd = byPath ?? (byName.length === 1 ? byName[0] : undefined);
+  if (!cwd)
+    throw new Error(`${caller.name} can't use ${project}. It can use: ${names}`);
+  return {
+    cwd,
+    runtimeMode: caller.level === "full" ? "full-access" : "supervised",
+    input: rest,
+  };
+}
+
+/**
+ * Slot 8's walls for a caller with no project of its own: its project list is
+ * its home. A list that mixes a client project with any other project is
+ * refused on every call (so a personal-project caller never reads a client
+ * session, and a client caller never leaks out), as is a project whose
+ * Operator switch is off. Read fresh on every call. Null means allowed.
+ */
+export async function mcpWallDenial(
+  policy: OperatorPolicy,
+  caller: Pick<McpCaller, "projects">,
+  cwd: string,
+  canonical: (path: string) => Promise<string>,
+): Promise<string | null> {
+  for (const path of [cwd, await canonical(cwd).catch(() => cwd)]) {
+    const project = operatorProject(policy, path);
+    if (!project.operator) return `Operator is off in ${project.name}.`;
+  }
+  const clients = await Promise.all(
+    caller.projects.map((path) =>
+      operatorProjectClient(policy, path, canonical),
+    ),
+  );
+  const client = caller.projects.find((_, index) => clients[index]);
+  if (client && caller.projects.length > 1)
+    return `${projectName(client)} is a client project, so an outside agent that reaches it can reach nothing else. Give it its own MCP client.`;
+  return null;
+}
+
+/** The made-up session an outside agent's call runs as. */
+export function mcpSource(
+  caller: McpCaller,
+  cwd: string,
+  runtimeMode: RuntimeMode,
+): { id: string; cwd: string; runtimeMode: RuntimeMode } {
+  return { id: `${MCP_SOURCE_PREFIX}${caller.id}`, cwd, runtimeMode };
+}
+
+/** An outside agent never acts on or starts a session above its own level. */
+export function mcpCeiling(
+  source: { id: string; runtimeMode: RuntimeMode },
+  target: RuntimeMode,
+): void {
+  if (!isMcpSource(source.id)) return;
+  if (RUNTIME_MODES.indexOf(target) > RUNTIME_MODES.indexOf(source.runtimeMode))
+    throw new Error(
+      `That session runs at ${target}, above this outside agent's ${source.runtimeMode} level`,
+    );
+}
+
+/** What to paste into the agent's config; the token is only shown once. */
+export function mcpConfig(created: {
+  token: string;
+  command: string;
+  endpointFile: string;
+}) {
+  const env = {
+    MONOCODE_MCP_TOKEN: created.token,
+    MONOCODE_MCP_ENDPOINT_FILE: created.endpointFile,
+  };
+  return {
+    json: JSON.stringify(
+      { mcpServers: { monocode: { command: created.command, args: ["mcp"], env } } },
+      null,
+      2,
+    ),
+    toml: [
+      "[mcp_servers.monocode]",
+      `command = ${JSON.stringify(created.command)}`,
+      'args = ["mcp"]',
+      `env = { MONOCODE_MCP_TOKEN = ${JSON.stringify(env.MONOCODE_MCP_TOKEN)}, MONOCODE_MCP_ENDPOINT_FILE = ${JSON.stringify(env.MONOCODE_MCP_ENDPOINT_FILE)} }`,
+    ].join("\n"),
+  };
+}
