@@ -4,6 +4,15 @@ import { pathKey } from "../../../shared/lib/paths";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import { pendingApprovalForSession } from "../../notifications/model/approvalToast";
 import { checkCompletedTask, taskCheckSummary, type VerifyOutcome } from "./orchestrationVerify";
+import {
+  pickForRole,
+  skippedText,
+  WORKER_ROLES,
+  type ModelAvailability,
+  type ModelRole,
+  type ModelRoleEntry,
+  type WorkerRole,
+} from "./modelRoles";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import {
   validateOrchestrationSettings,
@@ -47,7 +56,17 @@ export type WorkerPreparation = {
   scratchDir?: string;
   workspace: OrchestrationWorkspace;
 };
+/** Slot 8b: a run's role lists and what can run in its project, from caches. */
+export type RunModelRoles = {
+  /** The effective list (project, else global, else defaults). */
+  list(role: ModelRole): ModelRoleEntry[];
+  /** True when the user set this role's list (globally or for the project). */
+  explicit(role: ModelRole): boolean;
+  availability: ModelAvailability;
+};
 export type OrchestrationHost = {
+  /** Slot 8b: role table for this run's project; absent means no table (old behavior). */
+  modelRoles?(run: OrchestrationRun): RunModelRoles | Promise<RunModelRoles>;
   verifyCommand?(run: OrchestrationRun): string | undefined | Promise<string | undefined>;
   /** Fill in discovered models before choices() is read; the engine has no bundled Codex list. */
   loadChoices?(): Promise<void>;
@@ -206,7 +225,7 @@ function strings(value: unknown, label: string, max = 64): string[] {
  */
 const FIELDS = new Map<string, string[]>([
   ["list", []],
-  ["delegate", ["title", "harness", "model", "prompt", "files", "dependsOn"]],
+  ["delegate", ["title", "role", "harness", "model", "prompt", "files", "dependsOn"]],
   ["get", ["taskId"]],
   ["message", ["taskId", "text"]],
   ["retry", ["taskId", "text", "files"]],
@@ -773,6 +792,7 @@ export class Orchestrator {
                   error: undefined,
                   verify: undefined,
                   review: undefined,
+                  secondReview: undefined,
                   delivered: true,
                   accepted: false,
                   activeDispatchId: undefined,
@@ -1058,6 +1078,17 @@ export class Orchestrator {
       case "delegate": {
         if (run.tasks.length >= 40)
           throw new Error("This run has reached its 40-task limit");
+        const role =
+          input.role == null ? undefined : (text(input.role, "role", 16) as WorkerRole);
+        if (role !== undefined && !WORKER_ROLES.includes(role))
+          throw new Error(`role must be one of: ${WORKER_ROLES.join(", ")}.`);
+        let pickNote: string | undefined;
+        if (role && input.harness == null && input.model == null) {
+          // Slot 8b: MonoCode fills the worker from Settings → Models and roles.
+          const picked = await this.pickRunRole(run, role);
+          input = { ...input, harness: picked.harness, model: picked.model };
+          pickNote = picked.note;
+        }
         const harness = text(input.harness, "harness") as HarnessId;
         if (
           !HARNESSES.includes(harness) ||
@@ -1119,6 +1150,8 @@ export class Orchestrator {
           dependsOn,
           harness,
           model,
+          ...(role ? { role } : {}),
+          ...(pickNote ? { pickNote } : {}),
           status: "queued",
           accepted: false,
           result: "",
@@ -1134,6 +1167,8 @@ export class Orchestrator {
             taskId: created.id,
             sessionId: created.sessionId,
             status: "queued",
+            ...(role ? { role, harness, model } : {}),
+            ...(pickNote ? { note: pickNote } : {}),
           },
         );
       }
@@ -1164,6 +1199,7 @@ export class Orchestrator {
             error: undefined,
             verify: undefined,
             review: undefined,
+            secondReview: undefined,
             recoveryPrompt: undefined,
             delivered: true,
             activeDispatchId: undefined,
@@ -1212,6 +1248,7 @@ export class Orchestrator {
             error: undefined,
             verify: undefined,
             review: undefined,
+            secondReview: undefined,
             recoveryPrompt: undefined,
             delivered: true,
             activeDispatchId: undefined,
@@ -1463,6 +1500,43 @@ export class Orchestrator {
         throw new Error("Unknown action. Run control --help.");
     }
   }
+  /** This run's permitted catalog, as the role picker sees "installed". */
+  private runCatalog(run: OrchestrationRun): ModelAvailability["installed"] {
+    return this.host!.choices()
+      .filter((choice) => run.allowedHarnesses.includes(choice.harness))
+      .map((choice) => ({
+        harness: choice.harness,
+        models: choice.models.filter(
+          (model) =>
+            !run.allowedModels ||
+            run.allowedModels.some(
+              (allowed) => allowed.harness === choice.harness && allowed.model === model.id,
+            ),
+        ),
+      }));
+  }
+
+  /** Slot 8b: the worker for `role`, with the rows skipped on the way. */
+  private async pickRunRole(
+    run: OrchestrationRun,
+    role: WorkerRole,
+  ): Promise<{ harness: HarnessId; model: string; note?: string }> {
+    if (!this.host?.modelRoles)
+      throw new Error("Models and roles is unavailable here; pass harness and model instead.");
+    await this.host.loadChoices?.();
+    const roles = await this.host.modelRoles(run);
+    const { pick, skipped } = pickForRole(roles.list(role), {
+      ...roles.availability,
+      installed: this.runCatalog(run),
+    });
+    const note = skipped.map(skippedText).join("; ") || undefined;
+    if (!pick)
+      throw new Error(
+        `No model in the ${role} list can run here${note ? ` (${note})` : ""}. Change Settings → Models and roles, or pass harness and model.`,
+      );
+    return { harness: pick.harness, model: pick.model, ...(note ? { note } : {}) };
+  }
+
   private async wait(leadId: string, input: Record<string, unknown>, signal?: AbortSignal) {
     const run = this.run(leadId);
     if (!run) throw new Error("No orchestration run was found for this lead");
@@ -1567,6 +1641,7 @@ export class Orchestrator {
                     status: "running",
                     verify: undefined,
                     review: undefined,
+                    secondReview: undefined,
                     activeDispatchId: dispatchId,
                     acceptedDispatchId: undefined,
                   }

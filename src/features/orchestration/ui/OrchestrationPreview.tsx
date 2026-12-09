@@ -13,6 +13,7 @@ import type {
   ProposedTask,
 } from "../model/orchestrationPlan";
 import { orchestrator } from "../model/orchestration";
+import { MODEL_ROLE_LABEL } from "../model/modelRoles";
 import { resizeComposer } from "../../sessions/model/composerResize";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import {
@@ -636,6 +637,8 @@ export function OrchestrationPreview({
                             harness: choice.harness,
                             model: choice.model,
                             modelSettings,
+                            // A hand pick replaces the table's, and its note.
+                            pickNote: undefined,
                           })
                         }
                       />
@@ -656,6 +659,22 @@ export function OrchestrationPreview({
                     )}
                   </div>
                 </div>
+                {task.role || task.pickNote ? (
+                  <div
+                    data-assignment-pick
+                    className="-mt-1 px-3 pb-2 pl-8 text-[11px] leading-4 text-content/45"
+                  >
+                    {task.role ? (
+                      <span className="text-content/55">
+                        {MODEL_ROLE_LABEL[task.role]}
+                      </span>
+                    ) : null}
+                    {task.role && task.pickNote ? " · " : null}
+                    {task.pickNote ? (
+                      <span className="text-amber-400/85">{task.pickNote}</span>
+                    ) : null}
+                  </div>
+                ) : null}
                 {open && (
                   <div className="space-y-2.5 px-3 pb-3 pl-8 text-[11px] leading-4 text-content/45">
                     {editable ? (

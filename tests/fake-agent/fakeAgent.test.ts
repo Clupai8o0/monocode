@@ -189,6 +189,24 @@ describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
     );
   });
 
+  it("shell-write lines=N writes N numbered lines", async () => {
+    const a = await launch(provider);
+    await a.start("[[fake:shell-write path=big.ts lines=160]]");
+    await a.wait(() => a.ends().length === 1);
+    const text = await readFile(join(a.cwd, "big.ts"), "utf8");
+    expect(text.split("\n").filter(Boolean)).toHaveLength(160);
+    expect(text.startsWith("export const line1 = 1;\n")).toBe(true);
+  });
+
+  it("answers a lead nudge with a Reason line", async () => {
+    const a = await launch(provider);
+    await a.start(
+      "You wrote 160 lines yourself with no hand-off. Hand pieces out (Settings → Models and roles) or reply with one line starting `Reason:`",
+    );
+    await a.wait(() => a.ends().length === 1);
+    expect(a.text()).toMatch(/^Reason: /m);
+  });
+
   it.each(["allow", "deny"] as const)(
     "handles approval %s",
     async (decision) => {

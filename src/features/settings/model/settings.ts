@@ -46,6 +46,7 @@ export type SettingsSectionId =
   | "skills"
   | "monos"
   | "operator"
+  | "models"
   | "inbox"
   | "worktrees"
   | "archive";
@@ -161,6 +162,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
     label: "Operator",
     description: "Which sessions can see and message each other.",
     keywords: "client, wall, verify, operator, sessions",
+  },
+  {
+    id: "models",
+    group: "agents",
+    label: "Models and roles",
+    description: "Which models run each role, globally or for this project.",
+    keywords: "models roles weight lead frontend backend tests reviewer",
   },
   {
     id: "inbox",

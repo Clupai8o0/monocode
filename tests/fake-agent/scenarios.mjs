@@ -140,7 +140,14 @@ function parseScenario(text) {
     name,
     secs,
     path: options.path ?? "fake-agent.txt",
-    text: (options.text ?? "Written by shell.\n").replace(/\\n/g, "\n"),
+    // lines=N: N numbered lines of code, for the lead nudge (slot 8b).
+    text:
+      options.lines !== undefined
+        ? Array.from(
+            { length: Math.min(5000, Math.max(0, Number(options.lines) | 0)) },
+            (_, i) => `export const line${i + 1} = ${i + 1};\n`,
+          ).join("")
+        : (options.text ?? "Written by shell.\n").replace(/\\n/g, "\n"),
     mode: options.mode,
     action: options.action ?? "sessions.list",
     json: options.json ?? "{}",
@@ -543,6 +550,11 @@ export async function play(scenario, driver) {
     await driver.say(
       `**Fake reply**\n\n${driver.describe()}\n\nYou said: ${cleanPrompt(driver.prompt)}\n${
         scenario.close ? `\n${scenario.close}\n` : ""
+      }${
+        // Slot 8b: a lead nudge gets the one-line reason it asks for.
+        driver.prompt.includes("reply with one line starting `Reason:`")
+          ? "\nReason: fake lead kept one tight refactor together\n"
+          : ""
       }`,
     );
   }

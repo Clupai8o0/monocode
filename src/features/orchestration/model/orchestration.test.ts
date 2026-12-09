@@ -1688,3 +1688,67 @@ describe("local orchestration", () => {
     expect(f.manager.submissionError("lead")).toBeNull();
   });
 });
+
+describe("slot 8b: delegate by role", () => {
+  const table = (models: { harness: "codex" | "claude"; model: string; weight: number }[]) => ({
+    list: () => models,
+    explicit: () => true,
+    availability: { installed: [], client: false },
+  });
+  it("fills harness and model from the role table, and follows a table change", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:sonnet", name: "Sonnet" }] },
+    ];
+    let rows = [
+      { harness: "codex" as const, model: "codex:test", weight: 90 },
+      { harness: "claude" as const, model: "claude:sonnet", weight: 50 },
+    ];
+    f.host.modelRoles = () => table(rows);
+    await f.start(["codex", "claude"]);
+    const first = (await f.call("delegate", {
+      title: "UI", prompt: "Build it", role: "frontend", files: ["a"],
+    })) as { harness: string };
+    expect(first.harness).toBe("codex");
+    expect(f.tasks()[0]).toMatchObject({ harness: "codex", model: "codex:test", role: "frontend" });
+    rows = [{ ...rows[0], weight: 10 }, rows[1]];
+    await f.call("delegate", { title: "UI 2", prompt: "Build it", role: "frontend", files: ["b"] });
+    expect(f.tasks()[1]).toMatchObject({ harness: "claude", model: "claude:sonnet" });
+  });
+
+  it("skips an out-of-quota model and says why", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "codex", models: [{ id: "codex:test", name: "Test" }] },
+      { harness: "claude", models: [{ id: "claude:sonnet", name: "Sonnet" }] },
+    ];
+    const at = new Date(2026, 0, 1, 14, 0).getTime();
+    f.host.modelRoles = () => ({
+      ...table([
+        { harness: "codex", model: "codex:test", weight: 90 },
+        { harness: "claude", model: "claude:sonnet", weight: 50 },
+      ]),
+      availability: { installed: [], client: false, quotaUntil: (h) => (h === "codex" ? at : undefined) },
+    });
+    await f.start(["codex", "claude"]);
+    const reply = (await f.call("delegate", {
+      title: "UI", prompt: "Build it", role: "frontend", files: ["a"],
+    })) as { harness: string; note?: string };
+    expect(reply.harness).toBe("claude");
+    expect(reply.note).toBe("Codex skipped: out of quota until 14:00");
+    expect(f.tasks()[0].pickNote).toBe("Codex skipped: out of quota until 14:00");
+  });
+
+  it("refuses an unknown role and a role with nothing allowed", async () => {
+    const f = setup();
+    f.host.modelRoles = () => table([{ harness: "claude", model: "claude:sonnet", weight: 50 }]);
+    await f.start(["codex"]);
+    await expect(
+      f.call("delegate", { title: "X", prompt: "Y", role: "boss", files: ["a"] }),
+    ).rejects.toThrow("role must be one of");
+    await expect(
+      f.call("delegate", { title: "X", prompt: "Y", role: "tests", files: ["a"] }),
+    ).rejects.toThrow("Claude Code skipped: not installed");
+  });
+});

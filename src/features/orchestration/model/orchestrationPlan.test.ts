@@ -332,3 +332,38 @@ describe("orchestration proposals", () => {
     ).toBe("invalid");
   });
 });
+
+describe("slot 8b: proposal roles", () => {
+  const settings = {
+    maxWorkers: 2,
+    choices: [
+      { harness: "codex" as const, model: "gpt-6", name: "GPT" },
+      { harness: "claude" as const, model: "claude:sonnet", name: "Sonnet" },
+    ],
+  };
+  it("fills a role-only task from the picker and keeps an explicit pair", () => {
+    const tasks = validateProposedTasks(
+      [
+        { id: "a", title: "A", prompt: "P", role: "frontend", files: ["a"] },
+        { id: "b", title: "B", prompt: "P", role: "backend", harness: "claude", model: "claude:sonnet", files: ["b"] },
+      ],
+      settings,
+      "/repo",
+      () => ({ harness: "codex", model: "gpt-6", note: "Antigravity skipped: not installed" }),
+    );
+    expect(tasks[0]).toMatchObject({ harness: "codex", model: "gpt-6", role: "frontend", pickNote: "Antigravity skipped: not installed" });
+    expect(tasks[1]).toMatchObject({ harness: "claude", role: "backend" });
+    expect(tasks[1].pickNote).toBeUndefined();
+  });
+  it("reports a picker error and an unknown role", () => {
+    expect(() =>
+      validateProposedTasks([{ id: "a", title: "A", prompt: "P", role: "tests", files: ["a"] }], settings, "/repo", () => ({ error: "nothing allowed" })),
+    ).toThrow("nothing allowed");
+    expect(() =>
+      validateProposedTasks([{ id: "a", title: "A", prompt: "P", role: "boss", files: ["a"] }], settings, "/repo"),
+    ).toThrow("must be one of");
+  });
+  it("asks the lead for a role per task", () => {
+    expect(orchestrationPlanningPrompt("x", settings, "/repo")).toContain('"role":"frontend | backend | tests"');
+  });
+});

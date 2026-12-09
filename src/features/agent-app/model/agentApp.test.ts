@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { modelsFor } from "../../sessions/model/models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { newSession, type Session } from "../../sessions/model/session";
 import {
@@ -2441,6 +2442,52 @@ describe("slot 6b: sessions a session starts", () => {
         host,
       ),
     ).rejects.toThrow();
+  });
+
+  it("slot 8b: a builder role takes its model from the table and skips what is out of quota", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("claude");
+    availableHarnesses.add("codex");
+    const codexModel = modelsFor("codex")[0].id;
+    const claudeModel = modelsFor("claude")[0].id;
+    const policy = {
+      version: 1 as const,
+      clientFolders: [],
+      projects: {},
+      models: {
+        frontend: [
+          { harness: "codex" as const, model: codexModel, weight: 90 },
+          { harness: "claude" as const, model: claudeModel, weight: 50 },
+        ],
+      },
+    };
+    host.policy = async () => policy;
+    const first = (await handleAgentApp(
+      source, "role-1", "sessions.start", { prompt: "x", role: "frontend" }, host,
+    )) as { harness: string; model: string; note?: string };
+    expect(first).toMatchObject({ harness: "codex", model: codexModel });
+    expect(first.note).toBeUndefined();
+
+    // Out of quota: the next row runs, and the reply says why.
+    const at = new Date(2026, 0, 1, 14, 0).getTime();
+    host.quotaUntil = (harness) => (harness === "codex" ? at : undefined);
+    const second = (await handleAgentApp(
+      source, "role-2", "sessions.start", { prompt: "x", role: "frontend" }, host,
+    )) as { harness: string; model: string; note?: string };
+    expect(second).toMatchObject({ harness: "claude", model: claudeModel });
+    expect(second.note).toBe("Codex skipped: out of quota until 14:00");
+
+    // Changing the table changes the next pick.
+    policy.models.frontend[1].weight = 95;
+    host.quotaUntil = undefined;
+    const third = (await handleAgentApp(
+      source, "role-3", "sessions.start", { prompt: "x", role: "frontend" }, host,
+    )) as { harness: string };
+    expect(third.harness).toBe("claude");
+
+    // A lead start marks the new session as a lead.
+    await handleAgentApp(source, "role-lead", "sessions.start", { prompt: "x", role: "lead" }, host);
+    expect(vi.mocked(host.start).mock.calls.at(-1)![0].sessionPatch?.lead?.since).toBeTypeOf("number");
   });
 
   it("never picks the Panoptic-only Codex seat outside Panoptic", async () => {

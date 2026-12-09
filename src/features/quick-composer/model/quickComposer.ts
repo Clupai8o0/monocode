@@ -85,6 +85,8 @@ export type QuickLaunch = {
       | "workspaceMode"
       | "startedBy"
       | "brief"
+      | "rolePickNote"
+      | "lead"
     >
   >;
 };

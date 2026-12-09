@@ -1,13 +1,14 @@
 import type { ControlOutcome, OrchestrationHost } from "./orchestration";
 import type { OrchestrationRun, OrchestrationTask } from "./orchestrationState";
-import { pickReviewer, reviewPrompt } from "./orchestrationReview";
+import { pickReviewer, reviewPrompt, type Reviewer } from "./orchestrationReview";
+import { modelFamily, pickForRole, skippedText } from "./modelRoles";
 import type { HarnessId } from "../../sessions/model/session";
 
 /** Reviewers must not change files: Claude and Codex take the plan intent; the others refuse every tool permission. */
 const READ_ONLY_REVIEWERS: ReadonlySet<HarnessId> = new Set<HarnessId>(["claude", "codex", "cursor", "grok", "devin"]);
 
 export type VerifyOutcome = { exitCode: number | null; output: string; timedOut: boolean; ms: number };
-type Results = Pick<OrchestrationTask, "verify" | "review">;
+type Results = Pick<OrchestrationTask, "verify" | "review" | "secondReview">;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 /** Verify is the gate; a review failure is advisory and never fails the task. */
@@ -59,33 +60,51 @@ export async function checkCompletedTask(
       ...choice,
       models: choice.models.filter((model) => !run.allowedModels || run.allowedModels.some((allowed) => allowed.harness === choice.harness && allowed.model === model.id)),
     }));
-    const reviewer = pickReviewer(task.harness, task.model, choices);
-    if (!reviewer) {
-      results.review = { skipped: "no different model available" };
-    } else {
+    // Slot 8b: Settings → Models and roles picks the reviewers when the host has a table.
+    const roles = await host.modelRoles?.(run);
+    const workerFamily = modelFamily(task.harness, task.model);
+    const fromTable = (role: "reviewer" | "secondReviewer", also?: Reviewer) => {
+      const { pick, skipped } = pickForRole(
+        roles!.list(role).filter((entry) => !also || entry.harness !== also.harness || entry.model !== also.model),
+        { ...roles!.availability, installed: choices },
+        { excludeFamily: workerFamily },
+      );
+      const note = skipped.map(skippedText).join("; ") || undefined;
+      return { reviewer: pick && { harness: pick.harness, model: pick.model }, note };
+    };
+    const first = roles
+      ? fromTable("reviewer")
+      : { reviewer: pickReviewer(task.harness, task.model, choices), note: undefined };
+    let changes: { diff: string; files: string[] } | undefined;
+    const review = async (reviewer: Reviewer | undefined, note: string | undefined): Promise<NonNullable<Results["review"]>> => {
+      if (!reviewer) return { skipped: `no different model available${note ? ` (${note})` : ""}` };
       await progress("reviewing", results);
       signal.throwIfAborted();
       try {
         if (!host.taskDiff) throw new Error("Task diff is unavailable");
         if (!host.runReview) throw new Error("Review runner is unavailable");
-        const changes = await host.taskDiff(run, task);
+        changes ??= await host.taskDiff(run, task);
         signal.throwIfAborted();
         if (!changes.files.length && !changes.diff.trim()) {
           // Reviewing nothing would read as a clean bill of health.
-          results.review = {
+          return {
             skipped: task.workspacePolicy === "shared"
               ? "no recorded file changes (shell edits in a shared checkout are not tracked)"
               : "no file changes",
           };
-        } else {
-          const text = await host.runReview(run, task, reviewer, reviewPrompt(task, changes), signal);
-          signal.throwIfAborted();
-          results.review = { ...reviewer, text: text.slice(0, 12_000), at: Date.now() };
         }
+        const text = await host.runReview(run, task, reviewer, reviewPrompt(task, changes), signal);
+        signal.throwIfAborted();
+        return { ...reviewer, text: text.slice(0, 12_000), at: Date.now(), ...(note ? { note } : {}) };
       } catch (error) {
         signal.throwIfAborted();
-        results.review = { failed: messageOf(error).slice(0, 12_000) };
+        return { failed: messageOf(error).slice(0, 12_000) };
       }
+    };
+    results.review = await review(first.reviewer, first.note);
+    if (roles?.explicit("secondReviewer") && "text" in results.review) {
+      const second = fromTable("secondReviewer", first.reviewer);
+      results.secondReview = await review(second.reviewer, second.note);
     }
   }
   return { outcome, results };
@@ -96,9 +115,14 @@ export function taskCheckSummary(task: OrchestrationTask): string {
     ? "skipped" in task.verify ? `Verify skipped: ${task.verify.skipped}`
       : `Verify ${task.verify.passed ? "passed" : "failed"}: ${task.verify.command}\n${task.verify.output}`
     : "";
-  const review = task.review
-    ? "text" in task.review ? `Review (${task.review.harness}/${task.review.model}):\n${task.review.text}`
-      : "failed" in task.review ? `Review failed: ${task.review.failed}` : `Review skipped: ${task.review.skipped}`
+  const reviewLine = (label: string, value: OrchestrationTask["review"]) => value
+    ? "text" in value ? `${label} (${value.harness}/${value.model}):\n${value.text}`
+      : "failed" in value ? `${label} failed: ${value.failed}` : `${label} skipped: ${value.skipped}`
     : "";
-  return [verify, review].filter(Boolean).join("\n");
+  return [
+    task.pickNote ? `Picked ${task.harness}/${task.model} for ${task.role ?? "this task"}: ${task.pickNote}` : "",
+    verify,
+    reviewLine("Review", task.review),
+    reviewLine("Second review", task.secondReview),
+  ].filter(Boolean).join("\n");
 }

@@ -253,3 +253,32 @@ describe("verify command popover", () => {
     expect(saveOperatorPolicy).not.toHaveBeenCalled();
   });
 });
+
+describe("Models for this project dialog", () => {
+  it("lists the item right after Verify command… and opens the dialog", async () => {
+    await openMenu(CLIENT_APP);
+    const labels = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"], [role="menuitemcheckbox"]',
+      ),
+    ].map((button) => button.getAttribute("aria-label") ?? button.textContent);
+    const verifyIdx = labels.indexOf("Verify command…");
+    expect(verifyIdx).toBeGreaterThan(-1);
+    expect(labels[verifyIdx + 1]).toBe("Models for this project…");
+
+    await act(async () => item("Models for this project…").click());
+    await flush();
+
+    const dialog = document.querySelector("[data-project-models-dialog]");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("Models for this project");
+    expect(dialog?.textContent).toContain(
+      "Client project: only Claude Code and Codex can run here.",
+    );
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(document.querySelector("[data-project-models-dialog]")).toBeNull();
+  });
+});

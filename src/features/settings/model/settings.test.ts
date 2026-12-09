@@ -631,6 +631,7 @@ describe("settings navigation", () => {
       "skills",
       "monos",
       "operator",
+      "models",
       "inbox",
       "archive",
       "worktrees",

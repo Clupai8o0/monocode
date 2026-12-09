@@ -69,6 +69,10 @@ export type OrchestrationTask = {
   title: string;
   harness: HarnessId;
   model: string;
+  /** Slot 8b: the role the lead gave; harness/model came from the role table. */
+  role?: "frontend" | "backend" | "tests";
+  /** Slot 8b: rows skipped when picking, e.g. "Codex skipped: out of quota until 14:00". */
+  pickNote?: string;
   modelSettings?: Record<string, string>;
   prompt: string;
   files: string[];
@@ -92,7 +96,10 @@ export type OrchestrationTask = {
     ms: number;
     at: number;
   } | { skipped: string };
-  review?: { harness: HarnessId; model: string; text: string; at: number }
+  review?: { harness: HarnessId; model: string; text: string; at: number; note?: string }
+    | { skipped: string } | { failed: string };
+  /** Slot 8b: the Second reviewer list's review, when that list is set. */
+  secondReview?: { harness: HarnessId; model: string; text: string; at: number; note?: string }
     | { skipped: string } | { failed: string };
   /** A retained worker can continue safely with this recovery turn. */
   recoveryPrompt?: string;

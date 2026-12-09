@@ -59,6 +59,13 @@ import type { SplitDir } from "../../workspace/model/layout";
 import { consumeOperatorCommand } from "../../sessions/model/operatorCommand";
 import { sessionConversationPage, type SessionReadOptions } from "./sessionConversation";
 import {
+  pickForRole,
+  skippedText,
+  WORKER_ROLES,
+  type WorkerRole,
+} from "../../orchestration/model/modelRoles";
+import { buildRunModelRoles } from "../../orchestration/model/runModelRoles";
+import {
   CARD_FIELDS,
   parseCard,
   type MonoCard,
@@ -134,6 +141,8 @@ export type AgentAppHost = {
    * have changed it); a rejection blocks normal sessions' app access.
    */
   policy?(): Promise<OperatorPolicy>;
+  /** Slot 8b: when every account of a harness is out of quota (see harnessQuotaUntil). */
+  quotaUntil?(harness: HarnessId, cwd: string): number | null | undefined;
   projects?(): Promise<string[]>;
   /**
    * The real path on disk (symlinks resolved, true letter case), or the
@@ -613,6 +622,31 @@ function fileInMonoFolder(
   );
 }
 
+/** Slot 8b: the worker for a builder role in `cwd`, or a clear error. */
+async function pickLaunchRole(
+  host: AgentAppHost,
+  cwd: string,
+  role: WorkerRole,
+): Promise<{ harness: HarnessId; model: string; note?: string }> {
+  const installed = HARNESSES.filter(isHarnessAvailable).map((harness) => ({
+    harness,
+    models: modelsFor(harness).map(({ id }) => ({ id })),
+  }));
+  const roles = buildRunModelRoles(
+    await operatorPolicy(host),
+    cwd,
+    installed,
+    host.quotaUntil ? (harness) => host.quotaUntil!(harness, cwd) : undefined,
+  );
+  const { pick, skipped } = pickForRole(roles.list(role), roles.availability);
+  const note = skipped.map(skippedText).join("; ") || undefined;
+  if (!pick)
+    throw new Error(
+      `No model in the ${role} list can run in ${projectName(cwd)}${note ? ` (${note})` : ""}; change Settings → Models and roles, or pass harness and model`,
+    );
+  return { harness: pick.harness, model: pick.model, ...(note ? { note } : {}) };
+}
+
 async function startLaunch(
   source: Session,
   input: Record<string, unknown>,
@@ -622,7 +656,27 @@ async function startLaunch(
   const prompt = agentPrompt(input.prompt);
   const draft = input.draft ?? false;
   if (typeof draft !== "boolean") throw new Error("draft must be a boolean");
-  const harness = input.harness ?? source.harness;
+  const requestedRole = optionalString(input.role, "role", 16);
+  if (
+    requestedRole !== undefined &&
+    requestedRole !== "lead" &&
+    requestedRole !== "worker" &&
+    !WORKER_ROLES.includes(requestedRole as WorkerRole)
+  ) {
+    throw new Error(
+      `role must be lead or worker, or a builder role: ${WORKER_ROLES.join(", ")}`,
+    );
+  }
+  // Slot 8b: a builder role with no harness and model takes its worker from
+  // Settings → Models and roles, skipping what cannot run here.
+  const rolePick =
+    requestedRole !== undefined &&
+    WORKER_ROLES.includes(requestedRole as WorkerRole) &&
+    input.harness === undefined &&
+    input.model === undefined
+      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole)
+      : undefined;
+  const harness = rolePick?.harness ?? input.harness ?? source.harness;
   if (!HARNESSES.includes(harness as HarnessId))
     throw new Error("Unknown harness; run models.list for available providers");
   const chosenHarness = harness as HarnessId;
@@ -636,7 +690,7 @@ async function startLaunch(
     throw new Error(
       `${projectName(cwd)} is a client project; start a claude or codex session there`,
     );
-  const requestedModel = optionalString(input.model, "model");
+  const requestedModel = rolePick?.model ?? optionalString(input.model, "model");
   const model = requestedModel
     ? modelsFor(chosenHarness).find((entry) => entry.id === requestedModel)
     : resolveModel(
@@ -681,25 +735,25 @@ async function startLaunch(
   if (!RUNTIME_MODES.includes(runtimeMode as Session["runtimeMode"]))
     throw new Error(`runtimeMode must be one of: ${RUNTIME_MODES.join(", ")}`);
   const requestedAccount = optionalString(input.account, "account", 128);
-  const requestedRole = optionalString(input.role, "role", 16);
-  if (
-    requestedRole !== undefined &&
-    requestedRole !== "lead" &&
-    requestedRole !== "worker"
-  ) {
-    throw new Error("role must be lead or worker");
-  }
+  // The account side only knows lead and worker; a builder role is a worker.
+  const accountRole: AccountRole | undefined =
+    requestedRole === "lead" ? "lead" : requestedRole === undefined ? undefined : "worker";
   const accountProvider = supportsProviderAccounts(chosenHarness)
     ? chosenHarness
     : undefined;
-  if (!accountProvider && (requestedAccount !== undefined || requestedRole !== undefined)) {
+  if (
+    !accountProvider &&
+    (requestedAccount !== undefined ||
+      requestedRole === "lead" ||
+      requestedRole === "worker")
+  ) {
     throw new Error(`${chosenHarness} does not support provider accounts`);
   }
   const resolvedAccount = accountProvider
     ? resolveRequestedAccount({
         provider: accountProvider,
         requested: requestedAccount,
-        role: (requestedRole ?? "worker") as AccountRole,
+        role: accountRole ?? "worker",
         sourceAccountId:
           source.harness === accountProvider
             ? (source.providerAccountId ?? selectedProviderAccountId(accountProvider, cwd))
@@ -735,6 +789,8 @@ async function startLaunch(
       : {}),
     ...(startedBy ? { startedBy } : {}),
     ...(brief ? { brief } : {}),
+    ...(requestedRole === "lead" ? { lead: { since: Date.now() } } : {}),
+    ...(rolePick?.note ? { rolePickNote: rolePick.note } : {}),
   };
   return {
     cwd,
@@ -1431,6 +1487,9 @@ export async function handleAgentApp(
         submitted: !launch.draft,
         draft: !!launch.draft,
         ...(launch.sessionPatch?.brief ? { brief: true } : {}),
+        ...(launch.sessionPatch?.rolePickNote
+          ? { note: launch.sessionPatch.rolePickNote }
+          : {}),
         ...(launch.sessionPatch?.startedBy ? { handback: true } : {}),
         ...(notifyMonoId ? { notifyOnComplete: true } : {}),
       };

@@ -3,6 +3,7 @@ import {
   AppWindow,
   Archive,
   BellOff,
+  Bot,
   FolderOpen,
   FolderTree,
   ImagePlus,
@@ -59,6 +60,7 @@ import {
 } from "../../features/projects/model/projectGroups";
 import { useTabGroupLogos } from "../../features/projects/hooks/useTabGroupLogos";
 import { ProjectBackgroundDialog } from "../../features/projects/ui/ProjectBackgroundDialog";
+import { ProjectModelsDialog } from "../../features/projects/ui/ProjectModelsDialog";
 import { RemoveProjectDialog } from "../../features/projects/ui/RemoveProjectDialog";
 import {
   TabGroupMenu,
@@ -214,6 +216,12 @@ function projectMenuExtraItems(
       icon: Terminal,
       disabled: !operator,
     },
+    {
+      id: "operator-models",
+      label: "Models for this project…",
+      icon: Bot,
+      disabled: !operator,
+    },
   );
   if (canRemove) {
     items.push(
@@ -268,6 +276,10 @@ export function useProjectMenu({
   const [verifyMenu, setVerifyMenu] = useState<
     (Point & { path: string }) | null
   >(null);
+  const [modelsProject, setModelsProject] = useState<{
+    path: string;
+    name: string;
+  } | null>(null);
   const [menuError, setMenuError] = useState<string | null>(null);
   const operatorPolicy = useOperatorPolicy();
   const [externalEditors, setExternalEditors] = useState<
@@ -398,6 +410,7 @@ export function useProjectMenu({
     close();
     setRemoving(null);
     setBackgroundProject(null);
+    setModelsProject(null);
   };
 
   const groupLabels = projectMenu ? loadTabGroupLabels() : {};
@@ -471,6 +484,12 @@ export function useProjectMenu({
     } else if (action === "operator-verify") {
       if (!operatorPolicy.policy) return false;
       setVerifyMenu({ x: projectMenu.x, y: projectMenu.y, path });
+    } else if (action === "operator-models") {
+      if (!operatorPolicy.policy) return false;
+      setModelsProject({
+        path,
+        name: resolveTabGroupLabel(key, groupLabels, basename(path)),
+      });
     } else if (action === "notifications-settings") {
       onOpenNotificationSettings?.(path);
     } else if (action === "pin" || action === "unpin") {
@@ -731,6 +750,17 @@ export function useProjectMenu({
           }}
         />
       ) : null}
+      {modelsProject && operatorPolicy.policy ? (
+        <ProjectModelsDialog
+          path={modelsProject.path}
+          name={modelsProject.name}
+          policy={operatorPolicy.policy}
+          onClose={() => {
+            setModelsProject(null);
+            restoreFocus();
+          }}
+        />
+      ) : null}
     </>
   );
 
@@ -748,7 +778,8 @@ export function useProjectMenu({
       notificationMenu != null ||
       verifyMenu != null ||
       removing != null ||
-      backgroundProject != null,
+      backgroundProject != null ||
+      modelsProject != null,
     element,
   };
 }

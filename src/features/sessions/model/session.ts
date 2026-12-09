@@ -559,6 +559,10 @@ export type Session = {
   startedBy?: string;
   /** Slot 6b: the brief this session was started with. */
   brief?: import("./sessionHandback").SessionBrief;
+  /** Slot 8b: lead tracking, set once started as a lead or after starting a worker. */
+  lead?: import("./leadNudge").LeadState;
+  /** Slot 8b: models skipped when Settings → Models and roles picked this session's. */
+  rolePickNote?: string;
   /** Slot 6: why Auto picked this chat's account, for the account chip. */
   accountPick?: { chip: string; reason: string };
   /**

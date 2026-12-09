@@ -1,3 +1,4 @@
+import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
 import { isMonoSession } from "../../monos/model/mono";
 import { sanitizeMonoSpawnedSessions } from "../../monos/model/monoSpawnedSessions";
@@ -154,6 +155,8 @@ type WorktreeMeta = {
   accountPick?: { chip: string; reason: string };
   startedBy?: string;
   brief?: SessionBrief;
+  lead?: LeadState;
+  rolePickNote?: string;
 };
 
 function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
@@ -170,6 +173,8 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
       ? { startedBy: session.startedBy }
       : {}),
     ...(session.brief ? { brief: session.brief } : {}),
+    ...(session.lead ? { lead: session.lead } : {}),
+    ...(session.rolePickNote ? { rolePickNote: session.rolePickNote } : {}),
   };
   return Object.keys(meta).length ? { worktreeMeta: meta } : {};
 }
@@ -204,6 +209,8 @@ function sanitizeHandoffMeta(
   | "accountPick"
   | "startedBy"
   | "brief"
+  | "lead"
+  | "rolePickNote"
 > {
   if (!meta) return {};
   const to = sanitizeHandedOffLink(meta.handedOffTo);
@@ -216,6 +223,10 @@ function sanitizeHandoffMeta(
       ? { startedBy: meta.startedBy }
       : {}),
     ...(brief ? { brief } : {}),
+    ...(restoreLeadState(meta.lead) ? { lead: restoreLeadState(meta.lead) } : {}),
+    ...(typeof meta.rolePickNote === "string" && meta.rolePickNote
+      ? { rolePickNote: meta.rolePickNote.slice(0, 500) }
+      : {}),
     ...(to ? { handedOffTo: to } : {}),
     ...(from ? { handedOffFrom: from } : {}),
     ...(typeof dismissed === "number" && Number.isFinite(dismissed)

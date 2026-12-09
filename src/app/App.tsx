@@ -43,6 +43,7 @@ import {
   type AppSessionPlacement,
 } from "../features/agent-app/model/agentApp";
 import {
+  EMPTY_OPERATOR_POLICY,
   operatorProject,
   operatorVerifyCommand,
   operatorReach,
@@ -94,6 +95,10 @@ import {
   type OrchestrationProposal,
 } from "../features/orchestration/model/orchestrationPlan";
 import { discoverOrchestrationSettings } from "../features/orchestration/model/orchestrationCatalog";
+import {
+  windowModelRoles,
+  windowRolePicker,
+} from "../features/orchestration/model/modelAvailability";
 import {
   attachOrchestrationWorkers,
   consolidateOrchestrationTabs,
@@ -413,10 +418,21 @@ import {
   type HandbackMeta,
 } from "../features/sessions/model/sessionHandback";
 import { requestOutgoingHandoff } from "../features/sessions/model/handoffTurn";
+import {
+  leadAfterHandoff,
+  leadSummaryLine,
+  NO_REASON,
+  nudgeText,
+  readReason,
+  selfWrittenLines,
+  shouldNudge,
+} from "../features/sessions/model/leadNudge";
+import { listSessionTurns } from "../features/sessions/model/turnHistory";
 import { powerTimer } from "../features/power/model/powerTimers";
 import {
   autoAccountPick,
   cachedAccountPlan,
+  harnessQuotaUntil,
   primeAccountCandidates,
 } from "../features/providers/model/autoAccount";
 import { planShortName } from "../features/providers/model/accountPick";
@@ -9036,6 +9052,11 @@ function Workspace({
           }
           acceptEditedResend();
           if (proposalDraft && !providerFailureSeen) {
+            // Slot 8b: tasks labelled with a role get their worker from the table.
+            const rolePolicy = await loadOperatorPolicy({ fresh: true }).catch(
+              () => EMPTY_OPERATOR_POLICY,
+            );
+            const pickRole = windowRolePicker(rolePolicy, proposalDraft.cwd);
             completedProposal = await completeOrRepairOrchestrationProposal(
               proposalDraft,
               nativeProposalText || proposalText,
@@ -9053,6 +9074,7 @@ function Workspace({
               () =>
                 turnGen.current.get(sessionId) === gen &&
                 !isProviderFailureText(nativeProposalText || proposalText),
+              pickRole,
             );
           }
           if (turnGen.current.get(sessionId) !== gen) return;
@@ -9184,6 +9206,8 @@ function Workspace({
             )
               void announceSessionFinished(finished, visible);
             if (finished?.startedBy) postHandbackRef.current(sessionId);
+            if (finished?.lead)
+              void checkLeadNudgeRef.current(sessionId).catch(console.error);
           }, 0);
           notifyReviewChanged(sessionId);
           notifyGitChanged();
@@ -9429,6 +9453,10 @@ function Workspace({
       ended?: Session,
     ) => void
   >(() => undefined);
+  const markLeadHandoffRef = useRef<(leadId: string) => void>(() => undefined);
+  const checkLeadNudgeRef = useRef<(leadId: string) => Promise<void>>(
+    async () => undefined,
+  );
   const handbackWrites = useRef(new Map<string, Promise<void>>());
   const handedBack = useRef(new Set<string>());
   const decideMonoBlockRef = useRef<
@@ -9544,6 +9572,78 @@ function Workspace({
     });
   };
   postHandbackRef.current = postHandback;
+  // Slot 8b: lead tracking. A hand-off resets the count of lines the lead
+  // wrote itself; a turn that ends past 150 lines gets one nudge, and the
+  // lead's answer ("Reason: ...") goes in its summary.
+  const updateLead = (leadId: string, change: (session: Session) => Session) => {
+    const current = sessionsRef.current.find((s) => s.id === leadId);
+    if (!current) return;
+    const next = change(current);
+    if (next === current) return;
+    sessionsRef.current = sessionsRef.current.map((s) =>
+      s.id === leadId ? next : s,
+    );
+    setSessions(sessionsRef.current);
+    persistSession(next);
+  };
+  markLeadHandoffRef.current = (leadId: string) =>
+    updateLead(leadId, (session) => ({
+      ...session,
+      lead: leadAfterHandoff(session.lead, Date.now()),
+    }));
+  checkLeadNudgeRef.current = async (leadId: string) => {
+    const lead = sessionsRef.current.find((s) => s.id === leadId);
+    const state = lead?.lead;
+    if (!lead || !state || lead.busy) return;
+    if (
+      state.nudgedAt != null &&
+      !state.reason &&
+      state.nudgedAt >= (state.handoffAt ?? state.since)
+    ) {
+      // This turn answered the nudge.
+      let reply = "";
+      for (let i = lead.blocks.length - 1; i >= 0; i--) {
+        if (lead.blocks[i].role === "user") break;
+        if (lead.blocks[i].role === "assistant") {
+          reply = lead.blocks[i].text;
+          break;
+        }
+      }
+      const answered = { ...state, reason: readReason(reply) ?? NO_REASON };
+      const line = leadSummaryLine(answered);
+      updateLead(leadId, (session) => ({
+        ...session,
+        lead: answered,
+        blocks: line
+          ? [
+              ...session.blocks,
+              {
+                id: crypto.randomUUID(),
+                role: "system",
+                text: line,
+              } as Block,
+            ]
+          : session.blocks,
+      }));
+      return;
+    }
+    await flushSessionCheckpoint(leadId).catch(() => undefined);
+    const turns = await listSessionTurns(leadId).catch(() => []);
+    const now = sessionsRef.current.find((s) => s.id === leadId);
+    if (!now?.lead || now.busy) return;
+    const lines = selfWrittenLines(turns, now.lead);
+    if (!shouldNudge(now.lead, lines)) return;
+    updateLead(leadId, (session) => ({
+      ...session,
+      lead: {
+        ...session.lead!,
+        nudgedAt: Date.now(),
+        nudgeLines: lines,
+        reason: undefined,
+      },
+    }));
+    submitSessionRef.current(leadId, nudgeText(lines));
+  };
   const decideMonoBlock = (
     monoId: string,
     blockId: string,
@@ -12356,6 +12456,12 @@ function Workspace({
           harness,
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),
+      // Slot 8b: Settings → Models and roles, read fresh for each pick.
+      modelRoles: async (run) =>
+        windowModelRoles(
+          await loadOperatorPolicy({ fresh: true }),
+          orchestrationProjectCwd(run),
+        ),
       // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
       verifyCommand: async (run) =>
         operatorVerifyCommand(
@@ -12930,6 +13036,7 @@ function Workspace({
           payload.input,
           {
             policy: policyNow,
+            quotaUntil: (harness, cwd) => harnessQuotaUntil(harness, Date.now(), cwd),
             projects: async () => knownProjects(),
             canonical: canonicalPath,
             start: async (launch, id, placement, notifyMonoId) => {
@@ -12999,6 +13106,8 @@ function Workspace({
                 );
                 rememberLaunch();
                 onSettled?.accept();
+                if (launch.sessionPatch?.startedBy)
+                  markLeadHandoffRef.current(launch.sessionPatch.startedBy);
               } catch (error) {
                 onSettled?.discard();
                 throw error;

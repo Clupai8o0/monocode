@@ -15,10 +15,14 @@ import {
   defaultModelRoleTable,
   effectiveRoleList,
   pickForRole,
+  skippedText,
   type ModelAvailability,
   type ModelRole,
   type RolePick,
 } from "./modelRoles";
+import type { RolePicker } from "./orchestrationPlan";
+import type { RunModelRoles } from "./orchestration";
+import { buildRunModelRoles } from "./runModelRoles";
 
 export function installedModelChoices(): ModelAvailability["installed"] {
   return HARNESSES.filter(isHarnessAvailable).map((harness) => ({
@@ -55,4 +59,36 @@ export function windowPickForRole(
     defaultModelRoleTable(availability.installed),
   );
   return pickForRole(list, availability, options);
+}
+
+/** Slot 8b: fills a proposal's task from the role table, inside its catalog. */
+export function windowRolePicker(policy: OperatorPolicy, cwd: string): RolePicker {
+  return (role, catalog) => {
+    const availability = windowModelAvailability(policy, cwd);
+    const installed = availability.installed
+      .map(({ harness, models }) => ({
+        harness,
+        models: models.filter(({ id }) =>
+          catalog.some((choice) => choice.harness === harness && choice.model === id),
+        ),
+      }))
+      .filter(({ models }) => models.length > 0);
+    const { global, project } = operatorModelRoles(policy, cwd);
+    const list = effectiveRoleList(role, global, project, defaultModelRoleTable(installed));
+    const { pick, skipped } = pickForRole(list, { ...availability, installed });
+    const note = skipped.map(skippedText).join("; ") || undefined;
+    if (!pick)
+      return {
+        error: `no model in the ${role} list can run here${note ? ` (${note})` : ""}; change Settings → Models and roles or pick a harness and model`,
+      };
+    return { harness: pick.harness, model: pick.model, ...(note ? { note } : {}) };
+  };
+}
+
+/** Slot 8b: a run's role lists for the Orchestrator (window host). */
+export function windowModelRoles(policy: OperatorPolicy, cwd: string): RunModelRoles {
+  const now = Date.now();
+  return buildRunModelRoles(policy, cwd, installedModelChoices(), (harness) =>
+    harnessQuotaUntil(harness, now, cwd),
+  );
 }

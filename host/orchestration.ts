@@ -17,6 +17,7 @@ import { handleEngineApp } from "./agent-app";
 import { accountEnv } from "./accounts";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
+import { buildRunModelRoles } from "../src/features/orchestration/model/runModelRoles";
 
 // A path that cannot be resolved is compared as written, like the window does.
 function canonicalPath(path: string): string {
@@ -49,6 +50,10 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   sessions() { return this.engine.sessions().map((value) => value.session); }
   choices() { return this.control.choices(); }
   loadChoices() { return this.control.loadCatalog(); }
+  /** Slot 8b: the same table the window reads; the engine keeps no usage bars, so no quota skips here. */
+  modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0]) {
+    return buildRunModelRoles(this.control.policy.read(), orchestrationProjectCwd(run), this.control.choices());
+  }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     // Same rule order as the window and Rust; a symlinked rule applies at the real path.
     return operatorVerifyCommand(this.control.policy.read(), orchestrationProjectCwd(run), canonicalPath);

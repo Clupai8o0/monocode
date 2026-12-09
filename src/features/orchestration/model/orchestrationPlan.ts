@@ -1,5 +1,6 @@
 import { HARNESSES, type Block, type HarnessId, type Session } from "../../sessions/model/session";
 import { isEqualOrInside, pathKey } from "../../../shared/lib/paths";
+import { WORKER_ROLES, type WorkerRole } from "./modelRoles";
 
 export type OrchestrationChoice = {
   harness: HarnessId;
@@ -16,10 +17,20 @@ export type ProposedTask = {
   prompt: string;
   harness: HarnessId;
   model: string;
+  /** Slot 8b: the lead's label; MonoCode filled harness/model from the role table. */
+  role?: WorkerRole;
+  /** Slot 8b: rows skipped when filling, e.g. "Codex skipped: out of quota until 14:00". */
+  pickNote?: string;
   modelSettings?: Record<string, string>;
   files: string[];
   dependsOn: string[];
 };
+
+/** Slot 8b: fills a task's worker from Settings → Models and roles. */
+export type RolePicker = (
+  role: WorkerRole,
+  catalog: readonly OrchestrationChoice[],
+) => { harness: HarnessId; model: string; note?: string } | { error: string };
 export type OrchestrationProposal = {
   version: 1;
   leadId: string;
@@ -159,12 +170,31 @@ export function validateProposedTasks(
   value: unknown,
   settings: OrchestrationSettings,
   cwd?: string,
+  pickRole?: RolePicker,
 ): ProposedTask[] {
   if (!Array.isArray(value) || !value.length || value.length > 40)
     throw new Error("Provide 1 to 40 assignments");
   const tasks = value.map((value, index) => {
-    const task = record(value);
+    const task = { ...record(value) };
     const label = `assignment ${index + 1}${typeof task.id === "string" ? ` (${task.id})` : ""}`;
+    let role: WorkerRole | undefined;
+    if (task.role != null && task.role !== "") {
+      role = required(task.role, `a role for ${label}`, 16) as WorkerRole;
+      if (!WORKER_ROLES.includes(role))
+        throw new Error(`The role for ${label} must be one of: ${WORKER_ROLES.join(", ")}`);
+    }
+    let pickNote: string | undefined;
+    const noModel = task.model == null || task.model === "";
+    if (role && pickRole && noModel && (task.harness == null || task.harness === "")) {
+      const picked = pickRole(role, settings.choices);
+      if ("error" in picked) throw new Error(`${label}: ${picked.error}`);
+      task.harness = picked.harness;
+      task.model = picked.model;
+      pickNote = picked.note;
+    } else if (typeof task.pickNote === "string" && role) {
+      // A stored card keeps the note it was filled with.
+      pickNote = task.pickNote.slice(0, 500) || undefined;
+    }
     const model = required(task.model, `a model for ${label}`, 256);
     // Models already identify their harness in our catalog. Recover an omitted
     // redundant field without another model call, but never override a choice.
@@ -206,6 +236,8 @@ export function validateProposedTasks(
       prompt: required(task.prompt, "task instructions"),
       harness,
       model,
+      ...(role ? { role } : {}),
+      ...(pickNote ? { pickNote } : {}),
       ...(task.modelSettings === undefined
         ? {}
         : {
@@ -247,7 +279,8 @@ export function orchestrationPlanningPrompt(
     'Use only exact harness/model pairs from the catalog. Give each task self-contained instructions and project-relative write scopes; directories own their descendants. Parallelize independent work with disjoint files. Serialize shared-file edits with dependencies and avoid concurrent repository-wide commands. Assign project-wide generation or final combined validation to a task with files ["."]. Workers must not commit, push, switch branches, or write outside the selected checkout. If the user requested Git or cross-checkout finalization, do not create a worker for it: the lead performs only those explicitly authorized final operations after every worker is reviewed, integrated, and the orchestration run is finished. All workers use app-managed isolated checkouts; do not ask them to create or switch worktrees.',
     `The exact checkout root is ${JSON.stringify(cwd)}. Every files entry must be "." or a path relative to this root. For example, a discovered absolute path beneath this root must be returned without the root prefix. Never use an absolute path or '..'.`,
     "Return your final proposal as one JSON object inside <monocode_proposal>...</monocode_proposal>. The app renders it as an editable card, so do not ask for approval in prose. No Markdown inside the JSON fields. Tasks may reference any task ID; the graph must be acyclic.",
-    'Schema: {"title":"Short project title","summary":"What you will do and how the work fits together","tasks":[{"id":"task-1","title":"Short task title","prompt":"Self-contained instructions, constraints and checks","harness":"exact harness ID","model":"exact model ID","files":["src/feature"],"dependsOn":[]}]}',
+    'Label every task with a role: "frontend" (components, pages, styling), "backend" (APIs, data, services, scripts) or "tests" (tests, bulk edits, migrations). Leave harness and model out and MonoCode fills them from the user\'s Settings → Models and roles; set them only when a task truly needs one specific model.',
+    'Schema: {"title":"Short project title","summary":"What you will do and how the work fits together","tasks":[{"id":"task-1","title":"Short task title","prompt":"Self-contained instructions, constraints and checks","role":"frontend | backend | tests","files":["src/feature"],"dependsOn":[]}]}',
     `Parallel worker limit: ${settings.maxWorkers}`,
     `<available_models>\n${JSON.stringify(settings.choices)}\n</available_models>`,
     `<user_request>\n${request}\n</user_request>`,
@@ -258,6 +291,7 @@ export function completeOrchestrationProposal(
   draft: OrchestrationProposal,
   response: string,
   error?: string,
+  pickRole?: RolePicker,
 ): OrchestrationProposal {
   try {
     if (error) throw new Error(error);
@@ -275,6 +309,7 @@ export function completeOrchestrationProposal(
         input.tasks,
         draft.settings,
         draft.checkoutCwd ?? draft.cwd,
+        pickRole,
       ),
       status: "ready",
       error: undefined,
@@ -301,7 +336,7 @@ export function orchestrationRepairPrompt(
       proposal.settings,
       proposal.checkoutCwd ?? proposal.cwd,
     ),
-    "Correct the previous proposal using the validation error below. Reuse your investigation and task breakdown; do not inspect the project again or run tools. Return only the corrected <monocode_proposal> JSON. Include an exact harness and model on every task. Do not execute any assignments.",
+    "Correct the previous proposal using the validation error below. Reuse your investigation and task breakdown; do not inspect the project again or run tools. Return only the corrected <monocode_proposal> JSON. Give every task a role, or an exact harness and model. Do not execute any assignments.",
     `Validation error: ${proposal.error ?? "The previous proposal was invalid"}`,
     `<previous_response>\n${proposal.response?.slice(-60_000) ?? ""}\n</previous_response>`,
   ].join("\n\n");
@@ -313,11 +348,12 @@ export async function completeOrRepairOrchestrationProposal(
   response: string,
   repair: (prompt: string) => Promise<string>,
   canRepair: () => boolean,
+  pickRole?: RolePicker,
 ): Promise<OrchestrationProposal> {
-  const first = completeOrchestrationProposal(draft, response);
+  const first = completeOrchestrationProposal(draft, response, undefined, pickRole);
   if (first.status !== "invalid" || !canRepair()) return first;
   const corrected = await repair(orchestrationRepairPrompt(first));
-  return completeOrchestrationProposal(draft, corrected);
+  return completeOrchestrationProposal(draft, corrected, undefined, pickRole);
 }
 
 export function proposalMarkdown(proposal: OrchestrationProposal): string {
@@ -326,7 +362,7 @@ export function proposalMarkdown(proposal: OrchestrationProposal): string {
     proposal.summary,
     ...proposal.tasks.map(
       (task) =>
-        `## ${task.title}\n${task.harness} · ${proposal.settings.choices.find((choice) => choice.harness === task.harness && choice.model === task.model)?.name ?? task.model}\n${task.prompt}\nFiles: ${task.files.join(", ")}\nDepends on: ${task.dependsOn.join(", ") || "None"}`,
+        `## ${task.title}\n${task.role ? `${task.role} · ` : ""}${task.harness} · ${proposal.settings.choices.find((choice) => choice.harness === task.harness && choice.model === task.model)?.name ?? task.model}${task.pickNote ? `\n${task.pickNote}` : ""}\n${task.prompt}\nFiles: ${task.files.join(", ")}\nDepends on: ${task.dependsOn.join(", ") || "None"}`,
     ),
   ].join("\n\n");
 }
