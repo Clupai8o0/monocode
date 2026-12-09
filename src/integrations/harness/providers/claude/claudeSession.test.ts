@@ -14,6 +14,14 @@ import {
   TurnNotReadyError,
 } from "./claudeSession.testkit";
 
+it.each([false, true])("passes automatic effort eligibility at spawn (ephemeral: %s)", async (ephemeral) => {
+  const turn = claude.sendClaudeTurn({ ...input({ ephemeral }), text: "hello" });
+  await flush();
+  result();
+  await turn;
+  expect(wire.effortAutos).toEqual([!ephemeral]);
+});
+
 it("settles at result with jobs alive, then routes the wake turn to the watcher", async () => {
   claude.watchClaudeSession("s", watcher);
   const { turn } = await start();

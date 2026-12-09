@@ -67,6 +67,14 @@ describe("isCurrentChildExit", () => {
 });
 
 describe("child bridge", () => {
+  it.each([true, false, undefined])("passes effort auto only when enabled (%s)", async (effortAuto) => {
+    const child = await loadChild();
+    mocks.invoke.mockResolvedValue(42);
+    await child.spawnChild("session", "claude", [], "/tmp", undefined, "claude", undefined, undefined, effortAuto);
+    const args = mocks.invoke.mock.calls[0][1];
+    expect(args.effortAuto).toBe(effortAuto ? true : undefined);
+  });
+
   it("reports spawn failure before rethrowing the original value", async () => {
     const child = await loadChild();
     const failure = { code: "ENOENT" };

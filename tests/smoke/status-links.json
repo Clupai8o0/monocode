@@ -1,0 +1,62 @@
+{
+  "name": "status-links",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Made https://claude.ai/code/artifact/abc123XYZ and https://claude.ai/artifact/def456uvw\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-status-strip] [data-artifact-link=\"https://claude.ai/code/artifact/abc123XYZ\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-status-strip] [data-artifact-link=\"https://claude.ai/artifact/def456uvw\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-two-artifact-chips"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

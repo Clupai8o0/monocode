@@ -60,6 +60,7 @@ mod session_store;
 mod skills;
 mod smoke;
 pub mod ssh_askpass;
+mod statusline;
 mod tool_detail;
 #[cfg(target_os = "macos")]
 mod trackpad_zoom;
@@ -564,6 +565,7 @@ pub fn run() {
             harness::harness_resolve_antigravity,
             harness::harness_free_port,
             harness::harness_spawn,
+            statusline::statusline_run,
             codex_mono_store::codex_mono_store_prepare,
             codex_mono_store::codex_mono_store_copy,
             codex_mono_store::codex_mono_store_restore_agent_state,

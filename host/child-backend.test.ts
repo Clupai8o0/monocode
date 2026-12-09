@@ -9,6 +9,27 @@ import { HostChildBackend } from "./child-backend";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
+it.each([true, false, undefined, "true"])("sets effort auto only for an explicit true flag (%s)", async (effortAuto) => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-child-effort-"));
+  const file = join(directory, "environment.cjs");
+  writeFileSync(file, 'console.log(JSON.stringify(Object.entries(process.env).filter(([key]) => key.toUpperCase() === "MONOCODE_EFFORT_AUTO"))); setInterval(() => {}, 1000);');
+  const backend = new HostChildBackend({}, directory, () => ({ MONOCODE_EFFORT_AUTO: "session-inherited", Monocode_Effort_Auto: "mixed-case-inherited" }));
+  const lines: string[] = [];
+  const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  vi.stubEnv("MONOCODE_EFFORT_AUTO", "parent-inherited");
+  try {
+    await backend.invoke("harness_spawn", { sessionId: "effort", command: file, args: [], cwd: directory, effortAuto });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(JSON.parse(lines[0])).toEqual(effortAuto === true ? [["MONOCODE_EFFORT_AUTO", "1"]] : []);
+    expect(process.env.MONOCODE_EFFORT_AUTO).toBe("parent-inherited");
+  } finally {
+    vi.unstubAllEnvs();
+    unlisten();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it.each(["claude", "codex"] as const)("spawns %s using its named login and removes inherited credentials", async (provider) => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-child-account-"));
   const file = join(directory, "environment.cjs");

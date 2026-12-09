@@ -1,0 +1,101 @@
+{
+  "name": "session-refs",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "alpha-session-check"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: alpha-session-check",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Ask alpha-session-check about it\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[data-session-ref=\"alpha-session-check\"]:not([inert] *)",
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-name-is-a-link"
+    },
+    {
+      "do": "measure",
+      "name": "ref-click-to-session",
+      "action": {
+        "do": "click",
+        "selector": "button[data-session-ref=\"alpha-session-check\"]:not([inert] *)"
+      },
+      "text": "You said: alpha-session-check",
+      "timeout": 3000,
+      "in": "[data-transcript-content]:not([inert] *)"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-opened-that-session"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

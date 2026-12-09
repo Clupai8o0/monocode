@@ -1,5 +1,6 @@
 import type {
   MeasureActionStep,
+  PasteStep,
   ScreenTarget,
   SmokeScript,
   SmokeStep,
@@ -12,6 +13,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "expectNot",
   "click",
   "type",
+  "paste",
   "press",
   "lowPower",
   "file",
@@ -31,6 +33,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
 const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
   "click",
   "type",
+  "paste",
   "press",
   "lowPower",
   "write",
@@ -103,7 +106,12 @@ function parseScreenTarget(
     if (record.text !== undefined || record.in !== undefined) {
       throw new Error(`step ${index}: use text (with optional in) or selector`);
     }
-    return { selector: requireString(record.selector, "selector", index) };
+    const selector = requireString(record.selector, "selector", index);
+    const value = optionalString(record.value, "value", index);
+    return value === undefined ? { selector } : { selector, value };
+  }
+  if (record.value !== undefined) {
+    throw new Error(`step ${index}: value needs a selector`);
   }
   const text = requireString(record.text, "text", index);
   const within = optionalString(record.in, "in", index);
@@ -197,6 +205,29 @@ function parseWriteStep(
   };
 }
 
+function parsePasteStep(
+  record: Record<string, unknown>,
+  index: number,
+): PasteStep {
+  if (typeof record.text !== "string") {
+    return fail(index, "text must be a string");
+  }
+  if (
+    record.repeat !== undefined &&
+    (typeof record.repeat !== "number" ||
+      !Number.isInteger(record.repeat) ||
+      record.repeat < 0)
+  ) {
+    return fail(index, "repeat must be a non-negative whole number");
+  }
+  return {
+    do: "paste",
+    text: record.text,
+    repeat: record.repeat as number | undefined,
+    selector: optionalString(record.selector, "selector", index),
+  };
+}
+
 function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`step ${index}: measure action must be an object`);
@@ -210,12 +241,14 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
     throw new Error(`step ${index}: measure action cannot be ${kind}`);
   }
   if (!MEASURE_ACTION_KINDS.has(kind as MeasureActionStep["do"])) {
-    throw new Error(`step ${index}: measure action must be click, type, press, lowPower, or write`);
+    throw new Error(`step ${index}: measure action must be click, type, paste, press, lowPower, or write`);
   }
 
   switch (kind) {
     case "click":
       return parseClickStep(record, index, "measure action click");
+    case "paste":
+      return parsePasteStep(record, index);
     case "type":
       return {
         do: "type",
@@ -239,7 +272,7 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
     case "write":
       return parseWriteStep(record, index);
     default:
-      throw new Error(`step ${index}: measure action must be click, type, press, lowPower, or write`);
+      throw new Error(`step ${index}: measure action must be click, type, paste, press, lowPower, or write`);
   }
 }
 
@@ -268,6 +301,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       };
     case "click":
       return parseClickStep(record, index, "click");
+    case "paste":
+      return parsePasteStep(record, index);
     case "type":
       return {
         do: "type",

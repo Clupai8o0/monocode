@@ -37,6 +37,7 @@ export const CODEX_USAGE = {
 
 const names = new Set([
   "reply",
+  "say",
   "long",
   "tool",
   "edit",
@@ -124,7 +125,7 @@ function parseScenario(text) {
       }
       return [
         word.slice(0, at),
-        word.slice(at + 1).replace(/^(["'])(.*)\1$/, "$2"),
+        word.slice(at + 1).replace(/^(["'])(.*)\1$/s, "$2"),
       ];
     }),
   );
@@ -495,6 +496,10 @@ export async function play(scenario, driver) {
   }
   if (name === "limit") {
     return "limit";
+  }
+  if (name === "say") {
+    await driver.say(scenario.text);
+    return "completed";
   }
   if (name === "crash") {
     await driver.say("Before crash.\n", 0.1);

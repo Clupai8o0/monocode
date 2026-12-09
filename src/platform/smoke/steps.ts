@@ -117,14 +117,22 @@ function shown(target: ScreenTarget, after?: MessageFloor): boolean {
   if (target.message !== undefined) {
     return messageShown(target.message, after);
   }
-  return target.selector !== undefined
-    ? findBySelector(target.selector) !== null
-    : textShown(target.text, target.in);
+  if (target.selector !== undefined) {
+    const found = findBySelector(target.selector);
+    if (!found || target.value === undefined) return found !== null;
+    const value = (found as Partial<HTMLInputElement>).value;
+    return typeof value === "string" && value.includes(target.value);
+  }
+  return textShown(target.text, target.in);
 }
 
 function describeTarget(target: ScreenTarget): string {
   if (target.message !== undefined) return `message ${target.message}`;
-  if (target.selector !== undefined) return `selector ${target.selector}`;
+  if (target.selector !== undefined) {
+    return target.value === undefined
+      ? `selector ${target.selector}`
+      : `selector ${target.selector} with value ${JSON.stringify(target.value)}`;
+  }
   return target.in ? `${target.text} (in ${target.in})` : target.text;
 }
 
@@ -248,6 +256,37 @@ export async function runSmokeStep(
           };
         }
         typeInto(target, step.text);
+        return { ok: true, ms: ctx.now() - started };
+      }
+      case "paste": {
+        const target = step.selector
+          ? resolveStepTarget({ selector: step.selector })
+          : document.querySelector("textarea");
+        if (!target) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: "paste target not found",
+          };
+        }
+        const value = step.text.repeat(step.repeat ?? 1);
+        if (target instanceof HTMLElement) {
+          target.focus();
+        }
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", value);
+        const paste = new ClipboardEvent("paste", {
+          clipboardData,
+          bubbles: true,
+          cancelable: true,
+        });
+        if (target.dispatchEvent(paste)) {
+          const existing =
+            target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+              ? target.value
+              : "";
+          typeInto(target, existing + value);
+        }
         return { ok: true, ms: ctx.now() - started };
       }
       case "press": {

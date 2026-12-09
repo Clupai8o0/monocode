@@ -10,6 +10,7 @@ const wire = vi.hoisted(() => ({
   exit: (_code?: number | null) => undefined as void,
   sent: [] as Record<string, any>[],
   spawns: [] as string[][],
+  effortAutos: [] as (boolean | undefined)[],
   transfers: [] as unknown[][],
   ack: true,
   rejectUser: false,
@@ -22,8 +23,19 @@ vi.mock("../../core/child", () => ({
   },
   unwatchChild: vi.fn(),
   killChild: vi.fn(async () => undefined),
-  spawnChild: async (_id: string, _path: string, args: string[]) => {
+  spawnChild: async (
+    _id: string,
+    _path: string,
+    args: string[],
+    _cwd: string,
+    _account: unknown,
+    _provider: unknown,
+    _store: unknown,
+    _askEdits: unknown,
+    effortAuto?: boolean,
+  ) => {
     wire.spawns.push(args);
+    wire.effortAutos.push(effortAuto);
   },
   transferProviderSession: async (...args: unknown[]) => {
     wire.transfers.push(args);
@@ -97,6 +109,7 @@ beforeEach(() => {
   claude.__claudeTestReset();
   wire.sent.length = 0;
   wire.spawns.length = 0;
+  wire.effortAutos.length = 0;
   wire.transfers.length = 0;
   wire.ack = true;
   wire.rejectUser = false;

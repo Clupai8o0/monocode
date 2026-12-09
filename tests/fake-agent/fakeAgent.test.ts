@@ -73,6 +73,19 @@ it("Codex late emits text for the completed turn after its terminal frame", asyn
 });
 
 describe.each<Provider>(["claude", "codex"])("fake %s", (provider) => {
+  it.each([
+    "Effort: low now, high needed (big)",
+    "- [ ] Alpha\\n- [ ] Beta with `code`, [link](https://example.com) and ]",
+    "line one\nline two",
+    "",
+  ])("says exactly the requested text: %s", async (text) => {
+    const a = await launch(provider);
+    await a.start(`[[fake:say text="${text}"]]`);
+    await a.wait(() => a.ends().length === 1);
+    expect(a.text()).toBe(text.replace(/\\n/g, "\n"));
+    expect(a.ends()[0].status).toBe("completed");
+  });
+
   it("streams a Markdown reply with model, effort and cached token usage", async () => {
     const a = await launch(provider);
     await a.start("hello");

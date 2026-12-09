@@ -1,0 +1,103 @@
+{
+  "name": "task-picks",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:say text=\"Pick:\\n\\n- [ ] Alpha option\\n- [ ] Beta option\\n- [ ] Gamma option\"]]"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input.task-pick[aria-label=\"Alpha option\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "measure",
+      "name": "tick-to-composer",
+      "action": {
+        "do": "click",
+        "selector": "input.task-pick[aria-label=\"Alpha option\"]"
+      },
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "Alpha option",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "input.task-pick[aria-label=\"Gamma option\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "Alpha option\nGamma option",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-two-ticked"
+    },
+    {
+      "do": "click",
+      "selector": "input.task-pick[aria-label=\"Alpha option\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "Gamma option",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "Alpha option",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-one-unticked"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

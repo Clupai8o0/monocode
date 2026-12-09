@@ -14,6 +14,7 @@ export type SmokeScript = {
 export type MeasureActionStep =
   | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
+  | PasteStep
   | { do: "press"; key: string; selector?: string }
   /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
   | { do: "lowPower"; on: boolean }
@@ -30,6 +31,13 @@ export type WriteFileStep = {
   delete?: boolean;
 };
 
+export type PasteStep = {
+  do: "paste";
+  text: string;
+  repeat?: number;
+  selector?: string;
+};
+
 /**
  * What a waiting step looks for: visible text (optionally only inside
  * elements matching `in`), a visible element matching `selector`, or a
@@ -37,7 +45,14 @@ export type WriteFileStep = {
  */
 export type ScreenTarget =
   | { text: string; in?: string; selector?: undefined; message?: undefined }
-  | { selector: string; text?: undefined; in?: undefined; message?: undefined }
+  | {
+      selector: string;
+      /** Also require the element's form value to contain this. */
+      value?: string;
+      text?: undefined;
+      in?: undefined;
+      message?: undefined;
+    }
   | { message: string; text?: undefined; in?: undefined; selector?: undefined };
 
 export type SmokeStep =
@@ -46,6 +61,7 @@ export type SmokeStep =
   | ({ do: "expectNot"; timeout?: number } & ScreenTarget)
   | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
+  | PasteStep
   | { do: "press"; key: string; selector?: string }
   | { do: "lowPower"; on: boolean }
   /** Checks a file (or glob) on disk; the Node runner does the work. */

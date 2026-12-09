@@ -1,4 +1,5 @@
 import { TurnNotReadyError } from "../../core/types";
+import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { report } from "../../../../platform/errors/report";
 import { ClaudeControl } from "./claudeControl";
 import { ClaudeJobs } from "./claudeJobs";
@@ -691,6 +692,9 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
       input.cwd,
       { provider: "claude", id: input.providerAccountId ?? "default" },
       "claude",
+      undefined,
+      undefined,
+      effortAutoFor(input.sessionId, input.ephemeral),
     );
   } catch (error) {
     live.alive = false;

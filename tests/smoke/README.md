@@ -22,11 +22,12 @@ Options:
 | `expectNot` | Poll until text disappears |
 | `click` | Click by visible text or CSS selector |
 | `type` | Fill input/textarea/contenteditable |
+| `paste` | Paste plain `text` (optional non-negative `repeat`) into `selector` or the first textarea; append when no handler prevents default |
 | `press` | Dispatch key events |
 | `snapshot` | Save PNG via `smoke_snapshot` |
 | `wait` | Sleep `ms` |
 | `mark` | Record ms since app launch |
-| `measure` | Time from a nested click/type/press until expected text appears |
+| `measure` | Time from a nested click/type/paste/press until expected text appears |
 | `lag` | Sample main-thread stall over `ms` (`<name>.p95` / `<name>.max`) |
 | `rss` | Record resident memory |
 | `quit` | Write `result.json` and exit |

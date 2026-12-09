@@ -2,6 +2,33 @@ import { describe, expect, it } from "vitest";
 import { parseSmokeScript } from "./validate";
 
 describe("parseSmokeScript", () => {
+  it("accepts paste as a step and a measure action", () => {
+    const paste = { do: "paste", text: "line\n", repeat: 3, selector: "#prompt" };
+    const script = parseSmokeScript({
+      name: "paste",
+      steps: [paste, { do: "measure", name: "pasted", text: "ready", action: paste }],
+    });
+    expect(script.steps[0]).toEqual(paste);
+    expect(script.steps[1]).toMatchObject({ action: paste });
+    expect(parseSmokeScript({ name: "empty", steps: [{ do: "paste", text: "" }] }).steps[0])
+      .toMatchObject({ do: "paste", text: "" });
+    expect(parseSmokeScript({ name: "zero", steps: [{ do: "paste", text: "x", repeat: 0 }] }).steps[0])
+      .toMatchObject({ do: "paste", repeat: 0 });
+  });
+
+  it.each([-1, 1.5, "2", Infinity])("rejects invalid paste repeat %s", (repeat) => {
+    for (const step of [
+      { do: "paste", text: "x", repeat },
+      { do: "measure", name: "pasted", text: "ready", action: { do: "paste", text: "x", repeat } },
+    ]) {
+      expect(() => parseSmokeScript({ name: "bad", steps: [step] })).toThrow(/repeat must be a non-negative whole number/);
+    }
+  });
+
+  it.each([undefined, 3])("rejects paste with non-string text %s", (text) => {
+    expect(() => parseSmokeScript({ name: "bad", steps: [{ do: "paste", text }] })).toThrow(/text must be a string/);
+  });
+
   it("accepts lowPower as a step and as a measure action", () => {
     const script = parseSmokeScript({
       name: "power",
@@ -215,5 +242,25 @@ describe("activity step", () => {
     expect(() =>
       parseSmokeScript({ name: "bad", steps: [{ do: "click", selector: "b", nth: 1.5 }] }),
     ).toThrow();
+  });
+});
+
+describe("selector value targets", () => {
+  it("keeps value on a selector target and rejects it without one", () => {
+    const script = parseSmokeScript({
+      name: "value",
+      steps: [{ do: "waitFor", selector: "textarea", value: "Alpha" }],
+    });
+    expect(script.steps[0]).toEqual({
+      do: "waitFor",
+      selector: "textarea",
+      value: "Alpha",
+    });
+    expect(() =>
+      parseSmokeScript({
+        name: "bad",
+        steps: [{ do: "waitFor", text: "x", value: "Alpha" }],
+      }),
+    ).toThrow(/value needs a selector/);
   });
 });

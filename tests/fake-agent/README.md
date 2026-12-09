@@ -35,11 +35,14 @@ otherwise `FAKE_AGENT_SCENARIO`, otherwise `reply`. Environment values accept
 either `tool secs=2` or the full `[[fake:tool secs=2]]` form. Options can be quoted:
 `[[fake:edit path="nested/a file.txt"]]`. `secs` accepts any finite, non-negative
 number. Unknown scenarios or invalid durations fail explicitly.
+Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
+`]]` ends the scenario token even inside quotes and cannot appear in option text.
 
 | Scenario     | Options and behavior                                                                                                                                                                                   |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `reply`      | Short streamed Markdown reply in about one second, followed by usage and turn completion.                                                                                                              |
 | `long`       | `secs=20`: streams numbered text deltas for this duration.                                                                                                                                             |
+| `say`        | `text="exact reply"`: streams only this text, with `\n` converted to a newline, then completes (Claude and Codex). |
 | `tool`       | `secs=1`: one simulated `Bash` / `commandExecution` tool, output, then a reply; any duration is allowed.                                                                                               |
 | `edit`       | `path=fake-agent.txt`: one `Write` / `fileChange` tool; creates parent directories and writes `Written by fake-agent.\n` relative to the child process's cwd.                                          |
 | `shell-write` | `path=x.txt text="hello" mode=755`: shown as a `Bash` / `commandExecution` tool (`printf ... > x.txt`) and really writes the file through a child `/bin/sh -c` in the agent cwd; no edit event. `text` defaults to `Written by shell.\n` (`\n` becomes a newline); `mode` (octal) is optional. |

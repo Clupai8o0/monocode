@@ -363,6 +363,14 @@ export class HostChildBackend implements ChildBackend {
       }
     }
     Object.assign(childEnv, this.sessionEnv(id));
+    for (const key of Object.keys(childEnv)) {
+      if (key.toUpperCase() === "MONOCODE_EFFORT_AUTO") {
+        delete childEnv[key];
+      }
+    }
+    if (args.effortAuto === true) {
+      childEnv.MONOCODE_EFFORT_AUTO = "1";
+    }
     const child = spawn(
       process.execPath,
       [

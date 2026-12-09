@@ -32,6 +32,78 @@ function mockVisibleLayout() {
   } as DOMRect);
 }
 
+describe("paste", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  });
+
+  it("focuses the first textarea and pastes repeated plain text with a bubbling, cancelable event", async () => {
+    document.body.innerHTML = `<input /><textarea>before </textarea>`;
+    const target = document.querySelector("textarea")!;
+    const pasted = vi.fn((event: ClipboardEvent) => {
+      expect(document.activeElement).toBe(target);
+      expect(event.clipboardData?.getData("text/plain")).toBe("line\nline\n");
+      expect(event.bubbles).toBe(true);
+      expect(event.cancelable).toBe(true);
+    });
+    document.body.addEventListener("paste", pasted, { once: true });
+    const input = vi.fn();
+    target.addEventListener("input", input);
+    const result = await runSmokeStep({ do: "paste", text: "line\n", repeat: 2 }, stepCtx());
+    expect(result.ok).toBe(true);
+    expect(pasted).toHaveBeenCalledOnce();
+    expect(target.value).toBe("before line\nline\n");
+    expect(input).toHaveBeenCalledOnce();
+  });
+
+  it("uses a selector and leaves insertion to a handler that prevents default", async () => {
+    mockVisibleLayout();
+    document.body.innerHTML = `<textarea></textarea><textarea id="prompt">before</textarea>`;
+    const target = document.querySelector<HTMLTextAreaElement>("#prompt")!;
+    target.addEventListener("paste", (event) => {
+      event.preventDefault();
+      target.value = `handled ${event.clipboardData?.getData("text/plain")}`;
+    });
+    expect(await runSmokeStep({ do: "paste", text: "text", selector: "#prompt" }, stepCtx()))
+      .toMatchObject({ ok: true });
+    expect(target.value).toBe("handled text");
+    expect(document.querySelector("textarea")!.value).toBe("");
+  });
+
+  it("works as a measured action", async () => {
+    mockVisibleLayout();
+    document.body.innerHTML = `<textarea></textarea>`;
+    document.querySelector("textarea")!.addEventListener("paste", () => {
+      const ready = document.createElement("div");
+      ready.textContent = "ready";
+      document.body.appendChild(ready);
+    });
+    expect(await runSmokeStep({
+      do: "measure", name: "paste-ready", text: "ready", action: { do: "paste", text: "text" },
+    }, stepCtx())).toMatchObject({ ok: true, timings: { "paste-ready": 0 } });
+  });
+
+  it("fails when the paste target is missing", async () => {
+    document.body.innerHTML = `<input />`;
+    expect(await runSmokeStep({ do: "paste", text: "x" }, stepCtx()))
+      .toMatchObject({ ok: false, error: "paste target not found" });
+  });
+
+  it("dispatches an empty clipboard payload for repeat zero", async () => {
+    document.body.innerHTML = `<textarea>before</textarea>`;
+    const target = document.querySelector("textarea")!;
+    const pasted = vi.fn((event: ClipboardEvent) => {
+      expect(event.clipboardData?.getData("text/plain")).toBe("");
+    });
+    target.addEventListener("paste", pasted);
+    expect(await runSmokeStep({ do: "paste", text: "ignored", repeat: 0 }, stepCtx()))
+      .toMatchObject({ ok: true });
+    expect(pasted).toHaveBeenCalledOnce();
+    expect(target.value).toBe("before");
+  });
+});
+
 describe("measure", () => {
   afterEach(() => {
     vi.useRealTimers();
