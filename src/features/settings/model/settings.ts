@@ -328,6 +328,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "battery low power mode energy cpu background animation polling",
   },
   {
+    id: "continue-elsewhere",
+    section: "general",
+    label: "Continue in another harness at a limit",
+    keywords: "usage limit handoff codex claude cursor quota switch automatic",
+  },
+  {
     id: "tab-animations",
     section: "general",
     label: "Tab animations",

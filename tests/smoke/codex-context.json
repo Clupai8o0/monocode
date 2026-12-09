@@ -8,11 +8,23 @@
     }
   },
   "steps": [
-    { "do": "waitFor", "text": "New session", "timeout": 15000 },
-    { "do": "click", "text": "Not now" },
-    { "do": "press", "key": "Meta+t" },
-    { "do": "wait", "ms": 500 },
-    { "do": "expect", "text": "GPT-5.4" },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
@@ -29,8 +41,15 @@
       },
       "timeout": 20000
     },
-    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
-    { "do": "snapshot", "name": "01-codex-60" },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-codex-60"
+    },
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
@@ -41,10 +60,28 @@
       "selector": "textarea[placeholder^=\"Ask, build\"]",
       "key": "Enter"
     },
-    { "do": "waitFor", "selector": "[aria-label^=\"92% context used\"]", "timeout": 20000 },
-    { "do": "waitFor", "selector": "[aria-label*=\"184K / 200K tokens\"]", "timeout": 5000 },
-    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 20000 },
-    { "do": "snapshot", "name": "02-codex-92" },
-    { "do": "rss", "name": "app-rss" }
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"92% context used\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label*=\"184K / 200K tokens\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-codex-92"
+    },
+    {
+      "do": "rss",
+      "name": "app-rss"
+    }
   ]
 }

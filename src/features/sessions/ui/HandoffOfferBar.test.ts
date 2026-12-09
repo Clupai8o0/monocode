@@ -138,3 +138,31 @@ describe("HandedOffNotice", () => {
     }
   });
 });
+
+describe("UsageLimitNotice continue in another harness (slot 11b)", () => {
+  const limit = { message: "Usage limit reached", resetsAt: null } as never;
+
+  it("names the other harness on the button", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsageLimitNotice, {
+        limit,
+        onHandOff: noop,
+        handOffContinueIn: "Codex",
+      }),
+    );
+    expect(html).toContain("Continue in Codex");
+    expect(html).toContain('data-continue-in="Codex"');
+  });
+
+  it("keeps the account handoff label otherwise", () => {
+    const html = renderToStaticMarkup(
+      createElement(UsageLimitNotice, {
+        limit,
+        onHandOff: noop,
+        handOffTarget: "Plus · cx",
+      }),
+    );
+    expect(html).toContain("Hand off to Plus · cx");
+    expect(html).not.toContain("data-continue-in");
+  });
+});

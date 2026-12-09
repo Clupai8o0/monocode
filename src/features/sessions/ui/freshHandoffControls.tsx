@@ -11,6 +11,8 @@ export type FreshHandoffControls = {
   preparingId: string | null;
   /** "Pro · cx": where the work would go, when it is known. */
   targetFor: (session: Session, offer: HandoffOffer) => string | undefined;
+  /** Slot 11b: the harness title a limited chat would continue in, if not its own. */
+  elsewhereFor?: (session: Session, offer: HandoffOffer) => string | undefined;
   onHandOff: (sessionId: string) => void;
   onDismiss: (sessionId: string) => void;
   onOpen: (sessionId: string) => void;
@@ -21,7 +23,12 @@ export function limitHandOffProps(
   session: Session,
   controls: FreshHandoffControls | undefined,
 ):
-  | { onHandOff: () => void; handOffTarget?: string; handOffPreparing: boolean }
+  | {
+      onHandOff: () => void;
+      handOffTarget?: string;
+      handOffPreparing: boolean;
+      handOffContinueIn?: string;
+    }
   | undefined {
   if (!controls) return undefined;
   const offer = handoffOffer(session, controls.contextMark);
@@ -30,6 +37,7 @@ export function limitHandOffProps(
     onHandOff: () => controls.onHandOff(session.id),
     handOffTarget: controls.targetFor(session, offer),
     handOffPreparing: controls.preparingId === session.id,
+    handOffContinueIn: controls.elsewhereFor?.(session, offer),
   };
 }
 

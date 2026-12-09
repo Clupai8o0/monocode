@@ -19,6 +19,7 @@ export function UsageLimitNotice({
   onHandOff,
   handOffTarget,
   handOffPreparing,
+  handOffContinueIn,
 }: {
   limit: UsageLimit;
   onResume?: () => void;
@@ -30,6 +31,8 @@ export function UsageLimitNotice({
   onHandOff?: () => void;
   handOffTarget?: string;
   handOffPreparing?: boolean;
+  /** Slot 11b: the handoff goes to another harness, named here. */
+  handOffContinueIn?: string;
 }) {
   const [now, setNow] = useState(Date.now);
   const waiting = usageLimitWaiting(limit, now);
@@ -77,6 +80,7 @@ export function UsageLimitNotice({
             target={handOffTarget}
             preparing={handOffPreparing}
             onHandOff={onHandOff}
+            continueIn={handOffContinueIn}
           />
         )}
         {variant === "mono" ? null : (
@@ -119,6 +123,7 @@ export function UsageLimitNotice({
                 target={handOffTarget}
                 preparing={handOffPreparing}
                 onHandOff={onHandOff}
+                continueIn={handOffContinueIn}
               />
             ) : null}
             <ResumeControls

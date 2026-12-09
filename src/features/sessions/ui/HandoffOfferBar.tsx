@@ -5,8 +5,13 @@ const BUTTON =
   "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-content/10 hover:text-content disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent";
 
 /** "Hand off" / "Hand off to <target>" / "Writing brief…" while preparing. */
-export function handOffLabel(target?: string, preparing?: boolean): string {
+export function handOffLabel(
+  target?: string,
+  preparing?: boolean,
+  continueIn?: string,
+): string {
   if (preparing) return "Writing brief…";
+  if (continueIn) return `Continue in ${continueIn}`;
   return target ? `Hand off to ${target}` : "Hand off";
 }
 
@@ -15,10 +20,13 @@ export function HandOffButton({
   target,
   preparing,
   onHandOff,
+  continueIn,
 }: {
   target?: string;
   preparing?: boolean;
   onHandOff: () => void;
+  /** Slot 11b: the work moves to this harness ("Codex"), not another account. */
+  continueIn?: string;
 }) {
   return (
     <button
@@ -29,10 +37,11 @@ export function HandOffButton({
       aria-busy={preparing ? true : undefined}
       className={BUTTON}
       data-handoff-start
+      data-continue-in={continueIn}
     >
       <CornerDownRight className="size-3.5" />
       <span className="max-w-48 truncate">
-        {handOffLabel(target, preparing)}
+        {handOffLabel(target, preparing, continueIn)}
       </span>
     </button>
   );

@@ -437,12 +437,19 @@ import {
 import { listSessionTurns } from "../features/sessions/model/turnHistory";
 import { powerTimer } from "../features/power/model/powerTimers";
 import {
+  accountCandidates,
   autoAccountPick,
   cachedAccountPlan,
   harnessQuotaUntil,
   primeAccountCandidates,
 } from "../features/providers/model/autoAccount";
 import { planShortName } from "../features/providers/model/accountPick";
+import {
+  continueElsewhereAuto,
+  continueElsewhereTarget,
+  useContinueElsewhereAuto,
+} from "../features/sessions/model/continueElsewhere";
+import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
   dismissHandoffOffer,
@@ -10813,9 +10820,38 @@ function Workspace({
         offer.reason === "limit" ? [current] : [],
       );
       if (!pick || sameProviderAccountId(pick.id, current)) return null;
+      // Slot 11b: at a limit, an account that is out too is no way out.
+      if (offer.reason === "limit") {
+        const headroom = accountCandidates(
+          session.harness as ProviderAccountProvider,
+          Date.now(),
+          session.cwd,
+        ).find((candidate) => candidate.id === pick.id)?.headroom;
+        if (headroom != null && headroom <= 0) return null;
+      }
       return pick;
     },
     [],
+  );
+  // Slot 11b: at a limit with no account of the same harness left, the
+  // harness the work continues in (Claude <-> Codex; client projects only those).
+  const freshHandoffElsewhere = useCallback(
+    (session: Session, offer: HandoffOffer): HarnessId | null => {
+      if (offer.reason !== "limit") return null;
+      if (freshHandoffAccount(session, offer)) return null;
+      const now = Date.now();
+      const policy = operatorPolicyRef.current;
+      return continueElsewhereTarget({
+        from: session.harness,
+        client: !!policy && operatorProject(policy, session.cwd).client,
+        installed: isHarnessAvailable,
+        hasRoom: (harness) =>
+          harnessQuotaUntil(harness, now, session.cwd) === undefined
+            ? null
+            : false,
+      });
+    },
+    [freshHandoffAccount],
   );
   const freshHandoffTarget = useCallback(
     (session: Session, offer: HandoffOffer) => {
@@ -10828,7 +10864,7 @@ function Workspace({
     [freshHandoffAccount],
   );
   const onFreshHandoff = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, auto = false) => {
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
@@ -10837,12 +10873,22 @@ function Workspace({
       handoffStarting.current.add(sessionId);
       setHandoffPreparingId(sessionId);
       try {
-        const pick = freshHandoffAccount(current, offer);
-        const providerAccountId = supportsProviderAccounts(current.harness)
+        const elsewhere = freshHandoffElsewhere(current, offer);
+        const harness = elsewhere ?? current.harness;
+        const pick = elsewhere
+          ? supportsAccountProfiles(elsewhere)
+            ? autoAccountPick(elsewhere, "lead")
+            : null
+          : freshHandoffAccount(current, offer);
+        const providerAccountId = supportsProviderAccounts(harness)
           ? (pick?.id ??
-            current.providerAccountId ??
-            selectedProviderAccountId(current.harness, current.cwd))
+            (elsewhere ? undefined : current.providerAccountId) ??
+            selectedProviderAccountId(harness, current.cwd))
           : undefined;
+        if (auto && !elsewhere) return;
+        console.info(
+          `[handoff] ${sessionId}: ${auto ? "auto" : "click"}, ${current.harness} -> ${harness}${pick ? ` (${pick.id})` : ""}`,
+        );
         const id = crypto.randomUUID();
         const at = Date.now();
         const title = `${current.title.replace(/ \(continued\)$/, "")} (continued)`;
@@ -10853,9 +10899,10 @@ function Workspace({
           {
             prompt: brief,
             cwd: current.cwd,
-            harness: current.harness,
-            model: current.model,
-            modelSettings: current.modelSettings,
+            harness,
+            // Another harness starts on its own default model and settings.
+            model: elsewhere ? defaultModelId(elsewhere) : current.model,
+            ...(elsewhere ? {} : { modelSettings: current.modelSettings }),
             runtimeMode: current.runtimeMode,
             // Same working copy: a chat in the project folder stays there, so
             // the fresh session sees its uncommitted edits.
@@ -10905,8 +10952,26 @@ function Workspace({
         setHandoffPreparingId((id) => (id === sessionId ? null : id));
       }
     },
-    [freshHandoffAccount],
+    [freshHandoffAccount, freshHandoffElsewhere],
   );
+  // Slot 11b: with the setting on, a limited chat with nowhere else on its
+  // own harness moves to another harness once, without the click.
+  const continueAuto = useContinueElsewhereAuto();
+  const autoHandoffTried = useRef(new Set<string>());
+  useEffect(() => {
+    if (!continueAuto) return;
+    for (const session of sessions) {
+      if (!session.usageLimit || autoHandoffTried.current.has(session.id)) {
+        continue;
+      }
+      const offer = handoffOffer(session, handoffContextMark());
+      if (offer?.reason !== "limit" || !freshHandoffElsewhere(session, offer)) {
+        continue;
+      }
+      autoHandoffTried.current.add(session.id);
+      void onFreshHandoff(session.id, continueElsewhereAuto());
+    }
+  }, [sessions, continueAuto, freshHandoffElsewhere, onFreshHandoff]);
   const onDismissFreshHandoff = useCallback((sessionId: string) => {
     const dismiss = (list: Session[]) =>
       list.map((session) =>
@@ -10929,6 +10994,10 @@ function Workspace({
       contextMark: handoffContextMark(),
       preparingId: handoffPreparingId,
       targetFor: freshHandoffTarget,
+      elsewhereFor: (session, offer) => {
+        const harness = freshHandoffElsewhere(session, offer);
+        return harness ? HARNESS_TITLE[harness] : undefined;
+      },
       onHandOff: (id) => void onFreshHandoff(id),
       onDismiss: onDismissFreshHandoff,
       onOpen: (id) => void onOpenHandoffSession(id),
@@ -10936,6 +11005,7 @@ function Workspace({
     [
       handoffPreparingId,
       freshHandoffTarget,
+      freshHandoffElsewhere,
       onFreshHandoff,
       onDismissFreshHandoff,
       onOpenHandoffSession,

@@ -89,6 +89,25 @@ const emit = createWire(async (frame) => {
     respond({ account: { type: "chatgpt" }, requiresOpenaiAuth: true });
     return;
   }
+  // Usage bars (slot 11b): a meter-only folder reads 70% used, others 30%.
+  if (frame.method === "account/rateLimits/read") {
+    const meter = /meter-/.test(process.env.CODEX_HOME ?? "");
+    respond({
+      rateLimits: {
+        primary: {
+          usedPercent: meter ? 70 : 30,
+          windowDurationMins: 300,
+          resetsAt: Math.floor(Date.now() / 1000) + 3 * 3600,
+        },
+        secondary: {
+          usedPercent: meter ? 40 : 10,
+          windowDurationMins: 10080,
+          resetsAt: Math.floor(Date.now() / 1000) + 4 * 86400,
+        },
+      },
+    });
+    return;
+  }
   if (frame.method === "model/list") {
     respond({
       data: [{

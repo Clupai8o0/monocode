@@ -1,4 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
+import {
+  setContinueElsewhereAuto,
+  useContinueElsewhereAuto,
+} from "../../sessions/model/continueElsewhere";
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
@@ -994,6 +998,7 @@ function GeneralPage({
           />
         </Row>
         <PowerSavingRow />
+        <ContinueElsewhereRow />
         <Row
           id="tab-animations"
           label="Tab animations"
@@ -4479,6 +4484,24 @@ function Group({
         {children}
       </div>
     </section>
+  );
+}
+
+/** Slot 11b: at a usage limit, move to another harness without asking. */
+function ContinueElsewhereRow() {
+  const on = useContinueElsewhereAuto();
+  return (
+    <Row
+      id="continue-elsewhere"
+      label="Continue in another harness at a limit"
+      description="When a chat hits its usage limit and no other account of the same harness has room, start a fresh session on another harness (for example Claude to Codex) from a written brief, in the same working copy. Client projects only use Claude and Codex."
+    >
+      <Toggle
+        label="Continue in another harness at a limit"
+        on={on}
+        onChange={setContinueElsewhereAuto}
+      />
+    </Row>
   );
 }
 

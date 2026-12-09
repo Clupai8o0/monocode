@@ -275,6 +275,7 @@ type Props = {
     onHandOff: () => void;
     handOffTarget?: string;
     handOffPreparing: boolean;
+    handOffContinueIn?: string;
   };
   /** Slot 6: why Auto picked this chat's account. */
   accountPick?: { chip: string; reason: string };

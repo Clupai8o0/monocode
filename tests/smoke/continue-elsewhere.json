@@ -1,0 +1,133 @@
+{
+  "name": "continue-elsewhere",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\", \"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.smoke.accounts": "{\"codex:default\": {\"plan\": \"pro\", \"headroom\": 0}, \"claude:default\": {\"plan\": \"max\", \"headroom\": 60}}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] build the parser"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:limit]] keep going"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-continue-in=\"Claude Code\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "text": "Continue in Claude Code"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-limit-offer"
+    },
+    {
+      "do": "measure",
+      "name": "continue-first-turn",
+      "in": "[data-transcript-content]",
+      "text": "You are continuing work",
+      "action": {
+        "do": "click",
+        "selector": "[data-continue-in]"
+      },
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Working copy:",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handed-off-from]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-fresh-claude-session"
+    },
+    {
+      "do": "click",
+      "selector": "[data-handed-off-from] [data-handed-off-open]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-handed-off-to]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-handoff-start]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-old-codex-chat"
+    }
+  ]
+}
