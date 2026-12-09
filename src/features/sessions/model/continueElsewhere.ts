@@ -99,7 +99,7 @@ export function roomFrom(input: {
 }
 
 const AUTO_TRIED_KEY = "monocode.handoff.continueElsewhere.tried";
-const AUTO_TRIED_MAX = 200;
+const AUTO_TRIED_MAX = 5000;
 
 /** Sessions an automatic continue started from or created (kept across restarts). */
 export function loadAutoHandoffTried(): Set<string>
