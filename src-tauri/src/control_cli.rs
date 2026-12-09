@@ -82,8 +82,13 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 32] = [
+const APP_ACTIONS: [&str; 37] = [
     "models.list",
+    "monos.all",
+    "monos.make",
+    "projects.look",
+    "projects.look.set",
+    "projects.create",
     "sessions.list",
     "sessions.read",
     "sessions.send",
@@ -128,11 +133,38 @@ deleting, folders and worktrees stay in this session's own project. Client
 projects are walled off: they see only their own sessions and are never listed.
 
 A Mono works on several projects: add "project":"<path or name>" to the
-sessions.*, worktrees.* and folders.* actions to choose which one. It may be
-left out when the Mono has a single project.
+sessions.*, worktrees.*, folders.* and projects.look* actions to choose which
+one. It may be left out when the Mono has a single project.
 
 Actions:
   models.list    {}  Available providers, configured accounts, models, settings and permission modes.
+  monos.all      {}  The Mono Maker's chat only. Every Mono (name, mascot,
+                  color, projects, habit count) and choices: mascots, colors
+                  and the projects on the rail. {"id":"..."} returns one Mono
+                  with its SOUL.md text, soulHash and habits.
+  monos.make     {"name":"Releases","mascot":"crab","color":3,"projects":["app"],
+                   "instructions":"<SOUL.md>","habit":{...}}
+                  The Mono Maker's chat only. Make a Mono, or pass "id" to
+                  change one; omitted fields stay. color is a palette index or
+                  a 6-digit hex; projects replaces its list (paths or names
+                  from the rail). instructions need Full access, and replacing
+                  an existing SOUL.md needs expectedSoulHash from monos.all.
+                  Optional habit updates by id or name; a new habit requires
+                  name, instructions and schedule, and starts paused unless
+                  enabled:true. It never deletes a Mono.
+  projects.look  {}  The project's look: name, label, color (value, palette
+                  index or custom hex), mascot (shown and saved) and logo,
+                  plus choices.colors and choices.mascots.
+  projects.look.set {"label":"Panoptic","color":3,"mascot":"crab"}
+                  Change any of label (up to 40 characters), color (palette
+                  index or a 6-digit hex color) and mascot (a name from
+                  choices.mascots). null restores that field's default.
+                  Change the look only when the user asks.
+  projects.create {"name":"my-app","parent":"~/Documents/projects"}
+                  A Mono's own chat only. Make a new, empty project folder
+                  (parent defaults to ~/Documents/projects; an existing folder
+                  is refused), add it to MonoCode and to the Mono's projects,
+                  and return its path to pass as "project".
   sessions.list  {}  Project sessions with IDs, busy status, hasDraft and archived.
   sessions.read  {"sessionId":"...","before":"<turnId>","limit":3,"maxChars":1200}
                   Read up to 3 recent user/assistant exchanges. Tools and
@@ -672,6 +704,11 @@ mod tests {
         for action in [
             "worktrees.list",
             "worktrees.create",
+            "projects.look",
+            "projects.look.set",
+            "projects.create",
+            "monos.all",
+            "monos.make",
             "artifacts.list",
             "artifacts.read",
             "artifacts.write",
@@ -681,6 +718,7 @@ mod tests {
                 Ok(Parsed::Call(_, _, _))
             ));
             assert!(app_help().contains(action));
+            assert!(parse_args_for(&args(&[action]), false).is_err());
         }
         assert!(app_help().contains(r#""kind":"document""#));
         assert!(app_help().contains("Artifacts are separate from Notes"));

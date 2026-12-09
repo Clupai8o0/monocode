@@ -109,6 +109,10 @@ import {
   type OperatorPolicy,
   operatorProjectClient,
 } from "./operatorPolicy";
+import {
+  handleAgentAppStarters,
+  isStarterAppAction,
+} from "./agentAppStarters";
 
 export type AppSessionListing = {
   id: string;
@@ -221,6 +225,10 @@ export type AgentAppHost = {
     text: string,
     hash: string,
   ): Promise<string>;
+  /** Creates a new empty folder on disk; rejects when the path already exists. */
+  createFolder?(path: string): Promise<void>;
+  /** Registers a newly created project folder with the window's project rail. */
+  addProject?(path: string): void;
   /** The clock entries are dated by; tests pin it. */
   now?(): Date;
 };
@@ -230,6 +238,23 @@ const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
 
 const FIELDS = new Map<string, readonly string[]>([
   ["models.list", []],
+  ["monos.all", ["id"]],
+  [
+    "monos.make",
+    [
+      "id",
+      "name",
+      "mascot",
+      "color",
+      "projects",
+      "instructions",
+      "expectedSoulHash",
+      "habit",
+    ],
+  ],
+  ["projects.look", ["project"]],
+  ["projects.look.set", ["label", "color", "mascot", "project"]],
+  ["projects.create", ["name", "parent"]],
   ["sessions.list", ["project"]],
   ["sessions.read", ["sessionId", "before", "limit", "maxChars", "project"]],
   ["sessions.send", ["sessionId", "prompt", "project", "notifyOnComplete"]],
@@ -1046,7 +1071,7 @@ async function handleMemory(
   throw new Error(`Unknown app action: ${action}`);
 }
 
-function habitView(habit: Habit) {
+export function habitView(habit: Habit) {
   return {
     id: habit.id,
     name: habit.name,
@@ -1301,6 +1326,8 @@ export async function handleAgentApp(
   fields(action, input);
   const host = withRequestPolicy(appHost);
   await requireOperatorOn(source, host);
+  if (isStarterAppAction(action))
+    return handleAgentAppStarters(source, action, input, host);
   if (action.startsWith("artifacts."))
     return handleArtifacts(source, requestId, action, input, host);
   if (action.startsWith("soul."))
