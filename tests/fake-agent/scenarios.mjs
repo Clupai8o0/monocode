@@ -344,6 +344,21 @@ export function runShellCapture(command) {
 // The note holds a shell-quoted executable path followed by ` app`.
 const APP_NOTE = /Run `(.+? app) --help`/;
 
+// The note rides only on a session's first turn; later turns in the same
+// project reuse the CLI path the first one saw.
+function appCliMemo() {
+  const key = createHash("sha256").update(process.cwd()).digest("hex").slice(0, 16);
+  return join(tmpdir(), `monocode-fake-app-cli-${key}`);
+}
+
+function rememberedAppCli() {
+  try {
+    return readFileSync(appCliMemo(), "utf8") || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseJson(text) {
   try {
     return JSON.parse(text);
@@ -354,9 +369,14 @@ function parseJson(text) {
 
 /** Runs the app CLI named by the note in the prompt; returns the reply text. */
 async function playApp(scenario, driver) {
-  const cli = driver.prompt.match(APP_NOTE)?.[1];
+  const cli = driver.prompt.match(APP_NOTE)?.[1] ?? rememberedAppCli();
   if (!cli) {
     return "App CLI note missing.";
+  }
+  try {
+    writeFileSync(appCliMemo(), cli);
+  } catch {
+    // Best effort: a later turn just reports the note missing.
   }
   // Each call's wall time goes in the reply so a smoke can check speed budgets.
   const timings = [];

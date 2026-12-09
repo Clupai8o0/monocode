@@ -9,7 +9,7 @@
   },
   "seed": {
     "localStorage": {
-      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
       "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
     }
   },
@@ -28,12 +28,8 @@
       "key": "Meta+t"
     },
     {
-      "do": "wait",
-      "ms": 800
-    },
-    {
       "do": "waitFor",
-      "selector": "[data-effort-chip]",
+      "selector": "[data-effort-chip]:not([inert] *)",
       "timeout": 10000
     },
     {
@@ -41,7 +37,7 @@
       "name": "effort-click-to-list",
       "action": {
         "do": "click",
-        "selector": "[data-effort-chip]"
+        "selector": "[data-effort-chip]:not([inert] *)"
       },
       "selector": "[data-effort-menu]",
       "timeout": 2000
@@ -69,7 +65,7 @@
       "name": "name-click-to-menu",
       "action": {
         "do": "click",
-        "selector": "[data-model-chip] > button:first-child"
+        "selector": "[data-model-chip]:not([inert] *) > button:first-child"
       },
       "selector": "[aria-label=\"Model and settings\"]",
       "timeout": 2000

@@ -675,9 +675,13 @@ it("Codex lists its one model for catalog discovery", async () => {
   const account = await a.rpc("account/read", {});
   expect(account.result).toMatchObject({ account: { type: "chatgpt" } });
   const listed = await a.rpc("model/list", {});
-  expect(parseCodexModelList(listed.result.data)).toEqual([
+  // The effort list gives smokes an effort chip to click (slot 6b).
+  expect(parseCodexModelList(listed.result.data)).toMatchObject([
     { id: "codex:fake-codex", harness: "codex", name: "Fake Codex", nativeId: "fake-codex" },
   ]);
+  expect(parseCodexModelList(listed.result.data)[0].settings?.[0]).toMatchObject({
+    id: "reasoningEffort",
+  });
 });
 
 it("Codex answers an interrupt even while initialization is delayed", async () => {

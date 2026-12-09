@@ -53,6 +53,12 @@ import { HARNESSES, RUNTIME_MODES } from "../model/session";
 
 import { restoreOrchestrationProposal } from "../../orchestration/model/orchestrationPlan";
 
+import {
+  restoreBrief,
+  restoreHandback,
+  type SessionBrief,
+} from "../model/sessionHandback";
+
 import type { OrchestrationSummary } from "../../orchestration/model/orchestrationSummary";
 
 export type SessionSummary = {
@@ -146,6 +152,8 @@ type WorktreeMeta = {
   handedOffFrom?: HandedOffLink;
   handoffDismissedAt?: number;
   accountPick?: { chip: string; reason: string };
+  startedBy?: string;
+  brief?: SessionBrief;
 };
 
 function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
@@ -158,6 +166,10 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
       ? { handoffDismissedAt: session.handoffDismissedAt }
       : {}),
     ...(session.accountPick ? { accountPick: session.accountPick } : {}),
+    ...(session.startedBy && isPersistableId(session.startedBy)
+      ? { startedBy: session.startedBy }
+      : {}),
+    ...(session.brief ? { brief: session.brief } : {}),
   };
   return Object.keys(meta).length ? { worktreeMeta: meta } : {};
 }
@@ -186,14 +198,24 @@ function sanitizeHandoffMeta(
   meta: Record<string, unknown> | undefined,
 ): Pick<
   Session,
-  "handedOffTo" | "handedOffFrom" | "handoffDismissedAt" | "accountPick"
+  | "handedOffTo"
+  | "handedOffFrom"
+  | "handoffDismissedAt"
+  | "accountPick"
+  | "startedBy"
+  | "brief"
 > {
   if (!meta) return {};
   const to = sanitizeHandedOffLink(meta.handedOffTo);
   const from = sanitizeHandedOffLink(meta.handedOffFrom);
   const dismissed = meta.handoffDismissedAt;
   const pick = meta.accountPick as Record<string, unknown> | undefined;
+  const brief = restoreBrief(meta.brief);
   return {
+    ...(typeof meta.startedBy === "string" && isPersistableId(meta.startedBy)
+      ? { startedBy: meta.startedBy }
+      : {}),
+    ...(brief ? { brief } : {}),
     ...(to ? { handedOffTo: to } : {}),
     ...(from ? { handedOffFrom: from } : {}),
     ...(typeof dismissed === "number" && Number.isFinite(dismissed)
@@ -1136,6 +1158,8 @@ function sanitizeBlock(
   const handoff = sanitizeHandoff(block.handoff);
   if (handoff) next.handoff = handoff;
   else if (block.role === "handoff") return null;
+  const handback = restoreHandback(block.handback);
+  if (handback) next.handback = handback;
   const secondOpinion = sanitizeSecondOpinion(block.secondOpinion);
   if (secondOpinion) next.secondOpinion = secondOpinion;
   if (block.role === "user") {

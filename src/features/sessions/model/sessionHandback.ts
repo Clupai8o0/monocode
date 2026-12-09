@@ -232,3 +232,46 @@ export function addHandback(
     blocks: [...lead.blocks, handbackBlock(meta, id)],
   };
 }
+
+/** A stored handback, or undefined when it is not a usable one. */
+export function restoreHandback(value: unknown): HandbackMeta | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const rec = value as Record<string, unknown>;
+  const text = (key: string, max: number) =>
+    typeof rec[key] === "string" ? (rec[key] as string).slice(0, max) : undefined;
+  const workerId = text("workerId", 300);
+  const title = text("title", 300);
+  const check = rec.check;
+  const outcome = rec.outcome;
+  if (
+    !workerId ||
+    title === undefined ||
+    (check !== "passed" && check !== "failed" && check !== "not reported") ||
+    (outcome !== "done" && outcome !== "failed" && outcome !== "stopped") ||
+    typeof rec.at !== "number" ||
+    !Number.isFinite(rec.at)
+  ) {
+    return undefined;
+  }
+  const meta: HandbackMeta = { workerId, title, check, outcome, at: rec.at };
+  const branch = text("branch", 200);
+  const checkName = text("checkName", 200);
+  const checkDetail = text("checkDetail", 200);
+  const changed = text("changed", 400);
+  const risks = text("risks", 300);
+  if (branch) meta.branch = branch;
+  if (checkName) meta.checkName = checkName;
+  if (checkDetail) meta.checkDetail = checkDetail;
+  if (changed) meta.changed = changed;
+  if (risks) meta.risks = risks;
+  return meta;
+}
+
+/** A stored brief, or undefined when it no longer parses. */
+export function restoreBrief(value: unknown): SessionBrief | undefined {
+  try {
+    return value === undefined ? undefined : parseBrief(value);
+  } catch {
+    return undefined;
+  }
+}

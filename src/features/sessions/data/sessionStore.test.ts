@@ -659,6 +659,43 @@ describe("sanitizeSessionForPersist", () => {
     expect(plain).not.toHaveProperty("worktreeMeta");
   });
 
+  it("keeps a started session's lead, brief and handback cards", () => {
+    const handback = {
+      workerId: "w-1",
+      title: "Piece 1",
+      branch: "feat/piece-1",
+      checkName: "npm test",
+      check: "passed",
+      outcome: "done",
+      at: 5,
+    } as const;
+    const session = Object.assign(newSession("claude", "/tmp/project"), {
+      startedBy: "lead-1",
+      brief: { goal: "Piece 1", check: "npm test" },
+      blocks: [
+        { id: "u1", role: "user", text: "hi" },
+        { id: "h1", role: "system", text: "Handback", handback },
+      ] as Block[],
+    });
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.startedBy).toBe("lead-1");
+    expect(loaded.brief).toEqual({ goal: "Piece 1", check: "npm test" });
+    expect(loaded.blocks[1].handback).toEqual(handback);
+    const bad = recordToSession({
+      ...JSON.parse(JSON.stringify(saved)),
+      worktreeMeta: { startedBy: "a b", brief: { nope: 1 } },
+      blocks: [{ id: "h1", role: "system", text: "x", handback: { workerId: "w" } }],
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    expect(bad.startedBy).toBeUndefined();
+    expect(bad.brief).toBeUndefined();
+    expect(bad.blocks[0].handback).toBeUndefined();
+  });
+
   it("drops invalid stored worktree meta and checkpoint ids", () => {
     const base = sanitizeSessionForPersist(
       Object.assign(newSession("claude", "/tmp/project"), {

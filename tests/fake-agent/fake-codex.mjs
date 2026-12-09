@@ -91,7 +91,17 @@ const emit = createWire(async (frame) => {
   }
   if (frame.method === "model/list") {
     respond({
-      data: [{ model: defaultModel, displayName: "Fake Codex", isDefault: true }],
+      data: [{
+        model: defaultModel,
+        displayName: "Fake Codex",
+        isDefault: true,
+        supportedReasoningEfforts: [
+          { reasoningEffort: "low" },
+          { reasoningEffort: "medium" },
+          { reasoningEffort: "high" },
+        ],
+        defaultReasoningEffort: "medium",
+      }],
       nextCursor: null,
     });
     return;

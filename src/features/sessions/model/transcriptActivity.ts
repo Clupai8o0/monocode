@@ -131,7 +131,7 @@ export function isNoticeBlock(block: Block): boolean {
 
 /** Turn chrome the trail absorbed: a status ping, not a notice. */
 function isStatusStep(block: Block): boolean {
-  return block.role === "system" && !block.interjection;
+  return block.role === "system" && !block.interjection && !block.handback;
 }
 
 /**
@@ -148,7 +148,8 @@ function isStatusStep(block: Block): boolean {
 export function isActivityBlock(block: Block): boolean {
   if (isThinkingBlock(block)) return true;
   if (block.role === "system") {
-    return !block.interjection && !isNoticeBlock(block);
+    // A handback card is its own row, not a status line in the work group.
+    return !block.interjection && !block.handback && !isNoticeBlock(block);
   }
   if (block.role !== "tool" && block.role !== "approval") return false;
   if (
@@ -353,7 +354,7 @@ function groupTranscriptTurns(
       }
       continue;
     }
-    if (block.role === "handoff" || block.monoHabit) {
+    if (block.role === "handoff" || block.monoHabit || block.handback) {
       if (current.length > 0) turns.push(current);
       turns.push([block]);
       current = [];
