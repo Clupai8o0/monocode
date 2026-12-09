@@ -604,6 +604,7 @@ pub fn run() {
             pty::pty_kill,
             pty::pty_kill_all,
             mono_contributions::mono_contributions,
+            mono_contributions::mono_turn_times,
             session_store::session_upsert,
             session_store::session_list_by_project,
             session_store::session_rebase_project,

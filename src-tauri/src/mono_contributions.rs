@@ -68,6 +68,51 @@ pub async fn mono_contributions(app: AppHandle, session_ids: Vec<String>) -> Res
     .map_err(|e| e.to_string())?
 }
 
+/// When the Mono's own turns started, from its whole saved transcript (not
+/// just the loaded page), for the last six months.
+#[tauri::command]
+pub async fn mono_turn_times(app: AppHandle, session_id: String) -> Result<Vec<u64>, String> {
+    validate_ids(std::slice::from_ref(&session_id))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as u64;
+        let store = Connection::open_with_flags(dir.join("monocode.db"), OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| e.to_string())?;
+        store.busy_timeout(Duration::from_secs(5)).map_err(|e| e.to_string())?;
+        turn_times(&store, &session_id, now.saturating_sub(SIX_MONTHS_MS))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn turn_times(store: &Connection, session_id: &str, since: u64) -> Result<Vec<u64>, String> {
+    let has_table: bool = store
+        .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='mono_blocks')", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if !has_table {
+        return Ok(Vec::new());
+    }
+    let mut statement = store
+        .prepare("SELECT block_json FROM mono_blocks WHERE session_id = ?1 AND is_user = 1 AND is_draft = 0 ORDER BY seq")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([session_id], |row| row.get::<_, String>(0))
+        .map_err(|e| e.to_string())?;
+    let mut times = Vec::new();
+    for row in rows {
+        let Ok(block) = serde_json::from_str::<Value>(&row.map_err(|e| e.to_string())?) else {
+            continue;
+        };
+        if block["role"] != "user" || block["internal"] == true || block["draft"] == true {
+            continue;
+        }
+        let at = block["startedAt"].as_f64().or_else(|| block["sentAt"].as_f64());
+        if let Some(at) = at.filter(|at| at.is_finite() && *at >= since as f64) {
+            times.push(at as u64);
+        }
+    }
+    Ok(times)
+}
+
 fn validate_ids(ids: &[String]) -> Result<(), String> {
     if ids.len() > 2000 {
         return Err("At most 2000 session ids are allowed".into());
@@ -481,6 +526,32 @@ fn output_before(mut cmd: Command, timeout: Duration) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn turn_times_reads_every_user_turn_in_the_window() {
+        let store = Connection::open_in_memory().unwrap();
+        store
+            .execute_batch("CREATE TABLE mono_blocks(session_id TEXT, seq INTEGER, block_json TEXT, is_user INTEGER, is_draft INTEGER);")
+            .unwrap();
+        let rows = [
+            (1, json!({"role":"user","startedAt":5000}), 1, 0),
+            (2, json!({"role":"assistant","startedAt":6000}), 0, 0),
+            (3, json!({"role":"user","sentAt":7000}), 1, 0),
+            (4, json!({"role":"user","startedAt":8000,"internal":true}), 1, 0),
+            (5, json!({"role":"user","startedAt":9000}), 1, 1),
+            (6, json!({"role":"user","startedAt":100}), 1, 0),
+        ];
+        for (seq, block, user, draft) in rows {
+            store
+                .execute(
+                    "INSERT INTO mono_blocks VALUES ('m', ?1, ?2, ?3, ?4)",
+                    rusqlite::params![seq, block.to_string(), user, draft],
+                )
+                .unwrap();
+        }
+        assert_eq!(turn_times(&store, "m", 1000).unwrap(), vec![5000, 7000]);
+        assert!(turn_times(&store, "other", 0).unwrap().is_empty());
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {

@@ -16,7 +16,7 @@ import type { SessionSummary } from "../../sessions/data/sessionStore";
 import type { MonoSpawnedSession, Session } from "../../sessions/model/session";
 import { findMono, type MonoLook, type MonoState } from "../model/mono";
 import { daysFrom, monoTurnTimes } from "../model/monoContributions";
-import { useMonoContributions } from "../hooks/useMonoContributions";
+import { useMonoContributions, useMonoTurnTimes } from "../hooks/useMonoContributions";
 import { HABITS_MAX } from "../model/monoHabits";
 import { MonoCalendar } from "./MonoCalendar";
 import { HabitPage } from "./HabitPage";
@@ -145,15 +145,35 @@ export function MonoOverview({
     () => launches.map((launch) => launch.sessionId),
     [launches],
   );
-  const resolvedTurnTimes = useMemo(() => {
+  const monoSessionId = changes?.sessionId ?? findMono(monoId)?.sessionId;
+  const pageTurnTimes = useMemo(() => {
     if (turnTimes) return turnTimes;
-    const monoSessionId = changes?.sessionId ?? findMono(monoId)?.sessionId;
     const monoSession = monoSessionId
       ? sessions.find((entry) => entry.id === monoSessionId)
       : undefined;
     return monoSession ? monoTurnTimes(monoSession.blocks) : [];
-  }, [turnTimes, changes?.sessionId, monoId, sessions]);
-  const refreshKey = contributionsRefreshKey ?? resolvedTurnTimes.length;
+  }, [turnTimes, monoSessionId, sessions]);
+  // Changes when the Mono takes a turn or one of its workers finishes, so a
+  // worker's commits show without polling.
+  const settledWorkers = useMemo(
+    () =>
+      launches.filter(
+        (launch) =>
+          !sessions.find((entry) => entry.id === launch.sessionId)?.busy,
+      ).length,
+    [launches, sessions],
+  );
+  const refreshKey =
+    contributionsRefreshKey ?? pageTurnTimes.length * 100_000 + settledWorkers;
+  const savedTurnTimes = useMonoTurnTimes(
+    turnTimes ? undefined : monoSessionId,
+    pageTurnTimes.length,
+  );
+  const resolvedTurnTimes = useMemo(() => {
+    if (!savedTurnTimes) return pageTurnTimes;
+    // Unsaved turns from the page join the full saved history.
+    return [...new Set([...savedTurnTimes, ...pageTurnTimes])];
+  }, [savedTurnTimes, pageTurnTimes]);
   const contributions = useMonoContributions(
     monoId,
     spawnedSessionIds,

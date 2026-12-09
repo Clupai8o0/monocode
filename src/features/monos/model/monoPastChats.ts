@@ -128,8 +128,35 @@ export function pastChats(monoId: string): PastChat[] {
   return [...(cachedByMono.get(monoId) ?? EMPTY)];
 }
 
+/**
+ * Every chat a Mono ever set aside, kept apart from the capped lists: its
+ * transcript stays in the Mono store, so reading it must know where to look.
+ */
+const IDS_KEY = "monocode:mono-past-chat-ids";
+let cachedIdsRaw: string | null | undefined;
+let cachedIds = new Set<string>();
+
+function pastChatIds(): Set<string> {
+  const raw = safeGet(IDS_KEY);
+  if (raw !== cachedIdsRaw) {
+    cachedIdsRaw = raw;
+    try {
+      const parsed: unknown = raw ? JSON.parse(raw) : [];
+      cachedIds = new Set(
+        Array.isArray(parsed)
+          ? parsed.filter((id): id is string => typeof id === "string")
+          : [],
+      );
+    } catch {
+      cachedIds = new Set();
+    }
+  }
+  return cachedIds;
+}
+
 /** True when this session id is a chat some Mono set aside; its transcript lives in the Mono store. */
 export function isPastMonoChat(sessionId: string): boolean {
+  if (pastChatIds().has(sessionId)) return true;
   rebuildCache();
   for (const chats of cachedByMono.values()) {
     if (chats.some((chat) => chat.id === sessionId)) return true;
@@ -144,6 +171,10 @@ export function pastChatsSnapshot(monoId: string): readonly PastChat[] {
 }
 
 export function rememberPastChat(monoId: string, chat: PastChat): void {
+  const ids = pastChatIds();
+  if (!ids.has(chat.id)) {
+    safeSet(IDS_KEY, JSON.stringify([...ids, chat.id]));
+  }
   const all = readAll();
   const rest = (all[monoId] ?? []).filter((entry) => entry.id !== chat.id);
   all[monoId] = [chat, ...rest]

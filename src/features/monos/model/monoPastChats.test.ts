@@ -99,3 +99,11 @@ it("knows a set-aside chat id", async () => {
   expect(isPastMonoChat("chat-kept")).toBe(true);
   expect(isPastMonoChat("chat-other")).toBe(false);
 });
+
+it("still knows a set-aside chat after it falls off the capped list", async () => {
+  const { rememberPastChat, isPastMonoChat } = await import("./monoPastChats");
+  for (let i = 0; i < 60; i += 1) {
+    rememberPastChat("mono-cap", { id: `cap-${i}`, title: "t", at: i });
+  }
+  expect(isPastMonoChat("cap-0")).toBe(true);
+});

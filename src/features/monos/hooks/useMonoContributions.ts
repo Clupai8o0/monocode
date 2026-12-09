@@ -22,6 +22,7 @@ export function requestIds(sessionIds: readonly string[]): string[] {
 /** Clear cached contributions; intended for tests. */
 export function clearMonoContributionsCache(): void {
   loaded.clear();
+  loadedTurns.clear();
 }
 
 /**
@@ -73,4 +74,54 @@ export function useMonoContributions(
   }, [monoId, idsKey, refreshKey]);
 
   return entry.monoId === monoId ? entry.data : loaded.get(monoId);
+}
+
+const loadedTurns = new Map<string, readonly number[]>();
+
+/**
+ * When the Mono's own turns started, from its whole saved transcript rather
+ * than the loaded page. Read on mount and when `refreshKey` changes; never polls.
+ */
+export function useMonoTurnTimes(
+  monoSessionId: string | undefined,
+  refreshKey?: number,
+): readonly number[] | undefined {
+  const [entry, setEntry] = useState<{
+    id?: string;
+    times?: readonly number[];
+  }>(() => ({
+    id: monoSessionId,
+    times: monoSessionId ? loadedTurns.get(monoSessionId) : undefined,
+  }));
+
+  useEffect(() => {
+    if (!monoSessionId || !/^[A-Za-z0-9_-]+$/.test(monoSessionId)) return;
+    let live = true;
+    let pending: Promise<number[]>;
+    try {
+      pending = invoke<number[]>("mono_turn_times", {
+        sessionId: monoSessionId,
+      });
+    } catch {
+      return;
+    }
+    void pending.then(
+      (times) => {
+        if (!live || !Array.isArray(times)) return;
+        loadedTurns.set(monoSessionId, times);
+        setEntry({ id: monoSessionId, times });
+      },
+      () => {
+        // The loaded page's turns stand in.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [monoSessionId, refreshKey]);
+
+  if (!monoSessionId) return undefined;
+  return entry.id === monoSessionId
+    ? entry.times
+    : loadedTurns.get(monoSessionId);
 }

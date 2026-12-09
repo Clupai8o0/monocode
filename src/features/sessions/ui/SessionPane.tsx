@@ -607,10 +607,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
   const onJumpToBottomReady = useCallback((jump: () => void) => {
     jumpToBottomRef.current = jump;
   }, []);
-  const monoTranscript = useMonoTranscript(
-    session,
-    !!monoForSession(session.id),
-  );
+  // A Mono's chat, current or set aside under Past conversations, pages its transcript.
+  const monoPaged = !!monoForSession(session.id) || !!session.monoTranscript;
+  const monoTranscript = useMonoTranscript(session, monoPaged);
   const revealBlockRef = useRef<((blockId: string) => boolean) | null>(null);
   const onRevealReady = useCallback((reveal: (blockId: string) => boolean) => {
     revealBlockRef.current = reveal;
@@ -1094,12 +1093,12 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       }
                       sessionId={remoteSession ? undefined : session.id}
                       historicalBlockIds={monoTranscript.historicalBlockIds}
-                      initialTurns={agent ? MONO_PAGE_TURNS : undefined}
-                      pageSize={agent ? MONO_PAGE_TURNS : undefined}
+                      initialTurns={monoPaged ? MONO_PAGE_TURNS : undefined}
+                      pageSize={monoPaged ? MONO_PAGE_TURNS : undefined}
                       hasEarlier={monoTranscript.hasEarlier}
-                      loadEarlierOnScroll={!!agent}
+                      loadEarlierOnScroll={monoPaged}
                       onLoadEarlier={
-                        agent ? monoTranscript.loadEarlier : undefined
+                        monoPaged ? monoTranscript.loadEarlier : undefined
                       }
                       onReturnToLatest={
                         monoTranscript.viewingOlderPage
