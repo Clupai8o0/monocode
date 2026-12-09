@@ -83,6 +83,8 @@ export type QuickLaunch = {
       | "mergeTarget"
       | "branch"
       | "workspaceMode"
+      | "startedBy"
+      | "brief"
     >
   >;
 };

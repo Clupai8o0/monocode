@@ -437,6 +437,8 @@ export type Block = {
   statusKey?: string;
   /** Posted to a Mono's chat by one of its habits, outside any turn. */
   monoHabit?: { id: string; name: string; at: number };
+  /** Slot 6b: a started session's report, posted in its lead's chat. */
+  handback?: import("./sessionHandback").HandbackMeta;
   /** A card a Mono put in its chat; see `features/monos/model/monoCards`. */
   monoCard?: import("../../monos/model/monoCards").MonoCard;
   /**
@@ -553,6 +555,10 @@ export type Session = {
   handedOffFrom?: HandedOffLink;
   /** Slot 6: context level (tokens) at which the user said "Not now" to Hand off. */
   handoffDismissedAt?: number;
+  /** Slot 6b: the session that started this one with `sessions.start`. */
+  startedBy?: string;
+  /** Slot 6b: the brief this session was started with. */
+  brief?: import("./sessionHandback").SessionBrief;
   /** Slot 6: why Auto picked this chat's account, for the account chip. */
   accountPick?: { chip: string; reason: string };
   /**
