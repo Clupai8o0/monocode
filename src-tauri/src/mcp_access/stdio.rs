@@ -86,6 +86,14 @@ impl Tool {
         if !input.is_object() {
             return Err("Tool arguments must be an object".into());
         }
+        // Only the declared fields reach the app, so an outside agent can never
+        // reach a field (lead role, worktrees, accounts, focus) this tool leaves out.
+        if let Some(key) = input.as_object().into_iter().flat_map(|map| map.keys()).find(|key| {
+            !self.required.contains(&key.as_str())
+                && !self.optional.iter().any(|(name, _)| *name == key.as_str())
+        }) {
+            return Err(format!("Unknown argument {key}"));
+        }
         for key in self.required {
             if !input
                 .get(key)
@@ -277,4 +285,21 @@ pub fn run_stdio() -> i32 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_refuse_undeclared_arguments()
+    {
+        let start = TOOLS.iter().find(|tool| tool.action == "sessions.start").unwrap();
+        assert!(start.validate(&json!({"project": "repo", "prompt": "hi", "draft": true})).is_ok());
+        for extra in ["role", "workspaceMode", "worktreeCwd", "account", "reveal", "placement"] {
+            let mut input = json!({"project": "repo", "prompt": "hi"});
+            input[extra] = json!("x");
+            assert_eq!(start.validate(&input).unwrap_err(), format!("Unknown argument {extra}"));
+        }
+    }
 }

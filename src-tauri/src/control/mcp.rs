@@ -13,6 +13,14 @@ pub(super) fn serve(
         &request.action,
         &request.input,
         |client| {
+            // The main window when open, else any other workspace window.
+            let windows = crate::window::workspace_windows(app);
+            let window = windows
+                .iter()
+                .find(|window| window.label() == "main")
+                .or_else(|| windows.first())
+                .map(|window| window.label().to_string())
+                .ok_or("MonoCode has no open window. Open MonoCode and retry.")?;
             let id = uuid::Uuid::new_v4().to_string();
             let (tx, rx) = mpsc::channel();
             {
@@ -23,7 +31,7 @@ pub(super) fn serve(
                 host.pending.insert(
                     id.clone(),
                     Pending {
-                        window: "main".into(),
+                        window: window.clone(),
                         reply: tx,
                     },
                 );
@@ -38,7 +46,7 @@ pub(super) fn serve(
                 mcp_caller: Some(client.into()),
             };
             let result = if app
-                .emit_to("main", "monocode-control-request", event)
+                .emit_to(window.as_str(), "monocode-control-request", event)
                 .is_err()
             {
                 Err("MonoCode executor is unavailable".into())

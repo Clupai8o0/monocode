@@ -170,7 +170,12 @@ import {
   resolveMcpCall,
   type McpCaller,
 } from "../features/agent-app/model/mcpAccess";
-import { rememberPastChat } from "../features/monos/model/monoPastChats";
+import {
+  forgetPastChat,
+  forgetPastChatEverywhere,
+  pastChats,
+  rememberPastChat,
+} from "../features/monos/model/monoPastChats";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
@@ -5466,6 +5471,8 @@ function Workspace({
           ...(keepOld
             ? {
                 keep: async (stopped: Session) => {
+                  // An empty chat has nothing to keep; the fresh one replaces it.
+                  if (!shouldPersistSession(stopped)) return;
                   await flushSessionCheckpoint(sessionId);
                   const saved = await upsertSession(stopped);
                   if (!saved) {
@@ -6253,6 +6260,7 @@ function Workspace({
           stop: stopSessionForRemoval,
         });
         const removed = await remover.remove(sessionId);
+        if (removed && mode === "delete") forgetPastChatEverywhere(sessionId);
         if (removed && deleteWorktreePath && seed && discardWorktree) {
           await onRemoveWorktree(seed.cwd, deleteWorktreePath, true).catch(
             (error: unknown) => report(error, "slot3.discardWorktree"),
@@ -6509,6 +6517,7 @@ function Workspace({
         }
       }
       removeMono(monoId);
+      for (const chat of pastChats(monoId)) forgetPastChat(monoId, chat.id);
       if (lastMonoIdRef.current === monoId) lastMonoIdRef.current = undefined;
     },
     [closeMonoView, history, onRemoveHistorySession],

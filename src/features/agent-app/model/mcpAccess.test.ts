@@ -131,6 +131,35 @@ describe("mcpWallDenial", () => {
       "Operator is off",
     );
   });
+
+  it("finds an off switch saved under a symlinked path", async () => {
+    const off = policy({
+      projects: { "/tmp/repo": { operator: false } },
+    } as Partial<OperatorPolicy>);
+    const canonical = async (path: string) =>
+      path.replace(/^\/tmp\//, "/private/tmp/");
+    expect(
+      await mcpWallDenial(
+        off,
+        caller({ projects: ["/private/tmp/repo"] }),
+        "/private/tmp/repo",
+        canonical,
+      ),
+    ).toMatch("Operator is off");
+  });
+});
+
+describe("resolveMcpCall fields", () => {
+  it("refuses a field the tool does not declare", () => {
+    const full = caller({ level: "full" });
+    expect(() =>
+      resolveMcpCall(full, "sessions.start", {
+        project: "/work/repo",
+        prompt: "hi",
+        role: "lead",
+      }),
+    ).toThrow("Unknown argument role");
+  });
 });
 
 describe("mcpCeiling", () => {

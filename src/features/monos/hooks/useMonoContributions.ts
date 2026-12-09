@@ -48,7 +48,12 @@ export function useMonoContributions(
 
   useEffect(() => {
     const ids = JSON.parse(idsKey) as string[];
-    if (ids.length === 0) return;
+    if (ids.length === 0) {
+      // Nothing left to count: drop what an earlier conversation showed.
+      loaded.delete(monoId);
+      setEntry({ monoId });
+      return;
+    }
     let live = true;
     let pending: Promise<MonoContributions>;
     try {

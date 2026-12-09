@@ -107,3 +107,13 @@ it("still knows a set-aside chat after it falls off the capped list", async () =
   }
   expect(isPastMonoChat("cap-0")).toBe(true);
 });
+
+it("forgets a deleted chat on every Mono", async () => {
+  const { rememberPastChat, forgetPastChatEverywhere, pastChats } =
+    await import("./monoPastChats");
+  rememberPastChat("mono-a", { id: "gone", title: "x", at: 1 });
+  rememberPastChat("mono-b", { id: "stays", title: "y", at: 2 });
+  forgetPastChatEverywhere("gone");
+  expect(pastChats("mono-a")).toEqual([]);
+  expect(pastChats("mono-b").map((chat) => chat.id)).toEqual(["stays"]);
+});

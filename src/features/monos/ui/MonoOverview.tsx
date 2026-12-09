@@ -17,6 +17,7 @@ import type { MonoSpawnedSession, Session } from "../../sessions/model/session";
 import { findMono, type MonoLook, type MonoState } from "../model/mono";
 import { daysFrom, monoTurnTimes } from "../model/monoContributions";
 import { useMonoContributions, useMonoTurnTimes } from "../hooks/useMonoContributions";
+import { pastChats } from "../model/monoPastChats";
 import { HABITS_MAX } from "../model/monoHabits";
 import { MonoCalendar } from "./MonoCalendar";
 import { HabitPage } from "./HabitPage";
@@ -141,10 +142,6 @@ export function MonoOverview({
   const lock = useLockOverscroll<HTMLDivElement>();
   const habits = useHabits(monoId, state.status);
   const actions = habitActions(monoId);
-  const spawnedSessionIds = useMemo(
-    () => launches.map((launch) => launch.sessionId),
-    [launches],
-  );
   const monoSessionId = changes?.sessionId ?? findMono(monoId)?.sessionId;
   const pageTurnTimes = useMemo(() => {
     if (turnTimes) return turnTimes;
@@ -174,6 +171,15 @@ export function MonoOverview({
     // Unsaved turns from the page join the full saved history.
     return [...new Set([...savedTurnTimes, ...pageTurnTimes])];
   }, [savedTurnTimes, pageTurnTimes]);
+  // The Mono's own chat, its set-aside chats and every worker it started.
+  const spawnedSessionIds = useMemo(
+    () => [
+      ...pastChats(monoId).map((chat) => chat.id),
+      ...(monoSessionId ? [monoSessionId] : []),
+      ...launches.map((launch) => launch.sessionId),
+    ],
+    [monoId, monoSessionId, launches],
+  );
   const contributions = useMonoContributions(
     monoId,
     spawnedSessionIds,

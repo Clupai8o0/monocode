@@ -13,6 +13,7 @@ import {
 import {
   operatorProject,
   operatorProjectClient,
+  withCanonicalPaths,
   pathKey,
   projectName,
   type OperatorPolicy,
@@ -32,6 +33,15 @@ export const MCP_SOURCE_PREFIX = "mcp-";
 const READ_ACTIONS = ["sessions.list", "sessions.read"];
 const ACT_ACTIONS = ["sessions.start", "sessions.send", "sessions.stop"];
 
+/** The fields each outside-agent tool declares; anything else is refused. */
+const MCP_FIELDS: Record<string, readonly string[]> = {
+  "sessions.list": [],
+  "sessions.read": ["sessionId", "before", "limit", "maxChars"],
+  "sessions.send": ["sessionId", "prompt"],
+  "sessions.start": ["prompt", "harness", "model", "draft"],
+  "sessions.stop": ["sessionId"],
+};
+
 export const isMcpSource = (id: string) => id.startsWith(MCP_SOURCE_PREFIX);
 
 export function mcpActionAllowed(level: McpLevel, action: string): boolean {
@@ -50,6 +60,9 @@ export function resolveMcpCall(
   if (!mcpActionAllowed(caller.level, action))
     throw new Error(`${action} is not allowed for ${caller.name}`);
   const { project, ...rest } = input;
+  const allowed = MCP_FIELDS[action] ?? [];
+  const extra = Object.keys(rest).find((key) => !allowed.includes(key));
+  if (extra) throw new Error(`Unknown argument ${extra}`);
   const names = caller.projects.map(projectName).join(", ");
   if (typeof project !== "string" || !project)
     throw new Error(`Name a project. ${caller.name} can use: ${names}`);
@@ -82,8 +95,11 @@ export async function mcpWallDenial(
   cwd: string,
   canonical: (path: string) => Promise<string>,
 ): Promise<string | null> {
+  const expanded = await withCanonicalPaths(policy, canonical).catch(
+    () => policy,
+  );
   for (const path of [cwd, await canonical(cwd).catch(() => cwd)]) {
-    const project = operatorProject(policy, path);
+    const project = operatorProject(expanded, path);
     if (!project.operator) return `Operator is off in ${project.name}.`;
   }
   const clients = await Promise.all(

@@ -194,6 +194,23 @@ export function forgetPastChat(monoId: string, id: string): void {
   writeAll(all);
 }
 
+/** A deleted chat leaves every Mono's Past conversations. */
+export function forgetPastChatEverywhere(id: string): void {
+  const all = readAll();
+  let changed = false;
+  for (const [monoId, chats] of Object.entries(all)) {
+    const rest = chats.filter((entry) => entry.id !== id);
+    if (rest.length === chats.length) continue;
+    changed = true;
+    if (rest.length > 0) {
+      all[monoId] = rest;
+    } else {
+      delete all[monoId];
+    }
+  }
+  if (changed) writeAll(all);
+}
+
 export function subscribePastChats(listener: () => void): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {

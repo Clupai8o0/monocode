@@ -259,7 +259,9 @@ fn log_call(
         token,
         input.get("prompt").and_then(Value::as_str).unwrap_or(""),
     ] {
-        if secret.is_empty() {
+        // A few characters reveal nothing, and replacing them would mangle
+        // ordinary words in the log.
+        if secret.chars().count() < 8 {
             continue;
         }
         secrets.push(secret.to_string());
@@ -290,7 +292,7 @@ fn log_call(
     let entry = LogEntry {
         at: now_ms(),
         client: redact(client),
-        action: redact(action),
+        action: action.to_string(),
         target: log_target(input).map(|target| redact(&target)),
         ok,
         error,
@@ -322,6 +324,18 @@ pub fn read_log(dir: &Path, limit: usize) -> Vec<LogEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_prompts_and_tokens_do_not_mangle_the_log()
+    {
+        let dir = std::env::temp_dir().join(format!("mcp-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        log_call(&dir, "codex", "e", "sessions.send", &json!({"prompt": "s"}), Err("sessions failed"));
+        let log = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap();
+        assert!(log.contains("\"action\":\"sessions.send\""), "{log}");
+        assert!(log.contains("sessions failed"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::path::PathBuf;
 
     struct Dir(PathBuf);
