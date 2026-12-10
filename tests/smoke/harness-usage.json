@@ -1,0 +1,70 @@
+{
+  "name": "harness-usage",
+  "timeoutMs": 180000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"antigravity\", \"model\": \"antigravity:gemini-4-neon-high\"}",
+      "monocode.providerBinaryPaths.v1": "{\"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy_acp_server.par\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}",
+      "monocode.smoke.openrouterKey": "{\"data\": {\"label\": \"fake\", \"limit\": 20, \"usage\": 7.6, \"limit_remaining\": 12.4}}",
+      "monocode.harnessLastLimit.v1": "{\"grok\": 1765000000000}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "measure",
+      "name": "agy-chip-shown",
+      "selector": "[data-harness-usage=\"antigravity\"] [data-pool=\"gemini-weekly\"]",
+      "action": {
+        "do": "press",
+        "key": "Meta+t"
+      },
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-harness-usage=\"antigravity\"] [data-pool=\"3p-weekly\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-agy-footer"
+    },
+    {
+      "do": "click",
+      "selector": "[data-all-usage]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row=\"antigravity:Gemini\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row=\"antigravity:Claude and GPT\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "text": "$12.40 left",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row^=\"grok:\"] [data-pool]",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-all-panel"
+    }
+  ]
+}

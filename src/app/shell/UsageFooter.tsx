@@ -43,6 +43,8 @@ import {
 import { PiUsage } from "./PiUsage";
 import { AllUsageChip } from "./AllUsage";
 import { CursorUsageChip } from "./CursorUsageChip";
+import { HarnessUsageChip } from "./HarnessUsageChip";
+import { loadHarnessUsage } from "../../features/providers/model/harnessUsage";
 import {
   ProviderSignInPanel,
   type ProviderSignInState,
@@ -120,8 +122,15 @@ export function UsageFooter({
   const onTerminalClick = projectTerminalActive
     ? (onToggleProjectTerminal ?? onNewTerminal)
     : (onNewTerminal ?? onToggleProjectTerminal);
+  const hasHarnessUsageChip =
+    session?.harness === "antigravity" ||
+    session?.harness === "grok" ||
+    session?.harness === "opencode";
   const ariaLabel =
-    showUsage || session?.harness === "pi" || session?.harness === "cursor"
+    showUsage ||
+    session?.harness === "pi" ||
+    session?.harness === "cursor" ||
+    hasHarnessUsageChip
       ? "Provider usage"
       : showTerminals || showTerminalButton
         ? "Terminals"
@@ -304,6 +313,8 @@ export function UsageChips({
     if (wantCodex && codexAccountAvailable)
       jobs.push(loadRateLimits("codex", codexAccountId, true));
     if (wantOpencode) jobs.push(loadRateLimits("opencode", "default", true));
+    if (session?.harness === "opencode")
+      jobs.push(loadHarnessUsage("opencode", true));
     if (wantDevin) jobs.push(loadRateLimits("devin", "default", true));
     const run = Promise.allSettled(jobs)
       .then(() => undefined)
@@ -318,6 +329,7 @@ export function UsageChips({
     claudeAccountId,
     codexAccountAvailable,
     codexAccountId,
+    session?.harness,
     wantClaude,
     wantCodex,
     wantOpencode,
@@ -485,7 +497,19 @@ export function UsageChips({
   if (session?.harness === "cursor") {
     return <CursorUsageChip variant={variant} />;
   }
-  if (!showUsage) return <>{fallback}</>;
+  if (session?.harness === "antigravity" || session?.harness === "grok") {
+    if (session.authRequired && supportsHarnessLogin(session.harness)) {
+      return <>{fallback}</>;
+    }
+    return <HarnessUsageChip harness={session.harness} variant={variant} />;
+  }
+  const showOpencodeHarnessChip = session?.harness === "opencode";
+  if (!showUsage) {
+    if (showOpencodeHarnessChip) {
+      return <HarnessUsageChip harness="opencode" variant={variant} />;
+    }
+    return <>{fallback}</>;
+  }
   return (
     <>
       {wantClaude ? (
@@ -515,6 +539,9 @@ export function UsageChips({
           project={project}
           variant={variant}
         />
+      ) : null}
+      {showOpencodeHarnessChip ? (
+        <HarnessUsageChip harness="opencode" variant={variant} />
       ) : null}
       {wantDevin ? (
         // Devin has one login per machine, so there is no account picker.

@@ -27,6 +27,20 @@ import {
   useCursorUsage,
 } from "../../features/providers/model/cursorUsage";
 import {
+  loadHarnessUsage,
+  useHarnessUsage,
+  type UsageHarness,
+} from "../../features/providers/model/harnessUsage";
+import {
+  getHarnessAvailabilitySnapshot,
+  isHarnessAvailable,
+  subscribeHarnessAvailability,
+} from "../../integrations/harness/core/availability";
+import {
+  formatHarnessStatusNote,
+  groupHarnessPools,
+} from "./HarnessUsageChip";
+import {
   meterAccountName,
   useMeterAccounts,
 } from "../../features/providers/model/meterAccounts";
@@ -41,7 +55,14 @@ import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "./UsageProviderChip";
 
 const CLOCK_MS = 30_000;
 
+const USAGE_HARNESSES: readonly { harness: UsageHarness; name: string }[] = [
+  { harness: "antigravity", name: "Antigravity" },
+  { harness: "grok", name: "Grok Build" },
+  { harness: "opencode", name: "OpenCode" },
+];
+
 type UsageBar = {
+  id?: string;
   label: string;
   usedPercent: number;
   resetsAt: number | null;
@@ -140,6 +161,9 @@ export function AllUsagePanel() {
       void loadRateLimits("codex", meter.id, force);
     }
     void loadCursorUsage(force);
+    for (const { harness } of USAGE_HARNESSES) {
+      void loadHarnessUsage(harness, force);
+    }
   };
 
   // Load on open and whenever the account list changes; cached answers stay cheap.
@@ -212,6 +236,15 @@ export function AllUsagePanel() {
       </UsageSection>
 
       <CursorSection now={now} />
+
+      {USAGE_HARNESSES.map(({ harness, name }) => (
+        <HarnessSection
+          key={harness}
+          harness={harness}
+          name={name}
+          now={now}
+        />
+      ))}
     </div>
   );
 }
@@ -311,6 +344,74 @@ function CursorSection({ now }: { now: number }) {
   );
 }
 
+function HarnessSection({
+  harness,
+  name,
+  now,
+}: {
+  harness: UsageHarness;
+  name: string;
+  now: number;
+}) {
+  useSyncExternalStore(
+    subscribeHarnessAvailability,
+    getHarnessAvailabilitySnapshot,
+    getHarnessAvailabilitySnapshot,
+  );
+  const usage = useHarnessUsage(harness);
+  const available = isHarnessAvailable(harness);
+
+  if (!available && usage.status !== "ok") {
+    return null;
+  }
+
+  const pools =
+    usage.status === "ok" || usage.status === "fetching" ? usage.pools : [];
+  const groups = groupHarnessPools(pools);
+  const statusText =
+    usage.status === "idle" || usage.status === "fetching"
+      ? "Loading…"
+      : formatHarnessStatusNote(usage, now);
+
+  return (
+    <UsageSection name={name} harness={harness}>
+      {groups.length > 0 ? (
+        <>
+          {usage.note ? (
+            <p
+              className="truncate text-[10px] text-content/45"
+              title={usage.note}
+            >
+              {usage.note}
+            </p>
+          ) : null}
+          {groups.map(({ group, pools: groupPools }) => (
+            <UsageRow
+              key={group}
+              rowKey={`${harness}:${group}`}
+              label={group}
+            >
+              <UsageBars
+                bars={groupPools.map((pool) => ({
+                  id: pool.id,
+                  label: pool.label,
+                  usedPercent: pool.usedPercent,
+                  resetsAt: pool.resetsAt,
+                }))}
+                now={now}
+              />
+            </UsageRow>
+          ))}
+        </>
+      ) : (
+        <UsageRow rowKey={`${harness}:default`} label="Plan">
+          <StatusNote title={statusText}>{statusText}</StatusNote>
+        </UsageRow>
+      )}
+    </UsageSection>
+  );
+}
+
 function UsageRow({
   rowKey,
   label,
@@ -343,8 +444,18 @@ function UsageRow({
   );
 }
 
-function StatusNote({ children }: { children: ReactNode }) {
-  return <span className="block truncate text-content/40">{children}</span>;
+function StatusNote({
+  children,
+  title,
+}: {
+  children: ReactNode;
+  title?: string;
+}) {
+  return (
+    <span className="block truncate text-content/40" title={title}>
+      {children}
+    </span>
+  );
 }
 
 /** A compact bar per window, filled by what is used (or left, per display prefs). */
@@ -356,11 +467,16 @@ function UsageBars({ bars, now }: { bars: UsageBar[]; now: number }) {
         const used = clampUsedPercent(bar.usedPercent);
         const shown = showRemaining ? 100 - used : used;
         const pctLabel = `${formatUsagePercent(shown)} ${showRemaining ? "left" : "used"}`;
+        const resetSuffix =
+          bar.resetsAt != null && bar.resetsAt > now
+            ? `, resets in ${formatResetDuration(bar.resetsAt - now)}`
+            : "";
         return (
           <span
-            key={bar.label}
+            key={bar.id ?? bar.label}
+            data-pool={bar.id}
             className="inline-flex items-center gap-1"
-            title={`${bar.label}: ${pctLabel}`}
+            title={`${bar.label}: ${pctLabel}${resetSuffix}`}
           >
             <span className="text-content/45">{bar.label}</span>
             <span className="sr-only">{pctLabel}</span>

@@ -3,9 +3,37 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invoke, loadRateLimits, cachedLimits } = vi.hoisted(() => ({
+const {
+  invoke,
+  loadRateLimits,
+  cachedLimits,
+  loadHarnessUsage,
+  harnessUsageState,
+  availableHarnesses,
+} = vi.hoisted(() => ({
   invoke: vi.fn(),
   loadRateLimits: vi.fn(() => Promise.resolve()),
+  loadHarnessUsage: vi.fn((_h: string, _force?: boolean) => Promise.resolve()),
+  availableHarnesses: new Set<string>(),
+  harnessUsageState: {
+    byHarness: {} as Record<
+      string,
+      {
+        harness: "antigravity" | "grok" | "opencode";
+        status: "idle" | "fetching" | "ok" | "none" | "error";
+        pools: {
+          id: string;
+          group: string;
+          label: string;
+          usedPercent: number;
+          resetsAt: number | null;
+        }[];
+        note: string | null;
+        lastLimitAt: number | null;
+        updatedAt: number;
+      }
+    >,
+  },
   cachedLimits: {
     forAccount: (_provider: string, _accountId: string) => ({
       provider: "claude" as const,
@@ -34,6 +62,23 @@ vi.mock("../../features/providers/model/rateLimitsCache", () => ({
   useCachedRateLimits: (provider: string, accountId: string) =>
     cachedLimits.forAccount(provider, accountId),
 }));
+vi.mock("../../features/providers/model/harnessUsage", () => ({
+  loadHarnessUsage,
+  useHarnessUsage: (harness: "antigravity" | "grok" | "opencode") =>
+    harnessUsageState.byHarness[harness] ?? {
+      harness,
+      status: "idle" as const,
+      pools: [],
+      note: null,
+      lastLimitAt: null,
+      updatedAt: 0,
+    },
+}));
+vi.mock("../../integrations/harness/core/availability", () => ({
+  getHarnessAvailabilitySnapshot: () => availableHarnesses.size,
+  isHarnessAvailable: (id: string) => availableHarnesses.has(id),
+  subscribeHarnessAvailability: () => () => {},
+}));
 
 import { clearCursorUsageCache } from "../../features/providers/model/cursorUsage";
 import {
@@ -57,6 +102,9 @@ beforeEach(() => {
   localStorage.clear();
   invoke.mockReset();
   loadRateLimits.mockClear();
+  loadHarnessUsage.mockClear();
+  availableHarnesses.clear();
+  harnessUsageState.byHarness = {};
   clearCursorUsageCache();
   cachedLimits.forAccount = (provider, accountId) => ({
     provider: provider as "claude",
@@ -86,6 +134,7 @@ afterEach(() => {
   container.remove();
   localStorage.clear();
   clearCursorUsageCache();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -215,6 +264,7 @@ describe("AllUsagePanel and AllUsageChip", () => {
     expect(invoke).not.toHaveBeenCalledWith("meter_accounts");
 
     loadRateLimits.mockClear();
+    loadHarnessUsage.mockClear();
     invoke.mockClear();
 
     const refresh = container.querySelector<HTMLButtonElement>(
@@ -233,6 +283,9 @@ describe("AllUsagePanel and AllUsageChip", () => {
     expect(loadRateLimits).toHaveBeenCalledWith("claude", "account-second", true);
     expect(loadRateLimits).toHaveBeenCalledWith("codex", "default", true);
     expect(loadRateLimits).toHaveBeenCalledWith("codex", "meter-codex-3", true);
+    expect(loadHarnessUsage).toHaveBeenCalledWith("antigravity", true);
+    expect(loadHarnessUsage).toHaveBeenCalledWith("grok", true);
+    expect(loadHarnessUsage).toHaveBeenCalledWith("opencode", true);
     expect(invoke).toHaveBeenCalledExactlyOnceWith("cursor_usage");
   });
 
@@ -280,5 +333,173 @@ describe("AllUsagePanel and AllUsageChip", () => {
     expect(dialog?.textContent).toContain("claude not signed in");
     expect(dialog?.textContent).toContain("codex not signed in");
     expect(dialog?.textContent).toContain("Cursor not connected");
+  });
+
+  it("renders Antigravity two groups, OpenRouter note, and Grok status with last limit", async () => {
+    vi.useFakeTimers();
+    const now = 1_800_000_000_000;
+    vi.setSystemTime(now);
+
+    availableHarnesses.add("antigravity");
+    availableHarnesses.add("grok");
+    availableHarnesses.add("opencode");
+
+    harnessUsageState.byHarness.antigravity = {
+      harness: "antigravity",
+      status: "ok",
+      pools: [
+        {
+          id: "gemini-5h",
+          group: "Gemini",
+          label: "5h",
+          usedPercent: 15,
+          resetsAt: now + 2 * 3_600_000,
+        },
+        {
+          id: "gemini-weekly",
+          group: "Gemini",
+          label: "Weekly",
+          usedPercent: 77,
+          resetsAt: now + 3 * 86_400_000,
+        },
+        {
+          id: "3p-5h",
+          group: "Claude and GPT",
+          label: "5h",
+          usedPercent: 50,
+          resetsAt: now + 30 * 60_000,
+        },
+        {
+          id: "3p-weekly",
+          group: "Claude and GPT",
+          label: "Weekly",
+          usedPercent: 100,
+          resetsAt: now + 86_400_000,
+        },
+      ],
+      note: null,
+      lastLimitAt: null,
+      updatedAt: now,
+    };
+    harnessUsageState.byHarness.grok = {
+      harness: "grok",
+      status: "none",
+      pools: [],
+      note: "No usage data",
+      lastLimitAt: now - 5 * 60_000,
+      updatedAt: now,
+    };
+    harnessUsageState.byHarness.opencode = {
+      harness: "opencode",
+      status: "ok",
+      pools: [
+        {
+          id: "openrouter-credits",
+          group: "OpenRouter",
+          label: "Credits",
+          usedPercent: 38,
+          resetsAt: null,
+        },
+      ],
+      note: "$12.40 left",
+      lastLimitAt: null,
+      updatedAt: now,
+    };
+
+    invoke.mockImplementation((command: string) =>
+      command === "meter_accounts"
+        ? Promise.resolve([])
+        : Promise.resolve({ status: "unavailable", message: "Not connected" }),
+    );
+
+    await act(async () => {
+      root.render(createElement(AllUsagePanel));
+    });
+
+    const agySection = container.querySelector('[aria-label="Antigravity"]')!;
+    expect(agySection).not.toBeNull();
+    const geminiRow = agySection.querySelector(
+      '[data-usage-row="antigravity:Gemini"]',
+    );
+    const claudeRow = agySection.querySelector(
+      '[data-usage-row="antigravity:Claude and GPT"]',
+    );
+    expect(geminiRow?.querySelector('[data-pool="gemini-5h"]')).not.toBeNull();
+    expect(
+      geminiRow?.querySelector('[data-pool="gemini-weekly"]'),
+    ).not.toBeNull();
+    expect(geminiRow?.textContent).toContain("15% used");
+    expect(geminiRow?.textContent).toContain("77% used");
+    expect(claudeRow?.querySelector('[data-pool="3p-5h"]')).not.toBeNull();
+    expect(claudeRow?.querySelector('[data-pool="3p-weekly"]')).not.toBeNull();
+    expect(claudeRow?.textContent).toContain("100% used");
+
+    const grokSection = container.querySelector('[aria-label="Grok Build"]')!;
+    expect(grokSection).not.toBeNull();
+    const grokRow = grokSection.querySelector('[data-usage-row="grok:default"]');
+    expect(grokRow?.textContent).toContain("Plan");
+    expect(grokRow?.textContent).toContain("No usage data · last limit 5m ago");
+
+    const opencodeSection = container.querySelector('[aria-label="OpenCode"]')!;
+    expect(opencodeSection).not.toBeNull();
+    expect(opencodeSection.textContent).toContain("$12.40 left");
+    const openrouterRow = opencodeSection.querySelector(
+      '[data-usage-row="opencode:OpenRouter"]',
+    );
+    expect(
+      openrouterRow?.querySelector('[data-pool="openrouter-credits"]'),
+    ).not.toBeNull();
+    expect(openrouterRow?.textContent).toContain("38% used");
+  });
+
+  it("hides uninstalled harnesses unless status is ok, and renders no fake numbers on none", async () => {
+    availableHarnesses.add("grok");
+    harnessUsageState.byHarness.antigravity = {
+      harness: "antigravity",
+      status: "none",
+      pools: [],
+      note: "No usage data",
+      lastLimitAt: null,
+      updatedAt: Date.now(),
+    };
+    harnessUsageState.byHarness.grok = {
+      harness: "grok",
+      status: "none",
+      pools: [],
+      note: "No usage data",
+      lastLimitAt: null,
+      updatedAt: Date.now(),
+    };
+    // OpenCode is not in availableHarnesses, but status is "ok" so it must still show.
+    harnessUsageState.byHarness.opencode = {
+      harness: "opencode",
+      status: "ok",
+      pools: [],
+      note: "$7.60 spent, no limit",
+      lastLimitAt: null,
+      updatedAt: Date.now(),
+    };
+    invoke.mockImplementation((command: string) =>
+      command === "meter_accounts"
+        ? Promise.resolve([])
+        : Promise.resolve({ status: "unavailable", message: "Not connected" }),
+    );
+
+    await act(async () => {
+      root.render(createElement(AllUsagePanel));
+    });
+
+    expect(container.querySelector('[aria-label="Antigravity"]')).toBeNull();
+
+    const grokRow = container.querySelector('[data-usage-row="grok:default"]');
+    expect(grokRow).not.toBeNull();
+    expect(grokRow?.textContent).toContain("No usage data");
+    expect(grokRow?.textContent).not.toMatch(/\d/);
+
+    const opencodeRow = container.querySelector(
+      '[data-usage-row="opencode:default"]',
+    );
+    expect(opencodeRow).not.toBeNull();
+    expect(opencodeRow?.textContent).toContain("$7.60 spent, no limit");
   });
 });

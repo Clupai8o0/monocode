@@ -1459,6 +1459,9 @@ fn exec_args_allowed(binary_provider: Option<&str>, args: &[String]) -> bool {
         || (binary_provider == Some("opencode") && OPENCODE_EXEC_ALLOWED_ARGS.iter().any(matches))
         // Devin reads its login location from `auth status`.
         || (binary_provider == Some("devin") && matches(&&["auth", "status"][..]))
+        // Usage and quota reads (slot 11c).
+        || (binary_provider == Some("grok") && matches(&&["usage", "--json"][..]))
+        || is_agy_quota_args(binary_provider, args)
         || (binary_provider == Some("grok")
             && args.len() == 4
             && args[0] == "--no-auto-update"
@@ -1466,6 +1469,15 @@ fn exec_args_allowed(binary_provider: Option<&str>, args: &[String]) -> bool {
             && args[2] == "delete"
             && args[3].len() == 36
             && uuid::Uuid::parse_str(&args[3]).is_ok())
+}
+
+fn is_agy_quota_args(binary_provider: Option<&str>, args: &[String]) -> bool {
+    binary_provider == Some("antigravity")
+        && args.len() == 4
+        && args[0] == "-p"
+        && args[1] == "/quota"
+        && args[2] == "--output-format"
+        && args[3] == "json"
 }
 
 /// Must be a path a resolver would hand back, not an arbitrary binary
@@ -1486,6 +1498,19 @@ pub(crate) fn is_resolved_harness_binary(
     resolved.is_ok_and(|path| path == Path::new(command))
 }
 
+/// Antigravity's quota is read with the `agy` CLI that sits beside the
+/// resolved ACP server, never an arbitrary `agy`.
+fn is_agy_sibling(command: &str, binary_path: Option<&str>) -> bool {
+    let resolved = match binary_path {
+        Some(binary_path) => resolve_harness_binary_override("antigravity", binary_path),
+        None => resolve_harness_binary_default("antigravity")
+            .ok_or_else(|| "no antigravity".to_string()),
+    };
+    resolved.is_ok_and(|path| {
+        path.parent().is_some_and(|dir| dir.join("agy") == Path::new(command))
+    })
+}
+
 /// One-shot provider commands: catalog probes and temporary-session cleanup.
 #[tauri::command]
 pub async fn harness_exec(
@@ -1499,8 +1524,13 @@ pub async fn harness_exec(
         return Err("harness_exec: unsupported arguments".into());
     }
     tauri::async_runtime::spawn_blocking(move || {
-        if !is_resolved_harness_binary(&command, binary_provider.as_deref(), binary_path.as_deref())
-        {
+        let agy_quota = is_agy_quota_args(binary_provider.as_deref(), &args);
+        let ok = if agy_quota {
+            is_agy_sibling(&command, binary_path.as_deref())
+        } else {
+            is_resolved_harness_binary(&command, binary_provider.as_deref(), binary_path.as_deref())
+        };
+        if !ok {
             return Err("harness_exec: not a resolved harness CLI".to_string());
         }
         exec_capture(&command, &args, cwd.as_deref())
@@ -4110,6 +4140,16 @@ mod exec_allowlist_tests {
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn usage_args_only_for_their_provider() {
+        assert!(exec_args_allowed(Some("grok"), &args(&["usage", "--json"])));
+        assert!(!exec_args_allowed(Some("cursor"), &args(&["usage", "--json"])));
+        let quota = args(&["-p", "/quota", "--output-format", "json"]);
+        assert!(exec_args_allowed(Some("antigravity"), &quota));
+        assert!(!exec_args_allowed(Some("grok"), &quota));
+        assert!(!exec_args_allowed(Some("antigravity"), &args(&["-p", "hi", "--output-format", "json"])));
     }
 
     #[test]
