@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
   Clock,
@@ -12,7 +19,11 @@ import {
 } from "../../../shared/ui/icons";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { artifactLabel, type ArtifactCard } from "../../artifacts/artifacts";
-import type { SessionSummary } from "../../sessions/data/sessionStore";
+import {
+  monoTranscriptSaves,
+  subscribeMonoTranscriptSaves,
+  type SessionSummary,
+} from "../../sessions/data/sessionStore";
 import type { MonoSpawnedSession, Session } from "../../sessions/model/session";
 import { findMono, type MonoLook, type MonoState } from "../model/mono";
 import {
@@ -24,7 +35,10 @@ import {
   useMonoContributions,
   useMonoTurnTimes,
 } from "../hooks/useMonoContributions";
-import { pastChats } from "../model/monoPastChats";
+import {
+  pastChatsSnapshot,
+  subscribePastChats,
+} from "../model/monoPastChats";
 import { HABITS_MAX } from "../model/monoHabits";
 import { MonoCalendar } from "./MonoCalendar";
 import { HabitPage } from "./HabitPage";
@@ -169,18 +183,31 @@ export function MonoOverview({
   );
   // A finished Mono turn may have committed too.
   const monoIdle = !sessions.find((entry) => entry.id === monoSessionId)?.busy;
+  // The transcript saves after a short delay, so a scan at turn end can miss
+  // the turn; each finished save looks again.
+  const transcriptSaves = useSyncExternalStore(
+    subscribeMonoTranscriptSaves,
+    monoTranscriptSaves,
+  );
+  // A deleted past chat leaves the session lists below.
+  const storedPastChats = useSyncExternalStore(subscribePastChats, () =>
+    pastChatsSnapshot(monoId),
+  );
   const refreshKey =
     contributionsRefreshKey ??
-    pageTurnTimes.length * 200_000 + settledWorkers * 2 + (monoIdle ? 1 : 0);
+    pageTurnTimes.length * 200_000 +
+      transcriptSaves * 4 +
+      settledWorkers * 2 +
+      (monoIdle ? 1 : 0);
   const turnSessionIds = useMemo(
     () =>
       turnTimes
         ? undefined
         : [
-            ...pastChats(monoId).map((chat) => chat.id),
+            ...storedPastChats.map((chat) => chat.id),
             ...(monoSessionId ? [monoSessionId] : []),
           ],
-    [turnTimes, monoId, monoSessionId],
+    [turnTimes, storedPastChats, monoSessionId],
   );
   const savedTurnTimes = useMonoTurnTimes(turnSessionIds, refreshKey);
   const resolvedTurnTimes = useMemo(() => {
@@ -191,14 +218,14 @@ export function MonoOverview({
   // The Mono's own chat, its set-aside chats and every worker it started.
   const spawnedSessionIds = useMemo(
     () => [
-      ...pastChats(monoId).map((chat) => chat.id),
+      ...storedPastChats.map((chat) => chat.id),
       ...(monoSessionId ? [monoSessionId] : []),
       ...rememberMonoWorkers(
         monoId,
         launches.map((launch) => launch.sessionId),
       ),
     ],
-    [monoId, monoSessionId, launches],
+    [monoId, storedPastChats, monoSessionId, launches],
   );
   const contributions = useMonoContributions(
     monoId,

@@ -497,6 +497,26 @@ function enqueueSessionWrite<T>(
   return run;
 }
 
+let monoSaves = 0;
+const monoSaveListeners = new Set<() => void>();
+
+/** Counts finished Mono transcript saves, so views can look again after one. */
+export function monoTranscriptSaves(): number {
+  return monoSaves;
+}
+
+export function subscribeMonoTranscriptSaves(listener: () => void): () => void {
+  monoSaveListeners.add(listener);
+  return () => {
+    monoSaveListeners.delete(listener);
+  };
+}
+
+export function notifyMonoTranscriptSaved(): void {
+  monoSaves++;
+  for (const listener of [...monoSaveListeners]) listener();
+}
+
 export async function upsertSession(
   session: Session,
 ): Promise<SessionSummary | null> {
@@ -549,6 +569,7 @@ export async function upsertSession(
         appendOnly: previous?.length === 0,
       });
       monoSavedBlocks.set(session.id, snapshot);
+      notifyMonoTranscriptSaved();
       return summary;
     }
     return invoke<SessionSummary>("session_upsert", {

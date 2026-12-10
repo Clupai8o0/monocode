@@ -185,6 +185,15 @@ pub fn revoke_client(dir: &Path, id: &str) -> Result<(), String> {
     save_access(dir, &access)
 }
 
+const KNOWN_ACTIONS: [&str; 6] = [
+    WHOAMI,
+    "sessions.list",
+    "sessions.read",
+    "sessions.send",
+    "sessions.start",
+    "sessions.stop",
+];
+
 pub fn action_allowed(level: Level, action: &str) -> bool {
     matches!(action, WHOAMI | "sessions.list" | "sessions.read")
         || (level != Level::Read
@@ -292,7 +301,11 @@ fn log_call(
     let entry = LogEntry {
         at: now_ms(),
         client: redact(client),
-        action: action.to_string(),
+        action: if KNOWN_ACTIONS.contains(&action) {
+            action.to_string()
+        } else {
+            "invalid-action".to_string()
+        },
         target: log_target(input).map(|target| redact(&target)),
         ok,
         error,
@@ -334,6 +347,19 @@ mod tests {
         let log = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap();
         assert!(log.contains("\"action\":\"sessions.send\""), "{log}");
         assert!(log.contains("sessions failed"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unknown_action_never_logs_its_text()
+    {
+        let dir = std::env::temp_dir().join(format!("mcp-log-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let token = "tok-SECRET-0123456789";
+        log_call(&dir, "codex", token, &format!("do {token}"), &json!({}), Err("nope"));
+        let log = std::fs::read_to_string(dir.join(LOG_FILE)).unwrap();
+        assert!(!log.contains(token), "{log}");
+        assert!(log.contains("\"action\":\"invalid-action\""), "{log}");
         let _ = std::fs::remove_dir_all(&dir);
     }
     use std::path::PathBuf;
