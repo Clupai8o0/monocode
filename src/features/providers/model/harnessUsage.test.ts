@@ -327,9 +327,10 @@ describe("usage store", () => {
     ).toBeUndefined();
     groups[0].buckets[0].remaining_fraction = 0;
     await usage.loadHarnessUsage("antigravity", true);
+    // Gemini's reset is unknown; the harness is back when Claude and GPT is.
     expect(
       usage.harnessUsageQuotaUntil("antigravity", 1_800_000_000_000),
-    ).toBeNull();
+    ).toBe(1_800_000_200_000);
   });
 
   it("checks Grok and OpenRouter exhaustion without fetching", async () => {

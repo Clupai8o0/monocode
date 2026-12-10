@@ -398,7 +398,10 @@ export function harnessQuotaUntil(
       const usage = getCursorUsage();
       if (usage.status !== "ok") return undefined;
       const auto = usage.bars.find((bar) => bar.label === "Auto");
-      return auto && auto.usedPercent >= 100 ? auto.resetsAt : undefined;
+      if (!auto || auto.usedPercent < 100) return undefined;
+      // A cycle whose reset already passed is back, though the cache is old.
+      if (auto.resetsAt != null && auto.resetsAt <= now) return undefined;
+      return auto.resetsAt;
     }
     const nativeModel = model?.startsWith(`${harness}:`) ? model.slice(harness.length + 1) : model;
     return harnessUsageQuotaUntil(harness, now, nativeModel);

@@ -3126,7 +3126,7 @@ fn peek_login_shell_path(cache: &Mutex<Option<HashMap<String, String>>>) -> Opti
         .filter(|value| !value.is_empty())
 }
 
-fn login_shell_env(name: &str) -> Option<String> {
+pub(crate) fn login_shell_env(name: &str) -> Option<String> {
     let mut cache = LOGIN_SHELL_ENV.lock().ok()?;
     if cache.is_none() {
         *cache = Some(load_login_shell_env());

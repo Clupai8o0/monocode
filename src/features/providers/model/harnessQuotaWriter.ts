@@ -14,12 +14,17 @@ import { subscribeCursorUsage } from "./cursorUsage";
 const WHOLE_HARNESSES = ["claude", "codex", "cursor"] as const;
 const POOL_HARNESSES: UsageHarness[] = ["antigravity", "grok", "opencode"];
 const HEARTBEAT_MS = 20 * 60_000;
+/** Any path inside a Panoptic folder: lets the meter-only Codex seat count. */
+const PANOPTIC_CWD = "/panoptic";
 
 export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const until: Record<string, number | null> = {};
+  const panopticUntil: Record<string, number | null> = {};
   for (const harness of WHOLE_HARNESSES) {
     const value = harnessQuotaUntil(harness, now);
     if (value !== undefined) until[harness] = value;
+    const panoptic = harnessQuotaUntil(harness, now, PANOPTIC_CWD);
+    if (panoptic !== undefined) panopticUntil[harness] = panoptic;
   }
   const pools: Record<string, QuotaPool[]> = {};
   for (const harness of POOL_HARNESSES) {
@@ -27,7 +32,7 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
     if (usage.status !== "ok" || !usage.pools.length) continue;
     pools[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({ group, usedPercent, resetsAt }));
   }
-  return { v: 1, savedAt: now, until, pools };
+  return { v: 1, savedAt: now, until, pools, panopticUntil };
 }
 
 let lastBody = "";
@@ -37,13 +42,18 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 function flush(save: (text: string) => Promise<unknown>) {
   timer = null;
   const snapshot = buildQuotaSnapshot();
-  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools });
+  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil });
   if (body === lastBody && snapshot.savedAt - lastSavedAt < HEARTBEAT_MS) return;
-  lastBody = body;
-  lastSavedAt = snapshot.savedAt;
-  void save(JSON.stringify(snapshot)).catch((error: unknown) => {
-    console.debug("[monocode] harness quota snapshot", error);
-  });
+  // Remember the write only once it lands, so a failed save is retried.
+  void save(JSON.stringify(snapshot)).then(
+    () => {
+      lastBody = body;
+      lastSavedAt = snapshot.savedAt;
+    },
+    (error: unknown) => {
+      console.debug("[monocode] harness quota snapshot", error);
+    },
+  );
 }
 
 /** Start syncing; returns a stop function. Changes are batched for a second. */
@@ -55,7 +65,10 @@ export function startQuotaSnapshotSync(
   };
   const stops = [subscribeRateLimits(schedule), subscribeHarnessUsage(schedule), subscribeCursorUsage(schedule)];
   schedule();
+  // Heartbeat: the engine drops a snapshot older than an hour.
+  const heartbeat = setInterval(schedule, HEARTBEAT_MS);
   return () => {
+    clearInterval(heartbeat);
     for (const stop of stops) stop();
     if (timer != null) clearTimeout(timer);
     timer = null;

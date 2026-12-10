@@ -47,3 +47,27 @@ describe("slot 11c: pool quota", () => {
     expect(parseQuotaSnapshot(JSON.stringify({ v: 2, savedAt: 1 }))).toBeNull();
   });
 });
+
+describe("slot 11c review fixes", () => {
+  it("with no model, the harness is back when the first group is back", () => {
+    const pools: QuotaPool[] = [
+      { group: "Gemini", usedPercent: 100, resetsAt: NOW + 60_000 },
+      { group: "Claude and GPT", usedPercent: 100, resetsAt: null },
+    ];
+    expect(poolsQuotaUntil("antigravity", pools, NOW)).toBe(NOW + 60_000);
+  });
+
+  it("OpenRouter credits only block OpenCode's openrouter/ models", () => {
+    const pools: QuotaPool[] = [{ group: "OpenRouter", usedPercent: 100, resetsAt: null }];
+    expect(poolsQuotaUntil("opencode", pools, NOW, "anthropic/claude-sonnet-5-5")).toBeUndefined();
+    expect(poolsQuotaUntil("opencode", pools, NOW, "openrouter/z-ai/glm-5.4")).toBeNull();
+  });
+
+  it("a Panoptic run reads the Panoptic table", () => {
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW, until: { codex: NOW + 5_000 }, pools: {}, panopticUntil: {},
+    }));
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic-app")).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBe(NOW + 5_000);
+  });
+});

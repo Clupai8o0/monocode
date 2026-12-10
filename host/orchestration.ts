@@ -22,7 +22,7 @@ import { buildRunModelRoles } from "../src/features/orchestration/model/runModel
 import { parseQuotaSnapshot, snapshotQuotaUntil } from "../src/features/providers/model/harnessQuotaSnapshot";
 
 /** Slot 11c: the window's quota snapshot, written beside the Operator policy. */
-export function engineQuotaUntil(policyPath: string | undefined): ((harness: HarnessId, model?: string) => number | null | undefined) | undefined {
+export function engineQuotaUntil(policyPath: string | undefined, cwd?: string): ((harness: HarnessId, model?: string) => number | null | undefined) | undefined {
   if (!policyPath) {
     return undefined;
   }
@@ -34,7 +34,7 @@ export function engineQuotaUntil(policyPath: string | undefined): ((harness: Har
   }
   const snapshot = parseQuotaSnapshot(text);
   const now = Date.now();
-  return snapshot ? (harness, model) => snapshotQuotaUntil(snapshot, harness, model, now) : undefined;
+  return snapshot ? (harness, model) => snapshotQuotaUntil(snapshot, harness, model, now, cwd) : undefined;
 }
 
 // A path that cannot be resolved is compared as written, like the window does.
@@ -72,7 +72,7 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0]) {
     const policy = this.control.policy.read();
     const cwd = orchestrationProjectCwd(run);
-    return buildRunModelRoles(policy, cwd, operatorProjectClientSync(policy, cwd, canonicalPath), this.control.choices(), engineQuotaUntil(this.control.options.operatorPolicyPath));
+    return buildRunModelRoles(policy, cwd, operatorProjectClientSync(policy, cwd, canonicalPath), this.control.choices(), engineQuotaUntil(this.control.options.operatorPolicyPath, cwd));
   }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     // Same rule order as the window and Rust; a symlinked rule applies at the real path.

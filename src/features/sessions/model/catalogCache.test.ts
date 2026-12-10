@@ -45,7 +45,8 @@ describe("catalog persistence", () => {
       200,
     );
     expect(loadCachedCatalogs().grok?.models).toHaveLength(600);
-    expect(loadCachedCatalogs().grok?.at).toBe(100);
+    // A cut-down list is stale, so the next start reloads the full one.
+    expect(loadCachedCatalogs().grok?.at).toBe(0);
     expect(loadCachedCatalogs().opencode?.at).toBe(200);
   });
 

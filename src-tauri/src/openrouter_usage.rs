@@ -35,13 +35,25 @@ fn openrouter_key(env: Option<&str>, auth: Option<&str>) -> Option<String> {
 #[tauri::command]
 pub async fn openrouter_key_status() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let env = std::env::var("OPENROUTER_API_KEY").ok();
-        let auth = crate::dirs_home().and_then(|home| {
-            std::fs::read_to_string(
-                std::path::PathBuf::from(home).join(".local/share/opencode/auth.json"),
-            )
+        // A Finder-launched app has launchd's bare env: fall back to the
+        // login shell, like harness launches do.
+        let env = std::env::var("OPENROUTER_API_KEY")
             .ok()
-        });
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| crate::harness::login_shell_env("OPENROUTER_API_KEY"));
+        // OpenCode's data dir (OPENCODE_DATA_DIR, XDG_DATA_HOME, default),
+        // then the legacy macOS location.
+        let auth = crate::rate_limits::opencode_data_dir()
+            .and_then(|dir| std::fs::read_to_string(dir.join("auth.json")).ok())
+            .or_else(|| {
+                crate::dirs_home().and_then(|home| {
+                    std::fs::read_to_string(
+                        std::path::PathBuf::from(home)
+                            .join("Library/Application Support/opencode/auth.json"),
+                    )
+                    .ok()
+                })
+            });
         let key = openrouter_key(env.as_deref(), auth.as_deref()).ok_or("no key")?;
         let response = ureq::get("https://openrouter.ai/api/v1/key")
             .set("Authorization", &format!("Bearer {key}"))

@@ -78,7 +78,9 @@ export function saveCatalog(
 ): void {
   writeCatalogs({
     ...loadCachedCatalogs(),
-    [harness]: { at: now, models: models.slice(0, MAX_MODELS) },
+    // A cut-down list is kept for the menu but marked stale, so the next
+    // start reloads the full one.
+    [harness]: { at: models.length > MAX_MODELS ? 0 : now, models: models.slice(0, MAX_MODELS) },
   });
 }
 

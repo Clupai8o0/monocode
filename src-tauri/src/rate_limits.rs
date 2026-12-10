@@ -132,7 +132,7 @@ fn opencode_go_error(status: u16) -> OpencodeGoUsageFetch {
 /// Resolve the OpenCode data directory the same way OpenCode does:
 /// `OPENCODE_DATA_DIR`, then `$XDG_DATA_HOME/<app>`, then the default
 /// `~/.local/share/<app>`, where `<app>` is `OPENCODE_APPNAME` or "opencode".
-fn opencode_data_dir() -> Option<PathBuf> {
+pub(crate) fn opencode_data_dir() -> Option<PathBuf> {
     if let Some(dir) = env_var("OPENCODE_DATA_DIR") {
         return Some(PathBuf::from(dir));
     }

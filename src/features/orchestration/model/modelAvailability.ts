@@ -99,8 +99,8 @@ export function windowRolePicker(policy: OperatorPolicy, cwd: string, client: bo
 /** Slot 8b: a run's role lists for the Orchestrator (window host). */
 export function windowModelRoles(policy: OperatorPolicy, cwd: string, client: boolean): RunModelRoles {
   const now = Date.now();
-  return buildRunModelRoles(policy, cwd, client, installedModelChoices(), (harness) =>
-    harnessQuotaUntil(harness, now, cwd),
+  return buildRunModelRoles(policy, cwd, client, installedModelChoices(), (harness, model) =>
+    harnessQuotaUntil(harness, now, cwd, model),
   );
 }
 

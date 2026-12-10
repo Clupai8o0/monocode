@@ -104,6 +104,8 @@ describe("slot 8b: harnessQuotaUntil", () => {
     );
     await loadCursorUsage();
     expect(harnessQuotaUntil("cursor")).toBe(1_800_000_100_000);
+    // Once the cycle's reset has passed, an old cache no longer blocks Cursor.
+    expect(harnessQuotaUntil("cursor", 1_800_000_100_001)).toBeUndefined();
     localStorage.setItem(
       "monocode.smoke.cursorUsage",
       '{"planUsage":{"autoPercentUsed":100}}',

@@ -35,6 +35,8 @@ fn save_at(path: &Path, text: &str) -> Result<(), String> {
     let result = (|| {
         let mut file = std::fs::File::create(&temp).map_err(|error| error.to_string())?;
         file.write_all(text.as_bytes()).map_err(|error| error.to_string())?;
+        file.sync_all().map_err(|error| error.to_string())?;
+        drop(file);
         std::fs::rename(&temp, path).map_err(|error| error.to_string())
     })();
     if result.is_err() {
