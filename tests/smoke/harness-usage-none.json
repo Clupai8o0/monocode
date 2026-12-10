@@ -1,0 +1,48 @@
+{
+  "name": "harness-usage-none",
+  "timeoutMs": 180000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"antigravity\", \"model\": \"antigravity:gemini-4-neon-high\"}",
+      "monocode.providerBinaryPaths.v1": "{\"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy_acp_server.par\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}",
+      "monocode.smoke.openrouterKey": "{\"data\": {\"label\": \"fake\", \"limit\": 20, \"usage\": 7.6, \"limit_remaining\": 12.4}}",
+      "monocode.harnessLastLimit.v1": "{\"grok\": 1765000000000}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "click",
+      "selector": "[data-all-usage]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-usage-row=\"grok:default\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "text": "No usage data",
+      "in": "[data-usage-row=\"grok:default\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "text": "last limit",
+      "in": "[data-usage-row=\"grok:default\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-grok-none"
+    }
+  ]
+}
