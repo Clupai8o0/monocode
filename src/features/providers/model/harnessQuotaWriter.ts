@@ -38,22 +38,38 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
 let lastBody = "";
 let lastSavedAt = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
+/** One save at a time; a change during a save flushes again once it lands. */
+let saving = false;
+let dirty = false;
 
 function flush(save: (text: string) => Promise<unknown>) {
   timer = null;
+  if (saving) {
+    dirty = true;
+    return;
+  }
   const snapshot = buildQuotaSnapshot();
   const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil });
   if (body === lastBody && snapshot.savedAt - lastSavedAt < HEARTBEAT_MS) return;
   // Remember the write only once it lands, so a failed save is retried.
-  void save(JSON.stringify(snapshot)).then(
-    () => {
-      lastBody = body;
-      lastSavedAt = snapshot.savedAt;
-    },
-    (error: unknown) => {
-      console.debug("[monocode] harness quota snapshot", error);
-    },
-  );
+  saving = true;
+  void save(JSON.stringify(snapshot))
+    .then(
+      () => {
+        lastBody = body;
+        lastSavedAt = snapshot.savedAt;
+      },
+      (error: unknown) => {
+        console.debug("[monocode] harness quota snapshot", error);
+      },
+    )
+    .finally(() => {
+      saving = false;
+      if (dirty) {
+        dirty = false;
+        flush(save);
+      }
+    });
 }
 
 /** Start syncing; returns a stop function. Changes are batched for a second. */
@@ -79,4 +95,6 @@ export function startQuotaSnapshotSync(
 export function resetQuotaSnapshotSync() {
   lastBody = "";
   lastSavedAt = 0;
+  saving = false;
+  dirty = false;
 }
