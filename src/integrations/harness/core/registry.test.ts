@@ -1,4 +1,6 @@
+// @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearCatalogCache, markCatalogStale } from "../../../features/sessions/model/catalogCache";
 import {
   resetHarnessModelOverlays,
   setHarnessModels,
@@ -48,6 +50,7 @@ function stub(
 
 describe("harness registry", () => {
   afterEach(() => {
+    clearCatalogCache();
     resetHarnessModelOverlays();
     resetHarnessIdlePark();
     vi.useRealTimers();
@@ -330,6 +333,57 @@ describe("harness registry", () => {
     registerHarness(stub("pi", { refreshCatalog: pi }));
     await refreshHarnessCatalogs([]);
     expect(pi).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a live catalog again once its saved timestamp becomes stale", async () => {
+    const refreshCatalog = vi.fn(async () => {
+      setHarnessModels("pi", [{ id: "pi:live", harness: "pi", name: "Live" }]);
+    });
+    registerHarness(stub("pi", { refreshCatalog }));
+    await refreshHarnessCatalogs(["pi"]);
+    markCatalogStale("pi");
+    await refreshHarnessCatalogs(["pi"]);
+    expect(refreshCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("deduplicates concurrent catalog probes and backs off failures for ten minutes", async () => {
+    vi.useFakeTimers();
+    const debug = vi.spyOn(console, "debug").mockImplementation(() => undefined);
+    const refreshCatalog = vi.fn(async () => { throw new Error("fake CLI unavailable"); });
+    registerHarness(stub("pi", { refreshCatalog }));
+    await Promise.all([refreshHarnessCatalogs(["pi"]), refreshHarnessCatalogs(["pi"])]);
+    await refreshHarnessCatalogs(["pi"]);
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(10 * 60_000);
+    await refreshHarnessCatalogs(["pi"]);
+    expect(refreshCatalog).toHaveBeenCalledTimes(2);
+    // Even explicit refreshes respect a broken CLI's failure cooldown.
+    await refreshHarnessCatalogs(["pi"], { force: true });
+    expect(refreshCatalog).toHaveBeenCalledTimes(2);
+    debug.mockRestore();
+  });
+
+  it("backs off adapters that swallow CLI errors without updating the catalog", async () => {
+    vi.useFakeTimers();
+    const refreshCatalog = vi.fn(async () => undefined);
+    registerHarness(stub("pi", { refreshCatalog }));
+    await refreshHarnessCatalogs(["pi"]);
+    await refreshHarnessCatalogs(["pi"]);
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(10 * 60_000);
+    await refreshHarnessCatalogs(["pi"]);
+    expect(refreshCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mistake another harness's publication for a successful refresh", async () => {
+    const pi = vi.fn(async () => undefined);
+    registerHarness(stub("pi", { refreshCatalog: pi }));
+    registerHarness(stub("cursor", { refreshCatalog: async () => {
+      setHarnessModels("cursor", [{ id: "cursor:live", harness: "cursor", name: "Live" }]);
+    } }));
+    await refreshHarnessCatalogs(["pi", "cursor"]);
+    await refreshHarnessCatalogs(["pi"]);
+    expect(pi).toHaveBeenCalledOnce();
   });
 
   it("parks a live child a few minutes after the turn settles", async () => {

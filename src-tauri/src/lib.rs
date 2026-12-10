@@ -12,6 +12,7 @@ mod control;
 pub mod control_cli;
 mod cursor_store;
 mod cursor_usage;
+mod openrouter_usage;
 mod devin_config;
 mod devin_usage;
 mod editor_watch;
@@ -596,6 +597,7 @@ pub fn run() {
             pi_usage::fetch_pi_usage,
             meter_accounts::meter_accounts,
             cursor_usage::cursor_usage,
+            openrouter_usage::openrouter_key_status,
             rate_limits::fetch_claude_usage,
             rate_limits::fetch_opencode_go_usage,
             devin_usage::fetch_devin_usage,

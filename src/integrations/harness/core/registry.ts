@@ -8,7 +8,8 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { transferProviderSession } from "./child";
 import type { GeneratedSessionTitle } from "../../../features/sessions/model/sessionTitle";
 import type { PrContent } from "../../../features/source-control/model/gitText";
-import { hasLiveCatalog } from "../../../features/sessions/model/models";
+import { hasLiveCatalog, modelsFor } from "../../../features/sessions/model/models";
+import { catalogFresh } from "../../../features/sessions/model/catalogCache";
 import type { UserQuestionReply } from "../../../features/sessions/model/userQuestion";
 import type { NativeCommandProvider } from "./nativeCommands";
 import type {
@@ -128,6 +129,9 @@ export type HarnessAdapter = {
 };
 
 const adapters = new Map<HarnessId, HarnessAdapter>();
+const catalogPending = new Map<HarnessId, Promise<void>>();
+const catalogFailures = new Map<HarnessId, number>();
+const CATALOG_RETRY_MS = 10 * 60_000;
 
 /**
  * After a turn settles, keep the child warm for follow-ups, then park it.
@@ -267,6 +271,7 @@ export function resetHarnessIdlePark(): void {
 
 export function registerHarness(adapter: HarnessAdapter): void {
   adapters.set(adapter.id, adapter);
+  catalogFailures.delete(adapter.id);
 }
 
 export function getHarness(id: HarnessId): HarnessAdapter | undefined {
@@ -543,12 +548,30 @@ export async function refreshHarnessCatalogs(
       .filter((adapter) => wanted.has(adapter.id))
       .map(async (adapter) => {
         if (!adapter.refreshCatalog) return;
-        // `force` marks an explicit user action (opening the model dropdown);
-        // routine refreshes keep skipping adapters with a live catalog.
-        if (!options?.force && hasLiveCatalog(adapter.id)) return;
-        await adapter.refreshCatalog().catch((error: unknown) => {
-          console.debug(`[monocode] ${adapter.id} catalog`, error);
-        });
+        if (!options?.force && hasLiveCatalog(adapter.id) && catalogFresh(adapter.id)) return;
+        const inflight = catalogPending.get(adapter.id);
+        if (inflight) return inflight;
+        const failedAt = catalogFailures.get(adapter.id);
+        if (failedAt !== undefined && Date.now() - failedAt < CATALOG_RETRY_MS) return;
+        const previousModels = modelsFor(adapter.id);
+        const task = Promise.resolve()
+          .then(() => adapter.refreshCatalog!())
+          .then(() => {
+            // Adapters also catch CLI failures internally and resolve without
+            // publishing a catalog. Those attempts need the same backoff.
+            if (!hasLiveCatalog(adapter.id) || modelsFor(adapter.id) === previousModels) {
+              catalogFailures.set(adapter.id, Date.now());
+            } else {
+              catalogFailures.delete(adapter.id);
+            }
+          })
+          .catch((error: unknown) => {
+            catalogFailures.set(adapter.id, Date.now());
+            console.debug(`[monocode] ${adapter.id} catalog`, error);
+          })
+          .finally(() => { catalogPending.delete(adapter.id); });
+        catalogPending.set(adapter.id, task);
+        await task;
       }),
   );
 }

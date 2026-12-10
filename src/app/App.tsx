@@ -460,6 +460,8 @@ import {
 } from "../features/providers/model/autoAccount";
 import { pickAccount, planShortName } from "../features/providers/model/accountPick";
 import { getCursorUsage } from "../features/providers/model/cursorUsage";
+import { startQuotaSnapshotSync } from "../features/providers/model/harnessQuotaWriter";
+import { recordHarnessLimit } from "../features/providers/model/harnessUsage";
 import {
   continueElsewhereAuto,
   continueElsewhereTarget,
@@ -1790,6 +1792,21 @@ function Workspace({
   const activeTabIdRef = useRef(activeTabId);
   activeTabIdRef.current = activeTabId;
   useLayoutEffect(() => commitTabSwitch(activeTabId), [activeTabId]);
+  // Slot 11c: the engine's role picks read who is out from this snapshot.
+  useEffect(() => startQuotaSnapshotSync(), []);
+  // Slot 11c: remember when each harness last hit a usage limit, for meters
+  // that have no usage source ("last limit 5m ago").
+  const limitSeenRef = useRef(new Set<string>());
+  useEffect(() => {
+    for (const session of sessions) {
+      if (!session.usageLimit) {
+        limitSeenRef.current.delete(session.id);
+      } else if (!limitSeenRef.current.has(session.id)) {
+        limitSeenRef.current.add(session.id);
+        recordHarnessLimit(session.harness);
+      }
+    }
+  }, [sessions]);
 
   useLayoutEffect(() => {
     const migration = detachMonoTabs(

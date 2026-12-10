@@ -25,6 +25,8 @@ import {
 } from "./providerAccounts";
 import { getCachedRateLimits, loadRateLimits } from "./rateLimitsCache";
 import { exhaustedWindowResetAt } from "./rateLimits";
+import { getCursorUsage } from "./cursorUsage";
+import { harnessUsageQuotaUntil } from "./harnessUsage";
 
 const AUTO_KEY = "monocode.accounts.auto.v1";
 /** Smoke runs seed fake plans and usage: {"claude:default": {"plan": "Ultra", "headroom": 50}}. */
@@ -389,8 +391,18 @@ export function harnessQuotaUntil(
   harness: string,
   now = Date.now(),
   cwd?: string,
+  model?: string,
 ): number | null | undefined {
-  if (!supportsProviderAccounts(harness as never)) return undefined;
+  if (!supportsProviderAccounts(harness as never)) {
+    if (harness === "cursor") {
+      const usage = getCursorUsage();
+      if (usage.status !== "ok") return undefined;
+      const auto = usage.bars.find((bar) => bar.label === "Auto");
+      return auto && auto.usedPercent >= 100 ? auto.resetsAt : undefined;
+    }
+    const nativeModel = model?.startsWith(`${harness}:`) ? model.slice(harness.length + 1) : model;
+    return harnessUsageQuotaUntil(harness, now, nativeModel);
+  }
   const provider = harness as ProviderAccountProvider;
   const smoke = smokeAccounts();
   const usable = accountCandidates(provider, now, cwd).filter((c) => !c.blocked);

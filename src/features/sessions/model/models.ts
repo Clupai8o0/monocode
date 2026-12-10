@@ -1,4 +1,5 @@
 import { cappedStartSettings } from "./effortCap";
+import { loadCachedCatalogs, saveCatalog } from "./catalogCache";
 import type { HarnessId } from "./session";
 import { HARNESSES } from "./session";
 import { loadProjectProviderSettings } from "./projectProviders";
@@ -281,6 +282,11 @@ export function getModelSnapshot(): number {
 }
 
 export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
+  applyHarnessModels(harness, models);
+  if (models.length > 0) saveCatalog(harness, models);
+}
+
+function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length === 0) return;
   overlays = { ...overlays, [harness]: models };
   overlayDefaults = {
@@ -288,6 +294,12 @@ export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
     [harness]: pickDefaultId(harness, models),
   };
   emit();
+}
+
+export function hydrateCachedCatalogs(): void {
+  for (const [harness, entry] of Object.entries(loadCachedCatalogs())) {
+    if (entry.models.length > 0) applyHarnessModels(harness as HarnessId, entry.models);
+  }
 }
 
 /** True after a live CLI catalog has replaced the built-in fallback list. */
@@ -1046,4 +1058,10 @@ function pickDefaultId(harness: HarnessId, models: AgentModel[]): string {
     models[0]?.id ??
     DEFAULT_MODEL_ID[harness]
   );
+}
+
+try {
+  if (typeof localStorage !== "undefined") hydrateCachedCatalogs();
+} catch {
+  // Catalog hydration is optional when webview storage is unavailable.
 }
