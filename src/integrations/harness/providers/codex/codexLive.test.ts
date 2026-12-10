@@ -122,6 +122,9 @@ async function startTurn(
     codexStore?: "mono";
     modelSettings?: Record<string, string>;
     text?: string;
+    model?: string;
+    /** model/list rows for a named account; empty means "unknown". */
+    accountModels?: unknown[];
   } = {},
 ) {
   const events: HarnessEvent[] = [];
@@ -136,7 +139,7 @@ async function startTurn(
   const turn = sendCodexTurn({
     sessionId,
     cwd: "/repo",
-    model: "codex:gpt-5.4",
+    model: options.model ?? "codex:gpt-5.4",
     modelSettings: options.modelSettings ?? {},
     providerAccountId: options.providerAccountId,
     runtimeMode: options.runtimeMode ?? "supervised",
@@ -155,6 +158,19 @@ async function startTurn(
     "initialize",
   );
   reply(parse().find((m) => m.method === "initialize")!.id as number, {});
+  if (
+    options.providerAccountId &&
+    options.providerAccountId !== "default"
+  ) {
+    await waitFor(
+      () => parse().some((m) => m.method === "model/list"),
+      "model/list",
+    );
+    reply(parse().find((m) => m.method === "model/list")!.id as number, {
+      data: options.accountModels ?? [],
+      nextCursor: null,
+    });
+  }
   const threadMethod =
     (options.expectResume ?? options.resume) ? "thread/resume" : "thread/start";
   await waitFor(
@@ -863,6 +879,47 @@ describe("codex live turn sequence", () => {
     expect(parse().some((message) => message.method === "thread/resume")).toBe(
       false,
     );
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+  });
+
+  it("swaps a model the named account's plan lacks for its default", async () => {
+    const { events, turn } = await startTurn("codex-live", {
+      providerAccountId: "account-lower-plan",
+      model: "codex:gpt-6.2-sol",
+      modelSettings: { reasoningEffort: "xhigh" },
+      accountModels: [
+        {
+          model: "gpt-6-luna",
+          displayName: "GPT-6-Luna",
+          isDefault: true,
+          hidden: false,
+          supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+          defaultReasoningEffort: "high",
+        },
+      ],
+    });
+    const listParams = parse().find((m) => m.method === "model/list")!
+      .params as Record<string, unknown>;
+    expect(listParams.includeHidden).toBe(true);
+    const threadParams = parse().find((m) => m.method === "thread/start")!
+      .params as Record<string, unknown>;
+    expect(threadParams.model).toBe("gpt-6-luna");
+    const turnParams = parse().find((m) => m.method === "turn/start")!
+      .params as Record<string, unknown>;
+    expect(turnParams.model).toBe("gpt-6-luna");
+    expect(turnParams.effort).toBe("high");
+    expect(events).toContainEqual({
+      type: "session.configChanged",
+      model: "codex:gpt-6-luna",
+      modelSettings: { reasoningEffort: "high" },
+    });
+    expect(
+      events.some(
+        (event) =>
+          event.type === "status" && event.text.includes("GPT-6-Luna"),
+      ),
+    ).toBe(true);
     notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
     await turn;
   });

@@ -51,6 +51,12 @@ import { snapshotRemainder } from "../../core/streamText";
 import { prepareCodexMonoContext } from "./codexStore";
 import { CodexPeerMessages } from "../../../../fork/codex/peerMessages"; // Fork
 import { effortAutoFor } from "../../../../fork/effortAsk/effortAsk"; // Fork
+import {
+  accountModelFallback,
+  clearAccountModelCache,
+  loadAccountModels,
+  type AccountModel,
+} from "../../../../fork/codex/accountModels"; // Fork
 import type {
   ApprovalDecision,
   CompactContextInput,
@@ -131,6 +137,8 @@ type Live = {
   /** The active turn failed on a spent usage limit. */
   usageLimited: boolean;
   turnUsage: CodexTurnUsage;
+  /** Fork: models this session's Codex login offers; null when unchecked. */
+  accountModels: AccountModel[] | null;
 };
 
 function trackNotificationQueue(live: Live, queued: Promise<void>): void {
@@ -681,6 +689,12 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       },
     });
     await rpc.notify("initialized", undefined);
+    // Fork: logins on other plans can't run every model the picker lists.
+    const accountModels = sameProviderAccountId(input.providerAccountId, undefined)
+      ? null
+      : await loadAccountModels(input.providerAccountId!, (params) =>
+          rpc.request("model/list", params, 5_000),
+        );
     if (store?.hasThread && canResume && resume) {
       await restoreMonoCodexAgentState(
         input.providerAccountId,
@@ -688,7 +702,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       );
     }
 
-    const model = nativeModelId(input.model);
+    const requestedModel = nativeModelId(input.model);
+    const model =
+      accountModelFallback(requestedModel, undefined, accountModels)?.model ??
+      requestedModel;
     const serviceTier = input.modelSettings?.serviceTier;
     const effort = input.modelSettings?.reasoningEffort;
 
@@ -797,6 +814,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       rateLimits: new Map(),
       usageLimited: false,
       turnUsage: { turn: {} },
+      accountModels,
     };
     liveRef.current = live;
     liveByThread.set(input.sessionId, live);
@@ -821,8 +839,22 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
 }
 
 async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
-  const model = nativeModelId(input.model);
-  const effort = input.modelSettings?.reasoningEffort;
+  let model = nativeModelId(input.model);
+  let effort = input.modelSettings?.reasoningEffort;
+  // Fork: swap a model this login's plan refuses for the login's default.
+  const fallback = accountModelFallback(model, effort, live.accountModels);
+  if (fallback) {
+    model = fallback.model;
+    if (fallback.effort) effort = fallback.effort;
+    live.onEvent({
+      type: "session.configChanged",
+      model: `codex:${fallback.model}`,
+      ...(fallback.effort
+        ? { modelSettings: { reasoningEffort: fallback.effort } }
+        : {}),
+    });
+    live.onEvent({ type: "status", text: fallback.notice });
+  }
   const serviceTier = input.modelSettings?.serviceTier;
 
   const params = buildTurnStartParams({
@@ -1627,6 +1659,7 @@ function autoApproval(
 
 /** Exported for tests. */
 export function __codexTestReset(): void {
+  clearAccountModelCache(); // Fork
   liveByThread.clear();
   resumeByThread.clear();
   cancelledThreads.clear();
