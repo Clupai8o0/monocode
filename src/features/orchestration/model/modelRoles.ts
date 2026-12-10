@@ -57,7 +57,7 @@ export type ModelAvailability = {
    * When every account of the harness is out of quota: the time (unix ms) it
    * comes back, or null when unknown. undefined when it has headroom or no data.
    */
-  quotaUntil?: (harness: HarnessId) => number | null | undefined;
+  quotaUntil?: (harness: HarnessId, model?: string) => number | null | undefined;
 };
 
 export type BlockedReason = "client" | "not-installed" | "quota";
@@ -174,7 +174,7 @@ export function blockedReason(
   const choice = availability.installed.find((item) => item.harness === harness);
   if (!choice || !choice.models.some((item) => item.id === model))
     return { harness, model, reason: "not-installed" };
-  const until = availability.quotaUntil?.(harness);
+  const until = availability.quotaUntil?.(harness, model);
   if (until !== undefined)
     return { harness, model, reason: "quota", ...(until !== null ? { until } : {}) };
   return null;

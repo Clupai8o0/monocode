@@ -127,15 +127,15 @@ export function getCursorUsage(): CursorUsage {
   return current;
 }
 
+export function subscribeCursorUsage(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function useCursorUsage(): CursorUsage {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    getCursorUsage,
-    getCursorUsage,
-  );
+  return useSyncExternalStore(subscribeCursorUsage, getCursorUsage, getCursorUsage);
 }
 
 /** Read again unless a recent answer is cached; `force` always reads. */

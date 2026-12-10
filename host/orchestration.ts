@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Orchestrator, type ControlOutcome, type OrchestrationHost } from "../src/features/orchestration/model/orchestration";
 import { HARNESSES, type HarnessId } from "../src/features/sessions/model/session";
 import { modelsFor } from "../src/features/sessions/model/models";
@@ -18,6 +19,23 @@ import { accountEnv } from "./accounts";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
 import { buildRunModelRoles } from "../src/features/orchestration/model/runModelRoles";
+import { parseQuotaSnapshot, snapshotQuotaUntil } from "../src/features/providers/model/harnessQuotaSnapshot";
+
+/** Slot 11c: the window's quota snapshot, written beside the Operator policy. */
+export function engineQuotaUntil(policyPath: string | undefined): ((harness: HarnessId, model?: string) => number | null | undefined) | undefined {
+  if (!policyPath) {
+    return undefined;
+  }
+  let text: string | null = null;
+  try {
+    text = readFileSync(join(dirname(policyPath), "harness-quota.json"), "utf8");
+  } catch {
+    return undefined;
+  }
+  const snapshot = parseQuotaSnapshot(text);
+  const now = Date.now();
+  return snapshot ? (harness, model) => snapshotQuotaUntil(snapshot, harness, model, now) : undefined;
+}
 
 // A path that cannot be resolved is compared as written, like the window does.
 function canonicalPath(path: string): string {
@@ -50,11 +68,11 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   sessions() { return this.engine.sessions().map((value) => value.session); }
   choices() { return this.control.choices(); }
   loadChoices() { return this.control.loadCatalog(); }
-  /** Slot 8b: the same table the window reads; the engine keeps no usage bars, so no quota skips here. */
+  /** Slot 8b: the same table the window reads; quota skips come from the window's snapshot (11c). */
   modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0]) {
     const policy = this.control.policy.read();
     const cwd = orchestrationProjectCwd(run);
-    return buildRunModelRoles(policy, cwd, operatorProjectClientSync(policy, cwd, canonicalPath), this.control.choices());
+    return buildRunModelRoles(policy, cwd, operatorProjectClientSync(policy, cwd, canonicalPath), this.control.choices(), engineQuotaUntil(this.control.options.operatorPolicyPath));
   }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     // Same rule order as the window and Rust; a symlinked rule applies at the real path.

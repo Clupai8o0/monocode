@@ -19,7 +19,7 @@ export function buildRunModelRoles(
   cwd: string,
   client: boolean,
   installed: ModelAvailability["installed"],
-  quotaUntil?: (harness: HarnessId) => number | null | undefined,
+  quotaUntil?: (harness: HarnessId, model?: string) => number | null | undefined,
 ): RunModelRoles {
   const { global, project } = operatorModelRoles(policy, cwd);
   const defaults = defaultModelRoleTable(installed);

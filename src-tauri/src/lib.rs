@@ -45,6 +45,7 @@ mod mono_contributions;
 mod mono_transcript;
 mod notes;
 mod notifications;
+mod harness_quota;
 mod operator_policy;
 mod pasteboard;
 mod pi_usage;
@@ -393,6 +394,7 @@ pub fn run() {
             control::control_reply,
             control::control_save,
             control::control_load,
+            harness_quota::harness_quota_save,
             operator_policy::operator_policy_load,
             operator_policy::operator_policy_save,
             operator_policy::operator_path_canonical,

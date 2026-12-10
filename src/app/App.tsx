@@ -13323,7 +13323,7 @@ function Workspace({
           payload.input,
           {
             policy: policyNow,
-            quotaUntil: (harness, cwd) => harnessQuotaUntil(harness, Date.now(), cwd),
+            quotaUntil: (harness, cwd, model) => harnessQuotaUntil(harness, Date.now(), cwd, model),
             loadModelCatalogs: loadRoleCatalogs,
             projects: async () => knownProjects(),
             // projects.create: a new, empty folder; create_path refuses one

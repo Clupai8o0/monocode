@@ -303,6 +303,16 @@ describe("blockedReason and pickForRole", () => {
     expect(blockedReason({ harness: "claude", model: "sonnet" }, availability)).toBeNull();
   });
 
+  it("slot 11c: asks quota per model, so one Antigravity pool can be out", () => {
+    const availability: ModelAvailability = {
+      installed: [{ harness: "antigravity", models: [{ id: "antigravity:claude-opus-5-5-high" }, { id: "antigravity:gemini-4-neon-high" }] }],
+      client: false,
+      quotaUntil: (_harness, model) => (model?.includes("claude") ? 5 : undefined),
+    };
+    expect(blockedReason({ harness: "antigravity", model: "antigravity:claude-opus-5-5-high" }, availability)?.reason).toBe("quota");
+    expect(blockedReason({ harness: "antigravity", model: "antigravity:gemini-4-neon-high" }, availability)).toBeNull();
+  });
+
   it("checks reasons in order: client > not-installed > quota", () => {
     const resetAt = new Date(2026, 0, 1, 14, 5).getTime();
     const availability: ModelAvailability = {

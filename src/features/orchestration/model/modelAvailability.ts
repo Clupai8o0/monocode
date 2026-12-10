@@ -49,7 +49,7 @@ export function windowModelAvailability(
   return {
     installed: installedModelChoices(),
     client,
-    quotaUntil: (harness: HarnessId) => harnessQuotaUntil(harness, now, cwd),
+    quotaUntil: (harness: HarnessId, model?: string) => harnessQuotaUntil(harness, now, cwd, model),
   };
 }
 
