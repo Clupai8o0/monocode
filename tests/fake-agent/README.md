@@ -1,7 +1,7 @@
 # Fake coding agents
 
-Deterministic, offline stand-ins for MonoCode's Claude stream-JSON and Codex
-app-server protocols. Node 20+; no package dependencies; the only real shell commands are the `shell-write`/`shell-rm` scenarios.
+Deterministic, offline stand-ins for MonoCode's Claude stream-JSON, Codex
+app-server, and Antigravity / Grok Build ACP protocols. Node 20+; no package dependencies; the only real shell commands are the `shell-write`/`shell-rm` scenarios.
 
 ## Use in MonoCode
 
@@ -108,6 +108,33 @@ empty full list, followed by a separate wake turn (`system/init`, `Job finished.
 `result` with `origin.kind: "task-notification"`). A wake waits behind an active
 turn. Results carry `queued_turn_count` for waiting user messages and `num_turns`.
 Jobs never hold the foreground turn open.
+
+## Antigravity (`agy`) and Grok Build (`grok`) ACP fakes
+
+`tests/fake-agent/fake-acp.mjs` serves both ACP providers, wrapped by executable
+shims `tests/fake-agent/bin/agy` and `tests/fake-agent/bin/grok` (flavour comes
+from `FAKE_ACP_FLAVOR=agy|grok` or `argv[1]` basename).
+
+- Non-ACP subcommands:
+  - `agy -p /quota --output-format json`: emits the Antigravity usage JSON with
+    `FAKE_AGY_GEMINI_LEFT` (fraction, default `0.6`) and `FAKE_AGY_CLAUDE_LEFT`
+    (default `0`), resetting in 3 days (weekly) and 4 hours (5h).
+  - `agy models`: tab-separated `<id>\t<name>` lines (`gemini-4-neon-high`,
+    `gemini-4-carbon-high`, `claude-opus-5-5-high`).
+  - `grok usage --json`: emits weekly `used_percent` (`FAKE_GROK_USED`, default
+    `30`, reset in 2 days); `FAKE_GROK_USAGE=none` writes the real CLI error to
+    stderr and exits `1`.
+  - `grok models`: emits `Default model: grok-4.7` and `Available models:`
+    (`grok-4.7`, `grok-4.7-build-fast`).
+  - `--version`: prints `fake-<flavor> 0.0.1`.
+- Extra model discovery: `FAKE_AGENT_NEW_MODEL` or `$FAKE_AGENT_HOME/new-model`
+  appends that model ID to both `models` stdout and ACP `session/new`.
+- ACP stdio mode: handles `initialize` (no auth required), `session/new` /
+  `session/resume` / `session/load` (`configOptions` + `models`),
+  `session/set_config_option`, `session/set_model`, `session/set_mode`,
+  `session/prompt` (`Fake <flavor> reply.` chunks + `usage_update` with
+  `used` from `[[fake:reply context=N]]` or `50000` and `size: 200000` +
+  `stopReason: "end_turn"`), and `session/cancel` (`stopReason: "cancelled"`).
 
 ## Run and verify
 

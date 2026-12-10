@@ -1,0 +1,3 @@
+#!/bin/sh
+# Grok Build — named grok so the app accepts it as a Grok CLI path (smoke runs).
+FAKE_ACP_FLAVOR="${FAKE_ACP_FLAVOR:-grok}" exec "$(dirname "$0")/../fake-acp.mjs" "$@"
