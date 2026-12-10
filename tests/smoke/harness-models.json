@@ -1,0 +1,83 @@
+{
+  "name": "harness-models",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"antigravity\", \"model\": \"antigravity:gemini-4-neon-high\"}",
+      "monocode.providerBinaryPaths.v1": "{\"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy_acp_server.par\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "write",
+      "path": "{{repo}}/tests/fake-agent/.state/new-model",
+      "text": "gemini-9-fake\n"
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Antigravity\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label=\"Model and settings\"] [role=\"menuitem\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder=\"Search models\"]",
+      "text": "gemini-9"
+    },
+    {
+      "do": "waitFor",
+      "text": "gemini-9-fake",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-agy-new-model"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "write",
+      "path": "{{repo}}/tests/fake-agent/.state/new-model",
+      "delete": true
+    }
+  ]
+}

@@ -265,11 +265,20 @@ export function useHarnessUsage(h: UsageHarness): HarnessUsage {
   );
 }
 
+/**
+ * MonoCode runs Antigravity through its ACP server (`agy_acp_server.par`);
+ * usage comes from the `agy` CLI, which is installed beside it.
+ */
+export function agyCliPath(acpServer: string): string {
+  const slash = acpServer.lastIndexOf("/");
+  return slash >= 0 ? `${acpServer.slice(0, slash + 1)}agy` : "agy";
+}
+
 const fetchers: Fetchers = {
   antigravity: async () => {
     const { path } = await resolveAntigravityBinary();
     return execChild(
-      path,
+      agyCliPath(path),
       ["-p", "/quota", "--output-format", "json"],
       await homeDir(),
       "antigravity",

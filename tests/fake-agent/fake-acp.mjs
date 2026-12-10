@@ -3,7 +3,8 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   abortable,
   argValue,
@@ -72,13 +73,15 @@ function resolveFlavor() {
 function extraModels() {
   const extras = [];
   const home = process.env.FAKE_AGENT_HOME || join(tmpdir(), "fake-agent");
-  try {
-    const fromFile = readFileSync(join(home, "new-model"), "utf8")
-      .split(/\r?\n/)[0]
-      ?.trim();
-    if (fromFile) extras.push(fromFile);
-  } catch {
-    // Optional new-model file.
+  // Smokes can't set the app's env, so they write the repo-local state file.
+  const stateFile = join(dirname(fileURLToPath(import.meta.url)), ".state", "new-model");
+  for (const file of [join(home, "new-model"), stateFile]) {
+    try {
+      const fromFile = readFileSync(file, "utf8").split(/\r?\n/)[0]?.trim();
+      if (fromFile && !extras.includes(fromFile)) extras.push(fromFile);
+    } catch {
+      // Optional new-model file.
+    }
   }
   const fromEnv = process.env.FAKE_AGENT_NEW_MODEL?.trim();
   if (fromEnv && !extras.includes(fromEnv)) {

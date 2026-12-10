@@ -352,3 +352,11 @@ describe("usage store", () => {
     expect(usage.harnessUsageQuotaUntil("cursor")).toBeUndefined();
   });
 });
+
+describe("slot 11c: agy CLI path", () => {
+  it("uses the agy CLI beside the ACP server", async () => {
+    const { agyCliPath } = await import("./harnessUsage");
+    expect(agyCliPath("/Users/x/.local/bin/agy_acp_server.par")).toBe("/Users/x/.local/bin/agy");
+    expect(agyCliPath("agy_acp_server.par")).toBe("agy");
+  });
+});
