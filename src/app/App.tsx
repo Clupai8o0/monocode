@@ -173,6 +173,7 @@ import {
 import {
   forgetPastChat,
   forgetPastChatEverywhere,
+  isPastMonoChat,
   pastChats,
   rememberPastChat,
 } from "../features/monos/model/monoPastChats";
@@ -7900,6 +7901,8 @@ function Workspace({
       }
       // The Mono has app access in every turn, without the command.
       const mono = isMonoSession(sessionId);
+      // A set-aside Mono chat keeps its Codex context in the Mono store.
+      const monoStore = mono || isPastMonoChat(sessionId);
       // A project's Operator switch wins over /operator for normal sessions.
       // An unread policy leaves Operator on here; the CLI handler refuses
       // every call until the policy file parses.
@@ -8938,7 +8941,7 @@ function Workspace({
                 providerAccountId,
                 runtimeMode: current.runtimeMode,
                 ephemeral: current.ephemeral === true,
-                codexStore: mono ? "mono" : undefined,
+                codexStore: monoStore ? "mono" : undefined,
                 controlsAgents:
                   operatorAccess ||
                   orchestrator.run(sessionId)?.status === "active",
@@ -8994,7 +8997,7 @@ function Workspace({
               providerAccountId,
               runtimeMode: current.runtimeMode,
               ephemeral: current.ephemeral === true,
-              codexStore: mono ? "mono" : undefined,
+              codexStore: monoStore ? "mono" : undefined,
               intent: intent === "orchestrate" ? "plan" : intent,
               // A /operator user turn enables app access for this thread;
               // orchestration leads retain their separate control access.
@@ -11521,7 +11524,10 @@ function Workspace({
         model: model || undefined,
         modelSettings: input.thread.modelSettings ?? input.source.modelSettings,
         ephemeral: false,
-        codexStore: isMonoSession(input.source.id) ? "mono" : undefined,
+        codexStore:
+          isMonoSession(input.source.id) || isPastMonoChat(input.source.id)
+            ? "mono"
+            : undefined,
         threadId: input.thread.providerThreadId,
         onThreadId: (providerThreadId) => {
           if (controller.signal.aborted) return;
@@ -12053,7 +12059,10 @@ function Workspace({
               : undefined,
             runtimeMode: current.runtimeMode,
             ephemeral: current.ephemeral === true,
-            codexStore: isMonoSession(sessionId) ? "mono" : undefined,
+            codexStore:
+              isMonoSession(sessionId) || isPastMonoChat(sessionId)
+                ? "mono"
+                : undefined,
             controlsAgents:
               isMonoSession(sessionId) ||
               operatorEnabledInThread(current.blocks) ||

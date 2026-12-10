@@ -88,6 +88,14 @@ const loadedTurns = new Map<string, readonly number[]>();
  * than the loaded page. Read on mount and when `refreshKey` changes; never polls.
  */
 export function useMonoTurnTimes(
+  monoSessionIds: readonly string[] | undefined,
+  refreshKey?: number,
+): readonly number[] | undefined {
+  const key = monoSessionIds?.join(",") || undefined;
+  return useTurnTimesFor(key, refreshKey);
+}
+
+function useTurnTimesFor(
   monoSessionId: string | undefined,
   refreshKey?: number,
 ): readonly number[] | undefined {
@@ -100,13 +108,21 @@ export function useMonoTurnTimes(
   }));
 
   useEffect(() => {
-    if (!monoSessionId || !/^[A-Za-z0-9_-]+$/.test(monoSessionId)) return;
+    if (!monoSessionId) return;
+    const ids = monoSessionId
+      .split(",")
+      .filter((id) => /^[A-Za-z0-9_-]+$/.test(id));
+    if (ids.length === 0) return;
     let live = true;
     let pending: Promise<number[]>;
     try {
-      pending = invoke<number[]>("mono_turn_times", {
-        sessionId: monoSessionId,
-      });
+      pending = Promise.all(
+        ids.map((sessionId) =>
+          invoke<number[]>("mono_turn_times", { sessionId }).catch(
+            () => [] as number[],
+          ),
+        ),
+      ).then((lists) => lists.flat());
     } catch {
       return;
     }

@@ -167,12 +167,22 @@ export function MonoOverview({
       ).length,
     [launches, sessions],
   );
+  // A finished Mono turn may have committed too.
+  const monoIdle = !sessions.find((entry) => entry.id === monoSessionId)?.busy;
   const refreshKey =
-    contributionsRefreshKey ?? pageTurnTimes.length * 100_000 + settledWorkers;
-  const savedTurnTimes = useMonoTurnTimes(
-    turnTimes ? undefined : monoSessionId,
-    pageTurnTimes.length,
+    contributionsRefreshKey ??
+    pageTurnTimes.length * 200_000 + settledWorkers * 2 + (monoIdle ? 1 : 0);
+  const turnSessionIds = useMemo(
+    () =>
+      turnTimes
+        ? undefined
+        : [
+            ...pastChats(monoId).map((chat) => chat.id),
+            ...(monoSessionId ? [monoSessionId] : []),
+          ],
+    [turnTimes, monoId, monoSessionId],
   );
+  const savedTurnTimes = useMonoTurnTimes(turnSessionIds, refreshKey);
   const resolvedTurnTimes = useMemo(() => {
     if (!savedTurnTimes) return pageTurnTimes;
     // Unsaved turns from the page join the full saved history.
