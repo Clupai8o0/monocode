@@ -10,6 +10,25 @@ use super::state::{
     read_json, running_path, sha256_file, upsert_local_engine_machine, write_private_json,
     AppCredential, AppEngineRecord, HostRunning, ReuseDecision,
 };
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `monocode --json` CLI keeps stderr clean; its engine boot logs nothing.
+pub(crate) fn set_quiet(quiet: bool) {
+    QUIET.store(quiet, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn logging_enabled() -> bool {
+    !QUIET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+macro_rules! engine_log {
+    ($($arg:tt)*) => {
+        if logging_enabled() {
+            eprintln!($($arg)*);
+        }
+    };
+}
+
 use super::{CLI_TIMEOUT, PAIR_DEVICE_NAME, VERSION_TIMEOUT};
 
 #[derive(Clone, Debug)]
@@ -121,7 +140,7 @@ fn ensure_paired_and_verified(
     match ops.check_describe(port, &cred.token) {
         DescribeCheck::Ok { environment_id } => save_env(cred, environment_id),
         DescribeCheck::Unauthorized(status) if !fresh => {
-            eprintln!("[local-engine] credential rejected with HTTP {status}; pairing again once");
+            engine_log!("[local-engine] credential rejected with HTTP {status}; pairing again once");
             cred = pair_once(ops, node, script, data_dir).map_err(VerifyFailure::Fatal)?;
             match ops.check_describe(port, &cred.token) {
                 DescribeCheck::Ok { environment_id } => save_env(cred, environment_id),
@@ -166,7 +185,7 @@ pub(super) fn stop_engine(
     let still_alive = read_json::<HostRunning>(&running_path(data_dir))
         .is_some_and(|running| running.pid > 0 && ops.is_pid_alive(running.pid));
     if !still_alive {
-        eprintln!(
+        engine_log!(
             "[local-engine] stop --reason {reason} reported '{}', old pid gone; clearing stale running.json",
             command_error(&output)
         );
@@ -229,7 +248,7 @@ pub(super) fn boot_or_reuse(
                         });
                     }
                     Err(VerifyFailure::Unreachable(msg)) => {
-                        eprintln!(
+                        engine_log!(
                             "[local-engine] pid {pid} on port {port} unreachable ({msg}); restarting"
                         );
                     }
@@ -237,7 +256,7 @@ pub(super) fn boot_or_reuse(
                 }
             }
             ReuseDecision::Restart { reason } => {
-                eprintln!("[local-engine] restart needed ({reason})")
+                engine_log!("[local-engine] restart needed ({reason})")
             }
         }
     }

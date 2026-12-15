@@ -78,7 +78,7 @@ fn ensure_engine(human_stderr: &Cell<bool>) -> Result<(String, AppCredential), C
     if human_stderr.get() {
         eprintln!("Starting the MonoCode engine...");
     }
-    let port = crate::local_engine::boot_for_cli(&app_data).map_err(CliError::engine)?;
+    let port = crate::local_engine::boot_for_cli(&app_data, !human_stderr.get()).map_err(CliError::engine)?;
     let cred = read_credential(&engine_dir).ok_or_else(|| {
         CliError::engine("The engine started but credentials are missing.")
     })?;

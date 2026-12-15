@@ -505,3 +505,11 @@ fn smoke_engine_path_puts_the_runner_path_first() {
         None
     );
 }
+
+#[test]
+fn the_cli_can_silence_engine_boot_logs() {
+    super::boot::set_quiet(true);
+    assert!(!super::boot::logging_enabled());
+    super::boot::set_quiet(false);
+    assert!(super::boot::logging_enabled());
+}

@@ -373,7 +373,8 @@ fn terminate_recorded_engine(data_dir: &std::path::Path) {
 }
 
 /// Start or reuse the background engine for the headless CLI (no AppHandle).
-pub(crate) fn boot_for_cli(app_data: &std::path::Path) -> Result<u16, String> {
+pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u16, String> {
+    boot::set_quiet(quiet);
     let exe = std::env::current_exe().map_err(|e| format!("Could not resolve app executable: {e}"))?;
     let exe = exe
         .canonicalize()
