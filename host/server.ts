@@ -236,13 +236,6 @@ export function createHostServer(
       typeof projectId === "string"
         ? engine.store.project(projectId).cwd
         : homedir();
-    const cached = catalogs.get(cwd);
-    if (cached && Date.now() - cached.probed < CATALOG_MAX_AGE_MS) {
-      const full = await cached.catalog;
-      if (full.models[harness]) {
-        return { models: { [harness]: full.models[harness] }, errors: {} } as HostModelCatalog;
-      }
-    }
     const stored = storedModels(harness);
     if (stored) {
       if (Date.now() - stored.at >= CATALOG_MAX_AGE_MS && !refreshing.has(harness)) {
@@ -250,6 +243,13 @@ export function createHostServer(
         void discoverOne(cwd, harness).catch(() => {}).finally(() => refreshing.delete(harness));
       }
       return { models: { [harness]: stored.models }, errors: {} } as HostModelCatalog;
+    }
+    const cached = catalogs.get(cwd);
+    if (cached && Date.now() - cached.probed < CATALOG_MAX_AGE_MS) {
+      const full = await cached.catalog;
+      if (full.models[harness]) {
+        return { models: { [harness]: full.models[harness] }, errors: {} } as HostModelCatalog;
+      }
     }
     const result: HostModelCatalog = { models: {}, errors: {} };
     try {
