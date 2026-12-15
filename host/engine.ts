@@ -1085,6 +1085,8 @@ export class HostEngine {
               latest,
               this.closing || active.persistenceFailed ? "interrupted" : "idle",
               message,
+              undefined,
+              active.cancelled,
             ),
             { type: "settled", error, cancelled: active.cancelled },
           );
@@ -1148,6 +1150,7 @@ export class HostEngine {
     status: "idle" | "interrupted",
     message?: string,
     endedAt = Date.now(),
+    cancelled = false,
   ): HostSession {
     const stopped = stopStreaming(value.session, endedAt);
     const session = {
@@ -1167,11 +1170,19 @@ export class HostEngine {
           : block,
       ),
     };
-    if (message)
+    // Tag the note so clients (the CLI's --wait) can tell a failed or stopped
+    // turn from a status line. An error the harness already reported as an
+    // error notice is not repeated.
+    const last = session.blocks[session.blocks.length - 1];
+    if (
+      message &&
+      !(last?.role === "system" && last.notice === "error" && last.text === message)
+    )
       session.blocks.push({
         id: randomUUID(),
         role: "system",
         text: message,
+        notice: status === "interrupted" || cancelled ? "interrupt" : "error",
         streaming: false,
       });
     return { ...value, status, session };

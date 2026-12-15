@@ -71,6 +71,28 @@ describe("headless session ownership", () => {
     turns[0].finish();
   });
 
+  it("tags the note a failed or stopped turn leaves, so a CLI wait can fail on it", async () => {
+    const failed = setup();
+    failed.engine.command({ type: "send", commandId: "fail", sessionId: failed.id, text: "Work" });
+    await vi.waitFor(() => expect(failed.turns).toHaveLength(1));
+    failed.turns[0].input.onEvent({ type: "session.error", message: "Provider exited" });
+    failed.turns[0].finish();
+    await vi.waitFor(() => expect(failed.store.session(failed.id).status).toBe("idle"));
+    const notes = failed.store.session(failed.id).session.blocks.filter((block) => block.role === "system");
+    expect(notes.map((block) => block.notice)).toEqual(["error"]);
+
+    const stopped = setup();
+    stopped.engine.command({ type: "send", commandId: "stop", sessionId: stopped.id, text: "Work" });
+    await vi.waitFor(() => expect(stopped.turns).toHaveLength(1));
+    stopped.engine.command({
+      type: "cancel", commandId: "c", sessionId: stopped.id,
+      runId: stopped.store.session(stopped.id).runId!,
+    });
+    await vi.waitFor(() => expect(stopped.store.session(stopped.id).status).toBe("idle"));
+    const note = stopped.store.session(stopped.id).session.blocks.find((block) => block.role === "system");
+    expect(note).toMatchObject({ text: "Stopped by you.", notice: "interrupt" });
+  });
+
   it("contains a persistence failure while requesting approval", async () => {
     const { engine, store, turns, provider, id } = setup();
     engine.command({ type: "send", commandId: "approval-failure", sessionId: id, text: "Work" });

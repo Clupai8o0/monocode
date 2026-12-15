@@ -450,7 +450,7 @@ fn exec_sessions_start(
     });
     let mut status = "running".to_string();
     if wait {
-        let (final_status, reply) = wait_for_session(ctx, session_id, timeout_secs)?;
+        let (final_status, reply) = wait_for_session(ctx, session_id, 0, timeout_secs)?;
         status = final_status;
         value["status"] = json!(status);
         if let Some(reply) = reply {
@@ -566,23 +566,22 @@ fn title_from_prompt(prompt: &str) -> String {
     }
 }
 
+/// Waits for the turn this command started: the `turn_index`-th user message
+/// (counting from zero). Another client's later turn never extends or
+/// replaces the outcome.
 fn wait_for_session(
     ctx: &mut Context,
     session_id: &str,
+    turn_index: usize,
     timeout_secs: u64,
 ) -> Result<(String, Option<String>), CliError> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let mut snapshot = fetch_session(ctx, session_id)?;
-    let mut status = snapshot
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown")
-        .to_string();
     // The engine's watch returns at once while its list revision or boot id
     // differs from ours, so carry both forward or the loop spins.
     let mut list_revision: Option<Value> = None;
     let mut boot_id: Option<Value> = None;
-    while status == "running" {
+    while !turn_over(&snapshot, turn_index) {
         if Instant::now() >= deadline {
             return Err(CliError::failed(format!(
                 "Session still running after {timeout_secs} s"
@@ -611,22 +610,37 @@ fn wait_for_session(
         list_revision = watched.get("listRevision").cloned().or(list_revision);
         boot_id = watched.get("bootId").cloned().or(boot_id);
         snapshot = fetch_session(ctx, session_id)?;
-        status = snapshot
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
     }
-    let reply = last_assistant_text(&snapshot);
-    // A failed or interrupted turn settles idle with a system note, even after
-    // streaming part of a reply.
-    if let Some(message) = last_turn_system_text(&snapshot) {
+    let blocks = turn_blocks(&snapshot, turn_index);
+    let Some(blocks) = blocks else {
+        return Err(CliError::failed(
+            "The engine never recorded this turn; it may have failed to start",
+        ));
+    };
+    let reply = last_assistant_text(blocks);
+    // A failed, cancelled or interrupted turn settles idle with a system note,
+    // even after streaming part of a reply.
+    let ours_is_last = user_turn_count(&snapshot) == turn_index + 1;
+    if let Some(message) = turn_failure_text(&snapshot, blocks, ours_is_last) {
         let partial = reply
             .map(|text| format!(" Partial reply: {text}"))
             .unwrap_or_default();
         return Err(CliError::failed(format!("The turn did not finish: {message}.{partial}")));
     }
-    Ok((status, reply))
+    let status = if ours_is_last {
+        snapshot.get("status").and_then(Value::as_str).unwrap_or("unknown")
+    } else {
+        "idle"
+    };
+    Ok((status.to_string(), reply))
+}
+
+/// Our turn has ended once the session stops running, or another client has
+/// already sent a later message. A turn the engine never recorded counts as
+/// over too, so the wait reports it instead of hanging.
+fn turn_over(snapshot: &Value, turn_index: usize) -> bool {
+    let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
+    !running || user_turn_count(snapshot) > turn_index + 1
 }
 
 fn fetch_session(ctx: &mut Context, session_id: &str) -> Result<Value, CliError> {
@@ -707,6 +721,8 @@ fn exec_sessions_send(
             "Session is still running; use monocode sessions stop first",
         ));
     }
+    // Our turn is the next user message after the ones already there.
+    let turn_index = user_turn_count(&snapshot);
     let command_id = Uuid::new_v4().to_string();
     call_rpc(
         ctx,
@@ -721,7 +737,7 @@ fn exec_sessions_send(
     let mut value = json!({ "sessionId": session_id, "status": "running" });
     let mut final_status = "running".to_string();
     if wait {
-        let (st, reply) = wait_for_session(ctx, session_id, timeout_secs)?;
+        let (st, reply) = wait_for_session(ctx, session_id, turn_index, timeout_secs)?;
         final_status = st;
         value["status"] = json!(final_status);
         if let Some(reply) = reply {
@@ -837,45 +853,69 @@ fn extract_messages(session: &Value, limit: usize) -> Vec<Value> {
     with_text
 }
 
-/// Blocks of the latest turn: everything after the last sent user message,
-/// so an earlier turn's reply is never passed off as this one's.
-fn last_turn_blocks(snapshot: &Value) -> &[Value] {
-    let blocks = snapshot
+fn session_blocks(snapshot: &Value) -> &[Value] {
+    snapshot
         .get("session")
         .and_then(|session| session.get("blocks"))
         .and_then(Value::as_array)
         .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let start = blocks
-        .iter()
-        .rposition(|block| {
-            block.get("role").and_then(Value::as_str) == Some("user")
-                && block.get("draft").and_then(Value::as_bool) != Some(true)
-        })
-        .map_or(0, |index| index + 1);
-    &blocks[start..]
+        .unwrap_or(&[])
 }
 
-/// A failed turn leaves a system block marked `notice: "error"` after the
-/// user message; plain system blocks are status notes, not failures.
-fn last_turn_system_text(snapshot: &Value) -> Option<String> {
-    if snapshot.get("status").and_then(Value::as_str) == Some("interrupted") {
-        return Some("the turn was interrupted".into());
-    }
-    last_turn_blocks(snapshot)
+fn is_sent_user_block(block: &Value) -> bool {
+    block.get("role").and_then(Value::as_str) == Some("user")
+        && block.get("draft").and_then(Value::as_bool) != Some(true)
+}
+
+fn user_turn_count(snapshot: &Value) -> usize {
+    session_blocks(snapshot)
+        .iter()
+        .filter(|block| is_sent_user_block(block))
+        .count()
+}
+
+/// Blocks after the `turn_index`-th sent user message and before the next one,
+/// so another turn's reply is never passed off as this one's.
+fn turn_blocks(snapshot: &Value, turn_index: usize) -> Option<&[Value]> {
+    let blocks = session_blocks(snapshot);
+    let mut starts = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| is_sent_user_block(block))
+        .map(|(index, _)| index);
+    let start = starts.nth(turn_index)? + 1;
+    let end = starts.next().unwrap_or(blocks.len());
+    Some(&blocks[start..end])
+}
+
+/// A failed turn leaves a system block marked `notice: "error"` (or
+/// `"interrupt"` when stopped) after the user message; plain system blocks
+/// are status notes, not failures.
+fn turn_failure_text(snapshot: &Value, blocks: &[Value], ours_is_last: bool) -> Option<String> {
+    let noted = blocks
         .iter()
         .rev()
         .find(|block| {
             block.get("role").and_then(Value::as_str) == Some("system")
-                && block.get("notice").and_then(Value::as_str) == Some("error")
+                && matches!(
+                    block.get("notice").and_then(Value::as_str),
+                    Some("error" | "interrupt")
+                )
         })
         .and_then(|block| block.get("text").and_then(Value::as_str))
         .filter(|text| !text.is_empty())
-        .map(str::to_string)
+        .map(str::to_string);
+    if noted.is_some() {
+        return noted;
+    }
+    if ours_is_last && snapshot.get("status").and_then(Value::as_str) == Some("interrupted") {
+        return Some("the turn was interrupted".into());
+    }
+    None
 }
 
-fn last_assistant_text(snapshot: &Value) -> Option<String> {
-    for block in last_turn_blocks(snapshot).iter().rev() {
+fn last_assistant_text(blocks: &[Value]) -> Option<String> {
+    for block in blocks.iter().rev() {
         if block.get("role").and_then(Value::as_str) == Some("assistant") {
             if let Some(text) = block.get("text").and_then(Value::as_str) {
                 if !text.is_empty() {

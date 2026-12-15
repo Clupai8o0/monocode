@@ -180,6 +180,15 @@ fn host_session(id: &str, status: &str, revision: u64) -> Value {
     })
 }
 
+/// A new session after its first send: one user message and the reply.
+fn first_turn_session(status: &str, revision: u64) -> Value {
+    let mut value = host_session("s1", status, revision);
+    let blocks = value["session"]["blocks"].as_array_mut().unwrap();
+    blocks.drain(0..2);
+    blocks[0]["id"] = json!("c1");
+    value
+}
+
 fn canonical(path: &Path) -> String {
     std::fs::canonicalize(path).unwrap().to_string_lossy().into_owned()
 }
@@ -671,8 +680,8 @@ fn sessions_start_waits_on_the_watch_until_the_turn_ends() {
     harness.on("settings.get", unset_settings());
     harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
     harness.on("sessions.update", json!({}));
-    harness.on("sessions.get", host_session("s1", "running", 3));
-    harness.on("sessions.get", host_session("s1", "idle", 7));
+    harness.on("sessions.get", first_turn_session("running", 3));
+    harness.on("sessions.get", first_turn_session("idle", 7));
     harness.on("sessions.watch", json!({ "bootId": "b", "listRevision": 2, "changed": [{ "id": "s1", "revision": 7 }], "timedOut": false }));
     let outcome = harness
         .run(&["sessions", "start", "--project", "demo", "--prompt", "go", "--harness", "codex", "--model", "m", "--wait"])
@@ -683,6 +692,70 @@ fn sessions_start_waits_on_the_watch_until_the_turn_ends() {
     assert!(watched[0]["timeoutMs"].as_u64().unwrap() <= 25_000);
     assert_eq!(outcome.value["status"], "idle");
     assert_eq!(outcome.value["reply"], "**Fake reply** second answer");
+}
+
+#[test]
+fn sessions_send_wait_binds_to_its_own_turn() {
+    // One earlier turn exists; ours is the second. Another client then starts a
+    // third, so the session is running again, but our turn is already over.
+    let harness = Harness::new();
+    harness.on("sessions.get", turn_session(json!([
+        { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" }
+    ])));
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    let mut later = turn_session(json!([
+        { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
+        { "role": "user", "text": "ours" }, { "role": "assistant", "text": "our answer" },
+        { "role": "user", "text": "theirs" }, { "role": "assistant", "text": "their partial" }
+    ]));
+    later["status"] = json!("running");
+    harness.on("sessions.get", later);
+    let outcome = harness.run(&["sessions", "send", "s1", "--prompt", "ours", "--wait"]).unwrap();
+    assert_eq!(outcome.value["reply"], "our answer");
+    assert!(harness.params("sessions.watch").is_empty(), "no waiting on someone else's turn");
+}
+
+#[test]
+fn sessions_send_wait_keeps_waiting_while_its_own_turn_runs() {
+    let harness = Harness::new();
+    harness.on("sessions.get", turn_session(json!([{ "role": "user", "text": "one" }, { "role": "assistant", "text": "old" }])));
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    let mut running = turn_session(json!([
+        { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
+        { "role": "user", "text": "ours" }
+    ]));
+    running["status"] = json!("running");
+    harness.on("sessions.get", running);
+    harness.on("sessions.watch", json!({ "bootId": "b", "listRevision": 1, "changed": [], "timedOut": false }));
+    harness.on("sessions.get", turn_session(json!([
+        { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
+        { "role": "user", "text": "ours" }, { "role": "assistant", "text": "new" }
+    ])));
+    let outcome = harness.run(&["sessions", "send", "s1", "--prompt", "ours", "--wait"]).unwrap();
+    assert_eq!(outcome.value["reply"], "new");
+    assert_eq!(harness.params("sessions.watch").len(), 1);
+}
+
+#[test]
+fn wait_fails_a_cancelled_or_unrecorded_turn() {
+    let cancelled = Harness::new();
+    cancelled.on("sessions.get", turn_session(json!([])));
+    cancelled.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    cancelled.on("sessions.get", turn_session(json!([
+        { "role": "user", "text": "go" },
+        { "role": "system", "text": "Stopped by you.", "notice": "interrupt" }
+    ])));
+    let error = cancelled.run(&["sessions", "send", "s1", "--prompt", "go", "--wait"]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert!(error.message.contains("Stopped by you"), "{}", error.message);
+
+    let missing = Harness::new();
+    missing.on("sessions.get", turn_session(json!([])));
+    missing.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    missing.on("sessions.get", turn_session(json!([])));
+    let error = missing.run(&["sessions", "send", "s1", "--prompt", "go", "--wait"]).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert!(error.message.contains("never recorded"), "{}", error.message);
 }
 
 #[test]
@@ -798,10 +871,11 @@ fn turn_session(blocks: Value) -> Value {
 #[test]
 fn wait_reports_a_failed_turn_instead_of_the_previous_reply() {
     let harness = Harness::new();
-    harness.on("projects.list", json!([{ "id": "p1", "name": "demo", "cwd": "/a" }]));
-    harness.on("settings.get", unset_settings());
+    harness.on("sessions.get", turn_session(json!([
+        { "role": "user", "text": "first" },
+        { "role": "assistant", "text": "old answer" }
+    ])));
     harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
-    harness.on("sessions.update", json!({}));
     harness.on(
         "sessions.get",
         turn_session(json!([
@@ -811,11 +885,10 @@ fn wait_reports_a_failed_turn_instead_of_the_previous_reply() {
             { "role": "system", "text": "Provider exited", "notice": "error" }
         ])),
     );
-    let error = harness
-        .run(&["sessions", "start", "--project", "demo", "--prompt", "go", "--harness", "codex", "--model", "m", "--wait"])
-        .unwrap_err();
+    let error = harness.run(&["sessions", "send", "s1", "--prompt", "go", "--wait"]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Failed);
     assert!(error.message.contains("Provider exited"), "{}", error.message);
+    assert!(!error.message.contains("old answer"), "{}", error.message);
 }
 
 #[test]
@@ -874,6 +947,7 @@ fn wait_reports_a_turn_that_failed_after_a_partial_reply() {
 #[test]
 fn a_status_note_does_not_fail_the_wait() {
     let harness = Harness::new();
+    harness.on("sessions.get", turn_session(json!([])));
     harness.on("sessions.get", turn_session(json!([
         { "role": "user", "text": "go" },
         { "role": "system", "text": "Restored the conversation" },
