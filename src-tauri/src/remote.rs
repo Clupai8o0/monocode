@@ -102,6 +102,34 @@ pub(crate) fn read(path: &Path) -> Result<Vec<StoredMachine>, String> {
     }
 }
 
+/// A cross-process lock for a read, merge, write of the store. The app and the
+/// `monocode` CLI both rewrite `remote-machines.json`, and the in-process
+/// mutex cannot see the other process. Hold it across the whole cycle.
+pub(crate) struct StoreFileLock(#[allow(dead_code)] Option<std::fs::File>);
+
+pub(crate) fn lock_store_file(path: &Path) -> StoreFileLock {
+    let Some(parent) = path.parent() else {
+        return StoreFileLock(None);
+    };
+    let _ = std::fs::create_dir_all(parent);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join("remote-machines.lock"))
+        .ok();
+    #[cfg(unix)]
+    if let Some(file) = &file {
+        use std::os::unix::io::AsRawFd;
+        // SAFETY: flock on an fd we own; it blocks until the lock is free and
+        // is released when the file closes on drop.
+        unsafe {
+            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
+        }
+    }
+    StoreFileLock(file)
+}
+
 pub(crate) fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
     let parent = path.parent().ok_or("Missing connection directory")?;
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -308,6 +336,7 @@ pub fn remote_connect(
         .lock()
         .map_err(|_| "Connection store is locked")?;
     let path = store_path(&app)?;
+    let _file_lock = lock_store_file(&path);
     let mut machines = read(&path)?;
     let existing = machines.iter().find(|m| m.environment_id == environment_id);
     let id = existing
@@ -338,6 +367,7 @@ pub fn remote_disconnect(
         .lock()
         .map_err(|_| "Connection store is locked")?;
     let path = store_path(&app)?;
+    let _file_lock = lock_store_file(&path);
     let mut machines = read(&path)?;
     machines.retain(|m| m.id != machine_id);
     write(&path, &machines)?;
@@ -613,6 +643,7 @@ fn start_ssh_job(
                 .lock()
                 .map_err(|_| "Connection store is locked")?;
             let path = store_path(&app)?;
+            let _file_lock = lock_store_file(&path);
             let mut machines = read(&path)?;
             if let Some(old) = machines
                 .iter()
@@ -710,6 +741,38 @@ pub fn remote_ssh_cancel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_writers_do_not_lose_each_others_machines() {
+        let dir = std::env::temp_dir().join(format!("mc-store-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("remote-machines.json");
+        let make = |id: String| StoredMachine {
+            id: id.clone(),
+            name: id.clone(),
+            endpoint: "http://127.0.0.1:1".into(),
+            environment_id: id,
+            token: "t".into(),
+            ssh: None,
+        };
+        let handles: Vec<_> = (0..4)
+            .map(|worker| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for n in 0..25 {
+                        let _lock = lock_store_file(&path);
+                        let mut machines = read(&path).unwrap();
+                        machines.push(make(format!("w{worker}-{n}")));
+                        write(&path, &machines).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(read(&path).unwrap().len(), 100);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
     #[test]
     fn a_slow_host_does_not_look_like_a_dead_tunnel() {
