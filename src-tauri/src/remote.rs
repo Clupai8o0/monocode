@@ -165,6 +165,15 @@ pub(crate) fn rpc_status(
 /// can pass the remote-machine cap. This bounds memory without cutting them.
 pub(crate) const LOCAL_MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Most calls answer fast. Model discovery can run a cold or remote harness
+/// CLI (Pi has taken 45 s), so it gets longer than the 30 s default.
+pub(crate) fn rpc_timeout(method: &str) -> std::time::Duration {
+    match method {
+        "models.list" => std::time::Duration::from_secs(120),
+        _ => std::time::Duration::from_secs(30),
+    }
+}
+
 pub(crate) fn rpc_status_capped(
     endpoint: &str,
     token: &str,
@@ -176,7 +185,7 @@ pub(crate) fn rpc_status_capped(
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout(std::time::Duration::from_secs(30))
+        .timeout(rpc_timeout(method))
         .build();
     let payload = json!({ "version": 1, "environmentId": environment_id, "method": method, "params": params });
     let response = agent
@@ -761,6 +770,11 @@ mod tests {
         assert!(small.unwrap_err().message.contains("too large"));
         let big = rpc_status_capped(&serve(body), "t", None, "m", json!({}), 10_000).unwrap();
         assert_eq!(big["pad"].as_str().unwrap().len(), 2000);
+    }
+    #[test]
+    fn model_discovery_gets_a_longer_timeout_than_other_calls() {
+        assert!(rpc_timeout("models.list") >= std::time::Duration::from_secs(90));
+        assert_eq!(rpc_timeout("projects.list"), std::time::Duration::from_secs(30));
     }
     #[test]
     fn two_writers_do_not_lose_each_others_machines() {

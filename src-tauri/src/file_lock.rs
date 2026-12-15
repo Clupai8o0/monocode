@@ -6,6 +6,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub(crate) struct FileLock(#[allow(dead_code)] Option<File>);
 
@@ -14,15 +15,30 @@ impl FileLock {
     /// going ahead unlocked then would let two boots stop each other.
     pub(crate) fn acquire(path: &Path) -> Result<FileLock, String>
     {
+        Self::acquire_within(path, WAIT_LIMIT)
+    }
+
+    pub(crate) fn acquire_within(path: &Path, limit: Duration) -> Result<FileLock, String>
+    {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        open_locked(path).map(FileLock)
+        open_locked(path, limit).map(FileLock)
     }
 }
 
+const WAIT_LIMIT: Duration = Duration::from_secs(120);
+
+fn busy_error(path: &Path) -> String
+{
+    format!(
+        "Another MonoCode process is holding {}; try again shortly.",
+        path.display()
+    )
+}
+
 #[cfg(unix)]
-fn open_locked(path: &Path) -> Result<Option<File>, String> {
+fn open_locked(path: &Path, limit: Duration) -> Result<Option<File>, String> {
     use std::os::unix::io::AsRawFd;
     let file = OpenOptions::new()
         .create(true)
@@ -32,18 +48,33 @@ fn open_locked(path: &Path) -> Result<Option<File>, String> {
     let Ok(file) = file else {
         return Ok(None);
     };
-    // SAFETY: flock on an fd we own; it blocks until the lock is free and is
-    // released when the file closes on drop.
-    unsafe {
-        libc::flock(file.as_raw_fd(), libc::LOCK_EX);
+    let deadline = Instant::now() + limit;
+    loop {
+        // SAFETY: flock on an fd we own; LOCK_NB never blocks, and the lock is
+        // released when the file closes on drop.
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc == 0 {
+            return Ok(Some(file));
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EWOULDBLOCK) => {
+                if Instant::now() >= deadline {
+                    return Err(busy_error(path));
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            // flock unsupported here (some network file systems): go unlocked.
+            _ => return Ok(None),
+        }
     }
-    Ok(Some(file))
 }
 
 #[cfg(windows)]
-fn open_locked(path: &Path) -> Result<Option<File>, String> {
+fn open_locked(path: &Path, limit: Duration) -> Result<Option<File>, String> {
     use std::os::windows::fs::OpenOptionsExt;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    let deadline = Instant::now() + limit;
     loop {
         match OpenOptions::new()
             .create(true)
@@ -55,13 +86,10 @@ fn open_locked(path: &Path) -> Result<Option<File>, String> {
             Ok(file) => return Ok(Some(file)),
             // ERROR_SHARING_VIOLATION: another process holds it.
             Err(error) if error.raw_os_error() == Some(32) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!(
-                        "Another MonoCode process is holding {}; try again shortly.",
-                        path.display()
-                    ));
+                if Instant::now() >= deadline {
+                    return Err(busy_error(path));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(50));
             }
             Err(_) => return Ok(None),
         }
@@ -69,6 +97,39 @@ fn open_locked(path: &Path) -> Result<Option<File>, String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_locked(_path: &Path) -> Result<Option<File>, String> {
+fn open_locked(_path: &Path, _limit: Duration) -> Result<Option<File>, String> {
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_lock() -> std::path::PathBuf
+    {
+        std::env::temp_dir()
+            .join(format!("mc-lock-{}", uuid::Uuid::new_v4()))
+            .join("x.lock")
+    }
+
+    #[test]
+    fn a_held_lock_fails_with_a_clear_error_instead_of_waiting_forever()
+    {
+        let path = temp_lock();
+        let _holder = FileLock::acquire(&path).unwrap();
+        let started = Instant::now();
+        let error = FileLock::acquire_within(&path, Duration::from_millis(300))
+            .err()
+            .expect("second lock must time out");
+        assert!(error.contains("Another MonoCode process is holding"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_released_lock_can_be_taken_again()
+    {
+        let path = temp_lock();
+        drop(FileLock::acquire(&path).unwrap());
+        assert!(FileLock::acquire_within(&path, Duration::from_millis(300)).is_ok());
+    }
 }
