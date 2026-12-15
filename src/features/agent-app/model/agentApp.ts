@@ -1612,8 +1612,12 @@ export async function handleAgentApp(
           : (optionalString(input.besideSessionId, "besideSessionId", 256) ??
             source.id);
       const id = `app-${source.id}-${requestId}`;
-      if (!launch.draft && host.suggest) {
-        const turn = turnEntry(source);
+      // Callers with no turns (external MCP clients) have no turn to cap.
+      const capped =
+        !launch.draft && !!host.suggest && turnNumber(source) > 0;
+      const turnCap = capped ? turnEntry(source) : undefined;
+      if (turnCap) {
+        const turn = turnCap;
         const parkedId = turn.parked.get(requestId);
         if (parkedId)
           return { ready: true, id: parkedId, alreadyListed: true };
@@ -1629,7 +1633,7 @@ export async function handleAgentApp(
             optionalString(input.title, "title", 200),
             (host.now?.() ?? new Date()).getTime(),
           );
-          const added = host.suggest(item);
+          const added = host.suggest!(item);
           turn.parked.set(requestId, item.id);
           return {
             ready: true,
@@ -1641,15 +1645,22 @@ export async function handleAgentApp(
         }
         turn.started.add(requestId);
       }
-      if (besideSessionId)
-        await host.start(
-          launch,
-          id,
-          { direction: placement as SplitDir, besideSessionId },
-          ...(notifyMonoId ? [notifyMonoId] : []),
-        );
-      else if (notifyMonoId) await host.start(launch, id, undefined, notifyMonoId);
-      else await host.start(launch, id);
+      try {
+        if (besideSessionId)
+          await host.start(
+            launch,
+            id,
+            { direction: placement as SplitDir, besideSessionId },
+            ...(notifyMonoId ? [notifyMonoId] : []),
+          );
+        else if (notifyMonoId)
+          await host.start(launch, id, undefined, notifyMonoId);
+        else await host.start(launch, id);
+      } catch (error) {
+        // A launch that failed does not use up one of the turn's starts.
+        turnCap?.started.delete(requestId);
+        throw error;
+      }
       const folder = host.monoOf?.(source.id)?.folder;
       if (folder && !launch.sidebarHidden)
         fileInMonoFolder(launch.cwd, id, folder);

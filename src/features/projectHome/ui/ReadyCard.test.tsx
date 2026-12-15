@@ -82,6 +82,6 @@ describe("ReadyCard", () => {
     )!;
     act(() => home.click());
     expect(onOpenProjectHome).toHaveBeenCalledOnce();
-    expect(mockedUse).toHaveBeenCalledWith("/p", "lead-1");
+    expect(mockedUse).toHaveBeenCalledWith(undefined, "lead-1");
   });
 });

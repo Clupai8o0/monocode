@@ -9,8 +9,10 @@ type Props = {
   onOpenProjectHome?: () => void;
 };
 
-export function ReadyCard({ sessionId, project, onOpenProjectHome }: Props) {
-  const items = useReadyItems(project, sessionId);
+// A chat's card shows what that chat suggested, whichever project the work
+// goes to; `project` stays for callers that pass it.
+export function ReadyCard({ sessionId, onOpenProjectHome }: Props) {
+  const items = useReadyItems(undefined, sessionId);
   const unstarted = items.filter((item) => !item.startedAt);
   const [open, setOpen] = useState(unstarted.length > 0);
 

@@ -67,6 +67,9 @@ function opNumbers(op: ChecklistOp): number[] {
   });
 }
 
+/** The most steps a list keeps; the saved copy restores the same number. */
+export const MAX_CHECKLIST_ITEMS = 200;
+
 /** Applies one call; an invalid call leaves the list unchanged, as the mod does. */
 export function applyChecklistOp(
   list: Checklist,
@@ -74,13 +77,19 @@ export function applyChecklistOp(
   by?: "user" | "agent",
 ): Checklist {
   const action = op.action;
+  // A set or add with no usable steps is a bad call, not "erase the list".
+  if ((action === "set" || action === "add") && !Array.isArray(op.items))
+    return list;
   if (action === "set") {
     const title =
       typeof op.title === "string" && op.title ? op.title : list.title;
-    return { title, items: toItems(op.items) };
+    return { title, items: toItems(op.items).slice(0, MAX_CHECKLIST_ITEMS) };
   }
   if (action === "add") {
-    return { ...list, items: [...list.items, ...toItems(op.items)] };
+    return {
+      ...list,
+      items: [...list.items, ...toItems(op.items)].slice(0, MAX_CHECKLIST_ITEMS),
+    };
   }
   if (action === "clear") {
     return { title: DEFAULT_TITLE, items: [] };

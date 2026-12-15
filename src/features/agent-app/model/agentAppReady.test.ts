@@ -120,6 +120,19 @@ describe("slot 13: the 5th sessions.start in one turn", () => {
     expect(ready[0]).toMatchObject({ reason: "over-limit", from: "lead" });
   });
 
+  it("does not use up a start when the launch fails, and never caps a caller with no turns", async () => {
+    const { source, host, ready } = fixture();
+    (host.start as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));
+    await expect(handleAgentApp(source, "f1", "sessions.start", { prompt: "x", notifyOnComplete: false }, host)).rejects.toThrow("boom");
+    for (let n = 1; n <= STARTS_PER_TURN; n++)
+      await handleAgentApp(source, `ok${n}`, "sessions.start", { prompt: "x", notifyOnComplete: false }, host);
+    expect(ready).toHaveLength(0);
+    const external = { ...source, id: "mcp", blocks: [] } as Session;
+    for (let n = 1; n <= STARTS_PER_TURN + 2; n++)
+      await handleAgentApp(external, `m${n}`, "sessions.start", { prompt: "x", notifyOnComplete: false }, host);
+    expect(ready).toHaveLength(0);
+  });
+
   it("does not count a retry twice and re-answers a parked retry", async () => {
     const { source, host, ready } = fixture();
     for (const id of ["a", "a", "b", "c", "d", "e", "e"])

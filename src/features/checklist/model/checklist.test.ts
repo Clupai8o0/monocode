@@ -7,6 +7,7 @@ import {
   sanitizeChecklistOp,
   toggleChecklistItem,
   type Checklist,
+  type ChecklistOp,
 } from "./checklist";
 
 const empty: Checklist = { title: "Checklist", items: [] };
@@ -133,5 +134,12 @@ describe("sanitizeChecklistOp", () => {
 describe("EMPTY_CHECKLIST", () => {
   it("is the default starting shape", () => {
     expect(EMPTY_CHECKLIST).toEqual({ title: "Checklist", items: [] });
+  });
+
+  it("keeps the list when set has no items, and caps at 200 steps", () => {
+    const list = fold({ action: "set", items: ["One"] });
+    expect(applyChecklistOp(list, { action: "set" } as ChecklistOp).items).toHaveLength(1);
+    const many = Array.from({ length: 205 }, (_, n) => `s${n}`);
+    expect(applyChecklistOp(list, { action: "set", items: many }).items).toHaveLength(200);
   });
 });

@@ -39,11 +39,17 @@ export function usePlan(project: string): PlanState {
   useEffect(() => {
     let live = true;
     let unwatch: (() => void) | undefined;
+    let watched: string | undefined;
     const read = () =>
       void loadPlan(project).then((found) => {
         if (!live) return;
         setState(found ? { status: "ready", ...found } : { status: "none" });
-        if (found && !unwatch) unwatch = watchFile(found.path, read);
+        // Follow the file that is now the plan (a fallback after a delete).
+        if (found && found.path !== watched) {
+          unwatch?.();
+          watched = found.path;
+          unwatch = watchFile(found.path, read);
+        }
       });
     read();
     return () => {

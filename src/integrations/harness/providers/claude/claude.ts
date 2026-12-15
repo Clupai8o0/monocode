@@ -469,7 +469,12 @@ function startRemoteControlAfterInit(
     });
     return;
   }
-  if (!verdict?.available || !(wanted ?? verdict.auto)) {
+  // The user's explicit choice is tried unless Claude says it is unavailable;
+  // without one, follow Claude's own auto-enable.
+  if (wanted !== true && (!verdict?.available || !verdict.auto)) {
+    return;
+  }
+  if (wanted === false) {
     return;
   }
   sendRemoteControl(sessionId, live, true);

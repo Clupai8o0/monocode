@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { Check } from "../../../shared/ui/icons";
 import { clearStartedReady } from "../model/readyList";
 import { startReadyItems } from "../model/readyStart";
@@ -33,10 +33,18 @@ export function ReadyList({ items, onOpenSession }: Props) {
   const [starting, setStarting] = useState(false);
   const [failures, setFailures] = useState<Map<string, string>>(new Map());
 
+  // New items arrive picked; items the user unpicked stay unpicked.
+  const seen = useRef<Set<string>>(new Set());
   useEffect(() => {
-    setPicked(new Set(unstarted.map((item) => item.id)));
-    setFailures(new Map());
-  }, [unstartedIds, unstarted]);
+    setPicked((prev) => {
+      const next = new Set<string>();
+      for (const item of unstarted) {
+        if (prev.has(item.id) || !seen.current.has(item.id)) next.add(item.id);
+        seen.current.add(item.id);
+      }
+      return next;
+    });
+  }, [unstartedIds]);
 
   const pickedItems = unstarted.filter((item) => picked.has(item.id));
   const anyStarted = started.length > 0;
