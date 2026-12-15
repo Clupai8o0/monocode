@@ -3336,6 +3336,7 @@ fn command_basename(command: &str) -> &str {
         .unwrap_or(command)
 }
 
+#[cfg(unix)]
 #[cfg(test)]
 mod smoke_resolver_tests {
     use super::*;
