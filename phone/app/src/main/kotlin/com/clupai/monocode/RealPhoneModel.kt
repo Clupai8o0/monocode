@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -60,6 +61,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     override val session = MutableStateFlow<HostSession?>(null)
     override val notice = MutableStateFlow<String?>(null)
     override val pairingBusy = MutableStateFlow(false)
+    override val unsent = MutableStateFlow<Map<String, String>>(emptyMap())
 
     init {
         val saved = prefs.getString("pairing", null)?.let {
@@ -123,8 +125,11 @@ class RealPhoneModel(context: Context) : PhoneModel
                 if (attempt != pairAttempt) {
                     return@launch
                 }
+                // Nothing from here on suspends, so no other attempt or navigation can slip in between stopping
+                // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
-                saveQuietly { cache.clear() }
+                runCatching { cache.clear() }
+                unsent.value = emptyMap()
                 prefs.edit()
                     .putString("pairing", HostJson.encodeToString(Pairing.serializer(), candidate))
                     .putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described))
@@ -158,6 +163,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         pairAttempt++
         pairingBusy.value = false
         stopLoops()
+        unsent.value = emptyMap()
         prefs.edit().clear().apply()
         scope.launch { saveQuietly { cache.clear() } }
         client = null
@@ -224,13 +230,20 @@ class RealPhoneModel(context: Context) : PhoneModel
         }
     }
 
-    override fun send(text: String, onFailed: (String) -> Unit)
+    override fun send(text: String)
     {
         val id = openSessionId() ?: return
         if (text.isBlank()) {
             return
         }
-        command("Couldn't send", onFailed = { onFailed(text) }) { it.send(id, text) }
+        command("Couldn't send", onFailed = { unsent.update { it + (id to text) } }) { it.send(id, text) }
+    }
+
+    override fun takeUnsent(sessionId: String): String?
+    {
+        val text = unsent.value[sessionId] ?: return null
+        unsent.update { it - sessionId }
+        return text
     }
 
     override fun stop(runId: String)
@@ -276,10 +289,10 @@ class RealPhoneModel(context: Context) : PhoneModel
                 run(current)
                 liveChat?.refresh()
             } catch (error: HostError) {
-                onFailed()
                 if (client !== current) {
                     return@launch
                 }
+                onFailed()
                 if (error is HostError.Unauthorized) {
                     link.value = Link.Unauthorized
                 }

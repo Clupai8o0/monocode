@@ -48,8 +48,14 @@ interface PhoneModel
     fun back(): Boolean
     fun refresh()
 
-    /** [onFailed] gets the text back when the host didn't take it, so the composer can restore it. */
-    fun send(text: String, onFailed: (String) -> Unit)
+    /**
+     * Messages the host didn't take, by session id. The chat puts one back in an empty composer with [takeUnsent],
+     * even after the user left and reopened it. Cleared when the pairing changes.
+     */
+    val unsent: StateFlow<Map<String, String>>
+    fun takeUnsent(sessionId: String): String?
+
+    fun send(text: String)
 
     /*
      * The actions below carry the runId the screen showed when the user tapped, never the latest one, so a tap on

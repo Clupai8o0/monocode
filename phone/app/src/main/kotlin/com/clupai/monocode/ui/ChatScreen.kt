@@ -87,6 +87,7 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
 {
     val session by model.session.collectAsState()
     val link by model.link.collectAsState()
+    val unsent by model.unsent.collectAsState()
     var draftText by rememberSaveable(screen.sessionId) { mutableStateOf("") }
 
     val isWorking = session?.status == "running" || session?.meta?.busy == true
@@ -98,6 +99,14 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
     val pendingQuestion = session?.meta?.pendingQuestion
     // Captured per composition: taps act on the run that was on screen.
     val shownRunId = session?.runId
+
+    // A message the host didn't take comes back, unless the user has started a new one.
+    val failedText = unsent[screen.sessionId]
+    LaunchedEffect(screen.sessionId, failedText) {
+        if (failedText != null && draftText.isBlank()) {
+            model.takeUnsent(screen.sessionId)?.let { draftText = it }
+        }
+    }
 
     val listState = rememberLazyListState()
     var stickToBottom by remember(screen.sessionId) { mutableStateOf(true) }
@@ -209,12 +218,7 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
             onSend = {
                 val toSend = draftText.trim()
                 if (toSend.isNotEmpty()) {
-                    model.send(toSend) { failed ->
-                        // Put the message back unless the user has started a new one.
-                        if (draftText.isBlank()) {
-                            draftText = failed
-                        }
-                    }
+                    model.send(toSend)
                     draftText = ""
                     stickToBottom = true
                 }

@@ -317,7 +317,11 @@ class FakePhoneModel(
         _notice.value = "Refreshed"
     }
 
-    override fun send(text: String, onFailed: (String) -> Unit)
+    override val unsent: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap())
+
+    override fun takeUnsent(sessionId: String): String? = null
+
+    override fun send(text: String)
     {
         val current = _session.value ?: return
         val nextBlock = Block(
