@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import {
@@ -9,6 +10,7 @@ import {
   parseWorktreeList,
   resolveGlob,
   resolveWorktree,
+  routeMcpSteps,
   runHostStep,
   serveHostSteps,
   setupProject,
@@ -145,3 +147,34 @@ test("serveHostSteps answers request files", async () => {
 function readRealpath(path) {
   return spawnSync("realpath", [path], { encoding: "utf8" }).stdout.trim();
 }
+
+test("cli steps route through a write step, also inside measure", () => {
+  const { script, mcpSteps } = routeMcpSteps({
+    steps: [
+      { do: "cli", args: ["projects", "list"], name: "list" },
+      { do: "measure", name: "shown", text: "demo", action: { do: "cli", args: ["projects", "create", "demo"] } },
+    ],
+  });
+  assert.deepEqual(script.steps[0], { do: "write", path: "monocode-cli-step:0", delete: true });
+  assert.deepEqual(script.steps[1].action, { do: "write", path: "monocode-cli-step:1.action", delete: true });
+  assert.equal(mcpSteps.get("monocode-cli-step:1.action").args[2], "demo");
+  assert.throws(() => routeMcpSteps({ steps: [{ do: "cli" }] }), /args/);
+});
+
+test("cli steps run the binary with the smoke app data and check output", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-cli-"));
+  const bin = join(dir, "fake-cli.sh");
+  writeFileSync(bin, '#!/bin/sh\necho "data=$MONOCODE_APP_DATA_DIR args=$*"\n[ "$1" = fail ] && exit 3\nexit 0\n');
+  chmodSync(bin, 0o755);
+  const context = { executable: bin, appData: dir };
+  const ok = await runHostStep({ do: "cli", args: ["projects", "list"], expect: "args=projects list", name: "c" }, context);
+  assert.equal(ok.ok, true, ok.error);
+  assert.equal(typeof ok.marks.c, "number");
+  const wrong = await runHostStep({ do: "cli", args: ["x"], expect: "nope" }, context);
+  assert.match(wrong.error, /lacks/);
+  const code = await runHostStep({ do: "cli", args: ["fail"], expectCode: 3 }, context);
+  assert.equal(code.ok, true, code.error);
+  const badCode = await runHostStep({ do: "cli", args: ["fail"] }, context);
+  assert.match(badCode.error, /exit 3/);
+  rmSync(dir, { recursive: true, force: true });
+});

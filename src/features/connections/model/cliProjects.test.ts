@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 // Slot 10 contract: engine projects the `monocode` CLI made join the rail once.
 import { beforeEach, describe, expect, it } from "vitest";
 import { CLI_PROJECTS_SEEN_KEY, takeNewCliProjects } from "./cliProjects";

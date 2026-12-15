@@ -120,7 +120,7 @@ pub fn run(args: Vec<String>) -> i32 {
         let mut context = Context::system();
         execute(&invocation, &mut context)
     });
-    let (stdout, stderr, code) = render(json, &args, result);
+    let (stdout, stderr, code) = render(json, result);
     if !stdout.is_empty() {
         println!("{stdout}");
     }

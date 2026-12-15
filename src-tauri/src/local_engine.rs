@@ -368,6 +368,29 @@ fn terminate_recorded_engine(data_dir: &std::path::Path) {
     }
 }
 
+/// Start or reuse the background engine for the headless CLI (no AppHandle).
+pub(crate) fn boot_for_cli(app_data: &std::path::Path) -> Result<u16, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("Could not resolve app executable: {e}"))?;
+    let exe = exe
+        .canonicalize()
+        .map_err(|e| format!("Could not resolve app executable: {e}"))?;
+    let resource_dir = exe
+        .parent()
+        .map(|dir| dir.join("../Resources"))
+        .and_then(|dir| dir.canonicalize().ok());
+    let paths = EnginePaths {
+        data_dir: app_data.join("engine"),
+        script_path: resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions))?,
+        cli_path: exe,
+        operator_policy_path: app_data.join("operator-policy.json"),
+        machines_store_path: app_data.join("remote-machines.json"),
+    };
+    let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
+    let store = Mutex::new(());
+    let outcome = boot_or_reuse(&SystemEngineOps, &paths, &store, env_node.as_deref(), false)?;
+    Ok(outcome.port)
+}
+
 #[tauri::command]
 pub fn local_engine_status(host: State<'_, LocalEngineHost>) -> LocalEngineStatus {
     host.current_status()

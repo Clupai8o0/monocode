@@ -31,6 +31,7 @@ import {
   type HostBoot,
   type HostStopReason,
   type HostCommand,
+  type HostProject,
   type HostSession,
   type CommandReceipt,
   type RemoteProvider,
@@ -391,13 +392,18 @@ export class HostEngine {
     }
   }
 
-  async openProject(path: string) {
+  async openProject(path: string, origin?: HostProject["origin"]) {
     if (!isAbsolute(path) || path.includes("\0"))
       throw new Error("Choose an absolute directory path on the host");
     const cwd = await realpath(path);
     if (!(await stat(cwd)).isDirectory())
       throw new Error("Project path is not a directory");
-    return this.store.addProject(cwd, basename(cwd));
+    const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin);
+    if (added) {
+      this.listRevision++;
+      this.watches.notify();
+    }
+    return project;
   }
 
   async withIdleProject<T>(

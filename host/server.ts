@@ -15,6 +15,7 @@ import {
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
 import { HostEngine } from "./engine";
+import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
 import { listAccounts } from "./accounts";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
@@ -194,6 +195,30 @@ export function createHostServer(
     }
     return catalog;
   };
+  // One harness only (the `monocode` CLI picking a default model): reuse a
+  // fresh full catalog, else probe just that provider so a start stays fast.
+  const harnessModels = async (projectId: unknown, harness: RemoteProvider) => {
+    const cwd =
+      typeof projectId === "string"
+        ? engine.store.project(projectId).cwd
+        : homedir();
+    const cached = catalogs.get(cwd);
+    if (cached && Date.now() - cached.probed < CATALOG_MAX_AGE_MS) {
+      const full = await cached.catalog;
+      if (full.models[harness]) {
+        return { models: { [harness]: full.models[harness] }, errors: {} } as HostModelCatalog;
+      }
+    }
+    const result: HostModelCatalog = { models: {}, errors: {} };
+    try {
+      const discovered = await discoverModels[harness](cwd);
+      result.models[harness] = discovered;
+      if (discovered.length) setHarnessModels(harness, discovered);
+    } catch (error) {
+      result.errors[harness] = error instanceof Error ? error.message : String(error);
+    }
+    return result;
+  };
   // Background runs pick workers and reviewers without the window asking first.
   engine.control.catalog = () => models();
   return createServer(
@@ -279,6 +304,8 @@ export function createHostServer(
                 "accounts",
                 "sessions.watch",
                 "projects.browse",
+                "projects.origin",
+                "settings",
                 "models.list",
                 "approvals",
                 "questions",
@@ -325,10 +352,34 @@ export function createHostServer(
             result = await browseHostDirectories(params.path);
             break;
           case "projects.open":
-            result = await engine.openProject(String(params.cwd ?? ""));
+            if (params.origin !== undefined && params.origin !== "cli") {
+              throw new Error("Invalid project origin");
+            }
+            result = await engine.openProject(String(params.cwd ?? ""), params.origin);
             break;
+          case "settings.get": {
+            const settings = readCliSettings(engine.store);
+            if (params.key === undefined) {
+              result = settings;
+            } else {
+              const key = requireCliSettingKey(params.key);
+              result = { key, value: settings[key] };
+            }
+            break;
+          }
+          case "settings.set": {
+            const key = requireCliSettingKey(params.key);
+            result = { key, value: writeCliSetting(engine.store, key, params.value) };
+            break;
+          }
           case "models.list":
-            result = await models(params.projectId);
+            if (params.harness !== undefined) {
+              if (typeof params.harness !== "string" || !providers.includes(params.harness as RemoteProvider))
+                throw new Error("Unknown harness for models.list");
+              result = await harnessModels(params.projectId, params.harness as RemoteProvider);
+            } else {
+              result = await models(params.projectId);
+            }
             break;
           case "sessions.list": {
             const projectId = String(params.projectId ?? "");

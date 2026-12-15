@@ -4,7 +4,7 @@
 // project, runs a turn on the fake Codex, and checks budgets, errors and that
 // no credential leaks. Usage:
 //   node tests/cli/cli-e2e.mjs [--bin <monocode executable>]
-// Default bin: target/debug/monocode (build it with
+// Default bin: src-tauri/target/debug/monocode (build it with
 //   cargo build --manifest-path src-tauri/Cargo.toml --bin monocode).
 // Needs build/host/monocode-host.mjs (npm run host:build).
 import { spawnSync } from "node:child_process";
@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const binFlag = process.argv.indexOf("--bin");
-const bin = binFlag > 0 ? resolve(process.argv[binFlag + 1]) : join(repo, "target/debug/monocode");
+const bin = binFlag > 0 ? resolve(process.argv[binFlag + 1]) : join(repo, "src-tauri/target/debug/monocode");
 if (!existsSync(bin)) throw new Error(`No CLI binary at ${bin}`);
 
 const appData = mkdtempSync(join(tmpdir(), "monocode-cli-e2e-"));
@@ -25,6 +25,9 @@ const env = {
   PATH: [join(repo, "tests/fake-agent/bin"), process.env.PATH].join(delimiter),
   MONOCODE_APP_DATA_DIR: appData,
   FAKE_AGENT_SPEED: "1",
+  // Debug builds only: the engine the CLI starts puts this PATH (fake agents
+  // first) ahead of the login shell's, so no real, billed turn can run.
+  MONOCODE_SMOKE: "cli-e2e",
 };
 delete env.MONOCODE_CLI_NO_START;
 
@@ -58,7 +61,7 @@ try {
   check("sessions start --help", help.code === 0 && help.stdout.includes("Usage: monocode sessions start"));
   check("help starts no engine", !existsSync(join(appData, "engine", "running.json")));
 
-  const bad = cli(["teleport", "--json"]);
+  const bad = cli(["cli", "teleport", "--json"]);
   check("unknown command exits 2", bad.code === 2 && bad.json?.ok === false && bad.json?.code === "usage");
 
   const created = cli(["projects", "create", "demo", "--parent", parent, "--json"]);

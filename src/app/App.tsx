@@ -886,6 +886,7 @@ import {
   remoteSessionFor,
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
+import { useCliEngineProjects } from "../features/connections/model/cliProjects";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -1413,6 +1414,9 @@ function Workspace({
       void listening.then((unlisten) => unlisten());
     };
   }, []);
+  // Slot 10: a project the `monocode` CLI made joins the rail once, heard on
+  // the engine's existing watch.
+  useCliEngineProjects((key) => setRecents(rememberProject(key)));
   useEffect(() => {
     const listening = listen<string>(
       ARTIFACT_DELETED_EVENT,

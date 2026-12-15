@@ -413,6 +413,15 @@ describe("remote host API", () => {
     ]);
     expect(modelProbe).toHaveBeenCalledTimes(2);
   });
+  it("probes one harness when models.list names it", async () => {
+    const s = await setup();
+    modelProbe.mockResolvedValueOnce([{ id: "codex:one", name: "One" }]);
+    const one = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
+    expect(Object.keys(one.value.result.models)).toEqual(["codex"]);
+    expect(one.value.result.models.codex).toEqual([{ id: "codex:one", name: "One" }]);
+    const bad = await s.call("models.list", { projectId: s.project.id, harness: "nope" });
+    expect(bad.status).toBe(400);
+  });
   it("advertises newer providers only to desktops that request them", async () => {
     const s = await setup(["codex", "cursor"]);
     expect((await s.call("environment.describe")).value.result.providers)

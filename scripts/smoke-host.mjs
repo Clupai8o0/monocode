@@ -17,17 +17,34 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runClient, redactToken } from "./mcp-client.mjs";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const POLL_MS = 50;
 const GLOB_CHARS = /[*?]/;
 
-/** The page already supports file host steps; keep MCP routing in Node. */
+/** A `cli` step becomes a write step the page already sends here; Node runs it. */
+function routeCliStep(step, key, cliSteps) {
+  if (!Array.isArray(step.args) || step.args.some((arg) => typeof arg !== "string")) {
+    throw new Error("cli steps need args, an array of strings");
+  }
+  const path = `monocode-cli-step:${key}`;
+  cliSteps.set(path, step);
+  return { do: "write", path, delete: true };
+}
+
+/** The page already supports file host steps; keep MCP and CLI routing in Node. */
 export function routeMcpSteps(script) {
   const mcpSteps = new Map();
   const steps = script.steps.map((step, index) => {
+    if (step.do === "cli") {
+      return routeCliStep(step, index, mcpSteps);
+    }
+    if (step.do === "measure" && step.action?.do === "cli") {
+      return { ...step, action: routeCliStep(step.action, `${index}.action`, mcpSteps) };
+    }
     if (step.do !== "mcp") {
       return step;
     }
@@ -41,12 +58,45 @@ export function routeMcpSteps(script) {
   return { script: { ...script, steps }, mcpSteps };
 }
 
+/** Runs the smoke binary as the `monocode` CLI against the smoke app's data. */
+async function runCliStep(step, { executable, appData }) {
+  if (!executable || !appData) {
+    return { ok: false, error: "cli step needs the smoke binary and app data folder" };
+  }
+  const fakeAgents = join(dirname(fileURLToPath(import.meta.url)), "..", "tests", "fake-agent", "bin");
+  const started = Date.now();
+  const done = spawnSync(executable, step.args, {
+    encoding: "utf8",
+    timeout: step.timeout ?? 60_000,
+    env: {
+      ...process.env,
+      PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
+      MONOCODE_APP_DATA_DIR: appData,
+      // An engine the CLI starts keeps the fake agents first (debug builds).
+      MONOCODE_SMOKE: "cli",
+      ...(step.env ?? {}),
+    },
+  });
+  const ms = Date.now() - started;
+  const marks = step.name ? { [step.name]: ms } : {};
+  const output = `${done.stdout ?? ""}${done.stderr ?? ""}`;
+  const wanted = step.expectCode ?? 0;
+  if (done.status !== wanted) {
+    return { ok: false, marks, error: `cli ${step.args.join(" ")}: exit ${done.status}, wanted ${wanted}: ${output.slice(0, 300)}` };
+  }
+  if (step.expect !== undefined && !output.includes(step.expect)) {
+    return { ok: false, marks, error: `cli ${step.args.join(" ")}: output lacks ${JSON.stringify(step.expect)}: ${output.slice(0, 300)}` };
+  }
+  return { ok: true, marks };
+}
+
 export function mergeMcpResults(result, mcpSteps, marks) {
   return {
     ...result,
     marks: { ...result.marks, ...marks },
     steps: result.steps?.map((step) => mcpSteps.has(`monocode-mcp-step:${step.i}`)
-      ? { ...step, do: "mcp" } : step),
+      ? { ...step, do: "mcp" }
+      : mcpSteps.has(`monocode-cli-step:${step.i}`) ? { ...step, do: "cli" } : step),
   };
 }
 
@@ -303,8 +353,11 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 /** Polls the check until it passes or the timeout runs out. */
 export async function runHostStep(step, context) {
   const { project, mcpSteps } = context;
-  if (step.do === "file" && mcpSteps?.has(step.path)) {
+  if ((step.do === "file" || step.do === "write") && mcpSteps?.has(step.path)) {
     step = mcpSteps.get(step.path);
+  }
+  if (step.do === "cli") {
+    return runCliStep(step, context);
   }
   if (step.do === "mcp") {
     return runMcpStep(step, context);

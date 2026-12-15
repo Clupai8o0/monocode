@@ -14,6 +14,16 @@ import { sessionNeedsInput } from "../src/features/sessions/model/session";
 
 const CACHED_SESSIONS = 32;
 
+function projectFromRow(row: Record<string, unknown>): HostProject {
+  return {
+    id: String(row.id),
+    cwd: String(row.cwd),
+    name: String(row.name),
+    ...(row.origin === "cli" ? { origin: "cli" as const } : {}),
+    ...(row.created_at != null ? { createdAt: Number(row.created_at) } : {}),
+  };
+}
+
 export class HostStore {
   readonly db: DatabaseSync;
   readonly environmentId: string;
@@ -41,6 +51,13 @@ export class HostStore {
       this.db.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
     if (!columns.some((column) => column.name === "provider_account")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN provider_account TEXT");
+    }
+    const projectColumns = this.db.prepare("PRAGMA table_info(projects)").all();
+    if (!projectColumns.some((column) => column.name === "origin")) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN origin TEXT");
+    }
+    if (!projectColumns.some((column) => column.name === "created_at")) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN created_at INTEGER");
     }
     this.db
       .prepare("INSERT OR IGNORE INTO metadata VALUES ('environmentId', ?)")
@@ -72,22 +89,30 @@ export class HostStore {
   project(id: string): HostProject {
     const row = this.db.prepare("SELECT * FROM projects WHERE id=?").get(id);
     if (!row) throw new Error("Project is not registered on this machine");
-    return row as unknown as HostProject;
+    return projectFromRow(row);
   }
 
   projects(): HostProject[] {
     return this.db
       .prepare("SELECT * FROM projects ORDER BY name")
-      .all() as unknown as HostProject[];
+      .all()
+      .map(projectFromRow);
   }
 
-  addProject(cwd: string, name: string): HostProject {
-    this.db
-      .prepare("INSERT OR IGNORE INTO projects VALUES (?, ?, ?)")
-      .run(randomUUID(), cwd, name);
-    return this.db
-      .prepare("SELECT * FROM projects WHERE cwd=?")
-      .get(cwd) as unknown as HostProject;
+  addProject(cwd: string, name: string, origin?: HostProject["origin"]): HostProject {
+    return this.addProjectWithStatus(cwd, name, origin).project;
+  }
+
+  addProjectWithStatus(
+    cwd: string,
+    name: string,
+    origin?: HostProject["origin"],
+  ): { project: HostProject; added: boolean } {
+    const inserted = this.db
+      .prepare("INSERT OR IGNORE INTO projects (id, cwd, name, origin, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(randomUUID(), cwd, name, origin ?? null, Date.now());
+    const row = this.db.prepare("SELECT * FROM projects WHERE cwd=?").get(cwd)!;
+    return { project: projectFromRow(row), added: inserted.changes > 0 };
   }
 
   private remember(value: HostSession): HostSession {
