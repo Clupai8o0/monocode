@@ -57,6 +57,11 @@ impl PiUsageProvider {
 
 #[tauri::command]
 pub async fn fetch_pi_usage(provider: PiUsageProvider) -> PiUsageResult {
+    if crate::harness::smoke_agent_dir().is_some() {
+        return PiUsageResult::Unavailable {
+            message: "Off in smoke runs".into(),
+        };
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let Some(dir) = agent_dir(std::env::var_os("PI_CODING_AGENT_DIR"), crate::dirs_home())
         else {

@@ -58,7 +58,11 @@ async function recordFailure(
     try {
       await deps.invoke("smoke_write", {
         name: `${name}.txt`,
-        contents: deps.pageText().slice(0, 100_000),
+        // A hidden window (locked screen, display asleep) pauses animation
+        // frames, so anything drawn on a frame never shows; say so.
+        contents:
+          deps.pageText().slice(0, 100_000) +
+          `\n[document.visibilityState=${globalThis.document?.visibilityState ?? "unknown"}]\n`,
       });
     } catch (error) {
       console.warn("smoke: could not save page text", error);

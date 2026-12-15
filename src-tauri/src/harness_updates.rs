@@ -42,11 +42,17 @@ static LAUNCH_CHECK_CLAIMED: AtomicBool = AtomicBool::new(false);
 /// same run does not repeat the launch check.
 #[tauri::command]
 pub fn harness_update_check_claim() -> bool {
-    !LAUNCH_CHECK_CLAIMED.swap(true, Ordering::SeqCst)
+    // Smoke runs never run the launch update check.
+    crate::harness::smoke_agent_dir().is_none()
+        && !LAUNCH_CHECK_CLAIMED.swap(true, Ordering::SeqCst)
 }
 
 #[tauri::command]
 pub async fn harness_latest_version(provider: String) -> Result<String, String> {
+    // Smoke runs stay offline and never compare against real releases.
+    if crate::harness::smoke_agent_dir().is_some() {
+        return Err("Update checks are off in smoke runs".to_string());
+    }
     let package =
         npm_package(&provider).ok_or_else(|| format!("No update feed for harness: {provider}"))?;
     tauri::async_runtime::spawn_blocking(move || {

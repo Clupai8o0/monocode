@@ -22,6 +22,10 @@ pub enum CursorUsageResult {
 /// dashboard uses; on macOS that secret usually lives only in the Keychain.
 #[tauri::command]
 pub async fn cursor_usage() -> CursorUsageResult {
+    // Smoke runs never read real Cursor credentials or call Cursor.
+    if crate::harness::smoke_agent_dir().is_some() {
+        return unavailable("Off in smoke runs");
+    }
     tauri::async_runtime::spawn_blocking(|| {
         let tokens = cursor_access_tokens();
         if tokens.is_empty() {

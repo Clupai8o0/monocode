@@ -125,3 +125,30 @@ it.runIf(process.platform !== "win32")(
     }
   },
 );
+
+it.runIf(process.platform !== "win32")(
+  "under MONOCODE_SMOKE resolves harnesses only from the fake agent dir",
+  async () => {
+    const fake = mkdtempSync(join(tmpdir(), "monocode-smoke-fake-"));
+    const real = mkdtempSync(join(tmpdir(), "monocode-smoke-real-"));
+    for (const dir of [fake, real]) {
+      writeFileSync(join(dir, "codex"), "#!/bin/sh\n");
+      chmodSync(join(dir, "codex"), 0o755);
+    }
+    writeFileSync(join(real, "cursor-agent"), "#!/bin/sh\n");
+    chmodSync(join(real, "cursor-agent"), 0o755);
+    vi.stubEnv("PATH", real);
+    vi.stubEnv("MONOCODE_SMOKE", "test");
+    vi.stubEnv("MONOCODE_FAKE_AGENTS", fake);
+    try {
+      expect(await resolveProvider("codex")).toBe(join(fake, "codex"));
+      await expect(resolveProvider("cursor")).rejects.toThrow(/not installed/);
+      vi.stubEnv("MONOCODE_FAKE_AGENTS", "");
+      await expect(resolveProvider("codex")).rejects.toThrow(/not installed/);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(fake, { recursive: true, force: true });
+      rmSync(real, { recursive: true, force: true });
+    }
+  },
+);

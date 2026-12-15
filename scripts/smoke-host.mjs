@@ -74,6 +74,7 @@ async function runCliStep(step, { executable, appData }) {
       MONOCODE_APP_DATA_DIR: appData,
       // An engine the CLI starts keeps the fake agents first (debug builds).
       MONOCODE_SMOKE: "cli",
+      MONOCODE_FAKE_AGENTS: fakeAgents,
       ...(step.env ?? {}),
     },
   });

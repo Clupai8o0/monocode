@@ -2,7 +2,7 @@ import { createReadStream } from "node:fs";
 import { access, readFile, realpath, readlink, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, extname, join, basename } from "node:path";
+import { delimiter, dirname, extname, join, basename, isAbsolute } from "node:path";
 import type { RemoteProvider } from "../src/features/connections/model/protocol";
 
 const npmEntries: Record<string, string> = {
@@ -24,7 +24,19 @@ const binaryNames: Record<RemoteProvider, string[]> = {
   devin: ["devin"],
 };
 
+/** Smoke runs (MONOCODE_SMOKE) only ever see the fake agents in
+ * MONOCODE_FAKE_AGENTS; with no fake dir, every harness is not installed. */
+export function smokeAgentDirectories(
+  env: NodeJS.ProcessEnv = process.env,
+): string[] | undefined {
+  if (!env.MONOCODE_SMOKE) return undefined;
+  const fake = env.MONOCODE_FAKE_AGENTS;
+  return fake && isAbsolute(fake) ? [fake] : [];
+}
+
 const providerDirectories = (provider: RemoteProvider): string[] => {
+  const smoke = smokeAgentDirectories();
+  if (smoke) return smoke;
   const home = homedir();
   const extra: Partial<Record<RemoteProvider, string[]>> = {
     claude: [

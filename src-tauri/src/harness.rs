@@ -2098,7 +2098,63 @@ fn parse_proc_ppid(stat: &str) -> Option<u32> {
         .ok()
 }
 
+/// Smoke runs (debug builds with `MONOCODE_SMOKE`) must only ever find the
+/// fake agents in `MONOCODE_FAKE_AGENTS`. `None`: not a smoke run, resolve as
+/// usual. `Some(None)`: smoke run with no fake dir, so nothing is installed.
+pub(crate) fn smoke_agent_dir() -> Option<Option<PathBuf>> {
+    smoke_agent_dir_from(
+        cfg!(debug_assertions),
+        std::env::var_os("MONOCODE_SMOKE"),
+        std::env::var_os("MONOCODE_FAKE_AGENTS"),
+    )
+}
+
+fn smoke_agent_dir_from(
+    debug: bool,
+    smoke: Option<std::ffi::OsString>,
+    fake: Option<std::ffi::OsString>,
+) -> Option<Option<PathBuf>> {
+    if !debug || smoke.is_none_or(|value| value.is_empty()) {
+        return None;
+    }
+    Some(
+        fake.filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute()),
+    )
+}
+
+/// Under smoke, the first of `names` in the fake dir, or nothing at all.
+fn smoke_resolve(names: &[&str]) -> Option<Option<PathBuf>> {
+    smoke_agent_dir().map(|dir| smoke_pick(dir.as_deref(), names))
+}
+
+fn smoke_pick(dir: Option<&Path>, names: &[&str]) -> Option<PathBuf> {
+    let dir = dir?;
+    names
+        .iter()
+        .find_map(|name| existing_binary(dir.join(name)))
+}
+
+/// Under smoke, a configured path counts only if it is inside the fake dir.
+fn smoke_allows_configured(path: &Path) -> bool {
+    match smoke_agent_dir() {
+        None => true,
+        Some(None) => false,
+        Some(Some(dir)) => smoke_path_inside(&dir, path),
+    }
+}
+
+fn smoke_path_inside(dir: &Path, path: &Path) -> bool {
+    let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    path.parent() == Some(dir.as_path())
+}
+
 fn resolve_cursor_agent() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["cursor-agent"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2187,6 +2243,11 @@ fn resolve_harness_binary_override(provider: &str, binary_path: &str) -> Result<
         }
     };
     let path = resolve_configured_harness_binary(binary_path, provider, names)?;
+    if !smoke_allows_configured(&path) {
+        return Err(format!(
+            "Smoke run: configured {provider} binary is not a fake agent: {binary_path}"
+        ));
+    }
     let fingerprint = configured_binary_fingerprint(&path);
     let key = (provider.to_string(), binary_path.to_string());
     let cache = CONFIGURED_BINARY_VALIDATIONS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -2320,6 +2381,9 @@ fn validate_configured_harness_binary_identity(
 /// `resolve_claude`. Trying `~/.local/bin/codex` first picks the ChatGPT app's
 /// wrapper, pinned to an older bundled CLI, over a newer Homebrew or npm install.
 fn resolve_codex() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["codex"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2352,6 +2416,9 @@ fn resolve_codex() -> Option<PathBuf> {
 }
 
 fn resolve_opencode() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["opencode"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2381,6 +2448,9 @@ fn resolve_opencode() -> Option<PathBuf> {
 /// their PATH, and the app then runs a different, older CLI than the terminal
 /// does — with features the newer one has simply absent.
 fn resolve_claude() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["claude"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2404,6 +2474,9 @@ fn resolve_claude() -> Option<PathBuf> {
 }
 
 fn resolve_pi() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["pi-coding-agent", "pi"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2433,6 +2506,9 @@ fn resolve_pi() -> Option<PathBuf> {
 }
 
 fn resolve_omp() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["omp"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2470,6 +2546,9 @@ fn is_omp_agent(path: &Path) -> bool {
 }
 
 fn resolve_fx() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["fx"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2494,6 +2573,9 @@ fn resolve_fx() -> Option<PathBuf> {
 }
 
 fn resolve_grok() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["grok"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2517,6 +2599,9 @@ fn resolve_grok() -> Option<PathBuf> {
 }
 
 fn resolve_hermes() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["hermes"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2549,6 +2634,9 @@ fn resolve_hermes() -> Option<PathBuf> {
 }
 
 fn resolve_devin() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["devin"]) {
+        return found;
+    }
     let home = dirs_home().map(PathBuf::from);
     let mut candidates: Vec<PathBuf> = Vec::new();
 
@@ -2573,6 +2661,9 @@ fn resolve_devin() -> Option<PathBuf> {
 }
 
 fn resolve_antigravity() -> Option<PathBuf> {
+    if let Some(found) = smoke_resolve(&["agy_acp_server.par"]) {
+        return found;
+    }
     // The .par wrapper is a POSIX self-extracting archive — Antigravity ships
     // no Windows ACP binary, so report the provider unavailable there instead
     // of probing paths that can never be executable.
@@ -3246,6 +3337,61 @@ fn command_basename(command: &str) -> &str {
 }
 
 #[cfg(unix)]
+#[cfg(test)]
+mod smoke_resolver_tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn smoke_flag_only_counts_in_debug_builds() {
+        assert_eq!(
+            smoke_agent_dir_from(false, Some("x".into()), Some("/f".into())),
+            None
+        );
+        assert_eq!(smoke_agent_dir_from(true, None, Some("/f".into())), None);
+        assert_eq!(
+            smoke_agent_dir_from(true, Some(OsString::new()), None),
+            None
+        );
+        assert_eq!(
+            smoke_agent_dir_from(true, Some("x".into()), Some("/f".into())),
+            Some(Some(PathBuf::from("/f")))
+        );
+        // Smoke with no (or a relative) fake dir: nothing is installed.
+        assert_eq!(
+            smoke_agent_dir_from(true, Some("x".into()), None),
+            Some(None)
+        );
+        assert_eq!(
+            smoke_agent_dir_from(true, Some("x".into()), Some("rel".into())),
+            Some(None)
+        );
+    }
+
+    #[test]
+    fn smoke_resolves_only_from_the_fake_dir() {
+        let dir = std::env::temp_dir().join(format!("mc-smoke-fake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("codex");
+        std::fs::write(&fake, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(smoke_pick(Some(&dir), &["codex"]), Some(fake.clone()));
+        // A harness without a fake is not installed, even if a real one exists.
+        assert_eq!(smoke_pick(Some(&dir), &["cursor-agent"]), None);
+        assert_eq!(smoke_pick(None, &["codex"]), None);
+        assert!(smoke_path_inside(&dir, &fake));
+        assert!(!smoke_path_inside(
+            &dir,
+            Path::new("/opt/homebrew/bin/codex")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

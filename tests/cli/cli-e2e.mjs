@@ -28,6 +28,7 @@ const env = {
   // Debug builds only: the engine the CLI starts puts this PATH (fake agents
   // first) ahead of the login shell's, so no real, billed turn can run.
   MONOCODE_SMOKE: "cli-e2e",
+  MONOCODE_FAKE_AGENTS: join(repo, "tests/fake-agent/bin"),
 };
 delete env.MONOCODE_CLI_NO_START;
 

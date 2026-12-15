@@ -199,6 +199,24 @@ describe("pane enter animation", () => {
     expect(reveal.keyframes[0]).toMatchObject({ opacity: 0 });
   });
 
+  it("mounts the file body even when the slide never runs", () => {
+    // A hidden or occluded window pauses animation frames, so `onfinish`
+    // never fires; the slide must still end and mount the file.
+    vi.useFakeTimers();
+    try {
+      fakeAnimations();
+      render(leaf("a"), ["a"]);
+      render(split("right", leaf("b"), leaf("a")), ["a", "b"]);
+      const pane = () => container.querySelector('[data-file-pane="b"]')!;
+      expect(pane().getAttribute("data-defer-body")).toBe("true");
+      act(() => vi.advanceTimersByTime(1000));
+      expect(pane().getAttribute("data-defer-body")).toBe("false");
+      expect(container.querySelector("[data-pane-enter]")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("slides a closed file pane out before removing it", () => {
     const animations = fakeAnimations();
     render(split("right", leaf("a"), leaf("b")), ["a", "b"]);

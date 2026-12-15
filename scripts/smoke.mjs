@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -170,8 +170,13 @@ async function main() {
     ...(script.env && typeof script.env === "object" ? script.env : {}),
     PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
     MONOCODE_SMOKE: appScript,
+    MONOCODE_FAKE_AGENTS: fakeAgents,
     MONOCODE_SMOKE_OUT: outDir,
   };
+
+  if (process.platform === "darwin" && screenLocked()) {
+    console.warn("smoke: the screen is locked; the app window is hidden, so frame-driven checks (PDF pages, slides) will not run");
+  }
 
   const host = serveHostSteps(outDir, {
     project, executable, appData: smokeDataPaths()[0], mcpSteps: routed.mcpSteps,
@@ -216,3 +221,13 @@ main().catch((error) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 });
+
+/** macOS: true while the login session's screen is locked. */
+function screenLocked() {
+  try {
+    const out = execFileSync("ioreg", ["-n", "Root", "-d1"], { encoding: "utf8" });
+    return /"CGSSessionScreenIsLocked"=Yes/.test(out);
+  } catch {
+    return false;
+  }
+}

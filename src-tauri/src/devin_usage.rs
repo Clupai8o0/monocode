@@ -45,6 +45,9 @@ pub async fn fetch_devin_usage(
     app: AppHandle,
     cli_version: String,
 ) -> Result<DevinUsageFetch, String> {
+    if crate::harness::smoke_agent_dir().is_some() {
+        return Err("Off in smoke runs".into());
+    }
     let app_version = app.package_info().version.to_string();
     tauri::async_runtime::spawn_blocking(move || fetch_sync(&app_version, &cli_version))
         .await

@@ -34,6 +34,9 @@ fn openrouter_key(env: Option<&str>, auth: Option<&str>) -> Option<String> {
 
 #[tauri::command]
 pub async fn openrouter_key_status() -> Result<String, String> {
+    if crate::harness::smoke_agent_dir().is_some() {
+        return Err("Off in smoke runs".into());
+    }
     tauri::async_runtime::spawn_blocking(|| {
         // The same key OpenCode is launched with (env, then login shell).
         let env = crate::harness::openrouter_api_key();

@@ -567,9 +567,17 @@ function PaneTreeComponent({
       for (const animation of all) animation.play();
     });
     let stopped = false;
+    // A hidden or occluded window pauses animation frames, so `onfinish`
+    // may never fire and the new pane would never mount its file. End the
+    // slide on a timer as well.
+    const deadline = window.setTimeout(
+      () => stop(),
+      Number(timing.duration) + 200,
+    );
     const stop = () => {
       if (stopped) return;
       stopped = true;
+      window.clearTimeout(deadline);
       cancelAnimationFrame(start);
       for (const animation of animations) animation.cancel();
       delete tree.dataset.paneSliding;
