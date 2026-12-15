@@ -187,17 +187,109 @@ fn identifier_from_tauri_conf() -> Option<String> {
         .map(str::to_string)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Os {
+    Mac,
+    Windows,
+    Linux,
+}
+
+impl Os {
+    pub(crate) fn current() -> Os
+    {
+        if cfg!(target_os = "macos") {
+            Os::Mac
+        } else if cfg!(target_os = "windows") {
+            Os::Windows
+        } else {
+            Os::Linux
+        }
+    }
+}
+
+/// Where Tauri's `app_data_dir` parent sits on each OS: Application Support,
+/// `%APPDATA%` (Roaming), or `$XDG_DATA_HOME` / `~/.local/share`. Like the
+/// `dirs` crate Tauri uses, an empty or relative XDG path is ignored.
+pub(crate) fn data_dir_base(
+    os: Os,
+    home: Option<PathBuf>,
+    appdata: Option<PathBuf>,
+    xdg_data_home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    match os {
+        Os::Mac => home.map(|h| h.join("Library/Application Support")),
+        Os::Windows => appdata,
+        Os::Linux => xdg_data_home
+            .filter(|path| path.is_absolute())
+            .or_else(|| home.map(|h| h.join(".local/share"))),
+    }
+}
+
 fn platform_data_dir() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))
-    } else if cfg!(target_os = "windows") {
-        std::env::var_os("APPDATA").map(PathBuf::from)
-    } else {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share"))
-            })?;
-        Some(base)
+    data_dir_base(
+        Os::current(),
+        std::env::var_os("HOME").map(PathBuf::from),
+        std::env::var_os("APPDATA").map(PathBuf::from),
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
+    )
+}
+
+/// Folders where the packaged app keeps its resources (the bundled host
+/// script), matching Tauri's `resource_dir` per OS: the app bundle's
+/// `Contents/Resources` on macOS, `../lib/<product>` beside the binary on
+/// Linux packages, and the binary's own folder on Windows.
+pub(crate) fn resource_dir_candidates(os: Os, exe_dir: &Path, product_name: &str) -> Vec<PathBuf> {
+    match os {
+        Os::Mac => vec![exe_dir.join("../Resources")],
+        Os::Windows => vec![exe_dir.to_path_buf(), exe_dir.join("resources")],
+        Os::Linux => vec![
+            exe_dir.join("../lib").join(product_name),
+            exe_dir.join("../lib").join(product_name.to_lowercase().replace(' ', "-")),
+            exe_dir.join("../lib/monocode"),
+        ],
+    }
+}
+
+/// The first resource folder that holds the bundled host, if any.
+pub(crate) fn find_resource_dir(exe: &Path) -> Option<PathBuf> {
+    let product = serde_json::from_str::<Value>(include_str!("../../tauri.conf.json"))
+        .ok()
+        .and_then(|conf| conf.get("productName").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_else(|| "monocode".to_string());
+    let exe_dir = exe.parent()?;
+    resource_dir_candidates(Os::current(), exe_dir, &product)
+        .into_iter()
+        .filter_map(|dir| dir.canonicalize().ok())
+        .find(|dir| dir.join("host").join("monocode-host.mjs").is_file())
+}
+
+#[cfg(test)]
+mod os_tests {
+    use super::*;
+
+    fn p(text: &str) -> Option<PathBuf> {
+        Some(PathBuf::from(text))
+    }
+
+    #[test]
+    fn data_dir_follows_each_os() {
+        assert_eq!(data_dir_base(Os::Mac, p("/Users/a"), None, None), p("/Users/a/Library/Application Support"));
+        assert_eq!(data_dir_base(Os::Windows, p("C:/Users/a"), p("C:/Users/a/AppData/Roaming"), None), p("C:/Users/a/AppData/Roaming"));
+        assert_eq!(data_dir_base(Os::Linux, p("/home/a"), None, None), p("/home/a/.local/share"));
+        assert_eq!(data_dir_base(Os::Linux, p("/home/a"), None, p("/data")), p("/data"));
+        assert_eq!(data_dir_base(Os::Linux, p("/home/a"), None, p("rel")), p("/home/a/.local/share"), "relative XDG is ignored");
+        assert_eq!(data_dir_base(Os::Linux, p("/home/a"), None, p("")), p("/home/a/.local/share"));
+    }
+
+    #[test]
+    fn resources_are_looked_up_per_os() {
+        let mac = resource_dir_candidates(Os::Mac, Path::new("/A.app/Contents/MacOS"), "MonoCode Next");
+        assert_eq!(mac, [PathBuf::from("/A.app/Contents/MacOS/../Resources")]);
+        let linux = resource_dir_candidates(Os::Linux, Path::new("/usr/bin"), "MonoCode Next");
+        assert_eq!(linux[0], PathBuf::from("/usr/bin/../lib/MonoCode Next"));
+        assert!(linux.iter().all(|dir| !dir.to_string_lossy().contains("Resources")));
+        let windows = resource_dir_candidates(Os::Windows, Path::new("C:/Apps/MonoCode"), "MonoCode Next");
+        assert_eq!(windows[0], PathBuf::from("C:/Apps/MonoCode"));
+        assert!(windows.iter().all(|dir| !dir.to_string_lossy().contains("Resources")));
     }
 }

@@ -378,10 +378,7 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path) -> Result<u16, String> {
     let exe = exe
         .canonicalize()
         .map_err(|e| format!("Could not resolve app executable: {e}"))?;
-    let resource_dir = exe
-        .parent()
-        .map(|dir| dir.join("../Resources"))
-        .and_then(|dir| dir.canonicalize().ok());
+    let resource_dir = crate::monocode_cli::engine::find_resource_dir(&exe);
     let paths = EnginePaths {
         data_dir: app_data.join("engine"),
         script_path: resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions))?,

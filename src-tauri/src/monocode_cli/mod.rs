@@ -8,7 +8,7 @@ use serde_json::Value;
 
 mod args;
 mod commands;
-mod engine;
+pub(crate) mod engine;
 mod help;
 mod output;
 #[cfg(test)]
