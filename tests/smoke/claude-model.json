@@ -60,7 +60,7 @@
     },
     {
       "do": "click",
-      "selector": "[aria-label=\"Model and settings\"] [role=\"menuitem\"]"
+      "selector": "[aria-label=\"Model and settings\"] [data-model-row]"
     },
     {
       "do": "wait",

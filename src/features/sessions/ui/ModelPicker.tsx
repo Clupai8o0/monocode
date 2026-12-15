@@ -877,6 +877,7 @@ export function ModelPicker({
                   <button
                     key="model"
                     ref={highlighted ? setActiveRow : undefined}
+                    data-model-row
                     data-model-control-index={index}
                     type="button"
                     role="menuitem"

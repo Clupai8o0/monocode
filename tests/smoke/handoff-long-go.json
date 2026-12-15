@@ -83,7 +83,7 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
-      "text": "GPT-5.4 worked for",
+      "text": "Fake Codex worked for",
       "timeout": 20000
     },
     {
