@@ -56,11 +56,29 @@ pub enum Command {
     },
 }
 
+const VALUE_FLAGS: [&str; 10] = [
+    "--project", "--prompt", "--harness", "--model", "--mode", "--title", "--timeout", "--parent", "--path",
+    "--limit",
+];
+
 pub fn parse(args: &[String]) -> Result<Invocation, CliError> {
     let mut json = false;
     let mut saw_help = false;
     let mut filtered = Vec::new();
+    let mut takes_value = false;
     for arg in args {
+        // The word after a value flag is its value, even `--help` or `--json`
+        // (`sessions send S --prompt --help` sends the text "--help").
+        if takes_value {
+            takes_value = false;
+            filtered.push(arg.clone());
+            continue;
+        }
+        if VALUE_FLAGS.contains(&arg.as_str()) {
+            takes_value = true;
+            filtered.push(arg.clone());
+            continue;
+        }
         if arg == "--json" {
             json = true;
             continue;

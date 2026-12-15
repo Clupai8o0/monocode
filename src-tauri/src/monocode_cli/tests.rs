@@ -840,3 +840,33 @@ fn project_names_count_characters_not_bytes() {
     assert!(super::commands::validate_project_name_for_tests(&name).is_ok());
     assert!(super::commands::validate_project_name_for_tests(&"é".repeat(101)).is_err());
 }
+
+#[test]
+fn a_flag_word_used_as_a_value_is_the_value() {
+    let invocation = parsed(&["sessions", "send", "s1", "--prompt", "--help"]);
+    match invocation.command {
+        Command::SessionsSend { prompt, .. } => assert_eq!(prompt, "--help"),
+        other => panic!("parsed as {other:?}"),
+    }
+}
+
+#[test]
+fn wait_reports_a_turn_that_failed_after_a_partial_reply() {
+    let harness = Harness::new();
+    harness.on("projects.list", json!([{ "id": "p1", "name": "demo", "cwd": "/a" }]));
+    harness.on("settings.get", unset_settings());
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    harness.on("sessions.update", json!({}));
+    harness.on(
+        "sessions.get",
+        turn_session(json!([
+            { "role": "user", "text": "go" },
+            { "role": "assistant", "text": "half" },
+            { "role": "system", "text": "Provider exited" }
+        ])),
+    );
+    let error = harness
+        .run(&["sessions", "start", "--project", "demo", "--prompt", "go", "--harness", "codex", "--model", "m", "--wait"])
+        .unwrap_err();
+    assert!(error.message.contains("Provider exited") && error.message.contains("half"), "{}", error.message);
+}

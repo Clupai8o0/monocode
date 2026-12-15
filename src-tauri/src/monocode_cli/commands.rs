@@ -618,10 +618,13 @@ fn wait_for_session(
             .to_string();
     }
     let reply = last_assistant_text(&snapshot);
-    if reply.is_none() {
-        if let Some(message) = last_turn_system_text(&snapshot) {
-            return Err(CliError::failed(format!("The turn ended without a reply: {message}")));
-        }
+    // A failed or interrupted turn settles idle with a system note, even after
+    // streaming part of a reply.
+    if let Some(message) = last_turn_system_text(&snapshot) {
+        let partial = reply
+            .map(|text| format!(" Partial reply: {text}"))
+            .unwrap_or_default();
+        return Err(CliError::failed(format!("The turn did not finish: {message}.{partial}")));
     }
     Ok((status, reply))
 }
