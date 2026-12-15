@@ -166,4 +166,13 @@ describe("readyList", () => {
     expect(calls).toBe(2);
     stop();
   });
+
+  it("keeps a stable snapshot per filter when two filters read in turn", async () => {
+    const { addReadyItem, filteredSnapshot } = await import("./readyList");
+    addReadyItem(item({ id: "ready-a-1", addedAt: 1, from: "a" }));
+    const all = filteredSnapshot("/repo");
+    const mine = filteredSnapshot("/repo", "a");
+    expect(filteredSnapshot("/repo")).toBe(all);
+    expect(filteredSnapshot("/repo", "a")).toBe(mine);
+  });
 });

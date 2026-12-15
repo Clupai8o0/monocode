@@ -65,7 +65,7 @@
     {
       "do": "waitFor",
       "in": "[data-project-home]",
-      "text": "check 1a",
+      "text": "Check 1a",
       "timeout": 5000
     },
     {

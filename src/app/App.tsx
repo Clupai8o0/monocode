@@ -13395,14 +13395,9 @@ function Workspace({
                 sessionsRef.current.find((session) => session.id === sessionId)
                   ?.checklist ?? EMPTY_CHECKLIST;
               const next = applyChecklistOp(current, op, "agent");
-              const update = (list: Session[]) =>
-                list.map((session) =>
-                  session.id === sessionId
-                    ? { ...session, checklist: next }
-                    : session,
-                );
-              sessionsRef.current = update(sessionsRef.current);
-              setSessions(update);
+              // Through the event queue, like the checklist tool: a direct
+              // state write here is lost to the running turn's next flush.
+              enqueueHarnessEvent(sessionId, { type: "checklist.op", op });
               return next;
             },
             start: async (launch, id, placement, notifyMonoId) => {

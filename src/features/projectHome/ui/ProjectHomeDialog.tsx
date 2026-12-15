@@ -36,12 +36,11 @@ export function ProjectHomeDialog({
       title={name}
       description="Project home"
       size="lg"
-      fitViewport
       onClose={onClose}
     >
       <div
         data-project-home
-        className="flex flex-col gap-6 p-4 font-sans text-[12.5px]"
+        className="flex max-h-[70vh] flex-col gap-6 overflow-y-auto p-4 font-sans text-[12.5px]"
       >
         <section>
           <h3 className="text-[13px] font-semibold text-content">Plan</h3>

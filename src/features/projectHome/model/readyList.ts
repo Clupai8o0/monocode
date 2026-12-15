@@ -9,16 +9,15 @@ const MAX_ITEMS = 200;
 const listeners = new Set<() => void>();
 let cache: ReadyItem[] | null = null;
 let snapshotVersion = 0;
-let filteredCache: {
-  key: string;
-  version: number;
-  items: ReadyItem[];
-} | null = null;
+// One snapshot per filter: the chat card and project home read different
+// filters in the same render, and a shared slot would hand each a new array
+// every time (an endless re-render).
+const filteredCache = new Map<string, { version: number; items: ReadyItem[] }>();
 
 function notify() {
   cache = null;
   snapshotVersion++;
-  filteredCache = null;
+  filteredCache.clear();
   for (const listener of listeners) {
     listener();
   }
@@ -185,7 +184,7 @@ export function subscribeReady(listener: () => void): () => void {
     }
     cache = null;
     snapshotVersion++;
-    filteredCache = null;
+    filteredCache.clear();
     listener();
   };
   if (typeof window !== "undefined") {
@@ -199,20 +198,18 @@ export function subscribeReady(listener: () => void): () => void {
   };
 }
 
-function filteredSnapshot(project?: string, from?: string): ReadyItem[] {
+/** The stable list `useReadyItems` returns for one filter. */
+export function filteredSnapshot(project?: string, from?: string): ReadyItem[] {
   const key = `${project ?? ""}\0${from ?? ""}`;
-  if (
-    filteredCache &&
-    filteredCache.key === key &&
-    filteredCache.version === snapshotVersion
-  ) {
-    return filteredCache.items;
+  const hit = filteredCache.get(key);
+  if (hit && hit.version === snapshotVersion) {
+    return hit.items;
   }
   let items = readAll().filter((row) => matchesProject(row, project));
   if (from !== undefined) {
     items = items.filter((row) => row.from === from);
   }
-  filteredCache = { key, version: snapshotVersion, items };
+  filteredCache.set(key, { version: snapshotVersion, items });
   return items;
 }
 
@@ -228,5 +225,5 @@ export function useReadyItems(project?: string, from?: string): ReadyItem[] {
 export function __resetReadyCache(): void {
   cache = null;
   snapshotVersion++;
-  filteredCache = null;
+  filteredCache.clear();
 }
