@@ -40,6 +40,7 @@ mod meter_accounts;
 mod mobile_access;
 mod mobile_router;
 mod mono;
+pub mod monocode_cli;
 #[cfg(target_os = "macos")]
 mod mono_chat;
 mod mono_contributions;

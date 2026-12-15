@@ -95,7 +95,8 @@ export type SessionWatchResult = {
   timedOut: boolean;
 };
 export const SESSION_WATCH_MAX_MS = 25_000;
-export type HostProject = { id: string; cwd: string; name: string };
+/** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
+export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
 export type HostDirectory = {
   path: string;
   parent: string | null;

@@ -12,6 +12,11 @@ fn main() {
             std::env::args().skip(2).collect(),
         ));
     }
+    if monocode_lib::monocode_cli::is_cli_invocation(std::env::args().nth(1).as_deref()) {
+        std::process::exit(monocode_lib::monocode_cli::run(
+            std::env::args().skip(1).collect(),
+        ));
+    }
     if std::env::args().nth(1).as_deref() == Some("app") {
         std::process::exit(monocode_lib::control_cli::run_app(
             std::env::args().skip(2).collect(),
