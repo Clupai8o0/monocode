@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 37] = [
+const APP_ACTIONS: [&str; 39] = [
     "models.list",
     "monos.all",
     "monos.make",
@@ -94,6 +94,8 @@ const APP_ACTIONS: [&str; 37] = [
     "sessions.send",
     "sessions.draft",
     "sessions.start",
+    "sessions.suggest",
+    "checklist",
     "sessions.stop",
     "sessions.archive",
     "sessions.delete",
@@ -222,6 +224,17 @@ Actions:
                   runtimeMode to inherit this
                   session's permission mode; set it to override. Run
                   models.list for allowed IDs. cwd is your project; no attachments.
+                  At most 4 sessions start per turn; a 5th or later goes to
+                  the project's Ready to start list instead (result has
+                  "ready":true) for the user to start.
+  sessions.suggest {"prompt":"...","title":"...", same fields as sessions.start}
+                  Suggest a session instead of starting it: it goes on the
+                  project's Ready to start list (project home and a card in
+                  this chat); the user ticks it and presses Start picked.
+  checklist      {"action":"set","title":"Before release","items":["Step one",{"text":"Step two","who":"you"}]}
+                  Steps for the user, shown in a pane beside this chat; the
+                  user can tick them. Actions: set (replace), add, check,
+                  uncheck, remove ({"numbers":[1,2]}, 1-based), clear.
   sessions.stop {"sessionId":"..."}
                   Stop a session's current turn and pause its queued messages.
                   The conversation and checkout are kept. Idle sessions are

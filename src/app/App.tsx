@@ -118,6 +118,9 @@ import {
   type OrchestrationWorkerDetail,
 } from "../features/orchestration/ui/OrchestrationActions";
 import { flushSync } from "react-dom";
+import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
+import { readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
+import { applyChecklistOp, EMPTY_CHECKLIST } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -10182,6 +10185,26 @@ function Workspace({
   useQuickComposerLaunches(launchQuickSession);
   const launchQuickSessionRef = useRef(launchQuickSession);
   launchQuickSessionRef.current = launchQuickSession;
+  // Slot 13: Start picked on project home or a chat's Ready card opens each
+  // item as a background tab, exactly as sessions.start would have.
+  useEffect(() => {
+    setReadyStarter(async (item) => {
+      const id = readySessionId(item);
+      if (!sessionsRef.current.some((session) => session.id === id))
+        await launchQuickSessionRef.current(
+          { ...item.launch, reveal: false },
+          id,
+          undefined,
+          undefined,
+          true,
+        );
+      markReadyStarted(item.id, id, Date.now());
+      if (item.launch.sessionPatch?.startedBy)
+        markLeadHandoffRef.current(item.launch.sessionPatch.startedBy);
+      return id;
+    });
+    return () => setReadyStarter(null);
+  }, []);
   // Slot 6: keep plans and usage of every account warm, so Auto picks at once.
   useEffect(() => {
     void primeAccountCandidates();
@@ -13350,6 +13373,23 @@ function Workspace({
               await createPath(path.slice(0, cut) || "/", path.slice(cut + 1), true);
             },
             canonical: canonicalPath,
+            // Slot 13: the Ready to start list and the checklist pane.
+            suggest: (item) => addReadyItem(item),
+            checklist: (sessionId, op) => {
+              const current =
+                sessionsRef.current.find((session) => session.id === sessionId)
+                  ?.checklist ?? EMPTY_CHECKLIST;
+              const next = applyChecklistOp(current, op, "agent");
+              const update = (list: Session[]) =>
+                list.map((session) =>
+                  session.id === sessionId
+                    ? { ...session, checklist: next }
+                    : session,
+                );
+              sessionsRef.current = update(sessionsRef.current);
+              setSessions(update);
+              return next;
+            },
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {
                 const created =

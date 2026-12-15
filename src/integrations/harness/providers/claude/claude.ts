@@ -88,6 +88,18 @@ import {
   questionsFromUnknown,
   type UserQuestionReply,
 } from "../../../../features/sessions/model/userQuestion";
+import { sanitizeChecklistOp } from "../../../../features/checklist/model/sanitizeChecklistOp";
+import {
+  initializeVerdict,
+  remoteControlLink,
+  remoteControlSwitch,
+} from "../../../../features/remoteControl/model/remoteControl";
+import {
+  remoteControlEnded,
+  remoteControlUrl,
+  remoteControlWanted,
+  setRemoteControlState,
+} from "../../../../features/remoteControl/model/remoteControlStore";
 import type {
   ApprovalDecision,
   CompactContextInput,
@@ -98,6 +110,8 @@ import type {
   ApplySettingsResult,
   ProviderSessionWatcher,
 } from "../../core/types";
+
+const CHECKLIST_TOOL_NAME = "mcp__side-checklist__checklist";
 
 /**
  * A PermissionRequest hook can decide before the user touches the prompt; Claude
@@ -347,6 +361,7 @@ export async function stopClaudeSession(sessionId: string): Promise<void> {
   cancelledThreads.delete(sessionId);
   const live = liveByThread.get(sessionId);
   liveByThread.delete(sessionId);
+  remoteControlEnded(sessionId);
   if (live) {
     live.alive = false;
     live.control.close();
@@ -369,6 +384,91 @@ export async function forgetClaudeSession(sessionId: string): Promise<void> {
   resumeByThread.delete(sessionId);
   tasksByThread.delete(sessionId);
   await stopClaudeSession(sessionId);
+}
+
+/**
+ * Turn Remote Control on or off for a running session. False when its
+ * Claude isn't running yet; a wish saved with `setRemoteControlWanted` then
+ * starts it with the session.
+ */
+export function setClaudeRemoteControl(
+  sessionId: string,
+  enabled: boolean,
+): boolean {
+  const live = liveByThread.get(sessionId);
+  if (!live) return false;
+  void sendRemoteControl(sessionId, live, enabled);
+  return true;
+}
+
+function noteRemoteControlReply(
+  sessionId: string,
+  enabled: boolean,
+  reply: Record<string, unknown>,
+): void {
+  const url = remoteControlLink(reply);
+  if (enabled) {
+    setRemoteControlState(sessionId, { status: "on", url });
+    return;
+  }
+  setRemoteControlState(sessionId, { status: "off" });
+}
+
+function noteRemoteControlError(
+  sessionId: string,
+  enabled: boolean,
+  error: string,
+): void {
+  if (!enabled) {
+    setRemoteControlState(sessionId, {
+      status: "on",
+      url: remoteControlUrl(sessionId),
+      error,
+    });
+    return;
+  }
+  setRemoteControlState(sessionId, { status: "failed", error });
+}
+
+function sendRemoteControl(
+  sessionId: string,
+  live: Live,
+  enabled: boolean,
+): void {
+  setRemoteControlState(
+    sessionId,
+    enabled
+      ? { status: "starting" }
+      : { status: "stopping", url: remoteControlUrl(sessionId) },
+  );
+  void live.control
+    .request(remoteControlSwitch(enabled))
+    .then((reply) => noteRemoteControlReply(sessionId, enabled, reply))
+    .catch((error: unknown) => {
+      const message =
+        error instanceof Error ? error.message : String(error);
+      noteRemoteControlError(sessionId, enabled, message);
+    });
+}
+
+function startRemoteControlAfterInit(
+  sessionId: string,
+  live: Live,
+  initReply: Record<string, unknown>,
+): void {
+  const verdict = initializeVerdict(initReply);
+  const wanted = remoteControlWanted(sessionId);
+  if (wanted === true && verdict?.available === false) {
+    setRemoteControlState(sessionId, {
+      status: "failed",
+      error: "Remote Control is not available for this Claude.",
+    });
+    return;
+  }
+  if (!verdict?.available || !(wanted ?? verdict.auto)) {
+    return;
+  }
+  sendRemoteControl(sessionId, live, true);
 }
 
 export function watchClaudeSession(
@@ -668,6 +768,7 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
       if (liveByThread.get(input.sessionId) === current) {
         liveByThread.delete(input.sessionId);
       }
+      remoteControlEnded(input.sessionId);
       if (!current?.muteUpdates) {
         (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
       }
@@ -711,7 +812,8 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
   });
 
   try {
-    await live.control.request({ subtype: "initialize" });
+    const initReply = await live.control.request({ subtype: "initialize" });
+    startRemoteControlAfterInit(input.sessionId, live, initReply);
     live.onEvent({
       type: "session.providerBound",
       providerSessionId: live.claudeSessionId,
@@ -1107,6 +1209,10 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
       });
     }
     if (isAgentToolName(tool.name)) settleInlineAgentTask(live, tool.id);
+    if (!result.isError && tool.name === CHECKLIST_TOOL_NAME) {
+      const op = sanitizeChecklistOp(tool.input);
+      if (op) live.onEvent({ type: "checklist.op", op });
+    }
   }
 }
 

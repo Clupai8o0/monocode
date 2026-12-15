@@ -109,6 +109,9 @@ import {
   type OperatorPolicy,
   operatorProjectClient,
 } from "./operatorPolicy";
+import type { ReadyItem } from "../../projectHome/model/types";
+import type { Checklist, ChecklistOp } from "../../checklist/model/types";
+import { sanitizeChecklistOp } from "../../checklist/model/checklist";
 import {
   handleAgentAppStarters,
   isStarterAppAction,
@@ -231,7 +234,70 @@ export type AgentAppHost = {
   addProject?(path: string): void;
   /** The clock entries are dated by; tests pin it. */
   now?(): Date;
+  /**
+   * Slot 13: puts a launch on the project's Ready to start list. False when
+   * an item with this id is already there.
+   */
+  suggest?(item: ReadyItem): boolean;
+  /** Slot 13: applies a checklist call to the session's steps; returns them. */
+  checklist?(sessionId: string, op: ChecklistOp): Checklist;
 };
+
+/** Slot 13: sessions.start runs at most this many sessions per turn; the rest go to the Ready list. */
+export const STARTS_PER_TURN = 4;
+
+const CHECKLIST_ACTIONS = ["set", "add", "check", "uncheck", "remove", "clear"];
+
+/** Per source session: the turn being counted and the request IDs started or parked in it. */
+const turnStarts = new Map<
+  string,
+  { turn: number; started: Set<string>; parked: Map<string, string> }
+>();
+
+/** A turn's number: how many sent user messages the session has. */
+function turnNumber(source: Session): number {
+  return source.blocks.filter((block) => block.role === "user" && !block.draft)
+    .length;
+}
+
+function turnEntry(source: Session) {
+  const turn = turnNumber(source);
+  let entry = turnStarts.get(source.id);
+  if (!entry || entry.turn !== turn) {
+    entry = { turn, started: new Set(), parked: new Map() };
+    turnStarts.set(source.id, entry);
+  }
+  return entry;
+}
+
+/** Test hook: forget per-turn start counts. */
+export function __resetTurnStarts(): void {
+  turnStarts.clear();
+}
+
+function readyItemFor(
+  source: Session,
+  requestId: string,
+  launch: QuickLaunch,
+  reason: ReadyItem["reason"],
+  title: string | undefined,
+  at: number,
+): ReadyItem {
+  const name =
+    title ??
+    launch.sessionPatch?.title ??
+    launch.sessionPatch?.brief?.goal ??
+    launch.prompt.trim().split("\n")[0];
+  return {
+    id: `ready-${source.id}-${requestId}`,
+    project: launch.cwd,
+    title: name.trim().slice(0, 200) || "Untitled",
+    launch,
+    from: source.id,
+    reason,
+    addedAt: at,
+  };
+}
 
 /** The only harnesses a client project may start sessions on. */
 const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
@@ -286,6 +352,25 @@ const FIELDS = new Map<string, readonly string[]>([
       "notifyOnComplete",
     ],
   ],
+  [
+    "sessions.suggest",
+    [
+      "prompt",
+      "title",
+      "harness",
+      "model",
+      "modelSettings",
+      "effort",
+      "account",
+      "role",
+      "brief",
+      "runtimeMode",
+      "workspaceMode",
+      "worktreeBase",
+      "project",
+    ],
+  ],
+  ["checklist", ["action", "title", "items", "numbers", "number"]],
   ["worktrees.list", ["project"]],
   ["worktrees.create", ["branch", "base", "existing", "project"]],
   ["folders.list", ["project"]],
@@ -1527,6 +1612,35 @@ export async function handleAgentApp(
           : (optionalString(input.besideSessionId, "besideSessionId", 256) ??
             source.id);
       const id = `app-${source.id}-${requestId}`;
+      if (!launch.draft && host.suggest) {
+        const turn = turnEntry(source);
+        const parkedId = turn.parked.get(requestId);
+        if (parkedId)
+          return { ready: true, id: parkedId, alreadyListed: true };
+        if (
+          !turn.started.has(requestId) &&
+          turn.started.size >= STARTS_PER_TURN
+        ) {
+          const item = readyItemFor(
+            source,
+            requestId,
+            launch,
+            "over-limit",
+            optionalString(input.title, "title", 200),
+            (host.now?.() ?? new Date()).getTime(),
+          );
+          const added = host.suggest(item);
+          turn.parked.set(requestId, item.id);
+          return {
+            ready: true,
+            id: item.id,
+            title: item.title,
+            ...(added ? {} : { alreadyListed: true }),
+            note: `Only ${STARTS_PER_TURN} sessions start per turn; this one is on the project's Ready to start list for the user to start.`,
+          };
+        }
+        turn.started.add(requestId);
+      }
       if (besideSessionId)
         await host.start(
           launch,
@@ -1558,6 +1672,50 @@ export async function handleAgentApp(
           : {}),
         ...(launch.sessionPatch?.startedBy ? { handback: true } : {}),
         ...(notifyMonoId ? { notifyOnComplete: true } : {}),
+      };
+    }
+    case "sessions.suggest": {
+      if (!host.suggest)
+        throw new Error("sessions.suggest is not available here");
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
+        throw new Error(
+          "request ID must use letters, digits, underscores or hyphens",
+        );
+      const launch = await startLaunch(source, input, host);
+      mcpCeiling(source, launch.runtimeMode ?? source.runtimeMode);
+      const item = readyItemFor(
+        source,
+        requestId,
+        launch,
+        "suggested",
+        optionalString(input.title, "title", 200),
+        (host.now?.() ?? new Date()).getTime(),
+      );
+      const added = host.suggest(item);
+      return {
+        ready: true,
+        id: item.id,
+        title: item.title,
+        project: item.project,
+        ...(added ? {} : { alreadyListed: true }),
+      };
+    }
+    case "checklist": {
+      if (!host.checklist)
+        throw new Error("checklist is not available here");
+      const op = sanitizeChecklistOp(input);
+      if (!op || !CHECKLIST_ACTIONS.includes(String(op.action)))
+        throw new Error(
+          "action must be set, add, check, uncheck, remove or clear",
+        );
+      const list = host.checklist(source.id, op);
+      return {
+        title: list.title,
+        items: list.items.map((item, index) => ({
+          number: index + 1,
+          text: item.text,
+          done: item.done,
+        })),
       };
     }
     case "worktrees.list":

@@ -57,6 +57,7 @@ const names = new Set([
   "recall",
   "app",
   "control",
+  "checklist-tool",
 ]);
 const token = /\[\[fake:([\s\S]*?)\]\]/;
 const started = performance.now();
@@ -556,6 +557,10 @@ export async function play(scenario, driver) {
   } else if (name === "background") {
     await driver.background(secs);
     await driver.say(`Background job started. ${driver.describe()}\n`, 0);
+  } else if (name === "checklist-tool") {
+    const op = JSON.parse(scenario.json);
+    await driver.checklist(op);
+    await driver.say(`Checklist tool ran. ${driver.describe()}\n`);
   } else {
     await driver.say(
       `**Fake reply**\n\n${driver.describe()}\n\nYou said: ${cleanPrompt(driver.prompt)}\n${

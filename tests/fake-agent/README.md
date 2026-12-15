@@ -54,6 +54,7 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `crash`      | Streams `Before crash.`, writes `fake-agent: scripted crash` to stderr, exits 1.                                                                                                                       |
 | `hang`       | Starts a turn and streams one text delta, then waits indefinitely for interruption.                                                                                                                    |
 | `background` | **Claude only**, `secs=5`: starts a background Bash tool and ends the foreground turn, then reports completion and starts a separate `Job finished.` wake turn after this delay; the job survives interrupt.                                                             |
+| `checklist-tool` | **Claude only**, `json='<op json>'`: one `mcp__side-checklist__checklist` tool call with that input, a successful tool result, then a short reply. |
 | `limit`      | Claude rejected `rate_limit_event` + error result; Codex rate-limit snapshot + `usageLimitExceeded` error + failed turn.                                                                               |
 | `garbage` | **Codex only**: mid-stream emits a non-JSON line and an unknown-method notification, then finishes its reply normally. |
 | `double-complete` | **Codex only**: repeats the terminal frame once the next turn starts (or 1 s after completion). |
@@ -73,6 +74,7 @@ The only other writes are transcripts and the optional wire log.
 | `FAKE_AGENT_SPEED`    | `1`; multiplies every delay, including startup and background jobs (`0.05` is 20× faster, `0` yields without waiting).                                                              |
 | `FAKE_AGENT_HOME`     | `os.tmpdir()/fake-agent`; JSON transcripts separated by provider, keyed by a hash of session/thread ID.                                                                             |
 | `FAKE_AGENT_COST`     | `0.01`; USD added to each Claude result, cumulative per process (resets on resume). |
+| `FAKE_CLAUDE_REMOTE_CONTROL` | `off` (default): initialize reports Remote Control available with auto off; `auto`: auto on; `unavailable`: not available. Answers `remote_control` with an https `session_url` when enabled. |
 | `FAKE_AGENT_LOG`      | Unset; Claude first logs `{ "pid": N }`, then append every received stdin line and emitted stdout line as `{ "t": millisecondsSinceStart, "at": epochMilliseconds, "dir": "in"\|"out", "line": "original line" }`. Also records `--version` output. |
 
 - Claude accepts `--session-id`, `--resume`, `--model`, `--effort`,

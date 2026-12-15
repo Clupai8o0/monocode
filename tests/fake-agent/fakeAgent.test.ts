@@ -34,6 +34,10 @@ import {
   codexQuestions,
 } from "../../src/integrations/harness/providers/codex/codexQuestions";
 import { questionsFromUnknown } from "../../src/features/sessions/model/userQuestion";
+import {
+  initializeVerdict,
+  remoteControlLink,
+} from "../../src/features/remoteControl/model/remoteControl";
 
 it("Codex garbage emits malformed and unknown frames between valid text", async () => {
   const a = await launch("codex");
@@ -1009,3 +1013,73 @@ if [ "$1" = "sessions.list" ]; then echo '{"ok":true,"result":{"sessions":[{"id"
     });
   },
 );
+
+it("Claude fake initialize and remote_control follow FAKE_CLAUDE_REMOTE_CONTROL", async () => {
+  const a = await launch("claude", { env: { FAKE_CLAUDE_REMOTE_CONTROL: "auto" } });
+  a.send(buildControlRequest("rc-init", { subtype: "initialize" }));
+  await a.wait(() =>
+    a.frames.some((f) => parseControlResponse(f)?.requestId === "rc-init"),
+  );
+  const init = parseControlResponse(
+    a.frames.find((f) => parseControlResponse(f)?.requestId === "rc-init")!,
+  )!;
+  expect(initializeVerdict(init.payload ?? {})).toEqual({
+    auto: true,
+    available: true,
+  });
+
+  a.send(
+    buildControlRequest("rc-on", { subtype: "remote_control", enabled: true }),
+  );
+  await a.wait(() =>
+    a.frames.some((f) => parseControlResponse(f)?.requestId === "rc-on"),
+  );
+  const on = parseControlResponse(
+    a.frames.find((f) => parseControlResponse(f)?.requestId === "rc-on")!,
+  )!;
+  expect(remoteControlLink(on.payload ?? {})).toBe(
+    "https://claude.ai/code/session_fake1",
+  );
+
+  const offAgent = await launch("claude", {
+    env: { FAKE_CLAUDE_REMOTE_CONTROL: "unavailable" },
+  });
+  offAgent.send(buildControlRequest("u-init", { subtype: "initialize" }));
+  await offAgent.wait(() =>
+    offAgent.frames.some(
+      (f) => parseControlResponse(f)?.requestId === "u-init",
+    ),
+  );
+  const unavailable = parseControlResponse(
+    offAgent.frames.find(
+      (f) => parseControlResponse(f)?.requestId === "u-init",
+    )!,
+  )!;
+  expect(initializeVerdict(unavailable.payload ?? {})).toEqual({
+    auto: false,
+    available: false,
+  });
+});
+
+it("Claude fake checklist-tool emits mcp__side-checklist__checklist", async () => {
+  const a = await launch("claude");
+  await a.start(
+    `[[fake:checklist-tool json='{"action":"set","title":"Steps","items":["one"]}']]`,
+  );
+  await a.wait(() => a.ends().length === 1);
+  const message = a.frames.find((f) => f.type === "assistant");
+  const tools = assistantToolUses(message!);
+  expect(tools[0]?.name).toBe("mcp__side-checklist__checklist");
+  expect(tools[0]?.input).toMatchObject({
+    action: "set",
+    title: "Steps",
+    items: ["one"],
+  });
+  const user = a.frames.find(
+    (f) =>
+      f.type === "user" && toolResultsFromUserMessage(f).some((r) => !r.isError),
+  );
+  expect(toolResultsFromUserMessage(user!).some((r) => r.text.includes("ok"))).toBe(
+    true,
+  );
+});

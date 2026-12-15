@@ -1,3 +1,4 @@
+import type { Checklist } from "../../checklist/model/types";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
 import { isMonoSession } from "../../monos/model/mono";
@@ -158,6 +159,7 @@ type WorktreeMeta = {
   brief?: SessionBrief;
   lead?: LeadState;
   rolePickNote?: string;
+  checklist?: Checklist;
 };
 
 function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
@@ -176,8 +178,34 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
     ...(session.brief ? { brief: session.brief } : {}),
     ...(session.lead ? { lead: session.lead } : {}),
     ...(session.rolePickNote ? { rolePickNote: session.rolePickNote } : {}),
+    ...(session.checklist?.items.length ? { checklist: session.checklist } : {}),
   };
   return Object.keys(meta).length ? { worktreeMeta: meta } : {};
+}
+
+/** Slot 13: a saved checklist, checked field by field. */
+function restoreChecklist(value: unknown): Checklist | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const rec = value as Record<string, unknown>;
+  if (!Array.isArray(rec.items)) return undefined;
+  const items = rec.items.slice(0, 200).flatMap((raw) => {
+    if (!raw || typeof raw !== "object") return [];
+    const item = raw as Record<string, unknown>;
+    if (typeof item.text !== "string") return [];
+    return [
+      {
+        text: item.text.slice(0, 2000),
+        done: item.done === true,
+        ...(typeof item.who === "string" && item.who ? { who: item.who.slice(0, 40) } : {}),
+        ...(typeof item.by === "string" && item.by ? { by: item.by.slice(0, 40) } : {}),
+      },
+    ];
+  });
+  if (!items.length) return undefined;
+  return {
+    title: typeof rec.title === "string" && rec.title ? rec.title.slice(0, 200) : "Checklist",
+    items,
+  };
 }
 
 function sanitizeHandedOffLink(value: unknown): HandedOffLink | undefined {
@@ -212,6 +240,7 @@ function sanitizeHandoffMeta(
   | "brief"
   | "lead"
   | "rolePickNote"
+  | "checklist"
 > {
   if (!meta) return {};
   const to = sanitizeHandedOffLink(meta.handedOffTo);
@@ -227,6 +256,9 @@ function sanitizeHandoffMeta(
     ...(restoreLeadState(meta.lead) ? { lead: restoreLeadState(meta.lead) } : {}),
     ...(typeof meta.rolePickNote === "string" && meta.rolePickNote
       ? { rolePickNote: meta.rolePickNote.slice(0, 500) }
+      : {}),
+    ...(restoreChecklist(meta.checklist)
+      ? { checklist: restoreChecklist(meta.checklist) }
       : {}),
     ...(to ? { handedOffTo: to } : {}),
     ...(from ? { handedOffFrom: from } : {}),

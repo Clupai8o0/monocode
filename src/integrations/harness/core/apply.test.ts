@@ -1744,3 +1744,12 @@ describe("subagent steps", () => {
     expect(session.blocks[0].agentRun?.steps).toHaveLength(1);
   });
 });
+
+describe("applyHarnessEvent checklist.op", () => {
+  it("leaves the session unchanged", () => {
+    const session = newSession("claude", "/repo");
+    const op = { action: "set", title: "Steps", items: ["one"] };
+    const next = applyHarnessEvent(session, { type: "checklist.op", op });
+    expect(next).toBe(session);
+  });
+});

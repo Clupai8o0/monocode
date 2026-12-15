@@ -239,6 +239,8 @@ export function applyHarnessEvent(
           ...(event.severity ? { severity: event.severity } : {}),
         },
       });
+    case "checklist.op":
+      return session;
     default:
       return session;
   }

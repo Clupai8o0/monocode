@@ -45,6 +45,7 @@ let mode = argValue(args, "--permission-mode", "default");
 const flags = JSON.parse(argValue(args, "--settings", "{}"));
 effort = flags.effortLevel ?? effort;
 let totalCost = 0;
+let remoteControlSessions = 0;
 const costPerTurn = Number(process.env.FAKE_AGENT_COST ?? 0.01);
 if (!Number.isFinite(costPerTurn) || costPerTurn < 0) {
   throw new Error("FAKE_AGENT_COST must be a finite non-negative number");
@@ -65,6 +66,23 @@ const startup =
   startupScenario.name === "slow-start"
     ? delay(startupScenario.secs)
     : Promise.resolve();
+
+function remoteControlInitializeFields() {
+  const mode = process.env.FAKE_CLAUDE_REMOTE_CONTROL ?? "off";
+  if (mode === "unavailable") {
+    return {
+      remote_control_available: false,
+      remote_control_auto_enable: false,
+    };
+  }
+  if (mode === "auto") {
+    return {
+      remote_control_available: true,
+      remote_control_auto_enable: true,
+    };
+  }
+  return { remote_control_available: true, remote_control_auto_enable: false };
+}
 
 const emit = createWire(async (frame) => {
   if (
@@ -105,6 +123,13 @@ const emit = createWire(async (frame) => {
       response = { mode };
     } else if (request.subtype === "get_context_usage") {
       response = { ...CLAUDE_USAGE, context_window: 200000 };
+    } else if (request.subtype === "remote_control") {
+      if (request.enabled) {
+        remoteControlSessions += 1;
+        response = {
+          session_url: `https://claude.ai/code/session_fake${remoteControlSessions}`,
+        };
+      }
     } else if (request.subtype === "stop_task") {
       const controller = jobs.get(request.task_id);
       if (controller) {
@@ -151,6 +176,7 @@ const emit = createWire(async (frame) => {
         })),
         model,
         effort,
+        ...remoteControlInitializeFields(),
       };
     }
     emit({
@@ -386,6 +412,11 @@ async function run(turn) {
           const id = tool("Write", { file_path: path, content: FILE_CONTENT });
           const file = editFile(path);
           toolResult(id, `File written: ${file}`);
+        },
+        checklist: async (input) => {
+          signal.throwIfAborted();
+          const id = tool("mcp__side-checklist__checklist", input);
+          toolResult(id, "ok");
         },
         approve: async () =>
           (

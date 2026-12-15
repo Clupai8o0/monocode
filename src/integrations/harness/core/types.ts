@@ -9,6 +9,7 @@ import type {
   TurnIntent,
   TurnMetrics,
 } from "../../../features/sessions/model/session";
+import type { ChecklistOp } from "../../../features/checklist/model/types";
 import type { UserQuestion } from "../../../features/sessions/model/userQuestion";
 
 export type HarnessEvent =
@@ -156,6 +157,7 @@ export type HarnessEvent =
     }
   /** Context-window level after the harness's latest request. */
   | { type: "context"; used?: number; window?: number }
+  | { type: "checklist.op"; op: ChecklistOp }
   /** Provider token accounting for the active user turn. */
   | ({ type: "turn.metrics" } & TurnMetrics);
 

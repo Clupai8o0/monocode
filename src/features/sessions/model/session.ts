@@ -557,6 +557,8 @@ export type Session = {
   handoffDismissedAt?: number;
   /** Slot 6b: the session that started this one with `sessions.start`. */
   startedBy?: string;
+  /** Slot 13: steps the agent set for the user, shown in a pane beside the chat. */
+  checklist?: import("../../checklist/model/types").Checklist;
   /** Slot 6b: the brief this session was started with. */
   brief?: import("./sessionHandback").SessionBrief;
   /** Slot 8b: lead tracking, set once started as a lead or after starting a worker. */

@@ -696,6 +696,31 @@ describe("sanitizeSessionForPersist", () => {
     expect(bad.blocks[0].handback).toBeUndefined();
   });
 
+  it("slot 13: keeps a session's checklist and drops a bad one", () => {
+    const checklist = {
+      title: "Release",
+      items: [
+        { text: "One", done: true, by: "user" },
+        { text: "Two", done: false, who: "you" },
+      ],
+    };
+    const session = Object.assign(newSession("claude", "/tmp/project"), {
+      checklist,
+    });
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.checklist).toEqual(checklist);
+    const bad = recordToSession({
+      ...JSON.parse(JSON.stringify(saved)),
+      worktreeMeta: { checklist: { items: [{ nope: 1 }] } },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    expect(bad.checklist).toBeUndefined();
+  });
+
   it("drops invalid stored worktree meta and checkpoint ids", () => {
     const base = sanitizeSessionForPersist(
       Object.assign(newSession("claude", "/tmp/project"), {
