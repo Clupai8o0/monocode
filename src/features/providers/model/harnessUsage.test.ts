@@ -361,3 +361,12 @@ describe("slot 11c: agy CLI path", () => {
     expect(agyCliPath("agy_acp_server.par")).toBe("agy");
   });
 });
+
+describe("OpenRouter credits from limit_remaining", () => {
+  it("counts a recurring limit by what is left, not lifetime usage", () => {
+    const parsed = usage.parseOpenRouterKey(
+      '{"data":{"limit":10,"usage":25,"limit_remaining":5}}',
+    );
+    expect(parsed.pools[0].usedPercent).toBe(50);
+  });
+});

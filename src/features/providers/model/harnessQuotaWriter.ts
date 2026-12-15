@@ -7,7 +7,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { harnessQuotaUntil } from "./autoAccount";
 import { getHarnessUsage, subscribeHarnessUsage, type UsageHarness } from "./harnessUsage";
-import type { HarnessQuotaSnapshot, QuotaPool } from "./harnessQuotaSnapshot";
+import { parseQuotaSnapshot, type HarnessQuotaSnapshot, type QuotaPool } from "./harnessQuotaSnapshot";
 import { subscribeRateLimits } from "./rateLimitsCache";
 import { subscribeCursorUsage } from "./cursorUsage";
 
@@ -16,6 +16,10 @@ const POOL_HARNESSES: UsageHarness[] = ["antigravity", "grok", "opencode"];
 const HEARTBEAT_MS = 20 * 60_000;
 /** Any path inside a Panoptic folder: lets the meter-only Codex seat count. */
 const PANOPTIC_CWD = "/panoptic";
+
+/** Readings from the last saved snapshot, kept until a fresh one replaces them. */
+let carried: Record<string, QuotaPool[]> = {};
+const MAX_READING_AGE_MS = 60 * 60_000;
 
 export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const until: Record<string, number | null> = {};
@@ -29,8 +33,20 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const pools: Record<string, QuotaPool[]> = {};
   for (const harness of POOL_HARNESSES) {
     const usage = getHarnessUsage(harness);
-    if (usage.status !== "ok" || !usage.pools.length) continue;
-    pools[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({ group, usedPercent, resetsAt }));
+    if (usage.status === "ok") {
+      if (usage.pools.length) {
+        pools[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({
+          group,
+          usedPercent,
+          resetsAt,
+          updatedAt: usage.updatedAt,
+        }));
+      }
+      continue;
+    }
+    // No reading yet (just started) or a failed one: keep the old, unexpired ones.
+    const kept = (carried[harness] ?? []).filter((pool) => now - (pool.updatedAt ?? 0) <= MAX_READING_AGE_MS);
+    if (kept.length) pools[harness] = kept;
   }
   return { v: 1, savedAt: now, until, pools, panopticUntil };
 }
@@ -75,15 +91,34 @@ function flush(save: (text: string) => Promise<unknown>) {
 /** Start syncing; returns a stop function. Changes are batched for a second. */
 export function startQuotaSnapshotSync(
   save: (text: string) => Promise<unknown> = (text) => invoke("harness_quota_save", { text }),
+  load: () => Promise<string | null> = () => invoke<string | null>("harness_quota_load"),
 ): () => void {
+  let stopped = false;
   const schedule = () => {
     if (timer == null) timer = setTimeout(() => flush(save), 1_000);
   };
   const stops = [subscribeRateLimits(schedule), subscribeHarnessUsage(schedule), subscribeCursorUsage(schedule)];
-  schedule();
+  // Read the last snapshot first, so a restart with empty caches keeps its readings.
+  void load()
+    .then((text) => {
+      const old = parseQuotaSnapshot(text);
+      if (old) {
+        carried = Object.fromEntries(
+          Object.entries(old.pools).map(([harness, list]) => [
+            harness,
+            list.map((pool) => ({ ...pool, updatedAt: pool.updatedAt ?? old.savedAt })),
+          ]),
+        );
+      }
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      if (!stopped) schedule();
+    });
   // Heartbeat: the engine drops a snapshot older than an hour.
   const heartbeat = setInterval(schedule, HEARTBEAT_MS);
   return () => {
+    stopped = true;
     clearInterval(heartbeat);
     for (const stop of stops) stop();
     if (timer != null) clearTimeout(timer);
@@ -97,4 +132,5 @@ export function resetQuotaSnapshotSync() {
   lastSavedAt = 0;
   saving = false;
   dirty = false;
+  carried = {};
 }

@@ -3064,7 +3064,36 @@ fn prepare_child(cmd: &mut Command, command: &str) {
     if command_basename(command) == "grok" {
         apply_grok_env(cmd);
     }
+    if command_basename(command) == "opencode" {
+        apply_opencode_env(cmd);
+    }
     isolate_child(cmd);
+}
+
+/// The one OpenRouter key: the process env, else the login shell. The usage
+/// meter and the OpenCode launch both read it here, so they never disagree.
+pub(crate) fn resolve_openrouter_key(
+    process_env: Option<String>,
+    login_shell: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    process_env
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| login_shell().filter(|value| !value.trim().is_empty()))
+}
+
+pub(crate) fn openrouter_api_key() -> Option<String> {
+    resolve_openrouter_key(std::env::var("OPENROUTER_API_KEY").ok(), || {
+        login_shell_env("OPENROUTER_API_KEY")
+    })
+}
+
+fn apply_opencode_env(cmd: &mut Command) {
+    if std::env::var_os("OPENROUTER_API_KEY").is_some_and(|value| !value.is_empty()) {
+        return;
+    }
+    if let Some(key) = openrouter_api_key() {
+        cmd.env("OPENROUTER_API_KEY", key);
+    }
 }
 
 /// fx keeps its Gateway credential in the macOS Keychain and reads it by
@@ -3211,6 +3240,15 @@ fn command_basename(command: &str) -> &str {
 #[cfg(unix)]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn openrouter_key_resolves_env_then_login_shell_for_meter_and_launch() {
+        use super::resolve_openrouter_key as resolve;
+        assert_eq!(resolve(Some("a".into()), || Some("b".into())).as_deref(), Some("a"));
+        assert_eq!(resolve(None, || Some("shell".into())).as_deref(), Some("shell"));
+        assert_eq!(resolve(Some(" ".into()), || Some("shell".into())).as_deref(), Some("shell"));
+        assert_eq!(resolve(None, || None), None);
+    }
+
     use super::*;
     use std::os::unix::process::CommandExt;
 

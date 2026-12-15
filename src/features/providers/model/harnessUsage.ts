@@ -178,7 +178,9 @@ export function parseOpenRouterKey(body: string): ParsedUsage {
         id: "openrouter-credits",
         group: "OpenRouter",
         label: "Credits",
-        usedPercent: percent((data.usage / data.limit) * 100),
+        usedPercent: finite(data.limit_remaining)
+          ? percent((1 - data.limit_remaining / data.limit) * 100)
+          : percent((data.usage / data.limit) * 100),
         resetsAt: null,
       },
     ],

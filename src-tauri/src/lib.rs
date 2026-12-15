@@ -396,6 +396,7 @@ pub fn run() {
             control::control_save,
             control::control_load,
             harness_quota::harness_quota_save,
+            harness_quota::harness_quota_load,
             operator_policy::operator_policy_load,
             operator_policy::operator_policy_save,
             operator_policy::operator_path_canonical,

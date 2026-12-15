@@ -35,12 +35,8 @@ fn openrouter_key(env: Option<&str>, auth: Option<&str>) -> Option<String> {
 #[tauri::command]
 pub async fn openrouter_key_status() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        // A Finder-launched app has launchd's bare env: fall back to the
-        // login shell, like harness launches do.
-        let env = std::env::var("OPENROUTER_API_KEY")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| crate::harness::login_shell_env("OPENROUTER_API_KEY"));
+        // The same key OpenCode is launched with (env, then login shell).
+        let env = crate::harness::openrouter_api_key();
         // OpenCode's data dir (OPENCODE_DATA_DIR, XDG_DATA_HOME, default),
         // then the legacy macOS location.
         let auth = crate::rate_limits::opencode_data_dir()

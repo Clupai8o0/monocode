@@ -20,6 +20,13 @@ pub fn harness_quota_save(app: AppHandle, text: String) -> Result<(), String> {
     save_at(&snapshot_path(&app)?, &text)
 }
 
+#[tauri::command]
+pub fn harness_quota_load(app: AppHandle) -> Result<Option<String>, String> {
+    Ok(std::fs::read_to_string(snapshot_path(&app)?)
+        .ok()
+        .filter(|text| text.len() <= MAX_SNAPSHOT_BYTES))
+}
+
 fn save_at(path: &Path, text: &str) -> Result<(), String> {
     if text.len() > MAX_SNAPSHOT_BYTES {
         return Err("Quota snapshot exceeds 64 KB".into());

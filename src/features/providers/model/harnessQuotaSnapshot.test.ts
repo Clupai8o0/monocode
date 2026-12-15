@@ -71,3 +71,26 @@ describe("slot 11c review fixes", () => {
     expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBe(NOW + 5_000);
   });
 });
+
+describe("slot 11c: snapshot hardening", () => {
+  it("drops bad pool entries", () => {
+    const snapshot = parseQuotaSnapshot(
+      JSON.stringify({ v: 1, savedAt: NOW, pools: { grok: [null], antigravity: [agy[0], 3, { group: 1 }] } }),
+    );
+    expect(snapshot?.pools.grok).toBeUndefined();
+    expect(snapshot?.pools.antigravity).toEqual([agy[0]]);
+    expect(snapshotQuotaUntil(snapshot, "grok", undefined, NOW)).toBeUndefined();
+  });
+
+  it("expires each reading by its own age, whatever the heartbeat says", () => {
+    const old = NOW - 61 * 60_000;
+    const snapshot = parseQuotaSnapshot(
+      JSON.stringify({
+        v: 1,
+        savedAt: NOW,
+        pools: { grok: [{ group: "Plan", usedPercent: 100, resetsAt: null, updatedAt: old }] },
+      }),
+    );
+    expect(snapshotQuotaUntil(snapshot, "grok", undefined, NOW)).toBeUndefined();
+  });
+});

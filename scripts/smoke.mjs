@@ -167,6 +167,7 @@ async function main() {
   const fakeAgents = join(repoRoot, "tests", "fake-agent", "bin");
   const env = {
     ...process.env,
+    ...(script.env && typeof script.env === "object" ? script.env : {}),
     PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
     MONOCODE_SMOKE: appScript,
     MONOCODE_SMOKE_OUT: outDir,

@@ -1,6 +1,7 @@
 {
   "name": "harness-usage-none",
   "timeoutMs": 180000,
+  "env": { "FAKE_GROK_USAGE": "none" },
   "seed": {
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"antigravity\", \"model\": \"antigravity:gemini-4-neon-high\"}",

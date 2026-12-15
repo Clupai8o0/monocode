@@ -11,6 +11,8 @@ export type QuotaPool = {
   group: string;
   usedPercent: number;
   resetsAt: number | null;
+  /** When this reading was taken; older than an hour says nothing. */
+  updatedAt?: number;
 };
 
 export type HarnessQuotaSnapshot = {
@@ -85,6 +87,29 @@ export function poolsQuotaUntil(
   return first ?? null;
 }
 
+function cleanPools(raw: unknown): Record<string, QuotaPool[]> {
+  const out: Record<string, QuotaPool[]> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [harness, list] of Object.entries(raw)) {
+    if (!Array.isArray(list)) continue;
+    const pools: QuotaPool[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const { group, usedPercent, resetsAt, updatedAt } = item as Record<string, unknown>;
+      if (typeof group !== "string" || typeof usedPercent !== "number" || !Number.isFinite(usedPercent)) continue;
+      if (resetsAt !== null && !(typeof resetsAt === "number" && Number.isFinite(resetsAt))) continue;
+      pools.push({
+        group,
+        usedPercent,
+        resetsAt,
+        ...(typeof updatedAt === "number" && Number.isFinite(updatedAt) ? { updatedAt } : {}),
+      });
+    }
+    if (pools.length) out[harness] = pools;
+  }
+  return out;
+}
+
 export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuotaSnapshot | null {
   if (!text) return null;
   try {
@@ -94,7 +119,7 @@ export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuot
       v: 1,
       savedAt: value.savedAt,
       until: value.until && typeof value.until === "object" ? value.until : {},
-      pools: value.pools && typeof value.pools === "object" ? value.pools : {},
+      pools: cleanPools(value.pools),
       ...(value.panopticUntil && typeof value.panopticUntil === "object"
         ? { panopticUntil: value.panopticUntil }
         : {}),
@@ -113,7 +138,10 @@ export function snapshotQuotaUntil(
   cwd?: string,
 ): number | null | undefined {
   if (!snapshot || now - snapshot.savedAt > QUOTA_SNAPSHOT_MAX_AGE_MS) return undefined;
-  const pools = snapshot.pools[harness];
+  // Each reading ages on its own, not with the snapshot's heartbeat.
+  const pools = snapshot.pools[harness]?.filter(
+    (pool) => now - (pool.updatedAt ?? snapshot.savedAt) <= QUOTA_SNAPSHOT_MAX_AGE_MS,
+  );
   if (pools?.length) return poolsQuotaUntil(harness, pools, now, model);
   const table = inPanopticFolder(cwd) && snapshot.panopticUntil ? snapshot.panopticUntil : snapshot.until;
   if (!(harness in table)) return undefined;

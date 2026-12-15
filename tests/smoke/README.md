@@ -34,6 +34,8 @@ Options:
 
 Waiting steps (`waitFor`, `expect`, `expectNot`, `measure`) target `"text"` (optional `"in"` selector), `"selector"`, or `"message": "..."` (matches `window.postMessage` string or `JSON.stringify` data; `measure` only counts messages after its action starts).
 
+Optional top-level `env` (an object of strings) is added to the app's environment, e.g. `"env": {"FAKE_GROK_USAGE": "none"}`.
+
 Optional `seed.localStorage` runs once, then reloads before steps.
 
 ## Proof
