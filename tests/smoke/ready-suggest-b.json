@@ -68,7 +68,7 @@
     },
     {
       "do": "waitFor",
-      "text": "piece 3",
+      "text": "Piece 3",
       "timeout": 15000
     },
     {

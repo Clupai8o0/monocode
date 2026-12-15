@@ -121,7 +121,7 @@ import { flushSync } from "react-dom";
 import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
 import { readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
-import { applyChecklistOp, EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
+import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -10205,8 +10205,9 @@ function Workspace({
   useEffect(() => {
     setReadyStarter(async (item) => {
       const id = readySessionId(item);
-      if (!sessionsRef.current.some((session) => session.id === id))
-        await launchQuickSessionRef.current(
+      // Acceptance is idempotent per delivery ID, so a retry after a
+      // rejected submission submits again instead of skipping.
+      await launchQuickSessionRef.current(
           { ...item.launch, reveal: false },
           id,
           undefined,
@@ -13391,14 +13392,14 @@ function Workspace({
             // Slot 13: the Ready to start list and the checklist pane.
             suggest: (item) => addReadyItem(item),
             checklist: (sessionId, op) => {
-              const current =
-                sessionsRef.current.find((session) => session.id === sessionId)
-                  ?.checklist ?? EMPTY_CHECKLIST;
-              const next = applyChecklistOp(current, op, "agent");
-              // Through the event queue, like the checklist tool: a direct
-              // state write here is lost to the running turn's next flush.
+              // Through the event queue, like the checklist tool, then flush
+              // so back-to-back calls each see the list the last one left.
               enqueueHarnessEvent(sessionId, { type: "checklist.op", op });
-              return next;
+              harnessEvents.flushSession(sessionId);
+              return (
+                sessionsRef.current.find((session) => session.id === sessionId)
+                  ?.checklist ?? EMPTY_CHECKLIST
+              );
             },
             start: async (launch, id, placement, notifyMonoId) => {
               const rememberLaunch = () => {

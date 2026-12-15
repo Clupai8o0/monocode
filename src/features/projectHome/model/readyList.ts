@@ -14,8 +14,8 @@ let snapshotVersion = 0;
 // every time (an endless re-render).
 const filteredCache = new Map<string, { version: number; items: ReadyItem[] }>();
 
-function notify() {
-  cache = null;
+function notify(keepCache = false) {
+  if (!keepCache) cache = null;
   snapshotVersion++;
   filteredCache.clear();
   for (const listener of listeners) {
@@ -58,7 +58,10 @@ function parseItem(raw: unknown): ReadyItem | null {
     id: o.id,
     project: o.project,
     title: o.title,
+    // Keep every launch field (worktree mode, runtime mode, model settings,
+    // session patch): the item must start exactly as sessions.start would.
     launch: {
+      ...(l as unknown as ReadyItem["launch"]),
       prompt: l.prompt,
       cwd: l.cwd,
       harness: l.harness as HarnessId,
@@ -110,7 +113,7 @@ function writeAll(items: ReadyItem[]) {
   } catch {
     // Quota or private mode: memory cache still updates for this window.
   }
-  notify();
+  notify(true);
 }
 
 function projectKey(project: string): string {

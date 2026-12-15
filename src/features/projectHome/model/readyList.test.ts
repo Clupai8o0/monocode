@@ -175,4 +175,19 @@ describe("readyList", () => {
     expect(filteredSnapshot("/repo")).toBe(all);
     expect(filteredSnapshot("/repo", "a")).toBe(mine);
   });
+
+  it("keeps worktree and runtime launch fields across a reload", async () => {
+    const mod = await import("./readyList");
+    mod.addReadyItem(item({ id: "ready-w-1", addedAt: 1, launch: launch({ workspaceMode: "worktree", runtimeMode: "plan" } as Partial<QuickLaunch>) }));
+    mod.__resetReadyCache();
+    const [row] = mod.readyItems("/repo");
+    expect(row.launch).toMatchObject({ workspaceMode: "worktree", runtimeMode: "plan" });
+  });
+
+  it("keeps a new item in memory when storage refuses the write", async () => {
+    const mod = await import("./readyList");
+    vi.mocked(localStorage).setItem = () => { throw new Error("quota"); };
+    expect(mod.addReadyItem(item({ id: "ready-q-1", addedAt: 1 }))).toBe(true);
+    expect(mod.readyItems("/repo").map((row) => row.id)).toContain("ready-q-1");
+  });
 });

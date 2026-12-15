@@ -443,8 +443,12 @@ function sendRemoteControl(
   );
   void live.control
     .request(remoteControlSwitch(enabled))
-    .then((reply) => noteRemoteControlReply(sessionId, enabled, reply))
+    .then((reply) => {
+      if (liveByThread.get(sessionId) !== live) return;
+      noteRemoteControlReply(sessionId, enabled, reply);
+    })
     .catch((error: unknown) => {
+      if (liveByThread.get(sessionId) !== live) return;
       const message =
         error instanceof Error ? error.message : String(error);
       noteRemoteControlError(sessionId, enabled, message);
