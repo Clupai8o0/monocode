@@ -1,0 +1,45 @@
+# Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent and a session in "proj").
+appId: com.clupai.monocode
+---
+- launchApp
+- tapOn: "proj"
+- tapOn: "claude · .*"
+# Question: pick an option and send it.
+- tapOn:
+    id: "composer"
+- inputText: "pick [[fake:question]]"
+- tapOn: "↑"
+- extendedWaitUntil:
+    visible: "Which color?"
+    timeout: 15000
+- tapOn: "Blue"
+- tapOn: "Send"
+- extendedWaitUntil:
+    visible: "You answered: \"Blue\".*"
+    timeout: 15000
+# Approval: allow a shell command.
+- tapOn:
+    id: "composer"
+- inputText: "approve this [[fake:approval]]"
+- tapOn: "↑"
+- extendedWaitUntil:
+    visible: "Allow this?"
+    timeout: 15000
+- tapOn: "Allow"
+- extendedWaitUntil:
+    notVisible: "Allow this?"
+    timeout: 15000
+# Stop a long turn.
+- tapOn:
+    id: "composer"
+- inputText: "[[fake:long secs=30]]"
+- tapOn: "↑"
+- extendedWaitUntil:
+    visible: "■"
+    timeout: 10000
+- tapOn: "■"
+- extendedWaitUntil:
+    notVisible: "■"
+    timeout: 10000
+- back
+- assertVisible: "claude · .*"
