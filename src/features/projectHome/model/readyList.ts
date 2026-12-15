@@ -84,6 +84,20 @@ function parseItem(raw: unknown): ReadyItem | null {
   return item;
 }
 
+/**
+ * For a change: read storage again, so a change another window just saved is
+ * kept rather than overwritten from this window's older copy. Falls back to
+ * memory when storage cannot be read (a refused write stays in memory).
+ */
+function readFresh(): ReadyItem[] {
+  try {
+    if (localStorage.getItem(STORAGE_KEY) !== null) cache = null;
+  } catch {
+    // Keep the memory copy.
+  }
+  return readAll();
+}
+
 function readAll(): ReadyItem[] {
   if (cache) {
     return cache;
@@ -143,7 +157,7 @@ export function readyItems(project?: string): ReadyItem[] {
 }
 
 export function addReadyItem(item: ReadyItem): boolean {
-  const items = readAll();
+  const items = readFresh();
   if (items.some((row) => row.id === item.id)) {
     return false;
   }
@@ -156,7 +170,7 @@ export function addReadyItem(item: ReadyItem): boolean {
 }
 
 export function markReadyStarted(id: string, sessionId: string, at: number): void {
-  const items = readAll();
+  const items = readFresh();
   const index = items.findIndex((row) => row.id === id);
   if (index < 0) {
     return;
@@ -167,13 +181,13 @@ export function markReadyStarted(id: string, sessionId: string, at: number): voi
 }
 
 export function removeReadyItem(id: string): void {
-  writeAll(readAll().filter((row) => row.id !== id));
+  writeAll(readFresh().filter((row) => row.id !== id));
 }
 
 export function clearStartedReady(project: string): void {
   const key = projectKey(project);
   writeAll(
-    readAll().filter(
+    readFresh().filter(
       (row) => projectKey(row.project) !== key || row.startedAt == null,
     ),
   );
