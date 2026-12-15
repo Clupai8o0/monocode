@@ -20,8 +20,10 @@
       "name": "cli-session-to-list",
       "action": { "do": "cli", "name": "cli.sessions-start", "args": ["sessions", "start", "--project", "cli-demo", "--harness", "codex", "--prompt", "hello from the cli", "--title", "CLI hello", "--json"], "expect": "\"ok\":true" },
       "text": "CLI hello",
+      "in": "[data-session-list]",
       "timeout": 5000
     },
+    { "do": "wait", "ms": 800 },
     { "do": "snapshot", "name": "02-session-in-list" },
     { "do": "cli", "name": "cli.projects-list", "args": ["projects", "list", "--json"], "expect": "cli-demo" },
     { "do": "cli", "name": "cli.sessions-list", "args": ["sessions", "list", "--project", "cli-demo", "--json"], "expect": "CLI hello" },
