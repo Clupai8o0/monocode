@@ -1,11 +1,13 @@
 package com.clupai.monocode
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clupai.monocode.ui.AppRoot
+import com.clupai.monocode.ui.FakePhoneModel
 
 class MainActivity : ComponentActivity()
 {
@@ -18,8 +20,12 @@ class MainActivity : ComponentActivity()
         if (savedInstanceState == null) {
             handle(intent)
         }
+        // Debug builds only: `adb shell am start -n com.clupai.monocode/.MainActivity --ez demo true`
+        // shows sample data, for screenshots without a host.
+        val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val demo = debuggable && intent?.getBooleanExtra("demo", false) == true
         setContent {
-            AppRoot(model, onExit = { finish() })
+            AppRoot(if (demo) FakePhoneModel() else model, onExit = { finish() })
         }
     }
 
