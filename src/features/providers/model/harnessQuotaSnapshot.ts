@@ -154,7 +154,8 @@ export function snapshotQuotaUntil(
   const panoptic = inPanopticFolder(cwd) && !!snapshot.panopticUntil;
   const table = panoptic ? snapshot.panopticUntil! : snapshot.until;
   if (!(harness in table)) return undefined;
-  const at = (panoptic ? snapshot.panopticUntilAt : snapshot.untilAt)?.[harness];
+  // Snapshots written before panopticUntilAt existed only carry untilAt.
+  const at = (panoptic ? (snapshot.panopticUntilAt ?? snapshot.untilAt) : snapshot.untilAt)?.[harness];
   if (typeof at === "number" && now - at > QUOTA_SNAPSHOT_MAX_AGE_MS) return undefined;
   const until = table[harness];
   if (until != null && until <= now) return undefined;
