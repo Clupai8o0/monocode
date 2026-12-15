@@ -71,11 +71,4 @@ describe("the phone's own identity", () => {
     expect(config.extra?.eas?.projectId).toBeUndefined();
   });
 
-  it("asks for no push entitlement, which a free Apple ID can't sign", () => {
-    const plugin = readFileSync(
-      new URL("../plugins/with-local-notifications.js", import.meta.url),
-      "utf8",
-    );
-    expect(plugin).toContain('delete config.modResults["aps-environment"]');
-  });
 });

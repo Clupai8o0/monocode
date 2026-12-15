@@ -28,6 +28,7 @@ import {
 } from "@expo/ui/swift-ui/modifiers";
 import * as Haptics from "expo-haptics";
 import { Fragment, useRef, useState } from "react";
+import { Platform } from "react-native";
 
 import { useColors, withAlpha } from "@/ui/theme";
 
@@ -77,6 +78,8 @@ export function MessageActionsSheet({
     after.current = action;
     onDismiss();
   };
+  // Only the iOS native transcript opens it; SwiftUI would crash Android.
+  if (Platform.OS === "android") return null;
   return (
     <Host style={{ position: "absolute" }} pointerEvents="none">
       <BottomSheet

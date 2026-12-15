@@ -1,11 +1,25 @@
 # Install on an iPhone
 
-**Use a free Apple ID now: it works, but the app stops opening after 7 days until you reinstall it.** Move to TestFlight
-when you buy the developer program.
+**With the paid developer program, one command builds and installs it** (run 15 Dec 2026 on an iPhone 16 Pro, Xcode
+27.2; the app opened and stayed up). Its signature lasts a year.
 
-These steps have not been run yet, because they need the Mac and the iPhone. Fix anything that turns out wrong.
+```sh
+cd mobile
+TEAM=<your team id> NO_APP_GROUP=1 sh scripts/install-ios-device.sh
+```
 
-## Free Apple ID (now)
+- The team id is the 10 characters in Xcode > Settings > Accounts, or in any of your provisioning profiles.
+- **App group:** the Live Activity needs `group.com.clupai.monocode` on the team. `xcodebuild` can't register an app
+  group, so the first build fails with "doesn't match the entitlements file's value for the
+  com.apple.security.application-groups entitlement". Register it once: open `ios/MonoCode.xcworkspace` in Xcode, pick
+  the MonoCode target, then Signing & Capabilities, and let it fix the App Groups capability (do the same for
+  `ExpoWidgetsTarget`). Or add the group under Identifiers on developer.apple.com and tick it on both app ids. After
+  that, drop `NO_APP_GROUP=1`.
+- With `NO_APP_GROUP=1` everything works except the lock-screen Live Activity; its errors are caught.
+
+Then do steps 6 to 8 below on the phone.
+
+## Free Apple ID (no program)
 You need the Mac with Xcode, Rust and the iPhone on a cable.
 
 1. **Add your Apple ID:** Xcode > Settings > Accounts.
