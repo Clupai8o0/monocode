@@ -26,9 +26,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 /**
  * The app's one [PhoneModel]. It owns the pairing, the disk cache and at most one live loop: the open project's
@@ -40,7 +42,12 @@ class RealPhoneModel(context: Context) : PhoneModel
 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = context.getSharedPreferences("pairing", Context.MODE_PRIVATE)
-    private val cache = DiskCache(File(context.filesDir, "host-cache"))
+    /**
+     * One cache folder per pairing: a write from the old pairing's loops that is still running when the pairing
+     * changes lands in the old folder, never the new one. Loops capture the cache they started with.
+     */
+    private val cacheRoot = File(context.filesDir, "host-cache")
+    private var cache = DiskCache(File(cacheRoot, prefs.getString("cacheId", null) ?: NO_CACHE))
 
     private var client: HostClient? = null
     private var liveList: LiveSessionList? = null
@@ -69,6 +76,12 @@ class RealPhoneModel(context: Context) : PhoneModel
             runCatching { HostJson.decodeFromString(Pairing.serializer(), it) }.getOrNull()
         }
         if (saved != null) {
+            if (prefs.getString("cacheId", null) == null) {
+                // Paired by an older build: give this pairing its own folder.
+                val cacheId = UUID.randomUUID().toString()
+                prefs.edit().putString("cacheId", cacheId).apply()
+                cache = DiskCache(File(cacheRoot, cacheId))
+            }
             pairing.value = saved
             client = HostClient(saved)
             host.value = prefs.getString("host", null)?.let {
@@ -77,6 +90,18 @@ class RealPhoneModel(context: Context) : PhoneModel
             // Drawn from disk before the first frame; the network refreshes it on resume.
             projects.value = cache.projects()
             screen.value = Screen.Projects
+        }
+        pruneCaches()
+    }
+
+    /** Deletes every cache folder (and any file from older builds) except the current pairing's. */
+    private fun pruneCaches()
+    {
+        val keep = prefs.getString("cacheId", null)
+        scope.launch {
+            saveQuietly {
+                cacheRoot.listFiles()?.filter { it.name != keep }?.forEach { it.deleteRecursively() }
+            }
         }
     }
 
@@ -129,12 +154,14 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // Nothing from here on suspends, so no other attempt or navigation can slip in between stopping
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
-                runCatching { cache.clear() }
+                val cacheId = UUID.randomUUID().toString()
+                cache = DiskCache(File(cacheRoot, cacheId))
                 unsent.value = emptyMap()
                 drafts.clear()
                 prefs.edit()
                     .putString("pairing", HostJson.encodeToString(Pairing.serializer(), candidate))
                     .putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described))
+                    .putString("cacheId", cacheId)
                     .apply()
                 client = next
                 pairing.value = candidate
@@ -142,6 +169,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 projects.value = null
                 screen.value = Screen.Projects
                 startLoops()
+                pruneCaches()
             } catch (error: HostError) {
                 if (attempt != pairAttempt) {
                     return@launch
@@ -168,7 +196,8 @@ class RealPhoneModel(context: Context) : PhoneModel
         unsent.value = emptyMap()
         drafts.clear()
         prefs.edit().clear().apply()
-        scope.launch { saveQuietly { cache.clear() } }
+        cache = DiskCache(File(cacheRoot, NO_CACHE))
+        pruneCaches()
         client = null
         pairing.value = null
         host.value = null
@@ -242,14 +271,13 @@ class RealPhoneModel(context: Context) : PhoneModel
         command("Couldn't send", onFailed = { restoreUnsent(id, text) }) { it.send(id, text) }
     }
 
-    /** Put a refused message back, unless the user has started a new one. */
+    /** Put a refused message back in the draft, ahead of anything typed since, so no text is ever dropped. */
     private fun restoreUnsent(sessionId: String, text: String)
     {
-        if (!drafts[sessionId].isNullOrBlank()) {
-            return
-        }
-        drafts[sessionId] = text
-        unsent.update { it + (sessionId to text) }
+        val typed = drafts[sessionId]
+        val merged = if (typed.isNullOrBlank()) text else "$text\n\n$typed"
+        drafts[sessionId] = merged
+        unsent.update { it + (sessionId to merged) }
     }
 
     override fun draft(sessionId: String): String = drafts[sessionId].orEmpty()
@@ -336,20 +364,21 @@ class RealPhoneModel(context: Context) : PhoneModel
     private fun loadProjects()
     {
         val current = client ?: return
+        val store = cache
         projectsJob?.cancel()
         projectsJob = scope.launch {
             link.value = Link.Connecting
             try {
                 val list = current.projects()
                 // A newer pairing or another screen may own the state by now.
-                if (client !== current || screen.value != Screen.Projects) {
+                if (!isActive || client !== current || screen.value != Screen.Projects) {
                     return@launch
                 }
                 projects.value = list
                 link.value = Link.Online
-                saveQuietly { cache.putProjects(list) }
+                saveQuietly { store.putProjects(list) }
             } catch (error: HostError) {
-                if (client !== current || screen.value != Screen.Projects) {
+                if (!isActive || client !== current || screen.value != Screen.Projects) {
                     return@launch
                 }
                 link.value = when (error) {
@@ -363,6 +392,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     private fun startLoops()
     {
         val current = client ?: return
+        val store = cache
         if (!foreground) {
             return
         }
@@ -378,7 +408,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                     launch { live.state.collect { sessions.value = it } }
                     launch {
                         live.state.filterNotNull().debounce(500).collect {
-                            saveQuietly { cache.putSessions(now.project.id, it) }
+                            saveQuietly { store.putSessions(now.project.id, it) }
                         }
                     }
                 }
@@ -392,7 +422,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                     launch { live.state.collect { session.value = it } }
                     launch {
                         live.state.filterNotNull().debounce(1_000).collect {
-                            saveQuietly { cache.putSession(it) }
+                            saveQuietly { store.putSession(it) }
                         }
                     }
                 }
@@ -410,5 +440,11 @@ class RealPhoneModel(context: Context) : PhoneModel
         liveList = null
         liveChat?.stop()
         liveChat = null
+    }
+
+    private companion object
+    {
+        /** Folder name used while unpaired; nothing is written there. */
+        const val NO_CACHE = "none"
     }
 }

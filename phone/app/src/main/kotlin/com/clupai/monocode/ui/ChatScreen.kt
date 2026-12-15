@@ -100,13 +100,12 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
     // Captured per composition: taps act on the run that was on screen.
     val shownRunId = session?.runId
 
-    // A message the host didn't take comes back, unless the user has started a new one. The model already put it in
-    // the saved draft, so the signal is always consumed here, or a reopened chat would restore it again later.
+    // A message the host didn't take comes back: the model already merged it into the saved draft (ahead of anything
+    // typed since), so show that draft and consume the signal, or a reopened chat would restore it again later.
     val failedText = unsent[screen.sessionId]
     LaunchedEffect(screen.sessionId, failedText) {
-        val text = failedText?.let { model.takeUnsent(screen.sessionId) } ?: return@LaunchedEffect
-        if (draftText.isBlank()) {
-            draftText = text
+        if (failedText != null && model.takeUnsent(screen.sessionId) != null) {
+            draftText = model.draft(screen.sessionId)
         }
     }
 
@@ -205,6 +204,7 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
 
         if (pendingQuestion != null) {
             PendingQuestionCard(
+                runId = shownRunId,
                 prompt = pendingQuestion,
                 onSkip = { shownRunId?.let { model.skipQuestion(it, pendingQuestion.requestId) } },
                 onSend = { answers, custom ->
@@ -657,13 +657,15 @@ private fun MutedTextBlock(text: String)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PendingQuestionCard(
+    runId: String?,
     prompt: QuestionPrompt,
     onSkip: () -> Unit,
     onSend: (Map<String, List<String>>, Map<String, String>) -> Unit,
 )
 {
-    val selectedOptions = remember(prompt.requestId) { mutableStateMapOf<String, List<String>>() }
-    val customTexts = remember(prompt.requestId) { mutableStateMapOf<String, String>() }
+    // Request ids restart per run, so picks are keyed by both: run B's question never inherits run A's answers.
+    val selectedOptions = remember(runId, prompt.requestId) { mutableStateMapOf<String, List<String>>() }
+    val customTexts = remember(runId, prompt.requestId) { mutableStateMapOf<String, String>() }
 
     Column(
         modifier = Modifier
