@@ -63,7 +63,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -93,6 +96,8 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
         session?.blocks?.filterNot { it.internal }.orEmpty()
     }
     val pendingQuestion = session?.meta?.pendingQuestion
+    // Captured per composition: taps act on the run that was on screen.
+    val shownRunId = session?.runId
 
     val listState = rememberLazyListState()
     var stickToBottom by remember(screen.sessionId) { mutableStateOf(true) }
@@ -179,7 +184,7 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
                         TranscriptBlock(
                             block = block,
                             onApprove = { requestId, decision ->
-                                model.approve(requestId, decision)
+                                shownRunId?.let { model.approve(it, requestId, decision) }
                             },
                         )
                     }
@@ -190,9 +195,9 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
         if (pendingQuestion != null) {
             PendingQuestionCard(
                 prompt = pendingQuestion,
-                onSkip = { model.skipQuestion(pendingQuestion.requestId) },
+                onSkip = { shownRunId?.let { model.skipQuestion(it, pendingQuestion.requestId) } },
                 onSend = { answers, custom ->
-                    model.answer(pendingQuestion.requestId, answers, custom)
+                    shownRunId?.let { model.answer(it, pendingQuestion.requestId, answers, custom) }
                 },
             )
         }
@@ -204,12 +209,17 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
             onSend = {
                 val toSend = draftText.trim()
                 if (toSend.isNotEmpty()) {
-                    model.send(toSend)
+                    model.send(toSend) { failed ->
+                        // Put the message back unless the user has started a new one.
+                        if (draftText.isBlank()) {
+                            draftText = failed
+                        }
+                    }
                     draftText = ""
                     stickToBottom = true
                 }
             },
-            onStop = { model.stop() },
+            onStop = { shownRunId?.let { model.stop(it) } },
         )
     }
 }
@@ -280,6 +290,7 @@ private fun LinkBanner(link: Link, onUnpair: () -> Unit)
                 style = MaterialTheme.typography.labelSmall,
                 color = Mono.NeedsYou,
                 modifier = Modifier
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp),
             )

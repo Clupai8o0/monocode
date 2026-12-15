@@ -48,11 +48,17 @@ interface PhoneModel
     fun back(): Boolean
     fun refresh()
 
-    fun send(text: String)
-    fun stop()
-    fun approve(requestId: Int, decision: Decision)
+    /** [onFailed] gets the text back when the host didn't take it, so the composer can restore it. */
+    fun send(text: String, onFailed: (String) -> Unit)
+
+    /*
+     * The actions below carry the runId the screen showed when the user tapped, never the latest one, so a tap on
+     * run A's card can't act on run B (request ids restart per run). The host refuses a stale runId.
+     */
+    fun stop(runId: String)
+    fun approve(runId: String, requestId: Int, decision: Decision)
     /** [answers]: question id -> chosen option ids; [custom]: question id -> typed text. */
-    fun answer(requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
-    fun skipQuestion(requestId: Int)
+    fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
+    fun skipQuestion(runId: String, requestId: Int)
     fun dismissNotice()
 }

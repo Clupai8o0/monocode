@@ -317,7 +317,7 @@ class FakePhoneModel(
         _notice.value = "Refreshed"
     }
 
-    override fun send(text: String)
+    override fun send(text: String, onFailed: (String) -> Unit)
     {
         val current = _session.value ?: return
         val nextBlock = Block(
@@ -328,7 +328,7 @@ class FakePhoneModel(
         _session.value = current.copy(blocks = current.blocks + nextBlock)
     }
 
-    override fun stop()
+    override fun stop(runId: String)
     {
         val current = _session.value ?: return
         _session.value = current.copy(
@@ -337,7 +337,7 @@ class FakePhoneModel(
         )
     }
 
-    override fun approve(requestId: Int, decision: Decision)
+    override fun approve(runId: String, requestId: Int, decision: Decision)
     {
         val current = _session.value ?: return
         val decided = if (decision == Decision.Allow) "allow" else "deny"
@@ -351,7 +351,7 @@ class FakePhoneModel(
         _session.value = current.copy(blocks = updated)
     }
 
-    override fun answer(requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
+    override fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
     {
         val current = _session.value ?: return
         if (current.meta.pendingQuestion?.requestId == requestId) {
@@ -360,7 +360,7 @@ class FakePhoneModel(
         }
     }
 
-    override fun skipQuestion(requestId: Int)
+    override fun skipQuestion(runId: String, requestId: Int)
     {
         val current = _session.value ?: return
         if (current.meta.pendingQuestion?.requestId == requestId) {
