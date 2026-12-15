@@ -123,11 +123,15 @@ pub fn run(args: Vec<String>) -> i32 {
     } else {
         args
     };
-    let json = args.iter().any(|arg| arg == "--json");
-    let result = parse(&args).and_then(|invocation| {
-        let mut context = Context::system();
-        execute(&invocation, &mut context)
-    });
+    // The parser decides (`--prompt --json` is prompt text); a parse error
+    // falls back to any `--json` word so scripts still get JSON errors.
+    let (json, result) = match parse(&args) {
+        Ok(invocation) => {
+            let mut context = Context::system();
+            (invocation.json, execute(&invocation, &mut context))
+        }
+        Err(error) => (args.iter().any(|arg| arg == "--json"), Err(error)),
+    };
     let (stdout, stderr, code) = render(json, result);
     if !stdout.is_empty() {
         println!("{stdout}");

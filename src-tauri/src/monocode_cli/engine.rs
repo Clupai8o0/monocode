@@ -116,8 +116,16 @@ fn pid_alive(pid: u32) -> bool
     if pid == 0 || pid > i32::MAX as u32 {
         return false;
     }
-    // SAFETY: signal 0 only checks that the process exists.
-    unsafe { libc::kill(pid as i32, 0) == 0 }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid as i32, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        // No cheap check here; the describe call below still has to succeed.
+        true
+    }
 }
 
 fn read_credential(engine_dir: &Path) -> Option<AppCredential> {

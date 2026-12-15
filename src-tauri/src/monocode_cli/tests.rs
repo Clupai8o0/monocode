@@ -808,7 +808,7 @@ fn wait_reports_a_failed_turn_instead_of_the_previous_reply() {
             { "role": "user", "text": "first" },
             { "role": "assistant", "text": "old answer" },
             { "role": "user", "text": "second" },
-            { "role": "system", "text": "Provider exited" }
+            { "role": "system", "text": "Provider exited", "notice": "error" }
         ])),
     );
     let error = harness
@@ -862,11 +862,24 @@ fn wait_reports_a_turn_that_failed_after_a_partial_reply() {
         turn_session(json!([
             { "role": "user", "text": "go" },
             { "role": "assistant", "text": "half" },
-            { "role": "system", "text": "Provider exited" }
+            { "role": "system", "text": "Provider exited", "notice": "error" }
         ])),
     );
     let error = harness
         .run(&["sessions", "start", "--project", "demo", "--prompt", "go", "--harness", "codex", "--model", "m", "--wait"])
         .unwrap_err();
     assert!(error.message.contains("Provider exited") && error.message.contains("half"), "{}", error.message);
+}
+
+#[test]
+fn a_status_note_does_not_fail_the_wait() {
+    let harness = Harness::new();
+    harness.on("sessions.get", turn_session(json!([
+        { "role": "user", "text": "go" },
+        { "role": "system", "text": "Restored the conversation" },
+        { "role": "assistant", "text": "done" }
+    ])));
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    let outcome = harness.run(&["sessions", "send", "s1", "--prompt", "more", "--wait"]).unwrap();
+    assert_eq!(outcome.value["reply"], "done");
 }

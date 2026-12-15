@@ -856,12 +856,19 @@ fn last_turn_blocks(snapshot: &Value) -> &[Value] {
     &blocks[start..]
 }
 
-/// The engine records a failed turn as a system block after the user message.
+/// A failed turn leaves a system block marked `notice: "error"` after the
+/// user message; plain system blocks are status notes, not failures.
 fn last_turn_system_text(snapshot: &Value) -> Option<String> {
+    if snapshot.get("status").and_then(Value::as_str) == Some("interrupted") {
+        return Some("the turn was interrupted".into());
+    }
     last_turn_blocks(snapshot)
         .iter()
         .rev()
-        .find(|block| block.get("role").and_then(Value::as_str) == Some("system"))
+        .find(|block| {
+            block.get("role").and_then(Value::as_str) == Some("system")
+                && block.get("notice").and_then(Value::as_str) == Some("error")
+        })
         .and_then(|block| block.get("text").and_then(Value::as_str))
         .filter(|text| !text.is_empty())
         .map(str::to_string)
