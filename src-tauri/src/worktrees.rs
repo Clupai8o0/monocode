@@ -128,7 +128,11 @@ fn default_root(main: &Path) -> PathBuf {
 }
 
 #[tauri::command(async)]
-pub fn git_worktrees(cwd: String, store: State<'_, SessionStore>) -> Result<Worktrees, String> {
+pub fn git_worktrees(
+    cwd: String,
+    light: Option<bool>,
+    store: State<'_, SessionStore>,
+) -> Result<Worktrees, String> {
     let mut worktrees = list(&expand_home(&cwd))?;
     let main = worktrees.first().ok_or("No working copies found")?;
     let default_root = path_to_js(&default_root(Path::new(&main.path)));
@@ -141,7 +145,9 @@ pub fn git_worktrees(cwd: String, store: State<'_, SessionStore>) -> Result<Work
     for tree in &mut worktrees {
         let path = Path::new(&tree.path);
         tree.missing = !path.is_dir();
-        if !tree.missing {
+        // Light listings (branch lookups on first send) skip the per-checkout
+        // status: it runs two git commands per worktree.
+        if !tree.missing && light != Some(true) {
             tree.dirty = git(path, &["status", "--porcelain", "--untracked-files=normal"])
                 .ok()
                 .map(|status| !status.is_empty());
