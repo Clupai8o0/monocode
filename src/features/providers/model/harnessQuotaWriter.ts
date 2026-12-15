@@ -5,10 +5,10 @@
  * fetches anything itself.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { harnessQuotaUntil } from "./autoAccount";
+import { accountCandidates, harnessQuotaUntil } from "./autoAccount";
 import { getHarnessUsage, subscribeHarnessUsage, type UsageHarness } from "./harnessUsage";
 import { parseQuotaSnapshot, type HarnessQuotaSnapshot, type QuotaPool } from "./harnessQuotaSnapshot";
-import { getAllRateLimits, subscribeRateLimits } from "./rateLimitsCache";
+import { getCachedRateLimits, subscribeRateLimits } from "./rateLimitsCache";
 import { getCursorUsage, subscribeCursorUsage } from "./cursorUsage";
 
 const WHOLE_HARNESSES = ["claude", "codex", "cursor"] as const;
@@ -19,21 +19,32 @@ const PANOPTIC_CWD = "/panoptic";
 
 /** Readings from the last saved snapshot, kept until a fresh one replaces them. */
 let carried: Record<string, QuotaPool[]> = {};
+/** Harnesses whose reading was captured this session; the loaded snapshot never overwrites them. */
+let captured = new Set<string>();
 /** When the window started: the age of a whole-harness reading its cache gives no time for. */
 let startedAt = 0;
 
-/** When this harness's own cache last reported (never another harness's refresh). */
-function wholeReadingAt(harness: string): number {
+/**
+ * When this harness's reading was taken for one quota table: the oldest of the
+ * eligible accounts' own caches (a refresh of one account, or of another
+ * harness, never freshens the rest).
+ */
+function wholeReadingAt(harness: string, now: number, cwd?: string): number {
   let at = 0;
   if (harness === "cursor") {
     const usage = getCursorUsage();
     if ("checkedAt" in usage) at = usage.checkedAt;
   } else {
-    for (const limits of Object.values(getAllRateLimits())) {
-      if (limits.provider === harness && limits.updatedAt > at) at = limits.updatedAt;
+    const provider = harness as "claude" | "codex";
+    let oldest = Infinity;
+    for (const account of accountCandidates(provider, now, cwd)) {
+      if (account.blocked) continue;
+      const stamp = getCachedRateLimits(provider, account.id).updatedAt || startedAt || now;
+      if (stamp < oldest) oldest = stamp;
     }
+    at = Number.isFinite(oldest) ? oldest : 0;
   }
-  return at || startedAt || Date.now();
+  return at || startedAt || now;
 }
 
 /** Keep each pool harness's good reading as soon as it arrives. */
@@ -41,6 +52,7 @@ function capturePools() {
   for (const harness of POOL_HARNESSES) {
     const usage = getHarnessUsage(harness);
     if (usage.status !== "ok") continue;
+    captured.add(harness);
     if (!usage.pools.length) {
       delete carried[harness];
       continue;
@@ -87,10 +99,12 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
     if (kept.length) pools[harness] = kept;
   }
   const untilAt: Record<string, number> = {};
-  for (const harness of new Set([...Object.keys(until), ...Object.keys(panopticUntil)])) {
-    untilAt[harness] = wholeReadingAt(harness);
+  for (const harness of Object.keys(until)) untilAt[harness] = wholeReadingAt(harness, now);
+  const panopticUntilAt: Record<string, number> = {};
+  for (const harness of Object.keys(panopticUntil)) {
+    panopticUntilAt[harness] = wholeReadingAt(harness, now, PANOPTIC_CWD);
   }
-  return { v: 1, savedAt: now, until, pools, panopticUntil, untilAt };
+  return { v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt };
 }
 
 let lastBody = "";
@@ -108,7 +122,7 @@ function flush(save: (text: string) => Promise<unknown>) {
     return;
   }
   const snapshot = buildQuotaSnapshot();
-  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil, untilAt: snapshot.untilAt });
+  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil, untilAt: snapshot.untilAt, panopticUntilAt: snapshot.panopticUntilAt });
   if (body === lastBody && snapshot.savedAt - lastSavedAt < HEARTBEAT_MS) return;
   // Remember the write only once it lands, so a failed save is retried.
   saving = true;
@@ -141,6 +155,7 @@ export function startQuotaSnapshotSync(
     if (timer == null) timer = setTimeout(() => flush(save), 1_000);
   };
   loaded = false;
+  captured = new Set();
   startedAt = Date.now();
   const stops = [subscribeRateLimits(schedule),
     subscribeHarnessUsage(() => {
@@ -153,12 +168,10 @@ export function startQuotaSnapshotSync(
     .then((text) => {
       const old = parseQuotaSnapshot(text);
       if (old) {
-        carried = Object.fromEntries(
-          Object.entries(old.pools).map(([harness, list]) => [
-            harness,
-            list.map((pool) => ({ ...pool, updatedAt: pool.updatedAt ?? old.savedAt })),
-          ]),
-        );
+        for (const [harness, list] of Object.entries(old.pools)) {
+          if (captured.has(harness)) continue;
+          carried[harness] = list.map((pool) => ({ ...pool, updatedAt: pool.updatedAt ?? old.savedAt }));
+        }
       }
     })
     .catch(() => undefined)
@@ -184,6 +197,7 @@ export function resetQuotaSnapshotSync() {
   saving = false;
   dirty = false;
   carried = {};
+  captured = new Set();
   startedAt = 0;
   loaded = true;
 }

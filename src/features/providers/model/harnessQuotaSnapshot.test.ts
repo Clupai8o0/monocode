@@ -105,4 +105,17 @@ describe("slot 11c: snapshot hardening", () => {
     );
     expect(snapshotQuotaUntil(fresh, "codex", undefined, NOW)).toBeNull();
   });
+
+  it("expires a Panoptic reading by the Panoptic table's own age", () => {
+    const old = NOW - 61 * 60_000;
+    const snapshot = parseQuotaSnapshot(
+      JSON.stringify({
+        v: 1, savedAt: NOW, pools: {},
+        until: { codex: null }, untilAt: { codex: NOW },
+        panopticUntil: { codex: null }, panopticUntilAt: { codex: old },
+      }),
+    );
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic/app")).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBeNull();
+  });
 });

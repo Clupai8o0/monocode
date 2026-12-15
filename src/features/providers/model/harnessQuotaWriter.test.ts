@@ -168,4 +168,82 @@ describe("slot 11c: quota writer readings", () => {
     stop();
     expect(JSON.parse(saved[0]).pools.grok[0].usedPercent).toBe(10);
   });
+
+  it("never lets the loaded snapshot overwrite a reading captured this session", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(8_000_000);
+    const usage = await import("./harnessUsage");
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    let fail = false;
+    usage.setHarnessUsageFetchers({
+      grok: async () => {
+        if (fail) throw new Error("down");
+        return '{"used":1,"limit":10}';
+      },
+      antigravity: async () => "",
+      opencode: async () => "",
+    });
+    const saved: string[] = [];
+    let release: (text: string | null) => void = () => undefined;
+    const stop = startQuotaSnapshotSync(
+      async (text) => void saved.push(text),
+      () => new Promise<string | null>((resolve) => (release = resolve)),
+    );
+    await usage.loadHarnessUsage("grok", true);
+    fail = true;
+    await usage.loadHarnessUsage("grok", true);
+    release(
+      JSON.stringify({
+        v: 1, savedAt: 8_000_000 - 1000, until: {},
+        pools: { grok: [{ group: "Plan", usedPercent: 100, resetsAt: null, updatedAt: 8_000_000 - 1000 }] },
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(1_500);
+    stop();
+    expect(JSON.parse(saved[0]).pools.grok[0].usedPercent).toBe(10);
+  });
+
+  describe("freshness follows the oldest eligible account per table", () => {
+    const exhausted = (updatedAt: number) => ({
+      provider: "codex" as const,
+      session: { usedPercent: 100, windowMinutes: 300, resetsAt: null },
+      weekly: null,
+      monthly: null,
+      resetCredits: null,
+      updatedAt,
+      error: null,
+      status: "ok" as const,
+    });
+
+    it("one account's refresh does not keep another's old reading valid", async () => {
+      vi.resetModules();
+      vi.useFakeTimers();
+      vi.setSystemTime(9_000_000);
+      const { buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+      const cache = await import("./rateLimitsCache");
+      const accounts = await import("./providerAccounts");
+      accounts.saveProviderAccount({ id: "work", provider: "codex", label: "Work" });
+      cache.setCachedRateLimits("codex", "default", exhausted(9_000_000 - 70 * 60_000));
+      cache.setCachedRateLimits("codex", "work", exhausted(9_000_000));
+      expect(buildQuotaSnapshot().untilAt?.codex).toBe(9_000_000 - 70 * 60_000);
+      localStorage.clear();
+    });
+
+    it("the Panoptic-only seat's refresh does not freshen the normal table", async () => {
+      vi.resetModules();
+      vi.useFakeTimers();
+      vi.setSystemTime(9_500_000);
+      const { buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+      const cache = await import("./rateLimitsCache");
+      const accounts = await import("./providerAccounts");
+      accounts.saveProviderAccount({ id: "meter-codex3", provider: "codex", label: "codex-3" });
+      cache.setCachedRateLimits("codex", "default", exhausted(9_500_000 - 70 * 60_000));
+      cache.setCachedRateLimits("codex", "meter-codex3", exhausted(9_500_000));
+      const snapshot = buildQuotaSnapshot();
+      expect(snapshot.untilAt?.codex).toBe(9_500_000 - 70 * 60_000);
+      expect(snapshot.panopticUntilAt?.codex).toBe(9_500_000 - 70 * 60_000);
+      localStorage.clear();
+    });
+  });
 });

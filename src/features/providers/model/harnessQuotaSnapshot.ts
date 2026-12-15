@@ -26,6 +26,8 @@ export type HarnessQuotaSnapshot = {
   panopticUntil?: Record<string, number | null>;
   /** When each `until` reading was last refreshed; older than an hour says nothing. */
   untilAt?: Record<string, number>;
+  /** The same for `panopticUntil`. */
+  panopticUntilAt?: Record<string, number>;
 };
 
 /** True when `cwd` is inside a Panoptic folder; the same rule as autoAccount's panopticFolder. */
@@ -122,6 +124,9 @@ export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuot
       savedAt: value.savedAt,
       until: value.until && typeof value.until === "object" ? value.until : {},
       pools: cleanPools(value.pools),
+      ...(value.panopticUntilAt && typeof value.panopticUntilAt === "object"
+        ? { panopticUntilAt: value.panopticUntilAt }
+        : {}),
       ...(value.untilAt && typeof value.untilAt === "object" ? { untilAt: value.untilAt } : {}),
       ...(value.panopticUntil && typeof value.panopticUntil === "object"
         ? { panopticUntil: value.panopticUntil }
@@ -146,9 +151,10 @@ export function snapshotQuotaUntil(
     (pool) => now - (pool.updatedAt ?? snapshot.savedAt) <= QUOTA_SNAPSHOT_MAX_AGE_MS,
   );
   if (pools?.length) return poolsQuotaUntil(harness, pools, now, model);
-  const table = inPanopticFolder(cwd) && snapshot.panopticUntil ? snapshot.panopticUntil : snapshot.until;
+  const panoptic = inPanopticFolder(cwd) && !!snapshot.panopticUntil;
+  const table = panoptic ? snapshot.panopticUntil! : snapshot.until;
   if (!(harness in table)) return undefined;
-  const at = snapshot.untilAt?.[harness];
+  const at = (panoptic ? snapshot.panopticUntilAt : snapshot.untilAt)?.[harness];
   if (typeof at === "number" && now - at > QUOTA_SNAPSHOT_MAX_AGE_MS) return undefined;
   const until = table[harness];
   if (until != null && until <= now) return undefined;
