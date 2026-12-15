@@ -30,12 +30,13 @@ struct EngineRpc {
 
 impl Rpc for EngineRpc {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, CliError> {
-        match remote::rpc_status(
+        match remote::rpc_status_capped(
             &self.endpoint,
             &self.token,
             Some(&self.environment_id),
             method,
             params,
+            remote::LOCAL_MAX_RESPONSE_BYTES,
         ) {
             Ok(value) => Ok(value),
             Err(failure) => {

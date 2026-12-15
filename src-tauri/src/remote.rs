@@ -159,6 +159,7 @@ pub(crate) fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), Strin
 /// (`host/sync-transfer.ts`), so it bounds memory without limiting transcripts.
 const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
+#[derive(Debug)]
 pub(crate) struct RpcFailure {
     pub(crate) status: Option<u16>,
     pub(crate) unreachable: bool,
@@ -171,6 +172,21 @@ pub(crate) fn rpc_status(
     environment_id: Option<&str>,
     method: &str,
     params: Value,
+) -> Result<Value, RpcFailure> {
+    rpc_status_capped(endpoint, token, environment_id, method, params, MAX_RESPONSE_BYTES)
+}
+
+/// The CLI talks to its own local engine and reads whole transcripts, which
+/// can pass the remote-machine cap. This bounds memory without cutting them.
+pub(crate) const LOCAL_MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
+
+pub(crate) fn rpc_status_capped(
+    endpoint: &str,
+    token: &str,
+    environment_id: Option<&str>,
+    method: &str,
+    params: Value,
+    max_bytes: u64,
 ) -> Result<Value, RpcFailure> {
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
@@ -206,14 +222,14 @@ pub(crate) fn rpc_status(
     let mut bytes = Vec::new();
     response
         .into_reader()
-        .take(MAX_RESPONSE_BYTES + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| RpcFailure {
             status: Some(status),
             unreachable: false,
             message: e.to_string(),
         })?;
-    if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+    if bytes.len() as u64 > max_bytes {
         return Err(RpcFailure {
             status: Some(status),
             unreachable: false,
@@ -741,6 +757,26 @@ pub fn remote_ssh_cancel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_response_cap_is_a_parameter() {
+        use std::io::{Read, Write};
+        let serve = |body: String| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buffer = [0u8; 4096];
+                let _ = stream.read(&mut buffer);
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+            url
+        };
+        let body = json!({ "result": { "pad": "x".repeat(2000) } }).to_string();
+        let small = rpc_status_capped(&serve(body.clone()), "t", None, "m", json!({}), 1000);
+        assert!(small.unwrap_err().message.contains("too large"));
+        let big = rpc_status_capped(&serve(body), "t", None, "m", json!({}), 10_000).unwrap();
+        assert_eq!(big["pad"].as_str().unwrap().len(), 2000);
+    }
     #[test]
     fn two_writers_do_not_lose_each_others_machines() {
         let dir = std::env::temp_dir().join(format!("mc-store-{}", uuid::Uuid::new_v4()));
