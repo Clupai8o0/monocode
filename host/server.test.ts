@@ -432,12 +432,23 @@ describe("remote host API", () => {
     expect(again.value.result.models.codex).toEqual([{ id: "codex:one", name: "One" }]);
     expect(modelProbe).toHaveBeenCalledTimes(base + 1);
     // An old entry is still served at once; the probe runs behind it.
-    s.engine.store.db.prepare("UPDATE metadata SET value=? WHERE key='modelcache:codex'")
+    s.engine.store.db.prepare("UPDATE metadata SET value=? WHERE key LIKE 'modelcache:codex:%'")
       .run(JSON.stringify({ at: 1, models: [{ id: "codex:old", name: "Old" }] }));
     modelProbe.mockResolvedValueOnce([{ id: "codex:new", name: "New" }]);
     const stale = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
     expect(stale.value.result.models.codex).toEqual([{ id: "codex:old", name: "Old" }]);
     await vi.waitFor(() => expect(modelProbe).toHaveBeenCalledTimes(base + 2));
+  });
+  it("keeps a stored model list per project folder", async () => {
+    const s = await setup();
+    const other = await s.engine.openProject(mkdtempSync(join(tmpdir(), "monocode-other-")));
+    const base = modelProbe.mock.calls.length;
+    modelProbe.mockResolvedValueOnce([{ id: "codex:a", name: "A" }]);
+    modelProbe.mockResolvedValueOnce([{ id: "codex:b", name: "B" }]);
+    await s.call("models.list", { projectId: s.project.id, harness: "codex" });
+    const second = await s.call("models.list", { projectId: other.id, harness: "codex" });
+    expect(second.value.result.models.codex).toEqual([{ id: "codex:b", name: "B" }]);
+    expect(modelProbe.mock.calls.length).toBe(base + 2);
   });
   it("looks up models once in the background when asked to prewarm", async () => {
     const before = modelProbe.mock.calls.length;

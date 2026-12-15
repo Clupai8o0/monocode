@@ -63,10 +63,25 @@ impl Rpc for FakeRpc {
         let Some((_, queue)) = replies.iter_mut().find(|(name, _)| name == method) else {
             return Err(CliError::failed(format!("Unsupported host method {method}")));
         };
-        if queue.len() > 1 {
+        let reply = if queue.len() > 1 {
             queue.pop_front().unwrap()
         } else {
             queue.front().cloned().unwrap()
+        };
+        // A test's snapshot names its own turn "@sent": the engine stores the
+        // send command's id as that user block's id.
+        let sent = self
+            .calls
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(name, params)| name == "commands.dispatch" && params["type"] == "send")
+            .and_then(|(_, params)| params["commandId"].as_str().map(str::to_string));
+        match (method, reply, sent) {
+            ("sessions.get", Ok(value), Some(id)) => {
+                Ok(serde_json::from_str(&value.to_string().replace("\"@sent\"", &format!("\"{id}\""))).unwrap())
+            }
+            (_, reply, _) => reply,
         }
     }
 }
@@ -185,7 +200,7 @@ fn first_turn_session(status: &str, revision: u64) -> Value {
     let mut value = host_session("s1", status, revision);
     let blocks = value["session"]["blocks"].as_array_mut().unwrap();
     blocks.drain(0..2);
-    blocks[0]["id"] = json!("c1");
+    blocks[0]["id"] = json!("@sent");
     value
 }
 
@@ -705,7 +720,7 @@ fn sessions_send_wait_binds_to_its_own_turn() {
     harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
     let mut later = turn_session(json!([
         { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
-        { "role": "user", "text": "ours" }, { "role": "assistant", "text": "our answer" },
+        { "id": "@sent", "role": "user", "text": "ours" }, { "role": "assistant", "text": "our answer" },
         { "role": "user", "text": "theirs" }, { "role": "assistant", "text": "their partial" }
     ]));
     later["status"] = json!("running");
@@ -716,20 +731,36 @@ fn sessions_send_wait_binds_to_its_own_turn() {
 }
 
 #[test]
+fn sessions_send_wait_ignores_a_turn_another_client_slipped_in_before_ours() {
+    let harness = Harness::new();
+    harness.on("sessions.get", turn_session(json!([
+        { "id": "u1", "role": "user", "text": "one" }, { "role": "assistant", "text": "old" }
+    ])));
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    harness.on("sessions.get", turn_session(json!([
+        { "id": "u1", "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
+        { "id": "u2", "role": "user", "text": "theirs" }, { "role": "assistant", "text": "their answer" },
+        { "id": "@sent", "role": "user", "text": "ours" }, { "role": "assistant", "text": "our answer" }
+    ])));
+    let outcome = harness.run(&["sessions", "send", "s1", "--prompt", "ours", "--wait"]).unwrap();
+    assert_eq!(outcome.value["reply"], "our answer");
+}
+
+#[test]
 fn sessions_send_wait_keeps_waiting_while_its_own_turn_runs() {
     let harness = Harness::new();
     harness.on("sessions.get", turn_session(json!([{ "role": "user", "text": "one" }, { "role": "assistant", "text": "old" }])));
     harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
     let mut running = turn_session(json!([
         { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
-        { "role": "user", "text": "ours" }
+        { "id": "@sent", "role": "user", "text": "ours" }
     ]));
     running["status"] = json!("running");
     harness.on("sessions.get", running);
     harness.on("sessions.watch", json!({ "bootId": "b", "listRevision": 1, "changed": [], "timedOut": false }));
     harness.on("sessions.get", turn_session(json!([
         { "role": "user", "text": "one" }, { "role": "assistant", "text": "old" },
-        { "role": "user", "text": "ours" }, { "role": "assistant", "text": "new" }
+        { "id": "@sent", "role": "user", "text": "ours" }, { "role": "assistant", "text": "new" }
     ])));
     let outcome = harness.run(&["sessions", "send", "s1", "--prompt", "ours", "--wait"]).unwrap();
     assert_eq!(outcome.value["reply"], "new");
@@ -742,7 +773,7 @@ fn wait_fails_a_cancelled_or_unrecorded_turn() {
     cancelled.on("sessions.get", turn_session(json!([])));
     cancelled.on("commands.dispatch", json!({ "sessionId": "s1" }));
     cancelled.on("sessions.get", turn_session(json!([
-        { "role": "user", "text": "go" },
+        { "id": "@sent", "role": "user", "text": "go" },
         { "role": "system", "text": "Stopped by you.", "notice": "interrupt" }
     ])));
     let error = cancelled.run(&["sessions", "send", "s1", "--prompt", "go", "--wait"]).unwrap_err();
@@ -881,7 +912,7 @@ fn wait_reports_a_failed_turn_instead_of_the_previous_reply() {
         turn_session(json!([
             { "role": "user", "text": "first" },
             { "role": "assistant", "text": "old answer" },
-            { "role": "user", "text": "second" },
+            { "id": "@sent", "role": "user", "text": "second" },
             { "role": "system", "text": "Provider exited", "notice": "error" }
         ])),
     );
@@ -933,7 +964,7 @@ fn wait_reports_a_turn_that_failed_after_a_partial_reply() {
     harness.on(
         "sessions.get",
         turn_session(json!([
-            { "role": "user", "text": "go" },
+            { "id": "@sent", "role": "user", "text": "go" },
             { "role": "assistant", "text": "half" },
             { "role": "system", "text": "Provider exited", "notice": "error" }
         ])),
@@ -949,7 +980,7 @@ fn a_status_note_does_not_fail_the_wait() {
     let harness = Harness::new();
     harness.on("sessions.get", turn_session(json!([])));
     harness.on("sessions.get", turn_session(json!([
-        { "role": "user", "text": "go" },
+        { "id": "@sent", "role": "user", "text": "go" },
         { "role": "system", "text": "Restored the conversation" },
         { "role": "assistant", "text": "done" }
     ])));

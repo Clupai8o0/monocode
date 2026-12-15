@@ -105,29 +105,14 @@ pub(crate) fn read(path: &Path) -> Result<Vec<StoredMachine>, String> {
 /// A cross-process lock for a read, merge, write of the store. The app and the
 /// `monocode` CLI both rewrite `remote-machines.json`, and the in-process
 /// mutex cannot see the other process. Hold it across the whole cycle.
-pub(crate) struct StoreFileLock(#[allow(dead_code)] Option<std::fs::File>);
+pub(crate) struct StoreFileLock(#[allow(dead_code)] crate::file_lock::FileLock);
 
 pub(crate) fn lock_store_file(path: &Path) -> StoreFileLock {
-    let Some(parent) = path.parent() else {
-        return StoreFileLock(None);
-    };
-    let _ = std::fs::create_dir_all(parent);
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(parent.join("remote-machines.lock"))
-        .ok();
-    #[cfg(unix)]
-    if let Some(file) = &file {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: flock on an fd we own; it blocks until the lock is free and
-        // is released when the file closes on drop.
-        unsafe {
-            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
-        }
-    }
-    StoreFileLock(file)
+    let lock_path = path
+        .parent()
+        .map(|parent| parent.join("remote-machines.lock"))
+        .unwrap_or_else(|| "remote-machines.lock".into());
+    StoreFileLock(crate::file_lock::FileLock::acquire(&lock_path))
 }
 
 pub(crate) fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {

@@ -396,44 +396,15 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u1
     Ok(outcome.port)
 }
 
-/// An exclusive `flock` on `<engine>/boot.lock`, shared by every process that
+/// An exclusive lock on `<engine>/boot.lock`, shared by every process that
 /// boots the engine (the app and the `monocode` CLI). Released on drop. If the
 /// lock file can't be opened the boot goes ahead unlocked, as before.
-struct BootLock(Option<std::fs::File>);
+struct BootLock(#[allow(dead_code)] crate::file_lock::FileLock);
 
 impl BootLock {
     fn acquire(data_dir: &std::path::Path) -> Self
     {
-        let _ = std::fs::create_dir_all(data_dir);
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(data_dir.join("boot.lock"))
-            .ok();
-        #[cfg(unix)]
-        if let Some(file) = &file {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: flock on an fd we own; it blocks until the lock is free.
-            unsafe {
-                libc::flock(file.as_raw_fd(), libc::LOCK_EX);
-            }
-        }
-        BootLock(file)
-    }
-}
-
-impl Drop for BootLock {
-    fn drop(&mut self)
-    {
-        #[cfg(unix)]
-        if let Some(file) = &self.0 {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: unlocking the fd we locked in acquire.
-            unsafe {
-                libc::flock(file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
+        BootLock(crate::file_lock::FileLock::acquire(&data_dir.join("boot.lock")))
     }
 }
 

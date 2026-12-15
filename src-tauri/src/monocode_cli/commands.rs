@@ -450,7 +450,7 @@ fn exec_sessions_start(
     });
     let mut status = "running".to_string();
     if wait {
-        let (final_status, reply) = wait_for_session(ctx, session_id, 0, timeout_secs)?;
+        let (final_status, reply) = wait_for_session(ctx, session_id, &send_id, timeout_secs)?;
         status = final_status;
         value["status"] = json!(status);
         if let Some(reply) = reply {
@@ -566,13 +566,13 @@ fn title_from_prompt(prompt: &str) -> String {
     }
 }
 
-/// Waits for the turn this command started: the `turn_index`-th user message
-/// (counting from zero). Another client's later turn never extends or
-/// replaces the outcome.
+/// Waits for the turn this command started: the one whose user message has the
+/// command's id. Another client's later turn never extends or replaces the
+/// outcome.
 fn wait_for_session(
     ctx: &mut Context,
     session_id: &str,
-    turn_index: usize,
+    command_id: &str,
     timeout_secs: u64,
 ) -> Result<(String, Option<String>), CliError> {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
@@ -581,7 +581,7 @@ fn wait_for_session(
     // differs from ours, so carry both forward or the loop spins.
     let mut list_revision: Option<Value> = None;
     let mut boot_id: Option<Value> = None;
-    while !turn_over(&snapshot, turn_index) {
+    while !turn_over(&snapshot, command_id) {
         if Instant::now() >= deadline {
             return Err(CliError::failed(format!(
                 "Session still running after {timeout_secs} s"
@@ -611,7 +611,7 @@ fn wait_for_session(
         boot_id = watched.get("bootId").cloned().or(boot_id);
         snapshot = fetch_session(ctx, session_id)?;
     }
-    let blocks = turn_blocks(&snapshot, turn_index);
+    let blocks = turn_blocks(&snapshot, command_id);
     let Some(blocks) = blocks else {
         return Err(CliError::failed(
             "The engine never recorded this turn; it may have failed to start",
@@ -620,7 +620,7 @@ fn wait_for_session(
     let reply = last_assistant_text(blocks);
     // A failed, cancelled or interrupted turn settles idle with a system note,
     // even after streaming part of a reply.
-    let ours_is_last = user_turn_count(&snapshot) == turn_index + 1;
+    let ours_is_last = is_last_turn(&snapshot, command_id);
     if let Some(message) = turn_failure_text(&snapshot, blocks, ours_is_last) {
         let partial = reply
             .map(|text| format!(" Partial reply: {text}"))
@@ -637,10 +637,10 @@ fn wait_for_session(
 
 /// Our turn has ended once the session stops running, or another client has
 /// already sent a later message. A turn the engine never recorded counts as
-/// over too, so the wait reports it instead of hanging.
-fn turn_over(snapshot: &Value, turn_index: usize) -> bool {
+/// over once the session is idle, so the wait reports it instead of hanging.
+fn turn_over(snapshot: &Value, command_id: &str) -> bool {
     let running = snapshot.get("status").and_then(Value::as_str) == Some("running");
-    !running || user_turn_count(snapshot) > turn_index + 1
+    !running || !is_last_turn(snapshot, command_id)
 }
 
 fn fetch_session(ctx: &mut Context, session_id: &str) -> Result<Value, CliError> {
@@ -721,8 +721,6 @@ fn exec_sessions_send(
             "Session is still running; use monocode sessions stop first",
         ));
     }
-    // Our turn is the next user message after the ones already there.
-    let turn_index = user_turn_count(&snapshot);
     let command_id = Uuid::new_v4().to_string();
     call_rpc(
         ctx,
@@ -737,7 +735,7 @@ fn exec_sessions_send(
     let mut value = json!({ "sessionId": session_id, "status": "running" });
     let mut final_status = "running".to_string();
     if wait {
-        let (st, reply) = wait_for_session(ctx, session_id, turn_index, timeout_secs)?;
+        let (st, reply) = wait_for_session(ctx, session_id, &command_id, timeout_secs)?;
         final_status = st;
         value["status"] = json!(final_status);
         if let Some(reply) = reply {
@@ -867,24 +865,32 @@ fn is_sent_user_block(block: &Value) -> bool {
         && block.get("draft").and_then(Value::as_bool) != Some(true)
 }
 
-fn user_turn_count(snapshot: &Value) -> usize {
-    session_blocks(snapshot)
+/// Index of the user message this command sent (the engine stores the
+/// command id as the block id).
+fn turn_start(blocks: &[Value], command_id: &str) -> Option<usize> {
+    blocks
         .iter()
-        .filter(|block| is_sent_user_block(block))
-        .count()
+        .position(|block| block.get("id").and_then(Value::as_str) == Some(command_id))
 }
 
-/// Blocks after the `turn_index`-th sent user message and before the next one,
-/// so another turn's reply is never passed off as this one's.
-fn turn_blocks(snapshot: &Value, turn_index: usize) -> Option<&[Value]> {
+/// True while no later message has been sent after ours.
+fn is_last_turn(snapshot: &Value, command_id: &str) -> bool {
     let blocks = session_blocks(snapshot);
-    let mut starts = blocks
+    match turn_start(blocks, command_id) {
+        Some(start) => !blocks[start + 1..].iter().any(is_sent_user_block),
+        None => true,
+    }
+}
+
+/// Blocks after our user message and before the next one, so another turn's
+/// reply is never passed off as this one's.
+fn turn_blocks<'a>(snapshot: &'a Value, command_id: &str) -> Option<&'a [Value]> {
+    let blocks = session_blocks(snapshot);
+    let start = turn_start(blocks, command_id)? + 1;
+    let end = blocks[start..]
         .iter()
-        .enumerate()
-        .filter(|(_, block)| is_sent_user_block(block))
-        .map(|(index, _)| index);
-    let start = starts.nth(turn_index)? + 1;
-    let end = starts.next().unwrap_or(blocks.len());
+        .position(is_sent_user_block)
+        .map_or(blocks.len(), |offset| start + offset);
     Some(&blocks[start..end])
 }
 

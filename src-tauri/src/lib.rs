@@ -4,6 +4,7 @@ mod account_identity;
 mod artifacts;
 mod automations;
 mod azure_devops;
+mod file_lock;
 mod background_work;
 mod chat_background;
 mod checkpoint;

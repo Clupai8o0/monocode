@@ -150,10 +150,13 @@ export function createHostServer(
     engine.store,
     (projectId, action) => engine.withIdleProject(projectId, action),
   );
-  const keepModels = (harness: RemoteProvider, discovered: unknown[]) => {
+  // A project's models can differ (project-local extensions), so the stored
+  // list is kept per folder as well as per harness.
+  const cacheKey = (harness: RemoteProvider, cwd: string) => `modelcache:${harness}:${cwd}`;
+  const keepModels = (harness: RemoteProvider, cwd: string, discovered: unknown[]) => {
     try {
       engine.store.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)")
-        .run(`modelcache:${harness}`, JSON.stringify({ at: Date.now(), models: discovered }));
+        .run(cacheKey(harness, cwd), JSON.stringify({ at: Date.now(), models: discovered }));
     } catch {
       // The list is only a head start; a store hiccup must not fail discovery.
     }
@@ -180,7 +183,7 @@ export function createHostServer(
               result.models[provider] = discovered;
               if (discovered.length) {
                 setHarnessModels(provider, discovered);
-                keepModels(provider, discovered);
+                keepModels(provider, cwd, discovered);
               }
             } catch (error) {
               result.errors[provider] =
@@ -215,14 +218,14 @@ export function createHostServer(
     const discovered = await discoverModels[harness](cwd);
     if (discovered.length) {
       setHarnessModels(harness, discovered);
-      keepModels(harness, discovered);
+      keepModels(harness, cwd, discovered);
     }
     return discovered;
   };
-  const storedModels = (harness: RemoteProvider) => {
+  const storedModels = (harness: RemoteProvider, cwd: string) => {
     try {
       const row = engine.store.db.prepare("SELECT value FROM metadata WHERE key=?")
-        .get(`modelcache:${harness}`);
+        .get(cacheKey(harness, cwd));
       const entry = row ? JSON.parse(String(row.value)) : undefined;
       return Array.isArray(entry?.models) && entry.models.length && typeof entry.at === "number"
         ? entry as { at: number; models: HostModelCatalog["models"][RemoteProvider] & unknown[] }
@@ -236,11 +239,12 @@ export function createHostServer(
       typeof projectId === "string"
         ? engine.store.project(projectId).cwd
         : homedir();
-    const stored = storedModels(harness);
+    const stored = storedModels(harness, cwd);
     if (stored) {
-      if (Date.now() - stored.at >= CATALOG_MAX_AGE_MS && !refreshing.has(harness)) {
-        refreshing.add(harness);
-        void discoverOne(cwd, harness).catch(() => {}).finally(() => refreshing.delete(harness));
+      const refreshKey = cacheKey(harness, cwd);
+      if (Date.now() - stored.at >= CATALOG_MAX_AGE_MS && !refreshing.has(refreshKey)) {
+        refreshing.add(refreshKey);
+        void discoverOne(cwd, harness).catch(() => {}).finally(() => refreshing.delete(refreshKey));
       }
       return { models: { [harness]: stored.models }, errors: {} } as HostModelCatalog;
     }
@@ -263,7 +267,14 @@ export function createHostServer(
   engine.control.catalog = () => models();
   // The headless engine has no window asking for models, so a first CLI start
   // would wait for discovery. Look once, in the background, as the app does.
-  if (options.prewarmModels) setTimeout(() => void models().catch(() => {}), 0).unref?.();
+  // Per project folder, for the first few, since a list is kept per folder.
+  if (options.prewarmModels) {
+    setTimeout(() => void (async () => {
+      for (const project of engine.store.projects().slice(0, 8)) {
+        await models(project.id).catch(() => {});
+      }
+    })(), 0).unref?.();
+  }
   return createServer(
     // requestTimeout bounds request input; keepAliveTimeout applies only after
     // a response. Neither should cut short an active 25-second watch response.
