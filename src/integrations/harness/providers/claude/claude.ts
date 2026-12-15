@@ -88,7 +88,7 @@ import {
   questionsFromUnknown,
   type UserQuestionReply,
 } from "../../../../features/sessions/model/userQuestion";
-import { sanitizeChecklistOp } from "../../../../features/checklist/model/sanitizeChecklistOp";
+import { sanitizeChecklistOp } from "../../../../features/checklist/model/checklist";
 import {
   initializeVerdict,
   remoteControlLink,

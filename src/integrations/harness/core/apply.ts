@@ -7,6 +7,7 @@ import type {
   TaskListItem,
   ToolPreview,
 } from "../../../features/sessions/model/session";
+import { applyChecklistOp, EMPTY_CHECKLIST } from "../../../features/checklist/model/checklist";
 import { mergeContextUsage } from "../../../features/sessions/model/contextUsage";
 import { displayPath } from "../../../shared/lib/paths";
 import {
@@ -240,7 +241,15 @@ export function applyHarnessEvent(
         },
       });
     case "checklist.op":
-      return session;
+      // Slot 13: the Claude side-checklist tool's steps, shown beside the chat.
+      return {
+        ...session,
+        checklist: applyChecklistOp(
+          session.checklist ?? EMPTY_CHECKLIST,
+          event.op,
+          "agent",
+        ),
+      };
     default:
       return session;
   }

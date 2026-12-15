@@ -1746,10 +1746,17 @@ describe("subagent steps", () => {
 });
 
 describe("applyHarnessEvent checklist.op", () => {
-  it("leaves the session unchanged", () => {
+  it("folds the side-checklist tool's steps onto the session", () => {
     const session = newSession("claude", "/repo");
-    const op = { action: "set", title: "Steps", items: ["one"] };
-    const next = applyHarnessEvent(session, { type: "checklist.op", op });
-    expect(next).toBe(session);
+    let next = applyHarnessEvent(session, {
+      type: "checklist.op",
+      op: { action: "set", title: "Steps", items: ["one", "two"] },
+    });
+    next = applyHarnessEvent(next, {
+      type: "checklist.op",
+      op: { action: "check", numbers: [2] },
+    });
+    expect(next.checklist?.title).toBe("Steps");
+    expect(next.checklist?.items.map((item) => item.done)).toEqual([false, true]);
   });
 });

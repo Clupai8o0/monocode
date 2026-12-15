@@ -1,0 +1,232 @@
+import { useSyncExternalStore } from "react";
+import { pathKey } from "../../../shared/lib/paths";
+import type { HarnessId } from "../../sessions/model/session";
+import type { ReadyItem, ReadyReason } from "./types";
+
+const STORAGE_KEY = "monocode.readyList.v1";
+const MAX_ITEMS = 200;
+
+const listeners = new Set<() => void>();
+let cache: ReadyItem[] | null = null;
+let snapshotVersion = 0;
+let filteredCache: {
+  key: string;
+  version: number;
+  items: ReadyItem[];
+} | null = null;
+
+function notify() {
+  cache = null;
+  snapshotVersion++;
+  filteredCache = null;
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function isReason(value: unknown): value is ReadyReason {
+  return value === "suggested" || value === "over-limit";
+}
+
+function parseItem(raw: unknown): ReadyItem | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const o = raw as Record<string, unknown>;
+  if (typeof o.id !== "string" || typeof o.project !== "string") {
+    return null;
+  }
+  if (typeof o.title !== "string" || typeof o.addedAt !== "number") {
+    return null;
+  }
+  if (!isReason(o.reason)) {
+    return null;
+  }
+  const launch = o.launch;
+  if (!launch || typeof launch !== "object" || Array.isArray(launch)) {
+    return null;
+  }
+  const l = launch as Record<string, unknown>;
+  if (
+    typeof l.prompt !== "string" ||
+    typeof l.cwd !== "string" ||
+    typeof l.harness !== "string" ||
+    typeof l.reveal !== "boolean"
+  ) {
+    return null;
+  }
+  const item: ReadyItem = {
+    id: o.id,
+    project: o.project,
+    title: o.title,
+    launch: {
+      prompt: l.prompt,
+      cwd: l.cwd,
+      harness: l.harness as HarnessId,
+      reveal: l.reveal,
+      ...(typeof l.model === "string" ? { model: l.model } : {}),
+      ...(l.draft === true ? { draft: true } : {}),
+    },
+    reason: o.reason,
+    addedAt: o.addedAt,
+  };
+  if (typeof o.from === "string" && o.from) {
+    item.from = o.from;
+  }
+  if (typeof o.startedAt === "number") {
+    item.startedAt = o.startedAt;
+  }
+  if (typeof o.sessionId === "string") {
+    item.sessionId = o.sessionId;
+  }
+  return item;
+}
+
+function readAll(): ReadyItem[] {
+  if (cache) {
+    return cache;
+  }
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) {
+      cache = [];
+      return cache;
+    }
+    cache = parsed
+      .map((row) => parseItem(row))
+      .filter((row): row is ReadyItem => row != null)
+      .sort((a, b) => a.addedAt - b.addedAt);
+  } catch {
+    cache = [];
+  }
+  return cache;
+}
+
+function writeAll(items: ReadyItem[]) {
+  const sorted = [...items].sort((a, b) => a.addedAt - b.addedAt);
+  cache = sorted;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(sorted));
+  } catch {
+    // Quota or private mode: memory cache still updates for this window.
+  }
+  notify();
+}
+
+function projectKey(project: string): string {
+  return pathKey(project);
+}
+
+function matchesProject(item: ReadyItem, project?: string): boolean {
+  if (project === undefined) {
+    return true;
+  }
+  return projectKey(item.project) === projectKey(project);
+}
+
+function evictOne(items: ReadyItem[]): ReadyItem[] {
+  const started = items
+    .filter((row) => row.startedAt != null)
+    .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+  if (started.length > 0) {
+    const drop = started[0].id;
+    return items.filter((row) => row.id !== drop);
+  }
+  return items.slice(1);
+}
+
+export function readyItems(project?: string): ReadyItem[] {
+  return readAll().filter((row) => matchesProject(row, project));
+}
+
+export function addReadyItem(item: ReadyItem): boolean {
+  const items = readAll();
+  if (items.some((row) => row.id === item.id)) {
+    return false;
+  }
+  let next = [...items, item];
+  while (next.length > MAX_ITEMS) {
+    next = evictOne(next);
+  }
+  writeAll(next);
+  return true;
+}
+
+export function markReadyStarted(id: string, sessionId: string, at: number): void {
+  const items = readAll();
+  const index = items.findIndex((row) => row.id === id);
+  if (index < 0) {
+    return;
+  }
+  const next = items.slice();
+  next[index] = { ...next[index], startedAt: at, sessionId };
+  writeAll(next);
+}
+
+export function removeReadyItem(id: string): void {
+  writeAll(readAll().filter((row) => row.id !== id));
+}
+
+export function clearStartedReady(project: string): void {
+  const key = projectKey(project);
+  writeAll(
+    readAll().filter(
+      (row) => projectKey(row.project) !== key || row.startedAt == null,
+    ),
+  );
+}
+
+export function subscribeReady(listener: () => void): () => void {
+  listeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== STORAGE_KEY && event.key !== null) {
+      return;
+    }
+    cache = null;
+    snapshotVersion++;
+    filteredCache = null;
+    listener();
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
+  };
+}
+
+function filteredSnapshot(project?: string, from?: string): ReadyItem[] {
+  const key = `${project ?? ""}\0${from ?? ""}`;
+  if (
+    filteredCache &&
+    filteredCache.key === key &&
+    filteredCache.version === snapshotVersion
+  ) {
+    return filteredCache.items;
+  }
+  let items = readAll().filter((row) => matchesProject(row, project));
+  if (from !== undefined) {
+    items = items.filter((row) => row.from === from);
+  }
+  filteredCache = { key, version: snapshotVersion, items };
+  return items;
+}
+
+export function useReadyItems(project?: string, from?: string): ReadyItem[] {
+  return useSyncExternalStore(
+    subscribeReady,
+    () => filteredSnapshot(project, from),
+    () => filteredSnapshot(project, from),
+  );
+}
+
+/** Tests: clear in-memory cache so the next read hits localStorage again. */
+export function __resetReadyCache(): void {
+  cache = null;
+  snapshotVersion++;
+  filteredCache = null;
+}

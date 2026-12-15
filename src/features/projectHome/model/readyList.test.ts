@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReadyItem } from "./types";
+import type { QuickLaunch } from "../../quick-composer/model/quickComposer";
+
+const STORAGE_KEY = "monocode.readyList.v1";
+
+function launch(overrides: Partial<QuickLaunch> = {}): QuickLaunch {
+  return {
+    prompt: "go",
+    cwd: "/repo",
+    harness: "claude",
+    reveal: true,
+    ...overrides,
+  };
+}
+
+function item(
+  partial: Partial<ReadyItem> & Pick<ReadyItem, "id" | "addedAt">,
+): ReadyItem {
+  return {
+    project: "/repo",
+    title: "Task",
+    launch: launch(),
+    reason: "suggested",
+    ...partial,
+  };
+}
+
+describe("readyList", () => {
+  const storage = new Map<string, string>();
+  const storageHandlers = new Set<(event: StorageEvent) => void>();
+
+  beforeEach(() => {
+    storage.clear();
+    storageHandlers.clear();
+    vi.stubGlobal("window", {
+      addEventListener: (type: string, handler: (event: StorageEvent) => void) => {
+        if (type === "storage") {
+          storageHandlers.add(handler);
+        }
+      },
+      removeEventListener: (type: string, handler: (event: StorageEvent) => void) => {
+        if (type === "storage") {
+          storageHandlers.delete(handler);
+        }
+      },
+      dispatchEvent: (event: StorageEvent) => {
+        for (const handler of storageHandlers) {
+          handler(event);
+        }
+        return true;
+      },
+    });
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storage.set(key, value);
+      },
+      removeItem: (key: string) => {
+        storage.delete(key);
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.resetModules();
+    vi.unstubAllGlobals();
+  });
+
+  async function mod() {
+    return import("./readyList");
+  }
+
+  it("adds items and dedupes by id", async () => {
+    const { addReadyItem, readyItems } = await mod();
+    const one = item({ id: "ready-a-1", addedAt: 10 });
+    expect(addReadyItem(one)).toBe(true);
+    expect(addReadyItem({ ...one, title: "Changed" })).toBe(false);
+    expect(readyItems()).toHaveLength(1);
+    expect(readyItems()[0].title).toBe("Task");
+  });
+
+  it("filters by project with trailing-slash normalization", async () => {
+    const { addReadyItem, readyItems } = await mod();
+    addReadyItem(item({ id: "a", project: "/foo", addedAt: 1 }));
+    addReadyItem(item({ id: "b", project: "/bar/", addedAt: 2 }));
+    expect(readyItems("/foo/").map((row) => row.id)).toEqual(["a"]);
+    expect(readyItems("/bar").map((row) => row.id)).toEqual(["b"]);
+  });
+
+  it("filters by from in the hook snapshot", async () => {
+    const { addReadyItem, readyItems } = await mod();
+    addReadyItem(item({ id: "a", addedAt: 1, from: "sess-1" }));
+    addReadyItem(item({ id: "b", addedAt: 2, from: "sess-2" }));
+    expect(readyItems().filter((row) => row.from === "sess-1").map((row) => row.id)).toEqual([
+      "a",
+    ]);
+  });
+
+  it("marks started and clears started for a project", async () => {
+    const { addReadyItem, markReadyStarted, clearStartedReady, readyItems } = await mod();
+    addReadyItem(item({ id: "a", addedAt: 1 }));
+    addReadyItem(item({ id: "b", project: "/other", addedAt: 2 }));
+    markReadyStarted("a", "session-9", 100);
+    expect(readyItems()[0]).toMatchObject({
+      startedAt: 100,
+      sessionId: "session-9",
+    });
+    clearStartedReady("/repo");
+    expect(readyItems().map((row) => row.id)).toEqual(["b"]);
+  });
+
+  it("survives a fresh module read", async () => {
+    const first = await mod();
+    first.addReadyItem(item({ id: "persist", addedAt: 5 }));
+    vi.resetModules();
+    const second = await mod();
+    expect(second.readyItems().map((row) => row.id)).toEqual(["persist"]);
+  });
+
+  it("returns empty on corrupt JSON and drops invalid rows", async () => {
+    storage.set(STORAGE_KEY, "{nope");
+    const { readyItems } = await mod();
+    expect(readyItems()).toEqual([]);
+
+    storage.set(
+      STORAGE_KEY,
+      JSON.stringify([
+        item({ id: "good", addedAt: 1 }),
+        { id: 3, title: "bad" },
+        null,
+      ]),
+    );
+    vi.resetModules();
+    const { readyItems: again } = await mod();
+    expect(again().map((row) => row.id)).toEqual(["good"]);
+  });
+
+  it("caps at 200 items, dropping oldest started first", async () => {
+    const { addReadyItem, readyItems, markReadyStarted, __resetReadyCache } = await mod();
+    __resetReadyCache();
+    for (let i = 0; i < 200; i++) {
+      addReadyItem(item({ id: `id-${i}`, addedAt: i }));
+    }
+    markReadyStarted("id-0", "s", 1);
+    markReadyStarted("id-5", "s", 2);
+    addReadyItem(item({ id: "id-new", addedAt: 999 }));
+    const ids = new Set(readyItems().map((row) => row.id));
+    expect(ids.has("id-new")).toBe(true);
+    expect(ids.has("id-0")).toBe(false);
+    expect(readyItems()).toHaveLength(200);
+  });
+
+  it("notifies subscribers on change and on storage events", async () => {
+    const { addReadyItem, subscribeReady } = await mod();
+    let calls = 0;
+    const stop = subscribeReady(() => {
+      calls++;
+    });
+    addReadyItem(item({ id: "x", addedAt: 1 }));
+    expect(calls).toBe(1);
+    globalThis.window.dispatchEvent({
+      key: STORAGE_KEY,
+      newValue: "[]",
+    } as StorageEvent);
+    expect(calls).toBe(2);
+    stop();
+  });
+});
