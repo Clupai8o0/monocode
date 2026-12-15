@@ -625,7 +625,7 @@ fn wait_for_session(
         let partial = reply
             .map(|text| format!(" Partial reply: {text}"))
             .unwrap_or_default();
-        return Err(CliError::failed(format!("The turn did not finish: {message}.{partial}")));
+        return Err(CliError::failed(format!("The turn did not finish: {}.{partial}", message.trim_end_matches('.'))));
     }
     let status = if ours_is_last {
         snapshot.get("status").and_then(Value::as_str).unwrap_or("unknown")

@@ -7,7 +7,7 @@
 // Default bin: src-tauri/target/debug/monocode (build it with
 //   cargo build --manifest-path src-tauri/Cargo.toml --bin monocode).
 // Needs build/host/monocode-host.mjs (npm run host:build).
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -51,6 +51,7 @@ function check(name, ok, detail = "") {
   console.log(`${ok ? "ok  " : "FAIL"} ${name}${detail ? ` (${detail})` : ""}`);
   if (!ok) failures.push(name);
 }
+const waitedOut = (text) => { try { return JSON.parse(text.trim().split("\n").pop()); } catch { return {}; } };
 const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
 
 try {
@@ -118,6 +119,21 @@ try {
   const longId = long.json?.result?.sessionId;
   const stopped = cli(["sessions", "stop", longId ?? "missing", "--json"]);
   check("stop cancels a running turn", stopped.code === 0 && stopped.json?.result?.stopped === true, stopped.stdout.trim());
+
+  // A waiting start must fail, not pass, when the turn is cancelled under it.
+  const waiter = spawn(bin, ["sessions", "start", "--project", "demo", "--harness", "codex", "--prompt", "[[fake:long secs=30]] wait then stop", "--wait", "--timeout", "60", "--json"], { env });
+  let waiterOut = "";
+  waiter.stdout.on("data", (chunk) => { waiterOut += chunk; });
+  const waiterExit = new Promise((done) => waiter.on("close", done));
+  let waitedId;
+  for (let i = 0; i < 40 && !waitedId; i++) {
+    await new Promise((done) => setTimeout(done, 250));
+    const all = cli(["sessions", "list", "--json"]);
+    waitedId = all.json?.result?.find((row) => row.title?.startsWith("[[fake:long secs=30]] wait"))?.id;
+  }
+  cli(["sessions", "stop", waitedId ?? "missing", "--json"]);
+  const waitedCode = await waiterExit;
+  check("--wait on a cancelled turn exits non-zero", waitedCode !== 0 && waitedOut(waiterOut).ok === false, `${waitedCode} ${waiterOut.trim().slice(0, 200)}`);
 
   const ghost = cli(["projects", "show", "ghost", "--json"]);
   check("unknown project exits 3", ghost.code === 3 && ghost.json?.code === "not_found");
