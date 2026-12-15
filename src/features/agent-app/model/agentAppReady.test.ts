@@ -120,6 +120,14 @@ describe("slot 13: the 5th sessions.start in one turn", () => {
     expect(ready[0]).toMatchObject({ reason: "over-limit", from: "lead" });
   });
 
+  it("keeps the Mono as the completion recipient on the parked item", async () => {
+    const { source, host, ready } = fixture();
+    (host as { isMono: (id: string) => boolean }).isMono = (id) => id === "lead";
+    for (let n = 1; n <= STARTS_PER_TURN + 1; n++)
+      await handleAgentApp(source, `n${n}`, "sessions.start", { prompt: `Worker ${n}` }, host);
+    expect(ready[0]).toMatchObject({ reason: "over-limit", notifyMonoId: "lead" });
+  });
+
   it("does not use up a start when the launch fails, and never caps a caller with no turns", async () => {
     const { source, host, ready } = fixture();
     (host.start as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("boom"));

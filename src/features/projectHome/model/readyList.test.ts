@@ -97,8 +97,8 @@ describe("readyList", () => {
     ]);
   });
 
-  it("marks started and clears started for a project", async () => {
-    const { addReadyItem, markReadyStarted, clearStartedReady, readyItems } = await mod();
+  it("marks started and clears only started items by id", async () => {
+    const { addReadyItem, markReadyStarted, clearReadyItems, readyItems } = await mod();
     addReadyItem(item({ id: "a", addedAt: 1 }));
     addReadyItem(item({ id: "b", project: "/other", addedAt: 2 }));
     markReadyStarted("a", "session-9", 100);
@@ -106,8 +106,16 @@ describe("readyList", () => {
       startedAt: 100,
       sessionId: "session-9",
     });
-    clearStartedReady("/repo");
+    clearReadyItems(["a", "b"]);
     expect(readyItems().map((row) => row.id)).toEqual(["b"]);
+  });
+
+  it("keeps the completion recipient across a reload", async () => {
+    const first = await mod();
+    first.addReadyItem(item({ id: "n", addedAt: 1, notifyMonoId: "mono-1" }));
+    vi.resetModules();
+    const second = await mod();
+    expect(second.readyItems()[0].notifyMonoId).toBe("mono-1");
   });
 
   it("survives a fresh module read", async () => {

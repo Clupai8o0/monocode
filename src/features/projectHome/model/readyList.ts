@@ -75,6 +75,9 @@ function parseItem(raw: unknown): ReadyItem | null {
   if (typeof o.from === "string" && o.from) {
     item.from = o.from;
   }
+  if (typeof o.notifyMonoId === "string" && o.notifyMonoId) {
+    item.notifyMonoId = o.notifyMonoId;
+  }
   if (typeof o.startedAt === "number") {
     item.startedAt = o.startedAt;
   }
@@ -184,12 +187,11 @@ export function removeReadyItem(id: string): void {
   writeAll(readFresh().filter((row) => row.id !== id));
 }
 
-export function clearStartedReady(project: string): void {
-  const key = projectKey(project);
+/** Removes the listed items that have started; unstarted ones stay. */
+export function clearReadyItems(ids: readonly string[]): void {
+  const drop = new Set(ids);
   writeAll(
-    readFresh().filter(
-      (row) => projectKey(row.project) !== key || row.startedAt == null,
-    ),
+    readFresh().filter((row) => !drop.has(row.id) || row.startedAt == null),
   );
 }
 

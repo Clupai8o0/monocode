@@ -282,6 +282,7 @@ function readyItemFor(
   reason: ReadyItem["reason"],
   title: string | undefined,
   at: number,
+  notifyMonoId?: string,
 ): ReadyItem {
   const name =
     title ??
@@ -294,6 +295,7 @@ function readyItemFor(
     title: name.trim().slice(0, 200) || "Untitled",
     launch,
     from: source.id,
+    ...(notifyMonoId ? { notifyMonoId } : {}),
     reason,
     addedAt: at,
   };
@@ -1632,6 +1634,7 @@ export async function handleAgentApp(
             "over-limit",
             optionalString(input.title, "title", 200),
             (host.now?.() ?? new Date()).getTime(),
+            notifyMonoId,
           );
           const added = host.suggest!(item);
           turn.parked.set(requestId, item.id);

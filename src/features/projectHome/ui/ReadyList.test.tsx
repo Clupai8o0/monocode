@@ -10,14 +10,14 @@ vi.mock("../model/readyStart", () => ({
 }));
 
 vi.mock("../model/readyList", () => ({
-  clearStartedReady: vi.fn(),
+  clearReadyItems: vi.fn(),
 }));
 
 import { startReadyItems } from "../model/readyStart";
-import { clearStartedReady } from "../model/readyList";
+import { clearReadyItems } from "../model/readyList";
 
 const mockedStart = vi.mocked(startReadyItems);
-const mockedClear = vi.mocked(clearStartedReady);
+const mockedClear = vi.mocked(clearReadyItems);
 
 let container: HTMLDivElement;
 let root: Root;
@@ -121,7 +121,26 @@ describe("ReadyList", () => {
       (btn) => btn.textContent === "Clear started",
     )!;
     act(() => clear.click());
-    expect(mockedClear).toHaveBeenCalledWith("/proj");
+    expect(mockedClear).toHaveBeenCalledWith(["r-done"]);
+  });
+
+  it("clears the started items it shows, whichever projects they belong to", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({ id: "a", title: "A", project: "/one", startedAt: 5 }),
+            item({ id: "b", title: "B", project: "/two", startedAt: 6 }),
+            item({ id: "c", title: "C", project: "/two" }),
+          ]}
+        />,
+      );
+    });
+    const clear = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Clear started",
+    )!;
+    act(() => clear.click());
+    expect(mockedClear).toHaveBeenCalledWith(["a", "b"]);
   });
 
   it("shows inline failures from startReadyItems", async () => {

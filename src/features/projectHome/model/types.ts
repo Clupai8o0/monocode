@@ -36,6 +36,8 @@ export type ReadyItem = {
   launch: QuickLaunch;
   /** Session that suggested it. */
   from?: string;
+  /** Mono to tell when this finishes, when its start was parked from a Mono. */
+  notifyMonoId?: string;
   reason: ReadyReason;
   addedAt: number;
   /** Set once started; the item stays, ticked off. */

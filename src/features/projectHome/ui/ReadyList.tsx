@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useRef } from "react";
 import { Check } from "../../../shared/ui/icons";
-import { clearStartedReady } from "../model/readyList";
+import { clearReadyItems } from "../model/readyList";
 import { startReadyItems } from "../model/readyStart";
 import type { ReadyItem, ReadyReason } from "../model/types";
 
@@ -48,7 +48,6 @@ export function ReadyList({ items, onOpenSession }: Props) {
 
   const pickedItems = unstarted.filter((item) => picked.has(item.id));
   const anyStarted = started.length > 0;
-  const clearProject = items[0]?.project;
 
   const togglePicked = (id: string) => {
     setPicked((prev) => {
@@ -104,10 +103,10 @@ export function ReadyList({ items, onOpenSession }: Props) {
         />
       ))}
 
-      {anyStarted && clearProject ? (
+      {anyStarted ? (
         <button
           type="button"
-          onClick={() => clearStartedReady(clearProject)}
+          onClick={() => clearReadyItems(started.map((item) => item.id))}
           className="self-start rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/55 hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
         >
           Clear started

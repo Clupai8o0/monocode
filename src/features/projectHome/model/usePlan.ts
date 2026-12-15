@@ -38,23 +38,38 @@ export function usePlan(project: string): PlanState {
   const [state, setState] = useState<PlanState>({ status: "loading" });
   useEffect(() => {
     let live = true;
-    let unwatch: (() => void) | undefined;
-    let watched: string | undefined;
-    const read = () =>
-      void loadPlan(project).then((found) => {
-        if (!live) return;
-        setState(found ? { status: "ready", ...found } : { status: "none" });
-        // Follow the file that is now the plan (a fallback after a delete).
-        if (found && found.path !== watched) {
-          unwatch?.();
-          watched = found.path;
-          unwatch = watchFile(found.path, read);
+    let generation = 0;
+    const unwatchers = new Map<string, () => void>();
+    // Watch the plan file, and every candidate that would outrank it (all of
+    // them while no plan exists), so a new docs/plan.md is noticed.
+    const watchFor = (foundPath?: string) => {
+      const files = PLAN_FILES.map((file) => join(project, file));
+      const index = foundPath ? files.indexOf(foundPath) : -1;
+      const wanted = new Set(index >= 0 ? files.slice(0, index + 1) : files);
+      for (const [path, unwatch] of unwatchers) {
+        if (!wanted.has(path)) {
+          unwatch();
+          unwatchers.delete(path);
         }
+      }
+      for (const path of wanted) {
+        if (!unwatchers.has(path)) unwatchers.set(path, watchFile(path, read));
+      }
+    };
+    const read = () => {
+      const mine = ++generation;
+      void loadPlan(project).then((found) => {
+        // A newer refresh was started: its result is the one that counts.
+        if (!live || mine !== generation) return;
+        setState(found ? { status: "ready", ...found } : { status: "none" });
+        watchFor(found?.path);
       });
+    };
     read();
     return () => {
       live = false;
-      unwatch?.();
+      for (const unwatch of unwatchers.values()) unwatch();
+      unwatchers.clear();
     };
   }, [project]);
   return state;

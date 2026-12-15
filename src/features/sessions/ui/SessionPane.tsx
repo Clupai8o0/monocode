@@ -1339,6 +1339,13 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     />
                   ) : null}
                   {jobsStrip}
+                  {!session.inboxAsk && !remoteSession ? (
+                    <ReadyCard
+                      sessionId={session.id}
+                      project={session.cwd}
+                      onOpenProjectHome={() => openProjectHome(session.cwd)}
+                    />
+                  ) : null}
                   <MonoComposer
                     key={session.id}
                     sessionId={session.id}
@@ -1451,7 +1458,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
             onOpenDiff={onOpenDiff}
           />
         </div>
-        {!agent && !session.inboxAsk && onChecklistToggle ? (
+        {!session.inboxAsk && onChecklistToggle ? (
           <ChecklistPane
             checklist={session.checklist}
             onToggle={(index) => onChecklistToggle(session.id, index)}

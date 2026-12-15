@@ -10207,13 +10207,54 @@ function Workspace({
       const id = readySessionId(item);
       // Acceptance is idempotent per delivery ID, so a retry after a
       // rejected submission submits again instead of skipping.
-      await launchQuickSessionRef.current(
+      // A start a Mono parked reports back to it, as sessions.start would.
+      const monoId =
+        item.notifyMonoId && isMonoSession(item.notifyMonoId)
+          ? item.notifyMonoId
+          : undefined;
+      let onSettled:
+        | (((outcome: ControlOutcome) => void) & {
+            accept: () => void;
+            discard: () => void;
+          })
+        | undefined;
+      if (monoId) {
+        const settle = monoCompletionBatches.current!.watch(
+          { monoId, turn: turnGen.current.get(monoId) ?? 0 },
+          id,
+          id,
+          { awaitAcceptance: true },
+        );
+        onSettled = Object.assign(
+          (outcome: ControlOutcome) =>
+            settle(
+              monoSessionCompletionResult({
+                requestId: id,
+                sessionId: id,
+                project: item.launch.cwd,
+                prompt: item.launch.prompt,
+                outcome,
+                session: sessionsRef.current.find(
+                  (session) => session.id === id,
+                ),
+              }),
+            ),
+          { accept: settle.accept, discard: settle.discard },
+        );
+      }
+      try {
+        await launchQuickSessionRef.current(
           { ...item.launch, reveal: false },
           id,
           undefined,
-          undefined,
+          onSettled,
           true,
         );
+        onSettled?.accept();
+      } catch (error) {
+        onSettled?.discard();
+        throw error;
+      }
       markReadyStarted(item.id, id, Date.now());
       if (item.launch.sessionPatch?.startedBy)
         markLeadHandoffRef.current(item.launch.sessionPatch.startedBy);
