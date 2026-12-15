@@ -3088,10 +3088,18 @@ pub(crate) fn openrouter_api_key() -> Option<String> {
 }
 
 fn apply_opencode_env(cmd: &mut Command) {
-    if std::env::var_os("OPENROUTER_API_KEY").is_some_and(|value| !value.is_empty()) {
-        return;
-    }
-    if let Some(key) = openrouter_api_key() {
+    apply_opencode_key(cmd, std::env::var("OPENROUTER_API_KEY").ok(), || {
+        login_shell_env("OPENROUTER_API_KEY")
+    });
+}
+
+/// Always the shared resolver's answer, so a blank env key cannot reach OpenCode.
+fn apply_opencode_key(
+    cmd: &mut Command,
+    process_env: Option<String>,
+    login_shell: impl FnOnce() -> Option<String>,
+) {
+    if let Some(key) = resolve_openrouter_key(process_env, login_shell) {
         cmd.env("OPENROUTER_API_KEY", key);
     }
 }
@@ -3240,6 +3248,17 @@ fn command_basename(command: &str) -> &str {
 #[cfg(unix)]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn opencode_launch_replaces_a_blank_env_key_with_the_shell_key() {
+        let mut cmd = Command::new("opencode");
+        apply_opencode_key(&mut cmd, Some(" ".into()), || Some("good".into()));
+        let value = cmd
+            .get_envs()
+            .find(|(name, _)| *name == "OPENROUTER_API_KEY")
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
+        assert_eq!(value.as_deref(), Some("good"));
+    }
+
     #[test]
     fn openrouter_key_resolves_env_then_login_shell_for_meter_and_launch() {
         use super::resolve_openrouter_key as resolve;

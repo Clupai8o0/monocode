@@ -19,6 +19,10 @@ const PANOPTIC_CWD = "/panoptic";
 
 /** Readings from the last saved snapshot, kept until a fresh one replaces them. */
 let carried: Record<string, QuotaPool[]> = {};
+/** When a rate-limit or Cursor cache last reported, for the whole-harness readings. */
+let wholeReadAt = 0;
+/** Nothing is written until the saved snapshot has been read (or failed to). */
+let loaded = true;
 const MAX_READING_AGE_MS = 60 * 60_000;
 
 export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
@@ -34,6 +38,7 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   for (const harness of POOL_HARNESSES) {
     const usage = getHarnessUsage(harness);
     if (usage.status === "ok") {
+      if (!usage.pools.length) delete carried[harness];
       if (usage.pools.length) {
         pools[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({
           group,
@@ -41,6 +46,7 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
           resetsAt,
           updatedAt: usage.updatedAt,
         }));
+        carried[harness] = pools[harness];
       }
       continue;
     }
@@ -48,7 +54,11 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
     const kept = (carried[harness] ?? []).filter((pool) => now - (pool.updatedAt ?? 0) <= MAX_READING_AGE_MS);
     if (kept.length) pools[harness] = kept;
   }
-  return { v: 1, savedAt: now, until, pools, panopticUntil };
+  const untilAt: Record<string, number> = {};
+  for (const harness of new Set([...Object.keys(until), ...Object.keys(panopticUntil)])) {
+    untilAt[harness] = wholeReadAt || now;
+  }
+  return { v: 1, savedAt: now, until, pools, panopticUntil, untilAt };
 }
 
 let lastBody = "";
@@ -60,12 +70,13 @@ let dirty = false;
 
 function flush(save: (text: string) => Promise<unknown>) {
   timer = null;
+  if (!loaded) return;
   if (saving) {
     dirty = true;
     return;
   }
   const snapshot = buildQuotaSnapshot();
-  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil });
+  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil, untilAt: snapshot.untilAt });
   if (body === lastBody && snapshot.savedAt - lastSavedAt < HEARTBEAT_MS) return;
   // Remember the write only once it lands, so a failed save is retried.
   saving = true;
@@ -97,7 +108,13 @@ export function startQuotaSnapshotSync(
   const schedule = () => {
     if (timer == null) timer = setTimeout(() => flush(save), 1_000);
   };
-  const stops = [subscribeRateLimits(schedule), subscribeHarnessUsage(schedule), subscribeCursorUsage(schedule)];
+  const noteWhole = () => {
+    wholeReadAt = Date.now();
+    schedule();
+  };
+  loaded = false;
+  wholeReadAt = Date.now();
+  const stops = [subscribeRateLimits(noteWhole), subscribeHarnessUsage(schedule), subscribeCursorUsage(noteWhole)];
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
@@ -113,6 +130,7 @@ export function startQuotaSnapshotSync(
     })
     .catch(() => undefined)
     .finally(() => {
+      loaded = true;
       if (!stopped) schedule();
     });
   // Heartbeat: the engine drops a snapshot older than an hour.
@@ -133,4 +151,6 @@ export function resetQuotaSnapshotSync() {
   saving = false;
   dirty = false;
   carried = {};
+  wholeReadAt = 0;
+  loaded = true;
 }

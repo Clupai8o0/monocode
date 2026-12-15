@@ -93,4 +93,16 @@ describe("slot 11c: snapshot hardening", () => {
     );
     expect(snapshotQuotaUntil(snapshot, "grok", undefined, NOW)).toBeUndefined();
   });
+
+  it("expires a whole-harness reading by its own age", () => {
+    const old = NOW - 61 * 60_000;
+    const snapshot = parseQuotaSnapshot(
+      JSON.stringify({ v: 1, savedAt: NOW, until: { codex: null }, untilAt: { codex: old }, pools: {} }),
+    );
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW)).toBeUndefined();
+    const fresh = parseQuotaSnapshot(
+      JSON.stringify({ v: 1, savedAt: NOW, until: { codex: null }, untilAt: { codex: NOW - 1000 }, pools: {} }),
+    );
+    expect(snapshotQuotaUntil(fresh, "codex", undefined, NOW)).toBeNull();
+  });
 });

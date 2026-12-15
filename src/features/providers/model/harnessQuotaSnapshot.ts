@@ -24,6 +24,8 @@ export type HarnessQuotaSnapshot = {
   pools: Record<string, QuotaPool[]>;
   /** The same as `until`, judged for a Panoptic folder (its meter-only Codex seat counts there). */
   panopticUntil?: Record<string, number | null>;
+  /** When each `until` reading was last refreshed; older than an hour says nothing. */
+  untilAt?: Record<string, number>;
 };
 
 /** True when `cwd` is inside a Panoptic folder; the same rule as autoAccount's panopticFolder. */
@@ -120,6 +122,7 @@ export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuot
       savedAt: value.savedAt,
       until: value.until && typeof value.until === "object" ? value.until : {},
       pools: cleanPools(value.pools),
+      ...(value.untilAt && typeof value.untilAt === "object" ? { untilAt: value.untilAt } : {}),
       ...(value.panopticUntil && typeof value.panopticUntil === "object"
         ? { panopticUntil: value.panopticUntil }
         : {}),
@@ -145,6 +148,8 @@ export function snapshotQuotaUntil(
   if (pools?.length) return poolsQuotaUntil(harness, pools, now, model);
   const table = inPanopticFolder(cwd) && snapshot.panopticUntil ? snapshot.panopticUntil : snapshot.until;
   if (!(harness in table)) return undefined;
+  const at = snapshot.untilAt?.[harness];
+  if (typeof at === "number" && now - at > QUOTA_SNAPSHOT_MAX_AGE_MS) return undefined;
   const until = table[harness];
   if (until != null && until <= now) return undefined;
   return until ?? null;
