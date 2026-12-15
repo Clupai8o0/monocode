@@ -49,9 +49,9 @@ interface PhoneModel
     fun refresh()
 
     /**
-     * The composer text per session, kept while the user moves around so nothing typed is lost. A message the host
-     * didn't take goes back into an empty draft, and its session id lands in [unsent] so an open chat can show it;
-     * the chat then calls [takeUnsent]. Both are cleared when the pairing changes.
+     * The composer text per session, kept while the user moves around so nothing typed is lost. Messages the host
+     * didn't take wait in [unsent] until their chat is on screen, which merges them into its composer with
+     * [takeUnsent]. Both are cleared when the pairing changes.
      */
     fun draft(sessionId: String): String
     fun saveDraft(sessionId: String, text: String)

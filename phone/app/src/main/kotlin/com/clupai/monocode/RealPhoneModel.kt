@@ -47,7 +47,20 @@ class RealPhoneModel(context: Context) : PhoneModel
      * changes lands in the old folder, never the new one. Loops capture the cache they started with.
      */
     private val cacheRoot = File(context.filesDir, "host-cache")
-    private var cache = DiskCache(File(cacheRoot, prefs.getString("cacheId", null) ?: NO_CACHE))
+    @Volatile private var cacheId = prefs.getString("cacheId", null) ?: NO_CACHE
+    @Volatile private var cache = DiskCache(File(cacheRoot, cacheId))
+    /**
+     * Every cache write and prune runs here, one at a time. A write whose cache is no longer current is dropped, and
+     * a folder only appears through a write, so a prune can never race a write or delete the current folder.
+     */
+    private val cacheThread = Dispatchers.IO.limitedParallelism(1)
+
+    /** Swaps to a cache folder; call on the main thread. Old loops' writes are dropped from then on. */
+    private fun useCache(id: String)
+    {
+        cacheId = id
+        cache = DiskCache(File(cacheRoot, id))
+    }
 
     private var client: HostClient? = null
     private var liveList: LiveSessionList? = null
@@ -78,9 +91,9 @@ class RealPhoneModel(context: Context) : PhoneModel
         if (saved != null) {
             if (prefs.getString("cacheId", null) == null) {
                 // Paired by an older build: give this pairing its own folder.
-                val cacheId = UUID.randomUUID().toString()
-                prefs.edit().putString("cacheId", cacheId).apply()
-                cache = DiskCache(File(cacheRoot, cacheId))
+                val id = UUID.randomUUID().toString()
+                prefs.edit().putString("cacheId", id).apply()
+                useCache(id)
             }
             pairing.value = saved
             client = HostClient(saved)
@@ -97,10 +110,12 @@ class RealPhoneModel(context: Context) : PhoneModel
     /** Deletes every cache folder (and any file from older builds) except the current pairing's. */
     private fun pruneCaches()
     {
-        val keep = prefs.getString("cacheId", null)
         scope.launch {
-            saveQuietly {
-                cacheRoot.listFiles()?.filter { it.name != keep }?.forEach { it.deleteRecursively() }
+            withContext(cacheThread) {
+                runCatching {
+                    val keep = cacheId
+                    cacheRoot.listFiles()?.filter { it.name != keep }?.forEach { it.deleteRecursively() }
+                }
             }
         }
     }
@@ -154,14 +169,14 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // Nothing from here on suspends, so no other attempt or navigation can slip in between stopping
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
-                val cacheId = UUID.randomUUID().toString()
-                cache = DiskCache(File(cacheRoot, cacheId))
+                val newCacheId = UUID.randomUUID().toString()
+                useCache(newCacheId)
                 unsent.value = emptyMap()
                 drafts.clear()
                 prefs.edit()
                     .putString("pairing", HostJson.encodeToString(Pairing.serializer(), candidate))
                     .putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described))
-                    .putString("cacheId", cacheId)
+                    .putString("cacheId", newCacheId)
                     .apply()
                 client = next
                 pairing.value = candidate
@@ -196,7 +211,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         unsent.value = emptyMap()
         drafts.clear()
         prefs.edit().clear().apply()
-        cache = DiskCache(File(cacheRoot, NO_CACHE))
+        useCache(NO_CACHE)
         pruneCaches()
         client = null
         pairing.value = null
@@ -271,13 +286,13 @@ class RealPhoneModel(context: Context) : PhoneModel
         command("Couldn't send", onFailed = { restoreUnsent(id, text) }) { it.send(id, text) }
     }
 
-    /** Put a refused message back in the draft, ahead of anything typed since, so no text is ever dropped. */
+    /** Keep a refused message until its chat merges it into the composer; several refusals pile up in order. */
     private fun restoreUnsent(sessionId: String, text: String)
     {
-        val typed = drafts[sessionId]
-        val merged = if (typed.isNullOrBlank()) text else "$text\n\n$typed"
-        drafts[sessionId] = merged
-        unsent.update { it + (sessionId to merged) }
+        unsent.update { pending ->
+            val earlier = pending[sessionId]
+            pending + (sessionId to if (earlier == null) text else "$earlier\n\n$text")
+        }
     }
 
     override fun draft(sessionId: String): String = drafts[sessionId].orEmpty()
@@ -354,10 +369,13 @@ class RealPhoneModel(context: Context) : PhoneModel
     }
 
     /** A full disk or a vanished folder must not crash the app; the cache is only a head start. */
-    private suspend fun saveQuietly(write: () -> Unit)
+    private suspend fun saveQuietly(store: DiskCache, write: (DiskCache) -> Unit)
     {
-        withContext(Dispatchers.IO) {
-            runCatching { write() }
+        withContext(cacheThread) {
+            // A loop from an earlier pairing may still hold its old cache; its late writes are dropped.
+            if (store === cache) {
+                runCatching { write(store) }
+            }
         }
     }
 
@@ -376,7 +394,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 }
                 projects.value = list
                 link.value = Link.Online
-                saveQuietly { store.putProjects(list) }
+                saveQuietly(store) { it.putProjects(list) }
             } catch (error: HostError) {
                 if (!isActive || client !== current || screen.value != Screen.Projects) {
                     return@launch
@@ -408,7 +426,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                     launch { live.state.collect { sessions.value = it } }
                     launch {
                         live.state.filterNotNull().debounce(500).collect {
-                            saveQuietly { store.putSessions(now.project.id, it) }
+                            saveQuietly(store) { disk -> disk.putSessions(now.project.id, it) }
                         }
                     }
                 }
@@ -422,7 +440,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                     launch { live.state.collect { session.value = it } }
                     launch {
                         live.state.filterNotNull().debounce(1_000).collect {
-                            saveQuietly { store.putSession(it) }
+                            saveQuietly(store) { disk -> disk.putSession(it) }
                         }
                     }
                 }

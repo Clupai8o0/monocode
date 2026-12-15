@@ -100,13 +100,13 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
     // Captured per composition: taps act on the run that was on screen.
     val shownRunId = session?.runId
 
-    // A message the host didn't take comes back: the model already merged it into the saved draft (ahead of anything
-    // typed since), so show that draft and consume the signal, or a reopened chat would restore it again later.
+    // A message the host didn't take comes back ahead of whatever is in the composer now; taking it and saving the
+    // merged draft happen together on the main thread, so nothing typed in between is lost.
     val failedText = unsent[screen.sessionId]
     LaunchedEffect(screen.sessionId, failedText) {
-        if (failedText != null && model.takeUnsent(screen.sessionId) != null) {
-            draftText = model.draft(screen.sessionId)
-        }
+        val text = failedText?.let { model.takeUnsent(screen.sessionId) } ?: return@LaunchedEffect
+        draftText = if (draftText.isBlank()) text else "$text\n\n$draftText"
+        model.saveDraft(screen.sessionId, draftText)
     }
 
     val listState = rememberLazyListState()
