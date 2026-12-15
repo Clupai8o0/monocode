@@ -190,10 +190,9 @@ fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEn
     let remote = app.state::<RemoteConnections>();
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let ops = SystemEngineOps;
-    let booted = {
-        let _boot = BootLock::acquire(&paths.data_dir);
+    let booted = BootLock::acquire(&paths.data_dir).and_then(|_boot| {
         boot_or_reuse(&ops, &paths, &remote.store, env_node.as_deref(), force_restart)
-    };
+    });
     match booted {
         Ok(outcome) => {
             *host.last_node.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -391,7 +390,7 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u1
     let store = Mutex::new(());
     // Two cold CLI calls (or a CLI call and the app) must not both boot: the
     // second would stop the engine the first just started.
-    let _boot = BootLock::acquire(&paths.data_dir);
+    let _boot = BootLock::acquire(&paths.data_dir)?;
     let outcome = boot_or_reuse(&SystemEngineOps, &paths, &store, env_node.as_deref(), false)?;
     Ok(outcome.port)
 }
@@ -402,9 +401,9 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u1
 struct BootLock(#[allow(dead_code)] crate::file_lock::FileLock);
 
 impl BootLock {
-    fn acquire(data_dir: &std::path::Path) -> Self
+    fn acquire(data_dir: &std::path::Path) -> Result<Self, String>
     {
-        BootLock(crate::file_lock::FileLock::acquire(&data_dir.join("boot.lock")))
+        crate::file_lock::FileLock::acquire(&data_dir.join("boot.lock")).map(BootLock)
     }
 }
 

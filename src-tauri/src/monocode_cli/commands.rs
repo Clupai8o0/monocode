@@ -24,6 +24,17 @@ pub struct Outcome {
     pub text: String,
 }
 
+/// `HOME`, or `USERPROFILE` where Windows has no `HOME`.
+pub(crate) fn home_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+) -> PathBuf {
+    home.filter(|value| !value.is_empty())
+        .or(userprofile.filter(|value| !value.is_empty()))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub struct Context {
     connect: Box<dyn FnMut() -> Result<Box<dyn Rpc>, CliError>>,
     stdin: Box<dyn FnMut() -> Result<String, CliError>>,
@@ -55,9 +66,7 @@ impl Context {
         Self {
             connect: super::engine::connect(human.clone()),
             stdin: Box::new(read_stdin),
-            home: std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(".")),
+            home: home_from(std::env::var_os("HOME"), std::env::var_os("USERPROFILE")),
             cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             rpc: None,
             human_stderr: human,

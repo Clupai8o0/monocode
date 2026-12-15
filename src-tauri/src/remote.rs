@@ -107,12 +107,12 @@ pub(crate) fn read(path: &Path) -> Result<Vec<StoredMachine>, String> {
 /// mutex cannot see the other process. Hold it across the whole cycle.
 pub(crate) struct StoreFileLock(#[allow(dead_code)] crate::file_lock::FileLock);
 
-pub(crate) fn lock_store_file(path: &Path) -> StoreFileLock {
+pub(crate) fn lock_store_file(path: &Path) -> Result<StoreFileLock, String> {
     let lock_path = path
         .parent()
         .map(|parent| parent.join("remote-machines.lock"))
         .unwrap_or_else(|| "remote-machines.lock".into());
-    StoreFileLock(crate::file_lock::FileLock::acquire(&lock_path))
+    crate::file_lock::FileLock::acquire(&lock_path).map(StoreFileLock)
 }
 
 pub(crate) fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), String> {
@@ -337,7 +337,7 @@ pub fn remote_connect(
         .lock()
         .map_err(|_| "Connection store is locked")?;
     let path = store_path(&app)?;
-    let _file_lock = lock_store_file(&path);
+    let _file_lock = lock_store_file(&path)?;
     let mut machines = read(&path)?;
     let existing = machines.iter().find(|m| m.environment_id == environment_id);
     let id = existing
@@ -368,7 +368,7 @@ pub fn remote_disconnect(
         .lock()
         .map_err(|_| "Connection store is locked")?;
     let path = store_path(&app)?;
-    let _file_lock = lock_store_file(&path);
+    let _file_lock = lock_store_file(&path)?;
     let mut machines = read(&path)?;
     machines.retain(|m| m.id != machine_id);
     write(&path, &machines)?;
@@ -644,7 +644,7 @@ fn start_ssh_job(
                 .lock()
                 .map_err(|_| "Connection store is locked")?;
             let path = store_path(&app)?;
-            let _file_lock = lock_store_file(&path);
+            let _file_lock = lock_store_file(&path)?;
             let mut machines = read(&path)?;
             if let Some(old) = machines
                 .iter()
@@ -779,7 +779,7 @@ mod tests {
                 let path = path.clone();
                 std::thread::spawn(move || {
                     for n in 0..25 {
-                        let _lock = lock_store_file(&path);
+                        let _lock = lock_store_file(&path).unwrap();
                         let mut machines = read(&path).unwrap();
                         machines.push(make(format!("w{worker}-{n}")));
                         write(&path, &machines).unwrap();

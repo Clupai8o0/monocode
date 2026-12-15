@@ -210,9 +210,10 @@ export function createHostServer(
     }
     return catalog;
   };
-  // One harness only (the `monocode` CLI picking a default model): reuse a
-  // fresh full catalog, else the last list kept in the store (shown at once,
-  // refreshed in the background when old), else probe just that provider.
+  // One harness only (the `monocode` CLI picking a default model): the last
+  // list kept in the store (shown at once, refreshed in the background when
+  // old), else probe just that provider. It never waits on a full discovery,
+  // which could be slowed by an unrelated provider.
   const refreshing = new Set<string>();
   const discoverOne = async (cwd: string, harness: RemoteProvider) => {
     const discovered = await discoverModels[harness](cwd);
@@ -247,13 +248,6 @@ export function createHostServer(
         void discoverOne(cwd, harness).catch(() => {}).finally(() => refreshing.delete(refreshKey));
       }
       return { models: { [harness]: stored.models }, errors: {} } as HostModelCatalog;
-    }
-    const cached = catalogs.get(cwd);
-    if (cached && Date.now() - cached.probed < CATALOG_MAX_AGE_MS) {
-      const full = await cached.catalog;
-      if (full.models[harness]) {
-        return { models: { [harness]: full.models[harness] }, errors: {} } as HostModelCatalog;
-      }
     }
     const result: HostModelCatalog = { models: {}, errors: {} };
     try {

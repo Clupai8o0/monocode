@@ -988,3 +988,13 @@ fn a_status_note_does_not_fail_the_wait() {
     let outcome = harness.run(&["sessions", "send", "s1", "--prompt", "more", "--wait"]).unwrap();
     assert_eq!(outcome.value["reply"], "done");
 }
+
+#[test]
+fn the_home_folder_falls_back_to_userprofile_on_windows() {
+    use std::ffi::OsString;
+    let os = |text: &str| Some(OsString::from(text));
+    assert_eq!(commands::home_from(os("/home/a"), os("C:/Users/a")), PathBuf::from("/home/a"));
+    assert_eq!(commands::home_from(None, os("C:/Users/a")), PathBuf::from("C:/Users/a"));
+    assert_eq!(commands::home_from(os(""), os("C:/Users/a")), PathBuf::from("C:/Users/a"));
+    assert_eq!(commands::home_from(None, None), PathBuf::from("."));
+}

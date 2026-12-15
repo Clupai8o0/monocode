@@ -214,7 +214,7 @@ pub(super) fn upsert_local_engine_machine(
         .lock()
         .map_err(|_| "Connection store is locked".to_string())?;
     // The app writes this file too; re-read under the file lock before merging.
-    let _file_lock = remote::lock_store_file(store_file);
+    let _file_lock = remote::lock_store_file(store_file)?;
     let mut machines = remote::read(store_file)?;
     let next = StoredMachine {
         id: LOCAL_ENGINE_MACHINE_ID.to_string(),
