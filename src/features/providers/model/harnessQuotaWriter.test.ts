@@ -114,4 +114,58 @@ describe("slot 11c: quota writer readings", () => {
     stop();
     localStorage.clear();
   });
+
+  it("ages each whole harness by its own cache, not by other harnesses' refreshes", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(6_000_000);
+    const { buildQuotaSnapshot, startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { SMOKE_ACCOUNTS_KEY } = await import("./autoAccount");
+    const cursor = await import("./cursorUsage");
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({ "codex:default": { headroom: 0 } }));
+    const stop = startQuotaSnapshotSync(async () => undefined, async () => null);
+    await vi.advanceTimersByTimeAsync(1_500);
+    vi.setSystemTime(6_000_000 + 50 * 60_000);
+    localStorage.setItem(
+      "monocode.smoke.cursorUsage",
+      '{"planUsage":{"autoPercentUsed":100},"billingCycleEnd":1800000100000}',
+    );
+    await cursor.loadCursorUsage();
+    vi.setSystemTime(6_000_000 + 70 * 60_000);
+    const snapshot = buildQuotaSnapshot();
+    expect(snapshot.untilAt?.codex).toBe(6_000_000);
+    expect(snapshot.untilAt?.cursor).toBe(6_000_000 + 50 * 60_000);
+    stop();
+    localStorage.clear();
+  });
+
+  it("keeps a good reading the moment it arrives, before the debounced write", async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.setSystemTime(7_000_000);
+    const usage = await import("./harnessUsage");
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    let fail = false;
+    usage.setHarnessUsageFetchers({
+      grok: async () => {
+        if (fail) throw new Error("down");
+        return '{"used":1,"limit":10}';
+      },
+      antigravity: async () => "",
+      opencode: async () => "",
+    });
+    const old = JSON.stringify({
+      v: 1, savedAt: 7_000_000 - 1000, until: {},
+      pools: { grok: [{ group: "Plan", usedPercent: 100, resetsAt: null, updatedAt: 7_000_000 - 1000 }] },
+    });
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => old);
+    await vi.advanceTimersByTimeAsync(0);
+    await usage.loadHarnessUsage("grok", true);
+    fail = true;
+    await usage.loadHarnessUsage("grok", true);
+    await vi.advanceTimersByTimeAsync(1_500);
+    stop();
+    expect(JSON.parse(saved[0]).pools.grok[0].usedPercent).toBe(10);
+  });
 });

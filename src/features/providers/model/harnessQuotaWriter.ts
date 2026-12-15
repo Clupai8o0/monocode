@@ -8,8 +8,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { harnessQuotaUntil } from "./autoAccount";
 import { getHarnessUsage, subscribeHarnessUsage, type UsageHarness } from "./harnessUsage";
 import { parseQuotaSnapshot, type HarnessQuotaSnapshot, type QuotaPool } from "./harnessQuotaSnapshot";
-import { subscribeRateLimits } from "./rateLimitsCache";
-import { subscribeCursorUsage } from "./cursorUsage";
+import { getAllRateLimits, subscribeRateLimits } from "./rateLimitsCache";
+import { getCursorUsage, subscribeCursorUsage } from "./cursorUsage";
 
 const WHOLE_HARNESSES = ["claude", "codex", "cursor"] as const;
 const POOL_HARNESSES: UsageHarness[] = ["antigravity", "grok", "opencode"];
@@ -19,8 +19,40 @@ const PANOPTIC_CWD = "/panoptic";
 
 /** Readings from the last saved snapshot, kept until a fresh one replaces them. */
 let carried: Record<string, QuotaPool[]> = {};
-/** When a rate-limit or Cursor cache last reported, for the whole-harness readings. */
-let wholeReadAt = 0;
+/** When the window started: the age of a whole-harness reading its cache gives no time for. */
+let startedAt = 0;
+
+/** When this harness's own cache last reported (never another harness's refresh). */
+function wholeReadingAt(harness: string): number {
+  let at = 0;
+  if (harness === "cursor") {
+    const usage = getCursorUsage();
+    if ("checkedAt" in usage) at = usage.checkedAt;
+  } else {
+    for (const limits of Object.values(getAllRateLimits())) {
+      if (limits.provider === harness && limits.updatedAt > at) at = limits.updatedAt;
+    }
+  }
+  return at || startedAt || Date.now();
+}
+
+/** Keep each pool harness's good reading as soon as it arrives. */
+function capturePools() {
+  for (const harness of POOL_HARNESSES) {
+    const usage = getHarnessUsage(harness);
+    if (usage.status !== "ok") continue;
+    if (!usage.pools.length) {
+      delete carried[harness];
+      continue;
+    }
+    carried[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({
+      group,
+      usedPercent,
+      resetsAt,
+      updatedAt: usage.updatedAt,
+    }));
+  }
+}
 /** Nothing is written until the saved snapshot has been read (or failed to). */
 let loaded = true;
 const MAX_READING_AGE_MS = 60 * 60_000;
@@ -56,7 +88,7 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   }
   const untilAt: Record<string, number> = {};
   for (const harness of new Set([...Object.keys(until), ...Object.keys(panopticUntil)])) {
-    untilAt[harness] = wholeReadAt || now;
+    untilAt[harness] = wholeReadingAt(harness);
   }
   return { v: 1, savedAt: now, until, pools, panopticUntil, untilAt };
 }
@@ -108,13 +140,14 @@ export function startQuotaSnapshotSync(
   const schedule = () => {
     if (timer == null) timer = setTimeout(() => flush(save), 1_000);
   };
-  const noteWhole = () => {
-    wholeReadAt = Date.now();
-    schedule();
-  };
   loaded = false;
-  wholeReadAt = Date.now();
-  const stops = [subscribeRateLimits(noteWhole), subscribeHarnessUsage(schedule), subscribeCursorUsage(noteWhole)];
+  startedAt = Date.now();
+  const stops = [subscribeRateLimits(schedule),
+    subscribeHarnessUsage(() => {
+      capturePools();
+      schedule();
+    }),
+    subscribeCursorUsage(schedule),];
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
@@ -151,6 +184,6 @@ export function resetQuotaSnapshotSync() {
   saving = false;
   dirty = false;
   carried = {};
-  wholeReadAt = 0;
+  startedAt = 0;
   loaded = true;
 }
