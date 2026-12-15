@@ -11,7 +11,6 @@ use crate::remote;
 
 #[derive(Debug, Deserialize)]
 struct HostRunning {
-    #[allow(dead_code)]
     pid: u32,
     port: u16,
 }
@@ -88,8 +87,13 @@ fn ensure_engine(human_stderr: &Cell<bool>) -> Result<(String, AppCredential), C
 fn try_fast_path(engine_dir: &Path) -> Option<(String, AppCredential)> {
     let running = read_json::<HostRunning>(&engine_dir.join("running.json"))?;
     let cred = read_credential(engine_dir)?;
+    // A stale running.json can name a port some other program now holds;
+    // only send the token when the recorded engine process is still alive.
+    if !pid_alive(running.pid) {
+        return None;
+    }
     let endpoint = format!("http://127.0.0.1:{}", running.port);
-    remote::rpc_status(
+    let described = remote::rpc_status(
         &endpoint,
         &cred.token,
         Some(&cred.environment_id),
@@ -97,7 +101,23 @@ fn try_fast_path(engine_dir: &Path) -> Option<(String, AppCredential)> {
         serde_json::json!({}),
     )
     .ok()?;
+    // An engine from an older build lacks the CLI's methods; booting
+    // replaces it with the current one.
+    let capabilities = described.get("capabilities").and_then(|c| c.as_array())?;
+    let has = |name: &str| capabilities.iter().any(|c| c.as_str() == Some(name));
+    if !has("settings") || !has("projects.origin") {
+        return None;
+    }
     Some((endpoint, cred))
+}
+
+fn pid_alive(pid: u32) -> bool
+{
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
 }
 
 fn read_credential(engine_dir: &Path) -> Option<AppCredential> {

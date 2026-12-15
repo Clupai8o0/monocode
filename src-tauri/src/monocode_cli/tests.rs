@@ -790,3 +790,53 @@ fn settings_set_expands_home_in_the_parent_and_refuses_relative_paths() {
     let error = harness.run(&["settings", "set", "projects.parent", "rel/dir"]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::Usage);
 }
+
+fn turn_session(blocks: Value) -> Value {
+    json!({ "revision": 9, "status": "idle", "session": { "id": "s1", "title": "t", "harness": "codex", "model": "m", "blocks": blocks } })
+}
+
+#[test]
+fn wait_reports_a_failed_turn_instead_of_the_previous_reply() {
+    let harness = Harness::new();
+    harness.on("projects.list", json!([{ "id": "p1", "name": "demo", "cwd": "/a" }]));
+    harness.on("settings.get", unset_settings());
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    harness.on("sessions.update", json!({}));
+    harness.on(
+        "sessions.get",
+        turn_session(json!([
+            { "role": "user", "text": "first" },
+            { "role": "assistant", "text": "old answer" },
+            { "role": "user", "text": "second" },
+            { "role": "system", "text": "Provider exited" }
+        ])),
+    );
+    let error = harness
+        .run(&["sessions", "start", "--project", "demo", "--prompt", "go", "--harness", "codex", "--model", "m", "--wait"])
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Failed);
+    assert!(error.message.contains("Provider exited"), "{}", error.message);
+}
+
+#[test]
+fn settings_get_one_key_prints_that_key() {
+    let harness = Harness::new();
+    harness.on("settings.get", json!({ "key": "sessions.mode", "value": "full-access" }));
+    let outcome = harness.run(&["settings", "get", "sessions.mode"]).unwrap();
+    assert_eq!(outcome.text, "sessions.mode = full-access");
+}
+
+#[test]
+fn a_leading_json_flag_is_a_cli_call() {
+    assert!(is_cli_invocation(Some("--json")));
+    assert!(!is_cli_invocation(Some("--flag")));
+    let invocation = parsed(&["--json", "projects", "list"]);
+    assert!(invocation.json);
+}
+
+#[test]
+fn project_names_count_characters_not_bytes() {
+    let name: String = "é".repeat(51);
+    assert!(super::commands::validate_project_name_for_tests(&name).is_ok());
+    assert!(super::commands::validate_project_name_for_tests(&"é".repeat(101)).is_err());
+}

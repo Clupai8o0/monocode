@@ -226,8 +226,13 @@ fn open_project(ctx: &mut Context, cwd: &Path) -> Result<Value, CliError> {
     )
 }
 
+#[cfg(test)]
+pub(crate) fn validate_project_name_for_tests(name: &str) -> Result<(), CliError> {
+    validate_project_name(name)
+}
+
 fn validate_project_name(name: &str) -> Result<(), CliError> {
-    if name.is_empty() || name.len() > 100 {
+    if name.is_empty() || name.chars().count() > 100 {
         return Err(CliError::usage("projects create: NAME must be 1-100 characters"));
     }
     if name == "." || name == ".." {
@@ -484,7 +489,11 @@ fn resolve_harness(
             return Ok(h.to_string());
         }
     }
-    let env = call_rpc(ctx, "environment.describe", json!({}))?;
+    let env = call_rpc(
+        ctx,
+        "environment.describe",
+        json!({ "supportedProviders": super::SUPPORTED_PROVIDERS }),
+    )?;
     let providers = env
         .get("providers")
         .and_then(Value::as_array)
@@ -609,6 +618,11 @@ fn wait_for_session(
             .to_string();
     }
     let reply = last_assistant_text(&snapshot);
+    if reply.is_none() {
+        if let Some(message) = last_turn_system_text(&snapshot) {
+            return Err(CliError::failed(format!("The turn ended without a reply: {message}")));
+        }
+    }
     Ok((status, reply))
 }
 
@@ -820,10 +834,38 @@ fn extract_messages(session: &Value, limit: usize) -> Vec<Value> {
     with_text
 }
 
+/// Blocks of the latest turn: everything after the last sent user message,
+/// so an earlier turn's reply is never passed off as this one's.
+fn last_turn_blocks(snapshot: &Value) -> &[Value] {
+    let blocks = snapshot
+        .get("session")
+        .and_then(|session| session.get("blocks"))
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let start = blocks
+        .iter()
+        .rposition(|block| {
+            block.get("role").and_then(Value::as_str) == Some("user")
+                && block.get("draft").and_then(Value::as_bool) != Some(true)
+        })
+        .map_or(0, |index| index + 1);
+    &blocks[start..]
+}
+
+/// The engine records a failed turn as a system block after the user message.
+fn last_turn_system_text(snapshot: &Value) -> Option<String> {
+    last_turn_blocks(snapshot)
+        .iter()
+        .rev()
+        .find(|block| block.get("role").and_then(Value::as_str) == Some("system"))
+        .and_then(|block| block.get("text").and_then(Value::as_str))
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
 fn last_assistant_text(snapshot: &Value) -> Option<String> {
-    let session = snapshot.get("session")?;
-    let blocks = session.get("blocks")?.as_array()?;
-    for block in blocks.iter().rev() {
+    for block in last_turn_blocks(snapshot).iter().rev() {
         if block.get("role").and_then(Value::as_str) == Some("assistant") {
             if let Some(text) = block.get("text").and_then(Value::as_str) {
                 if !text.is_empty() {
@@ -1006,6 +1048,10 @@ fn pad_spaces(out: &mut String, count: usize) {
 }
 
 fn format_settings(value: &Value) -> String {
+    // One key comes back as {key, value}; all keys as a map.
+    if let (Some(key), Some(single)) = (value.get("key").and_then(Value::as_str), value.get("value")) {
+        return format!("{key} = {}", setting_display(single));
+    }
     let obj = value.as_object();
     let mut lines = Vec::new();
     for key in super::SETTING_KEYS {

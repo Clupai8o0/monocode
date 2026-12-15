@@ -22,6 +22,12 @@ pub use output::render;
 pub const CLI_WORDS: &[&str] = &["cli", "projects", "sessions", "settings", "help"];
 
 /// The CLI defaults the engine keeps (`settings.get` / `settings.set`).
+/// Every harness the CLI can start; the engine only lists newer ones to a
+/// client that says it knows them (same list as the app's REMOTE_PROVIDERS).
+pub const SUPPORTED_PROVIDERS: [&str; 11] = [
+    "codex", "claude", "cursor", "grok", "opencode", "pi", "omp", "fx", "hermes", "antigravity", "devin",
+];
+
 pub const SETTING_KEYS: &[&str] = &[
     "sessions.harness",
     "sessions.model",
@@ -104,7 +110,9 @@ pub fn scrub(text: &str, secret: &str) -> String {
 
 /// Whether `main.rs` should run the CLI for this first argument.
 pub fn is_cli_invocation(first: Option<&str>) -> bool {
-    first.is_some_and(|word| CLI_WORDS.contains(&word))
+    // `--json` may come first (`monocode --json projects list`); the app
+    // itself takes no `--json` flag.
+    first.is_some_and(|word| CLI_WORDS.contains(&word) || word == "--json")
 }
 
 /// Entry point from `main.rs`: `args` excludes the executable. A leading

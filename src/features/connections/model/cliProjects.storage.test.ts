@@ -18,14 +18,19 @@ it.each(["null", "{}", '["env:other", 3]'])("treats a malformed seen list %s as 
   expect(takeNewCliProjects("env", [project])).toHaveLength(0);
 });
 
-it("deduplicates one reply and saves only the newest 500 marks, once", () => {
-  const previous = Array.from({ length: 500 }, (_, index) => `env:old-${index}`);
+it("deduplicates one reply, keeps marks for every listed project and other machines, once", () => {
+  const listed = Array.from({ length: 600 }, (_, index) => ({ ...project, id: `old-${index}` }));
+  const previous = [...listed.map((entry) => `env:${entry.id}`), "env:gone", "other:p9"];
   localStorage.setItem(CLI_PROJECTS_SEEN_KEY, JSON.stringify(previous));
   const writes = vi.spyOn(localStorage, "setItem");
-  expect(takeNewCliProjects("env", [project, project])).toHaveLength(1);
+  expect(takeNewCliProjects("env", [...listed, project, project])).toHaveLength(1);
   const seenWrites = writes.mock.calls.filter(([key]) => key === CLI_PROJECTS_SEEN_KEY);
   expect(seenWrites).toHaveLength(1);
-  expect(JSON.parse(seenWrites[0][1])).toEqual([...previous.slice(1), "env:p1"]);
+  const saved = JSON.parse(seenWrites[0][1]);
+  expect(saved).toHaveLength(602);
+  expect(saved).toContain("other:p9");
+  expect(saved).not.toContain("env:gone");
+  expect(takeNewCliProjects("env", [...listed, project])).toHaveLength(0);
 });
 
 it("logs unavailable storage and still returns the project", () => {

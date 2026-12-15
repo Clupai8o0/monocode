@@ -27,7 +27,11 @@ export function takeNewCliProjects(environmentId: string, projects: HostProject[
     }
   }
   try {
-    localStorage.setItem(CLI_PROJECTS_SEEN_KEY, JSON.stringify([...seen].slice(-500)));
+    // Keep a mark for every project this engine still lists (so none comes
+    // back), and drop marks for projects it no longer has.
+    const listed = new Set(projects.map((project) => `${environmentId}:${project.id}`));
+    const kept = [...seen].filter((key) => !key.startsWith(`${environmentId}:`) || listed.has(key));
+    localStorage.setItem(CLI_PROJECTS_SEEN_KEY, JSON.stringify(kept));
   } catch (reason) {
     console.debug("[monocode] cli projects", reason);
   }

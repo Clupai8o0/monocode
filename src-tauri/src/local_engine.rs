@@ -190,7 +190,11 @@ fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEn
     let remote = app.state::<RemoteConnections>();
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let ops = SystemEngineOps;
-    match boot_or_reuse(&ops, &paths, &remote.store, env_node.as_deref(), force_restart) {
+    let booted = {
+        let _boot = BootLock::acquire(&paths.data_dir);
+        boot_or_reuse(&ops, &paths, &remote.store, env_node.as_deref(), force_restart)
+    };
+    match booted {
         Ok(outcome) => {
             *host.last_node.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(outcome.node_path.clone());
@@ -387,8 +391,52 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path) -> Result<u16, String> {
     };
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let store = Mutex::new(());
+    // Two cold CLI calls (or a CLI call and the app) must not both boot: the
+    // second would stop the engine the first just started.
+    let _boot = BootLock::acquire(&paths.data_dir);
     let outcome = boot_or_reuse(&SystemEngineOps, &paths, &store, env_node.as_deref(), false)?;
     Ok(outcome.port)
+}
+
+/// An exclusive `flock` on `<engine>/boot.lock`, shared by every process that
+/// boots the engine (the app and the `monocode` CLI). Released on drop. If the
+/// lock file can't be opened the boot goes ahead unlocked, as before.
+struct BootLock(Option<std::fs::File>);
+
+impl BootLock {
+    fn acquire(data_dir: &std::path::Path) -> Self
+    {
+        let _ = std::fs::create_dir_all(data_dir);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(data_dir.join("boot.lock"))
+            .ok();
+        #[cfg(unix)]
+        if let Some(file) = &file {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: flock on an fd we own; it blocks until the lock is free.
+            unsafe {
+                libc::flock(file.as_raw_fd(), libc::LOCK_EX);
+            }
+        }
+        BootLock(file)
+    }
+}
+
+impl Drop for BootLock {
+    fn drop(&mut self)
+    {
+        #[cfg(unix)]
+        if let Some(file) = &self.0 {
+            use std::os::unix::io::AsRawFd;
+            // SAFETY: unlocking the fd we locked in acquire.
+            unsafe {
+                libc::flock(file.as_raw_fd(), libc::LOCK_UN);
+            }
+        }
+    }
 }
 
 #[tauri::command]
