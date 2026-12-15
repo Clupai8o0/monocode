@@ -11,6 +11,7 @@ import {
   StickyNote,
   X,
 } from "../../../shared/ui/icons";
+import { RemoteControlButton } from "../../remoteControl/ui/RemoteControlButton";
 import {
   useCallback,
   useEffect,
@@ -2571,6 +2572,10 @@ export function Composer({
                     onChange={onRuntimeModeChange}
                     onClose={() => ref.current?.focus()}
                   />
+                ) : null}
+                {/* Slot 13: Remote Control is a Claude feature, local sessions only. */}
+                {!compact && harness === "claude" && sessionId && !remoteSession ? (
+                  <RemoteControlButton sessionId={sessionId} />
                 ) : null}
               </div>
             </div>

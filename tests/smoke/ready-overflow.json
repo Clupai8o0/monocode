@@ -1,0 +1,69 @@
+{
+  "name": "ready-overflow",
+  "timeoutMs": 150000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.start repeat=5 json='{\"prompt\":\"<<fake:reply>> worker %n%\",\"title\":\"Worker %n%\",\"notifyOnComplete\":false}']] lead starts five"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "App CLI sessions.start exit 0",
+      "timeout": 40000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ready-card]",
+      "text": "Worker 5",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ready-card]",
+      "text": "1 ready",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-fifth-on-ready-list"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

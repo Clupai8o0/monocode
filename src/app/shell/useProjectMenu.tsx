@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { openProjectHome } from "../../features/projectHome/model/homeOpen";
 import {
   AppWindow,
   Archive,
@@ -6,6 +7,7 @@ import {
   Bot,
   FolderOpen,
   FolderTree,
+  House,
   ImagePlus,
   Lock,
   MessageMultiple,
@@ -127,6 +129,7 @@ function projectMenuExtraItems(
     },
   ];
   const items: TabGroupMenuExtraItem[] = [
+    { id: "project-home", label: "Project home", icon: House },
     {
       id: "background",
       label: "Background image",
@@ -484,6 +487,8 @@ export function useProjectMenu({
     } else if (action === "operator-verify") {
       if (!operatorPolicy.policy) return false;
       setVerifyMenu({ x: projectMenu.x, y: projectMenu.y, path });
+    } else if (action === "project-home") {
+      openProjectHome(path);
     } else if (action === "operator-models") {
       if (!operatorPolicy.policy) return false;
       setModelsProject({

@@ -1,0 +1,98 @@
+{
+  "name": "remote-control",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] hello"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "hello",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "click",
+      "selector": "[data-remote-control]"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "measure",
+      "name": "remote-on-to-link",
+      "action": {
+        "do": "click",
+        "selector": "[role=\"switch\"][aria-label=\"Remote Control\"]"
+      },
+      "selector": "[data-remote-control-link]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "text": "session_fake",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-remote-on-link"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"switch\"][aria-label=\"Remote Control\"]"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-remote-control-link]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-remote-off"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

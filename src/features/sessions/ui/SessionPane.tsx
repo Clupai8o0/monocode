@@ -1,4 +1,7 @@
 import { GripVertical, X } from "../../../shared/ui/icons";
+import { ChecklistPane } from "../../checklist/ui/ChecklistPane";
+import { ReadyCard } from "../../projectHome/ui/ReadyCard";
+import { openProjectHome } from "../../projectHome/model/homeOpen";
 import { useSessionSnapshot } from "../model/sessionStateStore";
 import {
   memo,
@@ -245,6 +248,8 @@ export type SessionPaneProps = {
   onNoteCardDismiss?: (sessionId: string) => void;
   onOpenArtifact?: (sessionId: string, id: string) => void;
   onHandoffCardDismiss?: (sessionId: string) => void;
+  /** Slot 13: the user ticks step `index` (0-based) of the session's checklist. */
+  onChecklistToggle?: (sessionId: string, index: number) => void;
   onOpenLinkedWorkItem?: (item: LinkedWorkItem, sessionId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<boolean>;
   onDeleteSession?: (sessionId: string) => Promise<boolean>;
@@ -395,6 +400,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onNoteCardDismiss,
   onOpenArtifact,
   onHandoffCardDismiss,
+  onChecklistToggle,
   onOpenLinkedWorkItem,
   onArchiveSession,
   onDeleteSession,
@@ -1418,7 +1424,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
                   />
                 </>
               ) : (
-                composer
+                <>
+                  {!session.inboxAsk && !remoteSession ? (
+                    <ReadyCard
+                      sessionId={session.id}
+                      project={session.cwd}
+                      onOpenProjectHome={() => openProjectHome(session.cwd)}
+                    />
+                  ) : null}
+                  {composer}
+                </>
               )}
             </div>
           ) : null}
@@ -1436,6 +1451,12 @@ const LocalSessionPane = memo(function LocalSessionPane({
             onOpenDiff={onOpenDiff}
           />
         </div>
+        {!agent && !session.inboxAsk && onChecklistToggle ? (
+          <ChecklistPane
+            checklist={session.checklist}
+            onToggle={(index) => onChecklistToggle(session.id, index)}
+          />
+        ) : null}
       </div>
     </div>
   );

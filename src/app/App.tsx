@@ -120,7 +120,8 @@ import {
 import { flushSync } from "react-dom";
 import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
 import { readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
-import { applyChecklistOp, EMPTY_CHECKLIST } from "../features/checklist/model/checklist";
+import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
+import { applyChecklistOp, EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -3499,6 +3500,20 @@ function Workspace({
       prev.map((session) =>
         session.id === sessionId && session.handoffCard
           ? { ...session, handoffCard: undefined }
+          : session,
+      ),
+    );
+  }, []);
+
+  // Slot 13: the user ticks a step in the checklist pane.
+  const onChecklistToggle = useCallback((sessionId: string, index: number) => {
+    setSessions((prev) =>
+      prev.map((session) =>
+        session.id === sessionId && session.checklist
+          ? {
+              ...session,
+              checklist: toggleChecklistItem(session.checklist, index, "user"),
+            }
           : session,
       ),
     );
@@ -15579,6 +15594,7 @@ function Workspace({
     onLinkedWorkItemUpdateCardDismiss,
     onNoteCardDismiss,
     onHandoffCardDismiss,
+    onChecklistToggle,
     onOpenLinkedWorkItem,
     onArchiveSession: onArchiveHistorySession,
     onDeleteSession: onDeleteHistorySession,
@@ -16948,6 +16964,7 @@ function Workspace({
               onHeightChange={setReminderNoticesHeight}
             />
           ) : null}
+          <ProjectHomeHost />
           {whatsNewVersion ? (
             <WhatsNewDialog
               version={whatsNewVersion}

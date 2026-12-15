@@ -1,0 +1,99 @@
+{
+  "name": "project-home",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "docs/plan.md": "# Roadmap\n\n| Phase | What | Done when | Status |\n|---|---|---|---|\n| 1 Phase 1 | Work for phase 1 | ✓ check 1a; check 1b | Done (lead, 1 Dec) |\n| 2 Phase 2 | Work for phase 2 | ✓ check 2a; check 2b | Done (lead, 1 Dec) |\n| 3 Phase 3 | Work for phase 3 | ✓ check 3a; check 3b | Done (lead, 1 Dec) |\n| 4 Phase 4 | Work for phase 4 | ✓ check 4a; check 4b | Done (lead, 1 Dec) |\n| 5 Phase 5 | Work for phase 5 | ✓ check 5a; check 5b | Not started |\n| 6 Phase 6 | Work for phase 6 | ✓ check 6a; check 6b | Not started |\n| 7 Phase 7 | Work for phase 7 | ✓ check 7a; check 7b | Not started |\n| 8 Phase 8 | Work for phase 8 | ✓ check 8a; check 8b | Not started |\n| 9 Phase 9 | Work for phase 9 | ✓ check 9a; check 9b | Not started |\n| 10 Phase 10 | Work for phase 10 | ✓ check 10a; check 10b | Not started |\n| 11 Phase 11 | Work for phase 11 | ✓ check 11a; check 11b | Not started |\n| 12 Phase 12 | Work for phase 12 | ✓ check 12a; check 12b | Not started |\n| 13 Phase 13 | Work for phase 13 | ✓ check 13a; check 13b | Not started |\n| 14 Phase 14 | Work for phase 14 | ✓ check 14a; check 14b | Not started |\n| 15 Phase 15 | Work for phase 15 | ✓ check 15a; check 15b | Not started |\n| 16 Phase 16 | Work for phase 16 | ✓ check 16a; check 16b | Not started |\n| 17 Phase 17 | Work for phase 17 | ✓ check 17a; check 17b | Not started |\n| 18 Phase 18 | Work for phase 18 | ✓ check 18a; check 18b | Not started |\n| 19 Phase 19 | Work for phase 19 | ✓ check 19a; check 19b | Not started |\n| 20 Phase 20 | Work for phase 20 | ✓ check 20a; check 20b | Not started |\n| 21 Phase 21 | Work for phase 21 | ✓ check 21a; check 21b | Not started |\n| 22 Phase 22 | Work for phase 22 | ✓ check 22a; check 22b | Not started |\n| 23 Phase 23 | Work for phase 23 | ✓ check 23a; check 23b | Not started |\n| 24 Phase 24 | Work for phase 24 | ✓ check 24a; check 24b | Not started |\n| 25 Phase 25 | Work for phase 25 | ✓ check 25a; check 25b | Not started |\n| 26 Phase 26 | Work for phase 26 | ✓ check 26a; check 26b | Not started |\n| 27 Phase 27 | Work for phase 27 | ✓ check 27a; check 27b | Not started |\n| 28 Phase 28 | Work for phase 28 | ✓ check 28a; check 28b | Not started |\n| 29 Phase 29 | Work for phase 29 | ✓ check 29a; check 29b | Not started |\n| 30 Phase 30 | Work for phase 30 | ✓ check 30a; check 30b | Not started |\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "measure",
+      "name": "open-project-home",
+      "action": {
+        "do": "click",
+        "text": "Project home"
+      },
+      "selector": "[data-project-home]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home]",
+      "text": "Phase 30",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home]",
+      "text": "check 1a",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-plan-phases"
+    },
+    {
+      "do": "measure",
+      "name": "plan-edit-to-shown",
+      "action": {
+        "do": "write",
+        "path": "{{project}}/docs/plan.md",
+        "text": "# Roadmap\n\n| Phase | What | Done when | Status |\n|---|---|---|---|\n| 1 Phase 1 | Work for phase 1 | ✓ check 1a; check 1b | Done (lead, 1 Dec) |\n| 2 Phase 2 | Edited outside the app | ✓ check 2a; check 2b | Done (lead, 1 Dec) |\n| 3 Phase 3 | Work for phase 3 | ✓ check 3a; check 3b | Done (lead, 1 Dec) |\n| 4 Phase 4 | Work for phase 4 | ✓ check 4a; check 4b | Done (lead, 1 Dec) |\n| 5 Phase 5 | Work for phase 5 | ✓ check 5a; check 5b | Not started |\n| 6 Phase 6 | Work for phase 6 | ✓ check 6a; check 6b | Not started |\n| 7 Phase 7 | Work for phase 7 | ✓ check 7a; check 7b | Not started |\n| 8 Phase 8 | Work for phase 8 | ✓ check 8a; check 8b | Not started |\n| 9 Phase 9 | Work for phase 9 | ✓ check 9a; check 9b | Not started |\n| 10 Phase 10 | Work for phase 10 | ✓ check 10a; check 10b | Not started |\n| 11 Phase 11 | Work for phase 11 | ✓ check 11a; check 11b | Not started |\n| 12 Phase 12 | Work for phase 12 | ✓ check 12a; check 12b | Not started |\n| 13 Phase 13 | Work for phase 13 | ✓ check 13a; check 13b | Not started |\n| 14 Phase 14 | Work for phase 14 | ✓ check 14a; check 14b | Not started |\n| 15 Phase 15 | Work for phase 15 | ✓ check 15a; check 15b | Not started |\n| 16 Phase 16 | Work for phase 16 | ✓ check 16a; check 16b | Not started |\n| 17 Phase 17 | Work for phase 17 | ✓ check 17a; check 17b | Not started |\n| 18 Phase 18 | Work for phase 18 | ✓ check 18a; check 18b | Not started |\n| 19 Phase 19 | Work for phase 19 | ✓ check 19a; check 19b | Not started |\n| 20 Phase 20 | Work for phase 20 | ✓ check 20a; check 20b | Not started |\n| 21 Phase 21 | Work for phase 21 | ✓ check 21a; check 21b | Not started |\n| 22 Phase 22 | Work for phase 22 | ✓ check 22a; check 22b | Not started |\n| 23 Phase 23 | Work for phase 23 | ✓ check 23a; check 23b | Not started |\n| 24 Phase 24 | Work for phase 24 | ✓ check 24a; check 24b | Not started |\n| 25 Phase 25 | Work for phase 25 | ✓ check 25a; check 25b | Not started |\n| 26 Phase 26 | Work for phase 26 | ✓ check 26a; check 26b | Not started |\n| 27 Phase 27 | Work for phase 27 | ✓ check 27a; check 27b | Not started |\n| 28 Phase 28 | Work for phase 28 | ✓ check 28a; check 28b | Not started |\n| 29 Phase 29 | Work for phase 29 | ✓ check 29a; check 29b | Not started |\n| 30 Phase 30 | Work for phase 30 | ✓ check 30a; check 30b | Not started |\n"
+      },
+      "text": "Edited outside the app",
+      "in": "[data-project-home]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-plan-updated"
+    },
+    {
+      "do": "rss",
+      "name": "rss"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

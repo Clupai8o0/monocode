@@ -1,0 +1,115 @@
+{
+  "name": "ready-suggest-a",
+  "timeoutMs": 150000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=sessions.suggest repeat=3 json='{\"prompt\":\"<<fake:reply>> piece %n%\",\"title\":\"Piece %n%\"}']] lead suggests three"
+    },
+    {
+      "do": "measure",
+      "name": "suggest-to-cli",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "text": "App CLI sessions.suggest exit 0",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ready-card]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ready-card]",
+      "text": "Piece 3",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ready-card]",
+      "text": "3 ready",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-chat-card-three"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "measure",
+      "name": "open-project-home",
+      "action": {
+        "do": "click",
+        "text": "Project home"
+      },
+      "selector": "[data-project-home]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home]",
+      "text": "Piece 3",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home]",
+      "text": "Piece 1",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-project-home-three"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

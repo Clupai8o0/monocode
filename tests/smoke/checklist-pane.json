@@ -1,0 +1,103 @@
+{
+  "name": "checklist-pane",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=checklist json='{\"action\":\"set\",\"title\":\"Release steps\",\"items\":[\"Bump version\",\"Tag release\",\"Announce\"]}']] set steps"
+    },
+    {
+      "do": "measure",
+      "name": "checklist-set-to-pane",
+      "action": {
+        "do": "press",
+        "selector": "textarea[placeholder^=\"Ask, build\"]",
+        "key": "Enter"
+      },
+      "selector": "[data-checklist-pane]",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "Announce",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-three-steps-beside-chat"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:checklist-tool json='{\"action\":\"check\",\"numbers\":[1]}']] tick one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-checklist-pane] [data-checklist-item][data-done]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "1 of 3",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-agent-ticked-one"
+    },
+    {
+      "do": "click",
+      "text": "Tag release"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "2 of 3",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-user-ticked-another"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
