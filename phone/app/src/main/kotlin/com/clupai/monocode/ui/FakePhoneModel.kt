@@ -321,6 +321,10 @@ class FakePhoneModel(
 
     override fun takeUnsent(sessionId: String): String? = null
 
+    override fun draft(sessionId: String): String = ""
+
+    override fun saveDraft(sessionId: String, text: String) = Unit
+
     override fun send(text: String)
     {
         val current = _session.value ?: return

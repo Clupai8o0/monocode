@@ -62,6 +62,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     override val notice = MutableStateFlow<String?>(null)
     override val pairingBusy = MutableStateFlow(false)
     override val unsent = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val drafts = mutableMapOf<String, String>()
 
     init {
         val saved = prefs.getString("pairing", null)?.let {
@@ -130,6 +131,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 stopLoops()
                 runCatching { cache.clear() }
                 unsent.value = emptyMap()
+                drafts.clear()
                 prefs.edit()
                     .putString("pairing", HostJson.encodeToString(Pairing.serializer(), candidate))
                     .putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described))
@@ -164,6 +166,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         pairingBusy.value = false
         stopLoops()
         unsent.value = emptyMap()
+        drafts.clear()
         prefs.edit().clear().apply()
         scope.launch { saveQuietly { cache.clear() } }
         client = null
@@ -236,7 +239,28 @@ class RealPhoneModel(context: Context) : PhoneModel
         if (text.isBlank()) {
             return
         }
-        command("Couldn't send", onFailed = { unsent.update { it + (id to text) } }) { it.send(id, text) }
+        command("Couldn't send", onFailed = { restoreUnsent(id, text) }) { it.send(id, text) }
+    }
+
+    /** Put a refused message back, unless the user has started a new one. */
+    private fun restoreUnsent(sessionId: String, text: String)
+    {
+        if (!drafts[sessionId].isNullOrBlank()) {
+            return
+        }
+        drafts[sessionId] = text
+        unsent.update { it + (sessionId to text) }
+    }
+
+    override fun draft(sessionId: String): String = drafts[sessionId].orEmpty()
+
+    override fun saveDraft(sessionId: String, text: String)
+    {
+        if (text.isEmpty()) {
+            drafts.remove(sessionId)
+        } else {
+            drafts[sessionId] = text
+        }
     }
 
     override fun takeUnsent(sessionId: String): String?

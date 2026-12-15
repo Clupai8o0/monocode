@@ -15,3 +15,9 @@ appId: com.clupai.monocode
     visible: "keep me"
     timeout: 15000
 - assertVisible: "Couldn't send.*"
+# The kept text survives leaving and reopening the chat.
+- tapOn: "←"
+- tapOn: "claude · .*"
+- extendedWaitUntil:
+    visible: "keep me"
+    timeout: 5000

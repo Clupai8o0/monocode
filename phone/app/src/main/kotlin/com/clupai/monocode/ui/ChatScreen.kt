@@ -88,7 +88,7 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
     val session by model.session.collectAsState()
     val link by model.link.collectAsState()
     val unsent by model.unsent.collectAsState()
-    var draftText by rememberSaveable(screen.sessionId) { mutableStateOf("") }
+    var draftText by rememberSaveable(screen.sessionId) { mutableStateOf(model.draft(screen.sessionId)) }
 
     val isWorking = session?.status == "running" || session?.meta?.busy == true
     val title = session?.meta?.title?.takeIf { it.isNotBlank() }
@@ -213,13 +213,17 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
 
         ChatComposer(
             text = draftText,
-            onTextChange = { draftText = it },
+            onTextChange = {
+                draftText = it
+                model.saveDraft(screen.sessionId, it)
+            },
             isWorking = isWorking,
             onSend = {
                 val toSend = draftText.trim()
                 if (toSend.isNotEmpty()) {
-                    model.send(toSend)
                     draftText = ""
+                    model.saveDraft(screen.sessionId, "")
+                    model.send(toSend)
                     stickToBottom = true
                 }
             },

@@ -49,9 +49,12 @@ interface PhoneModel
     fun refresh()
 
     /**
-     * Messages the host didn't take, by session id. The chat puts one back in an empty composer with [takeUnsent],
-     * even after the user left and reopened it. Cleared when the pairing changes.
+     * The composer text per session, kept while the user moves around so nothing typed is lost. A message the host
+     * didn't take goes back into an empty draft, and its session id lands in [unsent] so an open chat can show it;
+     * the chat then calls [takeUnsent]. Both are cleared when the pairing changes.
      */
+    fun draft(sessionId: String): String
+    fun saveDraft(sessionId: String, text: String)
     val unsent: StateFlow<Map<String, String>>
     fun takeUnsent(sessionId: String): String?
 
