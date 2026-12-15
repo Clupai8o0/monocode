@@ -196,7 +196,30 @@ export function createHostServer(
     return catalog;
   };
   // One harness only (the `monocode` CLI picking a default model): reuse a
-  // fresh full catalog, else probe just that provider so a start stays fast.
+  // fresh full catalog, else the last list kept in the store (shown at once,
+  // refreshed in the background when old), else probe just that provider.
+  const refreshing = new Set<string>();
+  const discoverOne = async (cwd: string, harness: RemoteProvider) => {
+    const discovered = await discoverModels[harness](cwd);
+    if (discovered.length) {
+      setHarnessModels(harness, discovered);
+      engine.store.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)")
+        .run(`modelcache:${harness}`, JSON.stringify({ at: Date.now(), models: discovered }));
+    }
+    return discovered;
+  };
+  const storedModels = (harness: RemoteProvider) => {
+    try {
+      const row = engine.store.db.prepare("SELECT value FROM metadata WHERE key=?")
+        .get(`modelcache:${harness}`);
+      const entry = row ? JSON.parse(String(row.value)) : undefined;
+      return Array.isArray(entry?.models) && entry.models.length && typeof entry.at === "number"
+        ? entry as { at: number; models: HostModelCatalog["models"][RemoteProvider] & unknown[] }
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
   const harnessModels = async (projectId: unknown, harness: RemoteProvider) => {
     const cwd =
       typeof projectId === "string"
@@ -209,11 +232,17 @@ export function createHostServer(
         return { models: { [harness]: full.models[harness] }, errors: {} } as HostModelCatalog;
       }
     }
+    const stored = storedModels(harness);
+    if (stored) {
+      if (Date.now() - stored.at >= CATALOG_MAX_AGE_MS && !refreshing.has(harness)) {
+        refreshing.add(harness);
+        void discoverOne(cwd, harness).catch(() => {}).finally(() => refreshing.delete(harness));
+      }
+      return { models: { [harness]: stored.models }, errors: {} } as HostModelCatalog;
+    }
     const result: HostModelCatalog = { models: {}, errors: {} };
     try {
-      const discovered = await discoverModels[harness](cwd);
-      result.models[harness] = discovered;
-      if (discovered.length) setHarnessModels(harness, discovered);
+      result.models[harness] = await discoverOne(cwd, harness);
     } catch (error) {
       result.errors[harness] = error instanceof Error ? error.message : String(error);
     }

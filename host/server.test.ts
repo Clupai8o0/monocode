@@ -422,6 +422,23 @@ describe("remote host API", () => {
     const bad = await s.call("models.list", { projectId: s.project.id, harness: "nope" });
     expect(bad.status).toBe(400);
   });
+  it("answers a one-harness models.list from the stored list and refreshes an old one in the background", async () => {
+    const s = await setup();
+    const base = modelProbe.mock.calls.length;
+    modelProbe.mockResolvedValueOnce([{ id: "codex:one", name: "One" }]);
+    await s.call("models.list", { projectId: s.project.id, harness: "codex" });
+    expect(modelProbe).toHaveBeenCalledTimes(base + 1);
+    const again = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
+    expect(again.value.result.models.codex).toEqual([{ id: "codex:one", name: "One" }]);
+    expect(modelProbe).toHaveBeenCalledTimes(base + 1);
+    // An old entry is still served at once; the probe runs behind it.
+    s.engine.store.db.prepare("UPDATE metadata SET value=? WHERE key='modelcache:codex'")
+      .run(JSON.stringify({ at: 1, models: [{ id: "codex:old", name: "Old" }] }));
+    modelProbe.mockResolvedValueOnce([{ id: "codex:new", name: "New" }]);
+    const stale = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
+    expect(stale.value.result.models.codex).toEqual([{ id: "codex:old", name: "Old" }]);
+    await vi.waitFor(() => expect(modelProbe).toHaveBeenCalledTimes(base + 2));
+  });
   it("advertises newer providers only to desktops that request them", async () => {
     const s = await setup(["codex", "cursor"]);
     expect((await s.call("environment.describe")).value.result.providers)
