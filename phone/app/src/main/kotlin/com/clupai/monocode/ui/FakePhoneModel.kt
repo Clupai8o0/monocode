@@ -317,7 +317,7 @@ class FakePhoneModel(
         _notice.value = "Refreshed"
     }
 
-    override val unsent: StateFlow<Map<String, String>> = MutableStateFlow(emptyMap())
+    override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
 
     override fun takeUnsent(sessionId: String): String? = null
 

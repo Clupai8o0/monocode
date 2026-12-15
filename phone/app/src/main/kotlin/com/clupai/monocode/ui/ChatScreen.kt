@@ -102,9 +102,9 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
 
     // A message the host didn't take comes back ahead of whatever is in the composer now; taking it and saving the
     // merged draft happen together on the main thread, so nothing typed in between is lost.
-    val failedText = unsent[screen.sessionId]
-    LaunchedEffect(screen.sessionId, failedText) {
-        val text = failedText?.let { model.takeUnsent(screen.sessionId) } ?: return@LaunchedEffect
+    val refused = unsent[screen.sessionId]
+    LaunchedEffect(screen.sessionId, refused) {
+        val text = refused?.let { model.takeUnsent(screen.sessionId) } ?: return@LaunchedEffect
         draftText = if (draftText.isBlank()) text else "$text\n\n$draftText"
         model.saveDraft(screen.sessionId, draftText)
     }

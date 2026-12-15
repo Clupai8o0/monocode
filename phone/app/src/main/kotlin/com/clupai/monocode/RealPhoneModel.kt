@@ -16,6 +16,7 @@ import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.ui.PhoneModel
 import com.clupai.monocode.ui.Screen
+import com.clupai.monocode.ui.Unsent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -81,7 +82,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     override val session = MutableStateFlow<HostSession?>(null)
     override val notice = MutableStateFlow<String?>(null)
     override val pairingBusy = MutableStateFlow(false)
-    override val unsent = MutableStateFlow<Map<String, String>>(emptyMap())
+    override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
+    private var unsentSerial = 0L
     private val drafts = mutableMapOf<String, String>()
 
     init {
@@ -290,8 +292,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private fun restoreUnsent(sessionId: String, text: String)
     {
         unsent.update { pending ->
-            val earlier = pending[sessionId]
-            pending + (sessionId to if (earlier == null) text else "$earlier\n\n$text")
+            val earlier = pending[sessionId]?.text
+            pending + (sessionId to Unsent(if (earlier == null) text else "$earlier\n\n$text", ++unsentSerial))
         }
     }
 
@@ -308,7 +310,7 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun takeUnsent(sessionId: String): String?
     {
-        val text = unsent.value[sessionId] ?: return null
+        val text = unsent.value[sessionId]?.text ?: return null
         unsent.update { it - sessionId }
         return text
     }

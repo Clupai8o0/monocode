@@ -55,7 +55,7 @@ interface PhoneModel
      */
     fun draft(sessionId: String): String
     fun saveDraft(sessionId: String, text: String)
-    val unsent: StateFlow<Map<String, String>>
+    val unsent: StateFlow<Map<String, Unsent>>
     fun takeUnsent(sessionId: String): String?
 
     fun send(text: String)
@@ -71,3 +71,6 @@ interface PhoneModel
     fun skipQuestion(runId: String, requestId: Int)
     fun dismissNotice()
 }
+
+/** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */
+data class Unsent(val text: String, val serial: Long)
