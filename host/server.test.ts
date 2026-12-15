@@ -33,7 +33,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string) {
+async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string, serverOptions?: { prewarmModels?: boolean }) {
   const directory = mkdtempSync(join(tmpdir(), "monocode-server-test-"));
   const store = new HostStore(join(directory, "host.db"));
   let turn: SendTurnInput | undefined;
@@ -57,7 +57,7 @@ async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string) 
   // Follow production's canonicalization, including Windows 8.3 paths such
   // as RUNNER~1 in the CI runner's temporary directory.
   const project = await engine.openProject(directory);
-  const server = createHostServer(engine, providers);
+  const server = createHostServer(engine, providers, undefined, serverOptions);
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -438,6 +438,15 @@ describe("remote host API", () => {
     const stale = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
     expect(stale.value.result.models.codex).toEqual([{ id: "codex:old", name: "Old" }]);
     await vi.waitFor(() => expect(modelProbe).toHaveBeenCalledTimes(base + 2));
+  });
+  it("looks up models once in the background when asked to prewarm", async () => {
+    const before = modelProbe.mock.calls.length;
+    modelProbe.mockResolvedValueOnce([{ id: "codex:warm", name: "Warm" }]);
+    const s = await setup(["codex"], undefined, { prewarmModels: true });
+    await vi.waitFor(() => expect(modelProbe.mock.calls.length).toBe(before + 1));
+    const later = await s.call("models.list", { projectId: s.project.id, harness: "codex" });
+    expect(later.value.result.models.codex).toEqual([{ id: "codex:warm", name: "Warm" }]);
+    expect(modelProbe.mock.calls.length).toBe(before + 1);
   });
   it("advertises newer providers only to desktops that request them", async () => {
     const s = await setup(["codex", "cursor"]);

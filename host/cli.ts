@@ -361,7 +361,7 @@ Connect another computer using an SSH forward to the loopback port.`);
           response.writeHead(400).end();
         }
       });
-    });
+    }, { prewarmModels: true });
     const listeningServer = server;
     await new Promise<void>((resolve, reject) => {
       listeningServer.once("error", reject);

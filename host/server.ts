@@ -139,6 +139,7 @@ export function createHostServer(
   engine: HostEngine,
   providers: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
+  options: { prewarmModels?: boolean } = {},
 ) {
   const catalogs = new Map<
     string,
@@ -149,6 +150,14 @@ export function createHostServer(
     engine.store,
     (projectId, action) => engine.withIdleProject(projectId, action),
   );
+  const keepModels = (harness: RemoteProvider, discovered: unknown[]) => {
+    try {
+      engine.store.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)")
+        .run(`modelcache:${harness}`, JSON.stringify({ at: Date.now(), models: discovered }));
+    } catch {
+      // The list is only a head start; a store hiccup must not fail discovery.
+    }
+  };
   const models = async (projectId?: unknown) => {
     const cwd =
       typeof projectId === "string"
@@ -169,7 +178,10 @@ export function createHostServer(
             try {
               const discovered = await discoverModels[provider](cwd);
               result.models[provider] = discovered;
-              if (discovered.length) setHarnessModels(provider, discovered);
+              if (discovered.length) {
+                setHarnessModels(provider, discovered);
+                keepModels(provider, discovered);
+              }
             } catch (error) {
               result.errors[provider] =
                 error instanceof Error ? error.message : String(error);
@@ -203,8 +215,7 @@ export function createHostServer(
     const discovered = await discoverModels[harness](cwd);
     if (discovered.length) {
       setHarnessModels(harness, discovered);
-      engine.store.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)")
-        .run(`modelcache:${harness}`, JSON.stringify({ at: Date.now(), models: discovered }));
+      keepModels(harness, discovered);
     }
     return discovered;
   };
@@ -250,6 +261,9 @@ export function createHostServer(
   };
   // Background runs pick workers and reviewers without the window asking first.
   engine.control.catalog = () => models();
+  // The headless engine has no window asking for models, so a first CLI start
+  // would wait for discovery. Look once, in the background, as the app does.
+  if (options.prewarmModels) setTimeout(() => void models().catch(() => {}), 0).unref?.();
   return createServer(
     // requestTimeout bounds request input; keepAliveTimeout applies only after
     // a response. Neither should cut short an active 25-second watch response.
