@@ -529,6 +529,9 @@ export type Session = {
   monoTranscript?: { before: number | null; firstBlockId: string | null };
   /** True while a harness turn is in flight. */
   busy?: boolean;
+  /** In memory only. The runtime can still be settling a turn after a
+   * provider error has stopped the transcript and cleared busy. */
+  runtimeBusy?: boolean;
   /** The provider has accepted this turn and can take live follow-ups. */
   turnReady?: boolean;
   /**

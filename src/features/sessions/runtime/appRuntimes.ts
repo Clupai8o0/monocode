@@ -150,6 +150,7 @@ export function takeOverMovedQueue(
   const editing = session.editingQueuedMessageId;
   const stillEditing = editing !== undefined && queue.some((m) => m.id === editing) ? editing : undefined;
   const patch: Partial<Session> = {
+    runtimeBusy: undefined,
     ...(outgoing ? { busy: false, turnReady: false, ...(session.jobs ? { jobs: undefined } : {}) } : {}),
     ...(sending !== undefined && (outgoing || leftIds.has(sending))
       ? { sendingQueuedMessageId: undefined }
@@ -343,6 +344,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   const sending = snapshot.steeringIds[0];
   if (
     !!session.busy === busy &&
+    !!session.runtimeBusy === busy &&
     !!session.turnReady === turnReady &&
     sameQueue(session.queuedMessages, snapshot.queue) &&
     sameJobs(session.jobs, snapshot.jobs) &&
@@ -355,6 +357,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   return {
     ...session,
     busy,
+    runtimeBusy: busy || undefined,
     turnReady,
     jobs: hasJobs ? [...snapshot.jobs] : undefined,
     queuedMessages: queued ? [...snapshot.queue] : undefined,

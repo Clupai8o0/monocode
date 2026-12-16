@@ -1,6 +1,9 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyHarnessEvents } from "../../../integrations/harness/core/apply";
 import { acquireHarnessBridge, configureChildBackend, killChild, spawnChild } from "../../../integrations/harness/core/child";
+import { buildFreshHandoffBrief, carriedFollowUps, handoffOffer, handoffStillValid } from "../model/freshHandoff";
+import { userPaused } from "../model/queueHolds";
 import { STOP_KILL_AFTER_MS } from "./runtimeTypes";
 import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
@@ -254,6 +257,48 @@ describe("runtimeIdle", () => {
 });
 
 describe("projectRuntime", () => {
+  it.each([false, true])("keeps the first limit handoff valid when it takes the queue hold (queued: %s)", async (queued) => {
+    let session = codexSession({
+      blocks: [{ id: "u", role: "user", text: "keep going" }],
+    });
+    const { value, turns } = hooks({
+      changed: (_, snapshot) => { session = projectRuntime(session, snapshot); },
+    });
+    const runtime = ensureRuntime(session, () => value);
+    runtime.dispatch({ type: "send", message: message("keep going") });
+    turns[0].sink.accepted();
+    if (queued) {
+      runtime.dispatch({ type: "send", mode: "queue", message: message("then add tests") });
+      runtime.dispatch({ type: "send", mode: "queue", message: message("update the docs") });
+    }
+    // Codex reports the error before the turn finishes checkpointing.
+    const error = { type: "session.error", message: "Usage limit reached" } as const;
+    const limit = { type: "usage.limited" } as const;
+    for (const event of [error, limit]) {
+      turns[0].sink.event(event);
+      session = applyHarnessEvents(session, [event]);
+    }
+    // Auto consumes the first offer, so it must wait for the runtime too.
+    expect(session.usageLimit).toBeDefined();
+    expect(handoffOffer(session)).toBeNull();
+    turns[0].finish({ status: "failed", error: error.message });
+    await runtimeIdle(runtime);
+
+    const initial = session;
+    const offer = { reason: "limit" } as const;
+    expect(handoffOffer(initial)).toEqual(offer);
+    runtime.dispatch({ type: "queue.hold", owner: "handoff", key: "new" });
+    expect(handoffStillValid(initial, session, offer)).toBe(true);
+    const { holds } = runtime.snapshot();
+    const followUps = carriedFollowUps(session, userPaused(holds), holds);
+    const brief = buildFreshHandoffBrief({ session, offer, followUps });
+    expect(brief).toContain("You are continuing work");
+    if (queued) {
+      expect(brief).toMatch(/then add tests[\s\S]*update the docs/);
+    }
+    expect(turns).toHaveLength(1);
+  });
+
   it("writes busy, queue and sending onto the session, and keeps identity when unchanged", () => {
     const session = codexSession();
     const { value, turns } = hooks();
@@ -425,12 +470,14 @@ describe("takeOverMovedQueue", () => {
   it("ends the old turn and holds what it left, follow-ups on their way first", () => {
     const session = codexSession({
       busy: true,
+      runtimeBusy: true,
       turnReady: true,
       queuedMessages: [message("q1")],
       sendingQueuedMessageId: "s",
     });
     const next = takeOverMovedQueue(session, [message("s"), message("q1")], true);
     expect(next).toMatchObject({ busy: false, turnReady: false, queueStatus: "paused" });
+    expect(next.runtimeBusy).toBeUndefined();
     expect(next.sendingQueuedMessageId).toBeUndefined();
     expect(next.queuedMessages?.map((m) => m.id)).toEqual(["s", "q1"]);
   });

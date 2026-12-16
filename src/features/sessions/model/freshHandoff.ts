@@ -49,7 +49,8 @@ export type HandoffOffer =
  *
  * Never for a chat that already handed off (`handedOffTo`), an `ephemeral` or
  * `inboxAsk` chat, a remote chat (`cwd` starts with "remote://"), or one whose
- * working copy was removed (`worktreeRemoved`). Never while `busy`.
+ * working copy was removed (`worktreeRemoved`). Wait for the runtime to
+ * settle too: taking a queue hold projects its current phase back onto busy.
  *
  * - limit: `usageLimit` is set.
  * - long: `context.used >= contextMark`, unless `handoffDismissedAt` is set and
@@ -67,7 +68,8 @@ export function handoffOffer(
     session.inboxAsk ||
     session.cwd.startsWith("remote://") ||
     session.worktreeRemoved ||
-    session.busy
+    session.busy ||
+    session.runtimeBusy
   ) {
     return null;
   }

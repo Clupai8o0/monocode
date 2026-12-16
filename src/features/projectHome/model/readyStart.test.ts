@@ -2,7 +2,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createMono, removeMonoProject } from "../../monos/model/mono";
 import { setProjectFullAccess, setProjectProviderHidden } from "../../sessions/model/projectProviders";
-import { checkedReadyLaunch } from "./readyStart";
+import { __resetReadyCache, addReadyItem, markReadyStarted, readyItems } from "./readyList";
+import { checkedReadyLaunch, readySessionId, setReadyStarter, startReadyItems } from "./readyStart";
 import type { ReadyItem } from "./types";
 
 const trees = vi.hoisted(() => vi.fn());
@@ -13,8 +14,11 @@ vi.mock("@tauri-apps/api/core", () => ({
     name === "operator_policy_load" ? JSON.stringify(policy)
       : args?.path === "/link" ? "/project" : args?.path,
 }));
-vi.mock("../../../integrations/harness/core/availabilityState", () => ({
-  isHarnessAvailable: () => true,
+const available = vi.hoisted(() => vi.fn());
+const probe = vi.hoisted(() => vi.fn());
+vi.mock("../../../integrations/harness/core/availability", () => ({
+  isHarnessAvailable: available,
+  probeHarnessAvailability: probe,
 }));
 
 const item: ReadyItem = {
@@ -29,7 +33,46 @@ const item: ReadyItem = {
 beforeEach(() => {
   policy.projects = {};
   localStorage.clear();
+  __resetReadyCache();
+  available.mockReset().mockReturnValue(true);
+  probe.mockReset().mockResolvedValue(undefined);
   trees.mockReset();
+});
+
+it("waits for provider discovery when starting three restored Claude suggestions", async () => {
+  for (const n of [1, 2, 3]) {
+    addReadyItem({
+      ...item, id: `ready-lead-${n}`, title: `Piece ${n}`,
+      launch: { ...item.launch, harness: "claude", model: "claude:sonnet-5" },
+    });
+  }
+  __resetReadyCache();
+  available.mockReturnValue(false);
+  probe.mockImplementationOnce(async () => {
+    // The policy lookup can finish before the first binary check does.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    available.mockImplementation((id: string) => id === "claude");
+  });
+  setReadyStarter(async (row) => {
+    await checkedReadyLaunch(row, "/link");
+    const id = readySessionId(row);
+    markReadyStarted(row.id, id, Date.now());
+    return id;
+  });
+  try {
+    const result = await startReadyItems(readyItems("/link"));
+    expect(result.failed).toEqual([]);
+    __resetReadyCache();
+    expect(readyItems("/link").filter((row) => row.startedAt).map((row) => row.sessionId))
+      .toEqual(["app-lead-1", "app-lead-2", "app-lead-3"]);
+  } finally {
+    setReadyStarter(null);
+  }
+});
+
+it("still rejects a provider missing after discovery", async () => {
+  available.mockReturnValue(false);
+  await expect(checkedReadyLaunch(item, "/link")).rejects.toThrow(/unavailable/);
 });
 
 it("checks both the client status and current repository of a parked checkout", async () => {

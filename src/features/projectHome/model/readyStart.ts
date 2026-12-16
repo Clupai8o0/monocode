@@ -1,4 +1,4 @@
-import { isHarnessAvailable } from "../../../integrations/harness/core/availabilityState";
+import { isHarnessAvailable, probeHarnessAvailability } from "../../../integrations/harness/core/availability";
 import { pathKey } from "../../../shared/lib/paths";
 import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
 import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
@@ -40,6 +40,9 @@ export async function checkedReadyLaunch(
   ) {
     throw new Error("The original project or session is no longer available.");
   }
+  // A restored list can be clicked while the first probe still shows every
+  // provider as absent. Join that probe before rechecking the launch.
+  await probeHarnessAvailability();
   const access = await loadProjectAccess(cwd, sourceCwd, worktreeCwd);
   if (access.denial) throw new Error(access.denial.message);
   if (!access.operator) throw new Error("Operator is off in this project.");
