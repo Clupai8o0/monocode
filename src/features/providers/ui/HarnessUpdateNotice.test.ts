@@ -71,9 +71,12 @@ describe("HarnessUpdateNotice", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    const notice = document.body.querySelector(
+    const notice = document.body.querySelector<HTMLElement>(
       '[aria-label="Harness updates"]',
     );
+    expect(notice?.style.bottom).toBe("42px");
+    expect(notice?.style.top).toBe("");
+    expect(notice?.innerHTML).not.toMatch(/\b(border-b|divide-y|border-t)\b/);
     expect(notice?.textContent).toContain("Claude Code");
     expect(notice?.textContent).toContain("2.1.284 → 2.1.285");
 

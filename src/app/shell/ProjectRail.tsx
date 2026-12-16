@@ -458,7 +458,7 @@ export function ProjectRail({
               lockOverscroll(el);
               scrollRef.current = el;
             }}
-            className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none pb-2"
+            className="flex min-h-[140px] flex-1 flex-col overflow-y-auto overscroll-none pb-2"
           >
             {monos ? <MonoRailSection {...monos} /> : null}
 

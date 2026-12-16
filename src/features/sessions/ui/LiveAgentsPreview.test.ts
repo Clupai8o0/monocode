@@ -122,4 +122,48 @@ describe("LiveAgentsPreview", () => {
     expect(liveRegion.textContent).not.toMatch(/\d+s/);
     expect(container.querySelector("[role=status]")).toBeNull();
   });
+
+  it("separates finished agents from Working and caps height with internal scroll", () => {
+    render({
+      agents: [
+        agent("w-1", "/repo/a"),
+        agent("d-1", "/repo/b", { done: true, activity: "Done", durationMs: 5000 }),
+      ],
+      groupLabels: {},
+      groupColors: {},
+      groupCustomColors: {},
+      groupMascots: {},
+    });
+
+    const preview = container.querySelector<HTMLElement>(
+      '[data-live-agents-preview="full"]',
+    )!;
+    expect(preview.className).toContain("max-h-[40%]");
+    expect(preview.innerHTML).toContain("overflow-y-auto");
+
+    const workingGroup = preview.querySelector('[data-live-agents-group="working"]')!;
+    const doneGroup = preview.querySelector('[data-live-agents-group="done"]')!;
+    expect(workingGroup.querySelectorAll("[data-live-agent-card]")).toHaveLength(1);
+    expect(workingGroup.querySelector('[data-live-agent-card="w-1"]')).not.toBeNull();
+    expect(workingGroup.querySelector('[data-live-agent-card="d-1"]')).toBeNull();
+    expect(doneGroup.querySelectorAll("[data-live-agent-card]")).toHaveLength(1);
+    expect(doneGroup.querySelector('[data-live-agent-card="d-1"]')).not.toBeNull();
+
+    render({
+      agents: [
+        agent("d-1", "/repo/a", { done: true, activity: "Done" }),
+        agent("d-2", "/repo/b", { done: true, activity: "Done" }),
+      ],
+      groupLabels: {},
+      groupColors: {},
+      groupCustomColors: {},
+      groupMascots: {},
+    });
+    expect(container.querySelector('[data-live-agents-group="working"]')).toBeNull();
+    expect(
+      container
+        .querySelector('[data-live-agents-group="done"]')!
+        .querySelectorAll("[data-live-agent-card]"),
+    ).toHaveLength(2);
+  });
 });
