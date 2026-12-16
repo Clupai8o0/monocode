@@ -34,6 +34,7 @@ mod fork_worktree_merge; // Fork: Merge back for a session's worktree.
 mod fork_location; // Fork
 mod fork_memory; // Fork: the Memory manager's per-session RAM report.
 mod fork_account_homes; // Fork: which Claude login (main or cx) each account runs on.
+mod fork_cloud; // Fork
 // Fork: installs a staged personal build on quit, however MonoCode was opened.
 #[cfg(target_os = "macos")]
 mod fork_update;
@@ -374,6 +375,12 @@ pub fn run() {
             remote::remote_ssh_poll,
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
+            fork_cloud::cloud_status, // Fork
+            fork_cloud::cloud_save_tokens, // Fork
+            fork_cloud::cloud_offers, // Fork
+            fork_cloud::cloud_create, // Fork
+            fork_cloud::cloud_delete, // Fork
+            fork_cloud::remote_ssh_hosts, // Fork
             control::control_enable,
             control::control_disable,
             control::control_reply,
