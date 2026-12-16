@@ -13,7 +13,7 @@ vi.mock("../model/readyList", () => ({
 }));
 
 import { closeProjectHome, openProjectHome } from "../model/homeOpen";
-import { CREATE_PLAN_PROMPT, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
+import { createPlanPrompt, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { parsePlan } from "../model/planModel";
 import { usePlan } from "../model/usePlan";
 import { useReadyItems } from "../model/readyList";
@@ -155,8 +155,9 @@ describe("ProjectHomeDialog", () => {
       ),
     );
     act(() => buttonByText("Create a plan")!.click());
-    expect(onNewChat).toHaveBeenLastCalledWith("/p", CREATE_PLAN_PROMPT);
-    expect(CREATE_PLAN_PROMPT).toContain(
+    expect(onNewChat).toHaveBeenLastCalledWith("/p", createPlanPrompt());
+    expect(createPlanPrompt()).toContain("docs/plan.md");
+    expect(createPlanPrompt()).toContain(
       "| Phase | What | Done when | Status |",
     );
   });
@@ -164,7 +165,7 @@ describe("ProjectHomeDialog", () => {
   it("offers a roadmap table when the plan file has none", () => {
     mockedPlan.mockReturnValue({
       status: "ready",
-      path: "/p/docs/plan.md",
+      path: "/p/ROADMAP.md",
       plan: null,
     });
     const onNewChat = vi.fn();
@@ -180,9 +181,12 @@ describe("ProjectHomeDialog", () => {
       ),
     );
     const home = document.querySelector("[data-project-home]")!;
-    expect(home.textContent).toContain("docs/plan.md has no roadmap table yet");
+    expect(home.textContent).toContain("ROADMAP.md has no roadmap table yet");
     act(() => buttonByText("Add a roadmap table")!.click());
-    expect(onNewChat).toHaveBeenCalledWith(CREATE_PLAN_PROMPT);
+    const prompt = onNewChat.mock.calls[0]?.[0] as string;
+    expect(prompt).toBe(createPlanPrompt("ROADMAP.md"));
+    expect(prompt).toContain("Add a roadmap table to ROADMAP.md");
+    expect(prompt).not.toContain("docs/plan.md");
   });
 
   it("puts Ready first and the plan beside it in its own scrolling column", () => {
