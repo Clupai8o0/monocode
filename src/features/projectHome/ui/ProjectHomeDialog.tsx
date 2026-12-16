@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Modal } from "../../../shared/ui/Modal";
 import { Check, ChevronRight, CircleDashed } from "../../../shared/ui/icons";
-import { CREATE_PLAN_PROMPT, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
+import { createPlanPrompt, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { PHASE_STATUS_LABEL } from "../model/planModel";
 import { useReadyItems } from "../model/readyList";
 import { usePlan } from "../model/usePlan";
@@ -109,7 +109,16 @@ export function ProjectHomeDialog({
               state={planState}
               project={project}
               onCreatePlan={
-                onNewChat ? () => onNewChat(CREATE_PLAN_PROMPT) : undefined
+                onNewChat
+                  ? () =>
+                      onNewChat(
+                        createPlanPrompt(
+                          planState.status === "ready"
+                            ? planPathLabel(planState.path, project)
+                            : undefined,
+                        ),
+                      )
+                  : undefined
               }
               actionClass={actionClass}
             />

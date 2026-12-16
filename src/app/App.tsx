@@ -3340,7 +3340,9 @@ function Workspace({
   }, [appendTab, sessionDefaults?.runtimeMode, sidebarCwd]);
 
   // Project home's empty states: a new chat in that project with a starter
-  // prompt in the composer, not sent, so the user can edit it first.
+  // prompt in the composer, not sent, so the user can edit it first. It runs
+  // in the project folder itself, not a focused worktree, because project
+  // home reads the plan from there.
   const onNewChatWithPrompt = useCallback(
     (project: string, prompt: string) => {
       setSearchViewOpen(false);
@@ -3348,7 +3350,7 @@ function Workspace({
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
       if (monoViewIdRef.current) closeMonoView();
-      const session = { ...newWorkspaceSession(project), composerSeed: prompt };
+      const session = { ...newDefaultSession(project), composerSeed: prompt };
       const tab = newTab(session.id);
       setSessions((prev) => [...prev, session]);
       appendTab(tab, project);

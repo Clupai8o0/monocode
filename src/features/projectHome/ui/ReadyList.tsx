@@ -39,7 +39,7 @@ function effortFromModelSettings(
 ): string | undefined {
   if (!modelSettings) return undefined;
   for (const [key, value] of Object.entries(modelSettings)) {
-    if (isEffortSettingId(key) && value.trim()) {
+    if (isEffortSettingId(key) && typeof value === "string" && value.trim()) {
       return `${value} effort`;
     }
   }

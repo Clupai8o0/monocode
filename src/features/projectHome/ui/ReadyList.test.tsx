@@ -245,6 +245,25 @@ describe("ReadyList", () => {
     expect(noEffort.textContent).not.toMatch(/ effort/);
   });
 
+  it("ignores a stored effort that is not text", () => {
+    const modelSettings = { effort: null } as unknown as Record<string, string>;
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "Odd",
+              launch: { ...baseLaunch, modelSettings },
+            }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Odd");
+    expect(container.textContent).not.toMatch(/ effort/);
+  });
+
   it("shows provider account label when harness supports accounts", () => {
     act(() => {
       root.render(
