@@ -58,6 +58,29 @@
     },
     {
       "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowDown"
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Search models\"]"
+    },
+    {
+      "do": "waitFor",
       "selector": "input[aria-label=\"Search models\"]",
       "timeout": 5000
     },
@@ -83,6 +106,29 @@
     {
       "do": "click",
       "selector": "button[aria-label^=\"Codex\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowDown"
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Search models\"]"
     },
     {
       "do": "waitFor",
@@ -202,6 +248,29 @@
     {
       "do": "click",
       "selector": "button[aria-label^=\"Codex\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowDown"
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Search models\"]"
     },
     {
       "do": "waitFor",
