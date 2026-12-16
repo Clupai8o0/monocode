@@ -332,6 +332,22 @@ fn import_db_tables(
         add_kind(report, "orchestration", orch);
     }
 
+    if table_exists(main, "sessions")?
+        && table_exists(old, "sessions")?
+        && column_exists(main, "sessions", "has_user_message")?
+        && !column_exists(old, "sessions", "has_user_message")?
+    {
+        // Older builds had no flag; without it the sidebar hides the chats.
+        tx.execute(
+            "UPDATE main.sessions SET has_user_message = 1
+             WHERE has_user_message = 0
+               AND blocks_json LIKE '%\"role\":\"user\"%'
+               AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     if table_exists(main, "sessions")? {
         tx.execute(
             "UPDATE main.sessions SET queue_status = 'paused'
@@ -437,7 +453,6 @@ fn copy_table_rows(
     if cols.is_empty() {
         return Ok(KindCount::default());
     }
-    let col_list = cols.join(", ");
     let found = table_row_count(old, table)?;
 
     if dry_run {
@@ -452,12 +467,30 @@ fn copy_table_rows(
 
     // INSERT OR IGNORE also drops rows that break NOT NULL, so fill gaps the
     // old build left empty with the column default (or an empty value).
-    let select_list = select_with_fallbacks(main, table, &cols)?;
+    let (col_list, select_list) = select_with_fallbacks(main, table, &cols)?;
     let sql = format!(
         "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {select_list} FROM old.{table}"
     );
     let writer = tx.ok_or("Missing transaction")?;
-    let imported = writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
+    let mut imported = writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
+    // A new note whose slug is taken here gets a suffixed slug instead of
+    // being dropped as if it were already here.
+    if table == "notes" && cols.iter().any(|c| c == "slug") && cols.iter().any(|c| c == "id") {
+        let renamed = select_list.replace(
+            "COALESCE(slug, ''",
+            "COALESCE(slug || '-' || substr(id, 1, 8), ''",
+        );
+        let renamed = if renamed == select_list {
+            select_list.replace("slug", "slug || '-' || substr(id, 1, 8)")
+        } else {
+            renamed
+        };
+        let sql = format!(
+            "INSERT OR IGNORE INTO main.notes ({col_list}) SELECT {renamed} FROM old.notes
+             WHERE id NOT IN (SELECT id FROM main.notes)"
+        );
+        imported += writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
+    }
     Ok(KindCount {
         found,
         imported,
@@ -469,7 +502,7 @@ fn select_with_fallbacks(
     main: &Connection,
     table: &str,
     cols: &[String],
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let mut stmt = main
         .prepare(&format!(
             "SELECT name, \"notnull\", dflt_value, type FROM main.pragma_table_info('{table}')"
@@ -480,23 +513,31 @@ fn select_with_fallbacks(
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .collect();
-    let parts = cols
+    let fallback_for = |dflt: &Option<String>, ty: &str| {
+        dflt.clone().unwrap_or_else(|| {
+            if ty.to_ascii_uppercase().contains("INT") {
+                "0".to_string()
+            } else {
+                "''".to_string()
+            }
+        })
+    };
+    let mut names = cols.to_vec();
+    let mut parts = cols
         .iter()
         .map(|col| match info.iter().find(|(n, ..)| n == col) {
-            Some((_, 1, dflt, ty)) => {
-                let fallback = dflt.clone().unwrap_or_else(|| {
-                    if ty.to_ascii_uppercase().contains("INT") {
-                        "0".to_string()
-                    } else {
-                        "''".to_string()
-                    }
-                });
-                format!("COALESCE({col}, {fallback})")
-            }
+            Some((_, 1, dflt, ty)) => format!("COALESCE({col}, {})", fallback_for(dflt, ty)),
             _ => col.clone(),
         })
         .collect::<Vec<_>>();
-    Ok(parts.join(", "))
+    // Required columns the old build never had, with no default of their own.
+    for (name, notnull, dflt, ty) in &info {
+        if *notnull == 1 && dflt.is_none() && !cols.contains(name) {
+            names.push(name.clone());
+            parts.push(fallback_for(dflt, ty));
+        }
+    }
+    Ok((names.join(", "), parts.join(", ")))
 }
 
 fn count_existing_rows(
@@ -669,11 +710,14 @@ fn copy_parked(
             } else {
                 counts.imported += 1;
             }
-        } else if dest.exists() {
-            counts.existing += 1;
         } else {
+            // Merge every time so handoffs written since the last import arrive.
+            if dest.exists() {
+                counts.existing += 1;
+            } else {
+                counts.imported += 1;
+            }
             copy_tree_no_credentials(&handoffs, &dest)?;
-            counts.imported += 1;
         }
         report.parked.push(Note {
             item: "handoffs".into(),
@@ -717,9 +761,22 @@ fn copy_parked(
                 counts.imported += 1;
             } else {
                 fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
-                let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
                 let new_file = !dest.is_file();
-                fs::write(&dest, json).map_err(|e| e.to_string())?;
+                // Keep keys parked by earlier imports; the latest values win.
+                let mut merged = fs::read_to_string(&dest)
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .filter(Value::is_object)
+                    .unwrap_or_else(|| Value::Object(Default::default()));
+                if let (Some(into), Some(from)) = (merged.as_object_mut(), value.as_object()) {
+                    for (key, val) in from {
+                        into.insert(key.clone(), val.clone());
+                    }
+                }
+                let json = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
+                let tmp = dest.with_extension("json.tmp");
+                fs::write(&tmp, json).map_err(|e| e.to_string())?;
+                fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
                 if new_file {
                     counts.imported += 1;
                 } else {
@@ -910,6 +967,10 @@ fn walk_copy(
 
         if meta.file_type().is_symlink() {
             *found += 1;
+            if is_secrets_dir(&path) || is_credential_name(path.file_name(), is_login_home(root)) {
+                *cred += 1;
+                continue;
+            }
             let target = fs::read_link(&path).map_err(|e| e.to_string())?;
             match recreate_symlink(&path, &dest, &target, dry_run)? {
                 CopyOutcome::Imported => *imported += 1,
@@ -1051,7 +1112,7 @@ fn copy_sqlite_bundle(from: &Path, dest: &Path) -> Result<PathBuf, String> {
                 let name = dest.file_name().and_then(OsStr::to_str).unwrap_or("");
                 dest.with_file_name(format!("{name}{suffix}"))
             };
-            let _ = fs::copy(&side, &dest_side);
+            fs::copy(&side, &dest_side).map_err(|e| e.to_string())?;
         }
     }
     Ok(dest.to_path_buf())
@@ -1346,6 +1407,55 @@ mod tests {
             )
             .unwrap();
         assert_eq!(status, "active");
+    }
+
+    #[test]
+    fn old_sessions_without_user_flag_show_in_sidebar() {
+        let (library, src) = source_tree();
+        let conn = Connection::open(src.app_support.join("monocode.db")).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT NOT NULL, harness TEXT NOT NULL,
+               blocks_json TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL);
+             INSERT INTO sessions (id, cwd, harness, blocks_json, created_at, updated_at)
+               VALUES ('u', '/tmp/x', 'claude', '[{"role":"user","text":"hi"}]', 1, 2);"#,
+        )
+        .unwrap();
+        drop(conn);
+        let target = library.join("target");
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let flag: i64 = conn
+            .query_row(
+                "SELECT has_user_message FROM sessions WHERE id = 'u'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(flag, 1);
+    }
+
+    #[test]
+    fn credential_symlinks_are_not_recreated() {
+        let (library, src) = source_tree();
+        let monos = src.app_support.join("monos");
+        fs::create_dir_all(&monos).unwrap();
+        std::os::unix::fs::symlink("/tmp/somewhere/auth.json", monos.join("auth.json")).unwrap();
+        let target = library.join("target");
+        run(&src, &target, None, false).unwrap();
+        assert!(fs::symlink_metadata(target.join("monos/auth.json")).is_err());
+    }
+
+    #[test]
+    fn parked_local_storage_keeps_earlier_keys() {
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        run(&src, &target, Some(&serde_json::json!({"a": "1"})), false).unwrap();
+        run(&src, &target, Some(&serde_json::json!({"b": "2"})), false).unwrap();
+        let text = fs::read_to_string(target.join("imported-parked/local-storage.json")).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["a"], "1");
+        assert_eq!(value["b"], "2");
     }
 
     #[test]

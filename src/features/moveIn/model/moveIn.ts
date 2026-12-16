@@ -158,10 +158,15 @@ export async function previewMoveIn(
 export async function runMoveIn(
   storage: Storage = localStorage,
 ): Promise<MoveInSummary> {
-  const mapped = await mapOld(storage);
+  const entries = await invoke<[string, string][]>("move_in_read_local_storage");
+  const old = Object.fromEntries(entries);
+  const parked = mapLocalStorage(old, readCurrentStorage(storage)).parked;
   const report = await invoke<MoveInReport>("move_in_import", {
-    parkedLocalStorage: mapped.parked,
+    parkedLocalStorage: parked,
   });
+  // Map again against storage as it is now, so changes made while the
+  // folder import ran are merged rather than overwritten.
+  const mapped = mapLocalStorage(old, readCurrentStorage(storage));
   for (const [key, value] of Object.entries(mapped.writes)) {
     storage.setItem(key, value);
   }

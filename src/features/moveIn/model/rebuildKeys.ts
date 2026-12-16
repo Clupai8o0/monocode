@@ -266,7 +266,6 @@ export const REBUILD_KEYS = [
 ] as const;
 
 export const REBUILD_KEY_PREFIXES = [
-  "monocode.remote-outbox.v1:",
   "monocode.sessionRuntime.v1:",
 ] as const;
 

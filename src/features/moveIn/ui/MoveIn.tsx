@@ -206,7 +206,13 @@ export function MoveInOffer() {
 
   return (
     <Modal
-      onClose={phase.kind === "done" ? () => window.location.reload() : notNow}
+      onClose={
+        phase.kind === "done"
+          ? () => window.location.reload()
+          : phase.kind === "busy"
+            ? () => {}
+            : notNow
+      }
       title={phase.kind === "done" ? "Your data is here" : "Bring over your MonoCode data"}
       description={
         phase.kind === "done"
