@@ -25,6 +25,24 @@ beforeEach(() => {
 });
 
 describe("the wanted set", () => {
+  it("keeps another window's disable when enabling or forgetting a different session", () => {
+    setRemoteControlWanted("a", true);
+    setRemoteControlWanted("b", true);
+    localStorage.setItem(WANTED_KEY, '["b"]');
+    localStorage.setItem(REFUSED_KEY, '["a"]');
+    setRemoteControlWanted("c", true);
+    __resetRemoteControlStore();
+    expect(remoteControlWanted("a")).toBe(false);
+    expect(remoteControlWanted("c")).toBe(true);
+
+    localStorage.setItem(WANTED_KEY, '["c"]');
+    localStorage.setItem(REFUSED_KEY, '["a","b"]');
+    forgetRemoteControl("c");
+    __resetRemoteControlStore();
+    expect(remoteControlWanted("b")).toBe(false);
+    expect(remoteControlWanted("c")).toBeUndefined();
+  });
+
   it("persists to localStorage and is re-read after a reset", () => {
     setRemoteControlWanted("session-a", true);
     setRemoteControlWanted("session-b", true);

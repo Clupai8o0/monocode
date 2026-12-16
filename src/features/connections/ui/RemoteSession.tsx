@@ -441,6 +441,7 @@ function ConnectedRemoteSession({
             throw new Error("This session belongs to a different host project");
           setLoadError("");
           failures = 0;
+          clearTimeout(retryTimer);
           if (next && sessionId) {
             rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
             link.setKnown(sessionId, next.revision);
@@ -465,7 +466,11 @@ function ConnectedRemoteSession({
               snapshotRef.current?.session.id === sessionId ? snapshotRef.current.revision : -2,
             );
         };
-        if (isTransportFailure(message)) {
+        if (isTransportFailure(message) && failures === 0) {
+          // This tab's read may fail while the shared link stays online.
+          // Retry on its next good probe, then back off if the read still fails.
+          failures += 1;
+          reloadOnProbe = true;
           rewind();
           link.wake("session read failed");
         } else {
@@ -494,7 +499,7 @@ function ConnectedRemoteSession({
       : () => undefined;
     // Only a recovery from a failure reloads; the first time the link comes
     // up the mount load above is already on its way.
-    let wasDown = !link.state().online && link.state().error !== undefined;
+    let reloadOnProbe = !link.state().online && link.state().error !== undefined;
     const applyState = (state: LinkState) => {
       if (stale()) return;
       if (state.online && resendAfterProbe.current) {
@@ -504,13 +509,13 @@ function ConnectedRemoteSession({
       setLink(state);
       setOnline(state.online);
       reportRemoteMachineStatus(machine.id, state.online);
-      if (state.online && wasDown) {
+      if (state.online && reloadOnProbe) {
         described = false;
         // A catalog request that failed while offline is retried on recovery.
         setCatalogRefresh((value) => value + 1);
         void load();
       }
-      wasDown = !state.online && state.error !== undefined;
+      reloadOnProbe = !state.online && state.error !== undefined;
     };
     const unstate = link.onState(applyState);
     setLink(link.state());
@@ -572,12 +577,11 @@ function ConnectedRemoteSession({
     let disposed = false;
     void remoteRequest<HostAccount[]>(machine.id, "accounts.list")
       .then((value) => {
-        if (!disposed) setAccounts(Array.isArray(value) ? value : []);
+        if (!disposed && Array.isArray(value)) setAccounts(value);
       })
-      .catch((reason) => {
-        if (disposed) return;
-        console.debug("[monocode] host accounts unavailable", String(reason));
-        setAccounts([]);
+      .catch(() => {
+        // A failed refresh says nothing about the draft's selected login.
+        if (!disposed) console.debug("[monocode] host accounts unavailable");
       });
     return () => {
       disposed = true;
@@ -1201,10 +1205,13 @@ function ConnectedRemoteSession({
     if (!pending || sendingRef.current) return;
     const version = bindingVersion.current;
     setStarting((current) => current ? { ...current, failed: false } : current);
-    const receipt = await run(pending);
+    let receipt = await run(pending);
     if (receipt && pending.type === "create" && version === bindingVersion.current) {
       const next = pendingRemoteCommand(project.key, machine.environmentId, receipt.sessionId, shell.id);
-      if (next) await run(next);
+      if (next) receipt = await run(next);
+    }
+    if (!receipt && alive.current && version === bindingVersion.current) {
+      setStarting((current) => current ? { ...current, failed: true } : current);
     }
   };
   // A request that failed because the machine was unreachable goes again,

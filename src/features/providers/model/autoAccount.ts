@@ -24,9 +24,10 @@ import {
   type ProviderAccountProvider,
 } from "./providerAccounts";
 import { getCachedRateLimits, loadRateLimits } from "./rateLimitsCache";
-import { exhaustedWindowResetAt } from "./rateLimits";
+import { exhaustedWindowResetAt, providerSignedOut } from "./rateLimits";
 import { getCursorUsage } from "./cursorUsage";
 import { harnessUsageQuotaUntil } from "./harnessUsage";
+import { inPanopticFolder as panopticFolder } from "./harnessQuotaSnapshot";
 
 const AUTO_KEY = "monocode.accounts.auto.v1";
 /** Smoke runs seed fake plans and usage: {"claude:default": {"plan": "Ultra", "headroom": 50}}. */
@@ -131,11 +132,21 @@ export function meterOnlyAccount(
   );
 }
 
-/** True when `cwd` is inside a Panoptic folder (`panoptic`, `panoptic-app`; not `panopticon`). */
-export function panopticFolder(cwd: string | undefined): boolean {
-  return (
-    !!cwd && cwd.split(/[\\/]+/).some((part) => /^panoptic($|[-_.])/i.test(part))
-  );
+export { panopticFolder };
+
+/** Check the effective login, including a pinned account or a project default. */
+export function accountStartError(
+  provider: ProviderAccountProvider,
+  id: string,
+  cwd?: string,
+): string | undefined {
+  const account = providerAccounts(provider).find((entry) => entry.id === id);
+  if (!account) {
+    return "This conversation uses a removed provider account. Switch accounts from the usage control to start a new conversation.";
+  }
+  if (meterOnlyAccount(provider, account) && !panopticFolder(cwd)) {
+    return `${account.label} is only for Panoptic projects; pick another ${provider} account`;
+  }
 }
 
 /** Every account of `provider` as the picker sees it, from caches only. */
@@ -147,17 +158,19 @@ export function accountCandidates(
   const smoke = smokeAccounts();
   return providerAccounts(provider).map((account) => {
     const key = `${provider}:${account.id}`;
+    const limits = smoke ? undefined : getCachedRateLimits(provider, account.id);
     const headroom = smoke
       ? (smoke[key]?.headroom ?? null)
-      : accountHeadroom(getCachedRateLimits(provider, account.id), now);
+      : accountHeadroom(limits, now);
+    const blocked =
+      (limits && providerSignedOut(limits)) ||
+      (meterOnlyAccount(provider, account) && !panopticFolder(cwd));
     return {
       id: account.id,
       label: account.label,
       plan: cachedAccountPlan(provider, account.id),
       headroom,
-      ...(meterOnlyAccount(provider, account) && !panopticFolder(cwd)
-        ? { blocked: true }
-        : {}),
+      ...(blocked ? { blocked: true } : {}),
     };
   });
 }
@@ -172,10 +185,11 @@ export function autoAccountPick(
   provider: ProviderAccountProvider,
   role: AccountRole,
   exclude: string[] = [],
+  cwd?: string,
 ): AccountPick | null {
   if (!supportsAccountProfiles(provider)) return null;
   if (!autoAccountEnabled(provider) && exclude.length === 0) return null;
-  const candidates = accountCandidates(provider);
+  const candidates = accountCandidates(provider, Date.now(), cwd);
   if (candidates.length < 2) return null;
   return pickAccount({ provider, candidates, role, exclude });
 }
@@ -212,25 +226,9 @@ export function resolveRequestedAccount(input: {
     sourceAccountId,
     cwd,
   );
-  // With no pick, the session runs on the project's selected account, so
-  // that one has to pass the same wall.
-  const effective =
-    resolved ??
-    (() => {
-      const id = selectedProviderAccountId(provider, cwd);
-      const label =
-        providerAccounts(provider).find((entry) => entry.id === id)?.label ??
-        "Default account";
-      return { id, label };
-    })();
-  if (
-    !panopticFolder(cwd) &&
-    meterOnlyAccount(provider, { id: effective.id, label: effective.label })
-  ) {
-    throw new Error(
-      `${effective.label} is only for Panoptic projects; pick another ${provider} account`,
-    );
-  }
+  const id = resolved?.id ?? selectedProviderAccountId(provider, cwd);
+  const error = accountStartError(provider, id, cwd);
+  if (error) throw new Error(error);
   return resolved;
 }
 
@@ -246,7 +244,7 @@ function resolveAccountChoice(
     accounts.find((entry) => entry.id === id)?.label ?? "Default account";
 
   if (requested === undefined) {
-    const pick = autoAccountPick(provider, role);
+    const pick = autoAccountPick(provider, role, [], cwd);
     if (!pick) return null;
     return {
       id: pick.id,

@@ -7,7 +7,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { accountCandidates, harnessQuotaUntil } from "./autoAccount";
 import { getHarnessUsage, subscribeHarnessUsage, type UsageHarness } from "./harnessUsage";
-import { parseQuotaSnapshot, type HarnessQuotaSnapshot, type QuotaPool } from "./harnessQuotaSnapshot";
+import {
+  parseQuotaSnapshot,
+  snapshotQuotaUntil,
+  type HarnessQuotaSnapshot,
+  type QuotaPool,
+} from "./harnessQuotaSnapshot";
 import { getCachedRateLimits, subscribeRateLimits } from "./rateLimitsCache";
 import { getCursorUsage, subscribeCursorUsage } from "./cursorUsage";
 
@@ -15,10 +20,11 @@ const WHOLE_HARNESSES = ["claude", "codex", "cursor"] as const;
 const POOL_HARNESSES: UsageHarness[] = ["antigravity", "grok", "opencode"];
 const HEARTBEAT_MS = 20 * 60_000;
 /** Any path inside a Panoptic folder: lets the meter-only Codex seat count. */
-const PANOPTIC_CWD = "/panoptic";
+const PANOPTIC_CWD = "/Users/example/Documents/projects/upwork/panoptic";
 
 /** Readings from the last saved snapshot, kept until a fresh one replaces them. */
 let carried: Record<string, QuotaPool[]> = {};
+let previous: HarnessQuotaSnapshot | null = null;
 /** Harnesses whose reading was captured this session; the loaded snapshot never overwrites them. */
 let captured = new Set<string>();
 /** When the window started: the age of a whole-harness reading its cache gives no time for. */
@@ -69,15 +75,39 @@ function capturePools() {
 let loaded = true;
 const MAX_READING_AGE_MS = 60 * 60_000;
 
-export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
+function wholeTable(now: number, cwd?: string) {
   const until: Record<string, number | null> = {};
-  const panopticUntil: Record<string, number | null> = {};
+  const untilAt: Record<string, number> = {};
   for (const harness of WHOLE_HARNESSES) {
-    const value = harnessQuotaUntil(harness, now);
-    if (value !== undefined) until[harness] = value;
-    const panoptic = harnessQuotaUntil(harness, now, PANOPTIC_CWD);
-    if (panoptic !== undefined) panopticUntil[harness] = panoptic;
+    const value = harnessQuotaUntil(harness, now, cwd);
+    if (value !== undefined) {
+      until[harness] = value;
+      untilAt[harness] = wholeReadingAt(harness, now, cwd);
+      continue;
+    }
+    // No limit can mean either available capacity or an empty cache. Only
+    // the former supersedes an unexpired reading from the previous window.
+    if (!previous) continue;
+    const saved = snapshotQuotaUntil(previous, harness, undefined, now, cwd);
+    if (saved === undefined) continue;
+    if (harness === "cursor") {
+      const usage = getCursorUsage();
+      if (usage.status === "ok" && usage.bars.some((bar) => bar.label === "Auto")) continue;
+    } else if (accountCandidates(harness, now, cwd).some((c) => !c.blocked && (c.headroom ?? 0) > 0)) {
+      continue;
+    }
+    const times = cwd && previous.panopticUntil
+      ? previous.panopticUntilAt ?? previous.untilAt
+      : previous.untilAt;
+    until[harness] = saved;
+    untilAt[harness] = times?.[harness] ?? previous.savedAt;
   }
+  return { until, untilAt };
+}
+
+export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
+  const { until, untilAt } = wholeTable(now);
+  const { until: panopticUntil, untilAt: panopticUntilAt } = wholeTable(now, PANOPTIC_CWD);
   const pools: Record<string, QuotaPool[]> = {};
   for (const harness of POOL_HARNESSES) {
     const usage = getHarnessUsage(harness);
@@ -98,13 +128,8 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
     const kept = (carried[harness] ?? []).filter((pool) => now - (pool.updatedAt ?? 0) <= MAX_READING_AGE_MS);
     if (kept.length) pools[harness] = kept;
   }
-  const untilAt: Record<string, number> = {};
-  for (const harness of Object.keys(until)) untilAt[harness] = wholeReadingAt(harness, now);
-  const panopticUntilAt: Record<string, number> = {};
-  for (const harness of Object.keys(panopticUntil)) {
-    panopticUntilAt[harness] = wholeReadingAt(harness, now, PANOPTIC_CWD);
-  }
-  return { v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt };
+  previous = { v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt };
+  return previous;
 }
 
 let lastBody = "";
@@ -166,8 +191,10 @@ export function startQuotaSnapshotSync(
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
+      if (stopped) return;
       const old = parseQuotaSnapshot(text);
       if (old) {
+        previous = old;
         for (const [harness, list] of Object.entries(old.pools)) {
           if (captured.has(harness)) continue;
           carried[harness] = list.map((pool) => ({ ...pool, updatedAt: pool.updatedAt ?? old.savedAt }));
@@ -176,8 +203,9 @@ export function startQuotaSnapshotSync(
     })
     .catch(() => undefined)
     .finally(() => {
+      if (stopped) return;
       loaded = true;
-      if (!stopped) schedule();
+      schedule();
     });
   // Heartbeat: the engine drops a snapshot older than an hour.
   const heartbeat = setInterval(schedule, HEARTBEAT_MS);
@@ -197,6 +225,7 @@ export function resetQuotaSnapshotSync() {
   saving = false;
   dirty = false;
   carried = {};
+  previous = null;
   captured = new Set();
   startedAt = 0;
   loaded = true;

@@ -68,5 +68,5 @@ export function useLocalEngineSessions(
   // the folder's sessions as complete (say, to prune session folders).
   const pending =
     enabled && (!machinesLoaded || (!!machine && (looked !== folder || (!!key && !sessions.loaded))));
-  return key ? { ...sessions, key, pending } : { sessions: [], loaded: true, pending };
+  return key ? { ...sessions, key, pending } : { sessions: [], loaded: !pending, pending };
 }
