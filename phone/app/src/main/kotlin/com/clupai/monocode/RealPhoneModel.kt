@@ -75,7 +75,10 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var pairJob: Job? = null
     private var catalogJob: Job? = null
     private var startJob: Job? = null
-    /** Creates that got no answer -> their command id, keyed by host, project and pick, so a retry is answered once. */
+    /**
+     * Creates on the open sheet that got no answer -> their command id, keyed by host, project and pick, so a retry is
+     * answered once. Cleared when the sheet closes.
+     */
     private val unanswered = mutableMapOf<Triple<HostClient, String, NewSessionPick>, String>()
     /** Bumped by every pair attempt and by unpair, so a slow older attempt can't commit. */
     private var pairAttempt = 0
@@ -470,6 +473,8 @@ class RealPhoneModel(context: Context) : PhoneModel
         catalogJob = null
         startJob?.cancel()
         startJob = null
+        // A retry means tapping Start again on the same open sheet; a closed sheet's next Start is a new session.
+        unanswered.clear()
         newSession.value = null
     }
 

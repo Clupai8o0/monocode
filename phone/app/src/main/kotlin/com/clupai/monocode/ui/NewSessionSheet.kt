@@ -252,7 +252,12 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
 
             val canStart = pick != null && !state.starting
             Button(
-                onClick = { model.startNewSession(firstMessage) },
+                onClick = {
+                    // Back may already be closing the sheet; a start now would have nowhere to show its result.
+                    if (sheetState.targetValue != SheetValue.Hidden) {
+                        model.startNewSession(firstMessage)
+                    }
+                },
                 enabled = canStart,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
