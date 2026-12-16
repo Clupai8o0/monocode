@@ -587,12 +587,16 @@ fn supported_remote_method(method: &str) -> bool {
 /// Runs on the setup thread and returns the SSH target to connect to.
 pub(crate) type PrepareRun = Box<dyn FnOnce(&Arc<Job>) -> Result<SshTarget, String> + Send>;
 
+/// Gets the setup error; an error it returns is shown after it.
+pub(crate) type PrepareCleanup = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+
 /// Fork: work that runs inside an SSH setup job before it connects, such as
 /// creating a cloud server. It returns the target to connect to. When the
-/// rest of the setup fails, `on_failure` gets the error and may clean up.
+/// rest of the setup fails, `on_failure` gets the error and may clean up;
+/// an error it returns is added to the job's error, so the user sees it.
 pub(crate) struct PrepareTarget {
     pub(crate) run: PrepareRun,
-    pub(crate) on_failure: Box<dyn FnOnce(&str) + Send>,
+    pub(crate) on_failure: PrepareCleanup,
 }
 
 fn start_ssh_job(
@@ -789,10 +793,12 @@ pub(crate) fn start_ssh_job_prepared(
                 Ok(machine.public())
             })
         });
-        if let Err(error) = result {
+        if let Err(mut error) = result {
             if let Some(cleanup) = on_failure.take() {
                 job.message("Setup failed. Cleaning up…");
-                cleanup(&error);
+                if let Err(cleanup_error) = cleanup(&error) {
+                    error = format!("{error} {cleanup_error}");
+                }
             }
             job.fail(error);
         }

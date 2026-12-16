@@ -28,12 +28,14 @@ Tauri commands (register in `lib.rs` next to the `remote::` ones, marked `// For
 | Command | Args | Returns |
 |---|---|---|
 | `cloud_status` | none | `{ hasHetznerToken, hasClaudeToken, servers: CloudServerView[], unknown: {serverId,name,ip,serverType,location}[], apiError?: string }` |
-| `cloud_save_tokens` | `hetznerToken?: string \| null, claudeToken?: string \| null` (null = keep, "" = clear) | `()`; a new Hetzner token is checked with `GET /locations` first |
+| `cloud_save_tokens` | `hetznerToken?: string \| null, claudeToken?: string \| null` (null = keep, "" = clear) | `()`; a new Hetzner token is checked with `GET /locations` first, then must see every listed server (or, for one deleted in the console, its SSH key, which proves the same project). Changing or clearing the Hetzner token is refused while a create runs; clearing it is refused while servers are listed |
+| `cloud_forget` | `serverId: number` | `()`; drops a listed server only when Hetzner answers 404 `not_found` for it (deleted in the console) |
 | `cloud_offers` | `location: string` | `Offer[]` sorted by hourly price |
 | `cloud_create` | `serverType, location, name?: string, repo?: string` | job id (string) |
 | `cloud_delete` | `serverId: number` | `()` |
 | `remote_ssh_hosts` | none | `string[]`: `Host` aliases from `~/.ssh/config` (and files it `Include`s, one level), no wildcards (`*`, `?`, `!`) |
 
+- If setup fails and cleanup can't delete the server, the job error says so with the Hetzner id: the server stays listed when its record was saved, else the error says to delete it in the console.
 - `CloudServerView = { serverId, name, ip, serverType, location, createdAt, priceHourly, currency, machineId?: string }`; `machineId` is the saved machine whose `ssh.identity.keyFile` is inside this server's dir.
 - `unknown` = servers Hetzner lists with label `monocode=cloud` (`GET /servers?label_selector=monocode%3Dcloud`) that are not in the store, so nothing is billed unseen. Only when a Hetzner token is saved; API errors go to `apiError`, never fail the call.
 - `Offer = { name, cores, memoryGb, diskGb, architecture, priceHourly, priceMonthly, currency }`: from `GET /server_types` (prices for that location, `price_hourly.gross` / `price_monthly.gross` as numbers) filtered by `server_types[].locations[]` (keep a type when its entry for that location has `available` not false and no `deprecation`). `GET /datacenters` returns 410 since 1 Oct 2026, so never call it. Skip deprecated types.

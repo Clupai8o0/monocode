@@ -461,6 +461,16 @@ impl HetznerClient {
         }
     }
 
+    /// Whether this token can see the SSH key. Keys belong to one project,
+    /// so a visible key proves the token is from that project.
+    fn ssh_key_exists(&self, id: i64) -> Result<bool, String> {
+        match self.request("GET", &format!("/ssh_keys/{id}"), None) {
+            Ok(_) => Ok(true),
+            Err(error) if is_not_found(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     fn delete_ssh_key(&self, id: i64) -> Result<(), String> {
         match self.request("DELETE", &format!("/ssh_keys/{id}"), None) {
             Ok(_) => Ok(()),
@@ -473,7 +483,7 @@ impl HetznerClient {
 /// Hetzner itself said the resource does not exist: HTTP 404 with the
 /// `not_found` code from its JSON error body, not a 404 page from a proxy.
 fn is_not_found(error: &str) -> bool {
-    error.starts_with("Hetzner API error (HTTP 404, not_found)")
+    error.starts_with("Hetzner API error (HTTP 404, not_found): ")
 }
 
 /// `Hetzner API error (HTTP 404, not_found): message`. The code in brackets
@@ -481,7 +491,11 @@ fn is_not_found(error: &str) -> bool {
 fn hetzner_error(status: u16, body: &str) -> String {
     let parsed: Option<Value> = serde_json::from_str(body).ok();
     let error = parsed.as_ref().and_then(|v| v.get("error"));
-    let code = error.and_then(|e| e.get("code")).and_then(Value::as_str);
+    // Hetzner codes are snake_case words; anything else is not trusted as one.
+    let code = error
+        .and_then(|e| e.get("code"))
+        .and_then(Value::as_str)
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
     let message = error.and_then(|e| e.get("message")).and_then(Value::as_str);
     match code {
         Some(code) => format!(
@@ -1184,9 +1198,14 @@ pub async fn cloud_save_tokens(
                     Ok(_) => {
                         checked.insert(server.server_id);
                     }
+                    // Its SSH key is still there, so the token is from the
+                    // same project and the server was deleted outside the app.
+                    Err(error) if is_not_found(&error) && client.ssh_key_exists(server.ssh_key_id)? => {
+                        checked.insert(server.server_id);
+                    }
                     Err(error) if is_not_found(&error) => {
                         return Err(format!(
-                            "This token can't see your server {} (is it from another Hetzner project?). Delete your servers first, or use a token from the same project. If you already deleted it in the Hetzner console, use Remove from list.",
+                            "This token can't see your server {} or its SSH key, so it may be from another Hetzner project. Use a token from the same project as your servers.",
                             server.name
                         ));
                     }
@@ -1195,6 +1214,14 @@ pub async fn cloud_save_tokens(
             }
         }
         update_store(&app, |store| {
+            if matches!(hetzner_action, TokenAction::Clear) && store.hetzner_token.is_some() {
+                if CREATES_IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                    return Err("A server is being created. Remove the Hetzner token once it has finished.".into());
+                }
+                if !store.servers.is_empty() {
+                    return Err("Delete your cloud servers first. Without the token MonoCode can't delete them or check they are gone.".into());
+                }
+            }
             if let TokenAction::Set(token) = &hetzner_action {
                 if store.hetzner_token.as_deref() != Some(token.trim()) {
                     if CREATES_IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0 {
@@ -1426,57 +1453,76 @@ pub async fn cloud_create(
 
             Ok(target)
         }),
-        on_failure: Box::new(move |_error: &str| {
+        on_failure: Box::new(move |_error: &str| -> Result<(), String> {
             // Token changes wait until cleanup is over, too.
             let _in_flight = in_flight;
             let Some(provisioning) = cleanup_for_fail.lock().ok().and_then(|g| g.clone()) else {
-                return;
+                return Ok(());
             };
             let client = HetznerClient::new(HETZNER_DEFAULT_BASE, &hetzner_for_failure);
+            let local_id = provisioning.local_id.clone();
             let mut server_id = provisioning.server_id;
+            let mut lookup_error = None;
             if server_id.is_none() && provisioning.server_requested {
                 // The create request may have worked though its reply was lost.
                 for attempt in 0..3 {
-                    if let Ok(Some(id)) = client.find_own_server(&provisioning.local_id) {
-                        server_id = Some(id);
-                        break;
+                    match client.find_own_server(&local_id) {
+                        Ok(Some(id)) => {
+                            server_id = Some(id);
+                            lookup_error = None;
+                            break;
+                        }
+                        Ok(None) => lookup_error = None,
+                        Err(error) => lookup_error = Some(error),
                     }
                     if attempt < 2 {
                         std::thread::sleep(Duration::from_secs(2));
                     }
                 }
             }
-            match server_id {
-                // Listed before deleting, so if the delete fails the record
-                // stays and Settings shows a server that still bills.
-                Some(id) => {
-                    if let Some(pending) = provisioning.pending.clone() {
-                        let _ = update_store(&app_for_failure, |store| {
-                            if !store.servers.iter().any(|s| s.server_id == id) {
-                                store.servers.push(StoredServer {
-                                    server_id: id,
-                                    ..pending
-                                });
-                            }
-                            Ok(())
+            let Some(id) = server_id else {
+                if let Some(key) = provisioning.ssh_key_id {
+                    let _ = client.delete_ssh_key(key);
+                }
+                if let Ok(dir) = server_dir(&app_for_failure, &local_id) {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                return match lookup_error {
+                    Some(error) => Err(format!(
+                        "MonoCode couldn't check whether Hetzner made the server ({error}). Look in the Hetzner console for a server with the label {OWNER_LABEL}={local_id} and delete it."
+                    )),
+                    None => Ok(()),
+                };
+            };
+            // Listed before deleting, so if the delete fails the record
+            // stays and Settings shows a server that still bills.
+            let listed = provisioning.pending.clone().is_some_and(|pending| {
+                update_store(&app_for_failure, |store| {
+                    if !store.servers.iter().any(|s| s.server_id == id) {
+                        store.servers.push(StoredServer {
+                            server_id: id,
+                            ..pending
                         });
                     }
-                    let _ = cleanup_server(
-                        &app_for_failure,
-                        &client,
-                        Some(&provisioning.local_id),
-                        id,
-                        provisioning.ssh_key_id,
-                    );
-                }
-                None => {
+                    Ok(())
+                })
+                .is_ok()
+            });
+            match client.delete_server(id) {
+                Ok(()) => {
                     if let Some(key) = provisioning.ssh_key_id {
                         let _ = client.delete_ssh_key(key);
                     }
-                    if let Ok(dir) = server_dir(&app_for_failure, &provisioning.local_id) {
-                        let _ = std::fs::remove_dir_all(dir);
-                    }
+                    forget_server(&app_for_failure, Some(&local_id), id).map_err(|error| {
+                        format!("The server was deleted, but MonoCode couldn't remove it from the list ({error}). Use Remove from list.")
+                    })
                 }
+                Err(error) if listed => Err(format!(
+                    "MonoCode couldn't delete the new server (Hetzner id {id}), so it is still billing ({error}). It stays in the list; delete it there."
+                )),
+                Err(error) => Err(format!(
+                    "MonoCode couldn't delete the new server (Hetzner id {id}) or add it to the list, so it is still billing ({error}). Delete it in the Hetzner console."
+                )),
             }
         }),
     };
@@ -1819,6 +1865,11 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
                             ("404 Not Found", "<html>Not Found</html>".to_string())
                         } else if path == "/servers?label_selector=monocode-id%3Dlocal-1" {
                             ("200 OK", r#"{"servers":[{"id":7,"name":"n"}]}"#.to_string())
+                        } else if method == "GET" && path == "/ssh_keys/10" {
+                            (
+                                "404 Not Found",
+                                r#"{"error":{"code":"not_found","message":"no key"}}"#.to_string(),
+                            )
                         } else if method == "GET" && path == "/servers/8" {
                             ("403 Forbidden", r#"{"error":{"code":"forbidden","message":"token testtoken lacks write"}}"#.to_string())
                         } else if path.starts_with("/server_types?") && path.contains("page=1") {
@@ -1865,6 +1916,8 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
             client.delete_server(5).is_err(),
             "a proxy 404 is not a delete"
         );
+        assert!(client.ssh_key_exists(9).unwrap());
+        assert!(!client.ssh_key_exists(10).unwrap());
         let types = client.get_server_types().unwrap();
         let names: Vec<_> = types["server_types"]
             .as_array()
@@ -1927,6 +1980,10 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
             404,
             r#"{"error":{"code":"not_found_upstream"}}"#
         )));
+        for fake in ["not_found) upstream", "not_found): x", "Not_Found", ""] {
+            let body = json!({ "error": { "code": fake, "message": "m" } }).to_string();
+            assert!(!is_not_found(&hetzner_error(404, &body)), "{fake}");
+        }
         assert!(!is_not_found(&hetzner_error(
             500,
             r#"{"error":{"code":"not_found"}}"#
