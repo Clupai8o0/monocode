@@ -55,30 +55,23 @@ describe("pastedFirstLine", () => {
 });
 
 describe("pastedFileName", () => {
-  it("uses the first four normalized words of the first line", () => {
+  it("never copies clipboard text into the attachment name", () => {
     expect(
-      pastedFileName("\n  Error: Cannot read property 'foo' of undefined\nmore"),
-    ).toBe("pasted-error-cannot-read-property.txt");
-  });
-
-  it("normalizes diacritics with NFKD and keeps ASCII alphanumeric runs", () => {
-    expect(pastedFileName("Café Naïve Résumé 2026 extra")).toBe(
-      "pasted-cafe-naive-resume-2026.txt",
-    );
-  });
-
-  it("falls back to pasted-text.txt when no alphanumeric words exist", () => {
+      pastedFileName("Private log header\n" + "x".repeat(LARGE_PASTE_BYTES)),
+    ).toBe("pasted-text.txt");
+    expect(pastedFileName("Café Naïve Résumé 2026 extra")).toBe("pasted-text.txt");
     expect(pastedFileName("   \n--- === !!!")).toBe("pasted-text.txt");
     expect(pastedFileName("")).toBe("pasted-text.txt");
   });
 });
 
 describe("pastedTextFile", () => {
-  it("creates a text/plain File with the derived name and content", async () => {
+  it("keeps the content in a generically named text/plain File", async () => {
     const text = "Server log output\nline 2";
     const file = pastedTextFile(text);
     expect(file).toBeInstanceOf(File);
-    expect(file.name).toBe("pasted-server-log-output.txt");
+    expect(file.name).toBe("pasted-text.txt");
+    expect(await file.text()).toBe(text);
     expect(file.type).toBe("text/plain");
     expect(file.size).toBe(new TextEncoder().encode(text).byteLength);
   });

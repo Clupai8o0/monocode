@@ -6,8 +6,16 @@
  * account) starts in the same working copy from a short written brief; the old
  * chat says where the work went. Pure: the app glue creates the session.
  */
+import { resumeIntentFor } from "./effortAsk";
 import { buildDeterministicHandoff } from "./handoff";
-import type { HandedOffLink, QueuedMessage, Session } from "./session";
+import {
+  HARNESS_LABEL,
+  sessionDraftBlock,
+  titleFromPrompt,
+  type HandedOffLink,
+  type QueuedMessage,
+  type Session,
+} from "./session";
 
 /** Context level (tokens) at which a long thread offers Hand off. */
 export const DEFAULT_CONTEXT_MARK = 150_000;
@@ -72,6 +80,20 @@ export function handoffOffer(
   return { reason: "long", contextUsed: used };
 }
 
+/** Only an explicit Build turn can move a planning request into implementation. */
+export function freshHandoffIntent(session: Session): "plan" | undefined {
+  return resumeIntentFor(session) === "plan" ? "plan" : undefined;
+}
+
+/** Saving a draft can seed the title from its text or attachment names. */
+export function freshHandoffTitle(session: Session): string {
+  const draft = sessionDraftBlock(session);
+  return draft &&
+    session.title === titleFromPrompt(draft.text, session.harness, draft.attachments)
+    ? HARNESS_LABEL[session.harness]
+    : session.title;
+}
+
 /**
  * The fresh session's first message. Shape (sections joined by one blank line):
  *
@@ -108,6 +130,7 @@ export function buildFreshHandoffBrief(input: {
   followUps?: readonly QueuedMessage[];
 }): string {
   const { session, offer } = input;
+  const planning = freshHandoffIntent(session) === "plan";
   const why =
     offer.reason === "limit"
       ? "hit its usage limit"
@@ -126,9 +149,11 @@ export function buildFreshHandoffBrief(input: {
       ? agent
       : buildDeterministicHandoff(session).trim();
   const sections = [
-    `You are continuing work from another session ("${session.title}"), which ${why}. ` +
+    `You are continuing work from another session ("${freshHandoffTitle(session)}"), which ${why}. ` +
       "This is a fresh session: the old thread is not loaded. " +
-      "Pick up where it left off and do not redo finished work.",
+      (planning
+        ? "Continue planning only. Wait for the user to approve Build before implementing."
+        : "Pick up where it left off and do not redo finished work."),
     `Working copy: ${where}. Run \`git status\` and ` +
       "`git log --oneline -5` first to see what is already done.",
   ];
@@ -140,7 +165,9 @@ export function buildFreshHandoffBrief(input: {
     );
     sections.push(
       "The user had queued these follow-ups in the old session. " +
-        "Do them in order once you have picked up:\n" +
+        (planning
+          ? "Account for them in the plan:\n"
+          : "Do them in order once you have picked up:\n") +
         lines.join("\n"),
     );
   }
@@ -151,9 +178,9 @@ export function buildFreshHandoffBrief(input: {
  * Follow-ups still queued in the old chat that move into the fresh session's
  * brief. Left behind they would never send (the chat is at its limit) or
  * would run twice. Nothing moves while the user has the queue paused (a hold
- * the limit itself put on the queue does not count). These
- * stay in the old chat: Mono notifications, a row being sent or edited, rows
- * with attachments (a brief is text only), and plan or orchestrate requests
+ * the limit itself put on the queue does not count). These stay in the old
+ * chat: rows held after a restart, Mono notifications, a row being sent or
+ * edited, rows with attachments (a brief is text only), plan or orchestrate requests
  * (the brief would run them as plain instructions, skipping their approval),
  * and slash commands, which only work typed on their own.
  */
@@ -161,13 +188,17 @@ export function carriedFollowUps(
   session: Session,
   // A runtime knows who holds its queue (`userPaused(snapshot.holds)`).
   userPaused?: boolean,
+  holds = session.queueHolds,
 ): QueuedMessage[] {
-  // A limit holds the queue by itself; only a pause the user chose keeps it.
+  // On an app-drained queue, distinguish an earlier pause from the limit's own.
   const paused =
-    userPaused ?? (session.queueStatus === "paused" && !session.usageLimit);
+    userPaused ??
+    (session.queueStatus === "paused" &&
+      (!session.usageLimit || session.usageLimit.queueWasPaused));
   if (paused) return [];
   return (session.queuedMessages ?? []).filter(
     (row) =>
+      !holds?.some((hold) => hold.owner === "quit" && hold.ids.includes(row.id)) &&
       !row.monoSessionCompletion &&
       (row.intent ?? "default") === "default" &&
       row.id !== session.sendingQueuedMessageId &&

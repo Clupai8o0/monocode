@@ -241,6 +241,7 @@ describe("handoff block lifecycle", () => {
         ...session.blocks,
         { id: "u2", role: "user", text: "hey what is this" },
         { id: "e1", role: "system", text: "fx did not start. fx exited" },
+        { id: "draft", role: "user", text: "unsent notes", draft: true },
       ],
     };
     expect(pendingHandoff(afterFailedSend)?.from).toBe("cursor");

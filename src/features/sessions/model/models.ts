@@ -286,7 +286,8 @@ export function setHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length > 0) saveCatalog(harness, models);
 }
 
-function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
+/** Install a cached or forwarded list without recording a new CLI discovery. */
+export function applyHarnessModels(harness: HarnessId, models: AgentModel[]) {
   if (models.length === 0) return;
   overlays = { ...overlays, [harness]: models };
   overlayDefaults = {
@@ -670,13 +671,14 @@ function withLastEffortBeforeCatalog(
 ): Record<string, string> {
   if (hasLiveCatalog(model.harness) || model.settings?.length) return merged;
   const last = loadLastModelSettings();
-  // Claude reads `effort`; another agent's saved key must not win over it.
-  const own = model.harness === "claude" ? "effort" : undefined;
+  // Codex turn/start reads only reasoningEffort, even before discovery.
   const id =
-    own && last[own] != null
-      ? own
-      : Object.keys(last).find((key) => EFFORT_SETTING_IDS.has(key));
-  if (!id || merged[id] != null) return merged;
+    model.harness === "codex"
+      ? "reasoningEffort"
+      : model.harness === "claude" && last.effort != null
+        ? "effort"
+        : Object.keys(last).find((key) => EFFORT_SETTING_IDS.has(key));
+  if (!id || last[id] == null || merged[id] != null) return merged;
   const capped = cappedStartSettings(
     { [id]: last[id]! },
     id,

@@ -291,6 +291,8 @@ export type MessageQueueStatus = "active" | "paused" | "resuming";
 
 /** The provider stopped the last turn at a usage limit. */
 export type UsageLimit = {
+  /** An app-drained queue was already paused before the limit stopped it. */
+  queueWasPaused?: boolean;
   /** Epoch ms when the provider's window resets, once known. */
   resetsAt?: number;
   /** Send a continue turn once the window resets. */

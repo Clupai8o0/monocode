@@ -1,7 +1,14 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Session } from "../model/session";
-import { effortSteps, newEffortAskState } from "./useEffortAsks";
+import {
+  effortBeforeQueueDrain,
+  effortSteps,
+  newEffortAskState,
+} from "./useEffortAsks";
+import { withEffortChange } from "../model/effortAsk";
 import { setHarnessModels } from "../model/models";
+import { projectRuntime } from "../runtime/appRuntimes";
+import { flush, setup } from "../runtime/sessionRuntime.testkit";
 
 const model = { id: "claude:opus-5-5" };
 const setting = { id: "effort" };
@@ -50,6 +57,38 @@ function session(text: string, busy: boolean, effort = "low"): Session {
 }
 
 describe("effortSteps", () => {
+  it("changes effort before the runtime starts a queued turn without a React render", async () => {
+    const { runtime, port, turns, send } = setup();
+    let current = session("", false);
+    let previous = runtime.snapshot();
+    runtime.subscribe((snapshot) => {
+      current = projectRuntime(current, snapshot);
+      const change = effortBeforeQueueDrain(current, previous);
+      if (change) current = withEffortChange(current, change);
+      previous = snapshot;
+    });
+    const start = port.start.getMockImplementation()!;
+    const efforts: string[] = [];
+    port.start.mockImplementation((request, sink) => {
+      efforts.push(current.modelSettings.effort);
+      return start(request, sink);
+    });
+    send("first");
+    turns[0].sink.accepted();
+    send("next");
+    current = {
+      ...current,
+      busy: false,
+      blocks: session("Effort: low now, high needed (big)", false).blocks,
+    };
+    turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(efforts).toEqual(["low", "high"]);
+    expect(current.blocks.filter((block) => block.role === "system")).toHaveLength(1);
+    turns[1].resolve({ status: "completed" });
+    await flush();
+  });
+
   it("raises, then sends on once the new level is in the session", () => {
     const state = newEffortAskState();
     expect(effortSteps([session("", true)], state)).toEqual([]);

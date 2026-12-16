@@ -106,7 +106,11 @@ describe("Composer large paste", () => {
     );
     expect(removeButtons).toHaveLength(1);
     expect(removeButtons[0].getAttribute("aria-label")).toBe(
-      "Remove pasted-stack-trace-from-server.txt",
+      "Remove pasted-text.txt",
+    );
+    expect(invoke).toHaveBeenCalledWith(
+      "write_attachment",
+      expect.objectContaining({ name: "pasted-text.txt" }),
     );
     expect(textarea.value).toBe("");
 

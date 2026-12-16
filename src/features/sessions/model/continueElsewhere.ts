@@ -21,7 +21,7 @@ export const CONTINUE_AUTO_KEY = "monocode.handoff.continueElsewhere.auto";
 
 /**
  * Where a limited chat on `from` should continue, or null.
- * Candidates: the pool (CLIENT_POOL when `client`) minus `from`, installed,
+ * Candidates: the pool (CLIENT_POOL when `client`) minus `from`, installed, visible,
  * and `hasRoom` not false. A candidate with `hasRoom === true` wins over an
  * unknown one; among equals the preferred pairing wins, then pool order.
  * `from` outside the pool gets null.
@@ -30,6 +30,7 @@ export function continueElsewhereTarget(input: {
   from: HarnessId;
   client: boolean;
   installed: (harness: HarnessId) => boolean;
+  hidden?: (harness: HarnessId) => boolean;
   /** true: an account has room; false: every account is out; null: unknown. */
   hasRoom: (harness: HarnessId) => boolean | null;
 }): HarnessId | null {
@@ -39,6 +40,7 @@ export function continueElsewhereTarget(input: {
     (harness) =>
       harness !== input.from &&
       input.installed(harness) &&
+      !input.hidden?.(harness) &&
       input.hasRoom(harness) !== false,
   );
   if (!live.length) return null;
@@ -84,14 +86,23 @@ export function useContinueElsewhereAuto(): boolean {
 export function roomFrom(input: {
   headrooms: (number | null)[];
   quotaUntil: number | null | undefined;
-  cursorBars?: { label: string; usedPercent: number }[] | null;
+  cursorBars?: {
+    label: string;
+    usedPercent: number;
+    resetsAt?: number | null;
+  }[] | null;
+  now?: number;
 }): boolean | null {
   const { headrooms, quotaUntil, cursorBars } = input;
   // A continued Cursor chat starts on the default (Auto pool) model, so the
   // API pool's room does not count.
   const autoBars = cursorBars?.filter((bar) => bar.label !== "API") ?? [];
   if (autoBars.length) {
-    return autoBars.some((bar) => bar.usedPercent < 100);
+    const now = input.now ?? Date.now();
+    return autoBars.some(
+      (bar) =>
+        bar.usedPercent < 100 || (bar.resetsAt != null && bar.resetsAt <= now),
+    );
   }
   if (headrooms.some((h) => h != null && h > 0)) return true;
   if (quotaUntil !== undefined) return false;

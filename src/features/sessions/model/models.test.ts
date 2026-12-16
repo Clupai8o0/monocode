@@ -170,6 +170,17 @@ describe("model settings memory", () => {
     resetHarnessModelOverlays();
   });
 
+  it("uses only Codex's reasoningEffort before discovering its catalog", () => {
+    const model = resolveModel("codex", "codex:gpt-5.6-sol");
+    saveLastModelSettings({ effort: "low" });
+    expect(preferredModelSettings(model)).toEqual({});
+    saveLastModelSettings({ reasoningEffort: "high" });
+    expect(preferredModelSettings(model)).toEqual({ reasoningEffort: "high" });
+    expect(preferredModelSettings(model, { reasoningEffort: "medium" })).toEqual({
+      reasoningEffort: "medium",
+    });
+  });
+
   it("keeps the chosen effort while the harness has no live catalog yet", () => {
     const bundled = resolveModel("claude", "claude:sonnet-5");
     expect(keepModelSettings(bundled, { effort: "low" })).toEqual({

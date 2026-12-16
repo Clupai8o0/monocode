@@ -6,6 +6,7 @@ import type {
   Session,
   TaskListItem,
   ToolPreview,
+  UsageLimit,
 } from "../../../features/sessions/model/session";
 import { applyChecklistOp, EMPTY_CHECKLIST } from "../../../features/checklist/model/checklist";
 import { mergeContextUsage } from "../../../features/sessions/model/contextUsage";
@@ -57,6 +58,14 @@ export function applyHarnessEvents(
     );
   }
   return next;
+}
+
+/** A provider can report the same limit as both an error and a usage event. */
+function limitWithQueueState(session: Session, limit: UsageLimit | undefined) {
+  const paused = session.usageLimit
+    ? session.usageLimit.queueWasPaused
+    : session.queueStatus === "paused";
+  return limit && paused ? { ...limit, queueWasPaused: true } : limit;
 }
 
 export function applyHarnessEvent(
@@ -176,7 +185,9 @@ export function applyHarnessEvent(
       return appendBlock(
         failStreaming({
           ...session,
-          usageLimit: session.usageLimit ?? usageLimitFromError(event.message),
+          usageLimit:
+            session.usageLimit ??
+            limitWithQueueState(session, usageLimitFromError(event.message)),
           // Do not drain remaining messages into the same failed connection.
           queueStatus: session.queuedMessages?.length
             ? "paused"
@@ -229,7 +240,10 @@ export function applyHarnessEvent(
     case "usage.limited":
       return {
         ...session,
-        usageLimit: event.resetsAt != null ? { resetsAt: event.resetsAt } : {},
+        usageLimit: limitWithQueueState(
+          session,
+          event.resetsAt != null ? { resetsAt: event.resetsAt } : {},
+        ),
       };
     case "interjection":
       // A visible boundary the user must not miss, so unlike status it never
