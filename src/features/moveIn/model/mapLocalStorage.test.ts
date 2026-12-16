@@ -6,6 +6,97 @@ import {
 } from "./mapLocalStorage";
 
 describe("mapLocalStorage", () => {
+  it("converts legacy project Monos into a repeatable roster alongside current Monos", () => {
+    const key = "monocode:mono-roster";
+    const old = {
+      "monocode:monos": JSON.stringify({ "/app": "chat-1", "/here": "chat-2" }),
+      "monocode:mono-profiles": JSON.stringify({
+        "/app": { name: "Skull", instructions: "Review changes" },
+        "/site": { claim: "claimed", name: "Site" },
+        "/off": { claim: "declined" },
+      }),
+      "monocode:tab-group:mascots": JSON.stringify({ "/app": "skull" }),
+      "monocode:tab-group:custom-colors": JSON.stringify({ "/app": "#123456" }),
+    };
+    const here = {
+      id: "mine",
+      name: "Keep",
+      sessionId: "chat-2",
+      projects: ["/here"],
+    };
+    const current = { [key]: JSON.stringify([here]) };
+    const { writes, counts, parked } = mapLocalStorage(old, current);
+    expect(writes).not.toHaveProperty("monocode:monos");
+    expect(writes).not.toHaveProperty("monocode:mono-profiles");
+    expect(parked).toEqual({});
+    expect(counts).toMatchObject({ monos: 3, monosNew: 2 });
+    const roster = JSON.parse(writes[key]);
+    expect(roster).toHaveLength(3);
+    expect(roster).toContainEqual(here);
+    expect(roster).toContainEqual(
+      expect.objectContaining({
+        id: expect.stringMatching(/^[A-Za-z0-9-]+$/),
+        sessionId: "chat-1",
+        name: "Skull",
+        instructions: "Review changes",
+        projects: ["/app"],
+        legacyProject: "/app",
+        mascot: "skull",
+        color: "#123456",
+      }),
+    );
+    expect(roster).toContainEqual(
+      expect.objectContaining({
+        name: "Site",
+        projects: ["/site"],
+        legacyProject: "/site",
+      }),
+    );
+    expect(mapLocalStorage(old, current).writes).toEqual(writes);
+    const again = mapLocalStorage(old, { ...current, ...writes });
+    expect(again.counts.monosNew).toBe(0);
+    expect(again.writes).toEqual({});
+  });
+
+  it("keeps a newer source roster entry and parks an unrecognized legacy Mono format", () => {
+    const key = "monocode:mono-roster";
+    const newer = { id: "newer", legacyProject: "/p", projects: ["/p"] };
+    const mapped = mapLocalStorage(
+      {
+        [key]: JSON.stringify([newer]),
+        "monocode:monos": JSON.stringify({
+          "/p": "old-chat",
+          "/extra": "other-chat",
+        }),
+      },
+      {},
+    );
+    const roster = JSON.parse(mapped.writes[key]);
+    expect(roster).toHaveLength(2);
+    expect(roster).toContainEqual(newer);
+    const malformed = { "monocode:monos": "[1,2]" };
+    expect(mapLocalStorage(malformed, {})).toMatchObject({
+      writes: {},
+      parked: malformed,
+      counts: { parked: 1, monosNew: 0 },
+    });
+  });
+
+  it("parks unrecognized project records without dropping valid legacy Monos", () => {
+    const old = {
+      "monocode:monos": JSON.stringify({
+        "/app": "s1",
+        "/unknown": { chat: "s2" },
+      }),
+    };
+    const { writes, parked, counts } = mapLocalStorage(old, {});
+    expect(parked).toEqual(old);
+    expect(counts).toMatchObject({ monosNew: 1, parked: 1 });
+    expect(JSON.parse(writes["monocode:mono-roster"])).toMatchObject([
+      { projects: ["/app"], sessionId: "s1" },
+    ]);
+  });
+
   it("skips credential-looking keys", () => {
     const result = mapLocalStorage(
       { "monocode.apiKey": "x", "monocode.uiScale": "1" },

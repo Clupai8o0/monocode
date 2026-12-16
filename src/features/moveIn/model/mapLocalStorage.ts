@@ -1,3 +1,9 @@
+import {
+  LEGACY_AGENTS_KEY,
+  LEGACY_PROFILES_KEY,
+  legacyMonoRoster,
+  ROSTER_KEY,
+} from "../../monos/model/mono";
 import { isRebuildStorageKey } from "./rebuildKeys";
 
 export type MoveInSkip = { item: string; reason: string };
@@ -40,7 +46,7 @@ const COLLECTION_KEYS = new Set([
   "monocode.providerAccountSelections.v1",
   "monocode.projectGroups",
   "monocode.projectGroupAssignments",
-  "monocode:mono-roster",
+  ROSTER_KEY,
   "monocode.providerAccounts.v1",
 ]);
 
@@ -249,6 +255,94 @@ function mergeMonoRoster(oldRaw: string, curRaw: string | undefined): string {
   return mergeArrayById(oldParsed, curParsed);
 }
 
+// A project had one Mono. Keep its ID stable across preview, import and retries,
+// even after the app has adopted its folder and cleared legacyProject.
+function legacyMonoId(project: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(project)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return `legacy-${hash.toString(16)}`;
+}
+
+function convertLegacyMonos(
+  old: Record<string, string>,
+  current: Record<string, string>,
+  parked: Record<string, string>,
+): Record<string, string> {
+  if (
+    old[LEGACY_AGENTS_KEY] === undefined &&
+    old[LEGACY_PROFILES_KEY] === undefined
+  ) {
+    return old;
+  }
+  const next = { ...old };
+  const source = tryParse(old[ROSTER_KEY] ?? "[]");
+  const here = tryParse(current[ROSTER_KEY] ?? "[]");
+  function legacyMap(
+    key: string,
+    valid: (value: unknown) => boolean,
+  ): Record<string, unknown> {
+    if (old[key] === undefined) return {};
+    delete next[key];
+    const parsed = tryParse(old[key]);
+    if (!isRecord(parsed) || !Array.isArray(source) || !Array.isArray(here)) {
+      parked[key] = old[key];
+      return {};
+    }
+    const entries = Object.entries(parsed);
+    const usable = entries.filter(
+      ([project, value]) => project.trim() && valid(value),
+    );
+    if (usable.length !== entries.length) parked[key] = old[key];
+    return Object.fromEntries(usable);
+  }
+  const agents = legacyMap(
+    LEGACY_AGENTS_KEY,
+    (value) => typeof value === "string" && !!value.trim(),
+  );
+  const profiles = legacyMap(LEGACY_PROFILES_KEY, isRecord);
+  if (!Array.isArray(source) || !Array.isArray(here)) return next;
+
+  function appearance(key: string): Record<string, string> {
+    const parsed = tryParse(old[`monocode:tab-group:${key}`] ?? "{}");
+    if (!isRecord(parsed)) return {};
+    return Object.fromEntries(
+      Object.entries(parsed).filter(
+        (entry): entry is [string, string] => typeof entry[1] === "string",
+      ),
+    );
+  }
+  const colors = Object.fromEntries(
+    Object.entries(appearance("colors")).map(([project, color]) => [
+      project,
+      Number.parseInt(color, 10),
+    ]),
+  );
+  const known = [...here, ...source].filter(isRecord);
+  const converted = legacyMonoRoster(
+    agents,
+    profiles,
+    {
+      mascots: appearance("mascots"),
+      colors,
+      customColors: appearance("custom-colors"),
+    },
+    (project, sessionId) => {
+      const existing = known.find(
+        (mono) =>
+          mono.legacyProject === project ||
+          (sessionId && mono.sessionId === sessionId),
+      );
+      return typeof existing?.id === "string"
+        ? existing.id
+        : legacyMonoId(project);
+    },
+  );
+  if (converted.length) next[ROSTER_KEY] = mergeArrayById(converted, source);
+  return next;
+}
+
 function mergeProviderAccounts(
   oldRaw: string,
   curRaw: string | undefined,
@@ -312,7 +406,7 @@ function mergeKeyValue(key: string, oldRaw: string, curRaw?: string): string {
   if (key === "monocode.projectGroups") {
     return mergeProjectGroups(oldRaw, curRaw);
   }
-  if (key === "monocode:mono-roster") {
+  if (key === ROSTER_KEY) {
     return mergeMonoRoster(oldRaw, curRaw);
   }
   if (key === "monocode.providerAccounts.v1") {
@@ -411,7 +505,7 @@ function applyMergeWrite(
     counts.sessionFolders += old.length;
     counts.sessionFoldersNew += old.filter((k) => !have.has(k)).length;
   }
-  if (key === "monocode:mono-roster") {
+  if (key === ROSTER_KEY) {
     const old = monoIds(oldRaw);
     const have = new Set(monoIds(curRaw));
     counts.monos += old.length;
@@ -478,6 +572,8 @@ export function mapLocalStorage(
     existing: 0,
   };
 
+  old = convertLegacyMonos(old, current, parked);
+  counts.parked = Object.keys(parked).length;
   const legacyPicks = old["monocode.fork.taskPicks"];
   if (legacyPicks !== undefined) {
     old = {

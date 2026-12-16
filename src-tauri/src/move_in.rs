@@ -27,7 +27,6 @@ const DB_IMPORT_TABLES: &[(&str, &str)] = &[
     ("sessions", "sessions"),
     ("notes", "notes"),
     ("automations", "automations"),
-    ("automation_runs", "automationRuns"),
     ("session_reminders", "reminders"),
     ("mono_transcripts", "monoTranscripts"),
     ("mono_turns", "monoTurns"),
@@ -301,15 +300,8 @@ fn import_database(
     let old_conn = Connection::open(&old_copy).map_err(|e| e.to_string())?;
 
     let target_db = target.join("monocode.db");
-    let target_ready = if dry_run {
-        target_db.is_file()
-    } else {
-        drop(SessionStore::open(target_db.clone())?);
-        true
-    };
-
-    if target_ready && !dry_run {
-        let mut main_conn = Connection::open(&target_db).map_err(|e| e.to_string())?;
+    if !dry_run {
+        let mut main_conn = SessionStore::open_connection(&target_db)?;
         main_conn
             .execute_batch("PRAGMA foreign_keys = OFF;")
             .map_err(|e| e.to_string())?;
@@ -317,7 +309,7 @@ fn import_database(
         main_conn
             .execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|e| e.to_string())?;
-    } else if target_ready {
+    } else if target_db.is_file() {
         let mut main_conn = Connection::open(&target_db).map_err(|e| e.to_string())?;
         import_db_tables(&old_conn, &mut main_conn, dry_run, report, src, target)?;
     } else {
@@ -331,14 +323,24 @@ fn import_database(
 
 fn import_db_tables(
     old: &Connection,
-    main: &mut Connection,
+    conn: &mut Connection,
     dry_run: bool,
     report: &mut MoveInReport,
     src: &Source,
     target: &Path,
 ) -> Result<(), String> {
-    attach_old_db(main, old)?;
-    let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
+    attach_old_db(conn, old)?;
+    // Reserve the write before reading existing IDs. In WAL mode a deferred
+    // reader can lose its snapshot to a delete before its first write.
+    let behavior = if dry_run {
+        rusqlite::TransactionBehavior::Deferred
+    } else {
+        rusqlite::TransactionBehavior::Immediate
+    };
+    let tx = conn
+        .transaction_with_behavior(behavior)
+        .map_err(|e| e.to_string())?;
+    let main: &Connection = &tx;
 
     // Sequence numbers are local to one conversation. Decide once, before
     // inserting any parent rows, which transcripts belong to this build.
@@ -366,6 +368,7 @@ fn import_db_tables(
     }
 
     if dry_run {
+        import_automation_runs(old, Some(&tx), true, report)?;
         for (table, kind) in DB_IMPORT_TABLES {
             if !table_exists(old, table)? || !table_exists(main, table)? {
                 continue;
@@ -387,24 +390,17 @@ fn import_db_tables(
             add_kind(report, "orchestration", orch);
         }
         drop(tx);
-        detach_old_db(main)?;
+        detach_old_db(conn)?;
         return Ok(());
     }
 
-    let automation_before: std::collections::HashSet<String> = {
-        let ids: Vec<String> = if table_exists(main, "automations")? {
-            let mut stmt = main
-                .prepare("SELECT id FROM automations")
-                .map_err(|e| e.to_string())?;
-            let rows = stmt
-                .query_map([], |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            rows.filter_map(|row| row.ok()).collect()
-        } else {
-            Vec::new()
-        };
-        ids.into_iter().collect()
-    };
+    if table_exists(&tx, "automations")? {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS temp.move_in_existing_automations;
+             CREATE TEMP TABLE move_in_existing_automations AS SELECT id FROM main.automations;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
 
     // Sessions already here keep their own queue status on a re-run.
     if table_exists(main, "sessions")? {
@@ -422,14 +418,6 @@ fn import_db_tables(
         )
         .map_err(|e| e.to_string())?;
     }
-    if table_exists(main, "automation_runs")? {
-        main.execute_batch(
-            "DROP TABLE IF EXISTS temp.move_in_existing_runs;
-             CREATE TEMP TABLE move_in_existing_runs AS SELECT id FROM main.automation_runs;",
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
     for (table, kind) in DB_IMPORT_TABLES {
         if !table_exists(old, table)? || !table_exists(main, table)? {
             continue;
@@ -458,14 +446,7 @@ fn import_db_tables(
         && !column_exists(old, "sessions", "has_user_message")?
     {
         // Older builds had no flag; without it the sidebar hides the chats.
-        tx.execute(
-            "UPDATE main.sessions SET has_user_message = 1
-             WHERE has_user_message = 0
-               AND blocks_json LIKE '%\"role\":\"user\"%'
-               AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
+        backfill_user_messages(&tx).map_err(|e| e.to_string())?;
     }
 
     if table_exists(main, "sessions")? && table_exists(old, "sessions")? {
@@ -483,69 +464,58 @@ fn import_db_tables(
         && table_exists(main, "automations")?
         && column_exists(main, "automations", "enabled")?
     {
-        let mut stmt = old
-            .prepare("SELECT id FROM automations")
-            .map_err(|e| e.to_string())?;
-        let ids: Vec<String> = stmt
-            .query_map([], |row| row.get(0))
-            .map_err(|e| e.to_string())?
-            .filter_map(|row| row.ok())
-            .filter(|id| !automation_before.contains(id))
-            .collect();
-        if !ids.is_empty() {
-            let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
-            let sql = format!("UPDATE automations SET enabled = 0 WHERE id IN ({placeholders})");
-            tx.execute(&sql, params_from_iter(ids.iter()))
-                .map_err(|e| e.to_string())?;
-            // Event runs read the flag inside the definition too.
-            if column_exists(main, "automations", "definition_json")? {
-                let sql = format!(
-                    "UPDATE automations SET definition_json =
-                       json_set(definition_json, '$.enabled', json('false'))
-                     WHERE id IN ({placeholders}) AND json_valid(definition_json)"
-                );
-                tx.execute(&sql, params_from_iter(ids.iter()))
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-    }
-
-    // Runs that were waiting or running would launch when the app starts
-    // (automation_runs_recover); an import must never start work.
-    if table_exists(old, "automation_runs")? && table_exists(main, "automation_runs")? {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
+        // Event runs also read the flag inside the definition.
         tx.execute(
-            "UPDATE main.automation_runs SET run_json = json_set(run_json,
-               '$.status', 'cancelled',
-               '$.completedAt', ?1,
-               '$.error', 'Not run: brought over from the old MonoCode.')
-             WHERE id IN (SELECT id FROM old.automation_runs)
-               AND id NOT IN (SELECT id FROM temp.move_in_existing_runs)
-               AND json_valid(run_json)
-               AND json_extract(run_json, '$.status') IN ('pending', 'running')",
-            [now],
+            "UPDATE main.automations SET enabled = 0,
+               definition_json = CASE WHEN json_valid(definition_json)
+                 THEN json_set(definition_json, '$.enabled', json('false'))
+                 ELSE definition_json END
+             WHERE id IN (SELECT id FROM old.automations
+                          EXCEPT SELECT id FROM temp.move_in_existing_automations)",
+            [],
         )
         .map_err(|e| e.to_string())?;
     }
 
+    import_automation_runs(old, Some(&tx), false, report)?;
     rewrite_imported_paths(old, &tx, &legacy_prefixes(src), target)?;
 
     tx.commit().map_err(|e| e.to_string())?;
-    let _ = main.execute_batch(
+    let _ = conn.execute_batch(
         "DROP TABLE IF EXISTS temp.move_in_existing_sessions;
          DROP TABLE IF EXISTS temp.move_in_existing_notes;
          DROP TABLE IF EXISTS temp.move_in_existing_monos;
-         DROP TABLE IF EXISTS temp.move_in_existing_runs;",
+         DROP TABLE IF EXISTS temp.move_in_existing_automations;",
     );
-    detach_old_db(main)?;
+    detach_old_db(conn)?;
     Ok(())
 }
 
 const SESSION_SCOPE: &str = "id IN (SELECT id FROM old.sessions)
      AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)";
+
+fn backfill_user_messages(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT rowid, blocks_json FROM main.sessions
+         WHERE has_user_message = 0 AND {SESSION_SCOPE}"
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(1)?;
+        if serde_json::from_str::<Vec<Value>>(&text)
+            .is_ok_and(|blocks| blocks.iter().any(|block| block["role"] == "user"))
+        {
+            ids.push(row.get::<_, i64>(0)?);
+        }
+    }
+    let mut update =
+        tx.prepare("UPDATE main.sessions SET has_user_message = 1 WHERE rowid = ?1")?;
+    for id in ids {
+        update.execute([id])?;
+    }
+    Ok(())
+}
 
 /// Imported images point into the old data dir; aim them at this one so the
 /// old folder can be deleted. Only rows that came from the old database.
@@ -637,6 +607,7 @@ fn import_db_tables_dry_no_target(
     old: &Connection,
     report: &mut MoveInReport,
 ) -> Result<(), String> {
+    import_automation_runs(old, None, true, report)?;
     for (table, kind) in DB_IMPORT_TABLES {
         if !table_exists(old, table)? {
             continue;
@@ -664,6 +635,86 @@ fn import_db_tables_dry_no_target(
     if orch.found > 0 {
         add_kind(report, "orchestration", orch);
     }
+    Ok(())
+}
+
+/// Run history cannot use the generic column fallbacks. One bad row prevents
+/// startup recovery from reading all the other runs.
+fn import_automation_runs(
+    old: &Connection,
+    target: Option<&Connection>,
+    dry_run: bool,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    if !table_exists(old, "automation_runs")? {
+        return Ok(());
+    }
+    let mut counts = KindCount {
+        found: table_row_count(old, "automation_runs")?,
+        ..KindCount::default()
+    };
+    let columns = table_columns(old, "automation_runs")?;
+    if ["id", "automation_id", "created_at", "run_json"]
+        .iter()
+        .all(|required| columns.iter().any(|name| name == required))
+    {
+        let mut select = old
+            .prepare("SELECT id, automation_id, created_at, run_json FROM automation_runs")
+            .map_err(|e| e.to_string())?;
+        let mut rows = select.query([]).map_err(|e| e.to_string())?;
+        let mut action = match target {
+            Some(conn) if !dry_run => Some(conn.prepare(
+                "INSERT OR IGNORE INTO main.automation_runs (id, automation_id, created_at, run_json)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )),
+            Some(conn) if table_exists(conn, "automation_runs")? => Some(conn.prepare(
+                "SELECT NOT EXISTS(SELECT 1 FROM main.automation_runs WHERE id = ?1)",
+            )),
+            _ => None,
+        }
+        .transpose()
+        .map_err(|e| e.to_string())?;
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let (Ok(id), Ok(automation_id), Ok(created_at), Ok(raw)) = (
+                row.get::<_, String>(0),
+                row.get::<_, String>(1),
+                row.get(2),
+                row.get(3),
+            ) else {
+                continue;
+            };
+            let Some(json) =
+                crate::automations::imported_run_json(&id, &automation_id, created_at, raw)
+            else {
+                continue;
+            };
+            let new = match &mut action {
+                None => true,
+                Some(check) if dry_run => check
+                    .query_row([&id], |r| r.get(0))
+                    .map_err(|e| e.to_string())?,
+                Some(insert) => {
+                    insert
+                        .execute(rusqlite::params![id, automation_id, created_at, json])
+                        .map_err(|e| e.to_string())?
+                        != 0
+                }
+            };
+            if new {
+                counts.imported += 1;
+            } else {
+                counts.existing += 1;
+            }
+        }
+    }
+    let skipped = counts.found - counts.imported - counts.existing;
+    if skipped > 0 {
+        report.skipped.push(Note {
+            item: "automation_runs".into(),
+            reason: format!("Skipped {skipped} malformed automation runs."),
+        });
+    }
+    add_kind(report, "automationRuns", counts);
     Ok(())
 }
 
@@ -866,6 +917,13 @@ fn copy_data_folders(
     let mut files = KindCount::default();
     for folder in DATA_FOLDERS {
         let from = src.app_support.join(folder);
+        if *folder == "monos" && from.is_symlink() {
+            report.skipped.push(Note {
+                item: "monos".into(),
+                reason: "The Monos folder is a link.".into(),
+            });
+            continue;
+        }
         if !from.is_dir() {
             continue;
         }
@@ -965,7 +1023,6 @@ fn import_provider_accounts(
                     }
                 }
             } else if meta.is_dir() {
-                counts.existing += 1;
                 report.skipped.push(Note {
                     item: format!("{provider}/{name}"),
                     reason: "real login folder, not copied; sign in again".into(),
@@ -994,6 +1051,7 @@ fn copy_parked(
     if handoffs.is_dir() {
         counts.found += 1;
         let dest = parked_dir.join("handoffs");
+        check_no_symlink_below(target, &dest.join("x"))?;
         if !dry_run {
             fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
         }
@@ -1079,7 +1137,9 @@ fn copy_parked(
                     }
                 }
                 let json = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
-                write_file_atomic(&dest, |file| std::io::Write::write_all(file, json.as_bytes()))?;
+                write_file_atomic(&dest, |file| {
+                    std::io::Write::write_all(file, json.as_bytes())
+                })?;
                 if new_file {
                     counts.imported += 1;
                 } else {
@@ -1193,20 +1253,10 @@ fn side_file_name(name: &str) -> String {
     format!(".{short}.movein-part-{id}")
 }
 
-/// Copies through a side file and renames it into place, so a copy that was
-/// cut short never looks finished on the next run.
-fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
-    write_file_atomic(to, |output| {
-        let mut input = fs::File::open(from)?;
-        std::io::copy(&mut input, output)?;
-        output.set_permissions(input.metadata()?.permissions())
-    })
-}
-
-fn write_file_atomic(
+fn with_side_file<T>(
     to: &Path,
-    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
-) -> Result<(), String> {
+    publish: impl FnOnce(fs::File, &Path) -> std::io::Result<T>,
+) -> Result<T, String> {
     let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
     // A name nobody else uses, created exclusively: never an existing file or
     // a link, and never data that belongs to the destination.
@@ -1218,16 +1268,57 @@ fn write_file_atomic(
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut output = options.open(&part).map_err(|e| e.to_string())?;
-    let result = (|| -> std::io::Result<()> {
+    let output = options.open(&part).map_err(|e| e.to_string())?;
+    let result = publish(output, &part);
+    let _ = fs::remove_file(&part);
+    result.map_err(|e| format!("{}: {e}", to.display()))
+}
+
+fn write_file_atomic(
+    to: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
+    with_side_file(to, |mut output, part| {
         write(&mut output)?;
         drop(output);
-        fs::rename(&part, to)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&part);
-    }
-    result.map_err(|e| e.to_string())
+        fs::rename(part, to)
+    })
+}
+
+fn read_habits(input: &fs::File) -> Option<Vec<serde_json::Map<String, Value>>> {
+    serde_json::from_reader(std::io::BufReader::new(input)).ok()
+}
+
+/// Publish only a finished side file, without replacing a concurrent writer's file.
+fn copy_file_atomic(from: &Path, to: &Path, pause_habits: bool) -> Result<CopyOutcome, String> {
+    let mut input = match fs::File::open(from) {
+        Ok(file) => file,
+        Err(_) if pause_habits => return Ok(CopyOutcome::Skipped),
+        Err(e) => return Err(format!("{}: {e}", from.display())),
+    };
+    with_side_file(to, |mut output, part| {
+        if pause_habits {
+            // A requested run bypasses the scheduler's enabled check.
+            // Unreadable habits are left behind rather than copied live.
+            let Some(mut habits) = read_habits(&input) else {
+                return Ok(CopyOutcome::Skipped);
+            };
+            for habit in &mut habits {
+                habit.insert("enabled".into(), Value::Bool(false));
+                habit.remove("runRequested");
+            }
+            serde_json::to_writer_pretty(&mut output, &habits)?;
+        } else {
+            std::io::copy(&mut input, &mut output)?;
+        }
+        output.set_permissions(input.metadata()?.permissions())?;
+        drop(output);
+        match fs::hard_link(part, to) {
+            Ok(()) => Ok(CopyOutcome::Imported),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(CopyOutcome::Existing),
+            Err(e) => Err(e),
+        }
+    })
 }
 
 /// Refuses to write below a symlink inside the new data folder, which could
@@ -1259,7 +1350,7 @@ fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome
     if is_credential_name(from.file_name(), false) {
         return Ok(CopyOutcome::Skipped);
     }
-    if to.exists() {
+    if to.symlink_metadata().is_ok() {
         return Ok(CopyOutcome::Existing);
     }
     if dry_run {
@@ -1268,8 +1359,7 @@ fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    copy_file_atomic(from, to)?;
-    Ok(CopyOutcome::Imported)
+    copy_file_atomic(from, to, false)
 }
 
 fn copy_tree(
@@ -1342,11 +1432,22 @@ fn walk_copy(
             .map_err(|e| e.to_string())?
             .to_path_buf();
         let dest = dest_root.join(&rel);
+        let name = entry.file_name();
+        if name.eq_ignore_ascii_case(OsStr::new("secrets")) {
+            *cred += 1;
+            continue;
+        }
+        let monos = root.file_name() == Some(OsStr::new("monos"));
+        let habits = monos && name.eq_ignore_ascii_case(OsStr::new("habits.json"));
 
         if meta.file_type().is_symlink() {
             *found += 1;
-            if is_secrets_dir(&path) || is_credential_name(path.file_name(), is_login_home(root)) {
+            if is_credential_name(path.file_name(), is_login_home(root)) {
                 *cred += 1;
+                continue;
+            }
+            // A live link to a Mono or its habits would bypass pausing on import.
+            if (monos && current == root) || habits {
                 continue;
             }
             let target = fs::read_link(&path).map_err(|e| e.to_string())?;
@@ -1359,10 +1460,6 @@ fn walk_copy(
         }
 
         if meta.is_dir() {
-            if is_secrets_dir(&path) {
-                *cred += 1;
-                continue;
-            }
             if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
                 return Err(format!(
                     "{} is a link; not writing through it",
@@ -1387,19 +1484,26 @@ fn walk_copy(
             *cred += 1;
             continue;
         }
-        if dest.exists() {
+        if dest.symlink_metadata().is_ok() {
             *existing += 1;
             continue;
         }
+        let pause_habits = habits && current.parent() == Some(root);
         if dry_run {
-            *imported += 1;
+            if !pause_habits || fs::File::open(&path).is_ok_and(|file| read_habits(&file).is_some())
+            {
+                *imported += 1;
+            }
             continue;
         }
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        copy_file_atomic(&path, &dest)?;
-        *imported += 1;
+        match copy_file_atomic(&path, &dest, pause_habits)? {
+            CopyOutcome::Imported => *imported += 1,
+            CopyOutcome::Existing => *existing += 1,
+            CopyOutcome::Skipped => {}
+        }
     }
     Ok(())
 }
@@ -1437,15 +1541,6 @@ fn recreate_symlink(
     _dry_run: bool,
 ) -> Result<CopyOutcome, String> {
     Ok(CopyOutcome::Skipped)
-}
-
-fn is_secrets_dir(path: &Path) -> bool {
-    path.file_name()
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| name == "secrets")
-        && fs::symlink_metadata(path)
-            .ok()
-            .is_some_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
 }
 
 /// `codex-monos` is a CLI login home, so any token- or secret-named file there
@@ -1565,20 +1660,8 @@ fn choose_local_storage_db(webkit: &Path) -> Option<PathBuf> {
     let base = webkit.join("WebsiteData/Default");
     let mut candidates = Vec::new();
     collect_local_storage_dbs(&base, &mut candidates);
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.retain(|db| origin_score(db) >= 2);
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by(|left, right| {
-        let left_score = origin_score(left);
-        let right_score = origin_score(right);
-        right_score
-            .cmp(&left_score)
-            .then_with(|| file_size(right).cmp(&file_size(left)))
-    });
+    candidates.retain(|db| has_app_origin(db));
+    candidates.sort_by_key(|db| std::cmp::Reverse(file_size(db)));
     candidates.into_iter().next()
 }
 
@@ -1600,24 +1683,18 @@ fn collect_local_storage_dbs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn origin_score(db: &Path) -> i32 {
+fn has_app_origin(db: &Path) -> bool {
     let Some(parent) = db.parent() else {
-        return 0;
+        return false;
     };
     let origin = parent.join("../origin");
     let Ok(bytes) = fs::read(origin) else {
-        return 0;
+        return false;
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let has_tauri = text.contains("tauri");
-    let has_localhost = text.contains("localhost");
-    if has_tauri && has_localhost {
-        2
-    } else if has_tauri || has_localhost {
-        1
-    } else {
-        0
-    }
+    // WebKit stores each 8-bit string as a little-endian length, a 1 tag
+    // and the bytes, then a 0 for no port. A top/client pair must match twice.
+    const APP: &[u8] = b"\x05\0\0\0\x01tauri\x09\0\0\0\x01localhost\0";
+    bytes == b"tauri://localhost" || bytes == APP || bytes.strip_prefix(APP) == Some(APP)
 }
 
 fn file_size(path: &Path) -> u64 {
@@ -1912,6 +1989,44 @@ mod tests {
         assert_eq!(flag, 1);
     }
 
+    #[test]
+    fn user_flag_checks_only_imported_top_level_blocks() {
+        let (library, src) = source_tree();
+        let conn = Connection::open(src.app_support.join("monocode.db")).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE sessions (id TEXT PRIMARY KEY, blocks_json TEXT);
+               INSERT INTO sessions VALUES
+                 ('spaced', '[{"role":"assistant"}, {"role": "user"}]'),
+                 ('nested', '[{"data":{"role":"user"}}]'),
+                 ('broken', '[{"role":"user"}'),
+                 ('existing', '[{"role":"user"}]');"#,
+        )
+        .unwrap();
+        drop(conn);
+        let target = library.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let db = target.join("monocode.db");
+        seed_session(&db, "existing", None).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            r#"UPDATE sessions SET blocks_json = '[{"role":"user"}]' WHERE id = 'existing'"#,
+            [],
+        )
+        .unwrap();
+
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["sessions"].imported, 3);
+        let mut stmt = conn
+            .prepare("SELECT id FROM sessions WHERE has_user_message = 1")
+            .unwrap();
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids, ["spaced"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn credential_symlinks_are_not_recreated() {
@@ -1970,6 +2085,26 @@ mod tests {
         assert!(parked.join("local-storage.json").is_file());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn parked_storage_uses_private_side_files_and_cleans_up_failed_writes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("private-storage");
+        let to = dir.join("local-storage.json");
+        write_file_atomic(&to, |file| std::io::Write::write_all(file, b"{}")).unwrap();
+        assert_eq!(
+            fs::metadata(&to).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let result = write_file_atomic(&to, |file| {
+            std::io::Write::write_all(file, b"{")?;
+            Err(std::io::Error::other("interrupted"))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&to).unwrap(), b"{}");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
     #[test]
     fn parked_local_storage_keeps_earlier_keys() {
         let (library, src) = source_tree();
@@ -2022,6 +2157,145 @@ mod tests {
     }
 
     #[test]
+    fn import_does_not_recover_an_in_progress_worktree_removal() {
+        let (library, src) = source_tree();
+        seed_session(&src.app_support.join("monocode.db"), "new", None).unwrap();
+        let target = library.join("target");
+        let db = open_db(&target.join("monocode.db"));
+        db.execute(
+            "INSERT INTO worktree_removals (path, sessions_json) VALUES (?1, '[]')",
+            [library.join("removing").to_str().unwrap()],
+        )
+        .unwrap();
+        run(&src, &target, None, false).unwrap();
+        assert_eq!(table_row_count(&db, "worktree_removals").unwrap(), 1);
+        assert_eq!(table_row_count(&db, "sessions").unwrap(), 1);
+    }
+
+    #[test]
+    fn automation_snapshot_blocks_concurrent_deletion() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        let (library, src) = source_tree();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        let target = library.join("target");
+        let path = target.join("monocode.db");
+        let mut main = open_db(&path);
+        for conn in [&old, &main] {
+            conn.execute("INSERT INTO automations VALUES ('a', '{}', 1, 1, 1)", [])
+                .unwrap();
+        }
+        // At the first ID read, try deleting that automation on another connection.
+        let writer = Connection::open(path).unwrap();
+        writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let (send, recv) = std::sync::mpsc::channel();
+        let mut attempt = Some(send);
+        main.authorizer(Some(move |ctx: AuthContext<'_>| {
+            if ctx.database_name == Some("main")
+                && matches!(
+                    ctx.action,
+                    AuthAction::Read {
+                        table_name: "automations",
+                        column_name: "id"
+                    }
+                )
+            {
+                if let Some(send) = attempt.take() {
+                    let _ = send.send(writer.execute("DELETE FROM automations WHERE id = 'a'", []));
+                }
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+        let mut report = MoveInReport::default();
+        let result = import_db_tables(&old, &mut main, false, &mut report, &src, &target);
+        assert_eq!(
+            recv.try_recv().unwrap().unwrap_err().sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        result.unwrap();
+        assert_eq!(report.counts["automations"].existing, 1);
+        assert_eq!(
+            main.query_row("SELECT enabled FROM automations", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    fn run_json(id: &str, status: &str) -> Value {
+        serde_json::json!({
+            "id": id, "automationId": "a1", "status": status,
+            "trigger": "manual", "scheduledFor": 1, "createdAt": 1
+        })
+    }
+
+    #[test]
+    fn automation_runs_missing_required_columns_do_not_get_fallback_values() {
+        let (library, src) = source_tree();
+        let old = Connection::open(src.app_support.join("monocode.db")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE automation_runs (id TEXT PRIMARY KEY, run_json TEXT);
+             INSERT INTO automation_runs VALUES ('r', '{}');",
+        )
+        .unwrap();
+        drop(old);
+        let target = library.join("target");
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["automationRuns"].imported, 0);
+        assert!(report_skipped_item(&report, "automation_runs"));
+    }
+
+    #[test]
+    fn malformed_automation_runs_are_skipped_in_preview_and_import() {
+        let (library, src) = source_tree();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        old.execute("INSERT INTO automations VALUES ('a1', '{}', 1, 1, 1)", [])
+            .unwrap();
+        let mut bad_time = run_json("bad-time", "pending");
+        bad_time["scheduledFor"] = Value::String("yesterday".into());
+        let mut bad_trigger = run_json("bad-trigger", "running");
+        bad_trigger["trigger"] = Value::String("unknown".into());
+        let mut bad_optional = run_json("bad-optional", "failed");
+        bad_optional["error"] = Value::Bool(true);
+        for (id, raw) in [
+            ("good", run_json("good", "succeeded").to_string()),
+            ("broken", "{".into()),
+            ("partial", r#"{"id":"partial","status":"running"}"#.into()),
+            ("bad-time", bad_time.to_string()),
+            ("bad-trigger", bad_trigger.to_string()),
+            ("bad-optional", bad_optional.to_string()),
+            ("mismatch", run_json("other", "pending").to_string()),
+            ("bad-status", run_json("bad-status", "unknown").to_string()),
+        ] {
+            old.execute(
+                "INSERT INTO automation_runs VALUES (?1, 'a1', 1, ?2)",
+                rusqlite::params![id, raw],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let target = library.join("target");
+        for dry_run in [true, false, true, false] {
+            let exists = target.join("monocode.db").is_file();
+            let report = run(&src, &target, None, dry_run).unwrap();
+            let counts = &report.counts["automationRuns"];
+            assert_eq!(
+                (counts.found, counts.imported, counts.existing),
+                (8, u64::from(!exists), u64::from(exists))
+            );
+            assert!(report_skipped_item(&report, "automation_runs"));
+        }
+        let db = Connection::open(target.join("monocode.db")).unwrap();
+        assert_eq!(table_row_count(&db, "automation_runs").unwrap(), 1);
+        assert_eq!(
+            db.query_row("SELECT id FROM automation_runs", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "good"
+        );
+    }
+
+    #[test]
     fn imported_pending_and_running_runs_are_cancelled() {
         let (library, src) = source_tree();
         let old = open_db(&src.app_support.join("monocode.db"));
@@ -2032,10 +2306,12 @@ mod tests {
         )
         .unwrap();
         for (id, status) in [("r1", "pending"), ("r2", "running"), ("r3", "succeeded")] {
+            let mut run = run_json(id, status);
+            run["legacyNote"] = Value::String("keep".into());
             old.execute(
                 "INSERT INTO automation_runs (id, automation_id, created_at, run_json)
                  VALUES (?1, 'a1', 1, ?2)",
-                rusqlite::params![id, format!("{{\"id\":\"{id}\",\"status\":\"{status}\"}}")],
+                rusqlite::params![id, run.to_string()],
             )
             .unwrap();
         }
@@ -2054,6 +2330,22 @@ mod tests {
         assert_eq!(status("r1"), "cancelled");
         assert_eq!(status("r2"), "cancelled");
         assert_eq!(status("r3"), "succeeded");
+        assert_eq!(
+            table_row_count(
+                &conn,
+                "automation_runs WHERE json_extract(run_json, '$.legacyNote') = 'keep'"
+            )
+            .unwrap(),
+            3
+        );
+        assert_eq!(
+            table_row_count(
+                &conn,
+                "automations WHERE enabled = 0 AND json_extract(definition_json, '$.enabled') = 0"
+            )
+            .unwrap(),
+            1
+        );
     }
 
     #[test]
@@ -2101,6 +2393,152 @@ mod tests {
         fs::write(dest_dir.join("a.png.movein-part-dead"), b"fu").unwrap();
         run(&src, &target, None, false).unwrap();
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"full-contents");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_copy_preserves_a_late_destination() {
+        let dir = temp("late-file");
+        let from = dir.join("from");
+        let to = dir.join("to");
+        fs::write(&from, b"import").unwrap();
+        // Simulate another writer winning after the caller's existence check.
+        assert!(!to.exists());
+        fs::write(&to, b"mine").unwrap();
+        assert_eq!(
+            copy_file_atomic(&from, &to, false).unwrap(),
+            CopyOutcome::Existing
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mono_and_habit_links_cannot_bypass_pausing() {
+        use std::os::unix::fs::symlink;
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        let outside = library.join("outside");
+        fs::create_dir(&outside).unwrap();
+        let live = outside.join("habits.json");
+        fs::write(&live, br#"[{"enabled":true,"runRequested":true}]"#).unwrap();
+        let monos = src.app_support.join("monos");
+        fs::create_dir_all(monos.join("a")).unwrap();
+        symlink(&live, monos.join("a/habits.json")).unwrap();
+        symlink(&outside, monos.join("b")).unwrap();
+        for dry_run in [true, false] {
+            let report = run(&src, &target, None, dry_run).unwrap();
+            assert_eq!(report.counts["files"].imported, 0);
+            assert!(target
+                .join("monos/a/habits.json")
+                .symlink_metadata()
+                .is_err());
+            assert!(target.join("monos/b").symlink_metadata().is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_monos_root_is_not_traversed() {
+        let (library, src) = source_tree();
+        let outside = library.join("outside");
+        fs::create_dir_all(outside.join("a")).unwrap();
+        fs::write(outside.join("a/file"), "fixture").unwrap();
+        std::os::unix::fs::symlink(outside, src.app_support.join("monos")).unwrap();
+        let target = library.join("target");
+        run(&src, &target, None, false).unwrap();
+        assert!(!target.join("monos").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_entries_are_skipped_regardless_of_type() {
+        let (library, src) = source_tree();
+        let monos = src.app_support.join("monos");
+        for id in ["a", "b", "c"] {
+            fs::create_dir_all(monos.join(id)).unwrap();
+        }
+        std::os::unix::fs::symlink("missing", monos.join("a/secrets")).unwrap();
+        fs::write(monos.join("b/secrets"), "fixture").unwrap();
+        fs::create_dir(monos.join("c/Secrets")).unwrap();
+        let target = library.join("target");
+        let report = run(&src, &target, None, false).unwrap();
+        for path in ["a/secrets", "b/secrets", "c/Secrets"] {
+            assert!(target.join("monos").join(path).symlink_metadata().is_err());
+        }
+        assert!(report_skipped_item(&report, "monos"));
+    }
+
+    #[test]
+    fn malformed_habits_are_skipped_in_preview_and_import() {
+        let (library, src) = source_tree();
+        let mono = src.app_support.join("monos/a");
+        fs::create_dir_all(&mono).unwrap();
+        fs::write(mono.join("habits.json"), b"{").unwrap();
+        let target = library.join("target");
+        for dry_run in [true, false] {
+            let report = run(&src, &target, None, dry_run).unwrap();
+            assert_eq!(report.counts["files"].imported, 0);
+            assert!(!target.join("monos/a/habits.json").exists());
+        }
+    }
+
+    #[test]
+    fn unreadable_habits_leave_no_side_file() {
+        let dir = temp("unreadable-habits");
+        let from = dir.join("from");
+        let to = dir.join("to");
+        fs::write(&from, b"{").unwrap();
+        assert_eq!(
+            copy_file_atomic(&from, &to, true).unwrap(),
+            CopyOutcome::Skipped
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_file(&from).unwrap();
+        assert_eq!(
+            copy_file_atomic(&from, &to, true).unwrap(),
+            CopyOutcome::Skipped
+        );
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn only_new_mono_habits_are_paused() {
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        let habits = r#"[{"id":"a","name":"Morning","instructions":"Say hi",
+                           "schedule":{"scheduleKind":"daily","time":"09:00"},
+                           "enabled":true,"runRequested":true,"nextRunAt":42},
+                         {"id":"b","enabled":false,"runRequested":true},{"id":"c"}]"#;
+        let new = "monos/new/habits.json";
+        let existing = "monos/old/habits.json";
+        let other = "checkpoints/new/habits.json";
+        for file in [new, existing, other] {
+            let path = src.app_support.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, habits).unwrap();
+        }
+        fs::create_dir_all(target.join("monos/old")).unwrap();
+        fs::write(target.join(existing), habits).unwrap();
+
+        run(&src, &target, None, false).unwrap();
+        let copied: Value = serde_json::from_slice(&fs::read(target.join(new)).unwrap()).unwrap();
+        assert_eq!(
+            copied,
+            serde_json::json!([
+                {"id":"a","name":"Morning","instructions":"Say hi",
+                 "schedule":{"scheduleKind":"daily","time":"09:00"},
+                 "enabled":false,"nextRunAt":42},
+                {"id":"b","enabled":false},{"id":"c","enabled":false}
+            ])
+        );
+        assert_eq!(
+            fs::read_to_string(src.app_support.join(new)).unwrap(),
+            habits
+        );
+        assert_eq!(fs::read_to_string(target.join(existing)).unwrap(), habits);
+        assert_eq!(fs::read_to_string(target.join(other)).unwrap(), habits);
     }
 
     #[cfg(unix)]
@@ -2315,7 +2753,7 @@ mod tests {
         let from = dir.join("src.bin");
         fs::write(&from, b"x").unwrap();
         let to = dir.join(&name);
-        copy_file_atomic(&from, &to).unwrap();
+        copy_file_atomic(&from, &to, false).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"x");
         assert!(side_file_name(&name).len() <= 255);
         let _ = fs::remove_dir_all(&dir);
@@ -2349,6 +2787,23 @@ mod tests {
         std::os::unix::fs::symlink(&outside, target.join("monos")).unwrap();
         assert!(run(&src, &target, None, false).is_err());
         assert!(!outside.join("m1").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_handoffs_directory_is_rejected() {
+        let (library, src) = source_tree();
+        let from = src.app_support.join("handoffs");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("note.md"), b"handoff").unwrap();
+        let outside = library.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let target = library.join("target");
+        let parked = target.join("imported-parked");
+        fs::create_dir_all(&parked).unwrap();
+        std::os::unix::fs::symlink(&outside, parked.join("handoffs")).unwrap();
+        assert!(run(&src, &target, None, false).is_err());
+        assert!(!outside.join("note.md").exists());
     }
 
     #[test]
@@ -2415,6 +2870,21 @@ mod tests {
     }
 
     #[test]
+    fn real_login_folder_is_only_skipped() {
+        let (library, src) = source_tree();
+        let account = "provider-accounts/codex/real";
+        fs::create_dir_all(src.app_support.join(account)).unwrap();
+        let target = library.join("target");
+        for dry_run in [true, false] {
+            let report = run(&src, &target, None, dry_run).unwrap();
+            let counts = &report.counts["accounts"];
+            assert_eq!((counts.found, counts.imported, counts.existing), (1, 0, 0));
+            assert!(report_skipped_item(&report, "codex/real"));
+            assert!(!target.join(account).exists());
+        }
+    }
+
+    #[test]
     fn credential_files_skipped() {
         let (_library, src) = source_tree();
         let folder = src.app_support.join("monos/proj");
@@ -2468,6 +2938,36 @@ mod tests {
         let rows = read_local_storage(&src, Path::new("/tmp/x")).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "large");
+    }
+
+    #[test]
+    fn local_storage_requires_exact_app_origin() {
+        let (_library, src) = source_tree();
+        let dir = src.webkit.join("WebsiteData/Default/a/b");
+        let db = dir.join("LocalStorage/localstorage.sqlite3");
+        write_local_storage_db(&db, "key", "value").unwrap();
+        let origin = dir.join("origin");
+        let fixture = include_bytes!(concat!(
+            "../../tests/fixtures/move-in/Library/WebKit/com.monocode.desktop/",
+            "WebsiteData/Default/salt1/salt1/origin"
+        ));
+        let record = b"\x05\0\0\0\x01tauri\x09\0\0\0\x01localhost\0";
+        for bytes in [b"tauri://localhost".as_slice(), record, fixture] {
+            fs::write(&origin, bytes).unwrap();
+            assert_eq!(choose_local_storage_db(&src.webkit).as_ref(), Some(&db));
+        }
+        let foreign = b"\x05\0\0\0\x01tauri\x0e\0\0\0\x01localhost.evil\0";
+        for bytes in [
+            b"http://localhost:1420".as_slice(),
+            b"tauri://localhost.evil",
+            b"xtauri://localhostx",
+            b"https://localhost/tauri",
+            foreign,
+            &[record.as_slice(), foreign].concat(),
+        ] {
+            fs::write(&origin, bytes).unwrap();
+            assert_eq!(choose_local_storage_db(&src.webkit), None, "{bytes:?}");
+        }
     }
 
     fn write_local_storage_db(path: &Path, key: &str, value: &str) -> Result<(), String> {

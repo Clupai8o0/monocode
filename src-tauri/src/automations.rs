@@ -119,6 +119,44 @@ pub struct AutomationRun {
     prompt: Option<String>,
 }
 
+fn valid_run_status(status: &str) -> bool {
+    matches!(
+        status,
+        "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled"
+    )
+}
+
+/// Recovery reads every row as an AutomationRun. Reject inconsistent history
+/// and cancel unfinished work before it can reach the scheduler.
+pub(crate) fn imported_run_json(
+    id: &str,
+    automation_id: &str,
+    created_at: i64,
+    raw: String,
+) -> Option<String> {
+    let run = serde_json::from_str::<AutomationRun>(&raw).ok()?;
+    if !raw.trim_start().starts_with('{')
+        || run.id != id
+        || run.automation_id != automation_id
+        || run.created_at != created_at
+        || validate_id(id, "automation run").is_err()
+        || validate_id(automation_id, "automation").is_err()
+        || !matches!(run.trigger.as_str(), "scheduled" | "manual" | "event")
+        || !valid_run_status(&run.status)
+    {
+        return None;
+    }
+    if matches!(run.status.as_str(), "pending" | "running") {
+        // Patch the original object so fields from older builds survive.
+        let mut json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        json["status"] = "cancelled".into();
+        json["completedAt"] = now_millis().into();
+        json["error"] = "Not run: brought over from the old MonoCode.".into();
+        return Some(json.to_string());
+    }
+    Some(raw)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutomationTrigger {
@@ -977,10 +1015,7 @@ pub fn automation_run_update(
     if let Some(session_id) = session_id.as_deref() {
         validate_id(session_id, "session")?;
     }
-    if !matches!(
-        status.as_str(),
-        "pending" | "running" | "succeeded" | "failed" | "skipped" | "cancelled"
-    ) {
+    if !valid_run_status(&status) {
         return Err("Invalid automation run status.".into());
     }
     let mut conn = store.lock_conn()?;

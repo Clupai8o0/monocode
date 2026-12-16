@@ -54,13 +54,13 @@ export type Mono = {
   legacyProject?: string;
 };
 
-const ROSTER_KEY = "monocode:mono-roster";
+export const ROSTER_KEY = "monocode:mono-roster";
 const MONOS_CHANGED = "monocode:monos-changed";
 export const HANDED_KEY = "monocode:mono-handed";
 
 /** Storage from when each project had one Mono, keyed by project. */
-const LEGACY_AGENTS_KEY = "monocode:monos";
-const LEGACY_PROFILES_KEY = "monocode:mono-profiles";
+export const LEGACY_AGENTS_KEY = "monocode:monos";
+export const LEGACY_PROFILES_KEY = "monocode:mono-profiles";
 /** And from before Monos had their name. */
 const LEGACY_KEYS: [string, string][] = [
   ["monocode:project-agents", LEGACY_AGENTS_KEY],
@@ -85,6 +85,54 @@ function record(value: unknown): Record<string, unknown> {
 
 let migrated = false;
 
+/** Shared by first launch and move-in, which reads a separate storage snapshot. */
+export function legacyMonoRoster(
+  agents: Record<string, unknown>,
+  profiles: Record<string, unknown>,
+  look: {
+    mascots: Record<string, string>;
+    colors: Record<string, number>;
+    customColors: Record<string, string>;
+  },
+  idFor: (project: string, sessionId?: string) => string,
+): Mono[] {
+  const roster: Mono[] = [];
+  for (const project of new Set([
+    ...Object.keys(agents),
+    ...Object.keys(profiles),
+  ])) {
+    const agent = agents[project];
+    const sessionId =
+      typeof agent === "string" && agent.trim() ? agent : undefined;
+    const profile = record(profiles[project]);
+    if (!project.trim() || (!sessionId && profile.claim !== "claimed"))
+      continue;
+    const seed = projectName(project);
+    roster.push({
+      id: idFor(project, sessionId),
+      ...(sessionId ? { sessionId } : {}),
+      ...(typeof profile.name === "string" && profile.name.trim()
+        ? { name: profile.name }
+        : {}),
+      mascot: projectMascot(seed, resolveTabGroupMascot(project, look.mascots))
+        .name,
+      color: resolveTabGroupColor(
+        project,
+        look.colors,
+        look.customColors,
+        seed,
+      ),
+      projects: [project],
+      ...(typeof profile.instructions === "string" &&
+      profile.instructions.trim()
+        ? { instructions: profile.instructions }
+        : {}),
+      legacyProject: project,
+    });
+  }
+  return roster;
+}
+
 /**
  * Turns each project's Mono into one of its own that works on that project,
  * keeping its conversation, name and look. One never claimed is dropped.
@@ -100,38 +148,16 @@ export function migrateLegacyMonoStorage(): void {
       localStorage.removeItem?.(legacy);
     }
     if (localStorage.getItem(ROSTER_KEY) != null) return;
-    const agents = record(readJson(LEGACY_AGENTS_KEY));
-    const profiles = record(readJson(LEGACY_PROFILES_KEY));
-    const mascots = loadTabGroupMascots();
-    const colors = loadTabGroupColors();
-    const customColors = loadTabGroupCustomColors();
-    const roster: Mono[] = [];
-    for (const project of new Set([
-      ...Object.keys(agents),
-      ...Object.keys(profiles),
-    ])) {
-      const sessionId = agents[project];
-      const profile = record(profiles[project]);
-      if (typeof sessionId !== "string" && profile.claim !== "claimed")
-        continue;
-      const seed = projectName(project);
-      roster.push({
-        id: newMonoId(),
-        ...(typeof sessionId === "string" ? { sessionId } : {}),
-        ...(typeof profile.name === "string" && profile.name.trim()
-          ? { name: profile.name }
-          : {}),
-        mascot: projectMascot(seed, resolveTabGroupMascot(project, mascots))
-          .name,
-        color: resolveTabGroupColor(project, colors, customColors, seed),
-        projects: [project],
-        ...(typeof profile.instructions === "string" &&
-        profile.instructions.trim()
-          ? { instructions: profile.instructions }
-          : {}),
-        legacyProject: project,
-      });
-    }
+    const roster = legacyMonoRoster(
+      record(readJson(LEGACY_AGENTS_KEY)),
+      record(readJson(LEGACY_PROFILES_KEY)),
+      {
+        mascots: loadTabGroupMascots(),
+        colors: loadTabGroupColors(),
+        customColors: loadTabGroupCustomColors(),
+      },
+      newMonoId,
+    );
     localStorage.setItem(ROSTER_KEY, JSON.stringify(roster));
     localStorage.removeItem?.(LEGACY_AGENTS_KEY);
     localStorage.removeItem?.(LEGACY_PROFILES_KEY);
