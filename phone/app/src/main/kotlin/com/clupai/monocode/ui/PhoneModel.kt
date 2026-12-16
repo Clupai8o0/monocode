@@ -79,12 +79,13 @@ interface PhoneModel
     fun openNewSession()
     /** The sheet computes picks with NewSessionPicker and hands them here. */
     fun pickNewSession(pick: NewSessionPick)
+    /** Ignored while [NewSessionState.starting]. */
     fun closeNewSession()
     /**
      * Creates a session with the current pick in the open project, closes the sheet, opens the new chat and sends
      * [firstMessage] when it isn't blank. On failure the sheet stays open with [NewSessionState.error] set; a retry of
-     * the same pick reuses the command id, so a create whose answer was lost isn't started twice. Once the create is
-     * sent it completes even if the sheet closes: the session then appears in the list and [firstMessage] still goes.
+     * the same pick reuses the command id, so a create whose answer was lost isn't started twice. The sheet can't be
+     * closed while the create runs.
      */
     fun startNewSession(firstMessage: String)
 }
@@ -103,6 +104,8 @@ data class NewSessionState(
     val starting: Boolean = false,
     val error: String? = null,
     val loadError: String? = null,
+    /** Key for the first-message text in draft()/saveDraft(), so it survives the sheet closing. */
+    val draftKey: String = "",
 )
 
 /** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */

@@ -24,11 +24,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
@@ -57,8 +60,14 @@ import com.clupai.monocode.core.SettingChoice
 @Composable
 fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
 {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var firstMessage by rememberSaveable { mutableStateOf("") }
+    val starting by rememberUpdatedState(state.starting)
+    // No swipe-away while a start runs; the model ignores close then too.
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || !starting },
+    )
+    // Kept in the model, so text typed survives the sheet closing.
+    var firstMessage by remember(state.draftKey) { mutableStateOf(model.draft(state.draftKey)) }
 
     ModalBottomSheet(
         onDismissRequest = { model.closeNewSession() },
@@ -71,9 +80,10 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                 // The sheet is its own window, so AppRoot's setting doesn't reach it; Maestro needs the ids.
                 .semantics { testTagsAsResourceId = true }
                 .testTag("new-session-sheet")
-                .verticalScroll(rememberScrollState())
+                // Above the scroll, so the viewport itself stops at the keyboard and Start stays reachable.
                 .imePadding()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -113,6 +123,8 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                     }
                 }
 
+                catalog == null && state.loadError != null -> Unit
+
                 state.harnesses.isEmpty() && !state.loading -> {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -142,6 +154,23 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                         harnesses = state.harnesses,
                         pick = pick,
                     )
+                    // A harness that failed to list its models (not installed, signed out) says why instead of
+                    // just being missing.
+                    val missing = catalog.errors.filterKeys { it !in state.harnesses }
+                    if (missing.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for ((harness, why) in missing) {
+                                Text(
+                                    text = "${HARNESS_LABELS[harness] ?: harness}: $why",
+                                    color = Mono.TextFaint,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -169,7 +198,10 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                 )
                 OutlinedTextField(
                     value = firstMessage,
-                    onValueChange = { firstMessage = it },
+                    onValueChange = {
+                        firstMessage = it
+                        model.saveDraft(state.draftKey, it)
+                    },
                     // The start call already holds the text; edits now would be dropped.
                     readOnly = state.starting,
                     label = { Text("First message (optional)") },
@@ -236,7 +268,9 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
             ) {
                 if (state.starting) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier
+                            .size(18.dp)
+                            .semantics { contentDescription = "Starting session" },
                         strokeWidth = 2.dp,
                         color = Mono.Background,
                     )
