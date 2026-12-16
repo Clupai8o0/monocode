@@ -307,7 +307,7 @@ function handoffParts(
   const files = new Map<string, string>();
 
   for (const block of session.blocks) {
-    if (block.role === "handoff" || block.role === "reasoning") continue;
+    if (block.draft || block.role === "handoff" || block.role === "reasoning") continue;
     if (block.role === "user") {
       if (!block.draft) users.push(block);
       continue;

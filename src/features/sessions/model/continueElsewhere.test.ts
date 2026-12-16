@@ -24,6 +24,17 @@ describe("continueElsewhereTarget", () => {
     expect(continueElsewhereTarget({ from: "codex", client: false, installed: (h) => h !== "claude", hasRoom: room({}) })).toBe("cursor");
   });
 
+  it("never continues with a provider the project hides", () => {
+    const settings = {
+      from: "claude" as const,
+      installed: all,
+      hidden: (h: HarnessId) => h === "codex",
+      hasRoom: room({ codex: true }),
+    };
+    expect(continueElsewhereTarget({ ...settings, client: false })).toBe("cursor");
+    expect(continueElsewhereTarget({ ...settings, client: true })).toBeNull();
+  });
+
   it("prefers a harness known to have room over an unknown one", () => {
     expect(continueElsewhereTarget({ from: "codex", client: false, installed: all, hasRoom: room({ cursor: true }) })).toBe("cursor");
   });

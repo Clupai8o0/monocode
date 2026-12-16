@@ -470,7 +470,7 @@ export function useProjectMenu({
       if (operatorProject(policy, path).client) {
         // Under a client folder only an explicit false turns it off.
         const byFolder = policy.clientFolders.some((folder) =>
-          isEqualOrInside(path, folder),
+          isEqualOrInside(path.toLowerCase(), folder.toLowerCase()),
         );
         saveOperatorRule(path, { client: byFolder ? false : undefined });
       } else {

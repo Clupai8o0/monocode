@@ -39,6 +39,7 @@ export function continueElsewhereTarget(input: {
   const live = pool.filter(
     (harness) =>
       harness !== input.from &&
+      !input.hidden?.(harness) &&
       input.installed(harness) &&
       !input.hidden?.(harness) &&
       input.hasRoom(harness) !== false,

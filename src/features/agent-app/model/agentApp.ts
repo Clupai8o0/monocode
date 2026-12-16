@@ -71,6 +71,7 @@ import {
   parseCard,
   type MonoCard,
 } from "../../monos/model/monoCards";
+import { isPastMonoChat } from "../../monos/model/monoPastChats";
 import {
   HABITS_MAX,
   checkHabitsNow,
@@ -512,7 +513,6 @@ async function requireProject(
         "project must be an absolute path without empty, . or .. segments",
       );
     }
-    const policy = await operatorPolicy(host);
     const known = await (host.projects?.() ?? []);
     const byPath = known.find((path) => pathKey(path) === pathKey(named));
     const byName = [
@@ -530,7 +530,7 @@ async function requireProject(
           ? known.find((path) => pathKey(path) === byName[0])
           : undefined);
     if (!target) {
-      const choices = reachableProjects(policy, source.cwd, known)
+      const choices = (await reachableAppProjects(host, source.cwd, known))
         .map(({ name }) => name)
         .join(", ");
       throw new Error(
@@ -581,6 +581,25 @@ function operatorPolicy(host: AgentAppHost): Promise<OperatorPolicy> {
   return host.policy?.() ?? Promise.resolve(EMPTY_OPERATOR_POLICY);
 }
 
+/** Listings and error hints must respect the same real-path walls as reads. */
+async function reachableAppProjects(
+  host: AgentAppHost,
+  sourcePath: string,
+  known: readonly string[],
+) {
+  const policy = await operatorPolicy(host);
+  const projects = reachableProjects(policy, sourcePath, known);
+  const canonical = host.canonical?.bind(host);
+  if (!canonical) return projects;
+  const source = await canonical(sourcePath);
+  const checked = await Promise.all(projects.map(async (project) => {
+    const real = project.path === sourcePath ? source : await canonical(project.path);
+    if (operatorReach(policy, source, real)) return [];
+    return [{ ...project, client: project.client || operatorProject(policy, real).client }];
+  }));
+  return checked.flat();
+}
+
 /** Client project by the path as written or its real location. */
 function clientProject(
   host: AgentAppHost,
@@ -622,6 +641,7 @@ function hiddenAcrossProjects(
     session.inboxAsk ||
     session.orchestrationLeadId ||
     host.isMono(session.id) ||
+    isPastMonoChat(session.id) ||
     host.isHabitRun?.(session.id)
   );
 }
@@ -1494,12 +1514,11 @@ export async function handleAgentApp(
         pathKey(cwd) === pathKey(source.cwd)
           ? listed
           : listed.filter((session) => !hiddenAcrossProjects(session, host));
-      const policy = await operatorPolicy(host);
-      const projects = reachableProjects(
-        policy,
+      const projects = (await reachableAppProjects(
+        host,
         source.cwd,
         await (host.projects?.() ?? []),
-      ).map(({ name, path, client }) => ({ name, path, client }));
+      )).map(({ name, path, client }) => ({ name, path, client }));
       return { cwd, sessions, projects };
     }
     case "sessions.read": {

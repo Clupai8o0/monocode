@@ -129,6 +129,30 @@ export function briefText(brief: SessionBrief, prompt: string): string {
   return lines.join("\n");
 }
 
+/** Capture both the reply and its deduplication key before the queue advances. */
+export function captureHandback(
+  worker: Pick<Session, "id" | "title" | "branch" | "brief" | "blocks">,
+  handedBack: Set<string>,
+  at: number,
+  forced?: HandbackMeta["outcome"],
+): HandbackMeta | null {
+  let start = "";
+  for (let i = worker.blocks.length - 1; i >= 0; i--) {
+    const block = worker.blocks[i];
+    if (block.role === "user" && !block.draft) {
+      start = block.id;
+      break;
+    }
+  }
+  const key = `${worker.id}:${start}`;
+  if (handedBack.has(key)) return null;
+  handedBack.add(key);
+  const last = worker.blocks[worker.blocks.length - 1];
+  const outcome = forced ?? (last?.notice === "error" ? "failed"
+    : last?.notice === "interrupt" ? "stopped" : "done");
+  return handbackFromWorker(worker, outcome, at);
+}
+
 /** The handback for a worker whose turn just ended. */
 export function handbackFromWorker(
   worker: Pick<Session, "id" | "title" | "branch" | "brief" | "blocks">,
@@ -139,6 +163,7 @@ export function handbackFromWorker(
   // Only this turn's reply: stop at the user message that started it, so a
   // turn that failed before replying never reuses an older "Check: passed".
   for (let i = worker.blocks.length - 1; i >= 0; i--) {
+    if (worker.blocks[i].draft) continue;
     if (worker.blocks[i].role === "user") break;
     if (worker.blocks[i].role === "assistant") {
       lastReply = worker.blocks[i];

@@ -151,13 +151,13 @@ describe("project menu Operator items", () => {
     expect(item("Operator").getAttribute("aria-checked")).toBe("true");
   });
 
-  it("writes client:false when a client-folder project is turned off", async () => {
-    await openMenu(CLIENT_APP);
+  it.each([CLIENT_APP, CLIENT_APP.toUpperCase()])("turns off inherited client status for %s", async (path) => {
+    await openMenu(path);
     await act(async () => item("Client project").click());
     await flush();
     const saved = lastSaved();
-    expect(saved.projects[CLIENT_APP]?.client).toBe(false);
-    expect(operatorProject(saved, CLIENT_APP).client).toBe(false);
+    expect(saved.projects[path]?.client).toBe(false);
+    expect(operatorProject(saved, path).client).toBe(false);
     // The menu closes once the save lands.
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });

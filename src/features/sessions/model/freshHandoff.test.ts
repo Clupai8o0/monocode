@@ -149,6 +149,19 @@ describe("buildFreshHandoffBrief", () => {
     expect(text).not.toContain("unsent notes");
   });
 
+  it("carries sent messages without disclosing a saved draft or its CI context", () => {
+    const draft = { ...user, id: "d", draft: true, text: "unsent text", ciContext: "unsent CI" };
+    const session = make({
+      usageLimit: {},
+      blocks: [user, draft],
+      title: titleFromPrompt(draft.text, "codex"),
+    });
+    const brief = buildFreshHandoffBrief({ session, offer: { reason: "limit" } });
+    expect(brief).toContain("fix it");
+    expect(brief).not.toContain("unsent");
+    expect(session.blocks).toEqual([user, draft]);
+  });
+
   it("words a limit handoff", () => {
     const s = make({ title: "Old chat", branch: "feat/x" });
     const text = buildFreshHandoffBrief({

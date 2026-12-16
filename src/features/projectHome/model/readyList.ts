@@ -75,6 +75,9 @@ function parseItem(raw: unknown): ReadyItem | null {
   if (typeof o.from === "string" && o.from) {
     item.from = o.from;
   }
+  if (typeof o.fromMonoId === "string" && o.fromMonoId) {
+    item.fromMonoId = o.fromMonoId;
+  }
   if (typeof o.notifyMonoId === "string" && o.notifyMonoId) {
     item.notifyMonoId = o.notifyMonoId;
   }

@@ -36,6 +36,8 @@ export type ReadyItem = {
   launch: QuickLaunch;
   /** Session that suggested it. */
   from?: string;
+  /** Stable owner for checking project access after New chat or a habit run. */
+  fromMonoId?: string;
   /** Mono to tell when this finishes, when its start was parked from a Mono. */
   notifyMonoId?: string;
   reason: ReadyReason;

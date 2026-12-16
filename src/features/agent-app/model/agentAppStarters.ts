@@ -16,6 +16,8 @@ import {
   habitSchedule,
   newHabit,
   nextHabitRunAt,
+  parseHabits,
+  serializeHabits,
   type Habit,
 } from "../../monos/model/monoHabits";
 import { MONO_MAKER } from "../../monos/starters/makerMono";
@@ -629,6 +631,7 @@ async function monosMake(
   }
 
   const monoId = existing?.id ?? createMono(projects ?? []).id;
+  const undo: (() => Promise<unknown>)[] = [];
   try {
     updateMono(monoId, (current) => ({
       ...current,
@@ -642,27 +645,42 @@ async function monosMake(
     if (instructions !== undefined && files.soul.trim() !== instructions) {
       const hashToReplace = existing ? expectedSoulHash! : files.soulHash;
       try {
-        await host.writeAgentFile(
+        const writtenHash = await host.writeAgentFile(
           monoId,
           "SOUL.md",
           instructions,
           hashToReplace,
         );
+        undo.push(() => host.writeAgentFile(monoId, "SOUL.md", files.soul, writtenHash));
       } catch (error) {
         if (error instanceof MonoFileConflict) throw new Error(SOUL_CHANGED);
         throw error;
       }
     }
     if (habit) {
-      await host.habits!.update(monoId, (list) => {
+      const { previous, next } = await host.habits!.update(monoId, (list) => {
         const next = configuredHabit(list, habit, now);
+        const previous = list.find((entry) => entry.id === next.id);
         return {
-          habits: list.some((entry) => entry.id === next.id)
+          habits: previous
             ? list.map((entry) => (entry.id === next.id ? next : entry))
             : [...list, next],
-          result: next,
+          result: { previous, next },
         };
       });
+      undo.push(() => host.habits!.update(monoId, (list) => {
+        // Compare the persisted form (including schedule defaults). Leave
+        // other habits and any intervening edit to this one alone.
+        const current = list.find((entry) => entry.id === next.id);
+        const stored = (entry: Habit) => serializeHabits(parseHabits(serializeHabits([entry])));
+        if (current && stored(current) !== stored(next)) throw new MonoFileConflict();
+        return {
+          habits: list.flatMap((entry) =>
+            entry.id !== next.id ? [entry] : previous ? [previous] : [],
+          ),
+          result: undefined,
+        };
+      }));
     }
     return {
       mono: await detail(monoId, host),
@@ -670,6 +688,7 @@ async function monosMake(
       note: "Made without starting a turn. It is on the Monos rail; habits stay paused unless enabled:true.",
     };
   } catch (error) {
+    const restored = await Promise.allSettled(undo.map((restore) => restore()));
     if (!existing) {
       removeMono(monoId);
     } else {
@@ -680,6 +699,9 @@ async function monosMake(
         color: existing.color,
         projects: existing.projects,
       }));
+    }
+    if (restored.some((result) => result.status === "rejected")) {
+      throw new Error("Mono setup failed and some changes could not be undone. Check its instructions and habits.");
     }
     throw error;
   }

@@ -23,6 +23,40 @@ beforeEach(() => {
 });
 
 describe("operator policy store", () => {
+  it("checks a handoff at the real project and resolves client folder aliases", async () => {
+    const real: Record<string, string> = {
+      "/shortcut": "/work/client/app",
+      "/customers": "/work/client",
+    };
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === "operator_policy_load") {
+        return JSON.stringify({ clientFolders: ["/customers"] });
+      }
+      const { path } = args as { path: string };
+      return real[path] ?? path;
+    });
+    const { loadProjectAccess } = await import("./operatorPolicyStore");
+    expect((await loadProjectAccess("/shortcut")).client).toBe(true);
+    expect((await loadProjectAccess("/work/personal")).client).toBe(false);
+  });
+
+  it("rechecks both projects on handback even if the launch was allowed", async () => {
+    let projects: OperatorPolicy["projects"] = {};
+    vi.mocked(invoke).mockImplementation(async (name, args) => {
+      if (name === "operator_policy_load") return JSON.stringify({ projects });
+      const { path } = args as { path: string };
+      return path === "/alias" ? "/worker" : path;
+    });
+    const { loadProjectAccess } = await import("./operatorPolicyStore");
+    const check = () => loadProjectAccess("/alias", "/lead");
+    expect((await check()).denial).toBeNull();
+    projects = { "/worker": { client: true } };
+    expect((await check()).denial?.code).toBe("target-client");
+    expect((await loadProjectAccess("/alias", "/alias")).denial).toBeNull();
+    projects = { "/lead": { operator: false } };
+    expect((await check()).denial?.code).toBe("source-off");
+  });
+
   it("runs policy verification and forwards aborts to Rust", async () => {
     let finish!: (value: unknown) => void;
     vi.mocked(invoke).mockImplementation((name) => name === "operator_verify_run"
