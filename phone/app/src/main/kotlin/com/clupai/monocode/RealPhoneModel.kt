@@ -77,6 +77,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var startJob: Job? = null
     /** The last create that got no answer, and its command id, for a retry of the same thing. */
     private var pendingCreate: Pair<Triple<HostClient, String, NewSessionPick>, String>? = null
+    /** Bumped each time the sheet opens anew or closes, so a late answer only touches the sheet that asked. */
+    private var sheetId = 0
     /** Bumped by every pair attempt and by unpair, so a slow older attempt can't commit. */
     private var pairAttempt = 0
     private var foreground = false
@@ -181,6 +183,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
                 closeNewSession()
+                startJob?.cancel()
                 val newCacheId = UUID.randomUUID().toString()
                 useCache(newCacheId)
                 unsent.value = emptyMap()
@@ -217,6 +220,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     override fun unpair()
     {
         closeNewSession()
+        startJob?.cancel()
         pairJob?.cancel()
         pairAttempt++
         pairingBusy.value = false
@@ -367,7 +371,12 @@ class RealPhoneModel(context: Context) : PhoneModel
         val project = (screen.value as? Screen.Sessions)?.project ?: return
         val store = cache
         catalogJob?.cancel()
-        newSession.value = NewSessionState(loading = true)
+        // "Try again" on an open sheet keeps what is shown and picked; a fresh open starts a new sheet.
+        val open = newSession.value
+        if (open == null) {
+            sheetId++
+        }
+        newSession.value = open?.copy(loading = true, loadError = null) ?: NewSessionState(loading = true)
         catalogJob = scope.launch {
             val (cached, last) = withContext(cacheThread) {
                 runCatching { store.catalog(project.id) }.getOrNull() to runCatching { store.lastPick() }.getOrNull()
@@ -375,7 +384,7 @@ class RealPhoneModel(context: Context) : PhoneModel
             if (!sheetOwnedBy(current, project) || store !== cache) {
                 return@launch
             }
-            if (cached != null) {
+            if (cached != null && newSession.value?.catalog == null) {
                 showCatalog(cached, last)
             }
             try {
@@ -406,19 +415,16 @@ class RealPhoneModel(context: Context) : PhoneModel
     private fun sheetOwnedBy(current: HostClient, project: HostProject): Boolean =
         client === current && newSession.value != null && screen.value == Screen.Sessions(project)
 
+    /** Shows [catalog]. While a start runs the pick stays as sent; a failed start reconciles it with the catalog. */
     private fun showCatalog(catalog: ModelCatalog, last: NewSessionPick?)
     {
         val providers = host.value?.providers.orEmpty()
         newSession.update {
-            if (it == null || it.starting) {
-                it
-            } else {
-                it.copy(
-                    catalog = catalog,
-                    harnesses = NewSessionPicker.harnesses(providers, catalog),
-                    pick = NewSessionPicker.initial(providers, catalog, last),
-                )
-            }
+            it?.copy(
+                catalog = catalog,
+                harnesses = NewSessionPicker.harnesses(providers, catalog),
+                pick = if (it.starting) it.pick else NewSessionPicker.initial(providers, catalog, last),
+            )
         }
     }
 
@@ -432,6 +438,9 @@ class RealPhoneModel(context: Context) : PhoneModel
         // A create already sent keeps going (see startNewSession); only the catalog load stops.
         catalogJob?.cancel()
         catalogJob = null
+        if (newSession.value != null) {
+            sheetId++
+        }
         newSession.value = null
     }
 
@@ -445,6 +454,7 @@ class RealPhoneModel(context: Context) : PhoneModel
             return
         }
         val store = cache
+        val sheet = sheetId
         newSession.value = state.copy(starting = true, error = null)
         // Same project and pick as an unanswered earlier tap: same command id, so the host answers it once.
         val key = Triple(current, project.id, pick)
@@ -454,11 +464,24 @@ class RealPhoneModel(context: Context) : PhoneModel
             val receipt = try {
                 current.create(project.id, pick, commandId)
             } catch (error: HostError) {
-                if (client === current) {
-                    if (error is HostError.Unauthorized) {
-                        link.value = Link.Unauthorized
+                if (client !== current) {
+                    return@launch
+                }
+                if (error is HostError.Unauthorized) {
+                    link.value = Link.Unauthorized
+                }
+                if (sheetId == sheet) {
+                    val providers = host.value?.providers.orEmpty()
+                    newSession.update {
+                        it?.copy(
+                            starting = false,
+                            error = "Couldn't start: ${error.message}",
+                            pick = it.catalog?.let { catalog -> NewSessionPicker.initial(providers, catalog, it.pick) }
+                                ?: it.pick,
+                        )
                     }
-                    newSession.update { it?.copy(starting = false, error = "Couldn't start: ${error.message}") }
+                } else {
+                    notice.value = "Couldn't start the session: ${error.message}"
                 }
                 return@launch
             }
@@ -467,7 +490,8 @@ class RealPhoneModel(context: Context) : PhoneModel
                 return@launch
             }
             val id = receipt.sessionId
-            val stillWaiting = newSession.value?.starting == true && screen.value == Screen.Sessions(project)
+            val stillWaiting = sheetId == sheet && newSession.value?.starting == true &&
+                screen.value == Screen.Sessions(project)
             if (stillWaiting) {
                 catalogJob?.cancel()
                 catalogJob = null
