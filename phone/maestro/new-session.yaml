@@ -1,0 +1,31 @@
+# Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent, project "proj").
+# Starts a Codex session at low reasoning from the phone and sends a first message.
+appId: com.clupai.monocode
+---
+- launchApp
+- tapOn: "proj"
+- tapOn:
+    id: "new-session"
+- extendedWaitUntil:
+    visible:
+      id: "harness-codex"
+    timeout: 20000
+- tapOn:
+    id: "harness-codex"
+- tapOn:
+    id: "model-codex:fake-codex"
+- tapOn:
+    id: "effort-low"
+- tapOn:
+    id: "new-session-message"
+- inputText: "hello from the phone"
+- hideKeyboard
+- tapOn:
+    id: "new-session-start"
+- extendedWaitUntil:
+    visible:
+      id: "composer"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: "hello from the phone"
+    timeout: 15000
