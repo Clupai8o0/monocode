@@ -8,17 +8,17 @@ use serde_json::{json, Value};
 
 use super::boot::{boot_or_reuse, stop_engine, EnginePaths};
 use super::ops::{smoke_engine_path, CommandOutput, DescribeCheck, EngineOps, SystemEngineOps};
+use super::state::HostRunning;
 use super::state::{
     app_engine_path, credential_path, decide_reuse, is_disabled_by_env, parse_node_version,
     read_json, resolve_host_script, running_path, upsert_local_engine_machine, write_private_json,
     AppCredential, AppEngineRecord, ReuseDecision,
 };
 use super::{
-    watch_step, EngineState, WatchAction, WatchBackoff, EXIT_STOP_TIMEOUT,
+    died_recheck, watch_step, EngineState, WatchAction, WatchBackoff, EXIT_STOP_TIMEOUT,
     LOCAL_ENGINE_MACHINE_ID, LOCAL_ENGINE_MACHINE_NAME, WATCH_BACKOFF_INITIAL_SECS,
     WATCH_BACKOFF_MAX_SECS,
 };
-use super::state::HostRunning;
 use crate::remote::{self, StoredMachine};
 
 struct TempFixture {
@@ -27,7 +27,8 @@ struct TempFixture {
 
 impl TempFixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("monocode-local-engine-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("monocode-local-engine-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         Self { root }
     }
@@ -125,9 +126,7 @@ impl EngineOps for FakeEngineOps {
                 stdout: "Host is stopped\n".into(),
                 stderr: String::new(),
             }),
-            "start" if *self.fail_start.lock().unwrap() => {
-                Err("Timed out after 20s".into())
-            }
+            "start" if *self.fail_start.lock().unwrap() => Err("Timed out after 20s".into()),
             "start" => {
                 let port_idx = args.iter().position(|a| a == "--port").unwrap();
                 let dir_idx = args.iter().position(|a| a == "--data-dir").unwrap();
@@ -140,7 +139,8 @@ impl EngineOps for FakeEngineOps {
                 self.alive_pids.lock().unwrap().insert(pid);
                 std::fs::write(
                     running_path(&data_dir),
-                    serde_json::to_vec(&json!({ "pid": pid, "port": port, "secret": "adm" })).unwrap(),
+                    serde_json::to_vec(&json!({ "pid": pid, "port": port, "secret": "adm" }))
+                        .unwrap(),
                 )
                 .unwrap();
                 Ok(CommandOutput {
@@ -185,7 +185,10 @@ impl EngineOps for FakeEngineOps {
     }
 
     fn stop_strays(&self, data_dir: &Path) {
-        self.stray_stops.lock().unwrap().push(data_dir.to_path_buf());
+        self.stray_stops
+            .lock()
+            .unwrap()
+            .push(data_dir.to_path_buf());
     }
 
     fn check_describe(&self, _port: u16, token: &str) -> DescribeCheck {
@@ -287,7 +290,10 @@ fn machine_upsert_keeps_single_local_engine_and_updates_port() {
     upsert_local_engine_machine(&lock, &store_file, 4501, "env-mac", &"t".repeat(43)).unwrap();
     let first = remote::read(&store_file).unwrap();
     assert_eq!(first.len(), 2);
-    let local = first.iter().find(|m| m.id == LOCAL_ENGINE_MACHINE_ID).unwrap();
+    let local = first
+        .iter()
+        .find(|m| m.id == LOCAL_ENGINE_MACHINE_ID)
+        .unwrap();
     assert_eq!(local.name, LOCAL_ENGINE_MACHINE_NAME);
     assert_eq!(local.endpoint, "http://127.0.0.1:4501");
     assert!(local.ssh.is_none());
@@ -296,10 +302,16 @@ fn machine_upsert_keeps_single_local_engine_and_updates_port() {
     let second = remote::read(&store_file).unwrap();
     assert_eq!(second.len(), 2);
     assert_eq!(
-        second.iter().filter(|m| m.id == LOCAL_ENGINE_MACHINE_ID).count(),
+        second
+            .iter()
+            .filter(|m| m.id == LOCAL_ENGINE_MACHINE_ID)
+            .count(),
         1
     );
-    let updated = second.iter().find(|m| m.id == LOCAL_ENGINE_MACHINE_ID).unwrap();
+    let updated = second
+        .iter()
+        .find(|m| m.id == LOCAL_ENGINE_MACHINE_ID)
+        .unwrap();
     assert_eq!(updated.endpoint, "http://127.0.0.1:4502");
     assert_eq!(updated.token, "u".repeat(43));
 }
@@ -314,12 +326,18 @@ fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
     let first = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
     assert_eq!(first.port, 5100);
     assert!(!first.reused);
-    assert_eq!(ops.recorded_commands(), vec!["--version", "stop", "start", "pair"]);
+    assert_eq!(
+        ops.recorded_commands(),
+        vec!["--version", "stop", "start", "pair"]
+    );
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for file in [credential_path(&paths.data_dir), app_engine_path(&paths.data_dir)] {
+        for file in [
+            credential_path(&paths.data_dir),
+            app_engine_path(&paths.data_dir),
+        ] {
             let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "{} mode was {mode:o}", file.display());
         }
@@ -349,7 +367,10 @@ fn failed_start_stops_an_engine_that_comes_up_late() {
     let ops = FakeEngineOps::new("v24.15.0", 5100);
     *ops.fail_start.lock().unwrap() = true;
     assert!(boot_or_reuse(&ops, &paths, &store_lock, None, false).is_err());
-    assert_eq!(*ops.stray_stops.lock().unwrap(), vec![paths.data_dir.clone()]);
+    assert_eq!(
+        *ops.stray_stops.lock().unwrap(),
+        vec![paths.data_dir.clone()]
+    );
 }
 
 #[test]
@@ -371,10 +392,20 @@ fn stray_engine_scan_matches_only_this_data_dir() {
 
 #[test]
 fn watch_step_restarts_when_pid_is_dead_or_running_file_is_missing() {
-    let running = HostRunning { pid: 4242, port: 5100 };
+    let running = HostRunning {
+        pid: 4242,
+        port: 5100,
+    };
     let alive = |pid: u32| pid == 4242;
     assert_eq!(
-        watch_step(EngineState::Running, None, alive, 0, false, &WatchBackoff::default()),
+        watch_step(
+            EngineState::Running,
+            None,
+            alive,
+            0,
+            false,
+            &WatchBackoff::default()
+        ),
         WatchAction::Restart
     );
     assert_eq!(
@@ -416,7 +447,14 @@ fn watch_step_idles_while_starting_off_or_lifecycle_is_busy() {
         WatchAction::Idle
     );
     assert_eq!(
-        watch_step(EngineState::Off, Some(&running), |_| false, 0, false, &WatchBackoff::default()),
+        watch_step(
+            EngineState::Off,
+            Some(&running),
+            |_| false,
+            0,
+            false,
+            &WatchBackoff::default()
+        ),
         WatchAction::Idle
     );
     assert_eq!(
@@ -545,8 +583,7 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
     #[cfg(unix)]
     {
         let running: super::state::HostRunning =
-            serde_json::from_slice(&std::fs::read(running_path(&paths.data_dir)).unwrap())
-                .unwrap();
+            serde_json::from_slice(&std::fs::read(running_path(&paths.data_dir)).unwrap()).unwrap();
         assert_eq!(
             super::ops::host_command_pids(&paths.data_dir, "serve"),
             vec![running.pid]
@@ -614,4 +651,47 @@ fn the_cli_can_silence_engine_boot_logs() {
     assert!(!super::boot::logging_enabled());
     super::boot::set_quiet(false);
     assert!(super::boot::logging_enabled());
+}
+
+#[test]
+fn died_recheck_keeps_an_engine_a_cli_call_just_booted() {
+    let alive = |pid: u32| pid == 7000 || pid == 4242;
+    let fresh = HostRunning {
+        pid: 7000,
+        port: 5200,
+    };
+    let same = HostRunning {
+        pid: 4242,
+        port: 5100,
+    };
+    let dead = HostRunning {
+        pid: 9999,
+        port: 5100,
+    };
+    let run = EngineState::Running;
+    // A CLI booted a new engine while the watchdog waited on the boot lock: reuse it.
+    assert_eq!(
+        died_recheck(run, run, Some(4242), Some(&fresh), alive),
+        Some(false)
+    );
+    // The engine we saw dead is alive after all: nothing to do.
+    assert_eq!(died_recheck(run, run, Some(4242), Some(&same), alive), None);
+    // Still dead or no record: forced restart.
+    assert_eq!(
+        died_recheck(run, run, Some(9999), Some(&dead), alive),
+        Some(true)
+    );
+    assert_eq!(died_recheck(run, run, Some(4242), None, alive), Some(true));
+    // A manual restart changed the state first: skip.
+    assert_eq!(
+        died_recheck(run, EngineState::Starting, Some(4242), None, alive),
+        None
+    );
+    // A failed engine retried while a live one is recorded: reuse, never force.
+    let failed = EngineState::Failed;
+    assert_eq!(
+        died_recheck(failed, failed, None, Some(&fresh), alive),
+        Some(false)
+    );
+    assert_eq!(died_recheck(failed, failed, None, None, alive), Some(true));
 }

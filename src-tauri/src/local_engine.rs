@@ -194,11 +194,16 @@ impl LocalEngineHost {
     }
 
     fn lock_lifecycle(&self) -> MutexGuard<'_, ()> {
-        self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner())
+        self.lifecycle_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
     }
 
     fn current_status(&self) -> LocalEngineStatus {
-        self.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn set_status(&self, next: LocalEngineStatus, reason: &str) {
@@ -242,41 +247,94 @@ fn app_paths(app: &AppHandle) -> Result<EnginePaths, String> {
 }
 
 fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEngineStatus {
-    run_lifecycle_if(app, force_restart, trigger, || true)
+    run_lifecycle_if(app, trigger, move || Some(force_restart))
+}
+
+/// What the watchdog does once it holds both the lifecycle lock and the boot
+/// file lock, for an engine it saw dead (`seen_pid`) in state `observed`.
+/// `None` skips (someone else already restarted it); `Some(false)` reuses a
+/// live engine another process (a CLI call) started meanwhile; `Some(true)`
+/// forces a fresh start.
+fn died_recheck(
+    observed: EngineState,
+    now: EngineState,
+    seen_pid: Option<u32>,
+    current: Option<&HostRunning>,
+    alive: impl Fn(u32) -> bool,
+) -> Option<bool> {
+    if now != observed {
+        return None;
+    }
+    match current {
+        Some(record) if record.pid != 0 && alive(record.pid) => {
+            if Some(record.pid) == seen_pid && observed == EngineState::Running {
+                // The engine we saw is alive after all.
+                None
+            } else {
+                Some(false)
+            }
+        }
+        _ => Some(true),
+    }
 }
 
 /// `run_lifecycle`, but only when `still_needed` holds once the lifecycle
 /// lock is held, so a restart someone else just finished is not redone.
 fn run_lifecycle_if(
     app: &AppHandle,
-    force_restart: bool,
     trigger: &str,
-    still_needed: impl FnOnce() -> bool,
+    decide: impl FnOnce() -> Option<bool>,
 ) -> LocalEngineStatus {
     let host = app.state::<LocalEngineHost>();
     if host.disabled || host.shutting_down.load(Ordering::SeqCst) {
         return host.current_status();
     }
     let _guard = host.lock_lifecycle();
-    if host.shutting_down.load(Ordering::SeqCst) || !still_needed() {
+    if host.shutting_down.load(Ordering::SeqCst) {
+        return host.current_status();
+    }
+    let paths = match app_paths(app) {
+        Ok(paths) => paths,
+        Err(error) => {
+            host.set_status(
+                LocalEngineStatus::failed(error),
+                &format!("{trigger} failed"),
+            );
+            return host.current_status();
+        }
+    };
+    // Decide under the boot file lock too: a CLI call may have booted a fresh
+    // engine while we waited, and a forced restart would kill it.
+    let boot = match BootLock::acquire(&paths.data_dir) {
+        Ok(lock) => lock,
+        Err(error) => {
+            host.set_status(
+                LocalEngineStatus::failed(error),
+                &format!("{trigger} failed"),
+            );
+            return host.current_status();
+        }
+    };
+    let Some(force_restart) = decide() else {
+        return host.current_status();
+    };
+    if host.shutting_down.load(Ordering::SeqCst) {
         return host.current_status();
     }
     if force_restart || host.current_status().state != EngineState::Starting {
         host.set_status(LocalEngineStatus::starting(), trigger);
     }
-    let paths = match app_paths(app) {
-        Ok(paths) => paths,
-        Err(error) => {
-            host.set_status(LocalEngineStatus::failed(error), &format!("{trigger} failed"));
-            return host.current_status();
-        }
-    };
     let remote = app.state::<RemoteConnections>();
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let ops = SystemEngineOps;
-    let booted = BootLock::acquire(&paths.data_dir).and_then(|_boot| {
-        boot_or_reuse(&ops, &paths, &remote.store, env_node.as_deref(), force_restart)
-    });
+    let booted = boot_or_reuse(
+        &ops,
+        &paths,
+        &remote.store,
+        env_node.as_deref(),
+        force_restart,
+    );
+    drop(boot);
     match booted {
         Ok(outcome) => {
             *host.last_node.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -300,9 +358,10 @@ fn run_lifecycle_if(
                 host.set_status(LocalEngineStatus::running(outcome.port), &reason);
             }
         }
-        Err(error) => {
-            host.set_status(LocalEngineStatus::failed(error), &format!("{trigger} failed"))
-        }
+        Err(error) => host.set_status(
+            LocalEngineStatus::failed(error),
+            &format!("{trigger} failed"),
+        ),
     }
     let status = host.current_status();
     if let Err(error) = app.emit(LOCAL_ENGINE_STATUS_EVENT, &status) {
@@ -365,28 +424,22 @@ fn run_watchdog(app: AppHandle) {
                 let observed = status.state;
                 let seen_pid = running.as_ref().map(|record| record.pid);
                 let recheck = app.clone();
-                // Forced, after the recheck below: a reuse attempt on a dead record
-                // left the engine down in the engine-kill smoke.
-                let next = run_lifecycle_if(&app, true, "engine died", move || {
-                    // Under the lock: skip when a manual restart got there first.
+                // Forced when the record is still dead (a reuse attempt on a dead
+                // record left the engine down in the engine-kill smoke); decided
+                // under both locks, so a manual restart or a CLI boot that got
+                // there first is kept.
+                let next = run_lifecycle_if(&app, "engine died", move || {
                     let host = recheck.state::<LocalEngineHost>();
-                    let now = host.current_status().state;
-                    if now != observed {
-                        return false;
-                    }
-                    if observed != EngineState::Running {
-                        return true;
-                    }
-                    let current = app_paths(&recheck).ok().and_then(|paths| {
-                        read_json::<HostRunning>(&running_path(&paths.data_dir))
-                    });
-                    match current {
-                        None => true,
-                        Some(record) => {
-                            Some(record.pid) == seen_pid
-                                && (record.pid == 0 || !SystemEngineOps.is_pid_alive(record.pid))
-                        }
-                    }
+                    let current = app_paths(&recheck)
+                        .ok()
+                        .and_then(|paths| read_json::<HostRunning>(&running_path(&paths.data_dir)));
+                    died_recheck(
+                        observed,
+                        host.current_status().state,
+                        seen_pid,
+                        current.as_ref(),
+                        |pid| SystemEngineOps.is_pid_alive(pid),
+                    )
                 });
                 if next.state == EngineState::Running {
                     backoff = WatchBackoff::default();
@@ -557,7 +610,8 @@ fn terminate_recorded_engine(data_dir: &std::path::Path) {
 /// Start or reuse the background engine for the headless CLI (no AppHandle).
 pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u16, String> {
     boot::set_quiet(quiet);
-    let exe = std::env::current_exe().map_err(|e| format!("Could not resolve app executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Could not resolve app executable: {e}"))?;
     let exe = exe
         .canonicalize()
         .map_err(|e| format!("Could not resolve app executable: {e}"))?;
@@ -584,8 +638,7 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u1
 struct BootLock(#[allow(dead_code)] crate::file_lock::FileLock);
 
 impl BootLock {
-    fn acquire(data_dir: &std::path::Path) -> Result<Self, String>
-    {
+    fn acquire(data_dir: &std::path::Path) -> Result<Self, String> {
         crate::file_lock::FileLock::acquire(&data_dir.join("boot.lock")).map(BootLock)
     }
 }
