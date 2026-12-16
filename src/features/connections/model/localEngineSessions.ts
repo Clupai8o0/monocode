@@ -43,10 +43,17 @@ export function useLocalEngineSessions(
       }
     };
     const unlist = link.onListChange(() => void load());
+    // A read that failed while the engine was down is read again once it is back.
+    let wasOnline = link.state().online;
+    const unstate = link.onState((state) => {
+      if (state.online && !wasOnline) void load();
+      wasOnline = state.online;
+    });
     void load();
     return () => {
       disposed = true;
       unlist();
+      unstate();
       release();
     };
   }, [folder, machine?.id, machine?.environmentId]);

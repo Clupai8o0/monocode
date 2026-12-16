@@ -16,6 +16,11 @@
     },
     { "do": "expectNot", "selector": "[data-project-path^=\"remote://\"]", "timeout": 1500 },
     { "do": "snapshot", "name": "01-app-folder" },
+    { "do": "click", "text": "From CLI", "in": "[data-session-list]" },
+    { "do": "wait", "ms": 1000 },
+    { "do": "expect", "text": "From CLI", "in": "[data-session-list]" },
+    { "do": "expectNot", "selector": "[data-project-path^=\"remote://\"]", "timeout": 1000 },
+    { "do": "snapshot", "name": "01b-cli-session-open" },
     {
       "do": "measure",
       "name": "cli-project-to-rail",

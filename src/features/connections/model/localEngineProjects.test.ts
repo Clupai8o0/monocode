@@ -2,7 +2,7 @@
 // Bug 5: one rail project per real folder; the local engine's sessions show
 // under the local project.
 import { beforeEach, describe, expect, it } from "vitest";
-import { engineProjectForFolder, mergeLocalEngineProjects } from "./localEngineProjects";
+import { engineProjectForFolder, localFolderFor, mergeLocalEngineProjects, setLocalEngineEnvironment } from "./localEngineProjects";
 import { remoteProjectKey } from "./remoteProjects";
 import { loadRecents, rememberProject } from "../../projects/model/recents";
 import type { HostProject } from "./protocol";
@@ -55,5 +55,15 @@ describe("mergeLocalEngineProjects", () => {
     await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
     localStorage.removeItem("monocode.recentProjects");
     expect(await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon)).toEqual([]);
+  });
+});
+
+describe("localFolderFor", () => {
+  it("maps only the local engine's remote paths to the folder", () => {
+    setLocalEngineEnvironment(ENV);
+    expect(localFolderFor(remoteProjectKey(ENV, "/real/demo"))).toBe("/real/demo");
+    expect(localFolderFor(remoteProjectKey("other", "/real/demo"))).toBe(remoteProjectKey("other", "/real/demo"));
+    expect(localFolderFor("/real/demo")).toBe("/real/demo");
+    setLocalEngineEnvironment(undefined);
   });
 });

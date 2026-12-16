@@ -1,6 +1,6 @@
 import { takeNewCliProjects } from "./cliProjects";
 import type { HostProject } from "./protocol";
-import { rememberRemoteProject, remoteProjectKey } from "./remoteProjects";
+import { parseRemotePath, rememberRemoteProject, remoteProjectKey } from "./remoteProjects";
 import {
   isRemoteProjectPath,
   loadRecents,
@@ -55,4 +55,18 @@ export async function mergeLocalEngineProjects(
     }
   }
   return added;
+}
+
+let localEnvironment: string | undefined;
+
+/** Records which environment is this computer's own engine. */
+export function setLocalEngineEnvironment(environmentId: string | undefined): void {
+  localEnvironment = environmentId;
+}
+
+/** A `remote://<local engine>/<folder>` path is the folder on this computer:
+ * views keyed by project (the sidebar) show the local folder for it. */
+export function localFolderFor(path: string): string {
+  const parsed = localEnvironment ? parseRemotePath(path) : undefined;
+  return parsed && parsed.environmentId === localEnvironment ? parsed.hostPath : path;
 }

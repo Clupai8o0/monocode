@@ -892,6 +892,7 @@ import {
 } from "../features/connections/model/connections";
 import { LOCAL_ENGINE_STATUS_EVENT } from "../features/connections/model/localEngine";
 import { useCliEngineProjects } from "../features/connections/model/cliProjects";
+import { localFolderFor } from "../features/connections/model/localEngineProjects";
 import {
   buildRemotePlan,
   remoteSessionActions,
@@ -2436,8 +2437,10 @@ function Workspace({
 
   const activeFile = activeTab ? focusedFileTab(activeTab) : undefined;
   // A Mono belongs to no project, so its view keeps the project in place.
-  const sidebarCwd =
-    activeFile?.projectCwd ?? activeFile?.cwd ?? active?.cwd ?? projectCwd;
+  // A CLI (local engine) session opened from a folder keeps the folder's sidebar.
+  const sidebarCwd = localFolderFor(
+    activeFile?.projectCwd ?? activeFile?.cwd ?? active?.cwd ?? projectCwd,
+  );
   const sidebarCwdRef = useRef(sidebarCwd);
   sidebarCwdRef.current = sidebarCwd;
   // Each inset space is one project, so its Inbox, Notes and Automations (and

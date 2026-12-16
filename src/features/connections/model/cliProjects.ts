@@ -5,7 +5,7 @@ import { holdMachineLink } from "./machineLink";
 import type { HostProject } from "./protocol";
 import { rememberRemoteProject, type RemoteProject } from "./remoteProjects";
 import { invoke } from "@tauri-apps/api/core";
-import { mergeLocalEngineProjects } from "./localEngineProjects";
+import { mergeLocalEngineProjects, setLocalEngineEnvironment } from "./localEngineProjects";
 
 /** The folder's real path on this computer; the path itself if it can't be read. */
 export const canonicalFolder = (path: string) =>
@@ -58,6 +58,7 @@ export function useCliEngineProjects(onChange: () => void): void {
     if (!machineId || !environmentId) {
       return;
     }
+    setLocalEngineEnvironment(environmentId);
     let disposed = false;
     let loading = false;
     let again = false;
