@@ -86,14 +86,20 @@ function mergeSessionFolders(fromKey: string, toPath: string): void {
   const old = loadSessionFolders(fromKey);
   if (old.length === 0) return;
   const merged: SessionFolder[] = loadSessionFolders(toPath).map((f) => ({ ...f, sessionIds: [...f.sessionIds] }));
+  // A session sits in one folder: where the local folder already has it wins,
+  // and the first old folder that lists it wins among the old ones.
+  const placed = new Set(merged.flatMap((f) => f.sessionIds));
+  const take = (ids: readonly string[]) => {
+    const fresh = ids.filter((id) => !placed.has(id));
+    for (const id of fresh) placed.add(id);
+    return fresh;
+  };
   for (const folder of old) {
     const same = merged.find((f) => f.id === folder.id);
     if (same) {
-      for (const id of folder.sessionIds) {
-        if (!same.sessionIds.includes(id)) same.sessionIds.push(id);
-      }
+      same.sessionIds.push(...take(folder.sessionIds));
     } else {
-      merged.push({ ...folder, name: uniqueFolderName(merged, folder.name), sessionIds: [...folder.sessionIds] });
+      merged.push({ ...folder, name: uniqueFolderName(merged, folder.name), sessionIds: take(folder.sessionIds) });
     }
   }
   saveSessionFolders(toPath, merged);

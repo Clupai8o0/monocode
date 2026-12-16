@@ -76,6 +76,21 @@ describe("mergeLocalEngineProjects", () => {
     expect(loadSessionFolders(key)).toEqual([]);
   });
 
+  it("keeps a session in one folder when both sides list it in different folders", async () => {
+    const key = remoteProjectKey(ENV, "/real/demo");
+    rememberProject("/real/demo");
+    rememberProject(key);
+    saveSessionFolders("/real/demo", [folder("f1", "Work", ["s1"])]);
+    saveSessionFolders(key, [folder("f2", "Old", ["s1", "s2"]), folder("f3", "Other", ["s2", "s3"])]);
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    const merged = loadSessionFolders("/real/demo");
+    const ids = merged.flatMap((f) => f.sessionIds);
+    expect(ids.sort()).toEqual(["s1", "s2", "s3"]);
+    expect(merged.find((f) => f.id === "f1")?.sessionIds).toEqual(["s1"]);
+    expect(merged.find((f) => f.id === "f2")?.sessionIds).toEqual(["s2"]);
+    expect(merged.find((f) => f.id === "f3")?.sessionIds).toEqual(["s3"]);
+  });
+
   it("adds a CLI project once", async () => {
     await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
     localStorage.removeItem("monocode.recentProjects");
