@@ -82,6 +82,14 @@ function installInvoke() {
       };
       return;
     }
+    if (command === "cloud_forget") {
+      const { serverId } = params as { serverId: number };
+      cloudStatus = {
+        ...cloudStatus,
+        servers: cloudStatus.servers.filter((s) => s.serverId !== serverId),
+      };
+      return;
+    }
     if (command === "remote_ssh_poll") return { ...job };
     if (command === "remote_ssh_cancel") return;
     if (command === "remote_ssh_hosts") return ["vivobook", "lenovo", "pi"];
@@ -247,6 +255,38 @@ it("confirms delete before cloud_delete", async () => {
   expect(invoke).not.toHaveBeenCalledWith("cloud_delete", expect.anything());
   await act(async () => button("Delete server").click());
   expect(invoke).toHaveBeenCalledWith("cloud_delete", { serverId: 42 });
+});
+
+it("can remove a server deleted in the console from the list only", async () => {
+  cloudStatus = {
+    ...emptyStatus,
+    hasHetznerToken: true,
+    servers: [
+      {
+        serverId: 42,
+        name: "monocode-ab12cd",
+        ip: "203.0.113.7",
+        serverType: "cpx22",
+        location: "sin",
+        createdAt: Math.floor(Date.now() / 1000) - 7200,
+        priceHourly: 0.012,
+        currency: "EUR",
+      },
+    ],
+  };
+  await renderCloud();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Delete monocode-ab12cd"]',
+      )!
+      .click(),
+  );
+  await act(async () => button("Remove from list only").click());
+  expect(invoke).toHaveBeenCalledWith("cloud_forget", { serverId: 42 });
+  expect(invoke).not.toHaveBeenCalledWith("cloud_delete", expect.anything());
+  expect(container.textContent).toContain("Removed from the list.");
+  expect(container.textContent).not.toContain("monocode-ab12cd");
 });
 
 it("never shows saved tokens in the inputs", async () => {

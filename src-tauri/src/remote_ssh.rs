@@ -99,23 +99,32 @@ impl Job {
     pub fn message(&self, text: &str) {
         self.inner.lock().unwrap().view.message = text.into();
     }
-    pub fn complete(&self, action: impl FnOnce() -> Result<crate::remote::Machine, String>) {
+    /// Runs the final step and, if it works, marks the job connected. A cancel
+    /// takes the same lock, so it lands either before (and the step is
+    /// skipped) or after (and is ignored). Fork: on failure the job is left
+    /// running so the caller can clean up first, then call `fail`.
+    pub fn try_complete(
+        &self,
+        action: impl FnOnce() -> Result<crate::remote::Machine, String>,
+    ) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
-        let result = if self.cancelled.load(Ordering::Relaxed) {
-            Err("Connection cancelled".into())
-        } else {
-            action()
-        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err("Connection cancelled".into());
+        }
+        let machine = action()?;
         inner.view.done = true;
         inner.view.prompt = None;
         inner.answer = None;
-        match result {
-            Ok(machine) => {
-                inner.view.message = "Connected".into();
-                inner.view.machine = Some(machine);
-            }
-            Err(error) => inner.view.error = Some(error),
-        }
+        inner.view.message = "Connected".into();
+        inner.view.machine = Some(machine);
+        Ok(())
+    }
+    pub fn fail(&self, error: String) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.view.done = true;
+        inner.view.prompt = None;
+        inner.answer = None;
+        inner.view.error = Some(error);
     }
     pub fn cancel(&self) {
         let inner = self.inner.lock().unwrap();
@@ -175,6 +184,17 @@ impl Job {
     }
 }
 
+/// A path as an ssh `-o` value: quoted, because ssh splits on spaces
+/// ("Application Support"), and with `%` doubled, because ssh expands tokens.
+fn ssh_config_path(path: &str) -> String {
+    format!(
+        "\"{}\"",
+        path.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    )
+}
+
 fn command(target: &SshTarget, interactive: bool) -> Command {
     let mut command = Command::new("ssh");
     // OpenSSH keeps the first value of each option, so these come first.
@@ -182,8 +202,9 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
         command.args([
             "-F",
             "none",
-            "-i",
-            &identity.key_file,
+            "-o",
+            // Not `-i`: that checks the path before expanding % tokens.
+            &format!("IdentityFile={}", ssh_config_path(&identity.key_file)),
             "-o",
             "IdentitiesOnly=yes",
             "-o",
@@ -197,15 +218,9 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
             "-o",
             "HostKeyAlgorithms=ssh-ed25519",
             "-o",
-            // ssh splits this value on spaces ("Application Support"), so quote
-            // it; it also expands % tokens.
             &format!(
-                "UserKnownHostsFile=\"{}\"",
-                identity
-                    .known_hosts_file
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('%', "%%")
+                "UserKnownHostsFile={}",
+                ssh_config_path(&identity.known_hosts_file)
             ),
             "-o",
             "GlobalKnownHostsFile=none",
@@ -724,7 +739,8 @@ mod tests {
             .collect();
         let at = |value: &str| args.iter().position(|a| a == value).unwrap();
         assert_eq!(&args[..2], ["-F", "none"]);
-        assert_eq!(args[at("-i") + 1], "/data/cloud/a/id_ed25519");
+        assert!(at("IdentityFile=\"/data/cloud/a/id_ed25519\"") < at("IdentitiesOnly=yes"));
+        assert!(!args.contains(&"-i".to_string()));
         // OpenSSH uses the first value given, so the pinned ones must win.
         assert!(at("StrictHostKeyChecking=yes") < at("StrictHostKeyChecking=ask"));
         assert!(args.contains(&"UserKnownHostsFile=\"/data/cloud/a/known_hosts\"".to_string()));
@@ -744,13 +760,17 @@ mod tests {
             &"UserKnownHostsFile=\"/Users/me/Library/Application Support/x/known_hosts\""
                 .to_string()
         ));
+        assert!(spaced_args.contains(
+            &"IdentityFile=\"/Users/me/Library/Application Support/x/id_ed25519\"".to_string()
+        ));
+        assert_eq!(ssh_config_path("/a%b/\"c\""), "\"/a%%b/\\\"c\\\"\"");
         let plain = SshTarget {
             identity: None,
             ..target
         };
         assert!(!command(&plain, true)
             .get_args()
-            .any(|a| a == "-F" || a == "-i"));
+            .any(|a| a == "-F" || a.to_string_lossy().starts_with("IdentityFile=")));
         let stored: SshTarget =
             serde_json::from_str(r#"{"target":"me@box","port":null,"remotePort":3774}"#).unwrap();
         assert!(stored.identity.is_none());

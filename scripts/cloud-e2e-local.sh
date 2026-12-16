@@ -14,9 +14,13 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/mc cloud e2e.XXXXXX")
 export MONOCODE_CLOUD_E2E_DIR="$DIR"
 
+CREATED=0
 cleanup() {
   if [ "${KEEP:-0}" != 1 ]; then
-    orb delete -f "$NAME" >/dev/null 2>&1 || true
+    # Only the VM this run created, never one that was already there.
+    if [ "$CREATED" = 1 ]; then
+      orb delete -f "$NAME" >/dev/null 2>&1 || true
+    fi
     rm -rf "$DIR"
   fi
 }
@@ -31,6 +35,7 @@ cd "$ROOT/src-tauri"
 cargo test --lib fork_cloud::tests::e2e_write_cloud_init -- --ignored --exact >/dev/null
 
 START=$(date +%s)
+CREATED=1
 orb create -c "$DIR/user-data" ubuntu:noble "$NAME" >/dev/null
 IP=$(orb run -m "$NAME" sh -c "hostname -I | awk '{print \$1}'")
 echo "VM $NAME up at $IP after $(( $(date +%s) - START ))s"

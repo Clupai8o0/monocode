@@ -57,8 +57,8 @@ Tauri commands (register in `lib.rs` next to the `remote::` ones, marked `// For
 `cloud_delete`: `DELETE /servers/{id}` (404 counts as done), `DELETE /ssh_keys/{id}`, `forget_machines` for targets whose key file is in its dir, delete the dir, drop from the store. Works for `unknown` servers too (no local files).
 
 `cloud_init(user_pub, host_priv, host_pub, repo)` returns `#cloud-config` YAML:
-- user `monocode`, bash, `ssh_authorized_keys: [user_pub]`, `lock_passwd: true`, no sudo
-- `disable_root: true`, `ssh_pwauth: false`, `ssh_deletekeys: true`, `ssh_genkeytypes: []`, `ssh_keys: {ed25519_private: |, ed25519_public: }`
+- user `monocode`, bash, `ssh_authorized_keys: [user_pub]`, `lock_passwd: false` + `hashed_passwd: "*"` (no password, but not "locked": sshd with `UsePAM no` refuses key logins to locked accounts), no sudo
+- `disable_root: true`, `ssh_pwauth: false`, `ssh_deletekeys: true`, `ssh_genkeytypes: [ed25519]`, `ssh_keys: {ed25519_private: |, ed25519_public: }`
 - `packages: [git, curl, ca-certificates, tar]`
 - `runcmd`: `loginctl enable-linger monocode`; as monocode: `curl -fsSL https://claude.ai/install.sh | bash`, `mkdir -p ~/work`, and if repo: `git clone --depth 50 REPO ~/work/NAME` (NAME = last path part without `.git`, shell-quoted); finally `touch /var/lib/monocode-cloud-ready`
 - Never contains the Claude or Hetzner token.
@@ -77,6 +77,10 @@ Tests (`cargo test fork_cloud`): cloud_init content (user key, host key, no toke
 - `ConnectionsSettings.tsx`: under the SSH address input, chips "From your SSH config:" from `remote_ssh_hosts`, click fills the address (home lab: vivobook, lenovo, pi). Machines with `ssh.identity` show "Cloud server" instead of `SSH · target`.
 - Styling: copy the `input` / `button` class strings and the look of `ConnectionsSettings`. Few dividers.
 - Tests (vitest, mock `@tauri-apps/api/core`): offers render and select, create calls `cloud_create` with the right args and polls, delete confirm flow, tokens never shown back, SSH config chips fill the address.
+
+## Local VM test (no Hetzner account)
+
+`BOOTSTRAP=1 scripts/cloud-e2e-local.sh` boots the same cloud-init in an OrbStack Ubuntu 24.04 VM (adding `openssh-server`, which Hetzner's image already has) and runs the real SSH steps: ready wait, pinned host key (a wrong one is refused), Claude token (file 0600, imported into the user manager), linger, host install, pairing, host service active with the token in its environment. The temp folder has a space in its name, like macOS "Application Support". Passed 16 Dec 2026 in 37 s.
 
 ## Speed checks (live test)
 

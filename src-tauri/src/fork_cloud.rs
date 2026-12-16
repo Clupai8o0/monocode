@@ -14,6 +14,8 @@ use crate::remote::{self, PrepareTarget};
 use crate::remote_ssh::{self, HostPlatform, Job, SshIdentity, SshTarget};
 
 const HETZNER_DEFAULT_BASE: &str = "https://api.hetzner.cloud/v1";
+/// Label holding the local id of the create that made a server.
+const OWNER_LABEL: &str = "monocode-id";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 const DELETE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
 #[cfg(not(test))]
@@ -167,6 +169,27 @@ fn load_store(app: &AppHandle) -> Result<CloudStore, String> {
 /// starts from the file as it is now, so concurrent creates, deletes and token
 /// saves cannot overwrite each other. Never hold it across network calls.
 static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Creates that may still add a server to the store. A Hetzner token change
+/// waits for them: a server made with the old token and recorded after the new
+/// token was checked would look deleted to the new one while it still bills.
+static CREATES_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct CreateInFlight;
+
+impl CreateInFlight {
+    /// Call with `STORE_LOCK` held, together with reading the token.
+    fn start() -> Self {
+        CREATES_IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for CreateInFlight {
+    fn drop(&mut self) {
+        CREATES_IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 fn update_store<T>(
     app: &AppHandle,
@@ -355,9 +378,14 @@ impl HetznerClient {
         self.get_all("/servers?label_selector=monocode%3Dcloud", "servers")
     }
 
-    /// The id of the server named `name`, if Hetzner has one.
-    fn find_server_by_name(&self, name: &str) -> Result<Option<i64>, String> {
-        let response = self.request("GET", &format!("/servers?name={name}"), None)?;
+    /// The id of the server a create made, found by its own label, so a
+    /// server that only shares the name is never picked.
+    fn find_own_server(&self, local_id: &str) -> Result<Option<i64>, String> {
+        let response = self.request(
+            "GET",
+            &format!("/servers?label_selector={OWNER_LABEL}%3D{local_id}"),
+            None,
+        )?;
         Ok(response
             .get("servers")
             .and_then(Value::as_array)
@@ -384,9 +412,11 @@ impl HetznerClient {
             .ok_or_else(|| "Hetzner did not return an SSH key id".into())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn create_server(
         &self,
         name: &str,
+        local_id: &str,
         server_type: &str,
         location: &str,
         ssh_key_id: i64,
@@ -399,7 +429,7 @@ impl HetznerClient {
             "image": "ubuntu-24.04",
             "ssh_keys": [ssh_key_id],
             "user_data": user_data,
-            "labels": { "monocode": "cloud" },
+            "labels": { "monocode": "cloud", OWNER_LABEL: local_id },
             "start_after_create": true,
             "public_net": {
                 "enable_ipv4": true,
@@ -415,13 +445,13 @@ impl HetznerClient {
     fn delete_server(&self, id: i64) -> Result<(), String> {
         match self.request("DELETE", &format!("/servers/{id}"), None) {
             Ok(_) => {}
-            Err(error) if error.contains("HTTP 404") => return Ok(()),
+            Err(error) if is_not_found(&error) => return Ok(()),
             Err(error) => return Err(error),
         }
         let deadline = Instant::now() + DELETE_CONFIRM_TIMEOUT;
         loop {
             match self.get_server(id) {
-                Err(error) if error.contains("HTTP 404") => return Ok(()),
+                Err(error) if is_not_found(&error) => return Ok(()),
                 Err(error) => return Err(error),
                 Ok(_) if Instant::now() >= deadline => {
                     return Err(
@@ -437,10 +467,16 @@ impl HetznerClient {
     fn delete_ssh_key(&self, id: i64) -> Result<(), String> {
         match self.request("DELETE", &format!("/ssh_keys/{id}"), None) {
             Ok(_) => Ok(()),
-            Err(error) if error.contains("HTTP 404") => Ok(()),
+            Err(error) if is_not_found(&error) => Ok(()),
             Err(error) => Err(error),
         }
     }
+}
+
+/// Hetzner itself said the resource does not exist: HTTP 404 with its
+/// `not_found` code, not a 404 page from a proxy in between.
+fn is_not_found(error: &str) -> bool {
+    error.starts_with("Hetzner API error (HTTP 404): not_found")
 }
 
 /// `code: message` from a Hetzner error body, else the body cut short.
@@ -762,6 +798,12 @@ fn cleanup_server(
     if let Some(key) = ssh_key_id {
         let _ = client.delete_ssh_key(key);
     }
+    forget_server(app, local_id, server_id)
+}
+
+/// Drops the app's own copy of a server: its record, local keys and saved
+/// connection. Nothing on Hetzner changes.
+fn forget_server(app: &AppHandle, local_id: Option<&str>, server_id: i64) -> Result<(), String> {
     update_store(app, |store| {
         store.servers.retain(|s| s.server_id != server_id);
         Ok(())
@@ -876,7 +918,6 @@ CLAUDE_CODE_OAUTH_TOKEN={quoted} systemctl --user import-environment CLAUDE_CODE
 #[derive(Clone, Default)]
 struct Provisioning {
     local_id: String,
-    api_name: String,
     ssh_key_id: Option<i64>,
     server_id: Option<i64>,
     server_requested: bool,
@@ -892,7 +933,7 @@ fn ensure_running(job: &Arc<Job>) -> Result<(), String> {
 
 fn random_server_name() -> String {
     let hex = uuid::Uuid::new_v4().to_string().replace('-', "");
-    format!("monocode-{}", &hex[..6])
+    format!("monocode-{}", &hex[..12])
 }
 
 fn parse_remote_ssh_hosts(home: &Path, config_path: &Path) -> Result<Vec<String>, String> {
@@ -1126,6 +1167,7 @@ pub async fn cloud_save_tokens(
             validate_claude_token(token)?;
         }
         // Network checks first, outside the store lock.
+        let mut checked = HashSet::new();
         if let TokenAction::Set(token) = &hetzner_action {
             validate_hetzner_token(token)?;
             let client = HetznerClient::new(HETZNER_DEFAULT_BASE, token.trim());
@@ -1134,10 +1176,12 @@ pub async fn cloud_save_tokens(
             // already listed, so it would report them deleted while they bill.
             for server in load_store(&app)?.servers {
                 match client.get_server(server.server_id) {
-                    Ok(_) => {}
-                    Err(error) if error.contains("HTTP 404") => {
+                    Ok(_) => {
+                        checked.insert(server.server_id);
+                    }
+                    Err(error) if is_not_found(&error) => {
                         return Err(format!(
-                            "This token can't see your server {} (is it from another Hetzner project?). Delete your servers first, or use a token from the same project.",
+                            "This token can't see your server {} (is it from another Hetzner project?). Delete your servers first, or use a token from the same project. If you already deleted it in the Hetzner console, use Remove from list.",
                             server.name
                         ));
                     }
@@ -1146,6 +1190,16 @@ pub async fn cloud_save_tokens(
             }
         }
         update_store(&app, |store| {
+            if let TokenAction::Set(token) = &hetzner_action {
+                if store.hetzner_token.as_deref() != Some(token.trim()) {
+                    if CREATES_IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+                        return Err("A server is being created. Save the new Hetzner token once it has finished.".into());
+                    }
+                    if store.servers.iter().any(|s| !checked.contains(&s.server_id)) {
+                        return Err("Your servers changed while the token was checked. Save again.".into());
+                    }
+                }
+            }
             apply_token(&mut store.hetzner_token, hetzner_action, validate_hetzner_token)?;
             apply_token(&mut store.claude_token, claude_action, validate_claude_token)
         })
@@ -1195,7 +1249,10 @@ pub async fn cloud_create(
         .map(|s| s.to_string())
         .unwrap_or_else(|| format!("Hetzner {server_type} · {location}"));
 
-    let store = load_store(&app)?;
+    let (store, in_flight) = {
+        let _guard = STORE_LOCK.lock().map_err(|_| "Cloud store is locked")?;
+        (read_store(&store_path(&app)?)?, CreateInFlight::start())
+    };
     let hetzner = store
         .hetzner_token
         .clone()
@@ -1223,6 +1280,8 @@ pub async fn cloud_create(
 
     let prepare = PrepareTarget {
         run: Box::new(move |job| {
+            // Held until this create has recorded its server or given up.
+            let _in_flight = in_flight;
             let app = app_prepare.clone();
             let client = HetznerClient::new(HETZNER_DEFAULT_BASE, &hetzner);
             let claude_token = claude.clone();
@@ -1238,7 +1297,6 @@ pub async fn cloud_create(
                 if let Ok(mut slot) = cleanup_for_run.lock() {
                     let entry = slot.get_or_insert_with(|| Provisioning {
                         local_id: local_id.clone(),
-                        api_name: api_name.clone(),
                         ..Provisioning::default()
                     });
                     change(entry);
@@ -1276,6 +1334,7 @@ pub async fn cloud_create(
             record(&|p| p.server_requested = true);
             let create_response = match client.create_server(
                 &api_name,
+                &local_id,
                 &server_type,
                 &location,
                 ssh_key_id,
@@ -1370,7 +1429,7 @@ pub async fn cloud_create(
             if server_id.is_none() && provisioning.server_requested {
                 // The create request may have worked though its reply was lost.
                 for attempt in 0..3 {
-                    if let Ok(Some(id)) = client.find_server_by_name(&provisioning.api_name) {
+                    if let Ok(Some(id)) = client.find_own_server(&provisioning.local_id) {
                         server_id = Some(id);
                         break;
                     }
@@ -1445,6 +1504,34 @@ fn cloud_delete_sync(app: &AppHandle, server_id: i64) -> Result<(), String> {
         server_id,
         entry.as_ref().map(|e| e.ssh_key_id),
     )
+}
+
+/// Removes a server from the list without deleting it on Hetzner, for one
+/// already deleted in the Hetzner console. Refused while the saved token can
+/// still see it, since then it is still billing.
+#[tauri::command(async)]
+pub async fn cloud_forget(app: AppHandle, server_id: i64) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = load_store(&app)?;
+        let entry = store
+            .servers
+            .iter()
+            .find(|s| s.server_id == server_id)
+            .cloned()
+            .ok_or("That server is not in your list.")?;
+        if let Some(token) = store.hetzner_token.as_deref() {
+            let client = HetznerClient::new(HETZNER_DEFAULT_BASE, token);
+            if client.get_server(server_id).is_ok() {
+                return Err(
+                    "This server still exists on Hetzner and is billing. Use Delete server.".into(),
+                );
+            }
+            let _ = client.delete_ssh_key(entry.ssh_key_id);
+        }
+        forget_server(&app, Some(&entry.local_id), server_id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]
@@ -1695,6 +1782,11 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
                             && deleted
                         {
                             ("404 Not Found", r#"{"error":{"code":"not_found","message":"no server for testtoken"}}"#.to_string())
+                        } else if method == "DELETE" && path == "/servers/5" {
+                            // A proxy's 404 page, not Hetzner's answer.
+                            ("404 Not Found", "<html>Not Found</html>".to_string())
+                        } else if path == "/servers?label_selector=monocode-id%3Dlocal-1" {
+                            ("200 OK", r#"{"servers":[{"id":7,"name":"n"}]}"#.to_string())
                         } else if method == "GET" && path == "/servers/8" {
                             ("403 Forbidden", r#"{"error":{"code":"forbidden","message":"token testtoken lacks write"}}"#.to_string())
                         } else if path.starts_with("/server_types?") && path.contains("page=1") {
@@ -1728,14 +1820,19 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         let key_id = client.create_ssh_key("k", "ssh-ed25519 AAA").unwrap();
         assert_eq!(key_id, 9);
         let create = client
-            .create_server("n", "cpx22", "nbg1", 9, "#cloud-config\n")
+            .create_server("n", "local-1", "cpx22", "nbg1", 9, "#cloud-config\n")
             .unwrap();
         assert_eq!(
             create.get("server").and_then(|s| s.get("id")),
             Some(&json!(7))
         );
+        assert_eq!(client.find_own_server("local-1").unwrap(), Some(7));
         client.delete_server(7).unwrap();
         client.delete_ssh_key(9).unwrap();
+        assert!(
+            client.delete_server(5).is_err(),
+            "a proxy 404 is not a delete"
+        );
         let types = client.get_server_types().unwrap();
         let names: Vec<_> = types["server_types"]
             .as_array()
@@ -1764,6 +1861,12 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
             .find(|e| e.method == "POST" && e.path == "/servers")
             .expect("POST /servers");
         assert!(post_server.body.contains("user_data"));
+        let labels: Value =
+            serde_json::from_str::<Value>(&post_server.body).unwrap()["labels"].clone();
+        assert_eq!(
+            labels,
+            json!({ "monocode": "cloud", "monocode-id": "local-1" })
+        );
         assert!(entries
             .iter()
             .any(|e| e.method == "DELETE" && e.path == "/servers/7"));

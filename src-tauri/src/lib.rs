@@ -380,6 +380,7 @@ pub fn run() {
             fork_cloud::cloud_offers, // Fork
             fork_cloud::cloud_create, // Fork
             fork_cloud::cloud_delete, // Fork
+            fork_cloud::cloud_forget, // Fork
             fork_cloud::remote_ssh_hosts, // Fork
             control::control_enable,
             control::control_disable,

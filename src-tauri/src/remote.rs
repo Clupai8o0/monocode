@@ -764,44 +764,37 @@ pub(crate) fn start_ssh_job_prepared(
             }
             Ok((machine, tunnel))
         })();
-        // A cancel that lands after setup finished still rolls back, and the
-        // rollback runs before the job reports done.
-        let prepared = match prepared {
-            Ok(_) if job.cancelled.load(std::sync::atomic::Ordering::Relaxed) => {
-                Err("Connection cancelled".to_string())
-            }
-            other => other,
-        };
-        if let Err(error) = &prepared {
+        // A cancel up to the moment the machine is saved still rolls back, and
+        // the job reports done only after the rollback (deleting a cloud
+        // server) has finished.
+        let result = prepared.and_then(|(mut machine, tunnel)| {
+            job.try_complete(|| {
+                let state = app.state::<RemoteConnections>();
+                let _guard = state
+                    .store
+                    .lock()
+                    .map_err(|_| "Connection store is locked")?;
+                let path = store_path(&app)?;
+                let mut machines = read(&path)?;
+                if let Some(old) = machines
+                    .iter()
+                    .find(|m| m.environment_id == machine.environment_id)
+                {
+                    machine.id = old.id.clone();
+                }
+                machines.retain(|m| m.id != machine.id);
+                machines.push(machine.clone());
+                write(&path, &machines)?;
+                state.tunnels.insert(machine.id.clone(), tunnel);
+                Ok(machine.public())
+            })
+        });
+        if let Err(error) = result {
             if let Some(cleanup) = on_failure.take() {
                 job.message("Setup failed. Cleaning up…");
-                cleanup(error);
+                cleanup(&error);
             }
-        }
-        job.complete(|| {
-            let (mut machine, tunnel) = prepared?;
-            let state = app.state::<RemoteConnections>();
-            let _guard = state
-                .store
-                .lock()
-                .map_err(|_| "Connection store is locked")?;
-            let path = store_path(&app)?;
-            let mut machines = read(&path)?;
-            if let Some(old) = machines
-                .iter()
-                .find(|m| m.environment_id == machine.environment_id)
-            {
-                machine.id = old.id.clone();
-            }
-            machines.retain(|m| m.id != machine.id);
-            machines.push(machine.clone());
-            write(&path, &machines)?;
-            state.tunnels.insert(machine.id.clone(), tunnel);
-            Ok(machine.public())
-        });
-        // Cancelled at the last moment, or the connection store failed.
-        if let (Some(error), Some(cleanup)) = (job.view().error, on_failure) {
-            cleanup(&error);
+            job.fail(error);
         }
     });
     Ok(id)

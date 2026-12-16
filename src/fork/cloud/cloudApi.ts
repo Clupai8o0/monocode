@@ -76,6 +76,11 @@ export function cloudDelete(serverId: number): Promise<void> {
   return invoke("cloud_delete", { serverId });
 }
 
+/** Drops a server already deleted in the Hetzner console from the list. */
+export function cloudForget(serverId: number): Promise<void> {
+  return invoke("cloud_forget", { serverId });
+}
+
 export function formatCloudMoney(amount: number, currency: string): string {
   const symbol =
     currency === "EUR" ? "€" : currency === "USD" ? "$" : `${currency} `;

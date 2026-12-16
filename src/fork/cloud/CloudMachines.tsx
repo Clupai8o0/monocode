@@ -6,6 +6,7 @@ import type { SshSetup } from "../../features/connections/model/protocol";
 import {
   cloudCreate,
   cloudDelete,
+  cloudForget,
   cloudOffers,
   cloudSaveTokens,
   cloudStatus,
@@ -37,6 +38,7 @@ function formatServerAge(createdAt: number): string {
 function ServerRow({
   server,
   onDelete,
+  onForget,
   confirming,
   setConfirming,
   deleting,
@@ -44,6 +46,7 @@ function ServerRow({
 }: {
   server: CloudServerView | CloudUnknownServer;
   onDelete: () => void;
+  onForget?: () => void;
   confirming: boolean;
   setConfirming: (value: boolean) => void;
   deleting: boolean;
@@ -96,6 +99,12 @@ function ServerRow({
             This removes the server from Hetzner and deletes its keys and local
             files. Any saved machine using it is removed from this desktop.
           </p>
+          {onForget ? (
+            <p className="text-content/45">
+              Already deleted it in the Hetzner console? Remove it from the list
+              only.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -105,6 +114,16 @@ function ServerRow({
             >
               Delete server
             </button>
+            {onForget ? (
+              <button
+                type="button"
+                className="px-3 py-2 text-[13px] text-content/60 hover:text-content"
+                disabled={deleting}
+                onClick={onForget}
+              >
+                Remove from list only
+              </button>
+            ) : null}
             <button
               type="button"
               className="px-3 py-2 text-[13px] text-content/50"
@@ -310,6 +329,23 @@ export function CloudMachines() {
       await refreshStatus();
       refreshRemoteMachines();
       setNotice("Server deleted.");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      if (alive.current) setDeletingId(undefined);
+    }
+  };
+
+  const forgetServer = async (serverId: number) => {
+    setDeletingId(serverId);
+    setError("");
+    setNotice("");
+    try {
+      await cloudForget(serverId);
+      setConfirmDelete(undefined);
+      await refreshStatus();
+      refreshRemoteMachines();
+      setNotice("Removed from the list.");
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -534,6 +570,7 @@ export function CloudMachines() {
                 }
                 deleting={deletingId === server.serverId}
                 onDelete={() => void deleteServer(server.serverId)}
+                onForget={() => void forgetServer(server.serverId)}
               />
             ))}
           </div>
