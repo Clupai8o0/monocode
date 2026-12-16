@@ -3,6 +3,7 @@ import type { Block, Session } from "./session";
 import {
   addHandback,
   briefText,
+  captureHandback,
   handbackBlock,
   handbackFromWorker,
   parseBrief,
@@ -226,6 +227,18 @@ describe("handbackFromWorker", () => {
       handbackFromWorker(worker([], { title: "" }), "stopped", 4).title,
     ).toBe("Untitled session");
   });
+});
+
+it("captures each reply once even when the queue advances before delivery", () => {
+  const seen = new Set<string>();
+  const current = worker([user("first", "u1"), assistant("First result")]);
+  const first = captureHandback(current, seen, 1);
+  current.blocks.push(user("next", "u2"));
+  expect(first?.changed).toBe("First result");
+  expect(seen.has("w1:u2")).toBe(false);
+  current.blocks.push(assistant("Second result", "a2"));
+  expect(captureHandback(current, seen, 2)?.changed).toBe("Second result");
+  expect(captureHandback(current, seen, 3, "failed")).toBeNull();
 });
 
 describe("addHandback", () => {

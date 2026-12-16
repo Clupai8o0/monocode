@@ -2,6 +2,7 @@
 import { modelsFor } from "../../sessions/model/models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { newSession, type Session } from "../../sessions/model/session";
+import { rememberPastChat } from "../../monos/model/monoPastChats";
 import {
   resetHarnessModelOverlays,
   setHarnessModels,
@@ -1876,6 +1877,23 @@ describe("agent app commands", () => {
       });
     });
 
+    it("omits client aliases from project lists and unknown-project hints", async () => {
+      const { source, host, peer, client } = policyFixture();
+      host.projects = async () => ["/tmp/private-alias", peer.cwd];
+      host.canonical = async (path) => path === "/tmp/private-alias" ? client.cwd : path;
+      await expect(handleAgentApp(source, "list", "sessions.list", {}, host))
+        .resolves.toMatchObject({ projects: [{ path: source.cwd }, { path: peer.cwd }] });
+      await expect(handleAgentApp(source, "hints", "sessions.list", { project: "missing" }, host))
+        .rejects.toThrow(/Reachable projects: project, peer$/);
+    });
+
+    it("lists only the caller's project when its real path is client-only", async () => {
+      const { source, host, client } = policyFixture();
+      host.canonical = async (path) => path === source.cwd ? client.cwd : path;
+      await expect(handleAgentApp(source, "list", "sessions.list", {}, host))
+        .resolves.toMatchObject({ projects: [{ path: source.cwd, client: true }] });
+    });
+
     it("marks only the caller's own session as self", async () => {
       const { source, host } = policyFixture();
       const listed = host.sessions;
@@ -2128,6 +2146,19 @@ describe("agent app commands", () => {
       expect(spy).toHaveBeenCalledTimes(1);
       await handleAgentApp(source, "twice", "sessions.list", {}, host);
       expect(spy).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps a Mono's previous chat private after New chat", async () => {
+      const { source, host, peer } = policyFixture();
+      rememberPastChat("mono", { id: peer.id, title: "Previous chat", at: 1 });
+      await expect(handleAgentApp(source, "list-old", "sessions.list", {
+        project: peer.cwd,
+      }, host)).resolves.toMatchObject({ sessions: [] });
+      for (const project of [undefined, peer.cwd]) {
+        await expect(handleAgentApp(source, "read-old", "sessions.read", {
+          sessionId: peer.id, project,
+        }, host)).rejects.toThrow("Session was not found");
+      }
     });
 
     function hiddenFixture() {

@@ -2,7 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { VerifyOutcome } from "../../orchestration/model/orchestrationVerify";
 import {
+  operatorProject,
+  operatorReach,
   parseOperatorPolicy,
+  withCanonicalPaths,
   type OperatorPolicy,
 } from "../model/operatorPolicy";
 
@@ -85,6 +88,28 @@ export function loadOperatorPolicy(
     });
   }
   return cache;
+}
+
+/** Recheck a deferred launch or delivery against both spellings of each path. */
+export async function loadProjectAccess(cwd: string, from = cwd) {
+  const canonical = (path: string) =>
+    invoke<string>("operator_path_canonical", { path });
+  const [policy, real, source] = await Promise.all([
+    loadOperatorPolicy({ fresh: true }).then((policy) =>
+      withCanonicalPaths(policy, canonical),
+    ),
+    canonical(cwd),
+    from === cwd ? undefined : canonical(from),
+  ]);
+  const given = operatorProject(policy, cwd);
+  const resolved = operatorProject(policy, real);
+  return {
+    client: given.client || resolved.client,
+    operator: given.operator && resolved.operator,
+    denial:
+      operatorReach(policy, from, cwd) ??
+      operatorReach(policy, source ?? real, real),
+  };
 }
 
 export async function saveOperatorPolicy(

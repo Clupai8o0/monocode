@@ -1,3 +1,11 @@
+import { isHarnessAvailable } from "../../../integrations/harness/core/availabilityState";
+import { pathKey } from "../../../shared/lib/paths";
+import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
+import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
+import { habitRunMono } from "../../monos/model/monoHabits";
+import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
+import { isProviderHidden } from "../../sessions/model/projectProviders";
+import { newChatRuntimeMode } from "../../sessions/model/session";
 import type { ReadyItem } from "./types";
 
 /**
@@ -16,6 +24,49 @@ export function setReadyStarter(next: Starter | null): void {
 /** The session ID a Ready item opens as: the one `sessions.start` would have used. */
 export function readySessionId(item: ReadyItem): string {
   return item.id.replace(/^ready-/, "app-");
+}
+
+/** A suggestion can outlive the access and provider settings it was made under. */
+export async function checkedReadyLaunch(
+  item: ReadyItem,
+  sourceCwd?: string,
+): Promise<ReadyItem["launch"]> {
+  const { launch } = item;
+  const { cwd, harness, worktreeCwd } = launch;
+  if (
+    pathKey(item.project) !== pathKey(cwd) ||
+    (launch.sessionPatch?.startedBy && !sourceCwd)
+  ) {
+    throw new Error("The original project or session is no longer available.");
+  }
+  const access = await loadProjectAccess(cwd, sourceCwd);
+  if (access.denial) throw new Error(access.denial.message);
+  if (!access.operator) throw new Error("Operator is off in this project.");
+  // Regular sessions set startedBy. A Mono or habit uses the current roster,
+  // including when its original chat is no longer open.
+  if (!launch.sessionPatch?.startedBy && item.from) {
+    const mono = item.fromMonoId
+      ? findMono(item.fromMonoId)
+      : monoForSession(item.from) ?? findMono(habitRunMono(item.from) ?? "");
+    if (!mono || !monoWorksOn(mono, cwd))
+      throw new Error("The Mono no longer has access to this project.");
+  }
+  if (access.client && !CLIENT_HARNESSES.includes(harness)) {
+    throw new Error("Client projects can only start Claude or Codex sessions.");
+  }
+  if (
+    !isHarnessAvailable(harness) ||
+    isProviderHidden(cwd, harness) ||
+    isProviderHidden(worktreeCwd, harness)
+  ) {
+    throw new Error("This provider is unavailable in this project.");
+  }
+  return {
+    ...launch,
+    reveal: false,
+    runtimeMode:
+      newChatRuntimeMode(cwd) === "supervised" ? "supervised" : launch.runtimeMode,
+  };
 }
 
 /**

@@ -30,6 +30,7 @@ export function continueElsewhereTarget(input: {
   from: HarnessId;
   client: boolean;
   installed: (harness: HarnessId) => boolean;
+  hidden?: (harness: HarnessId) => boolean;
   /** true: an account has room; false: every account is out; null: unknown. */
   hasRoom: (harness: HarnessId) => boolean | null;
 }): HarnessId | null {
@@ -38,6 +39,7 @@ export function continueElsewhereTarget(input: {
   const live = pool.filter(
     (harness) =>
       harness !== input.from &&
+      !input.hidden?.(harness) &&
       input.installed(harness) &&
       input.hasRoom(harness) !== false,
   );

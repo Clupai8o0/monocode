@@ -110,11 +110,14 @@ describe("readyList", () => {
     expect(readyItems().map((row) => row.id)).toEqual(["b"]);
   });
 
-  it("keeps the completion recipient across a reload", async () => {
+  it("keeps the Mono owner and completion recipient across a reload", async () => {
     const first = await mod();
-    first.addReadyItem(item({ id: "n", addedAt: 1, notifyMonoId: "mono-1" }));
+    first.addReadyItem(item({
+      id: "n", addedAt: 1, fromMonoId: "owner", notifyMonoId: "mono-1",
+    }));
     vi.resetModules();
     const second = await mod();
+    expect(second.readyItems()[0].fromMonoId).toBe("owner");
     expect(second.readyItems()[0].notifyMonoId).toBe("mono-1");
   });
 

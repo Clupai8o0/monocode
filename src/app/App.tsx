@@ -56,6 +56,7 @@ import {
 } from "../features/agent-app/model/operatorPolicy";
 import {
   loadOperatorPolicy,
+  loadProjectAccess,
   runVerify as runOperatorVerify,
   subscribeOperatorPolicy,
 } from "../features/agent-app/data/operatorPolicyStore";
@@ -122,7 +123,7 @@ import {
 } from "../features/orchestration/ui/OrchestrationActions";
 import { flushSync } from "react-dom";
 import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
-import { readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
+import { checkedReadyLaunch, readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
 import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
@@ -444,7 +445,7 @@ import {
 } from "../features/sessions/model/handoff";
 import {
   addHandback,
-  handbackFromWorker,
+  captureHandback,
   type HandbackMeta,
 } from "../features/sessions/model/sessionHandback";
 import { requestOutgoingHandoff } from "../features/sessions/model/handoffTurn";
@@ -491,6 +492,7 @@ import {
   dismissHandoffOffer,
   handoffContextMark,
   handoffOffer,
+  handoffSourceTitle,
   markHandedOff,
   earlierLinks,
   type HandoffOffer,
@@ -9342,6 +9344,7 @@ function Workspace({
             ...(providerFailureSeen ? { error: controlOutcome.error } : {}),
           };
           await flushSessionCheckpoint(sessionId);
+          if (turnGen.current.get(sessionId) !== gen) return;
           setSessions((prev) =>
             prev.map((s) => {
               if (s.id !== sessionId) return s;
@@ -9398,26 +9401,22 @@ function Workspace({
               })
               .catch(() => undefined);
           }
-          // Next tick: the flush above has rendered by then, so the banner
-          // quotes the reply's final text rather than the previous batch.
-          window.setTimeout(() => {
-            const finished = sessionsRef.current.find(
-              (s) => s.id === sessionId,
+          // Settling this turn can start the next queued message immediately.
+          const ended = sessionsRef.current.find((s) => s.id === sessionId);
+          const sentOn = ended && endedForEffortRaise(ended);
+          if (ended?.startedBy && !sentOn)
+            postHandbackRef.current(
+              ended,
+              controlOutcome.status === "failed" ? "failed" : undefined,
             );
+          // The banner deduplicates by turn too. Keep the same snapshot.
+          window.setTimeout(() => {
+            if (!ended || sentOn) return;
             const visible = sessionId === activeSessionIdRef.current;
             // A habit's hidden run speaks through its Mono's chat instead.
-            if (
-              finished &&
-              !isHabitRun(sessionId) &&
-              runtimeFor(sessionId)?.snapshot().phase !== "failed" &&
-              !endedForEffortRaise(finished)
-            )
-              void announceSessionFinished(finished, visible);
-            // A reply that stopped to ask for more effort is being sent on:
-            // the turn is not done, so neither lead nor worker hears of it.
-            if (finished && endedForEffortRaise(finished)) return;
-            if (finished?.startedBy) postHandbackRef.current(sessionId);
-            if (finished?.lead)
+            if (!isHabitRun(sessionId) && controlOutcome.status !== "failed")
+              void announceSessionFinished(ended, visible);
+            if (ended.lead)
               void checkLeadNudgeRef.current(sessionId).catch(console.error);
           }, 0);
           notifyReviewChanged(sessionId);
@@ -9459,11 +9458,8 @@ function Workspace({
                   : stopped;
               }),
             );
-            if (sessionsRef.current.find((s) => s.id === sessionId)?.startedBy)
-              window.setTimeout(
-                () => postHandbackRef.current(sessionId, "failed"),
-                0,
-              );
+            const ended = sessionsRef.current.find((s) => s.id === sessionId);
+            if (ended?.startedBy) postHandbackRef.current(ended, "failed");
           }
         })
         .finally(() => {
@@ -9678,11 +9674,7 @@ function Workspace({
 
   // onApproval is created once; it reaches the current helper through this.
   const postHandbackRef = useRef<
-    (
-      workerId: string,
-      outcome?: HandbackMeta["outcome"],
-      ended?: Session,
-    ) => void
+    (worker: Session, outcome?: HandbackMeta["outcome"]) => void
   >(() => undefined);
   const markLeadHandoffRef = useRef<(leadId: string) => void>(() => undefined);
   const checkLeadNudgeRef = useRef<(leadId: string) => Promise<void>>(
@@ -9725,76 +9717,57 @@ function Workspace({
   // ends: a handback card lands in the lead's chat, after the lead's own
   // turn if it is busy, and the lead reads it with its next message.
   const postHandback = (
-    workerId: string,
+    worker: Session,
     forced?: HandbackMeta["outcome"],
-    // The worker as its turn ended, when a queued turn may start before this runs.
-    ended?: Session,
   ) => {
-    const worker = ended ?? sessionsRef.current.find((s) => s.id === workerId);
-    const leadId = worker?.startedBy;
-    if (!worker || !leadId || leadId === workerId) return;
-    // One card per worker turn, whichever end path (finish, stop, error)
-    // gets here first.
-    let turnStart: string | undefined;
-    for (let i = worker.blocks.length - 1; i >= 0; i--) {
-      if (worker.blocks[i].role === "user") {
-        turnStart = worker.blocks[i].id;
-        break;
-      }
-    }
-    const turnKey = `${workerId}:${turnStart ?? ""}`;
-    if (handedBack.current.has(turnKey)) return;
-    handedBack.current.add(turnKey);
-    const phase = runtimeFor(workerId)?.snapshot().phase;
-    const last = worker.blocks[worker.blocks.length - 1];
-    const outcome =
-      forced ??
-      (phase === "failed" || last?.notice === "error"
-        ? "failed"
-        : last?.notice === "interrupt"
-          ? "stopped"
-          : "done");
-    // Built once, from the turn that just ended: a later turn of the worker
-    // must not change a report still waiting for a busy lead.
-    deliverHandback(leadId, handbackFromWorker(worker, outcome, Date.now()), 0);
+    const leadId = worker.startedBy;
+    if (!leadId || leadId === worker.id) return;
+    const meta = captureHandback(worker, handedBack.current, Date.now(), forced);
+    if (meta) deliverHandback(leadId, worker.cwd, meta, 0);
   };
   const deliverHandback = (
     leadId: string,
+    workerCwd: string,
     meta: HandbackMeta,
     attempt: number,
   ) => {
-    const lead = sessionsRef.current.find((s) => s.id === leadId);
-    if (lead?.busy && attempt < 600) {
-      window.setTimeout(() => deliverHandback(leadId, meta, attempt + 1), 1_000);
-      return;
-    }
-    if (lead) {
-      const next = addHandback(lead, meta, crypto.randomUUID());
-      if (next === lead) return;
-      sessionsRef.current = sessionsRef.current.map((s) =>
-        s.id === leadId ? next : s,
-      );
-      setSessions(sessionsRef.current);
-      persistSession(next);
-      return;
-    }
-    // A closed lead: one read-append-write at a time per lead, so two
-    // workers finishing together do not overwrite each other's card.
+    // Serialize the policy check and append, including for a closed lead.
+    const openLead = () => sessionsRef.current.find((s) => s.id === leadId);
+    const retry = () => deliverHandback(leadId, workerCwd, meta, attempt + 1);
     const writes = handbackWrites.current;
     const queued = (writes.get(leadId) ?? Promise.resolve())
       .then(async () => {
-        if (sessionsRef.current.some((s) => s.id === leadId)) {
-          deliverHandback(leadId, meta, attempt);
+        const open = openLead();
+        if (open?.busy && attempt < 600) {
+          window.setTimeout(retry, 1_000);
           return;
         }
-        const stored = await getSession(leadId);
-        if (sessionsRef.current.some((s) => s.id === leadId)) {
-          deliverHandback(leadId, meta, attempt);
+        const lead = open ?? (await getSession(leadId));
+        if (!lead) return;
+        if (
+          lead.cwd !== workerCwd &&
+          (await loadProjectAccess(workerCwd, lead.cwd)).denial
+        )
+          return;
+        // The lead may have opened, closed, moved or started another turn
+        // while checking access. Never write the stale snapshot over it.
+        const current = openLead();
+        if (current?.cwd !== open?.cwd || (current?.busy && attempt < 600)) {
+          retry();
           return;
         }
-        if (!stored) return;
-        const next = addHandback(stored, meta, crypto.randomUUID());
-        if (next !== stored) await upsertSession(next);
+        const latest = current ?? lead;
+        const next = addHandback(latest, meta, crypto.randomUUID());
+        if (next === latest) return;
+        if (!current) {
+          await upsertSession(next);
+          return;
+        }
+        sessionsRef.current = sessionsRef.current.map((s) =>
+          s.id === leadId ? next : s,
+        );
+        setSessions(sessionsRef.current);
+        persistSession(next);
       })
       .catch(console.error);
     writes.set(leadId, queued);
@@ -10261,6 +10234,19 @@ function Workspace({
   useEffect(() => {
     setReadyStarter(async (item) => {
       const id = readySessionId(item);
+      const leadId = item.launch.sessionPatch?.startedBy;
+      const lead = leadId
+        ? sessionsRef.current.find((s) => s.id === leadId) ?? (await readSession(leadId))
+        : undefined;
+      const launch = await checkedReadyLaunch(item, lead?.cwd);
+      const existing = sessionsRef.current.find((s) => s.id === id);
+      if (
+        existing &&
+        (existing.cwd !== launch.cwd ||
+          existing.harness !== launch.harness ||
+          existing.runtimeMode !== launch.runtimeMode)
+      )
+        throw new Error("The existing session no longer matches this launch.");
       // Acceptance is idempotent per delivery ID, so a retry after a
       // rejected submission submits again instead of skipping.
       // A start a Mono parked reports back to it, as sessions.start would.
@@ -10300,7 +10286,7 @@ function Workspace({
       }
       try {
         await launchQuickSessionRef.current(
-          { ...item.launch, reveal: false },
+          launch,
           id,
           undefined,
           onSettled,
@@ -11076,7 +11062,7 @@ function Workspace({
   // Slot 11b: at a limit with no account of the same harness left, the
   // harness the work continues in (Claude <-> Codex; client projects only those).
   const freshHandoffElsewhere = useCallback(
-    (session: Session, offer: HandoffOffer): HarnessId | null => {
+    (session: Session, offer: HandoffOffer, client?: boolean): HarnessId | null => {
       if (offer.reason !== "limit") return null;
       if (freshHandoffAccount(session, offer)) return null;
       const now = Date.now();
@@ -11085,8 +11071,11 @@ function Workspace({
         from: session.harness,
         // No policy loaded yet: assume a client project (Claude and Codex
         // only) rather than risk sending client work elsewhere.
-        client: !policy || operatorProject(policy, session.cwd).client,
+        client: client ?? (!policy || operatorProject(policy, session.cwd).client),
         installed: isHarnessAvailable,
+        hidden: (harness) =>
+          isProviderHidden(session.cwd, harness) ||
+          isProviderHidden(session.worktreeCwd, harness),
         hasRoom: (harness) => {
           const cursor = harness === "cursor" ? getCursorUsage() : null;
           return roomFrom({
@@ -11206,22 +11195,46 @@ function Workspace({
       // The model picker's "Continue in <Harness>": an explicit harness and model.
       target?: { harness: HarnessId; model: string; queuePaused?: boolean },
     ) => {
-      const current = sessionsRef.current.find(
+      const initial = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      const offer: HandoffOffer | null = !current
+      const offer: HandoffOffer | null = !initial
         ? null
         : target
           ? { reason: "switch", to: HARNESS_TITLE[target.harness] }
-          : handoffOffer(current, handoffContextMark());
-      if (!current || !offer || handoffStarting.current.has(sessionId)) return;
+          : handoffOffer(initial, handoffContextMark());
+      if (!initial || !offer || handoffStarting.current.has(sessionId)) return;
       handoffStarting.current.add(sessionId);
       setHandoffPreparingId(sessionId);
       // Set once the hold is taken; every way out releases it.
       let releaseHold = () => {};
       try {
-        const elsewhere =
-          target?.harness ?? freshHandoffElsewhere(current, offer);
+        let elsewhere =
+          target?.harness ?? freshHandoffElsewhere(initial, offer);
+        if (auto && !elsewhere) return;
+        // Reserve the queue before awaiting policy, including when the
+        // model picker's own hold is about to be released.
+        const id = crypto.randomUUID();
+        holdQueue(sessionId, "handoff", id);
+        releaseHold = () => releaseQueue(sessionId, "handoff", id);
+        if (elsewhere && !CLIENT_HARNESSES.includes(elsewhere)) {
+          const access = await loadProjectAccess(initial.cwd);
+          if (target) {
+            if (access.client || isProviderHidden(initial.worktreeCwd || initial.cwd, elsewhere))
+              return;
+          } else {
+            elsewhere = freshHandoffElsewhere(initial, offer, access.client);
+            if (!elsewhere) return;
+          }
+        }
+        const current = sessionsRef.current.find((s) => s.id === sessionId);
+        if (
+          !current ||
+          current.cwd !== initial.cwd ||
+          current.worktreeCwd !== initial.worktreeCwd ||
+          current.harness !== initial.harness ||
+          (!target && handoffOffer(current, handoffContextMark())?.reason !== offer.reason)
+        ) return;
         const harness = elsewhere ?? current.harness;
         const pick = elsewhere
           ? supportsAccountProfiles(elsewhere)
@@ -11233,13 +11246,12 @@ function Workspace({
             (elsewhere ? undefined : current.providerAccountId) ??
             selectedProviderAccountId(harness, current.cwd))
           : undefined;
-        if (auto && !elsewhere) return;
         console.info(
           `[handoff] ${sessionId}: ${auto ? "auto" : "click"}, ${current.harness} -> ${harness}${pick ? ` (${pick.id})` : ""}`,
         );
-        const id = crypto.randomUUID();
         const at = Date.now();
-        const title = `${current.title.replace(/ \(continued\)$/, "")} (continued)`;
+        const sourceTitle = handoffSourceTitle(current);
+        const title = `${sourceTitle.replace(/ \(continued\)$/, "")} (continued)`;
         // An automatic move happens once per chain: the new session never
         // moves on by itself, so two limited harnesses cannot ping-pong.
         if (auto) {
@@ -11260,12 +11272,6 @@ function Workspace({
           offer,
           followUps: carried,
         });
-        // Reserve the carried rows: hold the old queue, keyed by the new
-        // session, while it launches, so a row cannot also send here. Other
-        // holds (pause, Stop, failure, a waiting continuation) are their
-        // owners' to release.
-        holdQueue(sessionId, "handoff", id);
-        releaseHold = () => releaseQueue(sessionId, "handoff", id);
         try {
         await launchQuickSessionRef.current(
           {
@@ -11302,7 +11308,7 @@ function Workspace({
                 : {}),
               handedOffFrom: {
                 sessionId: current.id,
-                title: current.title,
+                title: sourceTitle,
                 reason: offer.reason,
                 at,
               },
@@ -12467,7 +12473,8 @@ function Workspace({
       void cancelling.catch(console.error);
       // The new generation drops the turn's own finish, so a started
       // session hands back here, from the transcript as it stopped.
-      if (session?.startedBy) postHandbackRef.current(sessionId, "stopped");
+      const ended = sessionsRef.current.find((s) => s.id === sessionId);
+      if (ended?.startedBy) postHandbackRef.current(ended, "stopped");
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
@@ -13181,25 +13188,26 @@ function Workspace({
             : undefined;
           handler.turnEnded(result);
           if (!owned) return;
+          const sentOn = ended && endedForEffortRaise(ended);
+          if (ended?.startedBy && !sentOn)
+            postHandbackRef.current(
+              ended,
+              result.status === "failed" ? "failed"
+                : result.status === "interrupted" ? "stopped" : undefined,
+            );
           const cwd = cwdOf();
           window.setTimeout(() => {
-            const finished = sessionsRef.current.find(
-              (s) => s.id === sessionId,
-            );
             // A failed turn gets its own "failed" banner from needs-you.
             if (
-              finished &&
+              ended &&
+              !sentOn &&
               !isHabitRun(sessionId) &&
-              runtimeFor(sessionId)?.snapshot().phase !== "failed" &&
-              !endedForEffortRaise(finished)
+              result.status !== "failed"
             )
               void announceSessionFinished(
-                finished,
+                ended,
                 sessionId === activeSessionIdRef.current,
               );
-            // An effort send-on follows: the work is not done yet.
-            if (finished && endedForEffortRaise(finished)) return;
-            if (ended?.startedBy) postHandbackRef.current(sessionId, undefined, ended);
           }, 0);
           notifyReviewChanged(sessionId);
           notifyGitChanged();
@@ -13756,9 +13764,7 @@ function Workspace({
         // Read the policy file once per request: another window may have
         // just changed it, and a file that fails to parse blocks the call.
         const canonicalPath = (path: string) =>
-          invoke<string>("operator_path_canonical", { path }).catch(
-            () => path,
-          );
+          invoke<string>("operator_path_canonical", { path });
         // Rules and client folders also apply at their real location.
         let requestPolicy: Promise<OperatorPolicy> | undefined;
         const policyNow = () =>
@@ -13773,6 +13779,7 @@ function Workspace({
             target.inboxAsk ||
             target.orchestrationLeadId ||
             isMonoSession(target.id) ||
+            isPastMonoChat(target.id) ||
             isHabitRun(target.id)
           )
             return false;
@@ -13879,7 +13886,9 @@ function Workspace({
             },
             canonical: canonicalPath,
             // Slot 13: the Ready to start list and the checklist pane.
-            suggest: (item) => addReadyItem(item),
+            suggest: (item) => addReadyItem(
+              sourceMono ? { ...item, fromMonoId: sourceMono.id } : item,
+            ),
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush
               // so back-to-back calls each see the list the last one left.

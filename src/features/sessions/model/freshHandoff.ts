@@ -7,7 +7,14 @@
  * chat says where the work went. Pure: the app glue creates the session.
  */
 import { buildDeterministicHandoff } from "./handoff";
-import type { HandedOffLink, QueuedMessage, Session } from "./session";
+import {
+  HARNESS_LABEL,
+  sessionDraftBlock,
+  titleFromPrompt,
+  type HandedOffLink,
+  type QueuedMessage,
+  type Session,
+} from "./session";
 
 /** Context level (tokens) at which a long thread offers Hand off. */
 export const DEFAULT_CONTEXT_MARK = 150_000;
@@ -72,6 +79,14 @@ export function handoffOffer(
   return { reason: "long", contextUsed: used };
 }
 
+/** Saving a draft can seed a placeholder title from its text or filenames. */
+export function handoffSourceTitle(session: Session): string {
+  const draft = sessionDraftBlock(session);
+  return draft && session.title === titleFromPrompt(draft.text, session.harness, draft.attachments)
+    ? HARNESS_LABEL[session.harness]
+    : session.title;
+}
+
 /**
  * The fresh session's first message. Shape (sections joined by one blank line):
  *
@@ -126,7 +141,7 @@ export function buildFreshHandoffBrief(input: {
       ? agent
       : buildDeterministicHandoff(session).trim();
   const sections = [
-    `You are continuing work from another session ("${session.title}"), which ${why}. ` +
+    `You are continuing work from another session ("${handoffSourceTitle(session)}"), which ${why}. ` +
       "This is a fresh session: the old thread is not loaded. " +
       "Pick up where it left off and do not redo finished work.",
     `Working copy: ${where}. Run \`git status\` and ` +

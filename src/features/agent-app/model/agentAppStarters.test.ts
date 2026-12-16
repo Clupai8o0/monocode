@@ -584,6 +584,56 @@ describe("monos.all and monos.make", () => {
     });
   });
 
+  const daily = { name: "Daily", instructions: "Review", schedule: { kind: "daily" } };
+
+  it("restores standing instructions when the habit save fails", async () => {
+    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const { host, souls, writeAgentFile } = monoHost();
+    const { mono } = await handleAgentApp(chat, "create", "monos.make", {
+      name: "Reader", instructions: "Original",
+    }, host) as { mono: { id: string; soulHash: string } };
+    vi.mocked(host.habits!.update).mockRejectedValueOnce(new Error("disk full"));
+    await expect(handleAgentApp(chat, "edit", "monos.make", {
+      id: mono.id, name: "Renamed", instructions: "Changed",
+      expectedSoulHash: mono.soulHash, habit: daily,
+    }, host)).rejects.toThrow("disk full");
+    expect(findMono(mono.id)?.name).toBe("Reader");
+    expect(souls.get(mono.id)?.text).toBe("Original");
+    expect(writeAgentFile).toHaveBeenLastCalledWith(mono.id, "SOUL.md", "Original", "soul@2");
+  });
+
+  it("keeps a concurrent instruction edit when rollback conflicts", async () => {
+    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const { host, souls } = monoHost();
+    const { mono } = await handleAgentApp(chat, "create", "monos.make", {
+      name: "Reader",
+    }, host) as { mono: { id: string; soulHash: string } };
+    vi.mocked(host.habits!.update).mockImplementationOnce(async () => {
+      souls.set(mono.id, { text: "Concurrent edit", version: 3 });
+      throw new Error("disk full");
+    });
+    await expect(handleAgentApp(chat, "edit", "monos.make", {
+      id: mono.id, instructions: "Changed", expectedSoulHash: mono.soulHash, habit: daily,
+    }, host)).rejects.toThrow(/could not be undone/);
+    expect(souls.get(mono.id)?.text).toBe("Concurrent edit");
+  });
+
+  it.each(["Daily", "New"])("undoes a saved habit (%s) if the final read fails", async (name) => {
+    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const { host, habits } = monoHost();
+    const { mono } = await handleAgentApp(chat, "create", "monos.make", {
+      name: "Reader", habit: daily,
+    }, host) as { mono: { id: string } };
+    const before = habits.get(mono.id);
+    vi.mocked(host.habits!.load)
+      .mockResolvedValueOnce(before!)
+      .mockRejectedValueOnce(new Error("read failed"));
+    await expect(handleAgentApp(chat, "edit", "monos.make", {
+      id: mono.id, habit: { ...daily, name, instructions: "Changed" },
+    }, host)).rejects.toThrow("read failed");
+    expect(habits.get(mono.id)).toEqual(before);
+  });
+
   it("rolls back a newly created Mono when file initialization fails", async () => {
     const maker = ensureStarterMono(MONO_MAKER)!;
     const chat = chatOf(maker);

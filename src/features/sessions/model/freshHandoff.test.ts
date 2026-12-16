@@ -9,7 +9,7 @@ import {
   HANDOFF_OFFER_AGAIN_TOKENS,
 } from "./freshHandoff";
 import { canDispatchQueuedHead } from "./messageQueue";
-import { newSession, type HandedOffLink, type Session } from "./session";
+import { newSession, titleFromPrompt, type HandedOffLink, type Session } from "./session";
 
 const user = { id: "u1", role: "user" as const, text: "fix it" };
 
@@ -118,6 +118,19 @@ describe("handoffOffer", () => {
 
 describe("buildFreshHandoffBrief", () => {
   const recap = "The parser is done; the formatter still needs tests written.";
+
+  it("carries sent messages without disclosing a saved draft or its CI context", () => {
+    const draft = { ...user, id: "d", draft: true, text: "unsent text", ciContext: "unsent CI" };
+    const session = make({
+      usageLimit: {},
+      blocks: [user, draft],
+      title: titleFromPrompt(draft.text, "codex"),
+    });
+    const brief = buildFreshHandoffBrief({ session, offer: { reason: "limit" } });
+    expect(brief).toContain("fix it");
+    expect(brief).not.toContain("unsent");
+    expect(session.blocks).toEqual([user, draft]);
+  });
 
   it("words a limit handoff", () => {
     const s = make({ title: "Old chat", branch: "feat/x" });
