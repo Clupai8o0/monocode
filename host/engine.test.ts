@@ -870,6 +870,29 @@ describe("headless session ownership", () => {
       expect(turns).toHaveLength(1);
     });
 
+    it.each([
+      ["a provider error", "Provider exited"],
+      ["a usage limit", "You've hit your usage limit"],
+    ])("releases a queue held by %s after a clean retried turn", async (_label, message) => {
+      const { engine, store, turns, id } = setup();
+      engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      engine.command({ type: "send", commandId: "queued", sessionId: id, text: "Later" });
+      turns[0].input.onEvent({ type: "session.error", message });
+      turns[0].finish();
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      expect(store.session(id).session.queueStatus).toBe("paused");
+      engine.command({ type: "send", commandId: "retry", sessionId: id, text: "Retry" });
+      await vi.waitFor(() => expect(turns).toHaveLength(2));
+      turns[1].finish();
+      await vi.waitFor(() => expect(turns).toHaveLength(3));
+      expect(turns[2].input.text).toBe("Later");
+      turns[2].finish();
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      expect(store.session(id).session.queuedMessages ?? []).toEqual([]);
+      expect(store.session(id).session.usageLimit).toBeUndefined();
+    });
+
     it("persists a held queue across a store reload and sends it after the next clean turn", async () => {
       const { directory, engine, store, turns, provider, id } = setup();
       engine.command({

@@ -1137,24 +1137,30 @@ export class HostEngine {
               : active.cancelled
               ? "Stopped by you."
               : error;
-          const settled = this.save(
-            this.settled(
-              latest,
-              this.closing || active.persistenceFailed ? "interrupted" : "idle",
-              message,
-              undefined,
-              active.cancelled,
-            ),
-            { type: "settled", error, cancelled: active.cancelled },
+          const clean = !active.cancelled && !error && !this.closing && !active.persistenceFailed;
+          let next = this.settled(
+            latest,
+            this.closing || active.persistenceFailed ? "interrupted" : "idle",
+            message,
+            undefined,
+            active.cancelled,
           );
+          // A clean turn after an error or usage limit (a retry) shows the
+          // provider works again, so it releases the queue that was held.
+          if (clean && (next.session.queueStatus === "paused" || next.session.usageLimit)) {
+            next = {
+              ...next,
+              session: {
+                ...next.session,
+                usageLimit: undefined,
+                queueStatus: next.session.queuedMessages?.length ? "active" : undefined,
+              },
+            };
+          }
+          const settled = this.save(next, { type: "settled", error, cancelled: active.cancelled });
           // A user stop or failed turn keeps follow-ups queued; only a clean
           // idle settlement drains the head automatically.
-          const drained =
-            !active.cancelled &&
-            !error &&
-            !this.closing &&
-            !active.persistenceFailed &&
-            settled.status === "idle";
+          const drained = clean && settled.status === "idle";
           if (drained) queueMicrotask(() => this.tryDispatchQueuedFollowUp(session.id));
         }
         this.running.delete(session.id);
