@@ -419,7 +419,12 @@ class RealPhoneModel(context: Context) : PhoneModel
             it?.copy(
                 catalog = catalog,
                 harnesses = NewSessionPicker.harnesses(providers, catalog),
-                pick = if (it.starting) it.pick else NewSessionPicker.initial(providers, catalog, last),
+                // While a start runs, or one got no answer, the pick stays exactly as sent so a retry matches it.
+                pick = if (it.starting || pendingCreate?.first?.third == it.pick) {
+                    it.pick
+                } else {
+                    NewSessionPicker.initial(providers, catalog, last)
+                },
             )
         }
     }
@@ -427,9 +432,12 @@ class RealPhoneModel(context: Context) : PhoneModel
     override fun pickNewSession(pick: NewSessionPick)
     {
         newSession.update {
-            // A click built from a list that has since refreshed may name a model that is gone; ignore it.
+            // A click built from a list that has since refreshed may name a model or value that is gone. A valid pick
+            // is one the rules would keep unchanged.
             val catalog = it?.catalog
-            if (it == null || it.starting || catalog == null || NewSessionPicker.model(pick, catalog) == null) {
+            val providers = host.value?.providers.orEmpty()
+            if (it == null || it.starting || catalog == null ||
+                NewSessionPicker.initial(providers, catalog, pick) != pick) {
                 it
             } else {
                 it.copy(pick = pick)
