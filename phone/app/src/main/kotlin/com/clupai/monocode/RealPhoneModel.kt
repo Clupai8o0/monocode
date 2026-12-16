@@ -74,7 +74,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var projectsJob: Job? = null
     private var pairJob: Job? = null
     private var catalogJob: Job? = null
-    private var startJob: Job? = null
+    /** Creates in flight. Each finishes on its own, even after its sheet closes; a pairing change stops them all. */
+    private val startJobs = mutableListOf<Job>()
     /** The last create that got no answer, and its command id, for a retry of the same thing. */
     private var pendingCreate: Pair<Triple<HostClient, String, NewSessionPick>, String>? = null
     /** Bumped each time the sheet opens anew or closes, so a late answer only touches the sheet that asked. */
@@ -183,7 +184,8 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
                 closeNewSession()
-                startJob?.cancel()
+                startJobs.forEach { it.cancel() }
+                startJobs.clear()
                 val newCacheId = UUID.randomUUID().toString()
                 useCache(newCacheId)
                 unsent.value = emptyMap()
@@ -220,7 +222,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     override fun unpair()
     {
         closeNewSession()
-        startJob?.cancel()
+        startJobs.forEach { it.cancel() }
+        startJobs.clear()
         pairJob?.cancel()
         pairAttempt++
         pairingBusy.value = false
@@ -450,7 +453,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         val project = (screen.value as? Screen.Sessions)?.project ?: return
         val state = newSession.value ?: return
         val pick = state.pick ?: return
-        if (state.starting || startJob?.isActive == true) {
+        if (state.starting) {
             return
         }
         val store = cache
@@ -460,7 +463,8 @@ class RealPhoneModel(context: Context) : PhoneModel
         val key = Triple(current, project.id, pick)
         val commandId = pendingCreate?.takeIf { it.first == key }?.second ?: UUID.randomUUID().toString()
         pendingCreate = key to commandId
-        startJob = scope.launch {
+        startJobs.removeAll { !it.isActive }
+        startJobs += scope.launch {
             val receipt = try {
                 current.create(project.id, pick, commandId)
             } catch (error: HostError) {
@@ -476,8 +480,10 @@ class RealPhoneModel(context: Context) : PhoneModel
                         it?.copy(
                             starting = false,
                             error = "Couldn't start: ${error.message}",
-                            pick = it.catalog?.let { catalog -> NewSessionPicker.initial(providers, catalog, it.pick) }
-                                ?: it.pick,
+                            // With a catalog, its answer wins, even null (nothing offered any more).
+                            pick = it.catalog.let { catalog ->
+                                if (catalog == null) it.pick else NewSessionPicker.initial(providers, catalog, it.pick)
+                            },
                         )
                     }
                 } else {
