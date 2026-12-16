@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { engineProjectForFolder, localFolderFor, mergeLocalEngineProjects, setLocalEngineEnvironment } from "./localEngineProjects";
 import { remoteProjectKey } from "./remoteProjects";
 import { loadRecents, rememberProject } from "../../projects/model/recents";
+import { loadSessionFolders, saveSessionFolders } from "../../sessions/model/sessionFolders";
 import type { HostProject } from "./protocol";
 
 const ENV = "local-env";
@@ -49,6 +50,30 @@ describe("mergeLocalEngineProjects", () => {
     rememberProject(remoteProjectKey(ENV, "/real/demo"));
     await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
     expect(loadRecents().map((r) => r.path)).toEqual(["/real/demo"]);
+  });
+
+  const folder = (id: string, name: string, sessionIds: string[]) => ({ id, name, sessionIds, collapsed: false });
+
+  it("keeps the old entry's session folders when the local folder had none", async () => {
+    const key = remoteProjectKey(ENV, "/real/demo");
+    rememberProject(key);
+    saveSessionFolders(key, [folder("f1", "Work", ["s1"])]);
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    expect(loadSessionFolders("/real/demo").map((f) => f.name)).toEqual(["Work"]);
+    expect(loadSessionFolders(key)).toEqual([]);
+  });
+
+  it("merges the old entry's session folders into the local ones", async () => {
+    const key = remoteProjectKey(ENV, "/real/demo");
+    rememberProject("/real/demo");
+    rememberProject(key);
+    saveSessionFolders("/real/demo", [folder("f1", "Work", ["s1"])]);
+    saveSessionFolders(key, [folder("f2", "Work", ["s2"]), folder("f1", "Dup", ["s1", "s3"])]);
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    const merged = loadSessionFolders("/real/demo");
+    expect(merged.map((f) => f.name)).toEqual(["Work", "Work 2"]);
+    expect(merged.flatMap((f) => f.sessionIds).sort()).toEqual(["s1", "s2", "s3"]);
+    expect(loadSessionFolders(key)).toEqual([]);
   });
 
   it("adds a CLI project once", async () => {

@@ -5,9 +5,12 @@ import {
   dismissHandoffOffer,
   handoffOffer,
   markHandedOff,
+  holdQueueForHandoff,
+  releaseHandoffHold,
   DEFAULT_CONTEXT_MARK,
   HANDOFF_OFFER_AGAIN_TOKENS,
 } from "./freshHandoff";
+import { canDispatchQueuedHead } from "./messageQueue";
 import { newSession, type HandedOffLink, type Session } from "./session";
 
 const user = { id: "u1", role: "user" as const, text: "fix it" };
@@ -387,5 +390,31 @@ describe("queued follow-ups move with the handoff", () => {
       markHandedOff(before, link, carriedFollowUps(before)).queuedMessages,
     ).toBeUndefined();
     expect(markHandedOff(before, link).queuedMessages).toHaveLength(1);
+  });
+});
+
+describe("handoff queue hold", () => {
+  const row = (id: string) => ({ id, text: id, attachments: [] });
+  it("holds the source queue so a carried row cannot send while the fresh session launches", () => {
+    const s = make({ queuedMessages: [row("a")] });
+    const held = holdQueueForHandoff(s);
+    expect(held.held).toBe(true);
+    expect(canDispatchQueuedHead(held.session)).toBe(false);
+    expect(canDispatchQueuedHead(s)).toBe(true);
+  });
+
+  it("does not take over a pause or hold that was already there", () => {
+    const s = make({ queuedMessages: [row("a")], queueStatus: "paused" });
+    const held = holdQueueForHandoff(s);
+    expect(held.held).toBe(false);
+    expect(held.session).toBe(s);
+  });
+
+  it("releases only a hold it took, so a failed launch gets the rows back", () => {
+    const s = make({ queuedMessages: [row("a")] });
+    const { session } = holdQueueForHandoff(s);
+    const back = releaseHandoffHold(session);
+    expect(back.queueStatus).toBeUndefined();
+    expect(canDispatchQueuedHead(back)).toBe(true);
   });
 });

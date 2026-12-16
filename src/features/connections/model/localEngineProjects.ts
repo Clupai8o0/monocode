@@ -2,6 +2,12 @@ import { takeNewCliProjects } from "./cliProjects";
 import type { HostProject } from "./protocol";
 import { parseRemotePath, rememberRemoteProject, remoteProjectKey } from "./remoteProjects";
 import {
+  loadSessionFolders,
+  saveSessionFolders,
+  uniqueFolderName,
+  type SessionFolder,
+} from "../../sessions/model/sessionFolders";
+import {
   isRemoteProjectPath,
   loadRecents,
   rememberProject,
@@ -48,7 +54,9 @@ export async function mergeLocalEngineProjects(
     const existing = local.find((recent) => sameProjectPath(realOf.get(recent.path)!, real))?.path;
     const key = remoteProjectKey(environmentId, project.cwd);
     if (loadRecents().some((recent) => sameProjectPath(recent.path, key))) {
-      replaceProjectPath(key, existing ?? project.cwd);
+      const target = existing ?? project.cwd;
+      mergeSessionFolders(key, target);
+      replaceProjectPath(key, target);
     } else if (fresh.has(project.id) && !existing) {
       rememberProject(project.cwd);
       added.push(project.cwd);
@@ -69,4 +77,25 @@ export function setLocalEngineEnvironment(environmentId: string | undefined): vo
 export function localFolderFor(path: string): string {
   const parsed = localEnvironment ? parseRemotePath(path) : undefined;
   return parsed && parsed.environmentId === localEnvironment ? parsed.hostPath : path;
+}
+
+/** Moves the old entry's session folders under the local folder, merging
+ * with what is there: a folder with the same id gains the missing sessions,
+ * a new one is added (renamed when the name is taken). */
+function mergeSessionFolders(fromKey: string, toPath: string): void {
+  const old = loadSessionFolders(fromKey);
+  if (old.length === 0) return;
+  const merged: SessionFolder[] = loadSessionFolders(toPath).map((f) => ({ ...f, sessionIds: [...f.sessionIds] }));
+  for (const folder of old) {
+    const same = merged.find((f) => f.id === folder.id);
+    if (same) {
+      for (const id of folder.sessionIds) {
+        if (!same.sessionIds.includes(id)) same.sessionIds.push(id);
+      }
+    } else {
+      merged.push({ ...folder, name: uniqueFolderName(merged, folder.name), sessionIds: [...folder.sessionIds] });
+    }
+  }
+  saveSessionFolders(toPath, merged);
+  saveSessionFolders(fromKey, []);
 }

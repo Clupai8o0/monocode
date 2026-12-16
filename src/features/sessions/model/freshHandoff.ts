@@ -211,3 +211,25 @@ export function markHandedOff(
 export function dismissHandoffOffer(session: Session): Session {
   return { ...session, handoffDismissedAt: session.context?.used ?? 0 };
 }
+
+/**
+ * Holds the source queue while the fresh session launches, so a carried
+ * follow-up cannot send in the old session as well. `held` is false when the
+ * queue was already paused (the caller must not release a hold it did not
+ * take).
+ */
+export function holdQueueForHandoff(session: Session): {
+  session: Session;
+  held: boolean;
+} {
+  if (session.queueStatus === "paused") return { session, held: false };
+  return { session: { ...session, queueStatus: "paused" }, held: true };
+}
+
+/** Undoes `holdQueueForHandoff`: the queue sends again (launch failed) or is empty (rows moved). */
+export function releaseHandoffHold(session: Session): Session {
+  if (session.queueStatus !== "paused") return session;
+  const next = { ...session };
+  delete next.queueStatus;
+  return next;
+}

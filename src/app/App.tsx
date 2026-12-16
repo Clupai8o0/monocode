@@ -483,6 +483,8 @@ import {
   carriedFollowUps,
   dismissHandoffOffer,
   handoffContextMark,
+  holdQueueForHandoff,
+  releaseHandoffHold,
   handoffOffer,
   markHandedOff,
   type HandoffOffer,
@@ -11130,6 +11132,34 @@ function Workspace({
           offer,
           followUps: carried,
         });
+        // Reserve the carried rows: hold the old queue while the fresh
+        // session launches, so a row cannot also send here. A hold that was
+        // already there (limit, Stop, pause) is left alone.
+        const hold = carried.length
+          ? holdQueueForHandoff(
+              sessionsRef.current.find((s) => s.id === sessionId) ?? current,
+            )
+          : null;
+        const heldRuntime = carried.length ? queueRuntime(sessionId) : undefined;
+        const heldIds = heldRuntime?.snapshot().heldIds ?? [];
+        const runtimeHeld =
+          !!heldRuntime && !carried.every((row) => heldIds.includes(row.id));
+        if (runtimeHeld) heldRuntime.dispatch({ type: "queue.pause" });
+        if (hold?.held) {
+          const applyHold = (list: Session[]) =>
+            list.map((s) => (s.id === sessionId ? holdQueueForHandoff(s).session : s));
+          sessionsRef.current = applyHold(sessionsRef.current);
+          setSessions(applyHold);
+        }
+        const releaseHold = () => {
+          if (runtimeHeld) heldRuntime?.dispatch({ type: "queue.resume" });
+          if (!hold?.held) return;
+          const release = (list: Session[]) =>
+            list.map((s) => (s.id === sessionId ? releaseHandoffHold(s) : s));
+          sessionsRef.current = release(sessionsRef.current);
+          setSessions(release);
+        };
+        try {
         await launchQuickSessionRef.current(
           {
             prompt: brief,
@@ -11178,6 +11208,11 @@ function Workspace({
           undefined,
           true,
         );
+        } catch (error) {
+          // The launch failed: the rows stay here and send again.
+          releaseHold();
+          throw error;
+        }
         // Functional: the fresh session's first turn is still queued in state.
         const link = { sessionId: id, title, reason: offer.reason, at };
         const mark = (list: Session[]) =>
@@ -11202,6 +11237,8 @@ function Workspace({
             onDeleteQueuedMessage(sessionId, row.id);
           }
         }
+        // Rows left behind (edited or added meanwhile) send as before.
+        releaseHold();
       } catch (error) {
         report(error, "slot6.handoff");
         enqueueHarnessEvent(sessionId, {
