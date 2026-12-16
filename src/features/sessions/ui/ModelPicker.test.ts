@@ -1482,4 +1482,71 @@ describe("continue in another harness", () => {
     expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("Cursor");
     expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("client project");
   });
+
+  it("keeps the first pick while the wait-or-stop prompt shows, even on Enter in search", () => {
+    open({ busy: true });
+    search("sonnet");
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+    keyDown(input, "Enter");
+    expect(container.querySelector("[data-continue-busy]")).not.toBeNull();
+    search("composer");
+    keyDown(container.querySelector('input[aria-label="Search models"]')!, "Enter");
+    expect(continueTo).not.toHaveBeenCalled();
+    const stop = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop and continue")!;
+    act(() => stop.click());
+    expect(continueTo).toHaveBeenCalledTimes(1);
+    expect(continueTo).toHaveBeenCalledWith("s1", "claude", "claude:sonnet-5", "stop");
+  });
+
+  it("the quick hotkey menu reads the client wall when it opens", () => {
+    saveRecentModelChoice("cursor", "cursor:composer");
+    const onChange = vi.fn();
+    act(() =>
+      root.render(
+        createElement(ModelPicker, {
+          sessionId: "s1",
+          harness: "codex",
+          model: "codex:gpt-6.1",
+          values: {},
+          project: "/tmp/p",
+          hotkeys: true,
+          hideSettings: true,
+          onChange,
+          onSettingsChange: vi.fn(),
+        }),
+      ),
+    );
+    // Marked client after the picker rendered, with no re-render in between.
+    client = true;
+    contextMenu(container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"], button[aria-haspopup="dialog"]')!);
+    const menu = container.querySelector<HTMLElement>('[role="menu"][aria-label="Recently used models"]');
+    expect(menu?.textContent ?? "").not.toContain("Composer");
+  });
+
+  it("refuses a quick pick that became walled after the menu opened", () => {
+    saveRecentModelChoice("cursor", "cursor:composer");
+    const onChange = vi.fn();
+    act(() =>
+      root.render(
+        createElement(ModelPicker, {
+          sessionId: "s1",
+          harness: "codex",
+          model: "codex:gpt-6.1",
+          values: {},
+          project: "/tmp/p",
+          hotkeys: true,
+          hideSettings: true,
+          onChange,
+          onSettingsChange: vi.fn(),
+        }),
+      ),
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"], button[aria-haspopup="dialog"]')!;
+    contextMenu(trigger);
+    keyDown(trigger, "ArrowUp");
+    client = true;
+    keyDown(trigger, "Enter");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(continueTo).not.toHaveBeenCalled();
+  });
 });

@@ -491,8 +491,15 @@ import {
   handoffContextMark,
   handoffOffer,
   markHandedOff,
+  earlierLinks,
   type HandoffOffer,
 } from "../features/sessions/model/freshHandoff";
+import {
+  CONTINUE_IDLE_TIMEOUT_MS,
+  continueAfterTurn,
+  holdQueueForContinue,
+  continueHoldReason,
+} from "../features/sessions/model/continueTurn";
 import type { FreshHandoffControls } from "../features/sessions/ui/freshHandoffControls";
 import {
   applyBtwHarnessEvent,
@@ -8431,6 +8438,9 @@ function Workspace({
               // Slot 6: working on in a chat that handed off makes it live
               // again, so a later limit shows and can hand off once more.
               handedOffTo: undefined,
+              ...(selected.handedOffTo
+                ? { handedOffEarlier: earlierLinks(selected) }
+                : {}),
               worktreePreparing: createDraftWorktree
                 ? true
                 : selected.worktreePreparing,
@@ -11096,6 +11106,8 @@ function Workspace({
       { harness: HarnessId; model: string; stopping?: boolean }
     >(),
   );
+  // Queues the continuation paused itself, so their follow-ups still move.
+  const continueHeld = useRef(new Set<string>());
   const onFreshHandoff = useCallback(
     async (
       sessionId: string,
@@ -11146,8 +11158,12 @@ function Workspace({
         const carried = carriedFollowUps(
           current,
           // Read only: an existing runtime knows why its queue is held.
-          chatRuntime(sessionId, current)?.snapshot().holdReason,
+          continueHoldReason(
+            continueHeld.current.has(sessionId),
+            chatRuntime(sessionId, current)?.snapshot().holdReason,
+          ),
         );
+        continueHeld.current.delete(sessionId);
         // One list for the brief and for clearing the old queue.
         const brief = buildFreshHandoffBrief({
           session: current,
@@ -12471,6 +12487,59 @@ function Workspace({
     (CLIENT_HARNESSES.includes(harness) ||
       (!!operatorPolicyRef.current &&
         !operatorProject(operatorPolicyRef.current, s.cwd).client));
+  // Start the pending continuation only once the old agent is confirmed idle;
+  // when it never confirms, ask instead of risking two agents on one copy.
+  const runContinue = useCallback(
+    (sessionId: string, stop?: () => Promise<unknown>) =>
+      continueAfterTurn({
+        stop,
+        idle: () => {
+          const s = sessionsRef.current.find((item) => item.id === sessionId);
+          const runtime = s ? chatRuntime(sessionId, s) : undefined;
+          return runtime ? runtimeIdle(runtime) : Promise.resolve();
+        },
+        timeoutMs: CONTINUE_IDLE_TIMEOUT_MS,
+        confirmStartAnyway: () =>
+          ask(
+            "The previous agent has not confirmed it stopped, so it may still be writing to the same files. Start the new session anyway?",
+            {
+              title: "Continue in another harness",
+              kind: "warning",
+              okLabel: "Start anyway",
+              cancelLabel: "Don't continue",
+            },
+          ),
+        onStopFailed: (error) => {
+          // Never start a second agent on a working copy whose first one
+          // may still be running.
+          pendingContinue.current.delete(sessionId);
+          enqueueHarnessEvent(sessionId, {
+            type: "status",
+            text: `Could not stop the turn, so the chat did not continue: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          flushHarnessEvents();
+        },
+        start: () => {
+          const target = pendingContinue.current.get(sessionId);
+          if (!target) return;
+          pendingContinue.current.delete(sessionId);
+          const now = sessionsRef.current.find((item) => item.id === sessionId);
+          if (now && continueAllowed(now, target.harness)) {
+            void onFreshHandoff(sessionId, false, {
+              harness: target.harness,
+              model: target.model,
+            });
+          }
+        },
+      }).finally(() => {
+        // Declined or failed (a started one already took its entry): nothing
+        // stays pending, and the queue is no longer ours to hold.
+        if (pendingContinue.current.delete(sessionId)) {
+          continueHeld.current.delete(sessionId);
+        }
+      }),
+    [onFreshHandoff, enqueueHarnessEvent, flushHarnessEvents],
+  );
   useEffect(
     () =>
       registerContinueHost({
@@ -12520,60 +12589,55 @@ function Workspace({
             return;
           }
           if (s.busy && whenBusy === "stop") {
-            // Busy can clear before the agent has really stopped: start the
-            // new session only once the stop has finished.
             pendingContinue.current.set(sessionId, {
               harness,
               model,
               stopping: true,
             });
-            void Promise.resolve(onStop(sessionId)).then(
-              () => {
-                const target = pendingContinue.current.get(sessionId);
-                if (!target) return;
-                pendingContinue.current.delete(sessionId);
-                const now = sessionsRef.current.find(
-                  (item) => item.id === sessionId,
-                );
-                if (now && continueAllowed(now, target.harness)) {
-                  void onFreshHandoff(sessionId, false, {
-                    harness: target.harness,
-                    model: target.model,
-                  });
-                }
-              },
-              (error: unknown) => {
-                // Never start a second agent on a working copy whose first
-                // one may still be running.
-                pendingContinue.current.delete(sessionId);
-                enqueueHarnessEvent(sessionId, {
-                  type: "status",
-                  text: `Could not stop the turn, so the chat did not continue: ${error instanceof Error ? error.message : String(error)}`,
-                });
-                flushHarnessEvents();
-              },
-            );
+            void runContinue(sessionId, () => Promise.resolve(onStop(sessionId)));
             return;
           }
           if (s.busy) {
             pendingContinue.current.set(sessionId, { harness, model });
+            // The queued follow-ups move to the new session with the brief
+            // (spec rule 5): the old harness must not run them first.
+            holdQueueForContinue(s.queuedMessages?.length ?? 0, () => {
+              if (s.queueStatus !== "paused") {
+                continueHeld.current.add(sessionId);
+              }
+              const runtime = queueRuntime(sessionId);
+              if (runtime) {
+                runtime.dispatch({ type: "queue.pause" });
+                return;
+              }
+              setSessions((prev) =>
+                prev.map((entry) =>
+                  entry.id === sessionId
+                    ? { ...entry, queueStatus: "paused" }
+                    : entry,
+                ),
+              );
+            });
             return;
           }
           void onFreshHandoff(sessionId, false, { harness, model });
         },
       }),
-    [onStop, onFreshHandoff],
+    [onStop, onFreshHandoff, queueRuntime, runContinue],
   );
   useEffect(() => {
     for (const [sessionId, target] of pendingContinue.current) {
       const s = sessions.find((item) => item.id === sessionId);
       if (s?.busy || target.stopping) continue;
-      pendingContinue.current.delete(sessionId);
-      if (s && continueAllowed(s, target.harness)) {
-        void onFreshHandoff(sessionId, false, target);
+      if (!s) {
+        pendingContinue.current.delete(sessionId);
+        continue;
       }
+      // Busy has cleared: still wait for the agent to be confirmed idle.
+      pendingContinue.current.set(sessionId, { ...target, stopping: true });
+      void runContinue(sessionId);
     }
-  }, [sessions, onFreshHandoff]);
+  }, [sessions, runContinue]);
 
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalDecision) => {

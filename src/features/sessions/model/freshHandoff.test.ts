@@ -239,6 +239,18 @@ describe("markHandedOff", () => {
     expect(out.blocks).toEqual(s.blocks);
   });
 
+  it("keeps the earlier link when the chat continues again", () => {
+    const first: HandedOffLink = { sessionId: "a", title: "A", reason: "switch", at: 1 };
+    const second: HandedOffLink = { sessionId: "b", title: "B", reason: "switch", at: 2 };
+    const once = markHandedOff(make(), first);
+    const twice = markHandedOff(once, second);
+    expect(twice.handedOffTo).toEqual(second);
+    expect(twice.handedOffEarlier).toEqual([first]);
+    const thrice = markHandedOff(twice, link);
+    expect(thrice.handedOffEarlier).toEqual([second, first]);
+    expect(once.handedOffEarlier).toBeUndefined();
+  });
+
   it("does not mutate the input", () => {
     const s = make({ usageLimit: {}, mergeTarget: "main" });
     markHandedOff(s, link);

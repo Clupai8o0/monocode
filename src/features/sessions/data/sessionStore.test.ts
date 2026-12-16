@@ -660,6 +660,23 @@ describe("sanitizeSessionForPersist", () => {
     expect(plain).not.toHaveProperty("worktreeMeta");
   });
 
+  it("round-trips the list of earlier handoff links", () => {
+    const session = newSession("claude", "/tmp/project");
+    session.handedOffTo = { sessionId: "b", title: "B", reason: "switch", at: 2 };
+    session.handedOffEarlier = [
+      { sessionId: "a", title: "A", reason: "limit", at: 1 },
+    ];
+    const saved = sanitizeSessionForPersist(session);
+    const loaded = recordToSession(
+      JSON.parse(JSON.stringify({ ...saved, createdAt: 1, updatedAt: 1 })),
+    );
+    expect(loaded.handedOffTo).toEqual(session.handedOffTo);
+    expect(loaded.handedOffEarlier).toEqual(session.handedOffEarlier);
+    expect(persistFingerprint(session)).not.toBe(
+      persistFingerprint({ ...session, handedOffEarlier: undefined }),
+    );
+  });
+
   it("keeps a started session's lead, brief and handback cards", () => {
     const handback = {
       workerId: "w-1",

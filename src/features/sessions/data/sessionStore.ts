@@ -152,6 +152,7 @@ type WorktreeMeta = {
   mergeTarget?: string;
   codeRewind?: CodeRewind;
   handedOffTo?: HandedOffLink;
+  handedOffEarlier?: HandedOffLink[];
   handedOffFrom?: HandedOffLink;
   handoffDismissedAt?: number;
   accountPick?: { chip: string; reason: string };
@@ -167,6 +168,9 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
     ...(session.mergeTarget ? { mergeTarget: session.mergeTarget } : {}),
     ...(session.codeRewind ? { codeRewind: session.codeRewind } : {}),
     ...(session.handedOffTo ? { handedOffTo: session.handedOffTo } : {}),
+    ...(session.handedOffEarlier?.length
+      ? { handedOffEarlier: session.handedOffEarlier }
+      : {}),
     ...(session.handedOffFrom ? { handedOffFrom: session.handedOffFrom } : {}),
     ...(session.handoffDismissedAt != null
       ? { handoffDismissedAt: session.handoffDismissedAt }
@@ -235,6 +239,7 @@ function sanitizeHandoffMeta(
 ): Pick<
   Session,
   | "handedOffTo"
+  | "handedOffEarlier"
   | "handedOffFrom"
   | "handoffDismissedAt"
   | "accountPick"
@@ -247,6 +252,12 @@ function sanitizeHandoffMeta(
   if (!meta) return {};
   const to = sanitizeHandedOffLink(meta.handedOffTo);
   const from = sanitizeHandedOffLink(meta.handedOffFrom);
+  const earlier = Array.isArray(meta.handedOffEarlier)
+    ? meta.handedOffEarlier
+        .slice(0, 20)
+        .map(sanitizeHandedOffLink)
+        .filter((link): link is HandedOffLink => !!link)
+    : [];
   const dismissed = meta.handoffDismissedAt;
   const pick = meta.accountPick as Record<string, unknown> | undefined;
   const brief = restoreBrief(meta.brief);
@@ -263,6 +274,7 @@ function sanitizeHandoffMeta(
       ? { checklist: restoreChecklist(meta.checklist) }
       : {}),
     ...(to ? { handedOffTo: to } : {}),
+    ...(earlier.length ? { handedOffEarlier: earlier } : {}),
     ...(from ? { handedOffFrom: from } : {}),
     ...(typeof dismissed === "number" && Number.isFinite(dismissed)
       ? { handoffDismissedAt: dismissed }

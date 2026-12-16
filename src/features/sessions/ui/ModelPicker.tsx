@@ -449,6 +449,14 @@ export function ModelPicker({
   const pickerHarnessesRef = useRef(pickerHarnesses);
   pickerHarnessesRef.current = pickerHarnesses;
   const outText = (id: HarnessId) => continueHost()?.outText(id, project);
+  // The walls as they stand now, not as of the last render: a project marked
+  // client a moment ago must still stop a quick pick.
+  const walledNow = (target: HarnessId) =>
+    target !== harness &&
+    pickerWalls([target], {
+      client: continueHost()?.client(project, sessionId) ?? false,
+      hidden: isProviderHidden(project, target) ? [target] : [],
+    }).length > 0;
   const canContinue =
     !!sessionId && (continueHost()?.canContinue(sessionId) ?? false);
   const visibleTab = coerceModelPickerTab(tab, (id) =>
@@ -539,6 +547,7 @@ export function ModelPicker({
     const models = recentMenuModels(selected, source, (item) =>
       item.id === selected.id ||
       (pickerHarnessesRef.current.includes(item.harness) &&
+        !walledNow(item.harness) &&
         (!busyRef.current || item.harness === selected.harness)),
     );
     const selectedIndex = models.findIndex((item) => item.id === selected.id);
@@ -685,6 +694,9 @@ export function ModelPicker({
 
   const pickModel = (item: AgentModel) => {
     if (!source.available(item.harness)) return;
+    // The wait-or-stop prompt owns the pick until it is answered.
+    if (busyPickRef.current) return;
+    if (walledNow(item.harness)) return;
     const host = continueHost();
     const action = pickerAction({
       current: current.harness,

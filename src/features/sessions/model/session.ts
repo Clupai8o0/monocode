@@ -558,6 +558,8 @@ export type Session = {
   context?: ContextUsage;
   /** Slot 6: this chat's work moved to a fresh session. */
   handedOffTo?: HandedOffLink;
+  /** Links this chat handed off to before `handedOffTo`, newest first. */
+  handedOffEarlier?: HandedOffLink[];
   /** Slot 6: this chat continues work handed over from another session. */
   handedOffFrom?: HandedOffLink;
   /** Slot 6: context level (tokens) at which the user said "Not now" to Hand off. */
