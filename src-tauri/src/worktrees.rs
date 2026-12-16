@@ -229,6 +229,7 @@ fn create(root: &Path, branch: &str, base: &str, existing: bool) -> Result<Workt
             ],
         )?;
     }
+    let _seed = crate::worktree_seed::seed_ignored_files(Path::new(&main.path), &path);
     list(root)?
         .into_iter()
         .find(|tree| same_path(Path::new(&tree.path), &path))
@@ -1231,5 +1232,235 @@ mod tests {
             )
             .unwrap();
         assert!(detached);
+    }
+
+    fn write_gitignore(root: &Path, lines: &str) {
+        std::fs::write(root.join(".gitignore"), lines).unwrap();
+    }
+
+    fn seed_target(root: &Path) -> PathBuf {
+        root.parent().unwrap().join("target-worktree")
+    }
+
+    #[test]
+    fn seed_copies_default_env_files_and_skips_examples() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(
+            &root,
+            ".env\n.env.*\n!.env.example\n!.env.sample\n!.env.template\n",
+        );
+        std::fs::create_dir_all(root.join("apps/web")).unwrap();
+        for rel in [
+            ".env",
+            ".env.local",
+            "apps/web/.env",
+            "apps/web/.env.local",
+        ] {
+            std::fs::write(root.join(rel), format!("secret:{rel}\n")).unwrap();
+        }
+        std::fs::write(root.join(".env.example"), "template\n").unwrap();
+        std::fs::write(root.join("apps/web/.env.example"), "template\n").unwrap();
+        git_checked(&root, &["add", ".env.example", "apps/web/.env.example"]).unwrap();
+        git_checked(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "track env examples",
+            ],
+        )
+        .unwrap();
+        std::fs::write(root.join("ignored.env.example"), "ignored example\n").unwrap();
+        write_gitignore(
+            &root,
+            ".env\n.env.*\n!.env.example\n!.env.sample\n!.env.template\nignored.env.example\n",
+        );
+
+        let target = seed_target(&root);
+        std::fs::create_dir_all(&target).unwrap();
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        let mut copied = report.copied.clone();
+        copied.sort();
+        assert_eq!(
+            copied,
+            vec![
+                ".env".to_owned(),
+                ".env.local".to_owned(),
+                "apps/web/.env".to_owned(),
+                "apps/web/.env.local".to_owned(),
+            ]
+        );
+        for rel in &copied {
+            assert_eq!(
+                std::fs::read_to_string(target.join(rel)).unwrap(),
+                format!("secret:{rel}\n")
+            );
+        }
+        assert!(!target.join(".env.example").exists());
+        assert!(!target.join("apps/web/.env.example").exists());
+        assert!(!target.join("ignored.env.example").exists());
+    }
+
+    #[test]
+    fn seed_skips_tracked_and_non_ignored_untracked_files() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, ".env\n");
+        std::fs::write(root.join(".env"), "ignored\n").unwrap();
+        std::fs::write(root.join("tracked.txt"), "tracked\n").unwrap();
+        std::fs::write(root.join("plain.txt"), "visible\n").unwrap();
+        git_checked(&root, &["add", "tracked.txt"]).unwrap();
+        git_checked(
+            &root,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-m",
+                "track",
+            ],
+        )
+        .unwrap();
+
+        let target = seed_target(&root);
+        std::fs::create_dir_all(&target).unwrap();
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        assert_eq!(report.copied, vec![".env".to_owned()]);
+        assert!(!target.join("tracked.txt").exists());
+        assert!(!target.join("plain.txt").exists());
+    }
+
+    #[test]
+    fn seed_honors_worktreeinclude_patterns() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, ".env\n.env.*\nconfig/secrets.json\n");
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join(".env"), "root env\n").unwrap();
+        std::fs::write(root.join(".env.local"), "local env\n").unwrap();
+        std::fs::write(root.join("config/secrets.json"), "{\"key\":1}\n").unwrap();
+        std::fs::write(
+            root.join(".worktreeinclude"),
+            "config/secrets.json\n!.env.local\n",
+        )
+        .unwrap();
+
+        let target = seed_target(&root);
+        std::fs::create_dir_all(&target).unwrap();
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        assert_eq!(report.copied, vec!["config/secrets.json".to_owned()]);
+        assert!(!target.join(".env").exists());
+        assert!(!target.join(".env.local").exists());
+    }
+
+    #[test]
+    fn seed_skips_symlinks_and_existing_target_files() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, ".env\n");
+        std::fs::write(root.join("real.env"), "source\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("real.env"), root.join(".env")).unwrap();
+        #[cfg(not(unix))]
+        {
+            return;
+        }
+
+        let target = seed_target(&root);
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join(".env.other"), "keep\n").unwrap();
+        write_gitignore(&root, ".env\n.env.other\n");
+        std::fs::write(root.join(".env.other"), "from main\n").unwrap();
+
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        assert!(report
+            .skipped
+            .iter()
+            .any(|(path, reason)| path == ".env" && reason.contains("symbolic link")));
+        assert!(report
+            .skipped
+            .iter()
+            .any(|(path, reason)| path == ".env.other" && reason.contains("already exists")));
+        assert_eq!(
+            std::fs::read_to_string(target.join(".env.other")).unwrap(),
+            "keep\n"
+        );
+    }
+
+    #[test]
+    fn seed_ignores_node_modules_by_default_and_create_without_ignored_files() {
+        let fixture = repo();
+        let root = fixture.0.join("repo");
+        write_gitignore(&root, ".env\nnode_modules/\n");
+        std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
+        std::fs::write(root.join("node_modules/x/.env"), "nested\n").unwrap();
+        std::fs::write(root.join(".env"), "root\n").unwrap();
+
+        let target = seed_target(&root);
+        std::fs::create_dir_all(&target).unwrap();
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        assert_eq!(report.copied, vec![".env".to_owned()]);
+        assert!(!target.join("node_modules/x/.env").exists());
+
+        let tree = create(&root, "feature/no-secrets", "main", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&tree.path).join(".env")).unwrap(),
+            "root\n"
+        );
+
+        let bare = repo();
+        let bare_root = bare.0.join("repo");
+        assert!(create(&bare_root, "feature/empty-seed", "main", false).is_ok());
+    }
+
+    #[test]
+    fn create_seeds_ignored_env_into_new_worktree() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, ".env\n");
+        std::fs::write(root.join(".env"), "from main\n").unwrap();
+        let tree = create(&root, "feature/with-env", "main", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(Path::new(&tree.path).join(".env")).unwrap(),
+            "from main\n"
+        );
+    }
+
+    #[test]
+    fn seed_ignored_files_is_fast_with_large_ignored_directories() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, ".env\nnode_modules/\n");
+        std::fs::write(root.join(".env"), "root\n").unwrap();
+        let nm = root.join("node_modules/pkg");
+        std::fs::create_dir_all(&nm).unwrap();
+        for index in 0..5_000 {
+            std::fs::write(nm.join(format!("file-{index}.txt")), "x").unwrap();
+        }
+        git_checked(&root, &["config", "core.untrackedCache", "true"]).unwrap();
+        git_checked(&root, &["update-index", "--untracked-cache"]).unwrap();
+        let target = seed_target(&root);
+        std::fs::create_dir_all(&target).unwrap();
+        git(&root, &["rev-parse", "HEAD"]).unwrap();
+
+        let start = std::time::Instant::now();
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        let elapsed = start.elapsed();
+        eprintln!("seed_ignored_files elapsed: {elapsed:?}");
+        assert_eq!(report.copied, vec![".env".to_owned()]);
+        // Pathspec-limited `git ls-files` should stay well under 150ms in release
+        // builds; allow extra headroom for debug binaries and parallel `cargo test`.
+        let limit = if cfg!(debug_assertions) { 3.0 } else { 1.0 };
+        assert!(
+            elapsed.as_secs_f64() < limit,
+            "seed took too long: {elapsed:?} (limit {limit}s)"
+        );
     }
 }
