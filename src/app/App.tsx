@@ -477,6 +477,7 @@ import {
 import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
+  carriedFollowUps,
   dismissHandoffOffer,
   handoffContextMark,
   handoffOffer,
@@ -9548,7 +9549,10 @@ function Workspace({
       // The button offers to merge once the turn ends, so wait for it here
       // and re-read the chat afterwards: the turn may have moved it.
       if (options?.waitForTurn) {
-        await waitUntilIdle(() => findSession()?.busy);
+        await waitUntilIdle(() => {
+          const entry = findSession();
+          return entry ? Boolean(entry.busy) : undefined;
+        });
       }
       const session = findSession();
       if (!session?.worktreeCwd || !session.mergeTarget) {
@@ -11108,6 +11112,8 @@ function Workspace({
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
         const brief = buildFreshHandoffBrief({ session: current, offer });
+        // The follow-ups that brief carries, to drop from the old queue.
+        const carried = carriedFollowUps(current);
         await launchQuickSessionRef.current(
           {
             prompt: brief,
@@ -11151,7 +11157,9 @@ function Workspace({
         const link = { sessionId: id, title, reason: offer.reason, at };
         const mark = (list: Session[]) =>
           list.map((session) =>
-            session.id === sessionId ? markHandedOff(session, link) : session,
+            session.id === sessionId
+              ? markHandedOff(session, link, carried)
+              : session,
           );
         sessionsRef.current = mark(sessionsRef.current);
         setSessions(mark);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFreshHandoffBrief,
+  carriedFollowUps,
   dismissHandoffOffer,
   handoffOffer,
   markHandedOff,
@@ -252,7 +253,7 @@ describe("queued follow-ups move with the handoff", () => {
     attachments: [],
     ...extra,
   });
-  const queued = () =>
+  const queued = (): Session =>
     make({
       title: "Old chat",
       queuedMessages: [
@@ -263,11 +264,18 @@ describe("queued follow-ups move with the handoff", () => {
         }),
         row("d", "mono note", { monoSessionCompletion: {} as never }),
         row("e", "already sending"),
+        row("g", "and the changelog"),
       ],
       sendingQueuedMessageId: "e",
     });
+  const link: HandedOffLink = {
+    sessionId: "new",
+    title: "Fresh",
+    reason: "limit",
+    at: 1,
+  };
 
-  it("lists them in order at the end of the brief", () => {
+  it("lists the text-only rows in order at the end of the brief", () => {
     const text = buildFreshHandoffBrief({
       session: queued(),
       offer: { reason: "limit" },
@@ -277,7 +285,7 @@ describe("queued follow-ups move with the handoff", () => {
         "The user had queued these follow-ups in the old session. " +
           "Do them in order once you have picked up:\n" +
           "1. then add tests\n" +
-          "2. update the docs [it had attachments; they were not carried over]",
+          "2. and the changelog",
       ),
     ).toBe(true);
   });
@@ -290,23 +298,47 @@ describe("queued follow-ups move with the handoff", () => {
     expect(text).not.toContain("queued these follow-ups");
   });
 
-  it("drops the carried rows from the old chat only", () => {
-    const out = markHandedOff(queued(), {
-      sessionId: "new",
-      title: "Fresh",
-      reason: "limit",
-      at: 1,
-    });
-    expect(out.queuedMessages?.map((r) => r.id)).toEqual(["b", "d", "e"]);
+  it("drops only the carried rows from the old chat", () => {
+    const before = queued();
+    const out = markHandedOff(before, link, carriedFollowUps(before));
+    expect(out.queuedMessages?.map((r) => r.id)).toEqual(["b", "c", "d", "e"]);
   });
 
-  it("clears the queue when everything moved", () => {
-    const out = markHandedOff(make({ queuedMessages: [row("a", "go on")] }), {
-      sessionId: "new",
-      title: "Fresh",
-      reason: "limit",
-      at: 1,
-    });
-    expect(out.queuedMessages).toBeUndefined();
+  it("keeps a row edited or added after the brief was built", () => {
+    const before = queued();
+    const carried = carriedFollowUps(before);
+    const later: Session = {
+      ...before,
+      queuedMessages: [
+        row("a", "then add tests AND lint"),
+        ...(before.queuedMessages ?? []).slice(1),
+        row("f", "one more thing"),
+      ],
+    };
+    const ids = markHandedOff(later, link, carried).queuedMessages?.map(
+      (r) => r.id,
+    );
+    expect(ids).toContain("a");
+    expect(ids).toContain("f");
+    expect(ids).not.toContain("g");
+  });
+
+  it("carries nothing while paused, and never the row being edited", () => {
+    expect(carriedFollowUps({ ...queued(), queueStatus: "paused" })).toEqual(
+      [],
+    );
+    expect(
+      carriedFollowUps({ ...queued(), editingQueuedMessageId: "a" }).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["g"]);
+  });
+
+  it("clears the queue when everything moved, and keeps it without a snapshot", () => {
+    const before = make({ queuedMessages: [row("a", "go on")] });
+    expect(
+      markHandedOff(before, link, carriedFollowUps(before)).queuedMessages,
+    ).toBeUndefined();
+    expect(markHandedOff(before, link).queuedMessages).toHaveLength(1);
   });
 });

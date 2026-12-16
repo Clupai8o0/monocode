@@ -37,30 +37,25 @@ export function ReadyList({ items, onOpenSession }: Props) {
   const seen = useRef<Set<string>>(new Set());
   const userToggled = useRef(false);
   useEffect(() => {
-    const arrivedNew: string[] = [];
+    // Work out arrivals here, not inside a state updater: React may run an
+    // updater later (or twice), so side effects there are lost or doubled.
+    const fresh = unstarted
+      .map((item) => item.id)
+      .filter((id) => !seen.current.has(id));
+    for (const id of fresh) seen.current.add(id);
+    const freshSet = new Set(fresh);
+    const pickFresh = !userToggled.current;
     setPicked((prev) => {
       const next = new Set<string>();
       for (const item of unstarted) {
-        const fresh = !seen.current.has(item.id);
-        seen.current.add(item.id);
-        if (prev.has(item.id)) {
+        if (prev.has(item.id) || (pickFresh && freshSet.has(item.id))) {
           next.add(item.id);
-        } else if (fresh && !userToggled.current) {
-          next.add(item.id);
-        } else if (fresh && userToggled.current) {
-          arrivedNew.push(item.id);
         }
       }
       return next;
     });
-    if (arrivedNew.length > 0) {
-      setNewIds((prev) => {
-        const next = new Set(prev);
-        for (const id of arrivedNew) {
-          next.add(id);
-        }
-        return next;
-      });
+    if (!pickFresh && fresh.length > 0) {
+      setNewIds((prev) => new Set([...prev, ...fresh]));
     }
   }, [unstartedIds]);
 
@@ -100,7 +95,10 @@ export function ReadyList({ items, onOpenSession }: Props) {
   };
 
   return (
-    <div data-ready-list className="flex flex-col gap-2 font-sans text-[12.5px]">
+    <div
+      data-ready-list
+      className="flex flex-col gap-2 font-sans text-[12.5px]"
+    >
       {unstarted.map((item) => (
         <ReadyRow
           key={item.id}

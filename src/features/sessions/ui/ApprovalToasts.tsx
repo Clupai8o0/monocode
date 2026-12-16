@@ -1,5 +1,5 @@
 import { CircleAlert } from "../../../shared/ui/icons";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { projectName } from "../../../shared/lib/paths";
 import { allowsProjectNotification } from "../../notifications/model/notificationPreferences";
@@ -92,10 +92,18 @@ function ApprovalToastCard({
   const title = sessionDisplayTitle(session.title, session.harness);
   const harness = HARNESS_TITLE[session.harness];
   const [expanded, setExpanded] = useState(false);
-  const showExpand = useMemo(
-    () => !expanded && (label.length > 180 || label.split("\n").length > 3),
-    [expanded, label],
-  );
+  // Offer "Show all" when the three-line clamp actually cuts the text; the
+  // length check covers layouts that report no size (tests, hidden toasts).
+  const labelRef = useRef<HTMLParagraphElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = labelRef.current;
+    if (!node || expanded) return;
+    setClipped(node.scrollHeight > node.clientHeight + 1);
+  }, [expanded, label]);
+  const showExpand =
+    !expanded &&
+    (clipped || label.length > 180 || label.split("\n").length > 3);
   const footerMeta = useMemo(() => {
     const parts = [projectName(session.cwd)];
     if (session.branch?.trim()) parts.push(session.branch.trim());
@@ -127,6 +135,7 @@ function ApprovalToastCard({
         </button>
         <div>
           <p
+            ref={labelRef}
             className={`text-[12px] leading-relaxed text-content/70 ${
               expanded
                 ? "max-h-60 overflow-y-auto whitespace-pre-wrap break-words"

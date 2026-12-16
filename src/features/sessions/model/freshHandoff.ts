@@ -125,12 +125,9 @@ export function buildFreshHandoffBrief(input: {
   if (recap) sections.push(`<handoff>\n${recap}\n</handoff>`);
   const followUps = carriedFollowUps(session);
   if (followUps.length) {
-    const lines = followUps.map((row, index) => {
-      const note = row.attachments.length
-        ? " [it had attachments; they were not carried over]"
-        : "";
-      return `${index + 1}. ${row.text.trim()}${note}`;
-    });
+    const lines = followUps.map(
+      (row, index) => `${index + 1}. ${row.text.trim()}`,
+    );
     sections.push(
       "The user had queued these follow-ups in the old session. " +
         "Do them in order once you have picked up:\n" +
@@ -143,13 +140,20 @@ export function buildFreshHandoffBrief(input: {
 /**
  * Follow-ups still queued in the old chat that move into the fresh session's
  * brief. Left behind they would never send (the chat is at its limit) or
- * would run twice. App notifications for a Mono and a row mid-delivery stay.
+ * would run twice. Nothing moves while the user has the queue paused. These
+ * stay in the old chat: Mono notifications, a row being sent or edited, and
+ * rows with attachments (a brief is text only).
  */
 export function carriedFollowUps(session: Session): QueuedMessage[] {
+  if (session.queueStatus === "paused") return [];
   return (session.queuedMessages ?? []).filter(
     (row) =>
       !row.monoSessionCompletion &&
       row.id !== session.sendingQueuedMessageId &&
+      row.id !== session.editingQueuedMessageId &&
+      row.attachments.length === 0 &&
+      !row.noteCard &&
+      !row.handoffCard &&
       row.text.trim().length > 0,
   );
 }
@@ -159,15 +163,22 @@ export function carriedFollowUps(session: Session): QueuedMessage[] {
  * `usageLimit` (the limit is dealt with, so it stops needing the user), clears
  * `mergeTarget` (the fresh session now owns merging the shared working copy),
  * clears `handoffDismissedAt`, and drops the queued follow-ups the brief
- * carried (`carriedFollowUps`). Everything else is kept as is (the same
+ * carried (`carried`, the `carriedFollowUps` snapshot the brief was built
+ * from) when they are still unchanged. Everything else is kept as is (the same
  * object is not mutated).
  */
-export function markHandedOff(session: Session, to: HandedOffLink): Session {
+export function markHandedOff(
+  session: Session,
+  to: HandedOffLink,
+  carried: readonly QueuedMessage[] = [],
+): Session {
   const next: Session = { ...session, handedOffTo: to };
-  const carried = new Set(carriedFollowUps(session).map((row) => row.id));
-  if (carried.size) {
+  // Only rows the brief really carried, unchanged: a follow-up added or
+  // edited while the fresh session launched stays here.
+  const moved = new Map(carried.map((row) => [row.id, row.text]));
+  if (moved.size) {
     const kept = (session.queuedMessages ?? []).filter(
-      (row) => !carried.has(row.id),
+      (row) => moved.get(row.id) !== row.text,
     );
     if (kept.length) next.queuedMessages = kept;
     else delete next.queuedMessages;
