@@ -343,6 +343,7 @@ export function CloudMachines() {
 
   const deleteServer = async (serverId: number) => {
     setDeletingId(serverId);
+    setForceForgetId(undefined);
     setError("");
     setNotice("");
     try {
