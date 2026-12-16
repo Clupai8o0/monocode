@@ -11091,7 +11091,10 @@ function Workspace({
   // The model picker's "Continue in <Harness>" waiting on a running turn
   // (spec continue-in-harness); it wins over an automatic move at a limit.
   const pendingContinue = useRef(
-    new Map<string, { harness: HarnessId; model: string }>(),
+    new Map<
+      string,
+      { harness: HarnessId; model: string; stopping?: boolean }
+    >(),
   );
   const onFreshHandoff = useCallback(
     async (
@@ -12461,11 +12464,13 @@ function Workspace({
   }, [onStop]);
 
   // A picked harness must still be allowed when the work actually moves.
-  const continueAllowed = (cwd: string, harness: HarnessId) =>
-    !isProviderHidden(cwd, harness) &&
+  // Hidden providers by the working copy (as the picker reads them), client
+  // walls by the project root.
+  const continueAllowed = (s: Session, harness: HarnessId) =>
+    !isProviderHidden(s.worktreeCwd || s.cwd, harness) &&
     (CLIENT_HARNESSES.includes(harness) ||
       (!!operatorPolicyRef.current &&
-        !operatorProject(operatorPolicyRef.current, cwd).client));
+        !operatorProject(operatorPolicyRef.current, s.cwd).client));
   useEffect(
     () =>
       registerContinueHost({
@@ -12503,10 +12508,35 @@ function Workspace({
         },
         continueTo: (sessionId, harness, model, whenBusy) => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
-          if (!s || !continueAllowed(s.cwd, harness)) return;
+          if (!s || !continueAllowed(s, harness)) return;
+          if (s.busy && whenBusy === "stop") {
+            // Busy can clear before the agent has really stopped: start the
+            // new session only once the stop has finished.
+            pendingContinue.current.set(sessionId, {
+              harness,
+              model,
+              stopping: true,
+            });
+            void Promise.resolve(onStop(sessionId))
+              .catch(() => undefined)
+              .then(() => {
+                const target = pendingContinue.current.get(sessionId);
+                if (!target) return;
+                pendingContinue.current.delete(sessionId);
+                const now = sessionsRef.current.find(
+                  (item) => item.id === sessionId,
+                );
+                if (now && continueAllowed(now, target.harness)) {
+                  void onFreshHandoff(sessionId, false, {
+                    harness: target.harness,
+                    model: target.model,
+                  });
+                }
+              });
+            return;
+          }
           if (s.busy) {
             pendingContinue.current.set(sessionId, { harness, model });
-            if (whenBusy === "stop") void onStop(sessionId);
             return;
           }
           void onFreshHandoff(sessionId, false, { harness, model });
@@ -12517,9 +12547,9 @@ function Workspace({
   useEffect(() => {
     for (const [sessionId, target] of pendingContinue.current) {
       const s = sessions.find((item) => item.id === sessionId);
-      if (s?.busy) continue;
+      if (s?.busy || target.stopping) continue;
       pendingContinue.current.delete(sessionId);
-      if (s && continueAllowed(s.cwd, target.harness)) {
+      if (s && continueAllowed(s, target.harness)) {
         void onFreshHandoff(sessionId, false, target);
       }
     }

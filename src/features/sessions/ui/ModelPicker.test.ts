@@ -1462,6 +1462,16 @@ describe("continue in another harness", () => {
     expect(continueTo).toHaveBeenCalledWith("s1", "claude", "claude:sonnet-5", "stop");
   });
 
+  it("Escape cancels only the wait-or-stop prompt", () => {
+    open({ busy: true });
+    search("sonnet");
+    keyDown(container.querySelector('input[aria-label="Search models"]')!, "Enter");
+    keyDown(container.querySelector("[data-continue-busy] button")!, "Escape");
+    expect(container.querySelector("[data-continue-busy]")).toBeNull();
+    expect(container.querySelector('input[aria-label="Search models"]')).not.toBeNull();
+    expect(continueTo).not.toHaveBeenCalled();
+  });
+
   it("hides harnesses a client project cannot use and says why", () => {
     client = true;
     open();

@@ -354,6 +354,11 @@ export function ModelPicker({
   const [favorites, setFavorites] = useState(loadFavoriteModels);
   // A pick from another harness while a turn runs: ask wait or stop first.
   const [busyPick, setBusyPick] = useState<AgentModel | null>(null);
+  const busyPickRef = useRef(busyPick);
+  busyPickRef.current = busyPick;
+  // The hotkey listener outlives renders; read these live.
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
   const recentMenuId = useId();
   const button = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -439,6 +444,8 @@ export function ModelPicker({
   ]);
   const pickerHarnesses = pickerRules.list;
   const providerKey = pickerHarnesses.join(",");
+  const pickerHarnessesRef = useRef(pickerHarnesses);
+  pickerHarnessesRef.current = pickerHarnesses;
   const outText = (id: HarnessId) => continueHost()?.outText(id, project);
   const canContinue =
     !!sessionId && (continueHost()?.canContinue(sessionId) ?? false);
@@ -529,8 +536,8 @@ export function ModelPicker({
     // has no room for the wait-or-stop prompt, so it keeps to this harness.
     const models = recentMenuModels(selected, source).filter(
       (item) =>
-        pickerHarnesses.includes(item.harness) &&
-        (!busy || item.harness === selected.harness),
+        pickerHarnessesRef.current.includes(item.harness) &&
+        (!busyRef.current || item.harness === selected.harness),
     );
     const selectedIndex = models.findIndex((item) => item.id === selected.id);
     setOpen(false);
@@ -647,6 +654,12 @@ export function ModelPicker({
       if (!openRef.current || event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      // Escape in the wait-or-stop prompt only cancels the prompt.
+      if (busyPickRef.current) {
+        setBusyPick(null);
+        search.current?.focus();
+        return;
+      }
       dismiss(true);
     };
 
@@ -956,7 +969,14 @@ export function ModelPicker({
           anchor={button}
           side={side}
           autoFocusSearch
-          onDismiss={(reason) => dismiss(reason === "escape")}
+          onDismiss={(reason) => {
+            if (reason === "escape" && busyPickRef.current) {
+              setBusyPick(null);
+              search.current?.focus();
+              return;
+            }
+            dismiss(reason === "escape");
+          }}
           harnesses={pickerHarnesses}
           tab={visibleTab}
           models={visibleModels}
