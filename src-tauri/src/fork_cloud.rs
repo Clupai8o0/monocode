@@ -321,10 +321,7 @@ impl HetznerClient {
             Err(ureq::Error::Status(status, response)) => {
                 let mut text = String::new();
                 let _ = response.into_reader().read_to_string(&mut text);
-                Err(self.redact(&format!(
-                    "Hetzner API error (HTTP {status}): {}",
-                    hetzner_error_text(&text)
-                )))
+                Err(self.redact(&hetzner_error(status, &text)))
             }
             Err(ureq::Error::Transport(error)) => Err(self.redact(&error.to_string())),
         }
@@ -473,22 +470,28 @@ impl HetznerClient {
     }
 }
 
-/// Hetzner itself said the resource does not exist: HTTP 404 with its
-/// `not_found` code, not a 404 page from a proxy in between.
+/// Hetzner itself said the resource does not exist: HTTP 404 with the
+/// `not_found` code from its JSON error body, not a 404 page from a proxy.
 fn is_not_found(error: &str) -> bool {
-    error.starts_with("Hetzner API error (HTTP 404): not_found")
+    error.starts_with("Hetzner API error (HTTP 404, not_found)")
 }
 
-/// `code: message` from a Hetzner error body, else the body cut short.
-fn hetzner_error_text(body: &str) -> String {
+/// `Hetzner API error (HTTP 404, not_found): message`. The code in brackets
+/// comes only from Hetzner's JSON error body, so no other page can fake it.
+fn hetzner_error(status: u16, body: &str) -> String {
     let parsed: Option<Value> = serde_json::from_str(body).ok();
     let error = parsed.as_ref().and_then(|v| v.get("error"));
     let code = error.and_then(|e| e.get("code")).and_then(Value::as_str);
     let message = error.and_then(|e| e.get("message")).and_then(Value::as_str);
-    match (code, message) {
-        (Some(code), Some(message)) => format!("{code}: {message}"),
-        (Some(code), None) => code.to_string(),
-        _ => body.trim().chars().take(300).collect(),
+    match code {
+        Some(code) => format!(
+            "Hetzner API error (HTTP {status}, {code}): {}",
+            message.unwrap_or("")
+        ),
+        None => format!(
+            "Hetzner API error (HTTP {status}): {}",
+            body.trim().chars().take(300).collect::<String>()
+        ),
     }
 }
 
@@ -921,6 +924,8 @@ struct Provisioning {
     ssh_key_id: Option<i64>,
     server_id: Option<i64>,
     server_requested: bool,
+    /// The record to keep if cleanup cannot delete the server.
+    pending: Option<StoredServer>,
 }
 
 fn ensure_running(job: &Arc<Job>) -> Result<(), String> {
@@ -1280,8 +1285,6 @@ pub async fn cloud_create(
 
     let prepare = PrepareTarget {
         run: Box::new(move |job| {
-            // Held until this create has recorded its server or given up.
-            let _in_flight = in_flight;
             let app = app_prepare.clone();
             let client = HetznerClient::new(HETZNER_DEFAULT_BASE, &hetzner);
             let claude_token = claude.clone();
@@ -1327,6 +1330,23 @@ pub async fn cloud_create(
             job.message("Registering SSH key with Hetzner…");
             let ssh_key_id = client.create_ssh_key(&api_name, &user_pub)?;
             record(&|p| p.ssh_key_id = Some(ssh_key_id));
+            let created_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_secs();
+            let pending = StoredServer {
+                local_id: local_id.clone(),
+                server_id: 0,
+                ssh_key_id,
+                name: api_name.clone(),
+                ip: String::new(),
+                server_type: server_type.clone(),
+                location: location.clone(),
+                created_at,
+                price_hourly,
+                currency,
+            };
+            record(&|p| p.pending = Some(pending.clone()));
 
             ensure_running(job)?;
             job.message("Creating cloud server…");
@@ -1356,23 +1376,9 @@ pub async fn cloud_create(
                 .ok_or_else(|| "Hetzner did not return a server id".to_string())?;
             // Record the server for cleanup before anything else can fail.
             record(&|p| p.server_id = Some(server_id));
-
-            let created_at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_secs();
-
             let stored = StoredServer {
-                local_id: local_id.clone(),
                 server_id,
-                ssh_key_id,
-                name: api_name.clone(),
-                ip: String::new(),
-                server_type: server_type.clone(),
-                location: location.clone(),
-                created_at,
-                price_hourly,
-                currency,
+                ..pending
             };
             update_store(&app, |store| {
                 store.servers.push(stored);
@@ -1421,6 +1427,8 @@ pub async fn cloud_create(
             Ok(target)
         }),
         on_failure: Box::new(move |_error: &str| {
+            // Token changes wait until cleanup is over, too.
+            let _in_flight = in_flight;
             let Some(provisioning) = cleanup_for_fail.lock().ok().and_then(|g| g.clone()) else {
                 return;
             };
@@ -1439,8 +1447,20 @@ pub async fn cloud_create(
                 }
             }
             match server_id {
-                // On failure the record stays and Settings shows the server.
+                // Listed before deleting, so if the delete fails the record
+                // stays and Settings shows a server that still bills.
                 Some(id) => {
+                    if let Some(pending) = provisioning.pending.clone() {
+                        let _ = update_store(&app_for_failure, |store| {
+                            if !store.servers.iter().any(|s| s.server_id == id) {
+                                store.servers.push(StoredServer {
+                                    server_id: id,
+                                    ..pending
+                                });
+                            }
+                            Ok(())
+                        });
+                    }
                     let _ = cleanup_server(
                         &app_for_failure,
                         &client,
@@ -1519,15 +1539,27 @@ pub async fn cloud_forget(app: AppHandle, server_id: i64) -> Result<(), String> 
             .find(|s| s.server_id == server_id)
             .cloned()
             .ok_or("That server is not in your list.")?;
-        if let Some(token) = store.hetzner_token.as_deref() {
-            let client = HetznerClient::new(HETZNER_DEFAULT_BASE, token);
-            if client.get_server(server_id).is_ok() {
+        // Only Hetzner saying "not found" proves it is gone; any other answer
+        // (still there, timeout, bad token) keeps it listed.
+        let token = store
+            .hetzner_token
+            .as_deref()
+            .ok_or("Add your Hetzner API token so MonoCode can check the server is gone.")?;
+        let client = HetznerClient::new(HETZNER_DEFAULT_BASE, token);
+        match client.get_server(server_id) {
+            Err(error) if is_not_found(&error) => {}
+            Ok(_) => {
                 return Err(
                     "This server still exists on Hetzner and is billing. Use Delete server.".into(),
-                );
+                )
             }
-            let _ = client.delete_ssh_key(entry.ssh_key_id);
+            Err(error) => {
+                return Err(format!(
+                    "Couldn't confirm with Hetzner that the server is gone, so it stays listed. {error}"
+                ))
+            }
         }
+        let _ = client.delete_ssh_key(entry.ssh_key_id);
         forget_server(&app, Some(&entry.local_id), server_id)
     })
     .await
@@ -1844,7 +1876,7 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         let error = client.get_server(8).unwrap_err();
         assert_eq!(
             error,
-            "Hetzner API error (HTTP 403): forbidden: token [token] lacks write"
+            "Hetzner API error (HTTP 403, forbidden): token [token] lacks write"
         );
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         handle.join().unwrap();
@@ -1881,6 +1913,24 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         assert!(entries
             .iter()
             .any(|e| e.method == "DELETE" && e.path == "/ssh_keys/9"));
+    }
+
+    #[test]
+    fn only_hetzner_not_found_counts_as_gone() {
+        let real = hetzner_error(404, r#"{"error":{"code":"not_found","message":"gone"}}"#);
+        assert_eq!(real, "Hetzner API error (HTTP 404, not_found): gone");
+        assert!(is_not_found(&real));
+        assert!(!is_not_found(&hetzner_error(404, "not_found_upstream")));
+        assert!(!is_not_found(&hetzner_error(404, "not_found: proxy")));
+        assert!(!is_not_found(&hetzner_error(404, "<html>Not Found</html>")));
+        assert!(!is_not_found(&hetzner_error(
+            404,
+            r#"{"error":{"code":"not_found_upstream"}}"#
+        )));
+        assert!(!is_not_found(&hetzner_error(
+            500,
+            r#"{"error":{"code":"not_found"}}"#
+        )));
     }
 
     #[test]

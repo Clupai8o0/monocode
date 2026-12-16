@@ -8,7 +8,8 @@
 #   BOOTSTRAP=1 scripts/cloud-e2e-local.sh  # also install MonoCode Host
 #   KEEP=1 ...                             # keep the VM afterwards
 set -eu
-NAME=${NAME:-mc-cloud-e2e}
+# A name per run, so two runs never share (or delete) one VM.
+NAME=${NAME:-mc-cloud-e2e-$$}
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 # The space in the name mirrors macOS "Application Support".
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/mc cloud e2e.XXXXXX")
@@ -35,8 +36,11 @@ cd "$ROOT/src-tauri"
 cargo test --lib fork_cloud::tests::e2e_write_cloud_init -- --ignored --exact >/dev/null
 
 START=$(date +%s)
+if ! orb create -c "$DIR/user-data" ubuntu:noble "$NAME" >/dev/null; then
+  echo "orb create failed; check orb list for a half-made $NAME." >&2
+  exit 1
+fi
 CREATED=1
-orb create -c "$DIR/user-data" ubuntu:noble "$NAME" >/dev/null
 IP=$(orb run -m "$NAME" sh -c "hostname -I | awk '{print \$1}'")
 echo "VM $NAME up at $IP after $(( $(date +%s) - START ))s"
 
