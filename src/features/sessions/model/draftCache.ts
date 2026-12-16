@@ -18,19 +18,62 @@
  * too).
  */
 import type { McpTag } from "./mcpPicker";
+import { appendDraftLine } from "./quoteDraft";
 
-const drafts = new Map<string, string>();
+/** Only a task that inserted a line can remove it. Identical picks share it. */
+export class ComposerDraft {
+  text = "";
+  private owners = new Map<string, Set<string>>();
+
+  update(text: string) {
+    if (this.text === text) return;
+    this.text = text;
+    if (!this.owners.size) return;
+    const lines = new Set(text.split("\n"));
+    for (const label of this.owners.keys()) {
+      if (!lines.has(label)) this.owners.delete(label);
+    }
+  }
+
+  pick(label: string, key: string, ticked: boolean) {
+    const owners = this.owners.get(label);
+    if (ticked) {
+      if (owners) {
+        owners.add(key);
+        return;
+      }
+      if (appendDraftLine(this.text, label) === this.text) return;
+      this.owners.set(label, new Set([key]));
+      return "line";
+    }
+    if (!owners?.delete(key) || owners.size) return;
+    this.owners.delete(label);
+    return "removeLine";
+  }
+}
+
+const drafts = new Map<string, ComposerDraft>();
 const mcpTags = new Map<string, McpTag[]>();
 
+export function composerDraft(sessionId: string): ComposerDraft {
+  let draft = drafts.get(sessionId);
+  if (!draft) {
+    draft = new ComposerDraft();
+    drafts.set(sessionId, draft);
+  }
+  return draft;
+}
+
 export function getComposerDraft(sessionId: string): string | undefined {
-  return drafts.get(sessionId);
+  return drafts.get(sessionId)?.text || undefined;
 }
 
 export function setComposerDraft(sessionId: string, text: string): void {
   if (text) {
-    drafts.set(sessionId, text);
+    composerDraft(sessionId).update(text);
   } else {
-    drafts.delete(sessionId);
+    // An unchanged empty draft can still have a task awaiting insertion.
+    if (drafts.get(sessionId)?.text) drafts.delete(sessionId);
     mcpTags.delete(sessionId);
   }
 }

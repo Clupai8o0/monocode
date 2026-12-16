@@ -5,15 +5,18 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mcpInvoke = vi.hoisted(() => vi.fn());
+const statusRun = vi.hoisted(() => vi.fn(async () => '{"compactions":2}'));
 vi.mock("@tauri-apps/api/core", async (importOriginal) => {
   const original =
     await importOriginal<typeof import("@tauri-apps/api/core")>();
   return {
     ...original,
-    invoke: (command: string, args?: unknown) =>
-      command === "mcp_discover" || command === "claude_mcp_list"
+    invoke: (command: string, args?: unknown) => {
+      if (command === "statusline_run") return statusRun();
+      return command === "mcp_discover" || command === "claude_mcp_list"
         ? mcpInvoke(command, args)
-        : original.invoke(command, args),
+        : original.invoke(command, args);
+    },
   };
 });
 
@@ -1747,6 +1750,48 @@ describe("Composer question focus", () => {
     } finally {
       window.removeEventListener("monocode:open-mcp-settings", onOpen);
     }
+  });
+
+  it("never runs or shows the local Claude status script for a remote chat", async () => {
+    const statusSession = {
+      id: "chat",
+      cwd: "/repo",
+      harness: "claude" as const,
+      model: "claude-sonnet",
+      modelSettings: {},
+      blocks: [],
+    };
+    const render = (remoteSession: boolean) =>
+      act(async () =>
+        root.render(
+          createElement(Composer, {
+            focused: false,
+            harness: "claude",
+            model: statusSession.model,
+            runtimeMode: "supervised",
+            executionCwd: "/repo",
+            hideProjectPicker: true,
+            hideBranchPicker: true,
+            remoteSession,
+            statusSession,
+            onFocus: vi.fn(),
+            onCwdChange: vi.fn(),
+            onModelChange: vi.fn(),
+            onRuntimeModeChange: vi.fn(),
+            onSubmit: vi.fn(),
+          }),
+        ),
+      );
+    statusRun.mockClear();
+    await render(true);
+    expect(statusRun).not.toHaveBeenCalled();
+    await render(false);
+    expect(statusRun).toHaveBeenCalledOnce();
+    expect(container.querySelector("[data-compactions]")).not.toBeNull();
+    await render(true);
+    expect(container.querySelector("[data-compactions]")).toBeNull();
+    await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    expect(statusRun).toHaveBeenCalledOnce();
   });
 
   it("offers Orchestrator for a remote composer only with the feature and before the chat starts", async () => {

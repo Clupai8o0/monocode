@@ -88,6 +88,38 @@ afterEach(() => {
 });
 
 describe("Composer large paste", () => {
+  it("cancels a pending send when the paste cannot be written and lets the user retry", async () => {
+    const textarea = renderComposer({ initialDraft: "Explain this log" });
+    let failWrite!: () => void;
+    invoke.mockImplementationOnce(
+      () => new Promise((_, reject) => {
+        failWrite = () => reject(new Error("disk full"));
+      }),
+    );
+    const pasteAndSend = () => {
+      dispatchTextPaste(textarea, "x".repeat(40 * 1024));
+      act(() => {
+        textarea.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      });
+    };
+    pasteAndSend();
+    await settleUntil(() => !!failWrite, "pending write");
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => failWrite());
+    expect(submit).not.toHaveBeenCalled();
+    expect(textarea.value).toBe("Explain this log");
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      "Could not attach the pasted text.",
+    );
+
+    pasteAndSend();
+    await settleUntil(() => submit.mock.calls.length > 0, "retry");
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit.mock.calls[0][1]).toMatchObject([{ name: "pasted-text.txt" }]);
+  });
+
   it("turns a 40 KB paste into an attachment with a note and lets the user paste as text instead", async () => {
     const bigText = `Stack trace from server worker\n${"x".repeat(40 * 1024)}`;
     const textarea = renderComposer();
@@ -108,10 +140,10 @@ describe("Composer large paste", () => {
     expect(removeButtons[0].getAttribute("aria-label")).toBe(
       "Remove pasted-text.txt",
     );
-    expect(invoke).toHaveBeenCalledWith(
-      "write_attachment",
-      expect.objectContaining({ name: "pasted-text.txt" }),
+    const write = invoke.mock.calls.find(
+      ([command]) => command === "write_attachment",
     );
+    expect(write?.[1].name).toBe("pasted-text.txt");
     expect(textarea.value).toBe("");
 
     const note = container.querySelector("[data-large-paste]")!;

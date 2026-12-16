@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { acquireHarnessBridge, configureChildBackend, killChild, spawnChild } from "../../../integrations/harness/core/child";
+import { STOP_KILL_AFTER_MS } from "./runtimeTypes";
 import type { AgentJob, QueuedMessage, Session } from "../model/session";
 import { newSession } from "../model/session";
 import {
@@ -180,6 +182,41 @@ describe("ensureRuntime", () => {
 const BUSY = new Set(["starting", "running", "stopping"]);
 
 describe("runtimeIdle", () => {
+  it("waits for the stopped child's exit even after the kill is acknowledged", async () => {
+    vi.useFakeTimers();
+    let exit!: (payload: { sessionId: string; pid: number; code: null }) => void;
+    configureChildBackend({
+      invoke: async <T>() => 42 as T,
+      listen: async <T>(name: string, handler: (event: { payload: T }) => void) => {
+        if (name === "harness-exit") exit = (payload) => handler({ payload: payload as T });
+        return () => {};
+      },
+    });
+    const release = await acquireHarnessBridge();
+    try {
+      const session = codexSession();
+      const { value } = hooks({ cancelTurn: async () => {}, killTurn: killChild });
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      await spawnChild(session.id, "fake", [], "/repo");
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS);
+      await runtimeIdle(runtime);
+      const done = vi.fn();
+      const stopped = runtime.stopped().then(done);
+      exit({ sessionId: session.id, pid: 41, code: null });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(done).not.toHaveBeenCalled();
+      exit({ sessionId: session.id, pid: 42, code: null });
+      await stopped;
+      expect(done).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      vi.useRealTimers();
+    }
+  });
+
   it("resolves once a stopped turn settles", async () => {
     const session = codexSession();
     const { value, turns } = hooks();

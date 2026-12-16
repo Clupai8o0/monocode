@@ -388,9 +388,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             owner: turn.stopping ? "stop" : "failure",
             ids: [message.id],
           });
-        } else if (coversNew(state.holds)) {
-          // A paused or moving queue keeps a missed steer with the rest.
-          patch.holds = holding(state.holds, { type: "added", id: message.id });
+        }
+        // Retry can release a failure, but a waiting move still owns the row.
+        if (coversNew(state.holds)) {
+          patch.holds = holding(patch.holds ?? state.holds, {
+            type: "added",
+            id: message.id,
+          });
         }
         reason = missed
           ? "steer missed turn: queued at front"

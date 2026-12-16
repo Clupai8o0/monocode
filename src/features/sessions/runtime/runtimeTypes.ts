@@ -287,7 +287,7 @@ export type TurnPort = {
   steer(message: QueuedMessage): Promise<void>;
   /** Ask the provider to interrupt the running turn (Codex `turn/interrupt`). */
   cancel(): Promise<void>;
-  /** Kill the child but keep resume state (stop fallback). */
+  /** Kill the child but keep resume state. Resolve only once it has exited. */
   kill(): Promise<void>;
   respondApproval(requestId: number, decision: ApprovalDecision): void;
   /** A promise resolves `false` when the answer did not reach the provider:

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { requestAddToChat } from "../model/quoteDraft";
+import { composerDraft } from "../model/draftCache";
 import {
   blockPicks,
   pickKey,
@@ -24,6 +25,12 @@ type TaskPicksContextValue = {
 };
 
 const TaskPicksContext = createContext<TaskPicksContextValue | null>(null);
+
+/** A side conversation owns its draft locally, outside the session cache. */
+export type TaskPickTarget =
+  | string
+  | ((label: string, key: string, ticked: boolean) => void);
+export const TaskTarget = createContext<TaskPickTarget | undefined>(undefined);
 
 /** Current top-level Markdown block index provided by AgentMarkdown's BlockComponent. */
 export const MarkdownBlockIndex = createContext<number>(0);
@@ -120,6 +127,7 @@ export function MarkdownTaskInput({
   ...props
 }: MarkdownInputProps) {
   const reply = useContext(TaskPicksContext);
+  const target = useContext(TaskTarget) ?? reply?.sessionId;
   const markdownBlock = useContext(MarkdownBlockIndex);
   const picks = useSyncExternalStore(
     reply ? subscribeTaskPicks : NOOP_SUBSCRIBE,
@@ -162,11 +170,13 @@ export function MarkdownTaskInput({
       onChange={(event) => {
         const ticked = event.currentTarget.checked;
         setTaskPick(reply.blockId, key, ticked);
-        requestAddToChat(
-          taskLabel,
-          ticked ? "line" : "removeLine",
-          reply.sessionId,
-        );
+        const owner = `${reply.blockId}:${key}`;
+        if (typeof target === "function") {
+          target(taskLabel, owner, ticked);
+        } else if (target) {
+          const mode = composerDraft(target).pick(taskLabel, owner, ticked);
+          if (mode) requestAddToChat(taskLabel, mode, target);
+        }
       }}
     />
   );

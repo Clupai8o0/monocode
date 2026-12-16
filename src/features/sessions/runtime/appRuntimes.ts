@@ -6,6 +6,7 @@
  * sessions.
  */
 import { report } from "../../../platform/errors/report";
+import { stopAndWaitForChildExit } from "../../../integrations/harness/core/child";
 import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harness/core/types";
 import type { QueuedMessage, Session } from "../model/session";
 import type { UserQuestionReply } from "../model/userQuestion";
@@ -240,7 +241,7 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
       start: (request, sink) => hooks().startTurn(sessionId, request, sink),
       steer: (message) => hooks().steerTurn(sessionId, message),
       cancel: () => hooks().cancelTurn(sessionId),
-      kill: () => hooks().killTurn(sessionId),
+      kill: () => stopAndWaitForChildExit(sessionId, () => hooks().killTurn(sessionId)),
       respondApproval: (requestId, decision) => hooks().respondApproval(sessionId, requestId, decision),
       respondQuestion: (requestId, reply) => hooks().respondQuestion(sessionId, requestId, reply),
       ...(initialHooks.watchSession

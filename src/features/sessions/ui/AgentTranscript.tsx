@@ -125,7 +125,7 @@ import { useBottomChatMotion } from "../hooks/useBottomChatMotion";
 import { useTranscriptSelection } from "../hooks/useTranscriptSelection";
 import type { TranscriptLayout } from "../../settings/model/appearance";
 import { AgentMarkdown } from "./AgentMarkdown";
-import { TaskPicksReply } from "./TaskPicks";
+import { TaskPicksReply, TaskTarget, type TaskPickTarget } from "./TaskPicks";
 import { MonoWorkTicker } from "./MonoWorkTicker";
 import { monoWorkStatus } from "../model/monoWorkStatus";
 import { isEmojiOnlyMessage } from "../model/emojiMessage";
@@ -293,6 +293,7 @@ type Props = {
   managed?: boolean;
   /** Saved session that omitted tool output is fetched from. */
   sessionId?: string;
+  taskTarget?: TaskPickTarget;
 };
 
 function AgentTranscriptComponent({
@@ -1843,7 +1844,9 @@ export const AgentTranscript = memo(
       <TranscriptVisibility.Provider value={props.visible ?? true}>
         <TranscriptPacing.Provider value={!props.bottomAligned}>
           <ToolDetailSession.Provider value={props.sessionId}>
-            <AgentTranscriptComponent {...props} />
+            <TaskTarget.Provider value={props.taskTarget ?? props.sessionId}>
+              <AgentTranscriptComponent {...props} />
+            </TaskTarget.Provider>
           </ToolDetailSession.Provider>
         </TranscriptPacing.Provider>
       </TranscriptVisibility.Provider>
@@ -2408,7 +2411,6 @@ const TranscriptBlock = memo(function TranscriptBlock({
   onEditLastTurn?: () => void;
   editing?: boolean;
 }) {
-  const sessionId = useContext(ToolDetailSession);
   if (block.role === "user") {
     return (
       <UserMessageBlock
@@ -2539,11 +2541,7 @@ const TranscriptBlock = memo(function TranscriptBlock({
       data-chat-message-role="assistant"
       className={`min-w-0 pb-1 text-content ${embedded ? "" : "px-4"} ${underLine ? "pt-1" : "pt-3"}`}
     >
-      <TaskPicksReply
-        blockId={block.id}
-        sessionId={sessionId}
-        streaming={!!block.streaming}
-      >
+      <TaskPicksReply blockId={block.id} streaming={!!block.streaming}>
         <AgentMarkdown
           text={block.text}
           measurement={streamMeasurement(block)}

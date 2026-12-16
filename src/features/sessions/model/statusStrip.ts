@@ -180,18 +180,20 @@ export function parseStatusData(output: string): StatusData | null {
 }
 
 /**
- * Runs the user's Claude Code status script for a Claude session and gathers
+ * Runs the user's Claude Code status script for a local Claude session and gathers
  * artifact links for every harness. Other providers never run Claude's status
  * script or inherit its account/compaction metadata.
  */
 export function useSessionStatus(
   session: StatusSession | undefined,
   visible: boolean,
+  remote = false,
 ): SessionStatus | null {
   const powerSaving = usePowerSaving();
   const hasSession = session != null;
-  const claude = session?.harness === "claude";
+  const claude = !remote && session?.harness === "claude";
   const rateLimitHarness =
+    !remote &&
     session &&
     (session.harness === "codex" ||
       session.harness === "opencode" ||

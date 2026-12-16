@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   clearComposerDraft,
+  composerDraft,
   getComposerDraft,
   getComposerMcpTags,
   setComposerDraft,
@@ -9,6 +10,26 @@ import {
 import { newMcpTag } from "./mcpPicker";
 
 describe("draftCache", () => {
+  it("keeps a pending task through the composer's last report of its empty draft", () => {
+    const id = "empty-task";
+    expect(composerDraft(id).pick("Run tests", "a", true)).toBe("line");
+    // The draft effect runs before the quote request is applied.
+    setComposerDraft(id, "");
+    setComposerDraft(id, "Run tests");
+    expect(composerDraft(id).pick("Run tests", "a", false)).toBe("removeLine");
+    clearComposerDraft(id);
+  });
+
+  it("gives up ownership when a line is edited and later retyped", () => {
+    const id = "edited-task";
+    composerDraft(id).pick("Run tests", "a", true);
+    setComposerDraft(id, "Run tests");
+    setComposerDraft(id, "Run tests tomorrow");
+    setComposerDraft(id, "Run tests");
+    expect(composerDraft(id).pick("Run tests", "a", false)).toBeUndefined();
+    clearComposerDraft(id);
+  });
+
   it("returns undefined for a session that never had a draft", () => {
     expect(getComposerDraft("never-seen")).toBeUndefined();
   });
