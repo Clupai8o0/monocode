@@ -273,7 +273,7 @@ it("keeps a completion notification queued beside the Mono's composer", () => {
   const queue = container.querySelector("[data-message-queue]")!;
   expect(queue.textContent).toContain("Session completed: API fix");
   expect(queue.textContent).not.toContain("Hidden completion review prompt");
-  expect(queue.textContent).not.toContain("Steer");
+  expect(queue.textContent).not.toContain("Send now");
   expect(field()).not.toBeNull();
 });
 
@@ -363,5 +363,5 @@ it("keeps rapid sends out of the queue and steer interface", () => {
   expect(
     container.querySelector('[aria-label="Edit queued message"]'),
   ).toBeNull();
-  expect(container.textContent).not.toContain("Steer");
+  expect(container.textContent).not.toContain("Send now");
 });

@@ -4,6 +4,7 @@ import {
   sessionDisplayTitle,
   type Session,
 } from "../../sessions/model/session";
+import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 import type { NeedsItem } from "../model/needsYou";
 import { NeedsYouButton } from "./NeedsYouButton";
 import { NeedsYouList, type NeedsListRow } from "./NeedsYouList";
@@ -18,6 +19,39 @@ type Props = {
   lookup: (sessionId: string) => Session | undefined;
   onOpenSession: (sessionId: string) => void;
 };
+
+function needsRowSince(session: Session, item: NeedsItem): number | undefined {
+  if (item.kind === "approval" && item.requestId !== undefined) {
+    for (const block of session.blocks) {
+      if (
+        block.approval?.requestId === item.requestId &&
+        !block.approval.decided
+      ) {
+        return block.sentAt ?? block.startedAt;
+      }
+    }
+  }
+  // A question carries no time of its own; the last block's time could be
+  // long before it was asked, so show no wait rather than a wrong one.
+  return undefined;
+}
+
+function needsRowPreview(
+  session: Session,
+  item: NeedsItem,
+): string | undefined {
+  if (item.kind === "question") {
+    const question = session.pendingQuestion;
+    if (!question || question.requestId !== item.requestId) return undefined;
+    return question.title || question.questions[0]?.prompt || undefined;
+  }
+  if (item.kind !== "approval") return undefined;
+  const block = session.blocks.find(
+    (entry) =>
+      entry.approval?.requestId === item.requestId && !entry.approval?.decided,
+  );
+  return block ? toolCallLabel(block, session.cwd) : undefined;
+}
 
 /** Slot 5: the sidebar header's bell and its list of what waits on the user. */
 export const NeedsYouControl = memo(function NeedsYouControl({
@@ -45,6 +79,8 @@ export const NeedsYouControl = memo(function NeedsYouControl({
         title: sessionDisplayTitle(session.title, session.harness),
         projectName: projectName(session.cwd),
         kind: item.kind,
+        since: needsRowSince(session, item),
+        preview: needsRowPreview(session, item),
       });
     }
     for (const id of doneIds) {

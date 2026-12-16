@@ -127,3 +127,70 @@ it("stops animating while its pane is in a background tab", () => {
     box.remove();
   }
 });
+
+it.each([
+  { attr: "data-usage-limit", inWrapper: false },
+  { attr: "data-handoff-offer", inWrapper: false },
+  { attr: "data-question-form", inWrapper: false },
+  { attr: "data-ready-card", inWrapper: true },
+])("hides while $attr notice is shown above the composer", ({ attr, inWrapper }) => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("matchMedia", () => ({ matches: false }));
+  vi.spyOn(performance, "now").mockReturnValue(1000);
+  let frame: FrameRequestCallback | null = null;
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+    frame = callback;
+    return 1;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+
+  const wrapper = document.createElement("div");
+  wrapper.dataset.sessionComposer = "";
+  const composer = document.createElement("div");
+  composer.dataset.composer = "";
+  const box = document.createElement("div");
+  vi.spyOn(box, "getBoundingClientRect").mockReturnValue({
+    left: 20,
+    right: 320,
+    top: 400,
+    bottom: 480,
+    width: 300,
+    height: 80,
+  } as DOMRect);
+  composer.append(box);
+  wrapper.append(composer);
+  document.body.append(wrapper);
+
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() =>
+      root.render(
+        createElement(ComposerRunner, {
+          boxRef: { current: box },
+          cwd: "/work/project",
+          busy: true,
+          onExited: vi.fn(),
+        }),
+      ),
+    );
+    act(() => frame?.(1016));
+    const layer = document.body.lastElementChild as HTMLElement;
+    expect(layer.style.display).toBe("");
+
+    const notice = document.createElement("div");
+    notice.setAttribute(attr, "");
+    (inWrapper ? wrapper : composer).prepend(notice);
+    act(() => frame?.(1032));
+    expect(layer.style.display).toBe("none");
+
+    notice.remove();
+    act(() => frame?.(1048));
+    expect(layer.style.display).toBe("");
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    wrapper.remove();
+  }
+});

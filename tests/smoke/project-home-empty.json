@@ -1,0 +1,105 @@
+{
+  "name": "project-home-empty",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "measure",
+      "name": "open-project-home",
+      "action": {
+        "do": "click",
+        "text": "Project home"
+      },
+      "selector": "[data-project-home]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home]",
+      "text": "No plan yet",
+      "timeout": 5000
+    },
+    {
+      "do": "expect",
+      "in": "[data-project-home]",
+      "text": "Ask an agent to suggest tasks"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-project-home]",
+      "text": "sessions.suggest"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-empty-home"
+    },
+    {
+      "do": "click",
+      "in": "[data-project-home]",
+      "text": "Create a plan"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "value": "| Phase | What | Done when | Status |",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-project-home]"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-plan-prompt-in-composer"
+    },
+    {
+      "do": "rss",
+      "name": "rss"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

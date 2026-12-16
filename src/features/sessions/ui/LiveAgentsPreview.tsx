@@ -63,58 +63,110 @@ export function LiveAgentsPreview({
 
   if (agents.length < LIVE_AGENT_MIN) return null;
 
-  const extra = agents.length - LIVE_AGENT_CAP;
+  const working = agents.filter((agent) => !agent.done);
+  const done = agents.filter((agent) => agent.done);
+  const ordered = [...working, ...done];
+  const extra = ordered.length - LIVE_AGENT_CAP;
   const visible =
-    expanded || extra <= 0 ? agents : agents.slice(0, LIVE_AGENT_CAP);
+    expanded || extra <= 0 ? ordered : ordered.slice(0, LIVE_AGENT_CAP);
+  const visibleWorking = visible.filter((agent) => !agent.done);
+  const visibleDone = visible.filter((agent) => agent.done);
+  const liveSummary =
+    working.length > 0 && done.length > 0
+      ? `${working.length} working, ${done.length} done`
+      : working.length > 0
+        ? `${working.length} working agents`
+        : `${done.length} done agents`;
 
   return (
     <section
       aria-label="Working agents"
-      className={`shrink-0 px-2 ${bottomSpacing ? "pb-2" : ""}`}
+      className={`flex min-h-0 max-h-[40%] shrink flex-col px-2 ${bottomSpacing ? "pb-2" : ""}`}
       data-live-agents-preview="full"
     >
       <span className="sr-only" aria-live="polite" aria-atomic="true">
-        {agents.length} working agents
+        {liveSummary}
       </span>
-      <div className="overflow-hidden rounded-lg bg-content/5">
-        <div className="flex items-center gap-2 px-3.5 py-1.5">
-          <span
-            aria-hidden
-            className="size-1.5 shrink-0 rounded-full bg-accent shadow-[0_0_8px_var(--color-accent)] motion-safe:animate-pulse"
-          />
-          <span className="min-w-0 flex-1 truncate text-xs text-content/50">
-            Working
-          </span>
-          <span className="text-[11px] tabular-nums text-content/40">
-            {agents.length}
-          </span>
-        </div>
+      <div className="flex min-h-0 flex-col overflow-hidden rounded-lg bg-content/5">
         <div
-          ref={expanded ? lockList : undefined}
-          className={`flex flex-col gap-px px-1 ${
+          ref={lockList}
+          className={`flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-none ${
             extra > 0 ? "" : "pb-1"
-          } ${expanded ? "max-h-[45vh] overflow-y-auto overscroll-none" : ""}`}
+          }`}
         >
-          {visible.map((agent) => (
-            <LiveAgentCard
-              key={agent.id}
-              agent={agent}
-              now={now}
-              selected={agent.id === activeSessionId}
-              onSelect={onSelect}
-              groupLabels={groupLabels}
-              groupColors={groupColors}
-              groupCustomColors={groupCustomColors}
-              groupMascots={groupMascots}
-            />
-          ))}
+          {visibleWorking.length > 0 ? (
+            <div data-live-agents-group="working">
+              <div className="flex items-center gap-2 px-3.5 py-1.5">
+                <span
+                  aria-hidden
+                  className="size-1.5 shrink-0 rounded-full bg-accent shadow-[0_0_8px_var(--color-accent)] motion-safe:animate-pulse"
+                />
+                <span className="min-w-0 flex-1 truncate text-xs text-content/50">
+                  Working
+                </span>
+                <span className="text-[11px] tabular-nums text-content/40">
+                  {working.length}
+                </span>
+              </div>
+              <div className="flex flex-col gap-px px-1">
+                {visibleWorking.map((agent) => (
+                  <LiveAgentCard
+                    key={agent.id}
+                    agent={agent}
+                    now={now}
+                    selected={agent.id === activeSessionId}
+                    onSelect={onSelect}
+                    groupLabels={groupLabels}
+                    groupColors={groupColors}
+                    groupCustomColors={groupCustomColors}
+                    groupMascots={groupMascots}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
+          {visibleDone.length > 0 ? (
+            <div
+              data-live-agents-group="done"
+              className={visibleWorking.length > 0 ? "mt-1.5" : undefined}
+            >
+              <div className="flex items-center gap-2 px-3.5 py-1.5">
+                <Check
+                  aria-hidden
+                  className="size-3 shrink-0 text-emerald-400"
+                  strokeWidth={2.25}
+                />
+                <span className="min-w-0 flex-1 truncate text-xs text-content/50">
+                  Done
+                </span>
+                <span className="text-[11px] tabular-nums text-content/40">
+                  {done.length}
+                </span>
+              </div>
+              <div className="flex flex-col gap-px px-1">
+                {visibleDone.map((agent) => (
+                  <LiveAgentCard
+                    key={agent.id}
+                    agent={agent}
+                    now={now}
+                    selected={agent.id === activeSessionId}
+                    onSelect={onSelect}
+                    groupLabels={groupLabels}
+                    groupColors={groupColors}
+                    groupCustomColors={groupCustomColors}
+                    groupMascots={groupMascots}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
         {extra > 0 ? (
           <button
             type="button"
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
-            className="flex w-full items-center justify-center gap-1 px-2 py-1.5 text-[11px] text-content/50 hover:bg-content/8 hover:text-content"
+            className="flex w-full shrink-0 items-center justify-center gap-1 px-2 py-1.5 text-[11px] text-content/50 hover:bg-content/8 hover:text-content"
           >
             {expanded ? (
               <ChevronUp className="size-3" strokeWidth={1.75} />

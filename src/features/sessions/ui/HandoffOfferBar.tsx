@@ -4,6 +4,14 @@ import type { HandoffOffer } from "../model/freshHandoff";
 const BUTTON =
   "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-content/10 hover:text-content disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent";
 
+export function HandOffHint() {
+  return (
+    <p className="w-full truncate text-[11px] text-content/55">
+      Continues in a new session with a summary, same working copy.
+    </p>
+  );
+}
+
 /** "Hand off" / "Hand off to <target>" / "Writing brief…" while preparing. */
 export function handOffLabel(
   target?: string,
@@ -62,21 +70,19 @@ export function HandoffOfferBar({
   onDismiss?: () => void;
 }) {
   if (offer.reason !== "long") return null;
-  const k = Math.round(offer.contextUsed / 1000);
+  const label =
+    offer.contextUsed >= 1000
+      ? `Long thread · ${Math.round(offer.contextUsed / 1000)}K context`
+      : "Long thread";
   return (
     <div
       className="px-2 text-content/55"
       data-handoff-offer="long"
       role="status"
     >
-      <div className="relative z-0 flex h-8 items-center gap-2 rounded-t-[10px] border border-b-0 border-content/10 bg-content/5 px-2 text-[12px]">
+      <div className="relative z-0 flex flex-wrap items-center gap-x-2 rounded-t-[10px] border border-b-0 border-content/10 bg-content/5 px-2 py-1 text-[12px]">
         <MessageMultiple className="size-3.5 shrink-0 text-content/55" />
-        <span className="shrink-0 text-content/85">
-          {`Long thread · ${k}K context`}
-        </span>
-        <span className="min-w-0 flex-1 truncate">
-          A fresh session keeps answers sharp.
-        </span>
+        <span className="mr-auto shrink-0 text-content/85">{label}</span>
         <HandOffButton
           target={target}
           preparing={preparing}
@@ -92,6 +98,7 @@ export function HandoffOfferBar({
             Not now
           </button>
         ) : null}
+        <HandOffHint />
       </div>
     </div>
   );

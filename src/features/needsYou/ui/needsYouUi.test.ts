@@ -107,6 +107,27 @@ describe("NeedsYouListContent", () => {
     expect(html).not.toContain("Nothing needs you.");
   });
 
+  it("shows waited time and request preview on a row", () => {
+    const now = 1_800_000_000_000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const html = renderToStaticMarkup(
+      createElement(NeedsYouListContent, {
+        rows: [
+          {
+            ...rows[0],
+            since: now - 5 * 60_000,
+            preview: "Run npm test in src/",
+          },
+        ],
+        onOpen: vi.fn(),
+        onClose: vi.fn(),
+      }),
+    );
+    vi.restoreAllMocks();
+    expect(html).toContain("5m");
+    expect(html).toContain("Run npm test in src/");
+  });
+
   it("says so when nothing needs you", () => {
     const html = renderToStaticMarkup(
       createElement(NeedsYouListContent, {

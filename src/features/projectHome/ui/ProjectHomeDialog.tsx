@@ -1,10 +1,12 @@
 import { useState } from "react";
 import { Modal } from "../../../shared/ui/Modal";
-import { Check, CircleDashed } from "../../../shared/ui/icons";
+import { Check, ChevronRight, CircleDashed } from "../../../shared/ui/icons";
+import { createPlanPrompt, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { PHASE_STATUS_LABEL } from "../model/planModel";
 import { useReadyItems } from "../model/readyList";
 import { usePlan } from "../model/usePlan";
 import type { PhaseStatus, PlanPhase } from "../model/types";
+import { planPathLabel } from "./planPathLabel";
 import { ReadyList } from "./ReadyList";
 
 const STATUS_CHIP: Record<PhaseStatus, string> = {
@@ -19,62 +21,109 @@ type Props = {
   project: string;
   name: string;
   onClose: () => void;
+  onOpenSession: (sessionId: string) => void;
   onOpenModels?: () => void;
+  /** Opens a new chat in this project with the prompt in its composer. */
+  onNewChat?: (prompt: string) => void;
 };
 
 export function ProjectHomeDialog({
   project,
   name,
   onClose,
+  onOpenSession,
   onOpenModels,
+  onNewChat,
 }: Props) {
   const planState = usePlan(project);
   const readyItems = useReadyItems(project);
+  const readyCount = readyItems.filter((item) => !item.startedAt).length;
 
+  const actionClass =
+    "self-start rounded-md bg-content/8 px-2.5 py-1 text-[12px] font-medium text-content/80 transition-colors hover:bg-content/12 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent";
+
+  // Two columns from 640px: Ready to start (what you can act on now) on the
+  // left, the plan beside it. Each column scrolls on its own, so a long plan
+  // never pushes the Ready list out of reach. Narrower, they stack.
   return (
-    <Modal
-      title={name}
-      description="Project home"
-      size="lg"
-      onClose={onClose}
-    >
+    <Modal title={name} description="Project home" size="lg" onClose={onClose}>
       <div
         data-project-home
-        className="flex max-h-[70vh] flex-col gap-6 overflow-y-auto p-4 font-sans text-[12.5px]"
+        className="flex max-h-[70vh] flex-col gap-6 overflow-y-auto p-4 font-sans text-[12.5px] sm:grid sm:max-h-none sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:items-start sm:gap-8 sm:overflow-visible"
       >
-        <section>
-          <h3 className="text-[13px] font-semibold text-content">Plan</h3>
-          <div className="mt-3">
-            <PlanSection state={planState} />
-          </div>
-        </section>
-
-        <section>
+        <section
+          data-project-home-ready
+          className="flex flex-col sm:max-h-[70vh] sm:overflow-y-auto"
+        >
           <h3 className="text-[13px] font-semibold text-content">
-            Ready to start
+            Ready to start ({readyCount})
           </h3>
-          <div className="mt-3">
+          <div className="mt-3 flex flex-col gap-2.5">
             {readyItems.length === 0 ? (
-              <p className="text-content/55">
-                Nothing waiting. Leads add work here with sessions.suggest.
-              </p>
+              <>
+                <p className="leading-relaxed text-content/55">
+                  Nothing waiting. Lead chats add work here, or an agent can
+                  suggest what to do next.
+                </p>
+                {onNewChat ? (
+                  <button
+                    type="button"
+                    onClick={() => onNewChat(SUGGEST_TASKS_PROMPT)}
+                    className={actionClass}
+                  >
+                    Ask an agent to suggest tasks
+                  </button>
+                ) : null}
+              </>
             ) : (
-              <ReadyList items={readyItems} />
+              <ReadyList
+                items={readyItems}
+                homeProject={project}
+                onOpenSession={(sessionId) => {
+                  onOpenSession(sessionId);
+                  onClose();
+                }}
+              />
             )}
           </div>
+          {onOpenModels ? (
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={onOpenModels}
+                className="rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                Models for this project…
+              </button>
+            </div>
+          ) : null}
         </section>
 
-        {onOpenModels ? (
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={onOpenModels}
-              className="rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-            >
-              Models for this project…
-            </button>
+        <section
+          data-project-home-plan
+          className="flex flex-col sm:max-h-[70vh] sm:overflow-y-auto"
+        >
+          <h3 className="text-[13px] font-semibold text-content">Plan</h3>
+          <div className="mt-3">
+            <PlanSection
+              state={planState}
+              project={project}
+              onCreatePlan={
+                onNewChat
+                  ? () =>
+                      onNewChat(
+                        createPlanPrompt(
+                          planState.status === "ready"
+                            ? planPathLabel(planState.path, project)
+                            : undefined,
+                        ),
+                      )
+                  : undefined
+              }
+              actionClass={actionClass}
+            />
           </div>
-        ) : null}
+        </section>
       </div>
     </Modal>
   );
@@ -82,8 +131,14 @@ export function ProjectHomeDialog({
 
 function PlanSection({
   state,
+  project,
+  onCreatePlan,
+  actionClass,
 }: {
   state: ReturnType<typeof usePlan>;
+  project: string;
+  onCreatePlan?: () => void;
+  actionClass: string;
 }) {
   if (state.status === "loading") {
     return (
@@ -97,24 +152,35 @@ function PlanSection({
       </div>
     );
   }
-  if (state.status === "none") {
+  if (state.status === "none" || state.plan === null) {
+    const missing = state.status === "none";
     return (
-      <p className="text-content/55">
-        No plan yet. Add a roadmap table to docs/plan.md (Phase | What | Done
-        when | Status).
-      </p>
-    );
-  }
-  if (state.plan === null) {
-    return (
-      <p className="text-content/55">
-        {state.path} has no roadmap table.
-      </p>
+      <div className="flex flex-col gap-2.5">
+        <p className="leading-relaxed text-content/55">
+          {missing ? (
+            "No plan yet. Project home shows the roadmap table in docs/plan.md."
+          ) : (
+            <>
+              <span title={state.path}>
+                {planPathLabel(state.path, project)}
+              </span>{" "}
+              has no roadmap table yet.
+            </>
+          )}
+        </p>
+        {onCreatePlan ? (
+          <button type="button" onClick={onCreatePlan} className={actionClass}>
+            {missing ? "Create a plan" : "Add a roadmap table"}
+          </button>
+        ) : null}
+      </div>
     );
   }
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-[11px] text-content/45">{state.path}</p>
+      <p className="text-[11px] text-content/45" title={state.path}>
+        {planPathLabel(state.path, project)}
+      </p>
       {state.plan.phases.map((phase) => (
         <PlanPhaseRow key={phase.id} phase={phase} />
       ))}
@@ -124,38 +190,66 @@ function PlanSection({
 
 function PlanPhaseRow({ phase }: { phase: PlanPhase }) {
   const [expanded, setExpanded] = useState(false);
-  const whatClamped = !expanded;
+  const finished = phase.status === "done" || phase.status === "built";
+  const collapsed = finished && !expanded;
+  const toggle = () => setExpanded((value) => !value);
+  const heading = (
+    <>
+      <span
+        className={`font-semibold text-content ${collapsed ? "truncate" : ""}`}
+      >
+        {phase.name}
+      </span>
+      <span
+        className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_CHIP[phase.status]}`}
+      >
+        {PHASE_STATUS_LABEL[phase.status]}
+      </span>
+      {phase.statusNote && !collapsed ? (
+        <span className="text-[11.5px] text-content/50">
+          {phase.statusNote}
+        </span>
+      ) : null}
+    </>
+  );
 
   return (
-    <article
-      data-plan-phase={phase.id}
-      className="flex flex-col gap-1.5"
-    >
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="font-semibold text-content">{phase.name}</span>
-        <span
-          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_CHIP[phase.status]}`}
-        >
-          {PHASE_STATUS_LABEL[phase.status]}
-        </span>
-        {phase.statusNote ? (
-          <span className="text-[11.5px] text-content/50">
-            {phase.statusNote}
-          </span>
-        ) : null}
-      </div>
-      {phase.what ? (
+    <article data-plan-phase={phase.id} className="flex flex-col gap-1.5">
+      {finished ? (
         <button
           type="button"
-          onClick={() => setExpanded((value) => !value)}
+          onClick={toggle}
+          aria-expanded={expanded}
+          className={`flex items-center gap-x-2 gap-y-1 rounded text-left hover:bg-content/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${expanded ? "flex-wrap" : ""}`}
+        >
+          <ChevronRight
+            className={`size-3.5 shrink-0 text-content/55 ${expanded ? "rotate-90" : ""}`}
+            aria-hidden
+          />
+          {heading}
+        </button>
+      ) : (
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          {heading}
+        </div>
+      )}
+      {finished && expanded && phase.what ? (
+        <p className="text-[12px] leading-relaxed text-content/75">
+          {phase.what}
+        </p>
+      ) : null}
+      {!finished && phase.what ? (
+        <button
+          type="button"
+          onClick={toggle}
           className={`text-left text-[12px] leading-relaxed text-content/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
-            whatClamped ? "line-clamp-2" : ""
+            expanded ? "" : "line-clamp-2"
           }`}
         >
           {phase.what}
         </button>
       ) : null}
-      {phase.checks.length > 0 ? (
+      {!collapsed && phase.checks.length > 0 ? (
         <ul className="mt-0.5 flex flex-col gap-1 pl-0.5">
           {phase.checks.map((check, index) => (
             <li

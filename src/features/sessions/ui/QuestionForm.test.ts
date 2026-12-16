@@ -69,6 +69,33 @@ function keyDown(target: Element, key: string) {
 }
 
 describe("QuestionForm keyboard navigation", () => {
+  it("labels free text with the question prompt", () => {
+    const request = prompt();
+    request.questions[0].allowCustom = true;
+    request.questions[0].options = [];
+    act(() =>
+      root.render(createElement(QuestionForm, { prompt: request, onReply: vi.fn() })),
+    );
+    expect(container.querySelector("input")?.getAttribute("aria-label")).toBe(
+      "Pick a colour",
+    );
+  });
+
+  it("labels the custom answer after selecting Other", () => {
+    const request = prompt();
+    request.questions[0].allowCustom = true;
+    act(() =>
+      root.render(createElement(QuestionForm, { prompt: request, onReply: vi.fn() })),
+    );
+    const other = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Other",
+    )!;
+    act(() => other.click());
+    expect(container.querySelector("input")?.getAttribute("aria-label")).toBe(
+      "Your answer",
+    );
+  });
+
   it("moves the highlighted option with arrow keys and selects it with Enter", () => {
     const onReply = vi.fn();
     const options = renderQuestion(onReply);

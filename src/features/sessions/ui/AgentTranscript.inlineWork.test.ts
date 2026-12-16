@@ -1045,7 +1045,7 @@ it.each(["Follow up", "👍"])(
       container.querySelector('[data-prompt-anchor="pending"] [role="alert"]'),
     ).toBeNull();
     expect(container.textContent).not.toContain("Waiting to send");
-    expect(container.textContent).not.toContain("Steer");
+    expect(container.textContent).not.toContain("Send now");
   },
 );
 

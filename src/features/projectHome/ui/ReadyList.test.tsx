@@ -13,6 +13,11 @@ vi.mock("../model/readyList", () => ({
   clearReadyItems: vi.fn(),
 }));
 
+vi.mock("../../providers/model/providerAccounts", () => ({
+  supportsProviderAccounts: (harness: string) => harness === "claude",
+  providerAccountLabel: () => "Plus · cx",
+}));
+
 import { startReadyItems } from "../model/readyStart";
 import { clearReadyItems } from "../model/readyList";
 
@@ -82,12 +87,47 @@ describe("ReadyList", () => {
     expect(checkboxes.every((box) => box.checked)).toBe(true);
 
     const startButton = [...list.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Start picked",
+      (btn) => btn.textContent === "Start 2 sessions",
     )!;
     await act(async () => {
       startButton.click();
     });
     expect(mockedStart).toHaveBeenCalledWith(items);
+  });
+
+  it("keeps picks after toggle when new items arrive and labels session count", async () => {
+    const first = [
+      item({ id: "r1", title: "First task" }),
+      item({ id: "r2", title: "Second task" }),
+    ];
+    act(() => {
+      root.render(<ReadyList items={first} />);
+    });
+    const list = () => container.querySelector("[data-ready-list]")!;
+    const checkbox = (id: string) =>
+      list().querySelector<HTMLInputElement>(
+        `[data-ready-item='${id}'] input[type=checkbox]`,
+      )!;
+
+    act(() => checkbox("r1").click());
+
+    const next = [
+      ...first,
+      item({ id: "r3", title: "Fresh suggestion" }),
+    ];
+    act(() => {
+      root.render(<ReadyList items={next} />);
+    });
+
+    expect(checkbox("r1").checked).toBe(false);
+    expect(checkbox("r2").checked).toBe(true);
+    expect(checkbox("r3").checked).toBe(false);
+    expect(list().textContent).toContain("New");
+
+    const startOne = [...list().querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Start 1 session",
+    )!;
+    expect(startOne).not.toBeNull();
   });
 
   it("marks started rows and clears them", () => {
@@ -143,6 +183,141 @@ describe("ReadyList", () => {
     expect(mockedClear).toHaveBeenCalledWith(["a", "b"]);
   });
 
+  it("shows destination when project differs from homeProject", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          homeProject="/chat/proj"
+          items={[item({ id: "r1", title: "Remote", project: "/other/worktree" })]}
+        />,
+      );
+    });
+    const row = container.querySelector("[data-ready-item='r1']")!;
+    expect(row.textContent).toContain("→ worktree");
+    expect(row.querySelector("[title='/other/worktree']")).not.toBeNull();
+  });
+
+  it("hides destination when project matches homeProject or homeProject is unset", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          homeProject="/same/proj"
+          items={[
+            item({ id: "r1", title: "Local", project: "/same/proj" }),
+            item({ id: "r2", title: "Local slash", project: "/same/proj/" }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).not.toContain("→");
+
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[item({ id: "r3", title: "No home", project: "/else/where" })]}
+        />,
+      );
+    });
+    expect(container.textContent).not.toContain("→");
+  });
+
+  it("shows effort from modelSettings when present", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "With effort",
+              launch: { ...baseLaunch, modelSettings: { effort: "high" } },
+            }),
+            item({
+              id: "r2",
+              title: "Plain",
+              launch: { ...baseLaunch, modelSettings: { fast: "true" } },
+            }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("high effort");
+    const noEffort = container.querySelector("[data-ready-item='r2']")!;
+    expect(noEffort.textContent).not.toMatch(/ effort/);
+  });
+
+  it("ignores a stored effort that is not text", () => {
+    const modelSettings = { effort: null } as unknown as Record<string, string>;
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "Odd",
+              launch: { ...baseLaunch, modelSettings },
+            }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Odd");
+    expect(container.textContent).not.toMatch(/ effort/);
+  });
+
+  it("shows provider account label when harness supports accounts", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "Account",
+              launch: {
+                ...baseLaunch,
+                sessionPatch: { providerAccountId: "acct-1" },
+              },
+            }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Plus · cx");
+  });
+
+  it("toggles brief visibility and aria-expanded; hides control for empty prompt", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "Brief",
+              launch: { ...baseLaunch, prompt: "Line one\nLine two" },
+            }),
+            item({
+              id: "r2",
+              title: "Empty",
+              launch: { ...baseLaunch, prompt: "   " },
+            }),
+          ]}
+        />,
+      );
+    });
+    const briefRow = container.querySelector("[data-ready-item='r1']")!;
+    const emptyRow = container.querySelector("[data-ready-item='r2']")!;
+    expect(emptyRow.textContent).not.toContain("Show brief");
+
+    const briefButton = [...briefRow.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Show brief",
+    )!;
+    expect(briefButton.getAttribute("aria-expanded")).toBe("false");
+    act(() => briefButton.click());
+    expect(briefButton.getAttribute("aria-expanded")).toBe("true");
+    expect(briefButton.textContent).toBe("Hide brief");
+    expect(briefRow.textContent).toContain("Line one");
+    expect(briefRow.textContent).toContain("Line two");
+  });
+
   it("shows inline failures from startReadyItems", async () => {
     mockedStart.mockResolvedValue({
       started: [],
@@ -152,7 +327,7 @@ describe("ReadyList", () => {
       root.render(<ReadyList items={[item({ id: "r1", title: "Fail me" })]} />);
     });
     const startButton = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Start picked",
+      (btn) => btn.textContent === "Start 1 session",
     )!;
     await act(async () => startButton.click());
     expect(container.textContent).toContain("Boom");

@@ -1,5 +1,6 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Popover, type PopoverAnchor } from "../../../shared/ui/Popover";
+import { formatNeedsWaited } from "./formatNeedsWaited";
 import { NEEDS_LOOK, type NeedsLookKind } from "./needsLook";
 
 export type NeedsListRow = {
@@ -8,6 +9,8 @@ export type NeedsListRow = {
   title: string;
   projectName: string;
   kind: NeedsLookKind;
+  since?: number;
+  preview?: string;
 };
 
 type ContentProps = {
@@ -40,6 +43,13 @@ export function NeedsYouList({ anchor, rows, onOpen, onClose }: Props) {
 /** The list itself, apart from the popover so it can render on its own. */
 export function NeedsYouListContent({ rows, onOpen, onClose }: ContentProps) {
   const listRef = useRef<HTMLDivElement>(null);
+  const [, bumpNow] = useState(0);
+  const now = Date.now();
+
+  useEffect(() => {
+    const timer = window.setInterval(() => bumpNow((n) => n + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     listRef.current
@@ -113,9 +123,21 @@ export function NeedsYouListContent({ rows, onOpen, onClose }: ContentProps) {
                 strokeWidth={1.75}
               />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="truncate text-[13px] leading-snug text-content/90">
-                  {row.title}
+                <span className="flex min-w-0 items-baseline gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[13px] leading-snug text-content/90">
+                    {row.title}
+                  </span>
+                  {row.since !== undefined ? (
+                    <span className="shrink-0 text-[11px] tabular-nums text-content/45">
+                      {formatNeedsWaited(now, row.since)}
+                    </span>
+                  ) : null}
                 </span>
+                {row.preview ? (
+                  <span className="truncate text-[11px] leading-snug text-content/55">
+                    {row.preview}
+                  </span>
+                ) : null}
                 <span className="flex min-w-0 items-center gap-1.5 text-[11px] leading-snug">
                   <span className="truncate text-content/50">
                     {row.projectName}

@@ -15,6 +15,24 @@ import type { MessageQueueStatus, QueuedMessage } from "../model/session";
 import { useHoldReason } from "../runtime/RuntimeNotice";
 import type { HoldReason } from "../runtime/runtimeTypes";
 
+function QueuedMessageText({ label }: { label: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <button
+      type="button"
+      title={label}
+      onClick={() => setExpanded((value) => !value)}
+      className={`block w-full text-left text-content/75 ${
+        expanded
+          ? "max-h-40 overflow-y-auto whitespace-pre-wrap break-words"
+          : "truncate"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 const HOLD_TEXT: Record<HoldReason, string> = {
   stopped: "Queue paused because you interrupted",
   failed: "Queue paused after the last turn failed",
@@ -178,9 +196,7 @@ export function MessageQueue({
               ) : (
                 <>
                   <div className="min-w-0 flex-1 py-1">
-                    <div className="truncate text-content/75" title={label}>
-                      {label}
-                    </div>
+                    <QueuedMessageText label={label} />
                     {message.error ? (
                       <p role="alert" className="text-red-400">
                         {message.error}
@@ -190,12 +206,14 @@ export function MessageQueue({
                   {onSteer && !message.monoSessionCompletion ? (
                     <button
                       type="button"
+                      title="Send during the current turn instead of waiting"
+                      aria-label="Send during the current turn instead of waiting"
                       disabled={sending}
                       onClick={() => onSteer?.(message.id)}
                       className="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-content/50 transition-colors hover:bg-content/8 hover:text-content/90 disabled:opacity-40"
                     >
                       <CornerDownRight className="size-3.5" />
-                      Steer
+                      Send now
                     </button>
                   ) : null}
                   {onMove && index > 0 ? (

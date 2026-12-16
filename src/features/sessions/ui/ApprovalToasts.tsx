@@ -1,6 +1,7 @@
 import { CircleAlert } from "../../../shared/ui/icons";
-import { useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { projectName } from "../../../shared/lib/paths";
 import { allowsProjectNotification } from "../../notifications/model/notificationPreferences";
 import { knownNotificationProject } from "../../notifications/model/notificationProjects";
 import { useProjectNotificationPreferences } from "../../notifications/hooks/useProjectNotificationPreferences";
@@ -90,6 +91,25 @@ function ApprovalToastCard({
   const { session, label, requestId } = notice;
   const title = sessionDisplayTitle(session.title, session.harness);
   const harness = HARNESS_TITLE[session.harness];
+  const [expanded, setExpanded] = useState(false);
+  // Offer "Show all" when the three-line clamp actually cuts the text; the
+  // length check covers layouts that report no size (tests, hidden toasts).
+  const labelRef = useRef<HTMLParagraphElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = labelRef.current;
+    if (!node || expanded) return;
+    setClipped(node.scrollHeight > node.clientHeight + 1);
+  }, [expanded, label]);
+  const showExpand =
+    !expanded &&
+    (clipped || label.length > 180 || label.split("\n").length > 3);
+  const footerMeta = useMemo(() => {
+    const parts = [projectName(session.cwd)];
+    if (session.branch?.trim()) parts.push(session.branch.trim());
+    parts.push(harness);
+    return parts.join(" · ");
+  }, [session.branch, session.cwd, harness]);
 
   const openSession = () => onFocusSession(session.id);
 
@@ -98,12 +118,12 @@ function ApprovalToastCard({
       className="approval-toast pointer-events-auto overflow-hidden rounded-xl border border-content/20 border-dashed bg-content/10 shadow-xl backdrop-blur-xl"
       role="status"
     >
-      <button
-        type="button"
-        onClick={openSession}
-        className="flex w-full flex-col gap-2 px-3.5 py-3 text-left hover:bg-content/5"
-      >
-        <span className="flex items-center gap-2">
+      <div className="flex flex-col gap-2 px-3.5 py-3">
+        <button
+          type="button"
+          onClick={openSession}
+          className="flex w-full items-center gap-2 text-left hover:opacity-90"
+        >
           <HarnessIcon harness={session.harness} className="size-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-[13px] font-semibold leading-snug text-content">
             {title}
@@ -112,12 +132,33 @@ function ApprovalToastCard({
             <CircleAlert className="size-3.5" strokeWidth={1.75} />
             <span>{notice.kind === "question" ? "Question" : "Approval"}</span>
           </span>
-        </span>
-        <span className="line-clamp-3 text-[12px] leading-relaxed text-content/70">
-          {label}
-        </span>
-        <span className="text-[11px] text-content/40">{harness}</span>
-      </button>
+        </button>
+        <div>
+          <p
+            ref={labelRef}
+            className={`text-[12px] leading-relaxed text-content/70 ${
+              expanded
+                ? "max-h-60 overflow-y-auto whitespace-pre-wrap break-words"
+                : "line-clamp-3 [overflow-wrap:anywhere]"
+            }`}
+          >
+            {label}
+          </p>
+          {showExpand ? (
+            <button
+              type="button"
+              className="mt-1 text-[11px] font-medium text-accent hover:underline"
+              onClick={(event) => {
+                event.stopPropagation();
+                setExpanded(true);
+              }}
+            >
+              Show all
+            </button>
+          ) : null}
+        </div>
+        <p className="text-[11px] text-content/40">{footerMeta}</p>
+      </div>
       {notice.kind === "question" ? null : (
         <div className="flex gap-2 border-t border-stroke px-3.5 py-2.5">
           <button

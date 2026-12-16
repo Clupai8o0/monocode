@@ -8,6 +8,7 @@ import { UsageLimitNotice } from "./UsageLimitNotice";
 
 const noop = () => {};
 const long = { reason: "long" as const, contextUsed: 152_400 };
+const hint = "Continues in a new session with a summary, same working copy.";
 
 function bar(props: Partial<Parameters<typeof HandoffOfferBar>[0]> = {}) {
   return renderToStaticMarkup(
@@ -29,8 +30,19 @@ describe("HandoffOfferBar", () => {
     expect(html).toContain('data-handoff-offer="long"');
     expect(html).toContain('role="status"');
     expect(html).toContain("Long thread · 152K context");
-    expect(html).toContain("A fresh session keeps answers sharp.");
+    expect(html).toContain(`>${hint}<`);
     expect(html).toMatch(/data-handoff-start[^>]*>[\s\S]*Hand off</);
+  });
+
+  it("omits the context size under 1000 tokens", () => {
+    for (const contextUsed of [0, 999]) {
+      const html = bar({ offer: { reason: "long", contextUsed } });
+      expect(html).toContain(">Long thread<");
+      expect(html).not.toContain("0K");
+      expect(html).not.toContain("context");
+    }
+    const atThreshold = bar({ offer: { reason: "long", contextUsed: 1000 } });
+    expect(atThreshold).toContain("Long thread · 1K context");
   });
 
   it("appends the target to the button", () => {
@@ -59,6 +71,7 @@ describe("UsageLimitNotice hand off", () => {
         createElement(UsageLimitNotice, { limit: {}, variant }),
       );
       expect(without).not.toContain("data-handoff-start");
+      expect(without).not.toContain(hint);
       const html = renderToStaticMarkup(
         createElement(UsageLimitNotice, {
           limit: {},
@@ -69,6 +82,7 @@ describe("UsageLimitNotice hand off", () => {
       );
       expect(html).toContain("data-handoff-start");
       expect(html).toContain("Hand off to Pro · cx");
+      expect(html).toContain(`>${hint}<`);
       // Right before the resume controls.
       expect(html.indexOf("Hand off to")).toBeLessThan(html.indexOf("Resume"));
     });
