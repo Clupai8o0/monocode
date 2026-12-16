@@ -7,37 +7,44 @@ const REFUSED_KEY = "monocode.fork.remoteControl.offSessions";
 const OFF: RemoteControlState = { status: "off" };
 const WAITING: RemoteControlState = { status: "waiting" };
 
-let wanted: Set<string> | null = null;
-let refused: Set<string> | null = null;
+const choices = new Map<string, { raw: string | null; ids: Set<string> }>();
 const states = new Map<string, RemoteControlState>();
 const listeners = new Set<() => void>();
 
 function readIds(key: string): Set<string> {
+  // Another window can change either list before we receive a storage event.
+  const cached = choices.get(key);
   try {
-    const raw = JSON.parse(localStorage.getItem(key) ?? "[]");
-    return new Set(
-      Array.isArray(raw)
-        ? raw.filter((id): id is string => typeof id === "string" && !!id)
+    const raw = localStorage.getItem(key);
+    if (cached?.raw === raw) return cached.ids;
+    const value = JSON.parse(raw ?? "[]");
+    const ids = new Set(
+      Array.isArray(value)
+        ? value.filter((id): id is string => typeof id === "string" && !!id)
         : [],
     );
+    choices.set(key, { raw, ids });
+    return ids;
   } catch {
-    return new Set();
+    if (cached) return cached.ids;
+    const ids = new Set<string>();
+    choices.set(key, { raw: null, ids });
+    return ids;
   }
 }
 
-function wantedSet(): Set<string> {
-  wanted ??= readIds(WANTED_KEY);
-  return wanted;
-}
-
-function refusedSet(): Set<string> {
-  refused ??= readIds(REFUSED_KEY);
-  return refused;
-}
-
-function writeIds(key: string, ids: Set<string>): void {
+function updateId(key: string, sessionId: string, include: boolean): void {
+  const ids = readIds(key);
+  if (ids.has(sessionId) === include) return;
+  if (include) {
+    ids.add(sessionId);
+  } else {
+    ids.delete(sessionId);
+  }
   try {
-    localStorage.setItem(key, JSON.stringify([...ids]));
+    const raw = JSON.stringify([...ids]);
+    localStorage.setItem(key, raw);
+    choices.set(key, { raw, ids });
   } catch {
     // Storage blocked: the choice lasts until the app quits.
   }
@@ -50,7 +57,7 @@ function notify(): void {
 }
 
 function isWanted(sessionId: string): boolean {
-  return wantedSet().has(sessionId);
+  return readIds(WANTED_KEY).has(sessionId);
 }
 
 /**
@@ -60,10 +67,10 @@ function isWanted(sessionId: string): boolean {
 export function remoteControlWanted(
   sessionId: string,
 ): boolean | undefined {
-  if (wantedSet().has(sessionId)) {
+  if (isWanted(sessionId)) {
     return true;
   }
-  return refusedSet().has(sessionId) ? false : undefined;
+  return readIds(REFUSED_KEY).has(sessionId) ? false : undefined;
 }
 
 /** Remember that this session should run with Remote Control on, or off. */
@@ -71,12 +78,8 @@ export function setRemoteControlWanted(sessionId: string, on: boolean): void {
   if (remoteControlWanted(sessionId) === on) {
     return;
   }
-  const add = on ? wantedSet() : refusedSet();
-  const drop = on ? refusedSet() : wantedSet();
-  add.add(sessionId);
-  drop.delete(sessionId);
-  writeIds(WANTED_KEY, wantedSet());
-  writeIds(REFUSED_KEY, refusedSet());
+  updateId(WANTED_KEY, sessionId, on);
+  updateId(REFUSED_KEY, sessionId, !on);
   notify();
 }
 
@@ -115,11 +118,9 @@ export function remoteControlUrl(sessionId: string): string | undefined {
 
 /** Drop this session's wish and live state (for example when it is deleted). */
 export function forgetRemoteControl(sessionId: string): void {
-  wantedSet().delete(sessionId);
-  refusedSet().delete(sessionId);
+  updateId(WANTED_KEY, sessionId, false);
+  updateId(REFUSED_KEY, sessionId, false);
   states.delete(sessionId);
-  writeIds(WANTED_KEY, wantedSet());
-  writeIds(REFUSED_KEY, refusedSet());
   notify();
 }
 
@@ -136,8 +137,7 @@ export function useRemoteControl(sessionId: string): RemoteControlState {
 
 /** Test seam. */
 export function __resetRemoteControlStore(): void {
-  wanted = null;
-  refused = null;
+  choices.clear();
   states.clear();
   notify();
 }

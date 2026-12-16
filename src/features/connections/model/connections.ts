@@ -262,11 +262,15 @@ export function useRemoteMachines(enabled = true): {
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 2_000;
     const refresh = () => {
+      clearTimeout(retry);
       void invoke<RemoteMachine[]>("remote_machines")
         .then((value) => {
           if (!disposed) {
-            cachedMachines = Array.isArray(value) ? value : [];
+            if (!Array.isArray(value)) throw new Error("Invalid machine list");
+            cachedMachines = value;
             machinesLoaded = true;
             setState({
               machines: cachedMachines,
@@ -275,15 +279,22 @@ export function useRemoteMachines(enabled = true): {
           }
         })
         .catch(() => {
-          // A temporary connection failure should not blank every remote
-          // panel while a fresh machine list is requested.
-          if (!disposed) setState({ machines: cachedMachines, loaded: true });
+          if (disposed) return;
+          // An unknown list must not look like a confirmed absence of the
+          // local engine: the sidebar would prune its unopened sessions.
+          setState({ machines: cachedMachines, loaded: machinesLoaded });
+          if (!machinesLoaded) {
+            clearTimeout(retry);
+            retry = setTimeout(refresh, delay);
+            delay = Math.min(60_000, delay * 2);
+          }
         });
     };
     refresh();
     window.addEventListener(CHANGE, refresh);
     return () => {
       disposed = true;
+      clearTimeout(retry);
       window.removeEventListener(CHANGE, refresh);
     };
   }, [enabled]);
@@ -392,14 +403,17 @@ export function useRemoteProjectSessions(
     let disposed = false;
     let loading = false;
     let again = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let delay = 2_000;
     const { link, release } = holdMachineLink(machine.id);
-    // The machine's one watch says when the list changed; a failed read is
-    // read again when the link is back online.
+    // The watch may have already advanced past a revision we failed to read.
     const load = async () => {
+      if (disposed) return;
       if (loading) {
         again = true;
         return;
       }
+      clearTimeout(retry);
       loading = true;
       try {
         do {
@@ -410,6 +424,8 @@ export function useRemoteProjectSessions(
             { projectId: remote.projectId },
           );
           if (disposed) return;
+          if (!Array.isArray(next)) throw new Error("Invalid session list");
+          delay = 2_000;
           setSessions(next);
           setLoaded(true);
           try {
@@ -420,8 +436,12 @@ export function useRemoteProjectSessions(
           }
         } while (again && !disposed);
       } catch (reason) {
-        // Keep the cached list while the machine is unreachable.
+        if (disposed) return;
         console.debug("[monocode] remote session list", reason);
+        if (link.state().online) {
+          retry = setTimeout(load, delay);
+          delay = Math.min(60_000, delay * 2);
+        }
       } finally {
         loading = false;
       }
@@ -435,6 +455,7 @@ export function useRemoteProjectSessions(
     void load();
     return () => {
       disposed = true;
+      clearTimeout(retry);
       unlist();
       unstate();
       release();

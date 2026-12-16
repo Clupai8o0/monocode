@@ -7,6 +7,7 @@ import {
 } from "./harnessQuotaSnapshot";
 
 const NOW = 1_000_000;
+const PANOPTIC = "/Users/test/Documents/projects/upwork/panoptic-app";
 const agy: QuotaPool[] = [
   { group: "Gemini", usedPercent: 40, resetsAt: NOW + 10 },
   { group: "Gemini", usedPercent: 77, resetsAt: NOW + 20 },
@@ -67,7 +68,9 @@ describe("slot 11c review fixes", () => {
     const snapshot = parseQuotaSnapshot(JSON.stringify({
       v: 1, savedAt: NOW, until: { codex: NOW + 5_000 }, pools: {}, panopticUntil: {},
     }));
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic-app")).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC)).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic-app")).toBe(NOW + 5_000);
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC + "/../other")).toBe(NOW + 5_000);
     expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBe(NOW + 5_000);
   });
 });
@@ -115,7 +118,7 @@ describe("slot 11c: snapshot hardening", () => {
         panopticUntil: { codex: null }, panopticUntilAt: { codex: old },
       }),
     );
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic/app")).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC)).toBeUndefined();
     expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/other")).toBeNull();
   });
 
@@ -128,6 +131,6 @@ describe("slot 11c: snapshot hardening", () => {
         panopticUntil: { codex: null },
       }),
     );
-    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, "/x/panoptic/app")).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "codex", undefined, NOW, PANOPTIC)).toBeUndefined();
   });
 });

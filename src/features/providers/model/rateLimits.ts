@@ -68,6 +68,13 @@ export function idleRateLimits(
   };
 }
 
+/** Usage can also be unavailable for a signed-in account without metering. */
+export function providerSignedOut(limits: ProviderRateLimits): boolean {
+  return /not signed in|signed out|sign-in expired|not authenticated|authentication required/i.test(
+    limits.error ?? "",
+  );
+}
+
 export function fetchingRateLimits(
   provider: RateLimitProvider,
   previous?: ProviderRateLimits | null,
@@ -77,7 +84,8 @@ export function fetchingRateLimits(
     (previous.session ||
       previous.weekly ||
       previous.monthly ||
-      previous.resetCredits)
+      previous.resetCredits ||
+      providerSignedOut(previous))
   ) {
     return { ...previous, status: "fetching" };
   }

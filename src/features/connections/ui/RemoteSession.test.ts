@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { dropMachineLinks, machineLink } from "../model/machineLink";
+import { dropMachineLinks, holdMachineLink, machineLink } from "../model/machineLink";
 import { invoke } from "@tauri-apps/api/core";
 import {
   SessionPane,
@@ -414,6 +414,27 @@ async function chooseEffort(label: string) {
   await act(async () => option.click());
   await settle();
 }
+
+it("reloads a new tab's descriptor after a failed read on a healthy link", async () => {
+  const { link, release } = holdMachineLink(machine.id);
+  await settle();
+  expect(link.state().online).toBe(true);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let dropped = false;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (!dropped && (input as { method?: string })?.method === "environment.describe") {
+      dropped = true;
+      throw new Error("The host request did not complete");
+    }
+    return original(command, input);
+  });
+  await render();
+  release();
+  expect(dropped).toBe(true);
+  expect(link.state().online).toBe(true);
+  await send("Recovered");
+  expect(commands.map((command) => command.type)).toEqual(["create", "send"]);
+});
 
 it("uses the normal composer with the host branch in its top row", async () => {
   await render();
@@ -1087,6 +1108,35 @@ it.each([false, true])("retries a lost create response without duplicating the f
   expect(transcriptItems("Keep this first message")).toHaveLength(1);
 });
 
+it.each(["create", "first send", "later send"])(
+  "unblocks the composer when the host rejects a retried %s",
+  async (step) => {
+    await render();
+    if (step === "later send") await send("First");
+    const original = vi.mocked(invoke).getMockImplementation()!;
+    let offline = true;
+    let rejected = false;
+    vi.mocked(invoke).mockImplementation(async (command, input) => {
+      const request = input as { method?: string; params?: HostCommand } | undefined;
+      if (offline && command === "remote_request") throw new Error("Machine is unreachable");
+      if (!rejected && request?.method === "commands.dispatch" &&
+          request.params?.type === (step === "create" ? "create" : "send")) {
+        rejected = true;
+        throw new Error("Host rejected request: unavailable");
+      }
+      return original(command, input);
+    });
+    await send("Rejected turn");
+    offline = false;
+    await act(async () => machineLink(machine.id).wake("recovered"));
+    await settle();
+    expect(rejected).toBe(true);
+    expect(container.textContent).toContain("Try again");
+    await send("Replacement");
+    expect(commands.at(-1)).toMatchObject({ type: "send", text: "Replacement" });
+  },
+);
+
 it("sends a message written while the machine is offline exactly once when it is back", async () => {
   const original = vi.mocked(invoke).getMockImplementation()!;
   let offline = false;
@@ -1342,6 +1392,32 @@ it("offers the host's accounts for the chat's provider and sends the chosen one"
   expect(createCommand()).toMatchObject({ harness: "codex", accountId: "work" });
   // Once the chat exists, its account is fixed.
   expect(byLabel("Account:")).toBeNull();
+});
+
+it("keeps the chosen login if the account refresh fails on reconnect", async () => {
+  withHostAccounts();
+  await render();
+  await act(async () => byLabel("Account:")!.click());
+  await act(async () => accountItems()[1].click());
+
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let offline = true;
+  let refreshes = 0;
+  vi.mocked(invoke).mockImplementation(async (command, input) => {
+    if (offline && command === "remote_request") throw new Error("Machine is unreachable");
+    if ((input as { method?: string })?.method === "accounts.list") {
+      refreshes++;
+      throw new Error("Account list unavailable");
+    }
+    return original(command, input);
+  });
+  await act(async () => machineLink(machine.id).wake("lost connection"));
+  offline = false;
+  await act(async () => machineLink(machine.id).wake("recovered"));
+  await settle();
+  expect(refreshes).toBeGreaterThan(0);
+  await send("Keep my choice");
+  expect(createCommand()?.accountId).toBe("work");
 });
 
 it("sends no account when the default login is left chosen", async () => {

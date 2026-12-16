@@ -30,9 +30,10 @@ export type HarnessQuotaSnapshot = {
   panopticUntilAt?: Record<string, number>;
 };
 
-/** True when `cwd` is inside a Panoptic folder; the same rule as autoAccount's panopticFolder. */
+/** Only Panoptic projects directly under the user's Documents/projects/upwork. */
 export function inPanopticFolder(cwd: string | undefined): boolean {
-  return !!cwd && cwd.split(/[\\/]+/).some((part) => /^panoptic($|[-_.])/i.test(part));
+  return !!cwd && !cwd.split("/").includes("..") &&
+    /^\/(?:Users|home)\/[^/]+\/Documents\/projects\/upwork\/panoptic(?:$|[-_./])/i.test(cwd);
 }
 
 /** A snapshot older than this says nothing (the window is gone or asleep). */

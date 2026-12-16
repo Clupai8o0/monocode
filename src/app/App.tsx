@@ -461,6 +461,7 @@ import { listSessionTurns } from "../features/sessions/model/turnHistory";
 import { powerTimer } from "../features/power/model/powerTimers";
 import {
   accountCandidates,
+  accountStartError,
   autoAccountPick,
   cachedAccountPlan,
   harnessQuotaUntil,
@@ -7931,23 +7932,18 @@ function Workspace({
         accountProvider &&
         !current.providerAccountId &&
         !current.blocks.some((block) => block.role === "user" && !block.draft)
-          ? autoAccountPick(accountProvider, "lead")
+          ? autoAccountPick(accountProvider, "lead", [], current.cwd)
           : null;
       const providerAccountId = accountProvider
         ? (current.providerAccountId ??
           autoPick?.id ??
           selectedProviderAccountId(accountProvider, current.cwd))
         : undefined;
-      if (
-        accountProvider &&
-        providerAccountId &&
-        !providerAccountExists(accountProvider, providerAccountId)
-      ) {
-        enqueueHarnessEvent(sessionId, {
-          type: "session.error",
-          message:
-            "This conversation uses a removed provider account. Switch accounts from the usage control to start a new conversation.",
-        });
+      const accountError = accountProvider && providerAccountId
+        ? accountStartError(accountProvider, providerAccountId, current.cwd)
+        : undefined;
+      if (accountError) {
+        enqueueHarnessEvent(sessionId, { type: "session.error", message: accountError });
         flushHarnessEvents();
         return false;
       }
@@ -11058,6 +11054,7 @@ function Workspace({
         session.harness,
         "lead",
         offer.reason === "limit" ? [current] : [],
+        session.cwd,
       );
       if (!pick || sameProviderAccountId(pick.id, current)) return null;
       // Slot 11b: at a limit, an account that is out too is no way out.

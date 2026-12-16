@@ -2552,7 +2552,12 @@ describe("slot 6b: sessions a session starts", () => {
       ),
     ).rejects.toThrow("only for Panoptic projects");
 
-    const panoptic = newSession("codex", "/work/Panoptic/app", "codex:test");
+    source.cwd = "/Users/test/Documents/projects/panoptic-demo";
+    await expect(
+      handleAgentApp(source, "seat-personal", "sessions.start", { prompt: "x", account: "codex-3" }, host),
+    ).rejects.toThrow("only for Panoptic projects");
+
+    const panoptic = newSession("codex", "/Users/test/Documents/projects/upwork/Panoptic/app", "codex:test");
     panoptic.id = "pan";
     const inPanoptic = (await handleAgentApp(
       panoptic,

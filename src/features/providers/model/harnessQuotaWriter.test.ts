@@ -49,6 +49,55 @@ describe("slot 11c: quota writer readings", () => {
     expect(JSON.parse(saved[0]).pools.grok[0].usedPercent).toBe(100);
   });
 
+  it("keeps fresh whole-harness limits and their original ages in a new window", async () => {
+    vi.useFakeTimers();
+    const now = 8_000_000;
+    vi.setSystemTime(now);
+    const { startQuotaSnapshotSync, buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    const old = {
+      v: 1, savedAt: now - 1_000, pools: {},
+      until: { claude: null, codex: now + 60_000, cursor: null },
+      untilAt: { claude: now - 59 * 60_000, codex: now - 30_000 },
+      panopticUntil: { claude: null, codex: null, cursor: now - 1 },
+      panopticUntilAt: { claude: now - 61 * 60_000, codex: now - 50_000 },
+    };
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => JSON.stringify(old));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(JSON.parse(saved[0])).toMatchObject({
+      until: old.until,
+      untilAt: { ...old.untilAt, cursor: old.savedAt },
+      panopticUntilAt: { codex: now - 50_000 },
+    });
+    expect(JSON.parse(saved[0]).panopticUntil).toEqual({ codex: null });
+    expect(buildQuotaSnapshot(now + 61_000).until).toEqual({ cursor: null });
+    stop();
+  });
+
+  it("clears carried exhaustion once a fresh cache shows room", async () => {
+    vi.useFakeTimers();
+    const { startQuotaSnapshotSync, buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    const { idleRateLimits } = await import("./rateLimits");
+    const cache = await import("./rateLimitsCache");
+    const cursor = await import("./cursorUsage");
+    const old = { v: 1, savedAt: Date.now(), pools: {}, until: { codex: null, cursor: null } };
+    const stop = startQuotaSnapshotSync(async () => undefined, async () => JSON.stringify(old));
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(buildQuotaSnapshot().until).toEqual(old.until);
+    cache.setCachedRateLimits("codex", "default", {
+      ...idleRateLimits("codex"), status: "ok", updatedAt: Date.now(),
+      session: { usedPercent: 20, windowMinutes: 300, resetsAt: null },
+    });
+    localStorage.setItem("monocode.smoke.cursorUsage", '{"planUsage":{"autoPercentUsed":20}}');
+    await cursor.loadCursorUsage();
+    expect(buildQuotaSnapshot().until).toEqual({});
+    cache.clearCachedRateLimits();
+    cursor.clearCursorUsageCache();
+    expect(buildQuotaSnapshot().until).toEqual({});
+    stop();
+    localStorage.clear();
+  });
+
   it("does not bring back an old reading after a newer one and a failed fetch", async () => {
     vi.resetModules();
     const usage = await import("./harnessUsage");
