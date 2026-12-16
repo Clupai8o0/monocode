@@ -19,7 +19,7 @@ appId: com.clupai.monocode
 - tapOn:
     id: "new-session-message"
 - inputText: "hello from the phone"
-- hideKeyboard
+# No hideKeyboard: on Android it presses Back, which closes the sheet. The sheet keeps Start above the keyboard.
 - tapOn:
     id: "new-session-start"
 - extendedWaitUntil:

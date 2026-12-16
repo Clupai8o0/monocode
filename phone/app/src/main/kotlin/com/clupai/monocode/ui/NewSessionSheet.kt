@@ -36,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +67,8 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                // The sheet is its own window, so AppRoot's setting doesn't reach it; Maestro needs the ids.
+                .semantics { testTagsAsResourceId = true }
                 .testTag("new-session-sheet")
                 .verticalScroll(rememberScrollState())
                 .imePadding()

@@ -483,6 +483,7 @@ class FakePhoneModel(
             },
             projectId = sessionsScreen.project.id,
             revision = 0,
+            runId = null,
             status = "idle",
             updatedAt = System.currentTimeMillis(),
         )
