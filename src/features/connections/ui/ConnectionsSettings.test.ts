@@ -41,6 +41,15 @@ beforeEach(() => {
     }
     if (command === "remote_ssh_cancel" || command === "remote_ssh_answer")
       return;
+    if (command === "cloud_status")
+      return {
+        hasHetznerToken: false,
+        hasClaudeToken: false,
+        servers: [],
+        unknown: [],
+      };
+    if (command === "cloud_offers") return [];
+    if (command === "remote_ssh_hosts") return [];
     throw new Error(`Unexpected command ${command}`);
   });
   container = document.createElement("div");
