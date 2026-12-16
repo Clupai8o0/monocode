@@ -139,7 +139,7 @@ function ApprovalToastCard({
             className={`text-[12px] leading-relaxed text-content/70 ${
               expanded
                 ? "max-h-60 overflow-y-auto whitespace-pre-wrap break-words"
-                : "line-clamp-3"
+                : "line-clamp-3 [overflow-wrap:anywhere]"
             }`}
           >
             {label}

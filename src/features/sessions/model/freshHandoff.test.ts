@@ -345,6 +345,24 @@ describe("queued follow-ups move with the handoff", () => {
     expect(carriedFollowUps(session).map((r) => r.id)).toEqual(["n"]);
   });
 
+  it("leaves slash commands in the old chat", () => {
+    const session = make({
+      queuedMessages: [row("s", " /operator check"), row("n", "then lint")],
+    });
+    expect(carriedFollowUps(session).map((r) => r.id)).toEqual(["n"]);
+  });
+
+  it("carries rows the limit held, but not a pause the user chose", () => {
+    const held = { ...queued(), queueStatus: "paused" as const };
+    expect(carriedFollowUps(held, "failed").map((r) => r.id)).toEqual([
+      "a",
+      "g",
+    ]);
+    expect(carriedFollowUps(held, "paused")).toEqual([]);
+    const limited = { ...held, usageLimit: { at: 1 } as never };
+    expect(carriedFollowUps(limited).map((r) => r.id)).toEqual(["a", "g"]);
+  });
+
   it("clears the queue when everything moved, and keeps it without a snapshot", () => {
     const before = make({ queuedMessages: [row("a", "go on")] });
     expect(

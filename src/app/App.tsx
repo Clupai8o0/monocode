@@ -9546,11 +9546,18 @@ function Workspace({
       const findSession = () =>
         sessionsRef.current.find((entry) => entry.id === sessionId);
       // The button offers to merge once the turn ends, so wait for it here
-      // and re-read the chat afterwards: the turn may have moved it.
+      // and re-read the chat afterwards: the turn may have moved it. Queued
+      // follow-ups that will run count as part of the work, so a turn that
+      // starts straight after this one is waited for too rather than cut off.
       if (options?.waitForTurn) {
         await waitUntilIdle(() => {
           const entry = findSession();
-          return entry ? Boolean(entry.busy) : undefined;
+          if (!entry) return undefined;
+          return (
+            Boolean(entry.busy) ||
+            (entry.queueStatus === "active" &&
+              Boolean(entry.queuedMessages?.length))
+          );
         });
       }
       const session = findSession();
@@ -11112,7 +11119,11 @@ function Workspace({
         // full context (or fail at a limit) and miss the 3 s budget.
         const brief = buildFreshHandoffBrief({ session: current, offer });
         // The follow-ups that brief carries, to drop from the old queue.
-        const carried = carriedFollowUps(current);
+        const carried = carriedFollowUps(
+          current,
+          // Read only: an existing runtime knows why its queue is held.
+          chatRuntime(sessionId, current)?.snapshot().holdReason,
+        );
         await launchQuickSessionRef.current(
           {
             prompt: brief,
@@ -11127,7 +11138,16 @@ function Workspace({
             ...(current.worktreeCwd ? { worktreeCwd: current.worktreeCwd } : {}),
             // An automatic move opens in the background unless the user is
             // looking at the limited chat; a click always follows it.
-            reveal: !auto || sessionId === activeSessionIdRef.current,
+            // An automatic move only follows the chat on screen: not one in
+            // the background, nor one hidden under Search, Inbox, Notes or
+            // Automations.
+            reveal:
+              !auto ||
+              (sessionId === activeSessionIdRef.current &&
+                !searchViewOpenRef.current &&
+                !inboxViewOpenRef.current &&
+                !notesViewOpenRef.current &&
+                !automationsViewOpenRef.current),
             sessionPatch: {
               title,
               ...(current.worktreeCwd ? {} : { workspaceMode: "current" }),

@@ -7,6 +7,7 @@
  * chat says where the work went. Pure: the app glue creates the session.
  */
 import { buildDeterministicHandoff } from "./handoff";
+import type { HoldReason } from "../runtime/runtimeTypes";
 import type { HandedOffLink, QueuedMessage, Session } from "./session";
 
 /** Context level (tokens) at which a long thread offers Hand off. */
@@ -139,13 +140,22 @@ export function buildFreshHandoffBrief(input: {
 /**
  * Follow-ups still queued in the old chat that move into the fresh session's
  * brief. Left behind they would never send (the chat is at its limit) or
- * would run twice. Nothing moves while the user has the queue paused. These
+ * would run twice. Nothing moves while the user has the queue paused (a hold
+ * the limit itself put on the queue does not count). These
  * stay in the old chat: Mono notifications, a row being sent or edited, rows
  * with attachments (a brief is text only), and plan or orchestrate requests
- * (the brief would run them as plain instructions, skipping their approval).
+ * (the brief would run them as plain instructions, skipping their approval),
+ * and slash commands, which only work typed on their own.
  */
-export function carriedFollowUps(session: Session): QueuedMessage[] {
-  if (session.queueStatus === "paused") return [];
+export function carriedFollowUps(
+  session: Session,
+  holdReason?: HoldReason,
+): QueuedMessage[] {
+  // A limit holds the queue by itself; only a pause the user chose keeps it.
+  const userPaused =
+    session.queueStatus === "paused" &&
+    (holdReason ?? (session.usageLimit ? "failed" : "paused")) === "paused";
+  if (userPaused) return [];
   return (session.queuedMessages ?? []).filter(
     (row) =>
       !row.monoSessionCompletion &&
@@ -155,7 +165,8 @@ export function carriedFollowUps(session: Session): QueuedMessage[] {
       row.attachments.length === 0 &&
       !row.noteCard &&
       !row.handoffCard &&
-      row.text.trim().length > 0,
+      row.text.trim().length > 0 &&
+      !row.text.trimStart().startsWith("/"),
   );
 }
 
