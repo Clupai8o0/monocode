@@ -415,7 +415,7 @@ export function ModelPicker({
         showProviderInModelPicker(id, source.available(id), source.probed()),
     );
     const walls = pickerWalls(shown, {
-      client: continueHost()?.client(project) ?? false,
+      client: continueHost()?.client(project, sessionId) ?? false,
       hidden: shown.filter((id) => isProviderHidden(project, id)),
     });
     // The chat's own harness always stays, even in a project that hides it.
@@ -525,7 +525,13 @@ export function ModelPicker({
   const openRecentMenu = () => {
     const selected = currentRef.current;
     if (!selected) return;
-    const models = recentMenuModels(selected, source);
+    // Recent picks obey the same walls; while a turn runs, the quick menu
+    // has no room for the wait-or-stop prompt, so it keeps to this harness.
+    const models = recentMenuModels(selected, source).filter(
+      (item) =>
+        pickerHarnesses.includes(item.harness) &&
+        (!busy || item.harness === selected.harness),
+    );
     const selectedIndex = models.findIndex((item) => item.id === selected.id);
     setOpen(false);
     setEffortOpen(false);
@@ -672,6 +678,7 @@ export function ModelPicker({
     });
     if (action === "continue" && host && sessionId) {
       if (busy) {
+        if (!openRef.current) return;
         setBusyPick(item);
         return;
       }
@@ -1690,11 +1697,14 @@ function ModelFlyout({
   const source = useModelSource();
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const activeRef = useRef<HTMLButtonElement>(null);
-  const groups =
-    searchingAll && new Set(models.map((item) => item.harness)).size > 1
-      ? harnessGroups(models, outText)
+  // Headings per harness unless every match is from the open tab's harness.
+  const byHarness =
+    searchingAll && models.some((item) => item.harness !== tab);
+  const groups = byHarness
+    ? harnessGroups(models, outText)
     : modelGroups(tab, models);
-  const tabOut = tab !== "favorites" ? outText(tab) : undefined;
+  const tabOut =
+    tab !== "favorites" && !byHarness ? outText(tab) : undefined;
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });

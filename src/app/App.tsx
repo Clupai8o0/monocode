@@ -478,7 +478,11 @@ import {
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
 import { registerContinueHost } from "../features/sessions/model/continueHost";
-import { blockedText } from "../features/orchestration/model/modelRoles";
+import { isProviderHidden } from "../features/sessions/model/projectProviders";
+import {
+  blockedText,
+  CLIENT_HARNESSES,
+} from "../features/orchestration/model/modelRoles";
 import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
@@ -11084,6 +11088,11 @@ function Workspace({
     },
     [freshHandoffAccount],
   );
+  // The model picker's "Continue in <Harness>" waiting on a running turn
+  // (spec continue-in-harness); it wins over an automatic move at a limit.
+  const pendingContinue = useRef(
+    new Map<string, { harness: HarnessId; model: string }>(),
+  );
   const onFreshHandoff = useCallback(
     async (
       sessionId: string,
@@ -11241,7 +11250,11 @@ function Workspace({
   useEffect(() => {
     if (!continueAuto) return;
     for (const session of sessions) {
-      if (!session.usageLimit || autoHandoffTried.current.has(session.id)) {
+      if (
+        !session.usageLimit ||
+        autoHandoffTried.current.has(session.id) ||
+        pendingContinue.current.has(session.id)
+      ) {
         continue;
       }
       const offer = handoffOffer(session, handoffContextMark());
@@ -12447,18 +12460,26 @@ function Workspace({
     return () => window.removeEventListener("keydown", onEscape);
   }, [onStop]);
 
-  // The model picker's "Continue in <Harness>" (spec continue-in-harness).
-  const pendingContinue = useRef(
-    new Map<string, { harness: HarnessId; model: string }>(),
-  );
+  // A picked harness must still be allowed when the work actually moves.
+  const continueAllowed = (cwd: string, harness: HarnessId) =>
+    !isProviderHidden(cwd, harness) &&
+    (CLIENT_HARNESSES.includes(harness) ||
+      (!!operatorPolicyRef.current &&
+        !operatorProject(operatorPolicyRef.current, cwd).client));
   useEffect(
     () =>
       registerContinueHost({
         // No policy loaded yet: treat it as a client project, as at a limit.
-        client: (project) =>
-          !!project &&
-          (!operatorPolicyRef.current ||
-            operatorProject(operatorPolicyRef.current, project).client),
+        client: (project, sessionId) => {
+          const root =
+            sessionsRef.current.find((item) => item.id === sessionId)?.cwd ??
+            project;
+          return (
+            !!root &&
+            (!operatorPolicyRef.current ||
+              operatorProject(operatorPolicyRef.current, root).client)
+          );
+        },
         outText: (harness, project) => {
           const until = harnessQuotaUntil(harness, Date.now(), project);
           return until === undefined
@@ -12482,7 +12503,7 @@ function Workspace({
         },
         continueTo: (sessionId, harness, model, whenBusy) => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
-          if (!s) return;
+          if (!s || !continueAllowed(s.cwd, harness)) return;
           if (s.busy) {
             pendingContinue.current.set(sessionId, { harness, model });
             if (whenBusy === "stop") void onStop(sessionId);
@@ -12498,7 +12519,9 @@ function Workspace({
       const s = sessions.find((item) => item.id === sessionId);
       if (s?.busy) continue;
       pendingContinue.current.delete(sessionId);
-      if (s) void onFreshHandoff(sessionId, false, target);
+      if (s && continueAllowed(s.cwd, target.harness)) {
+        void onFreshHandoff(sessionId, false, target);
+      }
     }
   }, [sessions, onFreshHandoff]);
 

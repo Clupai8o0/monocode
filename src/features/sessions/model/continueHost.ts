@@ -9,8 +9,11 @@ import type { HarnessId } from "./session";
 export type ContinueWhenBusy = "wait" | "stop";
 
 export type ContinueHost = {
-  /** The project is a client project (only Claude and Codex allowed). */
-  client: (project: string | undefined) => boolean;
+  /**
+   * The project is a client project (only Claude and Codex allowed). With a
+   * session id, its project root decides, not a worktree path.
+   */
+  client: (project: string | undefined, sessionId?: string) => boolean;
   /** "out of quota until 14:00" when every account of the harness is out. */
   outText: (harness: HarnessId, project: string | undefined) => string | undefined;
   /** The chat has a sent turn and can hand its work to a fresh session. */
