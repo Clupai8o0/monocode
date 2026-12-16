@@ -80,6 +80,7 @@ mod window_transfer;
 mod windows;
 mod worktree_lifecycle;
 mod worktree_merge;
+mod worktree_seed;
 mod worktrees;
 
 // Phase 1 seam: spawn / kill harness children per MonoCode thread.
