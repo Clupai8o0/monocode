@@ -420,7 +420,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 catalog = catalog,
                 harnesses = NewSessionPicker.harnesses(providers, catalog),
                 // While a start runs, or one got no answer, the pick stays exactly as sent so a retry matches it.
-                pick = if (it.starting || pendingCreate?.first?.third == it.pick) {
+                pick = if (it.starting || (it.pick != null && pendingCreate?.first?.third == it.pick)) {
                     it.pick
                 } else {
                     NewSessionPicker.initial(providers, catalog, last)
@@ -488,6 +488,10 @@ class RealPhoneModel(context: Context) : PhoneModel
                 }
                 if (error is HostError.Unauthorized) {
                     link.value = Link.Unauthorized
+                }
+                if (error is HostError.Remote) {
+                    // A refusal is final: nothing was created, so the next try is a new command.
+                    pendingCreate = null
                 }
                 val providers = host.value?.providers.orEmpty()
                 newSession.update {
