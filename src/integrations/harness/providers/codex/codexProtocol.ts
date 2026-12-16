@@ -568,8 +568,11 @@ function codexTurnMetrics(turn: Record<string, number>): TurnMetrics | null {
   const outputTokens = numberField(turn, "outputTokens");
   const cacheReported =
     "cachedInputTokens" in turn || "cacheWriteInputTokens" in turn;
+  // Codex's input count includes cached reads; report only the uncached part,
+  // as Claude does, so totals do not count cached tokens twice.
+  const uncachedInput = Math.max(0, inputTokens - cacheReadTokens);
   const metrics: TurnMetrics = {
-    ...(inputTokens ? { inputTokens } : {}),
+    ...(uncachedInput ? { inputTokens: uncachedInput } : {}),
     ...(outputTokens ? { outputTokens } : {}),
     ...(cacheReadTokens ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens ? { cacheWriteTokens } : {}),

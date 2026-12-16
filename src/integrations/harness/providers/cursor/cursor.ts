@@ -101,7 +101,9 @@ type Live = {
   subagentTimer?: ReturnType<typeof setTimeout>;
   subagentRefresh?: Promise<void>;
   promptActive: boolean;
-  lastCostUsd: number;
+  /** Cursor reports the session's cumulative cost. Null after session/load
+   * until the first reading, which only sets the baseline (never double count). */
+  lastCostUsd: number | null;
   turnCostUsd?: number;
   turns: Promise<void>;
 };
@@ -280,8 +282,16 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
   const liveRef: { current: Live | null } = { current: null };
   const muteGate = { current: false };
 
+  // Cumulative cost seen while a loaded session replays its history.
+  let replayCostUsd: number | undefined;
   handlers.onNotification = (method, params) => {
-    if (muteGate.current) return;
+    if (muteGate.current) {
+      const update = asRecord(asRecord(params)?.update);
+      if (update && (update.sessionUpdate ?? update.session_update ?? update.type) === "usage_update") {
+        replayCostUsd = usdCostAmount(update.cost) ?? replayCostUsd;
+      }
+      return;
+    }
     const live = liveRef.current;
     if (!live || live.muteUpdates) return;
     handleNotification(live, method, params);
@@ -386,7 +396,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
       subagentGeneration: 0,
       subagentFinalPolls: 0,
       promptActive: false,
-      lastCostUsd: 0,
+      lastCostUsd: didLoad ? (replayCostUsd ?? null) : 0,
       turns: Promise.resolve(),
     };
     liveRef.current = live;
@@ -1662,7 +1672,7 @@ function handleUsageUpdate(
   }
   const amountUsd = usdCostAmount(update.cost);
   if (amountUsd != null) {
-    const delta = Math.max(0, amountUsd - live.lastCostUsd);
+    const delta = live.lastCostUsd == null ? 0 : Math.max(0, amountUsd - live.lastCostUsd);
     live.lastCostUsd = amountUsd;
     if (live.promptActive) {
       live.turnCostUsd = (live.turnCostUsd ?? 0) + delta;

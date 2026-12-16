@@ -669,6 +669,27 @@ describe("headless session ownership", () => {
     expect(persisted.usageTotals!.inputTokens).toBeGreaterThan(0);
   });
 
+  it("sends a queued attachment-only follow-up with a long command id", async () => {
+    const { engine, store, turns, id } = setup();
+    const fileId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    writeAttachmentChunk(store, {
+      id: fileId,
+      offset: 0,
+      size: 5,
+      data: Buffer.from("hello").toString("base64"),
+    });
+    const attachment = { id: fileId, name: "notes.txt", mimeType: "text/plain", kind: "file" as const, size: 5 };
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
+    const longId = "q".repeat(128);
+    engine.command({ type: "send", commandId: longId, sessionId: id, text: "", attachments: [attachment] });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].finish();
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(store.session(id).session.queuedMessages ?? []).toEqual([]);
+    const user = store.session(id).session.blocks.filter((block) => block.role === "user").at(-1);
+    expect(user).toMatchObject({ id: longId, attachments: [{ id: fileId, name: "notes.txt" }] });
+  });
+
   it("queues a follow-up while running and accepts only one approval decision for a run", async () => {
     const { engine, store, turns, provider, id } = setup();
     engine.command({

@@ -93,10 +93,12 @@ export function sessionUsageSummary(
     nonNegativeNumber(totals.cacheReadTokens) +
     nonNegativeNumber(totals.cacheWriteTokens);
   const tokens = `${formatTokens(totalTokens)} tokens`;
-  const cost = totals.costTurns > 0 ? formatCostUsd(totals.costUsd) : null;
+  // Host snapshots saved before costTurns existed only counted priced turns.
+  const costTurns = totals.costTurns ?? totals.turns;
+  const cost = costTurns > 0 ? formatCostUsd(totals.costUsd) : null;
   const costPart = cost
-    ? totals.costTurns < totals.turns
-      ? `${cost} (${totals.costTurns} of ${totals.turns} turns)`
+    ? costTurns < totals.turns
+      ? `${cost} (${costTurns} of ${totals.turns} turns)`
       : `${cost} this session`
     : null;
   const percent = sessionCacheHitPercent(totals);
@@ -120,7 +122,7 @@ export function addTurnToTotals(
   const hasCost = hasFiniteNonNegative(turn.costUsd);
   return {
     turns: (totals?.turns ?? 0) + 1,
-    costTurns: (totals?.costTurns ?? 0) + (hasCost ? 1 : 0),
+    costTurns: (totals?.costTurns ?? totals?.turns ?? 0) + (hasCost ? 1 : 0),
     inputTokens: (totals?.inputTokens ?? 0) + nonNegativeNumber(turn.inputTokens),
     outputTokens:
       (totals?.outputTokens ?? 0) + nonNegativeNumber(turn.outputTokens),

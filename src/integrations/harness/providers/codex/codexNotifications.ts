@@ -543,7 +543,8 @@ function publishCodexText(
 
 function flushCodexTurnUsage(live: Live): void {
   const metrics = takeCodexTurnUsage(live.turnUsage);
-  if (!live.muteUpdates && metrics) {
+  // A stopped turn mutes its transcript, but its tokens were still spent.
+  if (metrics) {
     live.onEvent({ type: "turn.metrics", ...metrics, final: true });
   }
 }

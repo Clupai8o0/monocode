@@ -140,6 +140,12 @@ describe("sessionUsageSummary", () => {
 });
 
 describe("addTurnToTotals", () => {
+  it("treats a host snapshot saved before costTurns as all turns priced", () => {
+    const legacy = { turns: 2, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.04 } as unknown as Parameters<typeof addTurnToTotals>[0];
+    expect(addTurnToTotals(legacy, { inputTokens: 1, costUsd: 0.01 })).toMatchObject({ turns: 3, costTurns: 3 });
+    expect(addTurnToTotals(legacy, { inputTokens: 1 })).toMatchObject({ turns: 3, costTurns: 2 });
+  });
+
   it("starts totals on the first turn and adds after", () => {
     const first = addTurnToTotals(undefined, {
       inputTokens: 10,

@@ -781,6 +781,8 @@ fn sessions_send_wait_keeps_waiting_while_its_own_turn_runs() {
         { "id": "@sent", "role": "user", "text": "ours" }
     ]));
     running["status"] = json!("running");
+    // The send reads the session once more to learn whether it was queued.
+    harness.on("sessions.get", running.clone());
     harness.on("sessions.get", running);
     harness.on("sessions.watch", json!({ "bootId": "b", "listRevision": 1, "changed": [], "timedOut": false }));
     harness.on("sessions.get", turn_session(json!([

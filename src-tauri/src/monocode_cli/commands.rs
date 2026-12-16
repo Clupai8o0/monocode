@@ -834,7 +834,6 @@ fn exec_sessions_send(
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    let was_running = status == "running";
     let command_id = Uuid::new_v4().to_string();
     call_rpc(
         ctx,
@@ -846,6 +845,28 @@ fn exec_sessions_send(
             "text": prompt,
         }),
     )?;
+    // The status read before dispatch can be stale; ask the engine whether
+    // this message is waiting in the queue now.
+    let session_id = session_id.to_string();
+    let session_id = session_id.as_str();
+    let has_id = |after: &Value, key: &str| {
+        after
+            .get("session")
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|m| m.get("id").and_then(Value::as_str) == Some(command_id.as_str()))
+            })
+    };
+    let was_running = match session_get(ctx, session_id, false) {
+        Ok(after) => {
+            has_id(&after, "queuedMessages")
+                || (status == "running" && !has_id(&after, "blocks"))
+        }
+        Err(_) => status == "running",
+    };
     let mut value = if was_running {
         json!({
             "sessionId": session_id,

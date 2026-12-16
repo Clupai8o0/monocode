@@ -1220,9 +1220,14 @@ export class HostEngine {
       this.command(
         {
           type: "send",
-          commandId: `${head.id}:queued-send`,
+          // Bounded and distinct from any id a client could send as-is.
+          commandId: `queued-send:${createHash("sha256").update(head.id).digest("hex")}`,
           sessionId,
           text: head.text,
+          // The stored copies carry a host path; the command takes only the refs.
+          ...(head.attachments?.length
+            ? { attachments: head.attachments.map(({ id, name, mimeType, kind, size }) => ({ id, name, mimeType, kind, size })) }
+            : {}),
           ...(head.intent ? { intent: head.intent } : {}),
         },
         { queuedId: head.id },
