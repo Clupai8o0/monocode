@@ -13,6 +13,7 @@ vi.mock("../model/readyList", () => ({
 }));
 
 import { closeProjectHome, openProjectHome } from "../model/homeOpen";
+import { CREATE_PLAN_PROMPT, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { parsePlan } from "../model/planModel";
 import { usePlan } from "../model/usePlan";
 import { useReadyItems } from "../model/readyList";
@@ -40,6 +41,12 @@ afterEach(() => {
   container.remove();
   vi.unstubAllGlobals();
 });
+
+function buttonByText(text: string): HTMLButtonElement | undefined {
+  return [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === text,
+  );
+}
 
 function renderDialog() {
   act(() => {
@@ -116,13 +123,79 @@ describe("ProjectHomeDialog", () => {
     expect(phase.textContent).not.toContain("Check 1a");
   });
 
-  it("shows empty plan and ready copy", () => {
+  it("shows empty plan and ready copy, with no actions when chats can't open", () => {
     mockedPlan.mockReturnValue({ status: "none" });
     renderDialog();
     const home = document.querySelector("[data-project-home]")!;
     expect(home.textContent).toContain("Ready to start (0)");
     expect(home.textContent).toContain("No plan yet");
-    expect(home.textContent).toContain("sessions.suggest");
+    expect(home.textContent).not.toContain("sessions.suggest");
+    expect(buttonByText("Ask an agent to suggest tasks")).toBeUndefined();
+    expect(buttonByText("Create a plan")).toBeUndefined();
+  });
+
+  it("empty states open a new chat with a starter prompt and close", () => {
+    mockedPlan.mockReturnValue({ status: "none" });
+    const onNewChat = vi.fn();
+    openProjectHome("/p");
+    act(() =>
+      root.render(
+        <ProjectHomeHost onOpenSession={vi.fn()} onNewChat={onNewChat} />,
+      ),
+    );
+    act(() => buttonByText("Ask an agent to suggest tasks")!.click());
+    expect(onNewChat).toHaveBeenCalledWith("/p", SUGGEST_TASKS_PROMPT);
+    expect(SUGGEST_TASKS_PROMPT).toContain("sessions.suggest");
+    expect(document.querySelector("[data-project-home]")).toBeNull();
+
+    openProjectHome("/p");
+    act(() =>
+      root.render(
+        <ProjectHomeHost onOpenSession={vi.fn()} onNewChat={onNewChat} />,
+      ),
+    );
+    act(() => buttonByText("Create a plan")!.click());
+    expect(onNewChat).toHaveBeenLastCalledWith("/p", CREATE_PLAN_PROMPT);
+    expect(CREATE_PLAN_PROMPT).toContain(
+      "| Phase | What | Done when | Status |",
+    );
+  });
+
+  it("offers a roadmap table when the plan file has none", () => {
+    mockedPlan.mockReturnValue({
+      status: "ready",
+      path: "/p/docs/plan.md",
+      plan: null,
+    });
+    const onNewChat = vi.fn();
+    act(() =>
+      root.render(
+        <ProjectHomeDialog
+          project="/p"
+          name="My App"
+          onClose={vi.fn()}
+          onOpenSession={vi.fn()}
+          onNewChat={onNewChat}
+        />,
+      ),
+    );
+    const home = document.querySelector("[data-project-home]")!;
+    expect(home.textContent).toContain("docs/plan.md has no roadmap table yet");
+    act(() => buttonByText("Add a roadmap table")!.click());
+    expect(onNewChat).toHaveBeenCalledWith(CREATE_PLAN_PROMPT);
+  });
+
+  it("puts Ready first and the plan beside it in its own scrolling column", () => {
+    mockedPlan.mockReturnValue({ status: "none" });
+    renderDialog();
+    const home = document.querySelector("[data-project-home]")!;
+    const columns = [...home.children];
+    expect(columns[0]?.hasAttribute("data-project-home-ready")).toBe(true);
+    expect(columns[1]?.hasAttribute("data-project-home-plan")).toBe(true);
+    expect(home.className).toContain("sm:grid-cols-");
+    for (const column of columns) {
+      expect(column.className).toContain("sm:overflow-y-auto");
+    }
   });
 
   it("renders plan phases with status chips", () => {

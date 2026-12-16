@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Modal } from "../../../shared/ui/Modal";
 import { Check, ChevronRight, CircleDashed } from "../../../shared/ui/icons";
+import { CREATE_PLAN_PROMPT, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { PHASE_STATUS_LABEL } from "../model/planModel";
 import { useReadyItems } from "../model/readyList";
 import { usePlan } from "../model/usePlan";
@@ -22,6 +23,8 @@ type Props = {
   onClose: () => void;
   onOpenSession: (sessionId: string) => void;
   onOpenModels?: () => void;
+  /** Opens a new chat in this project with the prompt in its composer. */
+  onNewChat?: (prompt: string) => void;
 };
 
 export function ProjectHomeDialog({
@@ -30,29 +33,52 @@ export function ProjectHomeDialog({
   onClose,
   onOpenSession,
   onOpenModels,
+  onNewChat,
 }: Props) {
   const planState = usePlan(project);
   const readyItems = useReadyItems(project);
   const readyCount = readyItems.filter((item) => !item.startedAt).length;
 
+  const actionClass =
+    "self-start rounded-md bg-content/8 px-2.5 py-1 text-[12px] font-medium text-content/80 transition-colors hover:bg-content/12 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent";
+
+  // Two columns from 640px: Ready to start (what you can act on now) on the
+  // left, the plan beside it. Each column scrolls on its own, so a long plan
+  // never pushes the Ready list out of reach. Narrower, they stack.
   return (
     <Modal title={name} description="Project home" size="lg" onClose={onClose}>
       <div
         data-project-home
-        className="flex max-h-[70vh] flex-col gap-6 overflow-y-auto p-4 font-sans text-[12.5px]"
+        className="flex max-h-[70vh] flex-col gap-6 overflow-y-auto p-4 font-sans text-[12.5px] sm:grid sm:max-h-none sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] sm:items-start sm:gap-8 sm:overflow-visible"
       >
-        <section>
+        <section
+          data-project-home-ready
+          className="flex flex-col sm:max-h-[70vh] sm:overflow-y-auto"
+        >
           <h3 className="text-[13px] font-semibold text-content">
             Ready to start ({readyCount})
           </h3>
-          <div className="mt-3">
+          <div className="mt-3 flex flex-col gap-2.5">
             {readyItems.length === 0 ? (
-              <p className="text-content/55">
-                Nothing waiting. Leads add work here with sessions.suggest.
-              </p>
+              <>
+                <p className="leading-relaxed text-content/55">
+                  Nothing waiting. Lead chats add work here, or an agent can
+                  suggest what to do next.
+                </p>
+                {onNewChat ? (
+                  <button
+                    type="button"
+                    onClick={() => onNewChat(SUGGEST_TASKS_PROMPT)}
+                    className={actionClass}
+                  >
+                    Ask an agent to suggest tasks
+                  </button>
+                ) : null}
+              </>
             ) : (
               <ReadyList
                 items={readyItems}
+                homeProject={project}
                 onOpenSession={(sessionId) => {
                   onOpenSession(sessionId);
                   onClose();
@@ -60,26 +86,35 @@ export function ProjectHomeDialog({
               />
             )}
           </div>
+          {onOpenModels ? (
+            <div className="mt-5">
+              <button
+                type="button"
+                onClick={onOpenModels}
+                className="rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+              >
+                Models for this project…
+              </button>
+            </div>
+          ) : null}
         </section>
 
-        <section>
+        <section
+          data-project-home-plan
+          className="flex flex-col sm:max-h-[70vh] sm:overflow-y-auto"
+        >
           <h3 className="text-[13px] font-semibold text-content">Plan</h3>
           <div className="mt-3">
-            <PlanSection state={planState} project={project} />
+            <PlanSection
+              state={planState}
+              project={project}
+              onCreatePlan={
+                onNewChat ? () => onNewChat(CREATE_PLAN_PROMPT) : undefined
+              }
+              actionClass={actionClass}
+            />
           </div>
         </section>
-
-        {onOpenModels ? (
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={onOpenModels}
-              className="rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
-            >
-              Models for this project…
-            </button>
-          </div>
-        ) : null}
       </div>
     </Modal>
   );
@@ -88,9 +123,13 @@ export function ProjectHomeDialog({
 function PlanSection({
   state,
   project,
+  onCreatePlan,
+  actionClass,
 }: {
   state: ReturnType<typeof usePlan>;
   project: string;
+  onCreatePlan?: () => void;
+  actionClass: string;
 }) {
   if (state.status === "loading") {
     return (
@@ -104,17 +143,28 @@ function PlanSection({
       </div>
     );
   }
-  if (state.status === "none") {
+  if (state.status === "none" || state.plan === null) {
+    const missing = state.status === "none";
     return (
-      <p className="text-content/55">
-        No plan yet. Add a roadmap table to docs/plan.md (Phase | What | Done
-        when | Status).
-      </p>
-    );
-  }
-  if (state.plan === null) {
-    return (
-      <p className="text-content/55">{state.path} has no roadmap table.</p>
+      <div className="flex flex-col gap-2.5">
+        <p className="leading-relaxed text-content/55">
+          {missing ? (
+            "No plan yet. Project home shows the roadmap table in docs/plan.md."
+          ) : (
+            <>
+              <span title={state.path}>
+                {planPathLabel(state.path, project)}
+              </span>{" "}
+              has no roadmap table yet.
+            </>
+          )}
+        </p>
+        {onCreatePlan ? (
+          <button type="button" onClick={onCreatePlan} className={actionClass}>
+            {missing ? "Create a plan" : "Add a roadmap table"}
+          </button>
+        ) : null}
+      </div>
     );
   }
   return (
