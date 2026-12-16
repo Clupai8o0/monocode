@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -97,6 +98,21 @@ fun SessionsScreen(model: PhoneModel, project: HostProject)
                     .weight(1f)
                     .padding(start = 4.dp),
             )
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("new-session")
+                    .clickable(role = Role.Button) { model.openNewSession() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "New",
+                    color = Mono.Accent,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
         }
 
         val currentSessions = sessions
@@ -124,12 +140,26 @@ fun SessionsScreen(model: PhoneModel, project: HostProject)
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "No sessions yet.",
-                        color = Mono.TextMuted,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "No sessions yet.",
+                            color = Mono.TextMuted,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                        )
+                        Text(
+                            text = "Start one",
+                            color = Mono.Accent,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clickable(role = Role.Button) { model.openNewSession() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
                 }
             }
 
