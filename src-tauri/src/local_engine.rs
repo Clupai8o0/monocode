@@ -365,8 +365,9 @@ fn run_watchdog(app: AppHandle) {
                 let observed = status.state;
                 let seen_pid = running.as_ref().map(|record| record.pid);
                 let recheck = app.clone();
-                // Not forced: if a CLI call already started a healthy engine, reuse it.
-                let next = run_lifecycle_if(&app, false, "engine died", move || {
+                // Forced, after the recheck below: a reuse attempt on a dead record
+                // left the engine down in the engine-kill smoke.
+                let next = run_lifecycle_if(&app, true, "engine died", move || {
                     // Under the lock: skip when a manual restart got there first.
                     let host = recheck.state::<LocalEngineHost>();
                     let now = host.current_status().state;
