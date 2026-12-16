@@ -49,6 +49,14 @@ So secrets land on a machine we don't own. Rules I'd apply:
 - Phone button and idle auto-delete after that.
 - Speed check: VM ready to first reply in under 3 minutes.
 
+## Decided (16 Dec 2026)
+
+| Target | Verdict | Detail |
+|---|---|---|
+| Hetzner | Build first: create → connect → delete from Settings | `cloud-machines-spec.md` |
+| Fly.io | Not cheaper when idle (~US$7-9/mo vs Hetzner ~€1-2 with delete + snapshot); faster start and a Sydney region | `cloud-fly-research.md` |
+| Home lab | Free; already works as SSH machines. Settings now offers your `~/.ssh/config` hosts (vivobook, lenovo, pi) as one-click picks | Needs Tailscale on |
+
 ## Open questions
 
 - Delete on idle (cheapest, fresh each time) or power off (keeps installs, still pays for disk)?
