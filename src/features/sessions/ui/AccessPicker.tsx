@@ -7,6 +7,7 @@ import {
 } from "../../../shared/ui/icons";
 import {
   useEffect,
+  useId,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -46,6 +47,7 @@ export function AccessPicker({
   variant = "pill",
 }: Props) {
   const [open, setOpen] = useState(false);
+  const optionId = useId();
   const [active, setActive] = useState(() =>
     Math.max(0, RUNTIME_MODES.indexOf(value)),
   );
@@ -139,6 +141,7 @@ export function AccessPicker({
           onDismiss={(reason) => dismiss(reason === "escape")}
           role="listbox"
           aria-label="Access"
+          aria-activedescendant={`${optionId}-${active}`}
           data-access-picker
           tabIndex={-1}
           onKeyDown={onMenuKey}
@@ -151,8 +154,10 @@ export function AccessPicker({
             return (
               <button
                 key={mode}
+                id={`${optionId}-${index}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={selected}
                 onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setActive(index)}

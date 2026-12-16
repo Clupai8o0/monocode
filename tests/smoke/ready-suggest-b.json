@@ -45,11 +45,17 @@
       "name": "01-survived-restart"
     },
     {
+      "do": "waitFor",
+      "in": "[data-project-home] [data-ready-list]",
+      "text": "Start 3 sessions",
+      "timeout": 5000
+    },
+    {
       "do": "measure",
       "name": "start-picked-to-three-started",
       "action": {
         "do": "click",
-        "text": "Start picked"
+        "selector": "[data-project-home] [data-ready-list] > button:not(:disabled)"
       },
       "selector": "[data-project-home] [data-ready-item][data-started] ~ [data-ready-item][data-started] ~ [data-ready-item][data-started]",
       "timeout": 20000

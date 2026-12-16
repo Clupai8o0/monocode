@@ -17036,7 +17036,7 @@ function Workspace({
               onHeightChange={setReminderNoticesHeight}
             />
           ) : null}
-          <ProjectHomeHost />
+          <ProjectHomeHost onOpenSession={onOpenApprovalSession} />
           {whatsNewVersion ? (
             <WhatsNewDialog
               version={whatsNewVersion}

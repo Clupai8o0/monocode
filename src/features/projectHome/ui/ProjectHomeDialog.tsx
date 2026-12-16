@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Modal } from "../../../shared/ui/Modal";
-import { Check, CircleDashed } from "../../../shared/ui/icons";
+import { Check, ChevronRight, CircleDashed } from "../../../shared/ui/icons";
 import { PHASE_STATUS_LABEL } from "../model/planModel";
 import { useReadyItems } from "../model/readyList";
 import { usePlan } from "../model/usePlan";
@@ -20,6 +20,7 @@ type Props = {
   project: string;
   name: string;
   onClose: () => void;
+  onOpenSession: (sessionId: string) => void;
   onOpenModels?: () => void;
 };
 
@@ -27,32 +28,22 @@ export function ProjectHomeDialog({
   project,
   name,
   onClose,
+  onOpenSession,
   onOpenModels,
 }: Props) {
   const planState = usePlan(project);
   const readyItems = useReadyItems(project);
+  const readyCount = readyItems.filter((item) => !item.startedAt).length;
 
   return (
-    <Modal
-      title={name}
-      description="Project home"
-      size="lg"
-      onClose={onClose}
-    >
+    <Modal title={name} description="Project home" size="lg" onClose={onClose}>
       <div
         data-project-home
         className="flex max-h-[70vh] flex-col gap-6 overflow-y-auto p-4 font-sans text-[12.5px]"
       >
         <section>
-          <h3 className="text-[13px] font-semibold text-content">Plan</h3>
-          <div className="mt-3">
-            <PlanSection state={planState} project={project} />
-          </div>
-        </section>
-
-        <section>
           <h3 className="text-[13px] font-semibold text-content">
-            Ready to start
+            Ready to start ({readyCount})
           </h3>
           <div className="mt-3">
             {readyItems.length === 0 ? (
@@ -60,8 +51,21 @@ export function ProjectHomeDialog({
                 Nothing waiting. Leads add work here with sessions.suggest.
               </p>
             ) : (
-              <ReadyList items={readyItems} />
+              <ReadyList
+                items={readyItems}
+                onOpenSession={(sessionId) => {
+                  onOpenSession(sessionId);
+                  onClose();
+                }}
+              />
             )}
+          </div>
+        </section>
+
+        <section>
+          <h3 className="text-[13px] font-semibold text-content">Plan</h3>
+          <div className="mt-3">
+            <PlanSection state={planState} project={project} />
           </div>
         </section>
 
@@ -110,9 +114,7 @@ function PlanSection({
   }
   if (state.plan === null) {
     return (
-      <p className="text-content/55">
-        {state.path} has no roadmap table.
-      </p>
+      <p className="text-content/55">{state.path} has no roadmap table.</p>
     );
   }
   return (
@@ -129,38 +131,66 @@ function PlanSection({
 
 function PlanPhaseRow({ phase }: { phase: PlanPhase }) {
   const [expanded, setExpanded] = useState(false);
-  const whatClamped = !expanded;
+  const finished = phase.status === "done" || phase.status === "built";
+  const collapsed = finished && !expanded;
+  const toggle = () => setExpanded((value) => !value);
+  const heading = (
+    <>
+      <span
+        className={`font-semibold text-content ${collapsed ? "truncate" : ""}`}
+      >
+        {phase.name}
+      </span>
+      <span
+        className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_CHIP[phase.status]}`}
+      >
+        {PHASE_STATUS_LABEL[phase.status]}
+      </span>
+      {phase.statusNote && !collapsed ? (
+        <span className="text-[11.5px] text-content/50">
+          {phase.statusNote}
+        </span>
+      ) : null}
+    </>
+  );
 
   return (
-    <article
-      data-plan-phase={phase.id}
-      className="flex flex-col gap-1.5"
-    >
-      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-        <span className="font-semibold text-content">{phase.name}</span>
-        <span
-          className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${STATUS_CHIP[phase.status]}`}
-        >
-          {PHASE_STATUS_LABEL[phase.status]}
-        </span>
-        {phase.statusNote ? (
-          <span className="text-[11.5px] text-content/50">
-            {phase.statusNote}
-          </span>
-        ) : null}
-      </div>
-      {phase.what ? (
+    <article data-plan-phase={phase.id} className="flex flex-col gap-1.5">
+      {finished ? (
         <button
           type="button"
-          onClick={() => setExpanded((value) => !value)}
+          onClick={toggle}
+          aria-expanded={expanded}
+          className={`flex items-center gap-x-2 gap-y-1 rounded text-left hover:bg-content/5 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${expanded ? "flex-wrap" : ""}`}
+        >
+          <ChevronRight
+            className={`size-3.5 shrink-0 text-content/55 ${expanded ? "rotate-90" : ""}`}
+            aria-hidden
+          />
+          {heading}
+        </button>
+      ) : (
+        <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          {heading}
+        </div>
+      )}
+      {finished && expanded && phase.what ? (
+        <p className="text-[12px] leading-relaxed text-content/75">
+          {phase.what}
+        </p>
+      ) : null}
+      {!finished && phase.what ? (
+        <button
+          type="button"
+          onClick={toggle}
           className={`text-left text-[12px] leading-relaxed text-content/75 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
-            whatClamped ? "line-clamp-2" : ""
+            expanded ? "" : "line-clamp-2"
           }`}
         >
           {phase.what}
         </button>
       ) : null}
-      {phase.checks.length > 0 ? (
+      {!collapsed && phase.checks.length > 0 ? (
         <ul className="mt-0.5 flex flex-col gap-1 pl-0.5">
           {phase.checks.map((check, index) => (
             <li
