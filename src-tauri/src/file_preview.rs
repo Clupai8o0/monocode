@@ -133,11 +133,10 @@ impl FilePreviews {
             return reply(404, "text/plain", Vec::new());
         };
         let path = root.join(relative);
-        // The prescribed path check assumes files are stable between validation and open.
-        if std::fs::canonicalize(&path).ok().as_ref() != Some(&path) {
+        let Some(file) = open_asset(&path) else {
             return reply(404, "text/plain", Vec::new());
-        }
-        let metadata = match std::fs::metadata(&path) {
+        };
+        let metadata = match file.metadata() {
             Ok(metadata) if metadata.is_file() => metadata,
             _ => return reply(404, "text/plain", Vec::new()),
         };
@@ -145,8 +144,7 @@ impl FilePreviews {
             return reply(413, "text/plain", Vec::new());
         }
         let mut body = Vec::new();
-        let read = std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut body));
+        let read = file.take(MAX_BYTES as u64 + 1).read_to_end(&mut body);
         if read.is_err() {
             return reply(404, "text/plain", Vec::new());
         }
@@ -155,6 +153,61 @@ impl FilePreviews {
         }
         reply(200, mime, body)
     }
+}
+
+// Walk the canonical absolute path one component at a time, pinning each
+// directory. A swapped parent or leaf cannot redirect the next open.
+#[cfg(unix)]
+fn open_asset(path: &Path) -> Option<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let mut parts = path.components().peekable();
+    if parts.next()? != Component::RootDir {
+        return None;
+    }
+    let mut file = std::fs::File::open("/").ok()?;
+    while let Some(part) = parts.next() {
+        let Component::Normal(name) = part else {
+            return None;
+        };
+        let name = std::ffi::CString::new(name.as_bytes()).ok()?;
+        let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        if parts.peek().is_some() {
+            flags |= libc::O_DIRECTORY;
+        }
+        // SAFETY: file and name live through openat. A successful call
+        // returns a new descriptor whose ownership passes to File once.
+        let fd = unsafe { libc::openat(file.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return None;
+        }
+        file = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    Some(file)
+}
+
+#[cfg(windows)]
+fn open_asset(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFinalPathNameByHandleW, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    // Check the opened handle, including junctions in ancestor directories.
+    let expected: Vec<_> = path.as_os_str().encode_wide().collect();
+    let mut actual = vec![0; expected.len() + 1];
+    // SAFETY: the handle stays open and the buffer has the supplied capacity.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(file.as_raw_handle(), actual.as_mut_ptr(), actual.len() as u32, 0)
+    } as usize;
+    (len == expected.len() && actual[..len] == expected).then_some(file)
 }
 
 #[tauri::command]
@@ -483,6 +536,27 @@ mod tests {
             assert_eq!(response.status(), 404, "{relative}");
             assert_headers(&response);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opened_asset_cannot_be_redirected_by_swapping_a_parent_or_leaf() {
+        use std::os::unix::fs::symlink;
+        let fixture = Fixture::new();
+        let outside = Fixture::new();
+        fixture.write("pages/style.css", b"inside");
+        outside.write("style.css", b"outside");
+        let path = fixture.0.join("pages/style.css");
+        let mut opened = open_asset(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(outside.0.join("style.css"), &path).unwrap();
+        assert!(open_asset(&path).is_none());
+        fs::rename(fixture.0.join("pages"), fixture.0.join("old")).unwrap();
+        symlink(&outside.0, fixture.0.join("pages")).unwrap();
+        assert!(open_asset(&path).is_none());
+        let mut body = Vec::new();
+        opened.read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"inside");
     }
 
     #[cfg(unix)]

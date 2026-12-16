@@ -177,6 +177,10 @@ impl EngineOps for FakeEngineOps {
         self.alive_pids.lock().unwrap().contains(&pid)
     }
 
+    fn is_engine_pid(&self, pid: u32, _data_dir: &Path) -> bool {
+        pid == 4242 && self.is_pid_alive(pid)
+    }
+
     fn free_loopback_port(&self) -> Result<u16, String> {
         let mut p = self.next_port.lock().unwrap();
         let out = *p;
@@ -200,6 +204,30 @@ impl EngineOps for FakeEngineOps {
             DescribeCheck::Unauthorized(401)
         }
     }
+}
+
+#[test]
+fn engine_drops_the_launchers_provider_accounts() {
+    let mut cmd = std::process::Command::new("node");
+    cmd.env("CODEX_HOME", "/client").env("CLAUDE_CONFIG_DIR", "/other");
+    super::ops::apply_engine_env(&mut cmd, None);
+    for name in [
+        "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
+        "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
+    ] {
+        assert!(cmd.get_envs().any(|(key, value)| key == name && value.is_none()), "{name}");
+    }
+}
+
+#[test]
+fn engine_forwards_the_same_login_shell_key_as_foreground_opencode() {
+    let mut cmd = std::process::Command::new("node");
+    let resolved = crate::harness::resolve_openrouter_key(None, || Some("fixture".into()));
+    super::ops::apply_engine_env(&mut cmd, resolved);
+    assert!(cmd.get_envs().any(|(key, value)| {
+        key == "OPENROUTER_API_KEY" && value == Some(std::ffi::OsStr::new("fixture"))
+    }));
 }
 
 #[test]
@@ -323,7 +351,11 @@ fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
     let store_lock = Mutex::new(());
     let ops = FakeEngineOps::new("v24.15.0", 5100);
 
-    let first = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
+    let mut owner = None;
+    let first = boot_or_reuse(&ops, &paths, &store_lock, None, false, |node| {
+        owner = super::OwnedEngine::started(node, &paths.data_dir);
+    }).unwrap();
+    assert!(owner.is_some());
     assert_eq!(first.port, 5100);
     assert!(!first.reused);
     assert_eq!(
@@ -344,7 +376,12 @@ fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
     }
 
     // Second launch with live pid and same script hash reuses without stop/start/pair.
-    let second = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
+    let mut borrower = None;
+    let second = boot_or_reuse(&ops, &paths, &store_lock, None, false, |node| {
+        borrower = super::OwnedEngine::started(node, &paths.data_dir);
+    }).unwrap();
+    super::stop_owned(&ops, borrower, &paths.data_dir, Ok(paths.script_path.clone())).unwrap();
+    assert!(ops.stray_stops.lock().unwrap().is_empty());
     assert_eq!(second.port, 5100);
     assert!(second.reused);
     assert_eq!(
@@ -354,9 +391,37 @@ fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
 
     // Revoke token -> next check receives 401 and pairs again once.
     ops.accepted_tokens.lock().unwrap().clear();
-    let third = boot_or_reuse(&ops, &paths, &store_lock, None, false).unwrap();
+    let third = boot_or_reuse(&ops, &paths, &store_lock, None, false, |_| unreachable!()).unwrap();
     assert!(third.reused);
     assert_eq!(ops.issued_tokens.lock().unwrap().len(), 2);
+    super::stop_owned(&ops, owner, &paths.data_dir, Ok(paths.script_path.clone())).unwrap();
+    assert_eq!(ops.recorded_commands().last().unwrap(), "stop");
+}
+
+#[test]
+fn exit_does_not_stop_an_engine_that_replaced_ours() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let record = running_path(&fixture.root);
+    std::fs::write(&record, r#"{"pid":42,"port":5100,"generation":1}"#).unwrap();
+    let owned = super::OwnedEngine::started(&ops.node_path, &fixture.root);
+    std::fs::write(&record, r#"{"pid":42,"port":5100,"generation":2}"#).unwrap();
+    super::stop_owned(&ops, owned, &fixture.root, Ok("host".into())).unwrap();
+    assert!(ops.recorded_commands().is_empty());
+    assert!(ops.stray_stops.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_reused_pid_cannot_block_recovery_or_receive_a_stop_request() {
+    let fixture = TempFixture::new();
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    ops.alive_pids.lock().unwrap().insert(1234);
+    let record = running_path(&fixture.root);
+    std::fs::write(&record, r#"{"pid":1234,"port":5100}"#).unwrap();
+    stop_engine(&ops, &ops.node_path, Path::new("host"), &fixture.root, "update", EXIT_STOP_TIMEOUT).unwrap();
+    assert!(!record.exists());
+    assert!(ops.recorded_commands().is_empty());
+    assert!(ops.is_pid_alive(1234));
 }
 
 #[test]
@@ -366,7 +431,7 @@ fn failed_start_stops_an_engine_that_comes_up_late() {
     let store_lock = Mutex::new(());
     let ops = FakeEngineOps::new("v24.15.0", 5100);
     *ops.fail_start.lock().unwrap() = true;
-    assert!(boot_or_reuse(&ops, &paths, &store_lock, None, false).is_err());
+    assert!(boot_or_reuse(&ops, &paths, &store_lock, None, false, |_| unreachable!()).is_err());
     assert_eq!(
         *ops.stray_stops.lock().unwrap(),
         vec![paths.data_dir.clone()]
@@ -556,7 +621,7 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
         data_dir: paths.data_dir.clone(),
     };
 
-    let outcome = boot_or_reuse(&ops, &paths, &store_lock, env_node.as_deref(), false).unwrap();
+    let outcome = boot_or_reuse(&ops, &paths, &store_lock, env_node.as_deref(), false, |_| {}).unwrap();
     assert!(!outcome.reused);
     assert!(outcome.port > 0);
 
@@ -575,7 +640,7 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
         Some(cred.environment_id.as_str())
     );
 
-    let reused = boot_or_reuse(&ops, &paths, &store_lock, env_node.as_deref(), false).unwrap();
+    let reused = boot_or_reuse(&ops, &paths, &store_lock, env_node.as_deref(), false, |_| {}).unwrap();
     assert!(reused.reused);
     assert_eq!(reused.port, outcome.port);
 
@@ -592,7 +657,7 @@ fn real_host_engine_starts_pairs_describes_and_stops() {
 
     stop_engine(
         &ops,
-        &outcome.node_path,
+        guard.node.as_ref().unwrap(),
         &paths.script_path,
         &paths.data_dir,
         "stopped",
@@ -611,6 +676,7 @@ fn exit_fallback_signals_only_the_host_bundle() {
     use std::process::Command;
     let mut other = Command::new("/bin/sleep").arg("30").spawn().unwrap();
     assert!(!super::ops::terminate_host_pid(other.id()));
+    assert!(!super::ops::signal_if_host(other.id(), "/bin/sleep 30"));
     assert!(other.try_wait().unwrap().is_none());
     let _ = other.kill();
     let _ = other.wait();
@@ -621,7 +687,16 @@ fn exit_fallback_signals_only_the_host_bundle() {
     std::fs::write(&script, "sleep 5\nsleep 5\n").unwrap();
     let mut host = Command::new("/bin/sh").arg(&script).spawn().unwrap();
     std::thread::sleep(std::time::Duration::from_millis(100));
-    assert!(super::ops::terminate_host_pid(host.id()));
+    if Command::new("/bin/ps").args(["-p", &host.id().to_string()]).output()
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        // Sandboxed tests cannot inspect processes. Verify the fail-closed
+        // path, then exercise the signal guard with our own child's argv.
+        assert!(!super::ops::terminate_host_pid(host.id()));
+        assert!(super::ops::signal_if_host(host.id(), &format!("/bin/sh {}", script.display())));
+    } else {
+        assert!(super::ops::terminate_host_pid(host.id()));
+    }
     let status = host.wait().unwrap();
     assert!(!status.success());
     let _ = std::fs::remove_dir_all(&dir);

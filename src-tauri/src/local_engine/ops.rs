@@ -34,6 +34,7 @@ pub(super) trait EngineOps: Send + Sync {
         timeout: Duration,
     ) -> Result<CommandOutput, String>;
     fn is_pid_alive(&self, pid: u32) -> bool;
+    fn is_engine_pid(&self, pid: u32, data_dir: &Path) -> bool;
     fn free_loopback_port(&self) -> Result<u16, String>;
     fn check_describe(&self, port: u16, token: &str) -> DescribeCheck;
     /// SIGTERMs every host `serve` still running for `data_dir`, including
@@ -43,6 +44,27 @@ pub(super) trait EngineOps: Send + Sync {
 }
 
 pub(super) struct SystemEngineOps;
+
+// The detached host serves future sessions from other projects. Only the
+// host's per-session account selection may opt a child into another login.
+pub(super) fn apply_engine_env(cmd: &mut Command, openrouter_key: Option<String>) {
+    for name in [
+        "CODEX_HOME",
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ] {
+        cmd.env_remove(name);
+    }
+    if let Some(key) = openrouter_key {
+        cmd.env("OPENROUTER_API_KEY", key);
+    }
+}
 
 impl EngineOps for SystemEngineOps {
     fn resolve_node(&self, env_override: Option<&str>) -> Result<PathBuf, String> {
@@ -75,6 +97,12 @@ impl EngineOps for SystemEngineOps {
     ) -> Result<CommandOutput, String> {
         let mut cmd = Command::new(node);
         crate::harness::apply_gui_env(&mut cmd);
+        let openrouter_key = if args.get(1).is_some_and(|action| action == "start") {
+            crate::harness::openrouter_api_key()
+        } else {
+            None
+        };
+        apply_engine_env(&mut cmd, openrouter_key);
         // Smoke mode only exists in debug builds; a release build ignores it.
         if cfg!(debug_assertions) && std::env::var_os("MONOCODE_SMOKE").is_some() {
             if let Some(path) = smoke_engine_path(
@@ -131,6 +159,24 @@ impl EngineOps for SystemEngineOps {
 
     fn is_pid_alive(&self, pid: u32) -> bool {
         system_pid_alive(pid)
+    }
+
+    fn is_engine_pid(&self, pid: u32, data_dir: &Path) -> bool {
+        if !self.is_pid_alive(pid) {
+            return false;
+        }
+        #[cfg(unix)]
+        if let Ok(output) = Command::new("/bin/ps")
+            .args(["-ww", "-o", "pid=,command=", "-p", &pid.to_string()])
+            .output()
+        {
+            let listing = String::from_utf8_lossy(&output.stdout);
+            if output.status.success() && !listing.trim().is_empty() {
+                return host_command_pids_in(&listing, data_dir, "serve").contains(&pid);
+            }
+        }
+        // A failed inspection is not evidence that a live host is stale.
+        true
     }
 
     fn free_loopback_port(&self) -> Result<u16, String> {
@@ -309,15 +355,20 @@ pub(super) fn terminate_host_pid(pid: u32) -> bool {
         else {
             return false;
         };
-        if !String::from_utf8_lossy(&output.stdout).contains("monocode-host") {
-            return false;
-        }
-        unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
+        output.status.success() && signal_if_host(pid, &String::from_utf8_lossy(&output.stdout))
     }
     #[cfg(not(unix))]
     {
         let _ = pid;
         false
     }
+}
+
+#[cfg(unix)]
+pub(super) fn signal_if_host(pid: u32, command: &str) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 || !command.contains("monocode-host") {
+        return false;
+    }
+    unsafe { libc::kill(pid as i32, libc::SIGTERM) == 0 }
 }
 

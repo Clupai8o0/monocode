@@ -1,7 +1,7 @@
 //! Supervises the headless Node host engine on this machine as a persistent
 //! background daemon ("This Mac · background"). Window reloads and closes keep
-//! it alive; only app exit stops it.
-use std::path::PathBuf;
+//! it alive; only the instance that started it stops it on exit.
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
 use std::thread;
@@ -14,8 +14,8 @@ use crate::remote::{self, RemoteConnections, StoredMachine};
 use boot::{boot_or_reuse, pair_once, stop_engine, EnginePaths};
 use ops::{EngineOps, SystemEngineOps};
 use state::{
-    app_engine_path, is_disabled_by_env, read_json, resolve_host_script, running_path,
-    upsert_local_engine_machine, AppEngineRecord, HostRunning,
+    is_disabled_by_env, read_json, resolve_host_script, running_path, sha256_file,
+    upsert_local_engine_machine, HostRunning,
 };
 
 mod boot;
@@ -38,9 +38,7 @@ const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
-/// App exit waits this long in all: a start in flight finishes first (it
-/// stops what it started once it sees the exit), then the stop command runs
-/// with its own bound. Past it, the recorded engine pid is sent SIGTERM.
+/// Bound the wait for a start in flight and the stop command together.
 const EXIT_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,15 +169,35 @@ pub struct LocalEngineHost {
     shutting_down: AtomicBool,
     lifecycle_lock: Mutex<()>,
     status: Mutex<LocalEngineStatus>,
-    last_node: Mutex<Option<PathBuf>>,
+    owned: Mutex<Option<OwnedEngine>>,
+}
+
+struct OwnedEngine {
+    node: PathBuf,
+    // Each start writes a fresh running.json, even if pid and port recur.
+    generation: String,
+}
+
+impl OwnedEngine {
+    fn started(node: &Path, dir: &Path) -> Option<Self> {
+        Some(Self {
+            node: node.to_owned(),
+            generation: sha256_file(&running_path(dir)).ok()?,
+        })
+    }
+
+    fn current(&self, dir: &Path) -> bool {
+        sha256_file(&running_path(dir)).ok().as_ref() == Some(&self.generation)
+    }
 }
 
 impl LocalEngineHost {
     pub fn from_env() -> Self {
         let env_val = std::env::var("MONOCODE_LOCAL_ENGINE").ok();
-        let disabled = is_disabled_by_env(env_val.as_deref());
+        let disabled =
+            !cfg!(any(target_os = "macos", debug_assertions)) || is_disabled_by_env(env_val.as_deref());
         let (initial, reason) = if disabled {
-            (LocalEngineStatus::off(), "MONOCODE_LOCAL_ENGINE=0")
+            (LocalEngineStatus::off(), "background engine disabled")
         } else {
             (LocalEngineStatus::starting(), "app startup")
         };
@@ -189,7 +207,7 @@ impl LocalEngineHost {
             shutting_down: AtomicBool::new(false),
             lifecycle_lock: Mutex::new(()),
             status: Mutex::new(initial),
-            last_node: Mutex::new(None),
+            owned: Mutex::new(None),
         }
     }
 
@@ -340,22 +358,17 @@ fn run_lifecycle_if(
         &remote.store,
         env_node.as_deref(),
         force_restart,
+        |node| {
+            *host.owned.lock().unwrap_or_else(|e| e.into_inner()) =
+                OwnedEngine::started(node, &paths.data_dir);
+        },
     );
     drop(boot);
     match booted {
         Ok(outcome) => {
-            *host.last_node.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(outcome.node_path.clone());
             if host.shutting_down.load(Ordering::SeqCst) {
-                let _ = stop_engine(
-                    &ops,
-                    &outcome.node_path,
-                    &paths.script_path,
-                    &paths.data_dir,
-                    "stopped",
-                    EXIT_STOP_TIMEOUT,
-                );
-                host.set_status(LocalEngineStatus::off(), "stopped during app exit");
+                // The exit worker waits for this lifecycle lock.
+                host.set_status(LocalEngineStatus::off(), "app exit during startup");
             } else {
                 let reason = if outcome.reused {
                     format!("{trigger}: reused running engine")
@@ -555,21 +568,9 @@ pub fn shutdown(app: &AppHandle) {
         return;
     };
     let data_dir = app_data.join("engine");
-    if !running_path(&data_dir).exists()
-        && !matches!(
-            host.current_status().state,
-            EngineState::Starting | EngineState::Running
-        )
-    {
-        SystemEngineOps.stop_strays(&data_dir);
-        host.set_status(LocalEngineStatus::off(), "app exit (already stopped)");
-        return;
-    }
     let resource_dir = app.path().resource_dir().ok();
     let script_path = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
-    let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let handle = app.clone();
-    let stop_dir = data_dir.clone();
     let (tx, rx) = mpsc::channel();
     let _ = thread::Builder::new()
         .name("local-engine-stop".into())
@@ -578,64 +579,42 @@ pub fn shutdown(app: &AppHandle) {
             // Wait out a start in flight, so the engine it launches is
             // stopped too instead of outliving the app.
             let _guard = host.lock_lifecycle();
-            let cached_node = host
-                .last_node
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .or_else(|| {
-                    read_json::<AppEngineRecord>(&app_engine_path(&stop_dir))
-                        .map(|record| PathBuf::from(record.node_path))
-                        .filter(|path| path.is_file())
-                });
-            let ops = SystemEngineOps;
-            let result = script_path.and_then(|script| {
-                match cached_node {
-                    Some(node) => Ok(node),
-                    None => ops.resolve_node(env_node.as_deref()),
-                }
-                .and_then(|node| {
-                    stop_engine(
-                        &ops,
-                        &node,
-                        &script,
-                        &stop_dir,
-                        "stopped",
-                        EXIT_STOP_TIMEOUT,
-                    )
-                })
-            });
+            let owned = host.owned.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let result = stop_owned(&SystemEngineOps, owned, &data_dir, script_path);
             let _ = tx.send(result);
         });
-    let outcome = rx.recv_timeout(EXIT_WAIT);
-    // Whatever stop reported, nothing for this data dir outlives the app:
-    // the recorded engine, or one whose start gave up before recording it.
-    if !matches!(outcome, Ok(Ok(()))) {
-        terminate_recorded_engine(&data_dir);
-    }
-    SystemEngineOps.stop_strays(&data_dir);
-    match outcome {
+    match rx.recv_timeout(EXIT_WAIT) {
         Ok(Ok(())) => host.set_status(LocalEngineStatus::off(), "app exit"),
         Ok(Err(err)) => host.set_status(
             LocalEngineStatus::off(),
-            &format!("app exit (stop reported: {err}; sent SIGTERM)"),
+            &format!("app exit (stop reported: {err})"),
         ),
-        Err(_) => host.set_status(
-            LocalEngineStatus::off(),
-            "app exit (stop timed out; sent SIGTERM)",
-        ),
+        Err(_) => host.set_status(LocalEngineStatus::off(), "app exit (stop timed out)"),
     }
 }
 
-/// Last resort at exit: SIGTERM the pid in running.json, only while it is
-/// alive and still runs the host bundle (a reused pid is left alone).
-fn terminate_recorded_engine(data_dir: &std::path::Path) {
-    let Some(running) = read_json::<HostRunning>(&running_path(data_dir)) else {
-        return;
+fn stop_owned(
+    ops: &dyn EngineOps,
+    owned: Option<OwnedEngine>,
+    dir: &Path,
+    script: Result<PathBuf, String>,
+) -> Result<(), String> {
+    let Some(owned) = owned else {
+        return Ok(());
     };
-    if running.pid > 0 && SystemEngineOps.is_pid_alive(running.pid) {
-        ops::terminate_host_pid(running.pid);
+    // A CLI or another window may have replaced our engine. Keep the boot
+    // lock through the fallback too, so it cannot sweep a replacement.
+    let _boot = crate::file_lock::FileLock::require(&dir.join("boot.lock"), EXIT_STOP_TIMEOUT)?;
+    if !owned.current(dir) {
+        return Ok(());
     }
+    let result = script.and_then(|script| {
+        stop_engine(ops, &owned.node, &script, dir, "stopped", EXIT_STOP_TIMEOUT)
+    });
+    if result.is_err() && owned.current(dir) {
+        ops.stop_strays(dir);
+    }
+    result
 }
 
 /// Start or reuse the background engine for the headless CLI (no AppHandle).
@@ -659,7 +638,9 @@ pub(crate) fn boot_for_cli(app_data: &std::path::Path, quiet: bool) -> Result<u1
     // Two cold CLI calls (or a CLI call and the app) must not both boot: the
     // second would stop the engine the first just started.
     let _boot = BootLock::acquire(&paths.data_dir)?;
-    let outcome = boot_or_reuse(&SystemEngineOps, &paths, &store, env_node.as_deref(), false)?;
+    let outcome = boot_or_reuse(
+        &SystemEngineOps, &paths, &store, env_node.as_deref(), false, |_| {},
+    )?;
     Ok(outcome.port)
 }
 

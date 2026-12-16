@@ -2,13 +2,13 @@
 //!
 //! Unix uses `flock`. Windows opens the lock file with no sharing, so a second
 //! open fails with a sharing violation until the holder drops it; we retry.
-//! If the lock file cannot be opened at all the caller goes ahead unlocked.
+//! If locking is unavailable, `acquire` is best-effort and `require` fails closed.
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub(crate) struct FileLock(#[allow(dead_code)] Option<File>);
+pub(crate) struct FileLock(Option<File>);
 
 impl FileLock {
     /// Errors only when another process kept the lock past the wait limit;
@@ -16,6 +16,16 @@ impl FileLock {
     pub(crate) fn acquire(path: &Path) -> Result<FileLock, String>
     {
         Self::acquire_within(path, WAIT_LIMIT)
+    }
+
+    /// Security-sensitive updates must never proceed without the lock.
+    pub(crate) fn require(path: &Path, limit: Duration) -> Result<FileLock, String>
+    {
+        let lock = Self::acquire_within(path, limit)?;
+        if lock.0.is_none() {
+            return Err(format!("Could not lock {}", path.display()));
+        }
+        Ok(lock)
     }
 
     pub(crate) fn acquire_within(path: &Path, limit: Duration) -> Result<FileLock, String>

@@ -42,7 +42,6 @@ pub(super) struct EnginePaths {
 
 pub(super) struct BootOutcome {
     pub port: u16,
-    pub node_path: PathBuf,
     pub reused: bool,
 }
 
@@ -167,6 +166,18 @@ pub(super) fn stop_engine(
     reason: &str,
     timeout: Duration,
 ) -> Result<(), String> {
+    // Under the boot lock, discard a stale record before the stop CLI can
+    // contact the old port or mistake an unrelated live PID for the host.
+    let path = running_path(data_dir);
+    if let Some(record) = read_json::<HostRunning>(&path) {
+        if !ops.is_engine_pid(record.pid, data_dir) {
+            return match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(format!("Could not clear stale running.json: {e}")),
+            };
+        }
+    }
     let args = vec![
         script.to_string_lossy().into_owned(),
         "stop".into(),
@@ -182,8 +193,8 @@ pub(super) fn stop_engine(
     {
         return Ok(());
     }
-    let still_alive = read_json::<HostRunning>(&running_path(data_dir))
-        .is_some_and(|running| running.pid > 0 && ops.is_pid_alive(running.pid));
+    let still_alive = read_json::<HostRunning>(&path)
+        .is_some_and(|running| ops.is_engine_pid(running.pid, data_dir));
     if !still_alive {
         engine_log!(
             "[local-engine] stop --reason {reason} reported '{}', old pid gone; clearing stale running.json",
@@ -204,6 +215,7 @@ pub(super) fn boot_or_reuse(
     remote_store_lock: &Mutex<()>,
     env_node: Option<&str>,
     force_restart: bool,
+    on_started: impl FnOnce(&Path),
 ) -> Result<BootOutcome, String> {
     let bundle_hash = sha256_file(&paths.script_path)?;
     let node_path = ops.resolve_node(env_node)?;
@@ -224,7 +236,9 @@ pub(super) fn boot_or_reuse(
     ensure_private_dir(&paths.data_dir)?;
 
     if !force_restart {
-        match decide_reuse(&paths.data_dir, &bundle_hash, |pid| ops.is_pid_alive(pid)) {
+        match decide_reuse(&paths.data_dir, &bundle_hash, |pid| {
+            ops.is_engine_pid(pid, &paths.data_dir)
+        }) {
             ReuseDecision::Reuse { pid, port } => {
                 match ensure_paired_and_verified(
                     ops,
@@ -243,7 +257,6 @@ pub(super) fn boot_or_reuse(
                         )?;
                         return Ok(BootOutcome {
                             port,
-                            node_path,
                             reused: true,
                         });
                     }
@@ -285,7 +298,7 @@ pub(super) fn boot_or_reuse(
     // A start that fails or times out may still leave its detached engine
     // coming up; stop it now rather than let it run unrecorded.
     match ops.run_node(&node_path, &start_args, CLI_TIMEOUT) {
-        Ok(out) if out.success => {}
+        Ok(out) if out.success => on_started(&node_path),
         Ok(out) => {
             ops.stop_strays(&paths.data_dir);
             return Err(format!(
@@ -320,7 +333,6 @@ pub(super) fn boot_or_reuse(
     )?;
     Ok(BootOutcome {
         port,
-        node_path,
         reused: false,
     })
 }

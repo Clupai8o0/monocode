@@ -3,7 +3,7 @@ use regex::Regex;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -28,6 +28,9 @@ pub struct MonoContributions {
 struct CachedScan {
     contributions: Vec<Contribution>,
     verified: HashSet<String>,
+    // Keep ancestry even for superseded hashes after a worktree is removed.
+    #[serde(default)]
+    parents: Option<HashMap<String, String>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -188,7 +191,8 @@ fn collect(store: &mut Connection, cache: &mut Connection, ids: &[String], since
             .optional()
             .map_err(|e| e.to_string())?;
         let cached = previous.as_ref().and_then(|(_, text)| serde_json::from_str::<CachedScan>(text).ok());
-        let unchanged = previous.as_ref().is_some_and(|(at, _)| *at == session.updated_at) && cached.is_some();
+        let unchanged = previous.as_ref().is_some_and(|(at, _)| *at == session.updated_at)
+            && cached.as_ref().is_some_and(|scan| scan.parents.is_some());
         let blocks = if unchanged { Vec::new() } else { load_blocks(&tx, id)? };
         tx.commit().map_err(|e| e.to_string())?;
         let items = if unchanged {
@@ -363,8 +367,9 @@ fn item(session: &Session, kind: &str, reference: String, at: u64) -> Contributi
 }
 
 fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedScan {
-    let mut items: Vec<(Contribution, Option<(PathBuf, String)>)> = Vec::new();
+    let mut items: Vec<(Contribution, Option<(PathBuf, String)>, String)> = Vec::new();
     let mut verified = HashSet::new();
+    let mut parents = HashMap::new();
     let mut at = session.updated_at.max(0) as u64;
     for block in blocks {
         if block["role"] == "user" {
@@ -397,7 +402,7 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
                 let call = tool["callId"].as_str().or_else(|| block["id"].as_str()).unwrap_or_default();
                 reference = format!("{reference}@{call}");
             }
-            items.push((item(session, kind, reference, at), None));
+            items.push((item(session, kind, reference, at), None, String::new()));
         }
         let commands = commit_commands(&segments, session);
         let Some(last) = commands.last() else { continue };
@@ -412,7 +417,15 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
         let count = hashes.len();
         for (index, (hash, branch)) in hashes.into_iter().enumerate() {
             let command = if count == commands.len() { &commands[index] } else { last };
-            let resolved = resolve(&hash, &command.checkouts);
+            let resolved = resolve(&hash, &command.checkouts).map(|(sha, at, added, deleted, base)| {
+                parents.insert(hash.clone(), base);
+                (sha, at, added, deleted)
+            });
+            if resolved.is_none() {
+                if let Some(base) = previous.parents.as_ref().and_then(|map| map.get(&hash)) {
+                    parents.insert(hash.clone(), base.clone());
+                }
+            }
             let locally_verified = resolved.is_some();
             let resolved = resolved.or_else(|| {
                 // Preserve credited commits after checkout removal, without trusting ambiguous or unverified quiet hashes.
@@ -432,7 +445,7 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
             {
                 continue;
             }
-            let mut item = item(session, "commit", hash, at);
+            let mut item = item(session, "commit", hash.clone(), at);
             if let Some((sha, timestamp, additions, deletions)) = resolved {
                 if locally_verified || previous.verified.contains(&sha) {
                     verified.insert(sha.clone());
@@ -442,33 +455,43 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
                 item.additions = additions;
                 item.deletions = deletions;
             }
-            if items.iter().any(|(c, _)| c.kind == "commit" && c.reference == item.reference) {
+            if items.iter().any(|(c, _, _)| c.kind == "commit" && c.reference == item.reference) {
                 continue;
             }
             let checkout = command.checkout.clone().zip(branch.filter(|b| b != "detached HEAD")).filter(|_| count == commands.len());
             if command.amend && checkout.is_some() {
-                if let Some(index) = items.iter().rposition(|(c, path)| c.kind == "commit" && *path == checkout) {
-                    items.remove(index);
+                if let Some(prior) = items.iter().rposition(|(c, path, _)| c.kind == "commit" && *path == checkout) {
+                    // An amend preserves the complete parent list. A later commit
+                    // by another session makes the earlier contribution an ancestor.
+                    let replaces = match (parents.get(&items[prior].2), parents.get(&hash)) {
+                        (Some(old), Some(new)) => old == new,
+                        // Without a checkout, only infer an immediate batched amend.
+                        _ => index > 0 && prior + 1 == items.len(),
+                    };
+                    if replaces {
+                        items.remove(prior);
+                    }
                 }
             }
-            items.push((item, checkout));
+            items.push((item, checkout, hash));
         }
     }
-    CachedScan { contributions: items.into_iter().map(|(item, _)| item).collect(), verified }
+    CachedScan { contributions: items.into_iter().map(|(item, _, _)| item).collect(), verified, parents: Some(parents) }
 }
 
-fn resolve(sha: &str, checkouts: &[PathBuf]) -> Option<(String, u64, u64, u64)> {
+fn resolve(sha: &str, checkouts: &[PathBuf]) -> Option<(String, u64, u64, u64, String)> {
     if !(7..=40).contains(&sha.len()) || !sha.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) {
         return None;
     }
     for dir in checkouts.iter().filter(|dir| dir.is_dir()) {
         let mut cmd = Command::new("git");
-        cmd.arg("-C").arg(dir).args(["show", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", "--format=%H %ct", sha, "--"]);
+        cmd.arg("-C").arg(dir).args(["show", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", "--format=%H %ct %P", sha, "--"]);
         cmd.env("PATH", crate::harness::cached_gui_search_path()).envs([("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_NO_LAZY_FETCH", "1")]);
         let Some(output) = output_before(cmd, Duration::from_secs(2)) else { continue };
         let text = String::from_utf8_lossy(&output);
         let mut lines = text.lines();
-        let Some((id, timestamp)) = lines.next().and_then(|line| line.split_once(' ')) else { continue };
+        let Some((id, rest)) = lines.next().and_then(|line| line.split_once(' ')) else { continue };
+        let (timestamp, parents) = rest.split_once(' ').unwrap_or((rest, ""));
         let Some(at) = timestamp.parse::<u64>().ok().and_then(|n| n.checked_mul(1000)) else { continue };
         if id.len() != 40 || !id.bytes().all(|c| c.is_ascii_hexdigit()) {
             continue;
@@ -481,7 +504,7 @@ fn resolve(sha: &str, checkouts: &[PathBuf]) -> Option<(String, u64, u64, u64)> 
                 deletions = deletions.saturating_add(d.parse::<u64>().unwrap_or(0));
             }
         }
-        return Some((id.into(), at, additions, deletions));
+        return Some((id.into(), at, additions, deletions, parents.into()));
     }
     None
 }
@@ -724,6 +747,24 @@ mod tests {
         let mut saved = block("Create pull request", "https://github.com/acme/app/pull/42");
         saved["tool"]["preview"] = json!({"kind":"shell","title":"/bin/zsh -lc 'gh pr create --fill'"});
         assert_eq!(scan_blocks(&session(), &[saved])[0].kind, "opened");
+    }
+    #[test]
+    fn amend_after_an_intervening_commit_keeps_the_earlier_contribution() {
+        let blocks = [
+            block("git commit -m a", "[main aaaaaaa] a"),
+            block("git commit --amend", "[main ccccccc] revised b"),
+        ];
+        let mut previous = CachedScan::default();
+        for (base, expected) in [("aaaaaaa", 2), ("0000000", 1)] {
+            previous.parents = Some(HashMap::from([
+                ("aaaaaaa".into(), "0000000".into()),
+                ("ccccccc".into(), base.into()),
+            ]));
+            let found = scan(&session(), &blocks, &previous);
+            assert_eq!(found.contributions.len(), expected);
+            assert_eq!(found.contributions.last().unwrap().reference, "ccccccc");
+        }
+        assert_eq!(scan_blocks(&session(), &blocks).len(), 2);
     }
     #[test]
     fn amend_chains_and_batched_flags_are_idempotent() {

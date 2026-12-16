@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod commands;
+pub(crate) mod endpoint;
 mod stdio;
 pub use commands::*;
 pub use stdio::{handle_line, run_stdio};
@@ -17,9 +18,9 @@ const LOG_FILE: &str = "mcp-access-log.jsonl";
 pub const ENDPOINT_FILE: &str = "mcp-endpoint";
 const MAX_LOG_LINES: usize = 500;
 pub const WHOAMI: &str = "mcp.whoami";
+pub(crate) const REQUEST_TIMEOUT: &str = "Control request timed out. Retry with the same request ID.";
 pub const ACCESS_OFF: &str =
     "Outside agent access is off in MonoCode. Turn it on in Settings > MCP.";
-static ACCESS_LOCK: Mutex<()> = Mutex::new(());
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -135,8 +136,16 @@ fn save_access(dir: &Path, access: &Access) -> Result<(), String> {
     )
 }
 
+fn lock_access(dir: &Path) -> Result<crate::file_lock::FileLock, String> {
+    // The settings file is replaced by rename, so lock a stable sibling.
+    crate::file_lock::FileLock::require(
+        &dir.join("mcp-access.lock"),
+        std::time::Duration::from_secs(5),
+    )
+}
+
 pub fn set_enabled(dir: &Path, enabled: bool) -> Result<(), String> {
-    let _guard = ACCESS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = lock_access(dir)?;
     let mut access = load_access(dir)?;
     access.enabled = enabled;
     save_access(dir, &access)
@@ -155,7 +164,7 @@ pub fn create_client(
     if projects.is_empty() || projects.iter().any(|project| project.trim().is_empty()) {
         return Err("Choose at least one project".into());
     }
-    let _guard = ACCESS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = lock_access(dir)?;
     let mut access = load_access(dir)?;
     if access.clients.iter().any(|client| client.name == name) {
         return Err("A client with that name already exists".into());
@@ -179,7 +188,7 @@ pub fn create_client(
 }
 
 pub fn revoke_client(dir: &Path, id: &str) -> Result<(), String> {
-    let _guard = ACCESS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _guard = lock_access(dir)?;
     let mut access = load_access(dir)?;
     access.clients.retain(|client| client.id != id);
     save_access(dir, &access)
@@ -599,6 +608,21 @@ mod tests {
     }
 
     #[test]
+    fn access_updates_require_a_stable_exclusive_lock() {
+        let dir = Dir::new();
+        let path = dir.0.join("mcp-access.lock");
+        let guard = lock_access(&dir.0).unwrap();
+        assert!(crate::file_lock::FileLock::require(&path, std::time::Duration::ZERO).is_err());
+        drop(guard);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(set_enabled(&dir.0, true).is_err());
+        assert!(create_client(&dir.0, "outside", Level::Full, vec!["/repo".into()]).is_err());
+        assert!(revoke_client(&dir.0, "old").is_err());
+        assert!(!dir.0.join(ACCESS_FILE).exists());
+    }
+
+    #[test]
     fn concurrent_creates_cannot_resurrect_a_revoked_client_or_disable_access() {
         let dir = Dir::new();
         let (client, token) = dir.client(Level::Full);
@@ -633,7 +657,7 @@ mod tests {
 
     #[test]
     fn initializes_and_never_answers_or_forwards_notifications() {
-        let mut forward = |_: &str, _: Value| panic!("must not forward");
+        let mut forward = |_: &str, _: Value, _: &str| panic!("must not forward");
         let init = rpc(
             "initialize",
             json!({"protocolVersion": "2025-03-26"}),
@@ -653,7 +677,7 @@ mod tests {
     #[test]
     fn tools_are_filtered_by_level_and_projects_are_always_available() {
         for (level, count) in [("read", 3), ("supervised", 6), ("full", 6)] {
-            let mut forward = |action: &str, _: Value| {
+            let mut forward = |action: &str, _: Value, _: &str| {
                 assert_eq!(action, WHOAMI);
                 Ok(json!({"level": level}))
             };
@@ -669,7 +693,7 @@ mod tests {
 
     #[test]
     fn unavailable_identity_does_not_advertise_tools() {
-        let mut forward = |_: &str, _: Value| Err(ACCESS_OFF.into());
+        let mut forward = |_: &str, _: Value, _: &str| Err(ACCESS_OFF.into());
         assert_eq!(
             rpc("tools/list", json!({}), &mut forward)["error"]["message"],
             ACCESS_OFF
@@ -678,7 +702,7 @@ mod tests {
 
     #[test]
     fn unknown_tool_and_tool_failures_are_is_error_results() {
-        let mut forward = |_: &str, _: Value| Err("not allowed".into());
+        let mut forward = |_: &str, _: Value, _: &str| Err("not allowed".into());
         for name in ["unknown", "monocode_sessions_stop"] {
             let reply = rpc(
                 "tools/call",
@@ -688,7 +712,7 @@ mod tests {
             assert!(reply.get("error").is_none());
             assert_eq!(reply["result"]["isError"], true);
         }
-        let mut forward = |_: &str, _: Value| Ok(json!({"ok": false, "error": "denied"}));
+        let mut forward = |_: &str, _: Value, _: &str| Ok(json!({"ok": false, "error": "denied"}));
         assert_eq!(
             rpc(
                 "tools/call",
@@ -701,7 +725,7 @@ mod tests {
 
     #[test]
     fn projects_are_answered_from_whoami_and_drafts_forward_unchanged() {
-        let mut forward = |action: &str, input: Value| {
+        let mut forward = |action: &str, input: Value, _: &str| {
             if action == WHOAMI {
                 return Ok(json!({"projects": ["/repo"], "name": "c", "level": "read"}));
             }
@@ -728,7 +752,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_arguments_without_forwarding() {
-        let mut forward = |_: &str, _: Value| panic!("must not forward invalid arguments");
+        let mut forward = |_: &str, _: Value, _: &str| panic!("must not forward invalid arguments");
         for arguments in [
             json!({}),
             json!([]),
@@ -757,12 +781,12 @@ mod tests {
     fn rejects_missing_invalid_or_non_loopback_endpoints() {
         let dir = Dir::new();
         let endpoint = dir.0.join(ENDPOINT_FILE);
-        assert!(stdio::forward_to_app(&endpoint, "test-token", WHOAMI, json!({})).is_err());
+        assert!(stdio::forward_to_app(&endpoint, "test-token", WHOAMI, json!({}), "one").is_err());
         write_private(&endpoint, "not-an-address").unwrap();
-        assert!(stdio::forward_to_app(&endpoint, "test-token", WHOAMI, json!({})).is_err());
+        assert!(stdio::forward_to_app(&endpoint, "test-token", WHOAMI, json!({}), "one").is_err());
         write_private(&endpoint, "192.0.2.1:1234").unwrap();
         assert!(
-            stdio::forward_to_app(&endpoint, "test-token", WHOAMI, json!({}))
+            stdio::forward_to_app(&endpoint, "test-token", WHOAMI, json!({}), "one")
                 .unwrap_err()
                 .contains("loopback")
         );

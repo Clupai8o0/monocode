@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
+use crate::mcp_access::endpoint as mcp_endpoint;
+
 mod mcp;
 
 const APP_TURN_INACTIVE: &str = "MonoCode app access is inactive. The CLI works only during an active agent turn, in a project whose Operator switch is on; a sandboxed Codex thread needs /operator once. Retrying this request now will not enable access.";
@@ -190,12 +192,14 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .to_string();
     let inner = Arc::new(Mutex::new(Inner::default()));
+    let (key, record) = mcp_endpoint::identity(&endpoint)?;
+    let key = Arc::new(key);
     crate::mcp_access::write_private(
         &app.path()
             .app_data_dir()
             .map_err(|e| e.to_string())?
             .join(crate::mcp_access::ENDPOINT_FILE),
-        &endpoint,
+        &record,
     )?;
     app.manage(ControlHost {
         endpoint,
@@ -210,13 +214,14 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
             let rx = rx.clone();
             let app = app.clone();
             let inner = inner.clone();
+            let key = key.clone();
             std::thread::spawn(move || loop {
                 let stream = match rx.lock() {
                     Ok(rx) => rx.recv(),
                     Err(_) => return,
                 };
                 let Ok(stream) = stream else { return };
-                serve(stream, &app, &inner);
+                serve(stream, &app, &inner, &key);
             });
         }
         for stream in listener.incoming().flatten() {
@@ -226,15 +231,33 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-fn serve(mut stream: TcpStream, app: &AppHandle, inner: &Arc<Mutex<Inner>>) {
+fn serve(
+    mut stream: TcpStream,
+    app: &AppHandle,
+    inner: &Arc<Mutex<Inner>>,
+    key: &ring::signature::Ed25519KeyPair,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
     let result = (|| -> Result<Value, String> {
         let mut raw = String::new();
-        BufReader::new(&mut stream)
+        let mut reader = BufReader::new(&stream);
+        (&mut reader)
             .take(262_145)
             .read_line(&mut raw)
             .map_err(|e| e.to_string())?;
+        if raw.starts_with(mcp_endpoint::HELLO) && raw.len() <= 64 {
+            let peer = stream.peer_addr().map_err(|e| e.to_string())?;
+            let proof = mcp_endpoint::proof(key, peer, &raw);
+            (&stream)
+                .write_all(proof.as_ref())
+                .map_err(|e| e.to_string())?;
+            raw.clear();
+            reader
+                .take(262_145)
+                .read_line(&mut raw)
+                .map_err(|e| e.to_string())?;
+        }
         if raw.len() > 262_144 {
             return Err("Request exceeds 256 KiB".into());
         }

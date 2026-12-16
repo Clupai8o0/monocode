@@ -1,12 +1,23 @@
-use super::{action_allowed, Level, WHOAMI};
+use super::{action_allowed, endpoint, Level, REQUEST_TIMEOUT, WHOAMI};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::path::Path;
 use std::time::Duration;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
-pub type Forward<'a> = dyn FnMut(&str, Value) -> Result<Value, String> + 'a;
+pub type Forward<'a> = dyn FnMut(&str, Value, &str) -> Result<Value, String> + 'a;
+
+// JSON-RPC ids are scoped to a single stdio connection. Two clients can
+// both start at 1, while a replay on this connection must reach the receipt.
+fn request_id(id: &Value) -> String {
+    static BRIDGE: std::sync::LazyLock<uuid::Uuid> = std::sync::LazyLock::new(uuid::Uuid::new_v4);
+    let digest = Sha256::new()
+        .chain_update(BRIDGE.as_bytes())
+        .chain_update(id.to_string());
+    format!("{:x}", digest.finalize())
+}
 
 struct Tool {
     name: &'static str,
@@ -40,7 +51,7 @@ const TOOLS: [Tool; 6] = [
         action: "sessions.send",
         description: "Send a prompt to an existing session in an allowed project.",
         required: &["project", "sessionId", "prompt"],
-        optional: &[],
+        optional: &[("requestId", "string")],
     },
     Tool {
         name: "monocode_sessions_start",
@@ -52,6 +63,7 @@ const TOOLS: [Tool; 6] = [
             ("harness", "string"),
             ("model", "string"),
             ("draft", "boolean"),
+            ("requestId", "string"),
         ],
     },
     Tool {
@@ -59,7 +71,7 @@ const TOOLS: [Tool; 6] = [
         action: "sessions.stop",
         description: "Stop a session's current turn in an allowed project.",
         required: &["project", "sessionId"],
-        optional: &[],
+        optional: &[("requestId", "string")],
     },
     Tool {
         name: "monocode_projects_list",
@@ -77,7 +89,13 @@ impl Tool {
             properties.insert((*name).into(), json!({"type": "string"}));
         }
         for (name, kind) in self.optional {
-            properties.insert((*name).into(), json!({"type": kind}));
+            let schema = if *name == "requestId" {
+                json!({"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                    "description": "Unique per operation. Reuse this ID and the same arguments on retry."})
+            } else {
+                json!({"type": kind})
+            };
+            properties.insert((*name).into(), schema);
         }
         json!({"type": "object", "properties": properties, "required": self.required})
     }
@@ -106,6 +124,10 @@ impl Tool {
         for (key, kind) in self.optional {
             if let Some(value) = input.get(key) {
                 let valid = match *kind {
+                    "string" if *key == "requestId" => value.as_str().is_some_and(|s| {
+                        (1..=64).contains(&s.len())
+                            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    }),
                     "string" => value.is_string(),
                     "integer" => value.as_u64().is_some_and(|v| v > 0),
                     "boolean" => value.is_boolean(),
@@ -117,6 +139,23 @@ impl Tool {
             }
         }
         Ok(())
+    }
+
+    fn call(&self, id: &Value, mut input: Value, forward: &mut Forward<'_>) -> Result<Value, String> {
+        self.validate(&input)?;
+        // requestId belongs to the transport, not the app's tool arguments.
+        let explicit = input.as_object_mut().and_then(|args| args.remove("requestId"));
+        let receipt = match explicit {
+            Some(Value::String(value)) => value,
+            _ => request_id(id),
+        };
+        match forward(self.action, input, &receipt) {
+            Err(error) if error == REQUEST_TIMEOUT && self.optional.iter().any(|(name, _)| *name == "requestId") => {
+                Err(format!("Control request timed out. Retry with the same arguments and requestId \"{receipt}\"."))
+            }
+            Ok(reply) if self.action == WHOAMI => Ok(json!({"projects": reply["projects"]})),
+            result => result,
+        }
     }
 }
 
@@ -167,7 +206,7 @@ pub fn handle_line(line: &str, forward: &mut Forward<'_>) -> Option<Value> {
                 }),
             ),
             "ping" => rpc_result(id, json!({})),
-            "tools/list" => match forward(WHOAMI, json!({})) {
+            "tools/list" => match forward(WHOAMI, json!({}), &request_id(id)) {
                 Ok(who) => match serde_json::from_value::<Level>(who["level"].clone()) {
                     Ok(level) => {
                         let tools: Vec<_> = TOOLS
@@ -193,17 +232,7 @@ pub fn handle_line(line: &str, forward: &mut Forward<'_>) -> Option<Value> {
                     .get("arguments")
                     .cloned()
                     .unwrap_or_else(|| json!({}));
-                let result = tool
-                    .validate(&arguments)
-                    .and_then(|()| forward(tool.action, arguments))
-                    .map(|reply| {
-                        if tool.action == WHOAMI {
-                            json!({"projects": reply["projects"]})
-                        } else {
-                            reply
-                        }
-                    });
-                tool_result(id, result)
+                tool_result(id, tool.call(id, arguments, forward))
             }
             _ => rpc_error(id, -32601, "Method not found"),
         },
@@ -215,31 +244,34 @@ pub(super) fn forward_to_app(
     token: &str,
     action: &str,
     input: Value,
+    request_id: &str,
 ) -> Result<Value, String> {
     let endpoint = std::fs::read_to_string(endpoint_file)
         .map_err(|_| "MonoCode isn't running, or its MCP endpoint is unavailable")?;
-    let address: SocketAddr = endpoint
-        .trim()
-        .parse()
-        .map_err(|_| "Invalid MonoCode MCP endpoint")?;
-    if !address.ip().is_loopback() {
-        return Err("MonoCode MCP endpoint must be a loopback address".into());
-    }
+    let (address, key) = endpoint::parse(&endpoint)?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
         .map_err(|_| "MonoCode isn't running. Open it and try again.")?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(40)))
+        .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
+    let local = stream.local_addr().map_err(|e| e.to_string())?;
+    endpoint::authenticate(&mut stream, local, &key)?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(40)))
+        .map_err(|e| e.to_string())?;
     let request = json!({"token": token, "namespace": "mcp", "action": action, "input": input,
-        "requestId": uuid::Uuid::new_v4().simple().to_string()});
+        "requestId": request_id});
     writeln!(stream, "{request}").map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(&stream)
         .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => REQUEST_TIMEOUT.to_owned(),
+            _ => e.to_string(),
+        })?;
     let reply: Value = serde_json::from_str(&line).map_err(|_| "Bad reply from MonoCode")?;
     if reply.get("ok").and_then(Value::as_bool) == Some(false) {
         return Err(reply["error"]
@@ -258,8 +290,9 @@ pub fn run_stdio() -> i32 {
         eprintln!("monocode mcp needs MONOCODE_MCP_TOKEN and MONOCODE_MCP_ENDPOINT_FILE. Copy its config from Settings > MCP in MonoCode.");
         return 2;
     };
-    let mut forward =
-        |action: &str, input: Value| forward_to_app(Path::new(&endpoint), &token, action, input);
+    let mut forward = |action: &str, input: Value, id: &str| {
+        forward_to_app(Path::new(&endpoint), &token, action, input, id)
+    };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     for line in stdin.lock().lines() {
@@ -290,6 +323,35 @@ pub fn run_stdio() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retrying_a_timed_out_start_reuses_the_receipt() {
+        let call = |id: u32, args: Value| {
+            json!({"id": id, "method": "tools/call", "params": {
+                "name": "monocode_sessions_start", "arguments": args
+            }}).to_string()
+        };
+        let mut args = json!({"project": "repo", "prompt": "hello"});
+        let mut ids = Vec::new();
+        let mut forward = |_: &str, input: Value, id: &str| {
+            assert!(input.get("requestId").is_none());
+            ids.push(id.to_owned());
+            Err(REQUEST_TIMEOUT.into())
+        };
+        let first = handle_line(&call(1, args.clone()), &mut forward).unwrap();
+        let original = request_id(&json!(1));
+        assert!(first["result"]["content"][0]["text"].as_str().unwrap().contains(&original));
+        handle_line(&call(1, args.clone()), &mut forward);
+        handle_line(&call(2, args.clone()), &mut forward);
+        args["requestId"] = json!(original);
+        handle_line(&call(3, args.clone()), &mut forward);
+        args["requestId"] = json!("../invalid");
+        handle_line(&call(4, args), &mut forward);
+        assert_eq!(ids.len(), 4);
+        assert_eq!(ids[0], ids[1]);
+        assert_ne!(ids[0], ids[2]);
+        assert_eq!(ids[0], ids[3]);
+    }
 
     #[test]
     fn tools_refuse_undeclared_arguments()
