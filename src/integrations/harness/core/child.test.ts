@@ -185,6 +185,20 @@ describe("child bridge", () => {
     await expect(starting).rejects.toThrow("cancelled");
   });
 
+  it.each([false, undefined])("requires confirmation of the process group exit (treeExited=%s)", async (treeExited) => {
+    installResolvedListeners();
+    const child = await loadChild();
+    const release = await child.acquireHarnessBridge();
+    mocks.invoke.mockResolvedValue(42);
+    await child.spawnChild("probe", "fake", [], "/repo");
+    const stopped = child.stopAndWaitForChildExit("probe", () => child.killChild("probe"));
+    mocks.handlers.get("harness-exit")?.({
+      payload: { sessionId: "probe", pid: 42, code: null, treeExited } as never,
+    });
+    await expect(stopped).rejects.toThrow("Child exit was not confirmed");
+    release();
+  });
+
   it("rejects a stop when the bridge never receives the child's exit", async () => {
     vi.useFakeTimers();
     const child = await loadChild();

@@ -309,6 +309,22 @@ describe("SessionRuntime", () => {
     expect(h.runtime.snapshot()).toBe(snapshot);
     expect(h.onEvent).not.toHaveBeenCalled();
   });
+  it("clears a failed stop confirmation only after a later turn succeeds", async () => {
+    const h = setup();
+    h.port.kill.mockRejectedValueOnce(new Error("unconfirmed"));
+    h.send("first");
+    h.runtime.dispatch({ type: "stop" });
+    h.advance(STOP_KILL_AFTER_MS);
+    await expect(h.runtime.stopped()).rejects.toThrow("unconfirmed");
+    h.send("retry");
+    h.turns[1].resolve({ status: "failed", error: "offline" });
+    await flush();
+    await expect(h.runtime.stopped()).rejects.toThrow("unconfirmed");
+    h.send("next");
+    h.turns[2].resolve({ status: "completed" });
+    await flush();
+    await expect(h.runtime.stopped()).resolves.toBeUndefined();
+  });
   it("never kills a child whose provider already ended the turn", async () => {
     const h = setup();
     h.send("a");

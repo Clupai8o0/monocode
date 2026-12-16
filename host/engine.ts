@@ -612,8 +612,11 @@ export class HostEngine {
     const command = parseCommand(raw);
     if (command.commandId.startsWith("queued-send:") && !internal?.queuedId)
       throw new Error("Command IDs starting with queued-send: are reserved");
+    const patch = command.type === "create" ? internal?.sessionPatch : undefined;
+    // The launch builds a fresh lead timestamp on each retry. Only the role is requested.
+    const sessionPatch = patch && { ...patch, lead: patch.lead && { ...patch.lead, since: undefined } };
     const signature = createHash("sha256")
-      .update(JSON.stringify(command))
+      .update(JSON.stringify({ ...command, sessionPatch }))
       .digest("hex");
     const recorded = this.store.receipt(command.commandId, signature);
     if (recorded) return recorded;
@@ -901,6 +904,7 @@ export class HostEngine {
                   id: queued?.id ?? command.commandId,
                   role: "user",
                   text: command.type === "compact" ? "/compact" : command.text,
+                  ...(command.type === "compact" ? { compaction: true } : {}),
                   ...(attachments.length ? { attachments } : {}),
                   startedAt: Date.now(),
                   turnModel: {
@@ -925,14 +929,8 @@ export class HostEngine {
                 : undefined,
               attachments,
               command.type === "send" && !internal?.agent && !internal?.managed,
+              firstTurn ? placeholderTitle : undefined,
             );
-            if (firstTurn && command.type === "send") {
-              this.generateFirstTurnNames(
-                saved,
-                command.text,
-                placeholderTitle,
-              );
-            }
           };
           }
         } else {
@@ -1089,6 +1087,7 @@ export class HostEngine {
     intent?: "default" | "plan" | "build",
     attachments: Session["blocks"][number]["attachments"] = [],
     ownerSend = false,
+    firstTurnTitle?: boolean,
   ): void {
     const { session, runId } = value;
     const provider = this.provider(session.harness);
@@ -1101,9 +1100,13 @@ export class HostEngine {
         let interrupted = false;
         try {
           if (!this.closing && !active.cancelled) {
-            const prepared = await this.control.beforeTurn(session.id, prompt ?? "", ownerSend);
+            const prepared = await this.control.beforeTurn(session.id, prompt, ownerSend);
             if (this.closing || active.cancelled) {
               throw new Error("Turn stopped before provider startup");
+            }
+            // Naming helpers also receive the prompt, so wait for policy checks.
+            if (firstTurnTitle !== undefined && prompt !== null) {
+              this.generateFirstTurnNames(value, prompt, firstTurnTitle);
             }
             const input: HarnessSessionInput = {
               sessionId: session.id,
@@ -1236,11 +1239,15 @@ export class HostEngine {
     const live = this.live.get(id);
     if (!live || live.value.runId !== runId || live.value.status !== "running")
       return;
-    if (event.type === "session.error" || event.type === "usage.limited") {
+    if (event.type === "session.error" || event.type === "usage.limited" || event.type === "session.ended") {
       const active = this.running.get(id);
       if (active) {
-        // A limit can be the only failure signal, even with a "completed" result.
-        active.error = event.type === "session.error" ? event.message : active.error ?? "Usage limit reached.";
+        // Some adapters settle their send quietly when the transport dies.
+        if (event.type === "session.ended") {
+          active.error ??= event.code == null ? "Provider exited unexpectedly." : `Provider exited with code ${event.code}.`;
+        } else {
+          active.error = event.type === "session.error" ? event.message : active.error ?? "Usage limit reached.";
+        }
       }
     }
     const session = applyHarnessEvent(live.value.session, event);

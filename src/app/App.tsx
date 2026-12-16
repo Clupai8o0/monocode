@@ -932,6 +932,7 @@ import {
 } from "../features/connections/model/remoteProjects";
 import type { HostSession } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
+import { loadRemoteWorker } from "../features/connections/ui/RemoteSession";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
 import { inboxAskKey, inboxAskPrompt } from "../features/inbox/model/inboxAsk";
@@ -3376,7 +3377,7 @@ function Workspace({
   }, [appendTab, sessionDefaults?.runtimeMode, sidebarCwd]);
 
   const onSelectRemoteSession = useCallback(
-    (project: string, remoteSessionId: string) => {
+    (project: string, remoteSessionId: string, worker?: Awaited<ReturnType<typeof loadRemoteWorker>>) => {
       setSearchViewOpen(false);
       setInboxViewOpen(false);
       setNotesViewOpen(false);
@@ -3388,12 +3389,17 @@ function Workspace({
         remoteSessionId,
       );
       if (existing) {
+        if (worker) {
+          setSessions((prev) => prev.map((entry) => entry.id === existing.shellId
+            ? remoteSessionState(entry, worker.snapshot, worker.project) : entry));
+        }
         activateTab(existing.tab.id, existing.shellId);
         return;
       }
       // Reserve a dedicated tab immediately. An apparently blank remote tab
       // may hold composer text or a create/upload that the host has not accepted.
-      const session = newDefaultSession(project);
+      const shell = newDefaultSession(project);
+      const session = worker ? remoteSessionState(shell, worker.snapshot, worker.project) : shell;
       const tab = newTab(session.id);
       rememberRemoteSession(session.id, remoteSessionId);
       setSessions((prev) => [...prev, session]);
@@ -5677,9 +5683,17 @@ function Workspace({
   // Changes panel to review the diff.
   useEffect(() => {
     const open = (event: Event, review: boolean) => {
-      const id = (event as CustomEvent<{ sessionId?: string }>).detail
-        ?.sessionId;
+      const { sessionId: id, environmentId } = (event as CustomEvent<{
+        sessionId?: string; environmentId?: string;
+      }>).detail ?? {};
       if (!id) return;
+      if (environmentId) {
+        void loadRemoteWorker(environmentId, id).then((worker) => {
+          onSelectRemoteSession(worker.project.key, id, worker);
+          if (review) showRightPanel("changes");
+        }).catch(() => message("Could not open the remote worker.", { title: "MonoCode" }));
+        return;
+      }
       if (!focusOpenSession(id)) void onSelectHistorySession(id);
       if (review) showRightPanel("changes");
     };
@@ -5691,7 +5705,7 @@ function Workspace({
       window.removeEventListener("monocode:open-session", onOpen);
       window.removeEventListener("monocode:review-session-diff", onReview);
     };
-  }, [focusOpenSession, onSelectHistorySession, showRightPanel]);
+  }, [focusOpenSession, onSelectHistorySession, onSelectRemoteSession, showRightPanel]);
 
   const onOpenMonoLaunchedSession = useCallback(
     async (sessionId: string) => {

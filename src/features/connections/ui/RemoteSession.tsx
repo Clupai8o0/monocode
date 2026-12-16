@@ -34,6 +34,7 @@ import {
   rememberRemotePendingWorktree,
   rememberRemoteSession,
   REMOTE_HISTORY_CHANGE,
+  remoteMachineFor,
   remoteRequest,
   reportRemoteMachineStatus,
   remotePendingWorktree,
@@ -41,7 +42,7 @@ import {
   savePendingRemoteCommand,
   useRemoteMachines,
 } from "../model/connections";
-import { parseRemotePath, remotePath, remoteProjectFor, type RemoteProject } from "../model/remoteProjects";
+import { parseRemotePath, rememberRemoteProject, remotePath, remoteProjectFor, type RemoteProject } from "../model/remoteProjects";
 import {
   carryModelSettings,
   findRemoteModel,
@@ -57,6 +58,7 @@ import {
   type HostCommand,
   type HostDescriptor,
   type HostModelCatalog,
+  type HostProject,
   type HostSession,
   type HostWorktree,
   type RemoteAttachment,
@@ -129,6 +131,18 @@ export async function preloadRemoteSession(
   const key = snapshotKey(machineId, sessionId);
   if (cachedSessionSnapshots.has(key)) return;
   rememberSessionSnapshot(key, await loadRemoteSession(machineId, sessionId));
+}
+
+/** A handback identifies a worker on the lead's machine, possibly in another project. */
+export async function loadRemoteWorker(environmentId: string, sessionId: string) {
+  const machine = await remoteMachineFor(environmentId);
+  if (!machine) throw new Error("The worker's machine is not connected.");
+  const snapshot = await loadRemoteSession(machine.id, sessionId);
+  const projects = await remoteRequest<HostProject[]>(machine.id, "projects.list");
+  const project = projects.find((entry) => entry.id === snapshot.projectId);
+  if (!project || snapshot.session.id !== sessionId) throw new Error("Remote worker not found.");
+  rememberSessionSnapshot(snapshotKey(machine.id, sessionId), snapshot);
+  return { project: rememberRemoteProject(environmentId, project), snapshot };
 }
 
 /** A tab in a project on another machine. The host owns the session; this

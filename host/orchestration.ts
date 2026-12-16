@@ -234,19 +234,23 @@ export class EngineControl {
       !operatorReach(policy, from, to) && !operatorReach(policy, canonicalPath(from), canonicalPath(to));
   }
 
-  async beforeTurn(id: string, text: string, ownerSend = false): Promise<string> {
+  async beforeTurn(id: string, text: string | null, ownerSend = false): Promise<string> {
     await this.ready;
     if (this.stopping) {
       throw new Error("Host is stopping");
     }
     const value = this.engine.session(id)!;
     const run = this.orchestrator.run(id);
+    const client = (value.orchestrate || value.session.lead) &&
+      clientWorkspace(this.policy.read(), this.engine.store.project(value.projectId).cwd, value.session.cwd);
+    if (client && !CLIENT_HARNESSES.includes(value.session.harness)) {
+      throw new Error(`Harness "${value.session.harness}" is not allowed in a client project.`);
+    }
     // A new owner-authenticated send is an explicit resume; boot alone never replays work.
     if (value.orchestrate && (!run || (run.status === "paused" && ownerSend))) {
       this.startingLeads.add(id);
       try {
         const requested = value.orchestrate.allowedHarnesses ?? this.available;
-        const client = clientWorkspace(this.policy.read(), this.engine.store.project(value.projectId).cwd, value.session.cwd);
         const allowed = client ? requested.filter((harness) => CLIENT_HARNESSES.includes(harness)) : requested;
         await this.orchestrator.start(id, allowed, value.orchestrate.maxWorkers ?? 3);
       } finally {
@@ -256,13 +260,19 @@ export class EngineControl {
     if (value.orchestrate && this.orchestrator.run(id)?.status === "paused") {
       throw new Error("Resume or stop orchestration before sending the lead another turn.");
     }
+    if (text === null) return ""; // Compaction does not send a prompt.
     // The current user block was just appended. Send cards since the previous message once.
     const blocks = value.session.blocks;
     const handbacks = [];
     for (let index = blocks.length - 2; index >= 0; index--) {
       const block = blocks[index];
-      if (block.role === "user" && !block.draft && !block.internal) break;
-      if (block.handback) handbacks.unshift(block.handback);
+      if (block.role === "user" && !block.draft && !block.internal && !block.compaction) break;
+      if (block.handback) {
+        const worker = this.engine.session(block.handback.workerId);
+        if (worker && !worker.movedTo && worker.session.startedBy === id && this.canHandBack(value, worker)) {
+          handbacks.unshift(block.handback);
+        }
+      }
     }
     if (handbacks.length) {
       text += `\n\n<handbacks>\n${JSON.stringify(handbacks).replace(/[<>]/g, " ")}\n</handbacks>`;

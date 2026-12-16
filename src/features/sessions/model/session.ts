@@ -385,6 +385,8 @@ export type Block = {
   providerTurnId?: string;
   /** User turn saved to the session but not submitted to the harness yet. */
   draft?: boolean;
+  /** A provider compaction marker, which carries no prompt. */
+  compaction?: boolean;
   /** This user turn activated MonoCode app access for its thread. */
   monocode?: boolean;
   /** The Plan or Orchestrator mode this user turn was sent in. */
