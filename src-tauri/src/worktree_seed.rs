@@ -1,13 +1,26 @@
+use std::collections::HashSet;
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
-
-use regex::Regex;
+use std::process::{Command, Stdio};
 
 const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_FILES: usize = 200;
 const MAX_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
 const WORKTREE_INCLUDE: &str = ".worktreeinclude";
-const DEFAULT_IGNORED_DIR_PREFIXES: &[&str] = &["node_modules/", "target/", "dist/", ".venv/"];
+
+// Git's glob pathspecs match at the root and below it without a pattern file.
+const DEFAULT_SEED_PATHSPECS: &[&str] = &[
+    ":(glob)**/.env",
+    ":(glob)**/.env.*",
+    ":(glob,exclude)**/.env.example",
+    ":(glob,exclude)**/.env.sample",
+    ":(glob,exclude)**/.env.template",
+    ":(glob,exclude)**/node_modules/**",
+    ":(glob,exclude)**/target/**",
+    ":(glob,exclude)**/dist/**",
+    ":(glob,exclude)**/build/**",
+    ":(glob,exclude)**/.venv/**",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SeedReport {
@@ -19,31 +32,48 @@ pub(crate) struct SeedReport {
 pub(crate) fn seed_ignored_files(main: &Path, target: &Path) -> SeedReport {
     let mut report = SeedReport::default();
     let include_path = main.join(WORKTREE_INCLUDE);
-    let custom_include = include_path.is_file();
-    let patterns = if custom_include {
-        match std::fs::read_to_string(&include_path) {
-            Ok(text) => Some(parse_worktreeinclude(&text)),
+    let candidates = if include_path.is_file() {
+        let text = match std::fs::read_to_string(&include_path) {
+            Ok(text) => text,
             Err(error) => {
                 warn_skip(
                     &mut report,
                     WORKTREE_INCLUDE,
                     format!("could not read .worktreeinclude: {error}"),
                 );
-                Some(Vec::new())
+                return report;
             }
+        };
+        let pathspecs = include_pathspecs(&text);
+        if pathspecs.is_empty() {
+            return report;
         }
+        let specs: Vec<_> = pathspecs.iter().map(String::as_str).collect();
+        ignored_untracked_files(main, Some(&include_path), &specs)
     } else {
-        None
+        ignored_untracked_files(main, None, DEFAULT_SEED_PATHSPECS)
     };
-
-    let pathspecs = seed_pathspecs(custom_include, patterns.as_deref());
-    if custom_include && pathspecs.is_empty() {
-        return report;
-    }
-    let candidates = match ignored_untracked_files(main, &pathspecs) {
+    let mut candidates = match candidates {
         Ok(paths) => paths,
         Err(error) => {
             warn_skip(&mut report, "<listing>", error);
+            return report;
+        }
+    };
+
+    // A path beyond a symlink makes Git reject the entire check-ignore batch.
+    // Recheck both paths immediately before copying as well.
+    candidates.retain(|rel| {
+        if path_contains_symlink(target, rel) {
+            warn_skip(&mut report, rel, "symbolic link in path");
+            return false;
+        }
+        true
+    });
+    let ignored_in_target = match paths_ignored_in_target(target, &candidates) {
+        Ok(set) => set,
+        Err(error) => {
+            warn_skip(&mut report, "<check-ignore>", error);
             return report;
         }
     };
@@ -58,10 +88,12 @@ pub(crate) fn seed_ignored_files(main: &Path, target: &Path) -> SeedReport {
             );
             break;
         }
-        if skip_under_default_ignored_dir(&rel, custom_include, patterns.as_deref()) {
-            continue;
-        }
-        if !path_selected(&rel, custom_include, patterns.as_deref()) {
+        if !ignored_in_target.contains(&rel) {
+            warn_skip(
+                &mut report,
+                rel,
+                "not ignored in target worktree (would not be excluded from git add)",
+            );
             continue;
         }
         if path_contains_symlink(main, &rel) || path_contains_symlink(target, &rel) {
@@ -124,186 +156,66 @@ fn warn_skip(report: &mut SeedReport, path: impl Into<String>, reason: impl AsRe
     report.skipped.push((path, reason));
 }
 
-fn seed_pathspecs(custom_include: bool, patterns: Option<&[WorktreePattern]>) -> Vec<String> {
-    if custom_include {
-        patterns
-            .map(|rules| {
-                rules
-                    .iter()
-                    .filter(|pattern| !pattern.negated)
-                    .map(|pattern| pattern.pathspec())
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        vec![
-            ":(glob).env".into(),
-            ":(glob)**/.env".into(),
-            ":(glob)**/.env.*".into(),
-        ]
-    }
-}
-
-impl WorktreePattern {
-    fn pathspec(&self) -> String {
-        let glob = &self.glob;
-        if self.anchored || self.has_slash {
-            format!(":(glob){glob}")
-        } else {
-            format!(":(glob)**/{glob}")
-        }
-    }
-}
-
-fn skip_under_default_ignored_dir(
-    rel: &str,
-    custom_include: bool,
-    patterns: Option<&[WorktreePattern]>,
-) -> bool {
-    DEFAULT_IGNORED_DIR_PREFIXES.iter().any(|prefix| {
-        if !rel.starts_with(prefix) {
-            return false;
-        }
-        if custom_include {
-            let Some(rules) = patterns else {
-                return true;
-            };
-            return !worktreeinclude_selects(rel, rules);
-        }
-        true
-    })
-}
-
-fn path_selected(rel: &str, custom_include: bool, patterns: Option<&[WorktreePattern]>) -> bool {
-    if custom_include {
-        patterns.is_some_and(|rules| worktreeinclude_selects(rel, rules))
-    } else {
-        matches_default_env_pattern(rel)
-    }
-}
-
-fn matches_default_env_pattern(rel: &str) -> bool {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    if name == ".env" {
-        return true;
-    }
-    if let Some(suffix) = name.strip_prefix(".env.") {
-        return !matches!(suffix, "example" | "sample" | "template");
-    }
-    false
-}
-
-#[derive(Clone, Debug)]
-struct WorktreePattern {
-    negated: bool,
-    anchored: bool,
-    has_slash: bool,
-    glob: String,
-    regex: Option<Regex>,
-}
-
-fn parse_worktreeinclude(text: &str) -> Vec<WorktreePattern> {
-    let mut patterns = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
+// Only narrow the search with positive rules. Git applies the full file below.
+fn include_pathspecs(text: &str) -> Vec<String> {
+    let mut specs = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(['#', '!']) {
             continue;
         }
-        let negated = line.starts_with('!');
-        let line = if negated { line.trim_start_matches('!') } else { line };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let anchored = line.starts_with('/');
-        let has_slash = line.contains('/');
-        let glob = if anchored {
-            line.trim_start_matches('/').to_owned()
-        } else {
-            line.to_owned()
-        };
-        let glob = glob.trim_end_matches('/').to_owned();
-        let regex = glob_to_regex(&glob).ok();
-        patterns.push(WorktreePattern {
-            negated,
-            anchored,
-            has_slash,
-            glob,
-            regex,
-        });
+        // A trailing slash means directory, but doesn't anchor the pattern.
+        let pattern = line.trim_end_matches('/');
+        let prefix = if pattern.contains('/') { "" } else { "**/" };
+        let glob = pattern.trim_start_matches('/');
+        let suffix = if line.ends_with('/') { "/**" } else { "" };
+        specs.push(format!(":(glob){prefix}{glob}{suffix}"));
     }
-    patterns
+    specs
 }
 
-fn worktreeinclude_selects(rel: &str, patterns: &[WorktreePattern]) -> bool {
-    let rel = rel.trim_start_matches("./");
-    let mut selected = false;
-    for pattern in patterns {
-        if pattern_matches(rel, pattern) {
-            selected = !pattern.negated;
-        }
-    }
-    selected
-}
-
-fn pattern_matches(rel: &str, pattern: &WorktreePattern) -> bool {
-    if pattern.anchored || pattern.has_slash {
-        return glob_match(pattern, rel);
-    }
-    glob_match(pattern, rel.rsplit('/').next().unwrap_or(rel)) || glob_match(pattern, rel)
-}
-
-fn glob_match(pattern: &WorktreePattern, text: &str) -> bool {
-    pattern
-        .regex
-        .as_ref()
-        .is_some_and(|re| re.is_match(text))
-}
-
-fn glob_to_regex(glob: &str) -> Result<Regex, regex::Error> {
-    let mut re = String::from("^");
-    let mut chars = glob.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                    re.push_str(".*");
-                } else {
-                    re.push_str("[^/]*");
-                }
-            }
-            '?' => re.push_str("[^/]"),
-            c if ".+^${}()|[]\\".contains(c) => {
-                re.push('\\');
-                re.push(c);
-            }
-            c => re.push(c),
-        }
-    }
-    re.push('$');
-    Regex::new(&re)
-}
-
-/// List ignored untracked paths without walking inside ignored directories.
+/// List ignored untracked files matching seed rules via Git's ignore engine.
 ///
-/// List ignored untracked files via `git ls-files` constrained to [`seed_pathspecs`].
-///
-/// Pathspecs keep Git from walking huge ignored trees such as `node_modules/`.
-/// [`skip_under_default_ignored_dir`] is a second line of defense for custom
-/// `.worktreeinclude` rules that still match under those directories.
-fn ignored_untracked_files(main: &Path, pathspecs: &[String]) -> Result<Vec<String>, String> {
-    let mut args = vec![
-        "ls-files",
-        "-z",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--",
-    ];
-    let spec_refs: Vec<&str> = pathspecs.iter().map(String::as_str).collect();
-    args.extend(spec_refs.iter().copied());
-    let output = git_output(main, &args)?;
+/// Defaults are fully expressed by pathspecs. Custom rules also need Git's
+/// ignore engine to apply ordered patterns and negations from .worktreeinclude.
+fn ignored_untracked_files(
+    main: &Path,
+    pattern_file: Option<&Path>,
+    pathspecs: &[&str],
+) -> Result<Vec<String>, String> {
+    let mut paths = list_ignored_untracked(main, None, pathspecs)?;
+    if let Some(file) = pattern_file {
+        let selected: HashSet<_> = list_ignored_untracked(main, Some(file), pathspecs)?
+            .into_iter()
+            .collect();
+        paths.retain(|path| selected.contains(path));
+    }
+    paths.sort_unstable();
+    paths.dedup();
+    Ok(paths)
+}
+
+fn list_ignored_untracked(
+    repo: &Path,
+    exclude_from: Option<&Path>,
+    pathspecs: &[&str],
+) -> Result<Vec<String>, String> {
+    let mut args = vec!["ls-files", "-z", "--others", "--ignored"];
+    if let Some(file) = exclude_from {
+        args.push("--exclude-from");
+        args.push(
+            file.to_str()
+                .ok_or_else(|| "pattern file path is not valid UTF-8".to_owned())?,
+        );
+    } else {
+        args.push("--exclude-standard");
+    }
+    args.push("--");
+    args.extend_from_slice(pathspecs);
+    let output = git_output(repo, &args)?;
+    parse_nul_paths(&output)
+}
+
+fn parse_nul_paths(output: &[u8]) -> Result<Vec<String>, String> {
     let mut paths = Vec::new();
     for field in output.split(|byte| *byte == 0) {
         if field.is_empty() {
@@ -315,9 +227,60 @@ fn ignored_untracked_files(main: &Path, pathspecs: &[String]) -> Result<Vec<Stri
         }
         paths.push(rel.into_owned());
     }
-    paths.sort_unstable();
-    paths.dedup();
     Ok(paths)
+}
+
+/// Returns the subset of `paths` that `git check-ignore` reports as ignored in `target`.
+fn paths_ignored_in_target(target: &Path, paths: &[String]) -> Result<HashSet<String>, String> {
+    let mut ignored = HashSet::new();
+    if paths.is_empty() {
+        return Ok(ignored);
+    }
+    let mut command = Command::new("git");
+    crate::hide_window_console(&mut command);
+    command
+        .arg("-C")
+        .arg(target)
+        .arg("check-ignore")
+        .arg("-z")
+        .arg("--stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("PATH", crate::harness::cached_gui_search_path());
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let mut stdin = child.stdin.take().ok_or("check-ignore stdin unavailable")?;
+    // Git writes matches as it reads. Drain stdout concurrently so neither
+    // pipe can block the other when a batch is larger than the pipe buffers.
+    let (output, written) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> std::io::Result<()> {
+            for path in paths {
+                stdin.write_all(path.as_bytes())?;
+                stdin.write_all(&[0])?;
+            }
+            Ok(())
+        });
+        (child.wait_with_output(), writer.join())
+    });
+    let output = output.map_err(|e| e.to_string())?;
+    match output.status.code() {
+        Some(0) | Some(1) => {}
+        _ => {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        }
+    }
+    written
+        .map_err(|_| "check-ignore writer panicked")?
+        .map_err(|e| e.to_string())?;
+    for field in output.stdout.split(|byte| *byte == 0) {
+        if field.is_empty() {
+            continue;
+        }
+        ignored.insert(String::from_utf8_lossy(field).into_owned());
+    }
+    Ok(ignored)
 }
 
 fn git_output(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
