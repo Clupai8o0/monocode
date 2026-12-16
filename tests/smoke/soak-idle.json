@@ -1,0 +1,294 @@
+{
+  "name": "soak-idle",
+  "timeoutMs": 4800000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "cli",
+      "name": "cli.soak-one",
+      "args": [
+        "projects",
+        "create",
+        "soak-one",
+        "--parent",
+        "{{appData}}/soak",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.soak-two",
+      "args": [
+        "projects",
+        "create",
+        "soak-two",
+        "--parent",
+        "{{appData}}/soak",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.s1",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "soak-one",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:reply]] soak 1",
+        "--title",
+        "soak 1",
+        "--wait",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.s2",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "soak-one",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:reply]] soak 2",
+        "--title",
+        "soak 2",
+        "--wait",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.s3",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "soak-one",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:reply]] soak 3",
+        "--title",
+        "soak 3",
+        "--wait",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.s4",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "soak-two",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:reply]] soak 4",
+        "--title",
+        "soak 4",
+        "--wait",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.s5",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "soak-two",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:reply]] soak 5",
+        "--title",
+        "soak 5",
+        "--wait",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path$=\"/soak-one\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "soak 3",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "soak 3"
+    },
+    {
+      "do": "wait",
+      "ms": 5000
+    },
+    {
+      "do": "rss",
+      "name": "soak-0"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-5"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-10"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-15"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-20"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-25"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-30"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-35"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-40"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-45"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-50"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-55"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-60"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-65"
+    },
+    {
+      "do": "wait",
+      "ms": 300000
+    },
+    {
+      "do": "rss",
+      "name": "soak-70"
+    },
+    {
+      "do": "lag",
+      "name": "soak-end-lag",
+      "ms": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-after-soak"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
