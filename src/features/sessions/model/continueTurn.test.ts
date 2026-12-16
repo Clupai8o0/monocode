@@ -2,9 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   awaitIdle,
   continueAfterTurn,
-  continueHoldReason,
-  queueNeedsHold,
-  holdQueueForContinue,
 } from "./continueTurn";
 
 describe("awaitIdle", () => {
@@ -98,24 +95,6 @@ describe("continueAfterTurn with a stop that hangs", () => {
   });
 });
 
-describe("continueHoldReason", () => {
-  it("a hold the continuation put on the queue does not count as a user pause", () => {
-    expect(continueHoldReason(true, "paused")).toBe("stopped");
-    expect(continueHoldReason(false, "paused")).toBe("paused");
-    expect(continueHoldReason(false, undefined)).toBeUndefined();
-  });
-});
-
-describe("holdQueueForContinue", () => {
-  it("holds the queue only when follow-ups are queued", () => {
-    const hold = vi.fn();
-    holdQueueForContinue(0, hold);
-    expect(hold).not.toHaveBeenCalled();
-    holdQueueForContinue(2, hold);
-    expect(hold).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe("a stop that rejects after the timeout", () => {
   it("does not start when the user confirms after the failure", async () => {
     const start = vi.fn();
@@ -140,10 +119,3 @@ describe("a stop that rejects after the timeout", () => {
   });
 });
 
-describe("queueNeedsHold", () => {
-  it("holds follow-ups added while a continuation waits", () => {
-    expect(queueNeedsHold(1, false)).toBe(true);
-    expect(queueNeedsHold(1, true)).toBe(false);
-    expect(queueNeedsHold(0, false)).toBe(false);
-  });
-});

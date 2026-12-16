@@ -20,8 +20,10 @@ export type HoldEvent =
   | { type: "left"; id: string }
   | { type: "restore" };
 
+/** Holds that also take rows added while they last. A pause the user chose
+ * holds the rows waiting then: a new send still runs (plan row 1). */
 export const COVERS_NEW: Readonly<Record<HoldOwner, boolean>> = {
-  user: true,
+  user: false,
   stop: false,
   failure: false,
   quit: false,

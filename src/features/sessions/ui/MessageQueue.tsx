@@ -38,6 +38,7 @@ const HOLD_TEXT: Record<HoldReason, string> = {
   failed: "Queue paused after the last turn failed",
   quit: "Queue paused because the app was closed",
   paused: "Queue paused",
+  moving: "Queue waits while this session moves",
 };
 
 export function MessageQueue({

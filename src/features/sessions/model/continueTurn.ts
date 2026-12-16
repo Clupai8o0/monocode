@@ -71,24 +71,3 @@ export async function continueAfterTurn(deps: {
   }
   if (anyway) deps.start();
 }
-
-/** Follow-ups queued (also later ones) while a continuation waits need a hold. */
-export function queueNeedsHold(queued: number, paused: boolean): boolean {
-  return queued > 0 && !paused;
-}
-
-/** A hold the continuation itself put on the queue is not the user's pause. */
-export function continueHoldReason<T extends string>(
-  heldByContinue: boolean,
-  actual: T | undefined,
-): T | "stopped" | undefined {
-  return heldByContinue ? "stopped" : actual;
-}
-
-/**
- * "Wait for it" with follow-ups queued: the queue moves to the new session
- * with the brief (spec rule 5), so the old harness must not drain it first.
- */
-export function holdQueueForContinue(queued: number, hold: () => void): void {
-  if (queued > 0) hold();
-}

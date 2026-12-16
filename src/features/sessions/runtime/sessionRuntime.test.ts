@@ -669,6 +669,7 @@ describe("SessionRuntime", () => {
         lastEnding,
         failure,
         queue,
+        holds,
         heldIds,
         queuePaused,
       } = snapshot;
@@ -679,6 +680,7 @@ describe("SessionRuntime", () => {
         lastEnding,
         failure,
         queue: [...queue],
+        holds: [...holds],
         heldIds: [...heldIds],
         queuePaused,
       });

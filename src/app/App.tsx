@@ -489,8 +489,6 @@ import {
   carriedFollowUps,
   dismissHandoffOffer,
   handoffContextMark,
-  holdQueueForHandoff,
-  releaseHandoffHold,
   handoffOffer,
   markHandedOff,
   earlierLinks,
@@ -499,10 +497,12 @@ import {
 import {
   CONTINUE_IDLE_TIMEOUT_MS,
   continueAfterTurn,
-  holdQueueForContinue,
-  continueHoldReason,
-  queueNeedsHold,
 } from "../features/sessions/model/continueTurn";
+import {
+  canSendNow,
+  reduceHolds,
+  userPaused as userPausedHolds,
+} from "../features/sessions/model/queueHolds";
 import type { FreshHandoffControls } from "../features/sessions/ui/freshHandoffControls";
 import {
   applyBtwHarnessEvent,
@@ -10907,6 +10907,8 @@ function Workspace({
         ? queuedMessageForSubmit(session, messageId, "steer")
         : undefined;
       if (!session || !message) return;
+      // A row reserved for a session being launched would run twice.
+      if (session.queueHolds && !canSendNow(session.queueHolds, messageId)) return;
       if (message.intent === "orchestrate" && session.busy) {
         enqueueHarnessEvent(sessionId, {
           type: "status",
@@ -11112,8 +11114,74 @@ function Workspace({
       { harness: HarnessId; model: string; stopping?: boolean }
     >(),
   );
-  // Queues the continuation paused itself, so their follow-ups still move.
-  const continueHeld = useRef(new Set<string>());
+  // The hold key of each waiting continuation, kept across re-picks and
+  // released only by the continuation that took it.
+  const continueKeys = useRef(new Map<string, string>());
+  // App holds on a follow-up queue (spec continue-in-harness, "Queue
+  // holds"). A runtime keeps them itself; a queue the app drains keeps them
+  // on the session. Only the owner's own key releases a hold.
+  const holdQueue = useCallback(
+    (sessionId: string, owner: "handoff" | "continue", key: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        if (
+          !runtime
+            .snapshot()
+            .holds.some((h) => h.owner === owner && h.key === key)
+        ) {
+          runtime.dispatch({ type: "queue.hold", owner, key });
+        }
+        return;
+      }
+      const apply = (list: Session[]) =>
+        list.map((s) =>
+          s.id !== sessionId ||
+          s.queueHolds?.some((h) => h.owner === owner && h.key === key)
+            ? s
+            : {
+                ...s,
+                queueHolds: reduceHolds(s.queueHolds ?? [], {
+                  type: "hold",
+                  owner,
+                  key,
+                  ids: (s.queuedMessages ?? []).map((m) => m.id),
+                }),
+              },
+        );
+      sessionsRef.current = apply(sessionsRef.current);
+      setSessions(apply);
+    },
+    [queueRuntime],
+  );
+  const releaseQueue = useCallback(
+    (sessionId: string, owner: "handoff" | "continue", key: string) => {
+      const runtime = queueRuntime(sessionId);
+      if (runtime) {
+        if (
+          runtime
+            .snapshot()
+            .holds.some((h) => h.owner === owner && h.key === key)
+        ) {
+          runtime.dispatch({ type: "queue.release", owner, key });
+        }
+      }
+      const apply = (list: Session[]) =>
+        list.map((s) => {
+          if (s.id !== sessionId || !s.queueHolds) return s;
+          const queueHolds = reduceHolds(s.queueHolds, {
+            type: "release",
+            owner,
+            key,
+          });
+          const next: Session = { ...s, queueHolds };
+          if (!queueHolds.length) delete next.queueHolds;
+          return next;
+        });
+      sessionsRef.current = apply(sessionsRef.current);
+      setSessions(apply);
+    },
+    [queueRuntime],
+  );
   const onFreshHandoff = useCallback(
     async (
       sessionId: string,
@@ -11132,6 +11200,8 @@ function Workspace({
       if (!current || !offer || handoffStarting.current.has(sessionId)) return;
       handoffStarting.current.add(sessionId);
       setHandoffPreparingId(sessionId);
+      // Set once the hold is taken; every way out releases it.
+      let releaseHold = () => {};
       try {
         const elsewhere =
           target?.harness ?? freshHandoffElsewhere(current, offer);
@@ -11161,56 +11231,24 @@ function Workspace({
         }
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
+        // Read only: an existing runtime knows whether the user paused it.
+        const known = chatRuntime(sessionId, current)?.snapshot();
         const carried = carriedFollowUps(
           current,
-          // Read only: an existing runtime knows why its queue is held.
-          continueHoldReason(
-            continueHeld.current.has(sessionId),
-            chatRuntime(sessionId, current)?.snapshot().holdReason,
-          ),
+          known ? userPausedHolds(known.holds) : undefined,
         );
-        continueHeld.current.delete(sessionId);
         // One list for the brief and for clearing the old queue.
         const brief = buildFreshHandoffBrief({
           session: current,
           offer,
           followUps: carried,
         });
-        // Reserve the carried rows: hold the old queue while the fresh
-        // session launches, so a row cannot also send here. A hold that was
-        // already there (limit, Stop, pause) is left alone.
-        const hold = carried.length
-          ? holdQueueForHandoff(
-              sessionsRef.current.find((s) => s.id === sessionId) ?? current,
-            )
-          : null;
-        const heldRuntime = carried.length ? queueRuntime(sessionId) : undefined;
-        const heldIds = heldRuntime?.snapshot().heldIds ?? [];
-        const runtimeHeld =
-          !!heldRuntime && !carried.every((row) => heldIds.includes(row.id));
-        if (runtimeHeld) heldRuntime.dispatch({ type: "queue.pause" });
-        if (hold?.held) {
-          const applyHold = (list: Session[]) =>
-            list.map((s) => (s.id === sessionId ? holdQueueForHandoff(s).session : s));
-          sessionsRef.current = applyHold(sessionsRef.current);
-          setSessions(applyHold);
-        }
-        const releaseHold = () => {
-          // Only our own pause, and only when nothing was held before it: a
-          // Stop or failure hold stays held for the user to release.
-          if (
-            runtimeHeld &&
-            heldIds.length === 0 &&
-            heldRuntime?.snapshot().holdReason === "paused"
-          ) {
-            heldRuntime.dispatch({ type: "queue.resume" });
-          }
-          if (!hold?.held) return;
-          const release = (list: Session[]) =>
-            list.map((s) => (s.id === sessionId ? releaseHandoffHold(s) : s));
-          sessionsRef.current = release(sessionsRef.current);
-          setSessions(release);
-        };
+        // Reserve the carried rows: hold the old queue, keyed by the new
+        // session, while it launches, so a row cannot also send here. Other
+        // holds (pause, Stop, failure, a waiting continuation) are their
+        // owners' to release.
+        holdQueue(sessionId, "handoff", id);
+        releaseHold = () => releaseQueue(sessionId, "handoff", id);
         try {
         await launchQuickSessionRef.current(
           {
@@ -11301,6 +11339,7 @@ function Workspace({
         });
         flushHarnessEvents();
       } finally {
+        releaseHold();
         handoffStarting.current.delete(sessionId);
         setHandoffPreparingId((id) => (id === sessionId ? null : id));
       }
@@ -11310,6 +11349,8 @@ function Workspace({
       freshHandoffElsewhere,
       queueRuntime,
       onDeleteQueuedMessage,
+      holdQueue,
+      releaseQueue,
     ],
   );
   // Slot 11b: with the setting on, a limited chat with nowhere else on its
@@ -12536,39 +12577,29 @@ function Workspace({
     (CLIENT_HARNESSES.includes(harness) ||
       (!!operatorPolicyRef.current &&
         !operatorProject(operatorPolicyRef.current, s.cwd).client));
-  // Pause the queue of a chat whose continuation is waiting, so its follow-ups
-  // move with the brief. Called again as rows are added while it waits.
+  // Hold the queue of a chat whose continuation is waiting, so its
+  // follow-ups (also ones added later) move with the brief. Taken once per
+  // continuation; a user pause beside it stays the user's.
   const holdContinueQueue = useCallback(
     (sessionId: string) => {
-      const s = sessionsRef.current.find((item) => item.id === sessionId);
-      if (!s) return;
-      const runtime = queueRuntime(sessionId);
-      const paused = runtime
-        ? (runtime.snapshot().queuePaused ?? false)
-        : s.queueStatus === "paused";
-      if (!queueNeedsHold(s.queuedMessages?.length ?? 0, paused)) return;
-      holdQueueForContinue(s.queuedMessages?.length ?? 0, () => {
-        continueHeld.current.add(sessionId);
-        if (runtime) {
-          runtime.dispatch({ type: "queue.pause" });
-          return;
-        }
-        setSessions((prev) =>
-          prev.map((entry) =>
-            entry.id === sessionId
-              ? { ...entry, queueStatus: "paused" }
-              : entry,
-          ),
-        );
-      });
+      let key = continueKeys.current.get(sessionId);
+      if (!key) {
+        key = crypto.randomUUID();
+        continueKeys.current.set(sessionId, key);
+      }
+      holdQueue(sessionId, "continue", key);
     },
-    [queueRuntime],
+    [holdQueue],
   );
   // Start the pending continuation only once the old agent is confirmed idle;
   // when it never confirms, ask instead of risking two agents on one copy.
   const runContinue = useCallback(
-    (sessionId: string, stop?: () => Promise<unknown>) =>
-      continueAfterTurn({
+    (sessionId: string, stop?: () => Promise<unknown>) => {
+      // The hold this continuation took, released whatever happens: a
+      // started move holds the queue itself, and a declined, walled or failed
+      // one gives the queue back.
+      const key = continueKeys.current.get(sessionId);
+      return continueAfterTurn({
         stop,
         idle: () => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
@@ -12610,26 +12641,17 @@ function Workspace({
         },
       }).finally(() => {
         // Declined or failed (a started one already took its entry): nothing
-        // stays pending, and the queue is no longer ours to hold.
-        if (pendingContinue.current.delete(sessionId)) {
-          if (continueHeld.current.delete(sessionId)) {
-            // Not continuing after all: give the queue back to the old chat.
-            const runtime = queueRuntime(sessionId);
-            if (runtime) {
-              runtime.dispatch({ type: "queue.resume" });
-            } else {
-              setSessions((prev) =>
-                prev.map((entry) =>
-                  entry.id === sessionId && entry.queueStatus === "paused"
-                    ? { ...entry, queueStatus: "active" }
-                    : entry,
-                ),
-              );
-            }
+        // stays pending.
+        pendingContinue.current.delete(sessionId);
+        if (key) {
+          if (continueKeys.current.get(sessionId) === key) {
+            continueKeys.current.delete(sessionId);
           }
+          releaseQueue(sessionId, "continue", key);
         }
-      }),
-    [onFreshHandoff, enqueueHarnessEvent, flushHarnessEvents, queueRuntime],
+      });
+    },
+    [onFreshHandoff, enqueueHarnessEvent, flushHarnessEvents, releaseQueue],
   );
   useEffect(
     () =>

@@ -1,4 +1,17 @@
 import type { QueuedMessage } from "../model/session";
+import {
+  canSendNow,
+  coversNew,
+  fromLegacy,
+  heldIds as heldIdsOf,
+  holdOwner,
+  isHeld as heldBy,
+  legacyReason,
+  prune,
+  reduceHolds,
+  type HoldEvent,
+  type QueueHolds,
+} from "../model/queueHolds";
 import type { HarnessEvent } from "../../../integrations/harness/core/types";
 import {
   buildFailure,
@@ -82,11 +95,19 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     lastEnding: deps.restore?.lastEnding,
     failure: deps.restore?.failure,
     queue: restoredQueue,
-    // Older saves only have the flag: it held the whole queue.
-    heldIds:
-      deps.restore?.heldIds ??
-      (deps.restore?.queuePaused ? restoredQueue.map((m) => m.id) : []),
-    holdReason: deps.restore?.holdReason,
+    // App holds died with the app: they come back as quit holds. Older saves
+    // have only ids (or only the flag, which held the whole queue).
+    holds: reduceHolds(
+      deps.restore?.holds ??
+        fromLegacy(
+          deps.restore?.heldIds ??
+            (deps.restore?.queuePaused ? restoredQueue.map((m) => m.id) : []),
+          deps.restore?.holdReason,
+        ),
+      { type: "restore" },
+    ),
+    heldIds: [],
+    holdReason: undefined,
     queuePaused: false,
     pendingSteers: [],
     steeringIds: [],
@@ -112,17 +133,19 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     };
     const next = { ...state, ...patch };
     // Hold marks live only as long as their message waits.
-    const waiting = new Set(
-      [...next.queue, ...next.pendingSteers].map((m) => m.id),
-    );
-    const heldIds = [...new Set(next.heldIds)].filter((id) => waiting.has(id));
-    const held = new Set(heldIds);
-    const queuePaused = next.queue.some((m) => held.has(m.id));
+    const waiting = [...next.queue, ...next.pendingSteers].map((m) => m.id);
+    const holds = prune(next.holds, waiting);
+    // In queue order, so a saved hold reads like the queue.
+    const held = new Set(heldIdsOf(holds));
+    const heldIds = waiting.filter((id) => held.has(id));
+    const queueIds = next.queue.map((m) => m.id);
+    const owner = holdOwner(holds, queueIds);
     state = immutable({
       ...next,
+      holds,
       heldIds,
-      holdReason: queuePaused ? next.holdReason : undefined,
-      queuePaused,
+      holdReason: owner ? legacyReason(owner) : undefined,
+      queuePaused: owner !== undefined,
       revision,
       log: [...state.log, entry].slice(-RUNTIME_LOG_LIMIT),
     });
@@ -151,8 +174,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   /** What a quit keeps. Steers not yet confirmed are saved at the front, so a
    * quit never loses one (restore holds them for the user to resend). */
   function persisted(snapshot: RuntimeSnapshot): PersistedRuntime {
-    const { sessionId, phase, turn, lastEnding, failure, heldIds, holdReason } =
-      snapshot;
+    const {
+      sessionId,
+      phase,
+      turn,
+      lastEnding,
+      failure,
+      holds,
+      heldIds,
+      holdReason,
+    } = snapshot;
     const unconfirmed = [...steering.values(), ...snapshot.pendingSteers];
     const ids = new Set(unconfirmed.map((m) => m.id));
     return structuredClone({
@@ -165,6 +196,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         ...unconfirmed,
         ...snapshot.queue.filter((m) => !ids.has(m.id)),
       ],
+      holds: holds.map((hold) => ({ ...hold, ids: [...hold.ids] })),
       heldIds: [...heldIds],
       holdReason,
       queuePaused: snapshot.queuePaused,
@@ -172,17 +204,29 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   }
 
   function isHeld(message: QueuedMessage): boolean {
-    return state.heldIds.includes(message.id);
+    return heldBy(state.holds, message.id);
+  }
+
+  function holding(holds: QueueHolds, ...events: HoldEvent[]): QueueHolds {
+    return events.reduce(reduceHolds, holds);
   }
 
   /** A new follow-up goes after every free message and before the held ones
-   * behind them, so free messages keep send order and held ones wait. */
-  function enqueue(message: QueuedMessage): QueuedMessage[] {
+   * behind them, so free messages keep send order and held ones wait. While
+   * a user pause or app hold covers new rows, it is held too and goes last. */
+  function enqueue(message: QueuedMessage): Partial<RuntimeSnapshot> {
     const queue = [...state.queue];
+    if (coversNew(state.holds)) {
+      queue.push(message);
+      return {
+        queue,
+        holds: holding(state.holds, { type: "added", id: message.id }),
+      };
+    }
     let at = queue.length;
     while (at > 0 && isHeld(queue[at - 1])) at--;
     queue.splice(at, 0, message);
-    return queue;
+    return { queue };
   }
 
   function live(turn: LiveTurn): boolean {
@@ -253,18 +297,23 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     // A failure holds everything that waited for the failed turn; a stop
     // already held the queue when it was pressed. Steers that never reached
     // the turn are held in both cases. Later sends stay free and go first.
-    const heldIds = [
-      ...state.heldIds,
-      ...(failure || turn.stopping
-        ? state.pendingSteers.map((m) => m.id)
-        : []),
-      ...(failure ? state.queue.map((m) => m.id) : []),
-    ];
-    const held = new Set(heldIds);
+    const holds = failure
+      ? holding(state.holds, {
+          type: "hold",
+          owner: "failure",
+          ids: [...state.pendingSteers, ...state.queue].map((m) => m.id),
+        })
+      : turn.stopping
+        ? holding(state.holds, {
+            type: "hold",
+            owner: "stop",
+            ids: state.pendingSteers.map((m) => m.id),
+          })
+        : state.holds;
     const prepended = prepend(state.pendingSteers);
     const queue = [
-      ...prepended.filter((m) => !held.has(m.id)),
-      ...prepended.filter((m) => held.has(m.id)),
+      ...prepended.filter((m) => !heldBy(holds, m.id)),
+      ...prepended.filter((m) => heldBy(holds, m.id)),
     ];
     const status =
       turn.stopping || result.status === "interrupted"
@@ -276,8 +325,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       {
         phase: failure ? "failed" : "idle",
         queue,
-        heldIds,
-        holdReason: failure ? "failed" : state.holdReason,
+        holds,
         pendingSteers: [],
         requests: [],
         failure,
@@ -308,8 +356,14 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         // A steer that missed a running turn runs next; one cut off by Stop
         // or a failure, or refused with an error, waits for the user.
         if (!missed || turn.stopping || turn.failed) {
-          patch.heldIds = [...state.heldIds, message.id];
-          patch.holdReason = turn.stopping ? "stopped" : "failed";
+          patch.holds = holding(state.holds, {
+            type: "hold",
+            owner: turn.stopping ? "stop" : "failure",
+            ids: [message.id],
+          });
+        } else if (coversNew(state.holds)) {
+          // A paused or moving queue keeps a missed steer with the rest.
+          patch.holds = holding(state.holds, { type: "added", id: message.id });
         }
         reason = missed
           ? "steer missed turn: queued at front"
@@ -508,10 +562,15 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           );
           if (active?.accepted) flushSteers(active);
         } else steer(active, owned, rank);
-      } else change({ queue: enqueue(owned) }, "message queued");
-    } else if (steering.size || state.queue.some((m) => !isHeld(m))) {
-      // Free messages wait their turn; a held queue never blocks a send.
-      change({ queue: enqueue(owned) }, "message queued");
+      } else change(enqueue(owned), "message queued");
+    } else if (
+      steering.size ||
+      coversNew(state.holds) ||
+      state.queue.some((m) => !isHeld(m))
+    ) {
+      // Free messages wait their turn; a held queue never blocks a send,
+      // except an app hold, which takes the send with the rest.
+      change(enqueue(owned), "message queued");
       pump();
     } else begin(owned, "send");
   }
@@ -609,12 +668,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         change(
           {
             phase: "stopping",
-            heldIds: [
-              ...state.heldIds,
-              ...state.queue.map((m) => m.id),
-              ...state.pendingSteers.map((m) => m.id),
-            ],
-            holdReason: "stopped",
+            holds: holding(state.holds, {
+              type: "hold",
+              owner: "stop",
+              ids: [...state.queue, ...state.pendingSteers].map((m) => m.id),
+            }),
           },
           "stop requested",
         );
@@ -661,12 +719,44 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         return answer(command);
       case "queue.pause":
         change(
-          { heldIds: state.queue.map((m) => m.id), holdReason: "paused" },
+          {
+            holds: holding(state.holds, {
+              type: "hold",
+              owner: "user",
+              ids: state.queue.map((m) => m.id),
+            }),
+          },
           "queue paused",
         );
         break;
       case "queue.resume":
-        change({ heldIds: [] }, "queue resumed");
+        change({ holds: holding(state.holds, { type: "resume" }) }, "queue resumed");
+        pump();
+        break;
+      case "queue.hold":
+        change(
+          {
+            holds: holding(state.holds, {
+              type: "hold",
+              owner: command.owner,
+              key: command.key,
+              ids: state.queue.map((m) => m.id),
+            }),
+          },
+          `queue held: ${command.owner}`,
+        );
+        break;
+      case "queue.release":
+        change(
+          {
+            holds: holding(state.holds, {
+              type: "release",
+              owner: command.owner,
+              key: command.key,
+            }),
+          },
+          `queue released: ${command.owner}`,
+        );
         pump();
         break;
       case "queue.editing":
@@ -676,6 +766,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       default: {
         const index = state.queue.findIndex((m) => m.id === command.id);
         if (index < 0) return "unknown-message";
+        if (command.type === "queue.sendNow" && !canSendNow(state.holds, command.id))
+          return "held";
         const queue = [...state.queue];
         const message = queue[index];
         if (command.type === "queue.edit") {
@@ -724,17 +816,36 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       {
         phase: "interrupted",
         lastEnding: { status: "interrupted", at: now(), reason: "app-quit" },
-        heldIds: state.queue.map((m) => m.id),
-        holdReason: "quit",
+        holds: holding(state.holds, {
+          type: "hold",
+          owner: "quit",
+          ids: state.queue.map((m) => m.id),
+        }),
       },
       "restored after quit",
     );
   } else if (deps.restore && state.queue.length) {
     // Even an idle save may contain a steer whose acknowledgement was pending.
+    // Rows a saved hold already covers keep it; the rest join the newest
+    // saved hold (its reason stays on screen), or a quit hold.
+    const free = state.queue.filter((m) => !isHeld(m)).map((m) => m.id);
+    const owner = holdOwner(
+      state.holds,
+      state.queue.map((m) => m.id),
+    );
+    const saved = owner
+      ? [...state.holds]
+          .filter((h) => h.owner === owner)
+          .sort((a, b) => b.seq - a.seq)[0]
+      : undefined;
     change(
       {
-        heldIds: state.queue.map((m) => m.id),
-        holdReason: state.holdReason ?? "quit",
+        holds: holding(state.holds, {
+          type: "hold",
+          owner: saved?.owner ?? "quit",
+          key: saved?.key,
+          ids: free,
+        }),
       },
       "restored held queue",
     );

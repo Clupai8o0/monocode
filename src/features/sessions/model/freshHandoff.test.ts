@@ -5,8 +5,6 @@ import {
   dismissHandoffOffer,
   handoffOffer,
   markHandedOff,
-  holdQueueForHandoff,
-  releaseHandoffHold,
   DEFAULT_CONTEXT_MARK,
   HANDOFF_OFFER_AGAIN_TOKENS,
 } from "./freshHandoff";
@@ -319,7 +317,7 @@ describe("queued follow-ups move with the handoff", () => {
 
   it("lists exactly the follow-ups the caller passes", () => {
     const session = { ...queued(), queueStatus: "paused" as const };
-    const followUps = carriedFollowUps(session, "failed");
+    const followUps = carriedFollowUps(session, false);
     const text = buildFreshHandoffBrief({
       session,
       offer: { reason: "long", contextUsed: 9000 },
@@ -399,11 +397,11 @@ describe("queued follow-ups move with the handoff", () => {
 
   it("carries rows the limit held, but not a pause the user chose", () => {
     const held = { ...queued(), queueStatus: "paused" as const };
-    expect(carriedFollowUps(held, "failed").map((r) => r.id)).toEqual([
+    expect(carriedFollowUps(held, false).map((r) => r.id)).toEqual([
       "a",
       "g",
     ]);
-    expect(carriedFollowUps(held, "paused")).toEqual([]);
+    expect(carriedFollowUps(held, true)).toEqual([]);
     const limited = { ...held, usageLimit: { at: 1 } as never };
     expect(carriedFollowUps(limited).map((r) => r.id)).toEqual(["a", "g"]);
   });
@@ -419,26 +417,13 @@ describe("queued follow-ups move with the handoff", () => {
 
 describe("handoff queue hold", () => {
   const row = (id: string) => ({ id, text: id, attachments: [] });
-  it("holds the source queue so a carried row cannot send while the fresh session launches", () => {
+  it("an app hold stops the app-drained queue until its owner releases it", () => {
     const s = make({ queuedMessages: [row("a")] });
-    const held = holdQueueForHandoff(s);
-    expect(held.held).toBe(true);
-    expect(canDispatchQueuedHead(held.session)).toBe(false);
     expect(canDispatchQueuedHead(s)).toBe(true);
-  });
-
-  it("does not take over a pause or hold that was already there", () => {
-    const s = make({ queuedMessages: [row("a")], queueStatus: "paused" });
-    const held = holdQueueForHandoff(s);
-    expect(held.held).toBe(false);
-    expect(held.session).toBe(s);
-  });
-
-  it("releases only a hold it took, so a failed launch gets the rows back", () => {
-    const s = make({ queuedMessages: [row("a")] });
-    const { session } = holdQueueForHandoff(s);
-    const back = releaseHandoffHold(session);
-    expect(back.queueStatus).toBeUndefined();
-    expect(canDispatchQueuedHead(back)).toBe(true);
+    const held = {
+      ...s,
+      queueHolds: [{ owner: "handoff" as const, key: "n", ids: ["a"], seq: 1 }],
+    };
+    expect(canDispatchQueuedHead(held)).toBe(false);
   });
 });

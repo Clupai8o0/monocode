@@ -159,8 +159,9 @@ export function needsItems(input: NeedsInput): NeedsItem[] {
         add("failed", key);
       }
     }
+    // A queue the app holds while the session moves needs nobody.
     const held = rt
-      ? rt.queuePaused && rt.heldCount > 0
+      ? rt.queuePaused && rt.heldCount > 0 && rt.holdReason !== "moving"
       : s.queueStatus === "paused" && (s.queuedMessages?.length ?? 0) > 0;
     if (held) {
       add("held", `${id}|held|${rt?.holdReason ?? "paused"}`);

@@ -1,3 +1,4 @@
+import type { QueueHold, QueueHolds } from "../model/queueHolds";
 /**
  * SessionRuntime contract (slot 1, Codex chat).
  *
@@ -133,7 +134,9 @@ export type RuntimeSnapshot = {
   failure?: RuntimeFailure;
   /** Waiting follow-ups. Free messages first (send order), then held ones. */
   queue: readonly QueuedMessage[];
-  /** Queued (or pending-steer) messages that wait for Resume (turn-end rule 5). */
+  /** Every hold on the queue, by owner (see `queueHolds.ts`). */
+  holds: QueueHolds;
+  /** Queued (or pending-steer) messages some hold covers (derived from `holds`). */
   heldIds: readonly string[];
   /** True when a queued message is held: the chat shows "Queue paused". */
   queuePaused: boolean;
@@ -153,8 +156,9 @@ export type RuntimeSnapshot = {
   log: readonly RuntimeLogEntry[];
 };
 
-/** What held the queue: Stop, a failed turn, a quit mid-turn, or `queue.pause`. */
-export type HoldReason = "stopped" | "failed" | "quit" | "paused";
+/** What held the queue: Stop, a failed turn, a quit mid-turn, `queue.pause`,
+ * or a move to another session (handoff launch or continue-picker wait). */
+export type HoldReason = "stopped" | "failed" | "quit" | "paused" | "moving";
 
 export const RUNTIME_LOG_LIMIT = 50;
 
@@ -176,9 +180,10 @@ export type FollowUpMode = "queue" | "steer";
  * 5. Holding: Stop holds every message waiting when it is pressed (queue and
  *    `pendingSteers`); a failure holds every message waiting when the turn
  *    fails; restore after a quit holds the restored queue. Held messages wait
- *    for `queue.resume` or `queue.sendNow`. Messages sent later are not held:
- *    they go before the held ones and run normally, so a held queue never
- *    swallows a new send.
+ *    for `queue.resume` or `queue.sendNow`. Messages queued later are not
+ *    held by these: they go before the held ones and run normally, so a
+ *    Stop or failure never swallows a new send. A user pause and an app hold
+ *    (`queue.hold`) cover rows queued later too (`queueHolds.ts`).
  * 6. Pump: if idle-like, the first message that is not held is removed and
  *    started as the next turn, unless it is being edited.
  */
@@ -202,11 +207,18 @@ export type RuntimeCommand =
   | { type: "queue.move"; id: string; index: number }
   /** Mark (or clear with `id: undefined`) the message being edited. */
   | { type: "queue.editing"; id?: string }
-  /** Hold every queued message. */
+  /** The user's pause: holds every queued message and any queued later. */
   | { type: "queue.pause" }
-  /** Release every held message; if idle-like, the head sends at once. */
+  /** The user's Resume: releases the user, Stop, failure and quit holds
+   * (never an app hold); if idle-like, the first free message sends at once. */
   | { type: "queue.resume" }
-  /** Send this queued message now: steer it if a turn runs, else start it. */
+  /** An app operation (handoff launch, continue-picker wait) holds the whole
+   * queue, rows added later included, until it releases its own `key`. */
+  | { type: "queue.hold"; owner: "handoff" | "continue"; key: string }
+  /** Releases only that owner's hold with that key. */
+  | { type: "queue.release"; owner: "handoff" | "continue"; key: string }
+  /** Send this queued message now: steer it if a turn runs, else start it.
+   * Rejected with `held` while a handoff is copying it to another session. */
   | { type: "queue.sendNow"; id: string }
   | { type: "approve"; requestId: number; decision: ApprovalDecision }
   | { type: "answer"; requestId: number; reply: UserQuestionReply }
@@ -224,7 +236,8 @@ export type RejectReason =
   | "already-answered"
   | "unknown-job"
   | "stale-request"
-  | "disposed";
+  | "disposed"
+  | "held";
 
 /** Accepted means "recorded", not "finished". */
 export type RuntimeReceipt =
@@ -322,6 +335,8 @@ export type PersistedRuntime = {
   lastEnding?: TurnEnding;
   failure?: RuntimeFailure;
   queue: QueuedMessage[];
+  /** Every hold by owner. Missing in older saves: then `heldIds`. */
+  holds?: QueueHold[];
   /** Held message ids. Missing in older saves: then `queuePaused` holds all. */
   heldIds?: string[];
   holdReason?: HoldReason;

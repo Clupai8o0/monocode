@@ -41,6 +41,7 @@ export function canDispatchQueuedHead(session: Session): boolean {
   if (session.queueStatus === "paused" || session.queueStatus === "resuming") {
     return false;
   }
+  if (session.queueHolds?.length) return false;
   const head = queuedHead(session);
   if (!head) return false;
   if (isEditingQueuedHead(session)) return false;

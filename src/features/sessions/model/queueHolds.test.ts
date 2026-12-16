@@ -51,7 +51,7 @@ function frozenHolds(holds: QueueHolds): QueueHolds {
 
 describe("queue hold policies", () => {
   it.each([
-    ["user", true, false, true],
+    ["user", false, false, true],
     ["stop", false, false, true],
     ["failure", false, false, true],
     ["quit", false, false, true],
@@ -193,7 +193,7 @@ describe("reduceHolds", () => {
       ).toEqual(
         type === "added"
           ? [
-              hold("user", ["a", "b"], 1),
+              hold("user", ["a"], 1),
               hold("handoff", ["a", "b"], 2, "launch-1"),
               hold("handoff", ["a", "b"], 3, "launch-2"),
               hold("continue", ["a", "b"], 4),
@@ -287,9 +287,8 @@ describe("reduceHolds", () => {
       const result = reduceHolds(input, { type: "restore" });
       expect(result).toEqual(expected);
       expect(reduceHolds(result, { type: "restore" })).toEqual(result);
-      expect(coversNew(result)).toBe(
-        expected.some((entry) => entry.owner === "user"),
-      );
+      // After a restart only the user's own holds remain, and none covers new rows.
+      expect(coversNew(result)).toBe(false);
     },
   );
 });
@@ -362,7 +361,7 @@ describe("queue hold queries", () => {
     {
       name: "custom user key",
       holds: [hold("user", ["a"], 1, "custom")],
-      covers: true,
+      covers: false,
       paused: true,
     },
   ])(
