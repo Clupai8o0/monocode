@@ -212,10 +212,12 @@ function settingValueLabel(
 function recentMenuModels(
   current: AgentModel,
   source: ModelSource,
+  eligible: (item: AgentModel) => boolean = () => true,
 ): AgentModel[] {
+  // Filter before the cap so walled picks never crowd out allowed ones.
   const models = loadRecentModelChoices().flatMap((choice) => {
     const item = source.find(choice.model);
-    return item?.harness === choice.harness ? [item] : [];
+    return item?.harness === choice.harness && eligible(item) ? [item] : [];
   });
   if (!models.some((item) => item.id === current.id)) models.push(current);
   return models.slice(0, 6);
@@ -534,10 +536,10 @@ export function ModelPicker({
     if (!selected) return;
     // Recent picks obey the same walls; while a turn runs, the quick menu
     // has no room for the wait-or-stop prompt, so it keeps to this harness.
-    const models = recentMenuModels(selected, source).filter(
-      (item) =>
-        pickerHarnessesRef.current.includes(item.harness) &&
-        (!busyRef.current || item.harness === selected.harness),
+    const models = recentMenuModels(selected, source, (item) =>
+      item.id === selected.id ||
+      (pickerHarnessesRef.current.includes(item.harness) &&
+        (!busyRef.current || item.harness === selected.harness)),
     );
     const selectedIndex = models.findIndex((item) => item.id === selected.id);
     setOpen(false);

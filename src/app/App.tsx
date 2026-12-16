@@ -12509,6 +12509,16 @@ function Workspace({
         continueTo: (sessionId, harness, model, whenBusy) => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
           if (!s || !continueAllowed(s, harness)) return;
+          // A stop is already under way: only the latest pick goes ahead.
+          const waiting = pendingContinue.current.get(sessionId);
+          if (waiting?.stopping) {
+            pendingContinue.current.set(sessionId, {
+              harness,
+              model,
+              stopping: true,
+            });
+            return;
+          }
           if (s.busy && whenBusy === "stop") {
             // Busy can clear before the agent has really stopped: start the
             // new session only once the stop has finished.
@@ -12517,9 +12527,8 @@ function Workspace({
               model,
               stopping: true,
             });
-            void Promise.resolve(onStop(sessionId))
-              .catch(() => undefined)
-              .then(() => {
+            void Promise.resolve(onStop(sessionId)).then(
+              () => {
                 const target = pendingContinue.current.get(sessionId);
                 if (!target) return;
                 pendingContinue.current.delete(sessionId);
@@ -12532,7 +12541,18 @@ function Workspace({
                     model: target.model,
                   });
                 }
-              });
+              },
+              (error: unknown) => {
+                // Never start a second agent on a working copy whose first
+                // one may still be running.
+                pendingContinue.current.delete(sessionId);
+                enqueueHarnessEvent(sessionId, {
+                  type: "status",
+                  text: `Could not stop the turn, so the chat did not continue: ${error instanceof Error ? error.message : String(error)}`,
+                });
+                flushHarnessEvents();
+              },
+            );
             return;
           }
           if (s.busy) {
