@@ -61,6 +61,15 @@ pub fn help_text(topic: Option<&str>) -> Option<String> {
             &format!("  Keys: {}", SETTING_KEYS.join(", ")),
         )),
         Some("settings set") => Some(settings_set_help()),
+        Some("models") => Some(group_help(
+            "models",
+            "list                 List models per harness",
+        )),
+        Some("models list") => Some(action_help(
+            "models list",
+            "List agent models from each harness provider.",
+            "  --harness ID        Limit to one harness\n  --project PROJECT   Resolve models in a project context",
+        )),
         _ => None,
     }
 }
@@ -83,6 +92,7 @@ Commands:
   sessions show            Show session messages
   settings get             Show settings
   settings set             Change a setting
+  models list              List harness models
 
 Global:
   --json                   Print one JSON line on stdout

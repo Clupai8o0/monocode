@@ -11,9 +11,9 @@ pub fn render(json: bool, result: Result<Outcome, CliError>) -> (String, String,
                     Ok(line) => line,
                     Err(_) => r#"{"ok":false,"error":"could not encode result","code":"failed"}"#.into(),
                 };
-                (line, String::new(), 0)
+                (line, String::new(), outcome.exit_code)
             } else {
-                (outcome.text, String::new(), 0)
+                (outcome.text, String::new(), outcome.exit_code)
             }
         }
         Err(error) => {

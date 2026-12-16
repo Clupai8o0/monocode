@@ -15,7 +15,10 @@ import { fileURLToPath } from "node:url";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const binFlag = process.argv.indexOf("--bin");
-const bin = binFlag > 0 ? resolve(process.argv[binFlag + 1]) : join(repo, "src-tauri/target/debug/monocode");
+const defaultBin = [join(repo, "target/debug/monocode"), join(repo, "src-tauri/target/debug/monocode")].find(
+  (path) => existsSync(path),
+);
+const bin = binFlag > 0 ? resolve(process.argv[binFlag + 1]) : (defaultBin ?? join(repo, "target/debug/monocode"));
 if (!existsSync(bin)) throw new Error(`No CLI binary at ${bin}`);
 
 const appData = mkdtempSync(join(tmpdir(), "monocode-cli-e2e-"));
@@ -63,6 +66,14 @@ try {
   check("sessions start --help", help.code === 0 && help.stdout.includes("Usage: monocode sessions start"));
   check("help starts no engine", !existsSync(join(appData, "engine", "running.json")));
 
+  const topHelp = cli(["--help"]);
+  check(
+    "monocode --help exits 0 with usage (no GUI)",
+    topHelp.code === 0 && topHelp.stdout.includes("Usage: monocode") && topHelp.ms < 2000,
+    `${topHelp.code} ${topHelp.ms} ms`,
+  );
+  check("top-level --help starts no engine", !existsSync(join(appData, "engine", "running.json")));
+
   const bad = cli(["cli", "teleport", "--json"]);
   check("unknown command exits 2", bad.code === 2 && bad.json?.ok === false && bad.json?.code === "usage");
 
@@ -74,6 +85,16 @@ try {
 
   const again = cli(["projects", "create", "demo", "--parent", parent, "--json"]);
   check("an existing folder is refused", again.code === 1 && /already exists/.test(again.json?.error ?? ""));
+
+  const modelCatalog = cli(["models", "list", "--json"]);
+  check(
+    "models list --json returns models object",
+    modelCatalog.code === 0 &&
+      modelCatalog.json?.ok === true &&
+      modelCatalog.json?.result?.models &&
+      typeof modelCatalog.json.result.models === "object",
+    modelCatalog.stdout.trim().slice(0, 200),
+  );
 
   const lists = [];
   for (let i = 0; i < 5; i++) lists.push(cli(["projects", "list", "--json"]));

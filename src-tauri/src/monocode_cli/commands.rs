@@ -22,6 +22,15 @@ const SESSION_MODES: &[&str] = &[
 pub struct Outcome {
     pub value: Value,
     pub text: String,
+    pub exit_code: i32,
+}
+
+fn ok_outcome(value: Value, text: String) -> Outcome {
+    Outcome {
+        value,
+        text,
+        exit_code: 0,
+    }
 }
 
 /// `HOME`, or `USERPROFILE` where Windows has no `HOME`.
@@ -143,6 +152,9 @@ pub fn execute(inv: &Invocation, ctx: &mut Context) -> Result<Outcome, CliError>
         }
         Command::SettingsGet { key } => exec_settings_get(ctx, key.as_deref()),
         Command::SettingsSet { key, value } => exec_settings_set(ctx, key, value.as_deref()),
+        Command::ModelsList { harness, project } => {
+            exec_models_list(ctx, harness.as_deref(), project.as_deref())
+        }
     }
 }
 
@@ -150,10 +162,7 @@ fn exec_help(topic: Option<&str>) -> Result<Outcome, CliError> {
     let text = help::help_text(topic)
         .or_else(|| help::help_text(None))
         .unwrap_or_else(|| "No help available.".into());
-    Ok(Outcome {
-        value: json!({ "help": text }),
-        text,
-    })
+    Ok(ok_outcome(json!({ "help": text.clone() }), text))
 }
 
 fn call_rpc(ctx: &mut Context, method: &str, params: Value) -> Result<Value, CliError> {
@@ -179,7 +188,113 @@ fn map_rpc_error(err: CliError) -> CliError {
 fn exec_projects_list(ctx: &mut Context) -> Result<Outcome, CliError> {
     let list = call_rpc(ctx, "projects.list", json!({}))?;
     let text = format_projects_list(&list);
-    Ok(Outcome { value: list, text })
+    Ok(ok_outcome(list, text))
+}
+
+fn exec_models_list(
+    ctx: &mut Context,
+    harness: Option<&str>,
+    project_ref: Option<&str>,
+) -> Result<Outcome, CliError> {
+    let mut params = serde_json::Map::new();
+    if let Some(h) = harness {
+        params.insert("harness".into(), json!(h));
+    }
+    if let Some(reference) = project_ref {
+        let project = resolve_project(ctx, reference)?;
+        let project_id = project
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| CliError::failed("project missing id"))?;
+        params.insert("projectId".into(), json!(project_id));
+    }
+    let value = call_rpc(ctx, "models.list", Value::Object(params))?;
+    let text = format_models_list(&value);
+    let exit_code = models_list_exit_code(&value, harness);
+    Ok(Outcome {
+        value,
+        text,
+        exit_code,
+    })
+}
+
+fn models_list_exit_code(result: &Value, harness: Option<&str>) -> i32 {
+    let models_obj = result.get("models").and_then(Value::as_object);
+    let errors_obj = result.get("errors").and_then(Value::as_object);
+    let harnesses: Vec<&str> = if let Some(h) = harness {
+        vec![h]
+    } else {
+        models_list_harnesses(models_obj, errors_obj)
+    };
+    if harnesses.is_empty() {
+        return 0;
+    }
+    let any_models = harnesses.iter().any(|h| {
+        models_obj
+            .and_then(|m| m.get(*h))
+            .and_then(Value::as_array)
+            .is_some_and(|list| !list.is_empty())
+    });
+    if any_models {
+        return 0;
+    }
+    let all_errored = harnesses.iter().all(|h| {
+        errors_obj
+            .and_then(|e| e.get(*h))
+            .and_then(Value::as_str)
+            .is_some_and(|msg| !msg.is_empty())
+    });
+    if all_errored { 1 } else { 0 }
+}
+
+fn models_list_harnesses<'a>(
+    models: Option<&'a serde_json::Map<String, Value>>,
+    errors: Option<&'a serde_json::Map<String, Value>>,
+) -> Vec<&'a str> {
+    let mut keys: Vec<&str> = Vec::new();
+    for map in [models, errors].into_iter().flatten() {
+        for key in map.keys() {
+            if !keys.contains(&key.as_str()) {
+                keys.push(key.as_str());
+            }
+        }
+    }
+    let mut ordered: Vec<&str> = super::SUPPORTED_PROVIDERS
+        .iter()
+        .copied()
+        .filter(|h| keys.contains(h))
+        .collect();
+    for key in keys {
+        if !ordered.contains(&key) {
+            ordered.push(key);
+        }
+    }
+    ordered
+}
+
+fn format_models_list(result: &Value) -> String {
+    let models_obj = result.get("models").and_then(Value::as_object);
+    let errors_obj = result.get("errors").and_then(Value::as_object);
+    let mut lines = Vec::new();
+    for harness in models_list_harnesses(models_obj, errors_obj) {
+        if let Some(models) = models_obj
+            .and_then(|m| m.get(harness))
+            .and_then(Value::as_array)
+        {
+            for model in models {
+                let id = model.get("id").and_then(Value::as_str).unwrap_or("");
+                let name = model.get("name").and_then(Value::as_str).unwrap_or("");
+                lines.push(format!("{harness}  {id}  {name}"));
+            }
+        }
+        if let Some(message) = errors_obj
+            .and_then(|e| e.get(harness))
+            .and_then(Value::as_str)
+        {
+            lines.push(format!("{harness}: unavailable: {message}"));
+        }
+    }
+    lines.join("\n")
 }
 
 fn exec_projects_create(
@@ -199,10 +314,7 @@ fn exec_projects_create(
         let cwd = dir.canonicalize().map_err(|e| CliError::failed(e.to_string()))?;
         let project = open_project(ctx, &cwd)?;
         let text = format_project_line(&project);
-        return Ok(Outcome {
-            value: project,
-            text,
-        });
+        return Ok(ok_outcome(project, text));
     }
     let name = name.ok_or_else(|| CliError::usage("projects create requires NAME"))?;
     validate_project_name(name)?;
@@ -221,10 +333,7 @@ fn exec_projects_create(
         .map_err(|e| CliError::failed(e.to_string()))?;
     let project = open_project(ctx, &cwd)?;
     let text = format_project_line(&project);
-    Ok(Outcome {
-        value: project,
-        text,
-    })
+    Ok(ok_outcome(project, text))
 }
 
 fn open_project(ctx: &mut Context, cwd: &Path) -> Result<Value, CliError> {
@@ -299,7 +408,7 @@ fn exec_projects_show(ctx: &mut Context, reference: &str) -> Result<Outcome, Cli
         format_project_line(&project),
         format_sessions_list(&sessions, None)
     );
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn resolve_project(ctx: &mut Context, reference: &str) -> Result<Value, CliError> {
@@ -384,7 +493,7 @@ fn exec_sessions_list(ctx: &mut Context, project_ref: Option<&str>) -> Result<Ou
     }
     let value = Value::Array(merged.clone());
     let text = format_sessions_list(&value, Some("project"));
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn exec_sessions_start(
@@ -469,7 +578,7 @@ fn exec_sessions_start(
     let text = format!(
         "Started session {session_id} ({title}) — {harness} / {model} [{status}]"
     );
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn resolve_prompt(ctx: &mut Context, raw: &str) -> Result<String, CliError> {
@@ -752,7 +861,7 @@ fn exec_sessions_send(
         }
     }
     let text = format!("Sent to session {session_id} [{final_status}]");
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn exec_sessions_stop(ctx: &mut Context, reference: &str) -> Result<Outcome, CliError> {
@@ -781,7 +890,7 @@ fn exec_sessions_stop(ctx: &mut Context, reference: &str) -> Result<Outcome, Cli
         )?;
         let value = json!({ "sessionId": session_id, "stopped": true });
         let text = format!("Stopped session {session_id}");
-        return Ok(Outcome { value, text });
+        return Ok(ok_outcome(value, text));
     }
     let value = json!({
         "sessionId": session_id,
@@ -789,7 +898,7 @@ fn exec_sessions_stop(ctx: &mut Context, reference: &str) -> Result<Outcome, Cli
         "status": status,
     });
     let text = format!("Session {session_id} is {status} (not stopped)");
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn exec_sessions_show(ctx: &mut Context, reference: &str, limit: usize) -> Result<Outcome, CliError> {
@@ -830,7 +939,7 @@ fn exec_sessions_show(ctx: &mut Context, reference: &str, limit: usize) -> Resul
         text.push_str(": ");
         text.push_str(body);
     }
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn extract_messages(session: &Value, limit: usize) -> Vec<Value> {
@@ -949,7 +1058,7 @@ fn exec_settings_get(ctx: &mut Context, key: Option<&str>) -> Result<Outcome, Cl
         call_rpc(ctx, "settings.get", json!({}))?
     };
     let text = format_settings(&value);
-    Ok(Outcome { value, text })
+    Ok(ok_outcome(value, text))
 }
 
 fn exec_settings_set(
@@ -981,10 +1090,7 @@ fn exec_settings_set(
         json!({ "key": key, "value": stored }),
     )?;
     let text = format!("Set {key}");
-    Ok(Outcome {
-        value: result,
-        text,
-    })
+    Ok(ok_outcome(result, text))
 }
 
 fn format_projects_list(list: &Value) -> String {

@@ -1,4 +1,4 @@
-use super::{CliError, SETTING_KEYS};
+use super::{CliError, SETTING_KEYS, SUPPORTED_PROVIDERS};
 
 const TIMEOUT_DEFAULT: u64 = 600;
 const LIMIT_DEFAULT: usize = 6;
@@ -53,6 +53,10 @@ pub enum Command {
     SettingsSet {
         key: String,
         value: Option<String>,
+    },
+    ModelsList {
+        harness: Option<String>,
+        project: Option<String>,
     },
 }
 
@@ -117,6 +121,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, CliError> {
         "projects" => parse_projects(json, &filtered),
         "sessions" => parse_sessions(json, &filtered),
         "settings" => parse_settings(json, &filtered),
+        "models" => parse_models(json, &filtered),
         other => Err(CliError::usage(format!(
             "Unknown command {other:?}; see monocode help"
         ))),
@@ -367,6 +372,55 @@ fn parse_sessions_show(json: bool, args: &[String]) -> Result<Invocation, CliErr
         json,
         command: Command::SessionsShow { session, limit },
     })
+}
+
+fn parse_models(json: bool, filtered: &[String]) -> Result<Invocation, CliError> {
+    if filtered.len() == 1 {
+        return Ok(Invocation {
+            json,
+            command: Command::Help(Some("models".into())),
+        });
+    }
+    match filtered[1].as_str() {
+        "list" => {
+            let rest = &filtered[2..];
+            let mut harness = None;
+            let mut project = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--harness" => harness = Some(need_value(rest, &mut i, "--harness")?),
+                    "--project" => project = Some(need_value(rest, &mut i, "--project")?),
+                    word => match word.strip_prefix("--") {
+                        Some(name) => return unknown_option(name),
+                        None => return extra_positional(word),
+                    },
+                }
+                i += 1;
+            }
+            if let Some(ref h) = harness {
+                check_harness(h)?;
+            }
+            Ok(Invocation {
+                json,
+                command: Command::ModelsList { harness, project },
+            })
+        }
+        other => Err(CliError::usage(format!(
+            "Unknown models subcommand {other:?}; see monocode help models"
+        ))),
+    }
+}
+
+fn check_harness(harness: &str) -> Result<(), CliError> {
+    if SUPPORTED_PROVIDERS.iter().any(|p| *p == harness) {
+        Ok(())
+    } else {
+        Err(CliError::usage(format!(
+            "Unknown harness {harness:?}; must be one of: {}",
+            SUPPORTED_PROVIDERS.join(", ")
+        )))
+    }
 }
 
 fn parse_settings(json: bool, filtered: &[String]) -> Result<Invocation, CliError> {

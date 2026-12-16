@@ -19,7 +19,7 @@ pub use commands::{execute, Context};
 pub use output::render;
 
 /// First arguments that select the CLI instead of the app window.
-pub const CLI_WORDS: &[&str] = &["cli", "projects", "sessions", "settings", "help"];
+pub const CLI_WORDS: &[&str] = &["cli", "projects", "sessions", "settings", "help", "models"];
 
 /// The CLI defaults the engine keeps (`settings.get` / `settings.set`).
 /// Every harness the CLI can start; the engine only lists newer ones to a
@@ -112,7 +112,9 @@ pub fn scrub(text: &str, secret: &str) -> String {
 pub fn is_cli_invocation(first: Option<&str>) -> bool {
     // `--json` may come first (`monocode --json projects list`); the app
     // itself takes no `--json` flag.
-    first.is_some_and(|word| CLI_WORDS.contains(&word) || word == "--json")
+    first.is_some_and(|word| {
+        CLI_WORDS.contains(&word) || word == "--json" || word == "--help" || word == "-h"
+    })
 }
 
 /// Entry point from `main.rs`: `args` excludes the executable. A leading

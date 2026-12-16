@@ -212,12 +212,22 @@ fn canonical(path: &Path) -> String {
 
 #[test]
 fn cli_words_select_the_cli_and_nothing_else() {
-    for word in ["cli", "projects", "sessions", "settings", "help"] {
+    for word in [
+        "cli", "projects", "sessions", "settings", "help", "models", "--help", "-h",
+    ] {
         assert!(is_cli_invocation(Some(word)), "{word}");
     }
-    for other in [None, Some("mcp"), Some("control"), Some("app"), Some("/tmp/project"), Some("--help")] {
+    for other in [None, Some("mcp"), Some("control"), Some("app"), Some("/tmp/project"), Some("foo")] {
         assert!(!is_cli_invocation(other), "{other:?}");
     }
+}
+
+#[test]
+fn global_help_flags_parse_to_top_level_help() {
+    assert_eq!(parsed(&["--help"]).command, Command::Help(None));
+    assert_eq!(parsed(&["-h"]).command, Command::Help(None));
+    assert_eq!(parsed(&["help"]).command, Command::Help(None));
+    assert_eq!(parsed(&["models", "--help"]).command, Command::Help(Some("models".into())));
 }
 
 #[test]
@@ -305,6 +315,15 @@ fn parses_every_command() {
         parsed(&["settings", "set", "sessions.mode", "--reset"]).command,
         Command::SettingsSet { key: "sessions.mode".into(), value: None }
     );
+    assert_eq!(parsed(&["models", "list"]).command, Command::ModelsList { harness: None, project: None });
+    assert_eq!(
+        parsed(&["models", "list", "--harness", "codex", "--project", "demo"]).command,
+        Command::ModelsList {
+            harness: Some("codex".into()),
+            project: Some("demo".into()),
+        }
+    );
+    assert!(parsed(&["models", "list", "--json"]).json);
 }
 
 #[test]
@@ -347,6 +366,8 @@ fn refuses_bad_arguments_with_usage_errors() {
         (&["settings", "set", "sessions.mode"], "VALUE"),
         (&["settings", "set"], "KEY"),
         (&["projects", "list", "extra"], "extra"),
+        (&["models", "list", "--harness", "nope"], "harness"),
+        (&["models", "explode"], "models"),
     ];
     for (values, needle) in cases {
         let error = refused(values);
@@ -384,7 +405,7 @@ fn every_command_has_help_with_usage() {
     for topic in [
         "projects", "projects list", "projects create", "projects show", "sessions", "sessions list",
         "sessions start", "sessions send", "sessions stop", "sessions show", "settings", "settings get",
-        "settings set",
+        "settings set", "models", "models list",
     ] {
         let text = help::help_text(Some(topic)).unwrap_or_else(|| panic!("no help for {topic}"));
         assert!(text.contains(&format!("Usage: monocode {topic}")), "{topic}: {text}");
@@ -416,7 +437,11 @@ fn help_never_connects_to_the_engine() {
 
 #[test]
 fn renders_json_success_and_failure_on_one_line() {
-    let ok = commands::Outcome { value: json!({"a": 1}), text: "a is 1".into() };
+    let ok = commands::Outcome {
+        value: json!({"a": 1}),
+        text: "a is 1".into(),
+        exit_code: 0,
+    };
     let (stdout, stderr, code) = render(true, Ok(ok.clone()));
     assert_eq!(serde_json::from_str::<Value>(&stdout).unwrap(), json!({"ok": true, "result": {"a": 1}}));
     assert!(!stdout.contains('\n'));
@@ -864,6 +889,70 @@ fn sessions_are_found_by_a_unique_id_prefix() {
     );
     let outcome = harness.run(&["sessions", "show", "s1-l"]).unwrap();
     assert_eq!(outcome.value["id"], "s1-long-id");
+}
+
+// ---------------------------------------------------------------- models
+
+#[test]
+fn models_list_calls_the_engine_with_optional_filters() {
+    let harness = Harness::new();
+    harness.on(
+        "models.list",
+        json!({
+            "models": { "codex": [{ "id": "codex:a", "name": "Alpha", "harness": "codex", "nativeId": "a" }] },
+            "errors": {}
+        }),
+    );
+    harness.run(&["models", "list"]).unwrap();
+    assert_eq!(harness.params("models.list"), [json!({})]);
+
+    let scoped = Harness::new();
+    scoped.on("projects.list", json!([{ "id": "p1", "name": "demo", "cwd": "/a" }]));
+    scoped.on("models.list", json!({ "models": { "claude": [] }, "errors": {} }));
+    scoped.run(&["models", "list", "--harness", "claude", "--project", "p1"]).unwrap();
+    assert_eq!(
+        scoped.params("models.list"),
+        [json!({ "harness": "claude", "projectId": "p1" })]
+    );
+}
+
+#[test]
+fn models_list_text_shows_models_and_errors() {
+    let harness = Harness::new();
+    harness.on(
+        "models.list",
+        json!({
+            "models": { "codex": [{ "id": "codex:x", "name": "X", "harness": "codex", "nativeId": "x" }] },
+            "errors": { "claude": "not installed" }
+        }),
+    );
+    let outcome = harness.run(&["models", "list"]).unwrap();
+    assert!(outcome.text.contains("codex  codex:x  X"), "{}", outcome.text);
+    assert!(outcome.text.contains("claude: unavailable: not installed"), "{}", outcome.text);
+}
+
+#[test]
+fn models_list_exit_code_when_every_harness_fails() {
+    let harness = Harness::new();
+    harness.on(
+        "models.list",
+        json!({ "models": {}, "errors": { "codex": "offline" } }),
+    );
+    let outcome = harness.run(&["models", "list", "--harness", "codex"]).unwrap();
+    assert_eq!(outcome.exit_code, 1);
+    let (_, _, code) = render(false, Ok(outcome));
+    assert_eq!(code, 1);
+
+    let partial = Harness::new();
+    partial.on(
+        "models.list",
+        json!({
+            "models": { "codex": [{ "id": "codex:a", "name": "A", "harness": "codex", "nativeId": "a" }] },
+            "errors": { "claude": "nope" }
+        }),
+    );
+    let ok = partial.run(&["models", "list"]).unwrap();
+    assert_eq!(ok.exit_code, 0);
 }
 
 // ---------------------------------------------------------------- settings
