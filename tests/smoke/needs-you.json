@@ -317,7 +317,7 @@
     },
     {
       "do": "waitFor",
-      "selector": "[data-testid=\"runtime-notice\"]",
+      "text": "Usage limit reached",
       "timeout": 15000
     },
     {
