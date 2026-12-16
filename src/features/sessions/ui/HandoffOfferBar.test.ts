@@ -33,6 +33,17 @@ describe("HandoffOfferBar", () => {
     expect(html).toMatch(/data-handoff-start[^>]*>[\s\S]*Hand off</);
   });
 
+  it("omits the context size under 1000 tokens", () => {
+    for (const contextUsed of [0, 999]) {
+      const html = bar({ offer: { reason: "long", contextUsed } });
+      expect(html).toContain(">Long thread<");
+      expect(html).not.toContain("0K");
+      expect(html).not.toContain("context");
+    }
+    const atThreshold = bar({ offer: { reason: "long", contextUsed: 1000 } });
+    expect(atThreshold).toContain("Long thread · 1K context");
+  });
+
   it("appends the target to the button", () => {
     expect(bar({ target: "Pro · cx" })).toContain("Hand off to Pro · cx");
   });

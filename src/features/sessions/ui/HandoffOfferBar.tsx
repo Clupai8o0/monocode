@@ -62,7 +62,10 @@ export function HandoffOfferBar({
   onDismiss?: () => void;
 }) {
   if (offer.reason !== "long") return null;
-  const k = Math.round(offer.contextUsed / 1000);
+  const label =
+    offer.contextUsed >= 1000
+      ? `Long thread · ${Math.round(offer.contextUsed / 1000)}K context`
+      : "Long thread";
   return (
     <div
       className="px-2 text-content/55"
@@ -71,9 +74,7 @@ export function HandoffOfferBar({
     >
       <div className="relative z-0 flex h-8 items-center gap-2 rounded-t-[10px] border border-b-0 border-content/10 bg-content/5 px-2 text-[12px]">
         <MessageMultiple className="size-3.5 shrink-0 text-content/55" />
-        <span className="shrink-0 text-content/85">
-          {`Long thread · ${k}K context`}
-        </span>
+        <span className="shrink-0 text-content/85">{label}</span>
         <span className="min-w-0 flex-1 truncate">
           A fresh session keeps answers sharp.
         </span>

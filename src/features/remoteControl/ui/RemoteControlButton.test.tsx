@@ -1,16 +1,11 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import QRCode from "qrcode";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({
   openUrl: vi.fn(),
-}));
-
-vi.mock("qrcode", () => ({
-  default: {
-    toDataURL: vi.fn().mockResolvedValue("data:image/png;base64,qr"),
-  },
 }));
 
 vi.mock("../../../integrations/harness/providers/claude/claude", () => ({
@@ -79,7 +74,7 @@ describe("RemoteControlButton", () => {
     expect(mockedState).toHaveBeenCalledWith("sess-1", { status: "waiting" });
   });
 
-  it("shows session link controls when on with a url", async () => {
+  it("renders a synchronous inline SVG QR code with path data when on with a url", () => {
     mockedUse.mockReturnValue({
       status: "on",
       url: "https://example.com/rc",
@@ -90,9 +85,43 @@ describe("RemoteControlButton", () => {
     act(() => {
       container.querySelector<HTMLButtonElement>("[data-remote-control]")!.click();
     });
+    const svg = document.querySelector<SVGSVGElement>(
+      'svg[aria-label="QR code for this session\'s Remote Control link"]',
+    );
+    expect(svg).not.toBeNull();
+    const path = svg?.querySelector("path");
+    expect(path?.getAttribute("d")).toMatch(/^M\d+ \d+h\d+v1h-\d+z/);
+    expect(path?.getAttribute("fill")).toBe("#000000");
     expect(
       document.querySelector("[data-remote-control-link]"),
     ).not.toBeNull();
     expect(document.body.textContent).toContain("https://example.com/rc");
+  });
+
+  it("shows a fallback and keeps the link when QR drawing fails", () => {
+    const spy = vi.spyOn(QRCode, "create").mockImplementationOnce(() => {
+      throw new Error("boom");
+    });
+    try {
+      mockedUse.mockReturnValue({
+        status: "on",
+        url: "https://example.com/rc",
+      });
+      act(() => {
+        root.render(<RemoteControlButton sessionId="sess-3" />);
+      });
+      act(() => {
+        container.querySelector<HTMLButtonElement>("[data-remote-control]")!.click();
+      });
+      expect(
+        document.querySelector("[data-remote-control-qr-fallback]")?.textContent,
+      ).toContain("Could not draw the code");
+      expect(
+        document.querySelector("[data-remote-control-link]"),
+      ).not.toBeNull();
+      expect(document.body.textContent).toContain("https://example.com/rc");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -1991,7 +1991,7 @@ export function Composer({
           }
         />
       ) : null}
-      <RuntimeNotice sessionId={sessionId} />
+      <RuntimeNotice sessionId={sessionId} hasUsageLimit={Boolean(usageLimit)} />
       <MessageQueue
         messages={queuedMessages}
         status={queueStatus}

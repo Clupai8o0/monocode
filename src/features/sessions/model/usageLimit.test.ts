@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 import { newSession, type Session } from "./session";
 import {
   formatUsageLimitReset,
+  MAX_USAGE_LIMIT_RESET_MS,
+  mobileUsageLimit,
   USAGE_LIMIT_RESUME_GRACE_MS,
+  usageLimitHasReset,
   usageLimitResumeDue,
   usageLimitFromError,
+  usageLimitWaiting,
   resumeUsageLimitedSession,
   withUsageLimitAccount,
 } from "./usageLimit";
@@ -94,6 +98,26 @@ describe("formatUsageLimitReset", () => {
     expect(formatUsageLimitReset(today, now)).toMatch(/ · in 1h 16m$/);
     const tomorrow = new Date(2026, 8, 26, 3, 16).getTime();
     expect(formatUsageLimitReset(tomorrow, now)).toMatch(/26.* · in 4h 42m$/);
+  });
+
+  it("treats far-future, epoch 0, past, and seconds-valued inputs as unknown", () => {
+    const now = Date.UTC(2026, 11, 16, 4, 0, 0);
+    const farFuture = Date.UTC(2100, 0, 1, 0, 0, 0);
+    const overMonth = now + MAX_USAGE_LIMIT_RESET_MS + 60_000;
+    const inSeconds = Math.floor((now + 3600_000) / 1000);
+
+    expect(formatUsageLimitReset(farFuture, now)).toBeNull();
+    expect(formatUsageLimitReset(overMonth, now)).toBeNull();
+    expect(formatUsageLimitReset(0, now)).toBeNull();
+    expect(formatUsageLimitReset(now - 60_000, now)).toBeNull();
+    expect(formatUsageLimitReset(inSeconds, now)).toBeNull();
+
+    for (const bad of [farFuture, overMonth, 0, inSeconds]) {
+      const s = limited({ usageLimit: { resetsAt: bad } });
+      expect(usageLimitWaiting(s.usageLimit!, now)).toBe(false);
+      expect(usageLimitHasReset(s.usageLimit!, now)).toBe(false);
+      expect(mobileUsageLimit(s, now)?.resetLabel).toBe("Reset time unknown");
+    }
   });
 });
 

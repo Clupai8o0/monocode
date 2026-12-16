@@ -1,7 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Clock, Gauge, Play, X } from "../../../shared/ui/icons";
 import type { UsageLimit } from "../model/session";
-import { formatUsageLimitReset, usageLimitWaiting } from "../model/usageLimit";
+import {
+  formatUsageLimitReset,
+  usageLimitHasReset,
+  usageLimitWaiting,
+} from "../model/usageLimit";
 import { powerTimer } from "../../power/model/powerTimers";
 import { HandOffButton } from "./HandoffOfferBar";
 
@@ -36,6 +40,15 @@ export function UsageLimitNotice({
 }) {
   const [now, setNow] = useState(Date.now);
   const waiting = usageLimitWaiting(limit, now);
+  const formattedReset =
+    waiting && limit.resetsAt != null
+      ? formatUsageLimitReset(limit.resetsAt, now)
+      : null;
+  const resetText = formattedReset
+    ? `Resets ${formattedReset}`
+    : usageLimitHasReset(limit, now)
+      ? "Limit has reset"
+      : "";
   // Tick the countdown, and flip to "Resume" once the window resets.
   useEffect(() => {
     if (!waiting) return;
@@ -66,13 +79,7 @@ export function UsageLimitNotice({
             : "Usage limit reached"}
         </span>
         {variant === "mono" ? null : (
-          <span className="min-w-0 flex-1 truncate">
-            {limit.resetsAt == null
-              ? ""
-              : waiting
-                ? `Resets ${formatUsageLimitReset(limit.resetsAt, now)}`
-                : "Limit has reset"}
-          </span>
+          <span className="min-w-0 flex-1 truncate">{resetText}</span>
         )}
         {variant === "mono" ? null : modelPicker}
         {variant === "mono" || !onHandOff ? null : (
@@ -109,12 +116,8 @@ export function UsageLimitNotice({
             Your conversation is saved. Choose another model or account to keep
             going.
           </p>
-          {limit.resetsAt != null ? (
-            <p className="mt-1 text-content/45">
-              {waiting
-                ? `Resets ${formatUsageLimitReset(limit.resetsAt, now)}`
-                : "Limit has reset"}
-            </p>
+          {resetText ? (
+            <p className="mt-1 text-content/45">{resetText}</p>
           ) : null}
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
             {modelPicker}
