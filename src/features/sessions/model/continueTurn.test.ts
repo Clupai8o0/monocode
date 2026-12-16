@@ -3,6 +3,7 @@ import {
   awaitIdle,
   continueAfterTurn,
   continueHoldReason,
+  queueNeedsHold,
   holdQueueForContinue,
 } from "./continueTurn";
 
@@ -112,5 +113,37 @@ describe("holdQueueForContinue", () => {
     expect(hold).not.toHaveBeenCalled();
     holdQueueForContinue(2, hold);
     expect(hold).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a stop that rejects after the timeout", () => {
+  it("does not start when the user confirms after the failure", async () => {
+    const start = vi.fn();
+    const failed = vi.fn();
+    let rejectStop = () => {};
+    const stop = new Promise<void>((_, reject) => {
+      rejectStop = () => reject(new Error("late"));
+    });
+    await continueAfterTurn({
+      stop: () => stop,
+      idle: () => Promise.resolve(),
+      timeoutMs: 5,
+      start,
+      confirmStartAnyway: () => {
+        rejectStop();
+        return new Promise((resolve) => setTimeout(() => resolve(true), 5));
+      },
+      onStopFailed: failed,
+    });
+    expect(start).not.toHaveBeenCalled();
+    expect(failed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("queueNeedsHold", () => {
+  it("holds follow-ups added while a continuation waits", () => {
+    expect(queueNeedsHold(1, false)).toBe(true);
+    expect(queueNeedsHold(1, true)).toBe(false);
+    expect(queueNeedsHold(0, false)).toBe(false);
   });
 });

@@ -41,26 +41,40 @@ export async function continueAfterTurn(deps: {
 }): Promise<void> {
   // The timeout covers the stop too: a cancel that never settles must end
   // in the choice, not in a continuation stuck pending.
-  let failure: { error: unknown } | undefined;
+  const state: { failure?: { error: unknown } } = {};
   const settled = (async () => {
     if (deps.stop) {
       try {
         await deps.stop();
       } catch (error) {
-        failure = { error };
+        state.failure = { error };
         return;
       }
     }
     await deps.idle();
   })();
   const result = await awaitIdle(settled, deps.timeoutMs);
-  if (failure) {
-    deps.onStopFailed?.(failure.error);
+  if (state.failure) {
+    deps.onStopFailed?.(state.failure.error);
     return;
   }
-  if (result === "idle" || (await deps.confirmStartAnyway())) {
+  if (result === "idle") {
     deps.start();
+    return;
   }
+  const anyway = await deps.confirmStartAnyway();
+  // The stop can fail while the choice is open: never start after that.
+  const late = state.failure as { error: unknown } | undefined;
+  if (late) {
+    deps.onStopFailed?.(late.error);
+    return;
+  }
+  if (anyway) deps.start();
+}
+
+/** Follow-ups queued (also later ones) while a continuation waits need a hold. */
+export function queueNeedsHold(queued: number, paused: boolean): boolean {
+  return queued > 0 && !paused;
 }
 
 /** A hold the continuation itself put on the queue is not the user's pause. */

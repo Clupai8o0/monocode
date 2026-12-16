@@ -499,6 +499,7 @@ import {
   continueAfterTurn,
   holdQueueForContinue,
   continueHoldReason,
+  queueNeedsHold,
 } from "../features/sessions/model/continueTurn";
 import type { FreshHandoffControls } from "../features/sessions/ui/freshHandoffControls";
 import {
@@ -12487,6 +12488,34 @@ function Workspace({
     (CLIENT_HARNESSES.includes(harness) ||
       (!!operatorPolicyRef.current &&
         !operatorProject(operatorPolicyRef.current, s.cwd).client));
+  // Pause the queue of a chat whose continuation is waiting, so its follow-ups
+  // move with the brief. Called again as rows are added while it waits.
+  const holdContinueQueue = useCallback(
+    (sessionId: string) => {
+      const s = sessionsRef.current.find((item) => item.id === sessionId);
+      if (!s) return;
+      const runtime = queueRuntime(sessionId);
+      const paused = runtime
+        ? (runtime.snapshot().queuePaused ?? false)
+        : s.queueStatus === "paused";
+      if (!queueNeedsHold(s.queuedMessages?.length ?? 0, paused)) return;
+      holdQueueForContinue(s.queuedMessages?.length ?? 0, () => {
+        continueHeld.current.add(sessionId);
+        if (runtime) {
+          runtime.dispatch({ type: "queue.pause" });
+          return;
+        }
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? { ...entry, queueStatus: "paused" }
+              : entry,
+          ),
+        );
+      });
+    },
+    [queueRuntime],
+  );
   // Start the pending continuation only once the old agent is confirmed idle;
   // when it never confirms, ask instead of risking two agents on one copy.
   const runContinue = useCallback(
@@ -12535,10 +12564,24 @@ function Workspace({
         // Declined or failed (a started one already took its entry): nothing
         // stays pending, and the queue is no longer ours to hold.
         if (pendingContinue.current.delete(sessionId)) {
-          continueHeld.current.delete(sessionId);
+          if (continueHeld.current.delete(sessionId)) {
+            // Not continuing after all: give the queue back to the old chat.
+            const runtime = queueRuntime(sessionId);
+            if (runtime) {
+              runtime.dispatch({ type: "queue.resume" });
+            } else {
+              setSessions((prev) =>
+                prev.map((entry) =>
+                  entry.id === sessionId && entry.queueStatus === "paused"
+                    ? { ...entry, queueStatus: "active" }
+                    : entry,
+                ),
+              );
+            }
+          }
         }
       }),
-    [onFreshHandoff, enqueueHarnessEvent, flushHarnessEvents],
+    [onFreshHandoff, enqueueHarnessEvent, flushHarnessEvents, queueRuntime],
   );
   useEffect(
     () =>
@@ -12601,33 +12644,18 @@ function Workspace({
             pendingContinue.current.set(sessionId, { harness, model });
             // The queued follow-ups move to the new session with the brief
             // (spec rule 5): the old harness must not run them first.
-            holdQueueForContinue(s.queuedMessages?.length ?? 0, () => {
-              if (s.queueStatus !== "paused") {
-                continueHeld.current.add(sessionId);
-              }
-              const runtime = queueRuntime(sessionId);
-              if (runtime) {
-                runtime.dispatch({ type: "queue.pause" });
-                return;
-              }
-              setSessions((prev) =>
-                prev.map((entry) =>
-                  entry.id === sessionId
-                    ? { ...entry, queueStatus: "paused" }
-                    : entry,
-                ),
-              );
-            });
+            holdContinueQueue(sessionId);
             return;
           }
           void onFreshHandoff(sessionId, false, { harness, model });
         },
       }),
-    [onStop, onFreshHandoff, queueRuntime, runContinue],
+    [onStop, onFreshHandoff, holdContinueQueue, runContinue],
   );
   useEffect(() => {
     for (const [sessionId, target] of pendingContinue.current) {
       const s = sessions.find((item) => item.id === sessionId);
+      if (s?.busy && !target.stopping) holdContinueQueue(sessionId);
       if (s?.busy || target.stopping) continue;
       if (!s) {
         pendingContinue.current.delete(sessionId);
@@ -12637,7 +12665,7 @@ function Workspace({
       pendingContinue.current.set(sessionId, { ...target, stopping: true });
       void runContinue(sessionId);
     }
-  }, [sessions, runContinue]);
+  }, [sessions, runContinue, holdContinueQueue]);
 
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalDecision) => {
