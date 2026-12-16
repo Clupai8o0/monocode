@@ -11,6 +11,54 @@ class DiskCacheTest
 {
     @get:Rule val folder = TemporaryFolder()
 
+    @Test fun roundTripsCatalogAndLastPick()
+    {
+        val dir = folder.newFolder()
+        val cache = DiskCache(dir)
+        val catalog = HostJson.decodeFromString<ModelCatalog>(MODEL_CATALOG)
+        val pick = NewSessionPick(
+            "codex", "codex:fake-codex", mapOf("reasoningEffort" to "low", "fast" to "false"), "auto",
+        )
+        assertNull(cache.catalog())
+        assertNull(cache.lastPick())
+        cache.putCatalog(catalog)
+        cache.putLastPick(pick)
+        val reopened = DiskCache(dir)
+        assertEquals(catalog, reopened.catalog())
+        assertEquals(pick, reopened.lastPick())
+        assertEquals(setOf("catalog.json", "last-pick.json"), dir.list()!!.toSet())
+    }
+
+    @Test fun missingCatalogAndLastPickReturnNull()
+    {
+        val cache = DiskCache(folder.newFolder())
+        assertNull(cache.catalog())
+        assertNull(cache.lastPick())
+    }
+
+    @Test fun corruptCatalogAndLastPickReturnNullAndAreDeleted()
+    {
+        val dir = folder.newFolder()
+        val cache = DiskCache(dir)
+        for (invalid in listOf("{broken", "[]")) {
+            File(dir, "catalog.json").writeText(invalid)
+            File(dir, "last-pick.json").writeText(invalid)
+            assertNull(cache.catalog())
+            assertNull(cache.lastPick())
+            assertTrue(dir.list()!!.isEmpty())
+        }
+    }
+
+    @Test fun unreadableCatalogAndLastPickReturnNull()
+    {
+        val dir = folder.newFolder()
+        File(dir, "catalog.json").mkdir()
+        File(dir, "last-pick.json").mkdir()
+        val cache = DiskCache(dir)
+        assertNull(cache.catalog())
+        assertNull(cache.lastPick())
+    }
+
     @Test fun roundTripsProjectsListsAndFullSessionsAcrossInstances()
     {
         val dir = File(folder.root, "cache")
