@@ -149,7 +149,9 @@ export function applyHarnessEvent(
         }),
       };
     case "turn.metrics":
-      return addUsageTotals(mergeTurnMetrics(session, event), event);
+      return event.lateCost
+        ? addLateCost(session, event.costUsd)
+        : addUsageTotals(mergeTurnMetrics(session, event), event);
     case "jobs.updated":
       if (event.jobs.length === 0) {
         if (!session.jobs) return session;
@@ -294,6 +296,40 @@ function mergeTurnMetrics(
  * A `turn.metrics` event with a cost, or a turn's final report, counts toward
  * the session totals; cost adds only when `costUsd` is finite.
  */
+function addLateCost(session: Session, costUsd: number | undefined): Session {
+  if (costUsd == null || !Number.isFinite(costUsd) || costUsd <= 0) return session;
+  let userIndex = -1;
+  for (let index = session.blocks.length - 1; index >= 0; index -= 1) {
+    if (session.blocks[index].role === "user") {
+      userIndex = index;
+      break;
+    }
+  }
+  const current = userIndex >= 0 ? session.blocks[userIndex] : undefined;
+  const hadCost = current?.turnMetrics?.costUsd != null;
+  const blocks = session.blocks.slice();
+  if (current) {
+    blocks[userIndex] = {
+      ...current,
+      turnMetrics: { ...(current.turnMetrics ?? {}), costUsd: (current.turnMetrics?.costUsd ?? 0) + costUsd },
+    };
+  }
+  const totals = session.usageTotals;
+  if (!totals) {
+    return { ...session, blocks, usageTotals: addTurnToTotals(undefined, { costUsd }) };
+  }
+  const costTurns = totals.costTurns ?? totals.turns;
+  return {
+    ...session,
+    blocks,
+    usageTotals: {
+      ...totals,
+      costTurns: hadCost ? costTurns : Math.min(totals.turns, costTurns + 1),
+      costUsd: totals.costUsd + costUsd,
+    },
+  };
+}
+
 function addUsageTotals(
   session: Session,
   event: Extract<HarnessEvent, { type: "turn.metrics" }>,

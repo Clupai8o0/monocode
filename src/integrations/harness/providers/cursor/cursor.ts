@@ -195,6 +195,10 @@ export async function cancelCursorTurn(sessionId: string): Promise<void> {
     cancelledThreads.add(sessionId);
     return;
   }
+  // The stopped turn's cost was still spent; report it before muting.
+  if (live.promptActive && live.turnCostUsd != null && live.turnCostUsd > 0) {
+    live.onEvent({ type: "turn.metrics", costUsd: live.turnCostUsd, final: true });
+  }
   live.cancelled = true;
   live.muteUpdates = true;
   live.promptActive = false;
@@ -1672,12 +1676,17 @@ function handleUsageUpdate(
   }
   const amountUsd = usdCostAmount(update.cost);
   if (amountUsd != null) {
-    const delta = live.lastCostUsd == null ? 0 : Math.max(0, amountUsd - live.lastCostUsd);
+    if (live.lastCostUsd == null) {
+      // First reading after a resume only sets the baseline.
+      live.lastCostUsd = amountUsd;
+      return;
+    }
+    const delta = Math.max(0, amountUsd - live.lastCostUsd);
     live.lastCostUsd = amountUsd;
     if (live.promptActive) {
       live.turnCostUsd = (live.turnCostUsd ?? 0) + delta;
     } else if (delta > 0) {
-      emit({ type: "turn.metrics", costUsd: delta });
+      emit({ type: "turn.metrics", costUsd: delta, lateCost: true });
     }
   }
 }

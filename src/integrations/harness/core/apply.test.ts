@@ -1388,6 +1388,17 @@ describe("applyHarnessEvent turn metrics", () => {
     });
   });
 
+  it("adds a late cost to the last turn without counting a new turn", () => {
+    let session = appendUser(newSession("cursor", "/repo"), "Inspect");
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 100, final: true });
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.03, lateCost: true });
+    expect(session.usageTotals).toMatchObject({ turns: 1, costTurns: 1, inputTokens: 100, costUsd: 0.03 });
+    expect(session.blocks.at(-1)?.turnMetrics).toMatchObject({ inputTokens: 100, costUsd: 0.03 });
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.01, lateCost: true });
+    expect(session.usageTotals).toMatchObject({ turns: 1, costTurns: 1 });
+    expect(session.usageTotals?.costUsd).toBeCloseTo(0.04, 10);
+  });
+
   it("ignores token-only snapshots that are not marked final", () => {
     let session = appendUser(newSession("opencode", "/repo"), "Inspect");
     session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 140, outputTokens: 20 });

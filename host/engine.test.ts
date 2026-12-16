@@ -669,6 +669,13 @@ describe("headless session ownership", () => {
     expect(persisted.usageTotals!.inputTokens).toBeGreaterThan(0);
   });
 
+  it("rejects client command ids in the internal queued-send namespace", () => {
+    const { engine, id } = setup();
+    expect(() =>
+      engine.command({ type: "send", commandId: "queued-send:abc", sessionId: id, text: "Hi" }),
+    ).toThrow("reserved");
+  });
+
   it("sends a queued attachment-only follow-up with a long command id", async () => {
     const { engine, store, turns, id } = setup();
     const fileId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";

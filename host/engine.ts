@@ -598,6 +598,8 @@ export class HostEngine {
   command(raw: unknown, internal?: { sessionId?: string; orchestrationLeadId?: string; managed?: boolean; agent?: boolean; queuedId?: string }): CommandReceipt {
     if (this.closing) throw new Error("Host is stopping");
     const command = parseCommand(raw);
+    if (command.commandId.startsWith("queued-send:") && !internal?.queuedId)
+      throw new Error("Command IDs starting with queued-send: are reserved");
     const signature = createHash("sha256")
       .update(JSON.stringify(command))
       .digest("hex");

@@ -163,6 +163,9 @@ export type HarnessEvent =
       type: "turn.metrics";
       /** The turn's one complete report (counts toward session totals). */
       final?: boolean;
+      /** Cost that arrived after the turn was already reported: added to that
+       * turn's cost, never counted as a new turn. */
+      lateCost?: boolean;
     } & TurnMetrics);
 
 export type ApprovalDecision = "allow" | "deny";
