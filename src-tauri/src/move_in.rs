@@ -1083,12 +1083,9 @@ enum CopyOutcome {
 /// cut short never looks finished on the next run.
 fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
     let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
-    let part = to.with_file_name(format!("{name}.movein-part"));
-    // A leftover side file (or a link planted in its place) is replaced, never
-    // written through.
-    if fs::symlink_metadata(&part).is_ok() {
-        fs::remove_file(&part).map_err(|e| e.to_string())?;
-    }
+    // A name nobody else uses, created exclusively: never an existing file or
+    // a link, and never data that belongs to the destination.
+    let part = to.with_file_name(format!("{name}.movein-part-{}", uuid::Uuid::new_v4()));
     let result = (|| -> std::io::Result<()> {
         let mut input = fs::File::open(from)?;
         let mut output = fs::OpenOptions::new()
@@ -1097,6 +1094,7 @@ fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
             .open(&part)?;
         std::io::copy(&mut input, &mut output)?;
         drop(output);
+        fs::set_permissions(&part, fs::metadata(from)?.permissions())?;
         fs::rename(&part, to)
     })();
     if result.is_err() {
@@ -1896,10 +1894,9 @@ mod tests {
         let dest_dir = target.join("generated-images");
         fs::create_dir_all(&dest_dir).unwrap();
         // What an interrupted copy leaves behind.
-        fs::write(dest_dir.join("a.png.movein-part"), b"fu").unwrap();
+        fs::write(dest_dir.join("a.png.movein-part-dead"), b"fu").unwrap();
         run(&src, &target, None, false).unwrap();
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"full-contents");
-        assert!(!dest_dir.join("a.png.movein-part").exists());
     }
 
     #[test]
@@ -1917,6 +1914,31 @@ mod tests {
         run(&src, &target, None, false).unwrap();
         assert_eq!(fs::read(&outside).unwrap(), b"keep me");
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"new-contents");
+    }
+
+    #[test]
+    fn destination_part_named_data_and_modes_survive() {
+        use std::os::unix::fs::PermissionsExt;
+        let (library, src) = source_tree();
+        let from = src.app_support.join("monos/m1");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("report"), b"x").unwrap();
+        fs::write(from.join("run.sh"), b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(from.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let target = library.join("target");
+        let dest_dir = target.join("monos/m1");
+        fs::create_dir_all(&dest_dir).unwrap();
+        fs::write(dest_dir.join("report.movein-part"), b"mine").unwrap();
+        run(&src, &target, None, false).unwrap();
+        assert_eq!(
+            fs::read(dest_dir.join("report.movein-part")).unwrap(),
+            b"mine"
+        );
+        let mode = fs::metadata(dest_dir.join("run.sh"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o111, 0o111);
     }
 
     #[test]
