@@ -480,6 +480,9 @@ impl HetznerClient {
     }
 }
 
+/// Start of the `cloud_forget` error the UI answers with "Remove anyway".
+const FORGET_UNCHECKED: &str = "Couldn't confirm with Hetzner that the server is gone,";
+
 /// Hetzner itself said the resource does not exist: HTTP 404 with the
 /// `not_found` code from its JSON error body, not a 404 page from a proxy.
 fn is_not_found(error: &str) -> bool {
@@ -1487,12 +1490,14 @@ pub async fn cloud_create(
                 if let Ok(dir) = server_dir(&app_for_failure, &local_id) {
                     let _ = std::fs::remove_dir_all(dir);
                 }
-                return match lookup_error {
-                    Some(error) => Err(format!(
-                        "MonoCode couldn't check whether Hetzner made the server ({error}). Look in the Hetzner console for a server with the label {OWNER_LABEL}={local_id} and delete it."
-                    )),
-                    None => Ok(()),
-                };
+                if !provisioning.server_requested {
+                    return Ok(());
+                }
+                // Hetzner may still show it later, unlisted but billing.
+                let reason = lookup_error.map(|e| format!(" ({e})")).unwrap_or_default();
+                return Err(format!(
+                    "Hetzner didn't confirm whether the server was made{reason}. If one shows under \"Also on your Hetzner account\" or in the Hetzner console with the label {OWNER_LABEL}={local_id}, delete it."
+                ));
             };
             // Listed before deleting, so if the delete fails the record
             // stays and Settings shows a server that still bills.
@@ -1518,10 +1523,10 @@ pub async fn cloud_create(
                     })
                 }
                 Err(error) if listed => Err(format!(
-                    "MonoCode couldn't delete the new server (Hetzner id {id}), so it is still billing ({error}). It stays in the list; delete it there."
+                    "MonoCode couldn't confirm the new server (Hetzner id {id}) was deleted, so it may still be billing ({error}). It stays in the list; delete it there."
                 )),
                 Err(error) => Err(format!(
-                    "MonoCode couldn't delete the new server (Hetzner id {id}) or add it to the list, so it is still billing ({error}). Delete it in the Hetzner console."
+                    "MonoCode couldn't confirm the new server (Hetzner id {id}) was deleted or add it to the list, so it may still be billing ({error}). Check the Hetzner console."
                 )),
             }
         }),
@@ -1574,9 +1579,15 @@ fn cloud_delete_sync(app: &AppHandle, server_id: i64) -> Result<(), String> {
 
 /// Removes a server from the list without deleting it on Hetzner, for one
 /// already deleted in the Hetzner console. Refused while the saved token can
-/// still see it, since then it is still billing.
+/// still see it, since then it is still billing. `force` (the user confirmed)
+/// only skips the check when Hetzner can't answer, e.g. a revoked token.
 #[tauri::command(async)]
-pub async fn cloud_forget(app: AppHandle, server_id: i64) -> Result<(), String> {
+pub async fn cloud_forget(
+    app: AppHandle,
+    server_id: i64,
+    force: Option<bool>,
+) -> Result<(), String> {
+    let force = force.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let store = load_store(&app)?;
         let entry = store
@@ -1587,25 +1598,27 @@ pub async fn cloud_forget(app: AppHandle, server_id: i64) -> Result<(), String> 
             .ok_or("That server is not in your list.")?;
         // Only Hetzner saying "not found" proves it is gone; any other answer
         // (still there, timeout, bad token) keeps it listed.
-        let token = store
+        let client = store
             .hetzner_token
             .as_deref()
-            .ok_or("Add your Hetzner API token so MonoCode can check the server is gone.")?;
-        let client = HetznerClient::new(HETZNER_DEFAULT_BASE, token);
-        match client.get_server(server_id) {
+            .map(|token| HetznerClient::new(HETZNER_DEFAULT_BASE, token));
+        let check = match &client {
+            Some(client) => client.get_server(server_id).map(|_| ()),
+            None => Err("No Hetzner API token is saved.".to_string()),
+        };
+        match check {
             Err(error) if is_not_found(&error) => {}
-            Ok(_) => {
+            Ok(()) => {
                 return Err(
                     "This server still exists on Hetzner and is billing. Use Delete server.".into(),
                 )
             }
-            Err(error) => {
-                return Err(format!(
-                    "Couldn't confirm with Hetzner that the server is gone, so it stays listed. {error}"
-                ))
-            }
+            Err(_) if force => {}
+            Err(error) => return Err(format!("{FORGET_UNCHECKED} so it stays listed. {error}")),
         }
-        let _ = client.delete_ssh_key(entry.ssh_key_id);
+        if let Some(client) = &client {
+            let _ = client.delete_ssh_key(entry.ssh_key_id);
+        }
         forget_server(&app, Some(&entry.local_id), server_id)
     })
     .await

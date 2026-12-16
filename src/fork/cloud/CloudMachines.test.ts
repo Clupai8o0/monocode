@@ -55,6 +55,7 @@ let container: HTMLDivElement;
 let root: Root;
 let cloudStatus: CloudStatus;
 let job: SshSetup;
+let forgetUnchecked = false;
 
 function installInvoke() {
   vi.mocked(invoke).mockImplementation(async (command, params) => {
@@ -83,7 +84,12 @@ function installInvoke() {
       return;
     }
     if (command === "cloud_forget") {
-      const { serverId } = params as { serverId: number };
+      const { serverId, force } = params as {
+        serverId: number;
+        force?: boolean;
+      };
+      if (forgetUnchecked && !force)
+        throw "Couldn't confirm with Hetzner that the server is gone, so it stays listed. Hetzner API error (HTTP 401, unauthorized): bad token";
       cloudStatus = {
         ...cloudStatus,
         servers: cloudStatus.servers.filter((s) => s.serverId !== serverId),
@@ -101,6 +107,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   cloudStatus = { ...emptyStatus };
+  forgetUnchecked = false;
   job = { id: "cloud-job", message: "Creating server…", done: false };
   vi.mocked(refreshRemoteMachines).mockClear();
   vi.mocked(invoke).mockReset();
@@ -285,6 +292,45 @@ it("can remove a server deleted in the console from the list only", async () => 
   await act(async () => button("Remove from list only").click());
   expect(invoke).toHaveBeenCalledWith("cloud_forget", { serverId: 42 });
   expect(invoke).not.toHaveBeenCalledWith("cloud_delete", expect.anything());
+  expect(container.textContent).toContain("Removed from the list.");
+  expect(container.textContent).not.toContain("monocode-ab12cd");
+});
+
+it("offers Remove anyway only when Hetzner can't check the server", async () => {
+  forgetUnchecked = true;
+  cloudStatus = {
+    ...emptyStatus,
+    hasHetznerToken: true,
+    servers: [
+      {
+        serverId: 42,
+        name: "monocode-ab12cd",
+        ip: "203.0.113.7",
+        serverType: "cpx22",
+        location: "sin",
+        createdAt: Math.floor(Date.now() / 1000) - 7200,
+        priceHourly: 0.012,
+        currency: "EUR",
+      },
+    ],
+  };
+  await renderCloud();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Delete monocode-ab12cd"]',
+      )!
+      .click(),
+  );
+  expect(container.textContent).not.toContain("Remove anyway");
+  await act(async () => button("Remove from list only").click());
+  expect(container.textContent).toContain("Couldn't confirm with Hetzner");
+  expect(container.textContent).toContain("monocode-ab12cd");
+  await act(async () => button("Remove anyway").click());
+  expect(invoke).toHaveBeenCalledWith("cloud_forget", {
+    serverId: 42,
+    force: true,
+  });
   expect(container.textContent).toContain("Removed from the list.");
   expect(container.textContent).not.toContain("monocode-ab12cd");
 });

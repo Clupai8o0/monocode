@@ -77,9 +77,14 @@ export function cloudDelete(serverId: number): Promise<void> {
 }
 
 /** Drops a server already deleted in the Hetzner console from the list. */
-export function cloudForget(serverId: number): Promise<void> {
-  return invoke("cloud_forget", { serverId });
+/** `force` skips the Hetzner check; only after the user confirms it is deleted. */
+export function cloudForget(serverId: number, force = false): Promise<void> {
+  return invoke("cloud_forget", force ? { serverId, force } : { serverId });
 }
+
+/** Start of the cloud_forget error when Hetzner couldn't answer. */
+export const FORGET_UNCHECKED =
+  "Couldn't confirm with Hetzner that the server is gone,";
 
 export function formatCloudMoney(amount: number, currency: string): string {
   const symbol =

@@ -7,6 +7,7 @@ import {
   cloudCreate,
   cloudDelete,
   cloudForget,
+  FORGET_UNCHECKED,
   cloudOffers,
   cloudSaveTokens,
   cloudStatus,
@@ -39,6 +40,7 @@ function ServerRow({
   server,
   onDelete,
   onForget,
+  onForceForget,
   confirming,
   setConfirming,
   deleting,
@@ -47,6 +49,8 @@ function ServerRow({
   server: CloudServerView | CloudUnknownServer;
   onDelete: () => void;
   onForget?: () => void;
+  /** Shown once Hetzner couldn't confirm the server is gone. */
+  onForceForget?: () => void;
   confirming: boolean;
   setConfirming: (value: boolean) => void;
   deleting: boolean;
@@ -105,6 +109,13 @@ function ServerRow({
               only.
             </p>
           ) : null}
+          {onForceForget ? (
+            <p className="text-content/45">
+              Hetzner couldn't check it. Remove it anyway only if you are sure
+              it is deleted. If it still runs, it shows under "Also on your
+              Hetzner account" once a working token for its project is saved.
+            </p>
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -122,6 +133,16 @@ function ServerRow({
                 onClick={onForget}
               >
                 Remove from list only
+              </button>
+            ) : null}
+            {onForceForget ? (
+              <button
+                type="button"
+                className="px-3 py-2 text-[13px] text-content/60 hover:text-content"
+                disabled={deleting}
+                onClick={onForceForget}
+              >
+                Remove anyway
               </button>
             ) : null}
             <button
@@ -162,6 +183,7 @@ export function CloudMachines() {
   const [notice, setNotice] = useState("");
   const [confirmDelete, setConfirmDelete] = useState<number>();
   const [deletingId, setDeletingId] = useState<number>();
+  const [forceForgetId, setForceForgetId] = useState<number>();
   const alive = useRef(true);
   const currentJob = useRef<string | undefined>(undefined);
   const progress = useRef<HTMLDivElement>(null);
@@ -336,18 +358,21 @@ export function CloudMachines() {
     }
   };
 
-  const forgetServer = async (serverId: number) => {
+  const forgetServer = async (serverId: number, force = false) => {
     setDeletingId(serverId);
     setError("");
     setNotice("");
     try {
-      await cloudForget(serverId);
+      await cloudForget(serverId, force);
+      setForceForgetId(undefined);
       setConfirmDelete(undefined);
       await refreshStatus();
       refreshRemoteMachines();
       setNotice("Removed from the list.");
     } catch (reason) {
-      setError(String(reason));
+      const message = String(reason);
+      setError(message);
+      if (message.includes(FORGET_UNCHECKED)) setForceForgetId(serverId);
     } finally {
       if (alive.current) setDeletingId(undefined);
     }
@@ -565,12 +590,18 @@ export function CloudMachines() {
                 server={server}
                 busy={busy || deletingId !== undefined}
                 confirming={confirmDelete === server.serverId}
-                setConfirming={(value) =>
-                  setConfirmDelete(value ? server.serverId : undefined)
-                }
+                setConfirming={(value) => {
+                  setConfirmDelete(value ? server.serverId : undefined);
+                  setForceForgetId(undefined);
+                }}
                 deleting={deletingId === server.serverId}
                 onDelete={() => void deleteServer(server.serverId)}
                 onForget={() => void forgetServer(server.serverId)}
+                onForceForget={
+                  forceForgetId === server.serverId
+                    ? () => void forgetServer(server.serverId, true)
+                    : undefined
+                }
               />
             ))}
           </div>

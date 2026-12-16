@@ -29,12 +29,13 @@ Tauri commands (register in `lib.rs` next to the `remote::` ones, marked `// For
 |---|---|---|
 | `cloud_status` | none | `{ hasHetznerToken, hasClaudeToken, servers: CloudServerView[], unknown: {serverId,name,ip,serverType,location}[], apiError?: string }` |
 | `cloud_save_tokens` | `hetznerToken?: string \| null, claudeToken?: string \| null` (null = keep, "" = clear) | `()`; a new Hetzner token is checked with `GET /locations` first, then must see every listed server (or, for one deleted in the console, its SSH key, which proves the same project). Changing or clearing the Hetzner token is refused while a create runs; clearing it is refused while servers are listed |
-| `cloud_forget` | `serverId: number` | `()`; drops a listed server only when Hetzner answers 404 `not_found` for it (deleted in the console) |
+| `cloud_forget` | `serverId: number, force?: boolean` | `()`; drops a listed server only when Hetzner answers 404 `not_found` for it (deleted in the console). When Hetzner can't answer (no token, revoked token, network), the UI offers "Remove anyway", which sends `force`; it never skips a server Hetzner says exists |
 | `cloud_offers` | `location: string` | `Offer[]` sorted by hourly price |
 | `cloud_create` | `serverType, location, name?: string, repo?: string` | job id (string) |
 | `cloud_delete` | `serverId: number` | `()` |
 | `remote_ssh_hosts` | none | `string[]`: `Host` aliases from `~/.ssh/config` (and files it `Include`s, one level), no wildcards (`*`, `?`, `!`) |
 
+- If the create reply was lost and the server can't be found by its `monocode-id` label, the job error says to check "Also on your Hetzner account" and the console.
 - If setup fails and cleanup can't delete the server, the job error says so with the Hetzner id: the server stays listed when its record was saved, else the error says to delete it in the console.
 - `CloudServerView = { serverId, name, ip, serverType, location, createdAt, priceHourly, currency, machineId?: string }`; `machineId` is the saved machine whose `ssh.identity.keyFile` is inside this server's dir.
 - `unknown` = servers Hetzner lists with label `monocode=cloud` (`GET /servers?label_selector=monocode%3Dcloud`) that are not in the store, so nothing is billed unseen. Only when a Hetzner token is saved; API errors go to `apiError`, never fail the call.
