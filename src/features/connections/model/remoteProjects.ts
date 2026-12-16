@@ -102,10 +102,14 @@ export function rememberRemoteProject(
     projectId: project.id,
     cwd: project.cwd,
   };
+  const all = readAll();
+  const known = all[remote.key];
+  if (known && known.environmentId === remote.environmentId && known.projectId === remote.projectId && known.cwd === remote.cwd)
+    return remote;
   try {
     localStorage.setItem(
       KEY,
-      JSON.stringify({ ...readAll(), [remote.key]: remote }),
+      JSON.stringify({ ...all, [remote.key]: remote }),
     );
   } catch {
     /* the rail entry still works for this session */

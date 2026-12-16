@@ -4,10 +4,17 @@ import { LOCAL_ENGINE_MACHINE_ID } from "./localEngine";
 import { holdMachineLink } from "./machineLink";
 import type { HostProject } from "./protocol";
 import { rememberRemoteProject, type RemoteProject } from "./remoteProjects";
+import { invoke } from "@tauri-apps/api/core";
+import { mergeLocalEngineProjects } from "./localEngineProjects";
 
+/** The folder's real path on this computer; the path itself if it can't be read. */
+export const canonicalFolder = (path: string) =>
+  invoke<string>("operator_path_canonical", { path }).catch(() => path);
+
+const RECENTS_KEY = "monocode.recentProjects";
 export const CLI_PROJECTS_SEEN_KEY = "monocode.cli-projects-seen.v1";
 
-export function takeNewCliProjects(environmentId: string, projects: HostProject[]): RemoteProject[] {
+export function takeNewCliProjects(environmentId: string, projects: readonly HostProject[]): RemoteProject[] {
   let saved: string[] = [];
   try {
     const value: unknown = JSON.parse(localStorage.getItem(CLI_PROJECTS_SEEN_KEY) ?? "[]");
@@ -38,9 +45,11 @@ export function takeNewCliProjects(environmentId: string, projects: HostProject[
   return added;
 }
 
-export function useCliEngineProjects(onAdd: (key: string) => void): void {
-  const callback = useRef(onAdd);
-  callback.current = onAdd;
+/** Keeps the rail at one entry per folder for the local engine's projects;
+ * `onChange` runs after each pass so the caller reloads its recents. */
+export function useCliEngineProjects(onChange: () => void): void {
+  const callback = useRef(onChange);
+  callback.current = onChange;
   const { machines } = useRemoteMachines(true);
   const machine = machines.find((entry) => entry.id === LOCAL_ENGINE_MACHINE_ID);
   const machineId = machine?.id;
@@ -70,8 +79,13 @@ export function useCliEngineProjects(onAdd: (key: string) => void): void {
             if (disposed) {
               return;
             }
-            for (const remote of takeNewCliProjects(environmentId, projects)) {
-              callback.current(remote.key);
+            const before = localStorage.getItem(RECENTS_KEY);
+            await mergeLocalEngineProjects(environmentId, projects, canonicalFolder);
+            if (disposed) {
+              return;
+            }
+            if (localStorage.getItem(RECENTS_KEY) !== before) {
+              callback.current();
             }
           } catch (reason) {
             console.debug("[monocode] cli projects", reason);

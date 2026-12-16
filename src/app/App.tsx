@@ -1421,7 +1421,7 @@ function Workspace({
   }, []);
   // Slot 10: a project the `monocode` CLI made joins the rail once, heard on
   // the engine's existing watch.
-  useCliEngineProjects((key) => setRecents(rememberProject(key)));
+  useCliEngineProjects(() => setRecents(loadRecents()));
   useEffect(() => {
     const listening = listen<string>(
       ARTIFACT_DELETED_EVENT,

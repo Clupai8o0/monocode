@@ -811,6 +811,7 @@ describe("cursor turn metrics and usage_update", () => {
     const { events, promptId, turn } = await startTurn("cursor-live");
     reply(promptId, { stopReason: "end_turn", usage: { inputTokens: 10, cost: { amount: 0.06, currency: "USD" } } });
     await turn;
+    usd(0.03);
     usd(0.06);
     await new Promise((resolve) => setTimeout(resolve, 10));
     const metrics = events.filter((event) => event.type === "turn.metrics");

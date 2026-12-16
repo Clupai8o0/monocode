@@ -7,7 +7,7 @@ import { remoteRequest, useRemoteMachines } from "./connections";
 import { LOCAL_ENGINE_MACHINE_ID } from "./localEngine";
 import { holdMachineLink, type LinkState } from "./machineLink";
 import type { HostProject, RemoteMachine } from "./protocol";
-import { remoteProjectKey } from "./remoteProjects";
+import { loadRecents } from "../../projects/model/recents";
 
 vi.mock("./connections", () => ({
   remoteRequest: vi.fn(),
@@ -32,7 +32,7 @@ const unlist = vi.fn();
 const unstate = vi.fn();
 const release = vi.fn();
 
-function Probe({ onAdd }: { onAdd: (key: string) => void }) {
+function Probe({ onAdd }: { onAdd: () => void }) {
   useCliEngineProjects(onAdd);
   return null;
 }
@@ -72,7 +72,9 @@ it("loads initially and adds each new CLI project once on list changes", async (
   vi.mocked(remoteRequest).mockResolvedValue([project]);
   await act(async () => listChanged());
   await act(async () => listChanged());
-  expect(onAdd.mock.calls).toEqual([[remoteProjectKey(machine.environmentId, project.cwd)]]);
+  // One rail entry, as the local folder (bug 5), added once.
+  expect(onAdd).toHaveBeenCalledTimes(1);
+  expect(loadRecents().map((recent) => recent.path)).toEqual([project.cwd]);
 });
 
 it("reads again when coming online, using the latest callback without resubscribing", async () => {

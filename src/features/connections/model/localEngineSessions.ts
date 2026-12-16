@@ -1,0 +1,55 @@
+import { useEffect, useState } from "react";
+import { canonicalFolder } from "./cliProjects";
+import {
+  remoteRequest,
+  useRemoteMachines,
+  useRemoteProjectSessions,
+  type RemoteProjectSessions,
+} from "./connections";
+import { LOCAL_ENGINE_MACHINE_ID } from "./localEngine";
+import { engineProjectForFolder } from "./localEngineProjects";
+import { holdMachineLink } from "./machineLink";
+import type { HostProject } from "./protocol";
+import { rememberRemoteProject } from "./remoteProjects";
+
+/**
+ * The sessions the local engine (the CLI's) owns for a folder on this
+ * computer, so the folder's own session list can show them. `key` is the
+ * engine's `remote://` address of the folder, for opening those sessions.
+ */
+export function useLocalEngineSessions(
+  folder: string,
+  enabled: boolean,
+): RemoteProjectSessions & { key?: string } {
+  const { machines } = useRemoteMachines(enabled);
+  const machine = enabled
+    ? machines.find((entry) => entry.id === LOCAL_ENGINE_MACHINE_ID)
+    : undefined;
+  const [key, setKey] = useState<string>();
+  useEffect(() => {
+    setKey(undefined);
+    if (!machine?.environmentId) return;
+    const environmentId = machine.environmentId;
+    let disposed = false;
+    const { link, release } = holdMachineLink(machine.id);
+    const load = async () => {
+      try {
+        const projects = await remoteRequest<HostProject[]>(machine.id, "projects.list", {});
+        const project = await engineProjectForFolder(folder, projects, canonicalFolder);
+        if (disposed) return;
+        setKey(project ? rememberRemoteProject(environmentId, project).key : undefined);
+      } catch (reason) {
+        console.debug("[monocode] local engine projects", reason);
+      }
+    };
+    const unlist = link.onListChange(() => void load());
+    void load();
+    return () => {
+      disposed = true;
+      unlist();
+      release();
+    };
+  }, [folder, machine?.id, machine?.environmentId]);
+  const sessions = useRemoteProjectSessions(key ?? "", !!key);
+  return key ? { ...sessions, key } : { sessions: [], loaded: true };
+}

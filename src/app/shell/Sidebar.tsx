@@ -93,6 +93,8 @@ import {
   setExternalPaneDrop,
 } from "../../features/workspace/model/paneDrop";
 import type { PaneEdge } from "../../features/workspace/model/layout";
+import { useLocalEngineSessions } from "../../features/connections/model/localEngineSessions";
+import type { HostSessionSummary } from "../../features/connections/model/protocol";
 import { suppressTextSelection } from "../../shared/lib/drag";
 import { LAYER } from "../../shared/lib/layers";
 import { RevealHeight } from "../../shared/ui/RevealHeight";
@@ -527,6 +529,20 @@ function SidebarComponent({
   const tab: SidebarTabId = requestedTab;
   const remote = useRemoteProjectSessions(cwd, remoteProject);
   const hostProject = remoteProject ? remoteProjectFor(cwd) : undefined;
+  // Bug 5: a folder on this computer also lists the sessions the local
+  // engine (the CLI's) owns for it; those act as remote sessions.
+  const engine = useLocalEngineSessions(cwd, !remoteProject && !!cwd && cwd !== "~");
+  const engineIds = useMemo(
+    () => new Set(engine.key ? engine.sessions.map((session) => session.id) : []),
+    [engine.key, engine.sessions],
+  );
+  const engineTarget = engine.key
+    ? { machine: engine.machine, hostProject: remoteProjectFor(engine.key) }
+    : undefined;
+  const remoteTarget = (sessionId?: string) =>
+    sessionId && engineTarget && engineIds.has(sessionId)
+      ? engineTarget
+      : { machine: remote.machine, hostProject };
   const remoteChange = async (
     sessionId: string,
     patch: {
@@ -536,12 +552,13 @@ function SidebarComponent({
       linkedWorkItem?: LinkedWorkItem | null;
     },
   ) => {
-    if (!remote.machine || !hostProject) {
+    const { machine, hostProject } = remoteTarget(sessionId);
+    if (!machine || !hostProject) {
       window.alert("Connect this project's machine to change its sessions.");
       return;
     }
     try {
-      await remoteRequest(remote.machine.id, "sessions.update", {
+      await remoteRequest(machine.id, "sessions.update", {
         projectId: hostProject.projectId,
         sessionId,
         ...patch,
@@ -553,7 +570,8 @@ function SidebarComponent({
   };
   const remoteDelete = async (sessionIds: readonly string[]) => {
     if (sessionIds.length === 0) return;
-    if (!remote.machine || !hostProject) {
+    const { machine, hostProject } = remoteTarget(sessionIds[0]);
+    if (!machine || !hostProject) {
       window.alert("Connect this project's machine to delete its sessions.");
       return;
     }
@@ -565,7 +583,7 @@ function SidebarComponent({
       return;
     try {
       for (const sessionId of sessionIds) {
-        await remoteRequest(remote.machine.id, "sessions.delete", {
+        await remoteRequest(machine.id, "sessions.delete", {
           projectId: hostProject.projectId,
           sessionId,
         });
@@ -577,101 +595,115 @@ function SidebarComponent({
       refreshRemoteProjectSessions();
     }
   };
+  // Remote handlers serve a remote project, and the local engine's sessions
+  // listed under a local folder; local handlers serve everything else.
+  const isEngine = (id: string) => engineIds.has(id);
+  const one = <A extends unknown[]>(
+    local: ((id: string, ...args: A) => void) | undefined,
+    remoteFn: (id: string, ...args: A) => void,
+  ) =>
+    remoteProject
+      ? remoteFn
+      : local && (engineIds.size
+        ? (id: string, ...args: A) => (isEngine(id) ? remoteFn : local)(id, ...args)
+        : local);
+  const many = <A extends unknown[]>(
+    local: ((ids: readonly string[], ...args: A) => void) | undefined,
+    remoteFn: (ids: readonly string[], ...args: A) => void,
+  ) =>
+    remoteProject
+      ? remoteFn
+      : local && (engineIds.size
+        ? (ids: readonly string[], ...args: A) => {
+            const engineOnes = ids.filter(isEngine);
+            const localOnes = ids.filter((id) => !isEngine(id));
+            if (engineOnes.length) remoteFn(engineOnes, ...args);
+            if (localOnes.length) local(localOnes, ...args);
+          }
+        : local);
   const onSelectSession = remoteProject
     ? (sessionId: string) => onSelectRemoteSession?.(cwd, sessionId)
-    : onSelectLocalSession;
-  const onPrefetchSession = remoteProject ? undefined : onPrefetchLocalSession;
+    : (sessionId: string) =>
+        engine.key && isEngine(sessionId)
+          ? onSelectRemoteSession?.(engine.key, sessionId)
+          : onSelectLocalSession(sessionId);
+  const onPrefetchSession = remoteProject
+    ? undefined
+    : onPrefetchLocalSession &&
+      ((sessionId: string) => {
+        if (!isEngine(sessionId)) onPrefetchLocalSession(sessionId);
+      });
   const onPlaceSessionOnPane = remoteProject
     ? undefined
-    : onPlaceLocalSessionOnPane;
-  const onRenameSession = remoteProject
-    ? (sessionId: string, title: string) => {
-        void remoteChange(sessionId, { title });
-      }
-    : onRenameLocalSession;
-  const onArchiveSession = remoteProject
-    ? (sessionId: string, archived: boolean) => {
-        void remoteChange(sessionId, { archived });
-      }
-    : onArchiveLocalSession;
-  const onArchiveSessions = remoteProject
-    ? (sessionIds: readonly string[], archived: boolean) => {
-        void Promise.all(
-          sessionIds.map((id) => remoteChange(id, { archived })),
-        );
-      }
-    : onArchiveLocalSessions;
-  const onPinSession = remoteProject
-    ? (sessionId: string, pinned: boolean) => {
-        void remoteChange(sessionId, { pinned });
-      }
-    : onPinLocalSession;
-  const onPinSessions = remoteProject
-    ? (sessionIds: readonly string[], pinned: boolean) => {
-        void Promise.all(sessionIds.map((id) => remoteChange(id, { pinned })));
-      }
-    : onPinLocalSessions;
-  const onDeleteSession = remoteProject
-    ? (sessionId: string) => {
-        void remoteDelete([sessionId]);
-      }
-    : onDeleteLocalSession;
-  const onDeleteSessions = remoteProject
-    ? (sessionIds: readonly string[]) => {
-        void remoteDelete(sessionIds);
-      }
-    : onDeleteLocalSessions;
-  const onSetSessionLinkedWorkItem = remoteProject
-    ? (sessionId: string, item: LinkedWorkItem | undefined) => {
-        void remoteChange(sessionId, { linkedWorkItem: item ?? null });
-      }
-    : onSetLocalSessionLinkedWorkItem;
+    : onPlaceLocalSessionOnPane &&
+      ((sessionId: string, targetId: string, edge: PaneEdge) => {
+        if (!isEngine(sessionId)) onPlaceLocalSessionOnPane(sessionId, targetId, edge);
+      });
+  const onRenameSession = one(onRenameLocalSession, (sessionId: string, title: string) => {
+    void remoteChange(sessionId, { title });
+  });
+  const onArchiveSession = one(onArchiveLocalSession, (sessionId: string, archived: boolean) => {
+    void remoteChange(sessionId, { archived });
+  });
+  const onArchiveSessions = many(onArchiveLocalSessions, (sessionIds: readonly string[], archived: boolean) => {
+    void Promise.all(sessionIds.map((id) => remoteChange(id, { archived })));
+  });
+  const onPinSession = one(onPinLocalSession, (sessionId: string, pinned: boolean) => {
+    void remoteChange(sessionId, { pinned });
+  });
+  const onPinSessions = many(onPinLocalSessions, (sessionIds: readonly string[], pinned: boolean) => {
+    void Promise.all(sessionIds.map((id) => remoteChange(id, { pinned })));
+  });
+  const onDeleteSession = one(onDeleteLocalSession, (sessionId: string) => {
+    void remoteDelete([sessionId]);
+  });
+  const onDeleteSessions = many(onDeleteLocalSessions, (sessionIds: readonly string[]) => {
+    void remoteDelete(sessionIds);
+  });
+  const onSetSessionLinkedWorkItem = one(
+    onSetLocalSessionLinkedWorkItem,
+    (sessionId: string, item: LinkedWorkItem | undefined) => {
+      void remoteChange(sessionId, { linkedWorkItem: item ?? null });
+    },
+  );
   const activeRemoteId = activeSessionId
     ? remoteSessionFor(activeSessionId)
     : undefined;
   const activeListedSessionId = remoteProject
     ? activeRemoteId
-    : activeSessionId;
+    : activeRemoteId && isEngine(activeRemoteId)
+      ? activeRemoteId
+      : activeSessionId;
+  const hostBusy = (list: readonly HostSessionSummary[]) =>
+    list
+      .filter((session) => session.status === "running" && !session.needsInput)
+      .map((session) => session.id);
+  const hostNeeds = (list: readonly HostSessionSummary[]) =>
+    list.filter((session) => session.needsInput).map((session) => session.id);
   const listedBusySessionIds = remoteProject
-    ? new Set(
-        remote.sessions
-          .filter(
-            (session) => session.status === "running" && !session.needsInput,
-          )
-          .map((session) => session.id),
-      )
-    : busySessionIds;
+    ? new Set(hostBusy(remote.sessions))
+    : engineIds.size
+      ? new Set([...busySessionIds, ...hostBusy(engine.sessions)])
+      : busySessionIds;
   const listedApprovalSessionIds = remoteProject
-    ? new Set(
-        remote.sessions
-          .filter((session) => session.needsInput)
-          .map((session) => session.id),
-      )
-    : approvalSessionIds;
+    ? new Set(hostNeeds(remote.sessions))
+    : engineIds.size
+      ? new Set([...approvalSessionIds, ...hostNeeds(engine.sessions)])
+      : approvalSessionIds;
   const listedNeeds = remoteProject ? undefined : needsBySession;
   const projectSessions: SessionSummary[] = useMemo(
     () =>
       remoteProject
-        ? remote.sessions.map((session) => ({
-            id: session.id,
-            cwd,
-            harness: session.harness,
-            model: session.model ?? "",
-            runtimeMode: session.runtimeMode ?? "supervised",
-            providerSessionId: session.providerSessionId ?? undefined,
-            title: session.title,
-            createdAt: session.createdAt ?? session.updatedAt,
-            updatedAt: session.updatedAt,
-            archived: session.archived,
-            pinned: session.pinned,
-            linkedWorkItem: session.linkedWorkItem,
-            draft: session.draft,
-            repo: session.repo,
-            branch: session.branch,
-            worktreeCwd: session.worktreeCwd,
-          }))
-        : sessions,
-    [remoteProject, remote.sessions, sessions, cwd],
+        ? remote.sessions.map((session) => hostSessionSummary(session, cwd))
+        : engineIds.size
+          ? [
+              ...sessions,
+              ...engine.sessions
+                .filter((session) => !sessions.some((local) => local.id === session.id))
+                .map((session) => hostSessionSummary(session, cwd)),
+            ]
+          : sessions,
+    [remoteProject, remote.sessions, sessions, cwd, engine.sessions, engineIds],
   );
   const remoteExecutionCwd =
     remote.sessions.find((session) => session.id === activeRemoteId)?.cwd ??
@@ -5910,4 +5942,25 @@ function formatRelative(value: number, now: number): string {
   } catch {
     return "";
   }
+}
+
+function hostSessionSummary(session: HostSessionSummary, cwd: string): SessionSummary {
+  return {
+    id: session.id,
+    cwd,
+    harness: session.harness,
+    model: session.model ?? "",
+    runtimeMode: session.runtimeMode ?? "supervised",
+    providerSessionId: session.providerSessionId ?? undefined,
+    title: session.title,
+    createdAt: session.createdAt ?? session.updatedAt,
+    updatedAt: session.updatedAt,
+    archived: session.archived,
+    pinned: session.pinned,
+    linkedWorkItem: session.linkedWorkItem,
+    draft: session.draft,
+    repo: session.repo,
+    branch: session.branch,
+    worktreeCwd: session.worktreeCwd,
+  };
 }

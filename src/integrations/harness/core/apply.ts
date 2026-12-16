@@ -151,7 +151,7 @@ export function applyHarnessEvent(
     case "turn.metrics":
       return event.lateCost
         ? addLateCost(session, event.costUsd)
-        : addUsageTotals(mergeTurnMetrics(session, event), event);
+        : addReportedTurn(session, event);
     case "jobs.updated":
       if (event.jobs.length === 0) {
         if (!session.jobs) return session;
@@ -320,7 +320,9 @@ function addLateCost(session: Session, costUsd: number | undefined): Session {
   }
   const costTurns = totals.costTurns ?? totals.turns;
   // A turn with no report of its own yet is counted by its first late cost.
-  const turns = current && !current.turnMetrics ? totals.turns + 1 : totals.turns;
+  const counts = !!current && !current.turnMetrics;
+  const turns = counts ? totals.turns + 1 : totals.turns;
+  if (counts) blocks[userIndex] = { ...blocks[userIndex], turnMetrics: { ...blocks[userIndex].turnMetrics, lateCounted: true } };
   return {
     ...session,
     blocks,
@@ -329,6 +331,32 @@ function addLateCost(session: Session, costUsd: number | undefined): Session {
       turns,
       costTurns: hadCost ? costTurns : Math.min(turns, costTurns + 1),
       costUsd: totals.costUsd + costUsd,
+    },
+  };
+}
+
+/** A turn's own report; a turn a late cost already counted is not counted twice. */
+function addReportedTurn(
+  session: Session,
+  event: Extract<HarnessEvent, { type: "turn.metrics" }>,
+): Session {
+  const user = [...session.blocks].reverse().find((block) => block.role === "user");
+  const next = addUsageTotals(mergeTurnMetrics(session, event), event);
+  if (!user?.turnMetrics?.lateCounted || next === session || !countsTowardTotals(event)) return next;
+  const totals = next.usageTotals!;
+  const hasCost = event.costUsd != null && Number.isFinite(event.costUsd) && event.costUsd >= 0;
+  const blocks = next.blocks.map((block) => {
+    if (block.id !== user.id || !block.turnMetrics) return block;
+    const { lateCounted: _counted, ...metrics } = block.turnMetrics;
+    return { ...block, turnMetrics: metrics };
+  });
+  return {
+    ...next,
+    blocks,
+    usageTotals: {
+      ...totals,
+      turns: totals.turns - 1,
+      costTurns: hasCost ? (totals.costTurns ?? totals.turns) - 1 : totals.costTurns,
     },
   };
 }

@@ -1409,6 +1409,17 @@ describe("applyHarnessEvent turn metrics", () => {
     expect(session.usageTotals).toMatchObject({ turns: 2, costTurns: 1 });
   });
 
+  it("does not count a turn twice when a late cost lands before its own report", () => {
+    let session = appendUser(newSession("cursor", "/repo"), "First");
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 100, final: true });
+    session = appendUser(session, "Second");
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.02, lateCost: true });
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 50, costUsd: 0.03, final: true });
+    expect(session.usageTotals).toMatchObject({ turns: 2, costTurns: 1, inputTokens: 150 });
+    expect(session.usageTotals?.costUsd).toBeCloseTo(0.05, 10);
+    expect(session.blocks.at(-1)?.turnMetrics?.lateCounted).toBeUndefined();
+  });
+
   it("ignores token-only snapshots that are not marked final", () => {
     let session = appendUser(newSession("opencode", "/repo"), "Inspect");
     session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 140, outputTokens: 20 });

@@ -1,0 +1,59 @@
+// @vitest-environment happy-dom
+// Bug 5: one rail project per real folder; the local engine's sessions show
+// under the local project.
+import { beforeEach, describe, expect, it } from "vitest";
+import { engineProjectForFolder, mergeLocalEngineProjects } from "./localEngineProjects";
+import { remoteProjectKey } from "./remoteProjects";
+import { loadRecents, rememberProject } from "../../projects/model/recents";
+import type { HostProject } from "./protocol";
+
+const ENV = "local-env";
+const project = (id: string, cwd: string, origin?: "cli"): HostProject => ({
+  id, cwd, name: cwd.split("/").pop()!, createdAt: 1, ...(origin ? { origin } : {}),
+});
+// A fake realpath: /link points at /real.
+const canon = async (path: string) => path.replace(/\/+$/, "").replace(/^\/link(?=\/|$)/, "/real");
+
+beforeEach(() => localStorage.clear());
+
+describe("engineProjectForFolder", () => {
+  it("matches a local folder to the engine project by realpath", async () => {
+    const projects = [project("a", "/real/other"), project("b", "/real/demo")];
+    expect((await engineProjectForFolder("/link/demo/", projects, canon))?.id).toBe("b");
+    expect(await engineProjectForFolder("/real/none", projects, canon)).toBeUndefined();
+  });
+});
+
+describe("mergeLocalEngineProjects", () => {
+  it("adds a new CLI project as its local folder, not a remote:// entry", async () => {
+    const added = await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    expect(added).toEqual(["/real/demo"]);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/demo"]);
+  });
+
+  it("keeps one entry when the app already has the folder through a symlink", async () => {
+    rememberProject("/link/demo");
+    const added = await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    expect(added).toEqual([]);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/link/demo"]);
+  });
+
+  it("folds an old remote:// duplicate into the local entry", async () => {
+    rememberProject("/real/demo");
+    rememberProject(remoteProjectKey(ENV, "/real/demo"));
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/demo"]);
+  });
+
+  it("turns a lone remote:// entry into the local folder", async () => {
+    rememberProject(remoteProjectKey(ENV, "/real/demo"));
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    expect(loadRecents().map((r) => r.path)).toEqual(["/real/demo"]);
+  });
+
+  it("adds a CLI project once", async () => {
+    await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon);
+    localStorage.removeItem("monocode.recentProjects");
+    expect(await mergeLocalEngineProjects(ENV, [project("p", "/real/demo", "cli")], canon)).toEqual([]);
+  });
+});

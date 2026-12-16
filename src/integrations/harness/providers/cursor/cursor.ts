@@ -1694,7 +1694,8 @@ function handleUsageUpdate(
       return;
     }
     const delta = Math.max(0, amountUsd - live.lastCostUsd);
-    live.lastCostUsd = amountUsd;
+    // An older, lower snapshot never lowers what was already credited.
+    live.lastCostUsd = Math.max(live.lastCostUsd, amountUsd);
     if (live.promptActive) {
       live.turnCostUsd = (live.turnCostUsd ?? 0) + delta;
     } else if (delta > 0) {

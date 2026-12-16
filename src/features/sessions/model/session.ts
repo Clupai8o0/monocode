@@ -324,6 +324,8 @@ export type TurnMetrics = {
   cacheHitPercent?: number;
   /** What this turn cost in US dollars, when the provider reports it. */
   costUsd?: number;
+  /** The turn was counted in the totals by a late cost before its own report. */
+  lateCounted?: boolean;
 };
 
 /**
