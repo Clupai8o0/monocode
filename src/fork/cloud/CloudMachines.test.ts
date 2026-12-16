@@ -56,6 +56,7 @@ let root: Root;
 let cloudStatus: CloudStatus;
 let job: SshSetup;
 let forgetUnchecked = false;
+let forgetExists = false;
 
 function installInvoke() {
   vi.mocked(invoke).mockImplementation(async (command, params) => {
@@ -88,6 +89,8 @@ function installInvoke() {
         serverId: number;
         force?: boolean;
       };
+      if (forgetExists)
+        throw "This server still exists on Hetzner and is billing. Use Delete server.";
       if (forgetUnchecked && !force)
         throw "Couldn't confirm with Hetzner that the server is gone, so it stays listed. Hetzner API error (HTTP 401, unauthorized): bad token";
       cloudStatus = {
@@ -108,6 +111,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   cloudStatus = { ...emptyStatus };
   forgetUnchecked = false;
+  forgetExists = false;
   job = { id: "cloud-job", message: "Creating server…", done: false };
   vi.mocked(refreshRemoteMachines).mockClear();
   vi.mocked(invoke).mockReset();
@@ -326,6 +330,13 @@ it("offers Remove anyway only when Hetzner can't check the server", async () => 
   await act(async () => button("Remove from list only").click());
   expect(container.textContent).toContain("Couldn't confirm with Hetzner");
   expect(container.textContent).toContain("monocode-ab12cd");
+  // Hetzner answers on retry that it still exists: the offer goes away.
+  forgetExists = true;
+  await act(async () => button("Remove from list only").click());
+  expect(container.textContent).toContain("still exists on Hetzner");
+  expect(container.textContent).not.toContain("Remove anyway");
+  forgetExists = false;
+  await act(async () => button("Remove from list only").click());
   await act(async () => button("Remove anyway").click());
   expect(invoke).toHaveBeenCalledWith("cloud_forget", {
     serverId: 42,

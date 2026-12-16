@@ -311,11 +311,12 @@ impl HetznerClient {
                 response
                     .into_reader()
                     .read_to_string(&mut text)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| format!("{HETZNER_UNREADABLE}{e}"))?;
                 if text.is_empty() {
                     Ok(Value::Null)
                 } else {
-                    serde_json::from_str(&text).map_err(|_| "Invalid JSON from Hetzner API".into())
+                    serde_json::from_str(&text)
+                        .map_err(|_| format!("{HETZNER_UNREADABLE}invalid JSON"))
                 }
             }
             Err(ureq::Error::Status(status, response)) => {
@@ -323,7 +324,9 @@ impl HetznerClient {
                 let _ = response.into_reader().read_to_string(&mut text);
                 Err(self.redact(&hetzner_error(status, &text)))
             }
-            Err(ureq::Error::Transport(error)) => Err(self.redact(&error.to_string())),
+            Err(ureq::Error::Transport(error)) => {
+                Err(self.redact(&format!("{HETZNER_UNREACHABLE}{error}")))
+            }
         }
     }
 
@@ -478,6 +481,20 @@ impl HetznerClient {
             Err(error) => Err(error),
         }
     }
+}
+
+/// No HTTP answer at all (DNS, TLS, timeout before a status).
+const HETZNER_UNREACHABLE: &str = "Couldn't reach the Hetzner API: ";
+/// Hetzner answered 2xx but the body was cut off or not JSON.
+const HETZNER_UNREADABLE: &str = "Hetzner API answered, but its reply couldn't be read: ";
+const NO_HETZNER_TOKEN: &str = "No Hetzner API token is saved.";
+
+/// Hetzner gave no answer about the server: no token, no connection, or an
+/// error status. A 2xx with a bad body may mean it exists, so it never counts.
+fn hetzner_gave_no_answer(error: &str) -> bool {
+    error == NO_HETZNER_TOKEN
+        || error.starts_with(HETZNER_UNREACHABLE)
+        || (error.starts_with("Hetzner API error (HTTP ") && !is_not_found(error))
 }
 
 /// Start of the `cloud_forget` error the UI answers with "Remove anyway".
@@ -1604,7 +1621,7 @@ pub async fn cloud_forget(
             .map(|token| HetznerClient::new(HETZNER_DEFAULT_BASE, token));
         let check = match &client {
             Some(client) => client.get_server(server_id).map(|_| ()),
-            None => Err("No Hetzner API token is saved.".to_string()),
+            None => Err(NO_HETZNER_TOKEN.to_string()),
         };
         match check {
             Err(error) if is_not_found(&error) => {}
@@ -1613,6 +1630,9 @@ pub async fn cloud_forget(
                     "This server still exists on Hetzner and is billing. Use Delete server.".into(),
                 )
             }
+            Err(error) if !hetzner_gave_no_answer(&error) => return Err(format!(
+                "Hetzner's answer couldn't be read, so the server stays listed. Try again. {error}"
+            )),
             Err(_) if force => {}
             Err(error) => return Err(format!("{FORGET_UNCHECKED} so it stays listed. {error}")),
         }
@@ -1979,6 +1999,27 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         assert!(entries
             .iter()
             .any(|e| e.method == "DELETE" && e.path == "/ssh_keys/9"));
+    }
+
+    #[test]
+    fn force_forget_only_when_hetzner_gave_no_answer() {
+        assert!(hetzner_gave_no_answer(NO_HETZNER_TOKEN));
+        assert!(hetzner_gave_no_answer(&format!(
+            "{HETZNER_UNREACHABLE}timed out"
+        )));
+        assert!(hetzner_gave_no_answer(&hetzner_error(
+            401,
+            r#"{"error":{"code":"unauthorized","message":"bad"}}"#
+        )));
+        assert!(hetzner_gave_no_answer(&hetzner_error(502, "<html>")));
+        // A 2xx with a cut-off body may be a live server.
+        assert!(!hetzner_gave_no_answer(&format!(
+            "{HETZNER_UNREADABLE}invalid JSON"
+        )));
+        assert!(!hetzner_gave_no_answer(&hetzner_error(
+            404,
+            r#"{"error":{"code":"not_found","message":"gone"}}"#
+        )));
     }
 
     #[test]

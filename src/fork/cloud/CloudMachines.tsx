@@ -372,7 +372,9 @@ export function CloudMachines() {
     } catch (reason) {
       const message = String(reason);
       setError(message);
-      if (message.includes(FORGET_UNCHECKED)) setForceForgetId(serverId);
+      setForceForgetId(
+        message.startsWith(FORGET_UNCHECKED) ? serverId : undefined,
+      );
     } finally {
       if (alive.current) setDeletingId(undefined);
     }
