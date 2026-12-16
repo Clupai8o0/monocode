@@ -11117,13 +11117,17 @@ function Workspace({
         }
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
-        const brief = buildFreshHandoffBrief({ session: current, offer });
-        // The follow-ups that brief carries, to drop from the old queue.
         const carried = carriedFollowUps(
           current,
           // Read only: an existing runtime knows why its queue is held.
           chatRuntime(sessionId, current)?.snapshot().holdReason,
         );
+        // One list for the brief and for clearing the old queue.
+        const brief = buildFreshHandoffBrief({
+          session: current,
+          offer,
+          followUps: carried,
+        });
         await launchQuickSessionRef.current(
           {
             prompt: brief,

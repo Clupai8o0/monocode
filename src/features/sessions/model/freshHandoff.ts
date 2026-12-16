@@ -98,6 +98,12 @@ export function buildFreshHandoffBrief(input: {
   offer: HandoffOffer;
   /** A recap the old agent wrote, when it could be asked (not at a limit). */
   agentRecap?: string;
+  /**
+   * The follow-ups to carry, when the caller already worked them out (with
+   * the runtime's hold reason); the same list must later go to
+   * `markHandedOff`. Defaults to `carriedFollowUps(session)`.
+   */
+  followUps?: readonly QueuedMessage[];
 }): string {
   const { session, offer } = input;
   const why =
@@ -123,7 +129,7 @@ export function buildFreshHandoffBrief(input: {
       "`git log --oneline -5` first to see what is already done.",
   ];
   if (recap) sections.push(`<handoff>\n${recap}\n</handoff>`);
-  const followUps = carriedFollowUps(session);
+  const followUps = input.followUps ?? carriedFollowUps(session);
   if (followUps.length) {
     const lines = followUps.map(
       (row, index) => `${index + 1}. ${row.text.trim()}`,

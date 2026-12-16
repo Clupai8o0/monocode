@@ -290,6 +290,24 @@ describe("queued follow-ups move with the handoff", () => {
     ).toBe(true);
   });
 
+  it("lists exactly the follow-ups the caller passes", () => {
+    const session = { ...queued(), queueStatus: "paused" as const };
+    const followUps = carriedFollowUps(session, "failed");
+    const text = buildFreshHandoffBrief({
+      session,
+      offer: { reason: "long", contextUsed: 9000 },
+      followUps,
+    });
+    expect(text).toContain("1. then add tests\n2. and the changelog");
+    expect(
+      buildFreshHandoffBrief({
+        session,
+        offer: { reason: "limit" },
+        followUps: [],
+      }),
+    ).not.toContain("queued these follow-ups");
+  });
+
   it("adds nothing when the queue is empty", () => {
     const text = buildFreshHandoffBrief({
       session: make(),
