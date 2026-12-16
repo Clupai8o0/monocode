@@ -27,11 +27,22 @@ export function parseSmokeArgs(argv) {
   let outDir;
   let noBuild = false;
   let keepData = false;
+  let realAgents = false;
+  let project;
 
   while (args.length > 0) {
     const flag = args.shift();
     if (flag === "--no-build") {
       noBuild = true;
+      continue;
+    }
+    if (flag === "--real-agents") {
+      realAgents = true;
+      continue;
+    }
+    if (flag === "--project") {
+      project = args.shift();
+      if (!project) throw new Error("--project requires a directory");
       continue;
     }
     if (flag === "--keep-data") {
@@ -47,7 +58,11 @@ export function parseSmokeArgs(argv) {
     throw new Error(`unknown argument: ${flag}`);
   }
 
-  return { scriptPath, outDir, noBuild, keepData };
+  if (realAgents && (!project || !project.includes("scratch-realtest"))) {
+    throw new Error("--real-agents runs billed agents: it needs --project DIR with scratch-realtest in the path");
+  }
+  if (project && !realAgents) throw new Error("--project is only for --real-agents");
+  return { scriptPath, outDir, noBuild, keepData, realAgents, project };
 }
 
 export function defaultOutDir(scriptName, cwd = process.cwd()) {
@@ -94,3 +109,20 @@ export function expandRepo(raw, root) {
     .replaceAll("{{repoName}}", basename(root))
     .replaceAll("{{repo}}", root);
 }
+
+/** Opt-in real-agent runs use the dev app's id, so they share the dev engine
+ * and data folder with the `monocode` CLI and never touch smoke data. */
+export const REAL_BUNDLE_ID = "com.monocode.next";
+export const REAL_PRODUCT = "MonoCode Realtest";
+
+export function realTauriConfigOverride() {
+  return JSON.stringify({
+    identifier: REAL_BUNDLE_ID,
+    productName: REAL_PRODUCT,
+    bundle: { createUpdaterArtifacts: false },
+  });
+}
+
+/** Agent CLIs a real run may launch; each is linked into one folder that
+ * stands in for the fake-agent folder, so resolvers find the real ones. */
+export const REAL_AGENT_NAMES = ["claude", "codex", "cursor-agent", "agent", "agy", "agy_acp_server.par", "grok", "opencode"];

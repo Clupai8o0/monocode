@@ -19,7 +19,12 @@ import {
   smokeAppPaths,
   smokeDataPaths,
   smokeTauriConfigOverride,
+  realTauriConfigOverride,
+  REAL_AGENT_NAMES,
+  REAL_PRODUCT,
 } from "./smoke-lib.mjs";
+import { existsSync, mkdtempSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -114,11 +119,14 @@ function summarizeResult(result) {
 }
 
 async function main() {
-  const { scriptPath, outDir: outOverride, noBuild, keepData } = parseSmokeArgs(
+  const { scriptPath, outDir: outOverride, noBuild, keepData, realAgents, project: realProject } = parseSmokeArgs(
     process.argv.slice(2),
   );
   const absScript = resolve(scriptPath);
-  const { script, project } = await loadScript(absScript);
+  const loaded = realAgents
+    ? realScript(await readFile(absScript, "utf8"), resolve(realProject))
+    : await loadScript(absScript);
+  const { script, project } = loaded;
   const outDir = resolve(
     outOverride ?? defaultOutDir(script.name),
   );
@@ -126,7 +134,7 @@ async function main() {
     throw new Error(`output directory must be absolute: ${outDir}`);
   }
   await mkdir(outDir, { recursive: true });
-  if (project) {
+  if (project && !realAgents) {
     await writeFile(projectRecord(script.name), `${project}\n`);
   }
   // The app reads the script itself, so it gets the copy with {{repo}} filled in.
@@ -134,7 +142,14 @@ async function main() {
   const routed = routeMcpSteps(script);
   await writeFile(appScript, JSON.stringify(routed.script, null, 2));
 
-  if (!noBuild) {
+  if (!noBuild && realAgents) {
+    // Own target dir: never rebuild the binary a parallel smoke run is using.
+    await run("npm", ["run", "host:build"], { cwd: repoRoot });
+    await run("npx", ["tauri", "build", "--debug", "--bundles", "app", "--config", realTauriConfigOverride()], {
+      cwd: repoRoot,
+      env: { ...process.env, CARGO_TARGET_DIR: realTargetDir() },
+    });
+  } else if (!noBuild) {
     // Debug builds start the background engine from build/host, which
     // `tauri build` does not rebuild; without this a smoke runs a stale engine.
     await run("npm", ["run", "host:build"], { cwd: repoRoot });
@@ -153,22 +168,24 @@ async function main() {
     );
   }
 
-  if (!keepData) {
+  if (!keepData && !realAgents) {
     for (const path of smokeDataPaths()) {
       assertSmokeDataPath(path);
       await rm(path, { recursive: true, force: true });
     }
   }
 
-  const { executable } = smokeAppPaths(repoRoot);
+  const { executable } = realAgents
+    ? { executable: join(realTargetDir(), "debug/bundle/macos", `${REAL_PRODUCT}.app`, "Contents/MacOS/monocode") }
+    : smokeAppPaths(repoRoot);
   const timeoutMs = Number(script.timeoutMs) > 0 ? Number(script.timeoutMs) : 120_000;
   // The background engine finds agents on PATH, so the fake agents must come
   // first or a smoke run would start a real, billed agent.
-  const fakeAgents = join(repoRoot, "tests", "fake-agent", "bin");
+  const fakeAgents = realAgents ? realAgentDir() : join(repoRoot, "tests", "fake-agent", "bin");
   const env = {
     ...process.env,
     ...(script.env && typeof script.env === "object" ? script.env : {}),
-    PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
+    PATH: realAgents ? process.env.PATH : [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
     MONOCODE_SMOKE: appScript,
     MONOCODE_FAKE_AGENTS: fakeAgents,
     MONOCODE_SMOKE_OUT: outDir,
@@ -178,7 +195,7 @@ async function main() {
     console.warn("smoke: the screen is locked; the app window is hidden, so frame-driven checks (PDF pages, slides) will not run");
   }
 
-  const host = serveHostSteps(outDir, {
+  const host = realAgents ? null : serveHostSteps(outDir, {
     project, executable, appData: smokeDataPaths()[0], mcpSteps: routed.mcpSteps,
   });
   const exitCode = await new Promise((resolvePromise) => {
@@ -207,7 +224,7 @@ async function main() {
   const resultPath = join(outDir, "result.json");
   let summary = `smoke run finished with code ${exitCode}`;
   try {
-    const result = mergeMcpResults(JSON.parse(await readFile(resultPath, "utf8")), routed.mcpSteps, host.marks);
+    const result = mergeMcpResults(JSON.parse(await readFile(resultPath, "utf8")), routed.mcpSteps, host?.marks);
     await writeFile(resultPath, JSON.stringify(result, null, 2));
     summary = summarizeResult(result);
   } catch {
@@ -230,4 +247,33 @@ function screenLocked() {
   } catch {
     return false;
   }
+}
+
+/** Build output for --real-agents, apart from the smoke build in target/. */
+function realTargetDir() {
+  return process.env.MONOCODE_REAL_TARGET ?? resolve(repoRoot, "..", "scratch-realtest-target");
+}
+
+/** --real-agents: the script's {{project}} is the given scratch folder. */
+function realScript(raw, project) {
+  if (!project.includes("scratch-realtest") || !existsSync(project)) {
+    throw new Error(`--real-agents needs an existing scratch-realtest folder: ${project}`);
+  }
+  const text = expandRepo(raw, repoRoot);
+  return { script: parseScript(expandTemplate(text, { project, appData: "" })), project };
+}
+
+/** A folder of links to the real agent CLIs, used in place of the fakes. */
+function realAgentDir() {
+  const dir = mkdtempSync(join(tmpdir(), "monocode-real-agents-"));
+  for (const name of REAL_AGENT_NAMES) {
+    let target = "";
+    try {
+      target = execFileSync("/bin/zsh", ["-lc", `command -v ${name}`], { encoding: "utf8" }).trim();
+    } catch {
+      continue;
+    }
+    if (target.startsWith("/")) symlinkSync(target, join(dir, name));
+  }
+  return dir;
 }
