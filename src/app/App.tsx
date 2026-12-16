@@ -477,6 +477,8 @@ import {
   saveAutoHandoffTried,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
+import { registerContinueHost } from "../features/sessions/model/continueHost";
+import { blockedText } from "../features/orchestration/model/modelRoles";
 import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
@@ -11083,16 +11085,26 @@ function Workspace({
     [freshHandoffAccount],
   );
   const onFreshHandoff = useCallback(
-    async (sessionId: string, auto = false) => {
+    async (
+      sessionId: string,
+      auto = false,
+      // The model picker's "Continue in <Harness>": an explicit harness and model.
+      target?: { harness: HarnessId; model: string },
+    ) => {
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      const offer = current ? handoffOffer(current, handoffContextMark()) : null;
+      const offer: HandoffOffer | null = !current
+        ? null
+        : target
+          ? { reason: "switch", to: HARNESS_TITLE[target.harness] }
+          : handoffOffer(current, handoffContextMark());
       if (!current || !offer || handoffStarting.current.has(sessionId)) return;
       handoffStarting.current.add(sessionId);
       setHandoffPreparingId(sessionId);
       try {
-        const elsewhere = freshHandoffElsewhere(current, offer);
+        const elsewhere =
+          target?.harness ?? freshHandoffElsewhere(current, offer);
         const harness = elsewhere ?? current.harness;
         const pick = elsewhere
           ? supportsAccountProfiles(elsewhere)
@@ -11136,7 +11148,9 @@ function Workspace({
             cwd: current.cwd,
             harness,
             // Another harness starts on its own default model and settings.
-            model: elsewhere ? defaultModelId(elsewhere) : current.model,
+            model:
+              target?.model ??
+              (elsewhere ? defaultModelId(elsewhere) : current.model),
             ...(elsewhere ? {} : { modelSettings: current.modelSettings }),
             runtimeMode: current.runtimeMode,
             // Same working copy: a chat in the project folder stays there, so
@@ -12432,6 +12446,61 @@ function Workspace({
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
   }, [onStop]);
+
+  // The model picker's "Continue in <Harness>" (spec continue-in-harness).
+  const pendingContinue = useRef(
+    new Map<string, { harness: HarnessId; model: string }>(),
+  );
+  useEffect(
+    () =>
+      registerContinueHost({
+        // No policy loaded yet: treat it as a client project, as at a limit.
+        client: (project) =>
+          !!project &&
+          (!operatorPolicyRef.current ||
+            operatorProject(operatorPolicyRef.current, project).client),
+        outText: (harness, project) => {
+          const until = harnessQuotaUntil(harness, Date.now(), project);
+          return until === undefined
+            ? undefined
+            : blockedText({
+                reason: "quota",
+                ...(until !== null ? { until } : {}),
+              });
+        },
+        canContinue: (sessionId) => {
+          const s = sessionsRef.current.find((item) => item.id === sessionId);
+          return (
+            !!s &&
+            !isMonoSession(s.id) &&
+            !s.ephemeral &&
+            !s.inboxAsk &&
+            !s.worktreeRemoved &&
+            !s.cwd.startsWith("remote://") &&
+            s.blocks.some((block) => block.role === "user" && !block.draft)
+          );
+        },
+        continueTo: (sessionId, harness, model, whenBusy) => {
+          const s = sessionsRef.current.find((item) => item.id === sessionId);
+          if (!s) return;
+          if (s.busy) {
+            pendingContinue.current.set(sessionId, { harness, model });
+            if (whenBusy === "stop") void onStop(sessionId);
+            return;
+          }
+          void onFreshHandoff(sessionId, false, { harness, model });
+        },
+      }),
+    [onStop, onFreshHandoff],
+  );
+  useEffect(() => {
+    for (const [sessionId, target] of pendingContinue.current) {
+      const s = sessions.find((item) => item.id === sessionId);
+      if (s?.busy) continue;
+      pendingContinue.current.delete(sessionId);
+      if (s) void onFreshHandoff(sessionId, false, target);
+    }
+  }, [sessions, onFreshHandoff]);
 
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalDecision) => {

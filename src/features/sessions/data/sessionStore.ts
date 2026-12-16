@@ -215,7 +215,9 @@ function sanitizeHandedOffLink(value: unknown): HandedOffLink | undefined {
     typeof link.sessionId !== "string" ||
     !isPersistableId(link.sessionId) ||
     typeof link.title !== "string" ||
-    (link.reason !== "limit" && link.reason !== "long") ||
+    (link.reason !== "limit" &&
+      link.reason !== "long" &&
+      link.reason !== "switch") ||
     typeof link.at !== "number" ||
     !Number.isFinite(link.at)
   )

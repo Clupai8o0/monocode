@@ -93,7 +93,7 @@ describe("ContinueBusyPrompt", () => {
   it("cancels on Escape and stops the event reaching outer menus", () => {
     render();
     const outer = vi.fn();
-    container.addEventListener("keydown", outer);
+    document.body.addEventListener("keydown", outer);
     const list = buttons();
     key(list[1]!, "Escape");
     expect(onCancel).toHaveBeenCalledTimes(1);
@@ -103,7 +103,7 @@ describe("ContinueBusyPrompt", () => {
   it("does not let Enter or arrows bubble to the model list", () => {
     render();
     const outer = vi.fn();
-    container.addEventListener("keydown", outer);
+    document.body.addEventListener("keydown", outer);
     const list = buttons();
     key(list[0]!, "ArrowDown");
     key(list[0]!, "Enter");

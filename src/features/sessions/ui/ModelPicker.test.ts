@@ -64,6 +64,7 @@ vi.mock("../../../shared/ui/Popover", () => ({
 }));
 
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
+import { registerContinueHost } from "../model/continueHost";
 import {
   resetHarnessModelOverlays,
   saveRecentModelChoice,
@@ -1369,5 +1370,106 @@ describe("model picker", () => {
     expect(
       container.querySelector('[role="menu"][aria-label="Model and settings"]'),
     ).toBeNull();
+  });
+});
+
+describe("continue in another harness", () => {
+  const continueTo = vi.fn();
+  let client = false;
+  let unregister = () => {};
+
+  beforeEach(() => {
+    continueTo.mockReset();
+    client = false;
+    unregister = registerContinueHost({
+      client: () => client,
+      outText: (harness) => (harness === "cursor" ? "out of quota" : undefined),
+      canContinue: (id) => id === "s1",
+      continueTo,
+    });
+    setHarnessModels("codex", [{ id: "codex:gpt-6.1", harness: "codex", name: "GPT-6.1 Sol" }]);
+    setHarnessModels("claude", [{ id: "claude:sonnet-5", harness: "claude", name: "Sonnet 5 Fake" }]);
+    setHarnessModels("cursor", [{ id: "cursor:composer", harness: "cursor", name: "Composer Fake" }]);
+  });
+
+  afterEach(() => unregister());
+
+  function open(props: { busy?: boolean; sessionId?: string } = {}) {
+    const onChange = vi.fn();
+    act(() =>
+      root.render(
+        createElement(ModelPicker, {
+          sessionId: props.sessionId ?? "s1",
+          busy: props.busy ?? false,
+          harness: "codex",
+          model: "codex:gpt-6.1",
+          values: {},
+          project: "/tmp/p",
+          hideSettings: true,
+          onChange,
+          onSettingsChange: vi.fn(),
+        }),
+      ),
+    );
+    act(() => container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"]')!.click());
+    return onChange;
+  }
+
+  function search(text: string) {
+    inputText(container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!, text);
+  }
+
+  it("lists the current harness first and searches every harness, grouped", () => {
+    open();
+    const tabs = [...container.querySelectorAll('[role="tablist"] [title]')].map((tab) => tab.getAttribute("title"));
+    expect(tabs[1]).toBe("Codex");
+    expect(tabs).toContain("Cursor · out of quota");
+    search("fake");
+    expect([...container.querySelectorAll("[data-picker-group]")].map((g) => g.getAttribute("data-picker-group"))).toEqual([
+      "claude",
+      "cursor",
+    ]);
+    expect(container.querySelector('[data-picker-group="cursor"] [data-picker-out]')?.textContent).toBe("out of quota");
+    expect(container.querySelector('[role="option"][aria-label="Sonnet 5 Fake, Continue in Claude Code"]')).not.toBeNull();
+    expect(container.textContent).toContain("Continue in Claude Code");
+  });
+
+  it("continues in the other harness from the keyboard instead of switching", () => {
+    const onChange = open();
+    search("sonnet");
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="Search models"]')!;
+    keyDown(input, "Enter");
+    expect(continueTo).toHaveBeenCalledWith("s1", "claude", "claude:sonnet-5");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("switches in place when the chat cannot continue", () => {
+    const onChange = open({ sessionId: "draft" });
+    search("sonnet");
+    keyDown(container.querySelector('input[aria-label="Search models"]')!, "Enter");
+    expect(continueTo).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledWith("claude", "claude:sonnet-5");
+  });
+
+  it("asks wait or stop while a turn runs", () => {
+    open({ busy: true });
+    search("sonnet");
+    keyDown(container.querySelector('input[aria-label="Search models"]')!, "Enter");
+    expect(continueTo).not.toHaveBeenCalled();
+    expect(container.querySelector("[data-continue-busy]")).not.toBeNull();
+    const stop = [...container.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Stop and continue")!;
+    act(() => stop.click());
+    expect(continueTo).toHaveBeenCalledWith("s1", "claude", "claude:sonnet-5", "stop");
+  });
+
+  it("hides harnesses a client project cannot use and says why", () => {
+    client = true;
+    open();
+    const tabs = [...container.querySelectorAll('[role="tablist"] [title]')].map((tab) => tab.getAttribute("title"));
+    expect(tabs.some((title) => title?.startsWith("Cursor"))).toBe(false);
+    search("fake");
+    expect(container.querySelector('[data-picker-group="cursor"]')).toBeNull();
+    expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("Cursor");
+    expect(container.querySelector("[data-picker-walls]")?.textContent).toContain("client project");
   });
 });

@@ -59,6 +59,16 @@ import {
   settingLabel,
 } from "./EffortMenu";
 import { EffortMeter } from "./EffortMeter";
+import {
+  continueLabel,
+  orderHarnesses,
+  pickerAction,
+  pickerWalls,
+  searchAllHarnesses,
+  wallNote,
+} from "../model/continuePicker";
+import { continueHost } from "../model/continueHost";
+import { ContinueBusyPrompt } from "./ContinueBusyPrompt";
 import "./ModelPicker.css";
 
 type Props = {
@@ -105,6 +115,8 @@ type RecentMenu = { models: AgentModel[] };
 type ModelGroup = {
   id: string;
   name?: string;
+  /** "out of quota" note beside a harness heading. */
+  note?: string;
   models: Array<{ item: AgentModel; index: number }>;
 };
 
@@ -238,6 +250,29 @@ function inProviderOrder(
   return [...groups.values()].flat();
 }
 
+/** One heading per harness, for a search across every harness. */
+function harnessGroups(
+  models: AgentModel[],
+  noteFor: (harness: HarnessId) => string | undefined,
+): ModelGroup[] {
+  const groups = new Map<string, ModelGroup>();
+  models.forEach((item, index) => {
+    let group = groups.get(item.harness);
+    if (!group) {
+      const note = noteFor(item.harness);
+      group = {
+        id: item.harness,
+        name: HARNESS_TITLE[item.harness],
+        ...(note ? { note } : {}),
+        models: [],
+      };
+      groups.set(item.harness, group);
+    }
+    group.models.push({ item, index });
+  });
+  return [...groups.values()];
+}
+
 /** Build provider headings while retaining each model's keyboard navigation index. */
 function modelGroups(tab: ModelPickerTab, models: AgentModel[]): ModelGroup[] {
   if (!groupsByProvider(tab, models)) {
@@ -317,6 +352,8 @@ export function ModelPicker({
   const [activeRow, setActiveRow] = useState<HTMLButtonElement | null>(null);
   const [query, setQuery] = useState("");
   const [favorites, setFavorites] = useState(loadFavoriteModels);
+  // A pick from another harness while a turn runs: ask wait or stop first.
+  const [busyPick, setBusyPick] = useState<AgentModel | null>(null);
   const recentMenuId = useId();
   const button = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -368,17 +405,31 @@ export function ModelPicker({
   ]
     .filter(Boolean)
     .join(" · ");
-  const pickerHarnesses = useMemo(() => {
+  const pickerRules = useMemo(() => {
     void availabilityVersion;
     void visibilityVersion;
     void projectVersion;
-    return HARNESSES.filter(
+    const shown = HARNESSES.filter(
       (id) =>
         (!allowedHarnesses || allowedHarnesses.includes(id)) &&
-        !isProviderHidden(project, id) &&
         showProviderInModelPicker(id, source.available(id), source.probed()),
     );
+    const walls = pickerWalls(shown, {
+      client: continueHost()?.client(project) ?? false,
+      hidden: shown.filter((id) => isProviderHidden(project, id)),
+    });
+    // The chat's own harness always stays, even in a project that hides it.
+    const blocked = walls.filter((wall) => wall.harness !== harness);
+    return {
+      list: orderHarnesses(
+        harness,
+        shown.filter((id) => !blocked.some((wall) => wall.harness === id)),
+      ),
+      note: wallNote(blocked),
+    };
   }, [
+    harness,
+    open,
     source,
     allowedHarnesses,
     availabilityVersion,
@@ -386,14 +437,34 @@ export function ModelPicker({
     projectVersion,
     project,
   ]);
+  const pickerHarnesses = pickerRules.list;
   const providerKey = pickerHarnesses.join(",");
+  const outText = (id: HarnessId) => continueHost()?.outText(id, project);
+  const canContinue =
+    !!sessionId && (continueHost()?.canContinue(sessionId) ?? false);
   const visibleTab = coerceModelPickerTab(tab, (id) =>
     pickerHarnesses.includes(id),
   );
+  const searchingAll = visibleTab !== "favorites" && query.trim() !== "";
 
   const visibleModels = useMemo(() => {
     void catalogVersion;
     const needle = query.trim().toLowerCase();
+    // A search looks in every harness the picker shows, current first.
+    if (searchingAll) {
+      const found = searchAllHarnesses(
+        pickerHarnesses.flatMap((id) => source.modelsFor(id)),
+        pickerHarnesses,
+        query,
+      );
+      // Keep each harness's provider runs together, as the tab view does.
+      return pickerHarnesses.flatMap((id) =>
+        inProviderOrder(
+          id,
+          found.filter((item) => item.harness === id),
+        ),
+      );
+    }
     const pool =
       visibleTab === "favorites"
         ? favorites
@@ -411,9 +482,18 @@ export function ModelPicker({
         )
       : pool;
     return inProviderOrder(visibleTab, matches);
-  }, [source, catalogVersion, favorites, providerKey, query, visibleTab]);
+  }, [
+    source,
+    catalogVersion,
+    favorites,
+    providerKey,
+    query,
+    visibleTab,
+    searchingAll,
+  ]);
 
   const dismiss = (restore: boolean) => {
+    setBusyPick(null);
     setOpen(false);
     setEffortOpen(false);
     setRecentMenu(null);
@@ -487,8 +567,15 @@ export function ModelPicker({
     // instead of making it one more hover step.
     setSubmenu(hideSettings ? { kind: "models" } : null);
     setQuery("");
+    setBusyPick(null);
     setFavorites(loadFavoriteModels());
   }, [open, current.harness, hideSettings]);
+
+  // Search spans every harness, so read the lists it has not loaded yet.
+  useEffect(() => {
+    if (!open || !searchingAll) return;
+    source.refresh(pickerHarnesses);
+  }, [open, searchingAll, providerKey]);
 
   useEffect(() => {
     if (visibleTab === tab) return;
@@ -577,8 +664,34 @@ export function ModelPicker({
 
   const pickModel = (item: AgentModel) => {
     if (!source.available(item.harness)) return;
+    const host = continueHost();
+    const action = pickerAction({
+      current: current.harness,
+      target: item.harness,
+      canContinue: !!host && !!sessionId && host.canContinue(sessionId),
+    });
+    if (action === "continue" && host && sessionId) {
+      if (busy) {
+        setBusyPick(item);
+        return;
+      }
+      host.continueTo(sessionId, item.harness, item.id);
+      dismiss(false);
+      return;
+    }
     onChange(item.harness, item.id);
     dismiss(true);
+  };
+
+  const resolveBusyPick = (whenBusy: "wait" | "stop" | null) => {
+    const item = busyPick;
+    setBusyPick(null);
+    if (!item || !whenBusy || !sessionId) {
+      search.current?.focus();
+      return;
+    }
+    continueHost()?.continueTo(sessionId, item.harness, item.id, whenBusy);
+    dismiss(false);
   };
 
   useEffect(() => {
@@ -850,6 +963,13 @@ export function ModelPicker({
           onActive={setActiveModel}
           onPick={pickModel}
           onToggleFavorite={toggleFavorite}
+          searchingAll={searchingAll}
+          currentHarness={current.harness}
+          canContinue={canContinue}
+          outText={outText}
+          wallNote={pickerRules.note}
+          busyPick={busyPick}
+          onBusyPick={resolveBusyPick}
         />
       ) : null}
 
@@ -1047,6 +1167,13 @@ export function ModelPicker({
               onActive={setActiveModel}
               onPick={pickModel}
               onToggleFavorite={toggleFavorite}
+              searchingAll={searchingAll}
+              currentHarness={current.harness}
+              canContinue={canContinue}
+              outText={outText}
+              wallNote={pickerRules.note}
+              busyPick={busyPick}
+              onBusyPick={resolveBusyPick}
             />
           ) : null}
         </>
@@ -1523,6 +1650,13 @@ function ModelFlyout({
   onActive,
   onPick,
   onToggleFavorite,
+  searchingAll = false,
+  currentHarness,
+  canContinue = false,
+  outText = () => undefined,
+  wallNote: hiddenNote = null,
+  busyPick = null,
+  onBusyPick = () => {},
 }: {
   anchor: HTMLButtonElement | { current: HTMLButtonElement | null };
   side?: "right" | "top" | "bottom";
@@ -1541,11 +1675,26 @@ function ModelFlyout({
   onActive: (index: number) => void;
   onPick: (model: AgentModel) => void;
   onToggleFavorite: (id: string) => void;
+  /** The search spans every harness: group by harness. */
+  searchingAll?: boolean;
+  currentHarness?: HarnessId;
+  /** Rows from another harness continue there instead of switching. */
+  canContinue?: boolean;
+  outText?: (harness: HarnessId) => string | undefined;
+  /** "Hidden here: Cursor (client project)". */
+  wallNote?: string | null;
+  /** A pick from another harness waiting on the running turn. */
+  busyPick?: AgentModel | null;
+  onBusyPick?: (whenBusy: "wait" | "stop" | null) => void;
 }) {
   const source = useModelSource();
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const activeRef = useRef<HTMLButtonElement>(null);
-  const groups = modelGroups(tab, models);
+  const groups =
+    searchingAll && new Set(models.map((item) => item.harness)).size > 1
+      ? harnessGroups(models, outText)
+    : modelGroups(tab, models);
+  const tabOut = tab !== "favorites" ? outText(tab) : undefined;
 
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });
@@ -1656,7 +1805,11 @@ function ModelFlyout({
         {harnesses.map((harness) => (
           <ProviderTabButton
             key={harness}
-            title={HARNESS_TITLE[harness]}
+            title={
+              outText(harness)
+                ? `${HARNESS_TITLE[harness]} · ${outText(harness)}`
+                : HARNESS_TITLE[harness]
+            }
             selected={tab === harness}
             onSelect={() => onSelectTab(harness)}
           >
@@ -1686,7 +1839,14 @@ function ModelFlyout({
           aria-label="Models"
           className="min-h-0 flex-1 overflow-y-auto overscroll-none p-1"
         >
-          {models.length === 0 ? (
+          {busyPick ? (
+            <ContinueBusyPrompt
+              target={HARNESS_TITLE[busyPick.harness]}
+              onWait={() => onBusyPick("wait")}
+              onStop={() => onBusyPick("stop")}
+              onCancel={() => onBusyPick(null)}
+            />
+          ) : models.length === 0 ? (
             <div className="px-2 py-3 text-[12px] text-content/50">
               {tab === "favorites" && !query.trim()
                 ? "No favorite models"
@@ -1704,8 +1864,26 @@ function ModelFlyout({
                 aria-label={group.name}
               >
                 {group.name ? (
-                  <div className="px-2.5 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wide text-content/40">
-                    {group.name}
+                  <div
+                    className="flex items-baseline gap-1.5 px-2.5 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wide text-content/40"
+                    data-picker-group={group.id}
+                  >
+                    <span className="truncate">{group.name}</span>
+                    {group.note ? (
+                      <span
+                        className="truncate normal-case tracking-normal text-content/35"
+                        data-picker-out
+                      >
+                        {group.note}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : tabOut && group === groups[0] ? (
+                  <div
+                    className="px-2.5 pb-1 pt-2 text-[11px] text-content/40"
+                    data-picker-out
+                  >
+                    {`${HARNESS_TITLE[tab as HarnessId]} · ${tabOut}`}
                   </div>
                 ) : null}
                 {group.models.map(({ item, index }) => {
@@ -1717,6 +1895,10 @@ function ModelFlyout({
                   // Provider first (OpenCode Go vs OpenCode), else harness.
                   const provenance =
                     item.provider?.name ?? HARNESS_TITLE[item.harness];
+                  const continues =
+                    canContinue &&
+                    currentHarness !== undefined &&
+                    item.harness !== currentHarness;
                   return (
                     <div
                       key={item.id}
@@ -1734,7 +1916,12 @@ function ModelFlyout({
                         type="button"
                         role="option"
                         aria-selected={selected}
-                        aria-label={`${item.name}, ${provenance}`}
+                        aria-label={
+                          continues
+                            ? `${item.name}, ${continueLabel(item.harness)}`
+                            : `${item.name}, ${provenance}`
+                        }
+                        data-continue-in={continues ? item.harness : undefined}
                         disabled={disabled}
                         title={
                           disabled
@@ -1749,7 +1936,11 @@ function ModelFlyout({
                           {item.name}
                         </span>
                       </button>
-                      {tab === "favorites" ? (
+                      {continues ? (
+                        <span className="max-w-32 shrink-0 truncate text-[10px] text-content/45">
+                          {continueLabel(item.harness)}
+                        </span>
+                      ) : tab === "favorites" ? (
                         <span className="max-w-24 shrink-0 truncate text-[10px] text-content/40">
                           {provenance}
                         </span>
@@ -1801,6 +1992,15 @@ function ModelFlyout({
             ))
           )}
         </div>
+        {hiddenNote ? (
+          <div
+            className="shrink-0 truncate px-3 pb-2 pt-1 text-[11px] text-content/40"
+            title={hiddenNote}
+            data-picker-walls
+          >
+            {hiddenNote}
+          </div>
+        ) : null}
       </div>
     </Popover>
   );

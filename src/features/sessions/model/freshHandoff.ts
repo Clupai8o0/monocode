@@ -32,7 +32,10 @@ export function handoffContextMark(): number {
 }
 
 export type HandoffOffer =
-  { reason: "limit" } | { reason: "long"; contextUsed: number };
+  | { reason: "limit" }
+  | { reason: "long"; contextUsed: number }
+  /** The user picked another harness's model in the picker. */
+  | { reason: "switch"; to: string };
 
 /**
  * Should this chat offer "Hand off" now? Null when not.
@@ -109,7 +112,9 @@ export function buildFreshHandoffBrief(input: {
   const why =
     offer.reason === "limit"
       ? "hit its usage limit"
-      : offer.contextUsed === undefined
+      : offer.reason === "switch"
+        ? `the user chose to continue in ${offer.to}`
+        : offer.contextUsed === undefined
         ? "grew long"
         : `grew long (${Math.round(offer.contextUsed / 1000)}K tokens of context)`;
   const workCwd = session.worktreeCwd || session.cwd;

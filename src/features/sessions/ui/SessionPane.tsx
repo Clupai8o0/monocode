@@ -1396,6 +1396,8 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     controls={
                       <>
                         <ModelPicker
+                          sessionId={session.id}
+                          busy={session.busy}
                           harness={session.harness}
                           model={session.model}
                           values={session.modelSettings}

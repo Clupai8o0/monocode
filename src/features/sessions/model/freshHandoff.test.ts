@@ -150,6 +150,18 @@ describe("buildFreshHandoffBrief", () => {
     expect(text).toContain("which grew long (152K tokens of context).");
   });
 
+  it("words a switch to another harness", () => {
+    const text = buildFreshHandoffBrief({
+      session: make({ title: "Old chat" }),
+      offer: { reason: "switch", to: "Claude Code" },
+      agentRecap: recap,
+    });
+    expect(text).toContain(
+      '("Old chat"), which the user chose to continue in Claude Code. This is a fresh session',
+    );
+    expect(text).toContain(recap);
+  });
+
   it("leaves out the branch when missing", () => {
     const text = buildFreshHandoffBrief({
       session: make(),
