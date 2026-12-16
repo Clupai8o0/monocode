@@ -118,12 +118,14 @@ describe("sessions.watch", () => {
   it("bumps the list for generated titles", async () => {
     const s = setup();
     const id = s.create();
-    let finishTitle!: (value: { title: string; workItem: null }) => void;
+    let finishTitle: ((value: { title: string; workItem: null }) => void) | undefined;
     s.provider.generateTitle = () => new Promise((resolve) => { finishTitle = resolve; });
     s.engine.command({ type: "send", commandId: "send", sessionId: id, text: "Work" });
+    // Naming starts only after the turn's policy checks.
+    await vi.waitFor(() => expect(finishTitle).toBeDefined());
     const current = await s.initial();
     const waiting = s.engine.watch({ known: {}, listRevision: current.listRevision }, s.signal);
-    finishTitle({ title: "Generated title", workItem: null });
+    finishTitle!({ title: "Generated title", workItem: null });
     expect((await waiting).listRevision).toBe(current.listRevision + 1);
   });
 
