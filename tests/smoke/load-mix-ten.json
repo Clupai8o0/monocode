@@ -1,0 +1,314 @@
+{
+  "name": "load-mix-ten",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "cli",
+      "name": "cli.create",
+      "args": [
+        "projects",
+        "create",
+        "mixproj",
+        "--parent",
+        "{{appData}}/mp",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/mixproj\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path$=\"/mixproj\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-codex-1",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "mixproj",
+        "--harness",
+        "codex",
+        "--prompt",
+        "[[fake:long secs=25]] mix-codex-1",
+        "--title",
+        "mix codex 1",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-codex-2",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "mixproj",
+        "--harness",
+        "codex",
+        "--prompt",
+        "[[fake:long secs=25]] mix-codex-2",
+        "--title",
+        "mix codex 2",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-codex-3",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "mixproj",
+        "--harness",
+        "codex",
+        "--prompt",
+        "[[fake:long secs=25]] mix-codex-3",
+        "--title",
+        "mix codex 3",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-codex-4",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "mixproj",
+        "--harness",
+        "codex",
+        "--prompt",
+        "[[fake:long secs=25]] mix-codex-4",
+        "--title",
+        "mix codex 4",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-antigravity-5",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "mixproj",
+        "--harness",
+        "antigravity",
+        "--prompt",
+        "[[fake:long secs=25]] mix-antigravity-5",
+        "--title",
+        "mix antigravity 5",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=20]] mix-claude-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=20]] mix-claude-2"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=20]] mix-claude-3"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=20]] mix-claude-4"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=20]] mix-claude-5"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "rss",
+      "name": "mix-streaming"
+    },
+    {
+      "do": "lag",
+      "name": "mix-streaming-lag",
+      "ms": 3000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "typing while ten mixed chats stream"
+    },
+    {
+      "do": "lag",
+      "name": "mix-typing-lag",
+      "ms": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-mix-streaming"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "mix codex 1",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "mix antigravity 5",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Long stream completed",
+      "timeout": 40000
+    },
+    {
+      "do": "wait",
+      "ms": 8000
+    },
+    {
+      "do": "rss",
+      "name": "mix-done"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-done"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

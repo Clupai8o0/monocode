@@ -1,0 +1,51 @@
+{
+  "name": "chaos-quit3-c",
+  "timeoutMs": 120000,
+  "project": {
+    "from": "chaos-quit3-a"
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "quit-two",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "quit-one"
+    },
+    {
+      "do": "wait",
+      "ms": 2000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=60]] quit-three"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "01-before-quit"
+    },
+    {
+      "do": "quit",
+      "save": true
+    }
+  ]
+}

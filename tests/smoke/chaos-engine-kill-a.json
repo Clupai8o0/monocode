@@ -1,0 +1,183 @@
+{
+  "name": "chaos-engine-kill-a",
+  "timeoutMs": 150000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] first-turn"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: first-turn",
+      "timeout": 15000
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "cli",
+      "name": "cli.create",
+      "args": [
+        "projects",
+        "create",
+        "killproj",
+        "--parent",
+        "{{appData}}/kp",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/killproj\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path$=\"/killproj\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "cli",
+      "name": "cli.start-long",
+      "args": [
+        "sessions",
+        "start",
+        "--project",
+        "killproj",
+        "--harness",
+        "claude",
+        "--prompt",
+        "[[fake:long secs=60]] kill-tag",
+        "--title",
+        "Engine turn",
+        "--json"
+      ],
+      "expect": "\"ok\":true"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "Engine turn",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Engine turn"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/.kill-engine-now",
+      "text": "now"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/.kill-engine-now",
+      "missing": true,
+      "timeout": 15000
+    },
+    {
+      "do": "mark",
+      "name": "engine-killed"
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-after-kill-3s"
+    },
+    {
+      "do": "wait",
+      "ms": 12000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-after-kill-15s"
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-settled"
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "kill-tag"
+    },
+    {
+      "do": "cli",
+      "name": "cli.after-kill",
+      "args": [
+        "sessions",
+        "list",
+        "--project",
+        "killproj",
+        "--json"
+      ],
+      "env": {
+        "MONOCODE_CLI_NO_START": "1"
+      },
+      "expect": "Engine turn",
+      "timeout": 30000
+    },
+    {
+      "do": "quit",
+      "save": true
+    }
+  ]
+}
