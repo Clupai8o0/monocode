@@ -87,6 +87,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let disposal: Promise<void> | undefined;
   // The last stop fallback's kill, for `stopped()`.
   let killing: Promise<void> = Promise.resolve();
+  // Called once no steer is waiting for its answer.
+  let steerWaiters: (() => void)[] = [];
+  function steersSettled(): Promise<void> {
+    return steering.size === 0
+      ? Promise.resolve()
+      : new Promise((done) => steerWaiters.push(done));
+  }
   let active: LiveTurn | undefined;
   const restoredQueue = deps.restore?.queue ?? [];
   let state: RuntimeSnapshot = immutable({
@@ -352,7 +359,17 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     steering.set(rank, message);
     const finish = (error?: { value: unknown }) => {
       steering.delete(rank);
-      if (disposed) return;
+      // Wake waiters after this steer's requeue below has landed.
+      const wake = () => {
+        if (steering.size > 0) return;
+        const waiters = steerWaiters;
+        steerWaiters = [];
+        for (const done of waiters) done();
+      };
+      if (disposed) {
+        wake();
+        return;
+      }
       const patch: Partial<RuntimeSnapshot> = {
         steeringIds: [...steering.values()].map((m) => m.id),
       };
@@ -381,6 +398,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       }
       change(patch, reason);
       pump();
+      wake();
     };
     change(
       {
@@ -884,7 +902,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     sessionId: deps.sessionId,
     snapshot: () => state,
     unsent: () => persisted(state).queue,
-    stopped: () => killing,
+    // A steer still waiting for its answer can come back as a queued row:
+    // the old agent is only done once it has.
+    stopped: () => killing.then(steersSettled),
     subscribe(listener) {
       if (!disposed) listeners.add(listener);
       return () => {

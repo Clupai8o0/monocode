@@ -12496,17 +12496,16 @@ function Workspace({
         notifyReviewChanged(sessionId);
       }
       const done = Promise.all([cancelling, checkpointFinished]);
-      // A continuation waits for this before starting the next agent.
-      const settled = done.then(
-        () => undefined,
-        () => undefined,
-      );
+      // A continuation waits for this before starting the next agent; a
+      // failed cancel stays a failure, so it asks before starting.
+      const settled = done.then(() => undefined);
       localCancels.current.set(sessionId, settled);
-      void settled.then(() => {
+      const forget = () => {
         if (localCancels.current.get(sessionId) === settled) {
           localCancels.current.delete(sessionId);
         }
-      });
+      };
+      settled.then(forget, forget);
       return done;
     },
     [flushHarnessEvents],

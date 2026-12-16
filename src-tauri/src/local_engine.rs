@@ -444,11 +444,6 @@ fn run_watchdog(app: AppHandle) {
         match action {
             WatchAction::Idle | WatchAction::Wait => {}
             WatchAction::Restart => {
-                if status.state == EngineState::Running {
-                    let pid = running.as_ref().map(|record| record.pid).unwrap_or(0);
-                    eprintln!("[local-engine] engine process is gone (pid={pid}); restarting");
-                    emit_engine_died(&app, pid);
-                }
                 let observed = status.state;
                 let seen_pid = running.as_ref().map(|record| record.pid);
                 let recheck = app.clone();
@@ -461,13 +456,21 @@ fn run_watchdog(app: AppHandle) {
                     let current = app_paths(&recheck)
                         .ok()
                         .and_then(|paths| read_json::<HostRunning>(&running_path(&paths.data_dir)));
-                    died_recheck(
+                    let decision = died_recheck(
                         observed,
                         host.current_status().state,
                         seen_pid,
                         current.as_ref(),
                         |pid| SystemEngineOps.is_pid_alive(pid),
-                    )
+                    );
+                    // Told only once the death is confirmed under both
+                    // locks: a restart that got there first is no crash.
+                    if decision.is_some() && observed == EngineState::Running {
+                        let pid = seen_pid.unwrap_or(0);
+                        eprintln!("[local-engine] engine process is gone (pid={pid}); restarting");
+                        emit_engine_died(&recheck, pid);
+                    }
+                    decision
                 });
                 if next.state == EngineState::Running {
                     backoff = WatchBackoff::default();

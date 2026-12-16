@@ -11,6 +11,7 @@ import {
   resolveGlob,
   resolveWorktree,
   routeMcpSteps,
+  cliTimeout,
   killEngineStep,
   runCliStep,
   runHostStep,
@@ -228,4 +229,12 @@ test("a cli step with `until` stops a hung try at the deadline", async () => {
   );
   assert.equal(result.ok, false);
   assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+});
+
+test("a cli step's timeout is its own, capped by the deadline and never 0", () => {
+  assert.equal(cliTimeout(undefined, undefined), 60_000);
+  assert.equal(cliTimeout(0, undefined), undefined);
+  assert.equal(cliTimeout(0, 500), 500);
+  assert.equal(cliTimeout(5_000, 200), 200);
+  assert.equal(cliTimeout(5_000, 0), 1);
 });

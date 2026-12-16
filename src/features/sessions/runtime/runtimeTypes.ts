@@ -376,8 +376,9 @@ export interface SessionRuntime {
   /** Listener runs synchronously after each change. Returns unsubscribe. */
   subscribe(listener: (snapshot: RuntimeSnapshot) => void): () => void;
   dispatch(command: RuntimeCommand): RuntimeReceipt;
-  /** Settles once the child a stop fallback killed is gone (at once when no
-   * kill is pending); rejects when that kill failed. */
+  /** Settles once the child a stop fallback killed is gone and no steer is
+   * waiting for its answer (at once when neither is pending); rejects when
+   * that kill failed. */
   stopped(): Promise<void>;
   /** Stop listening to the port; a running turn is cancelled, and its child
    * killed if it has not ended `STOP_KILL_AFTER_MS` later. Later dispatches

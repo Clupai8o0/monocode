@@ -89,6 +89,13 @@ export async function runCliStep(step, context) {
   }
 }
 
+/** A step's own timeout (60 s by default, 0 for none) capped by what is left
+ * of its `until` deadline; spawnSync reads 0 as "no timeout", so never 0. */
+export function cliTimeout(own, left) {
+  const limit = Math.min(own === undefined ? 60_000 : own || Infinity, left ?? Infinity);
+  return Number.isFinite(limit) ? Math.max(1, Math.ceil(limit)) : undefined;
+}
+
 function runCliOnce(step, { executable, appData }, left) {
   if (!executable || !appData) {
     return { ok: false, error: "cli step needs the smoke binary and app data folder" };
@@ -97,7 +104,7 @@ function runCliOnce(step, { executable, appData }, left) {
   const started = Date.now();
   const done = spawnSync(executable, step.args, {
     encoding: "utf8",
-    timeout: Math.min(step.timeout ?? 60_000, left ?? Infinity),
+    timeout: cliTimeout(step.timeout, left),
     // A CLI that ignores SIGTERM must not outlive the deadline.
     killSignal: "SIGKILL",
     env: {

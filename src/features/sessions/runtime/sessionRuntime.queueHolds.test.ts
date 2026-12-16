@@ -108,6 +108,27 @@ const findings: [string, () => Promise<void>][] = [
     },
   ],
   [
+    "the old agent is not done while a steer waits for its answer",
+    async () => {
+      const h = await busy();
+      h.runtime.dispatch({ type: "queue.hold", owner: "continue", key: "c1" });
+      h.send("s", "steer");
+      let done = false;
+      await finish(h, 0);
+      void h.runtime.stopped().then(() => {
+        done = true;
+      });
+      await flush();
+      expect(done).toBe(false);
+      h.steers[0].reject(new TurnNotReadyError("ended"));
+      await flush();
+      expect(done).toBe(true);
+      // The steer came back held, so the continuation carries it.
+      expect(h.runtime.snapshot().heldIds).toContain("s");
+      expect(started(h)).toEqual(["a"]);
+    },
+  ],
+  [
     "a walled target gives the queue back",
     async () => {
       const h = await busy();
