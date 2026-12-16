@@ -5,6 +5,8 @@ import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.ModelCatalog
+import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
 import kotlinx.coroutines.flow.StateFlow
@@ -70,7 +72,34 @@ interface PhoneModel
     fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
     fun skipQuestion(runId: String, requestId: Int)
     fun dismissNotice()
+
+    /** The New session sheet; null when it is closed. Only opens from Screen.Sessions. */
+    val newSession: StateFlow<NewSessionState?>
+    /** Opens the sheet on the cached catalog and last pick at once, then loads a fresh catalog. */
+    fun openNewSession()
+    /** The sheet computes picks with NewSessionPicker and hands them here. */
+    fun pickNewSession(pick: NewSessionPick)
+    fun closeNewSession()
+    /**
+     * Creates a session with the current pick in the open project, closes the sheet, opens the new chat and sends
+     * [firstMessage] when it isn't blank. On failure the sheet stays open with [NewSessionState.error] set.
+     */
+    fun startNewSession(firstMessage: String)
 }
+
+/**
+ * What the New session sheet shows. [catalog] is null until the first one (cached or fresh) arrives; [loading] is true
+ * while a fresh one is on its way. [harnesses] is what NewSessionPicker.harnesses offers for [catalog].
+ * [error] is the last failure (loading the catalog or starting); [starting] is true while the create call runs.
+ */
+data class NewSessionState(
+    val catalog: ModelCatalog? = null,
+    val harnesses: List<String> = emptyList(),
+    val pick: NewSessionPick? = null,
+    val loading: Boolean = false,
+    val starting: Boolean = false,
+    val error: String? = null,
+)
 
 /** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */
 data class Unsent(val text: String, val serial: Long)

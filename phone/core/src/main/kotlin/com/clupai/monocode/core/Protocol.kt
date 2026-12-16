@@ -237,3 +237,41 @@ enum class Decision {
     @SerialName("allow") Allow,
     @SerialName("deny") Deny,
 }
+
+/** One choice of a [ModelSetting], e.g. `{value:"high", label:"High"}`. */
+@Serializable
+data class SettingChoice(val value: String, val label: String = value)
+
+/** A per-model setting from `models.list`, e.g. reasoning effort. [kind] is "select" or "toggle"; [value] is the default. */
+@Serializable
+data class ModelSetting(
+    val id: String,
+    val label: String = id,
+    val kind: String = "select",
+    val value: String = "",
+    val options: List<SettingChoice> = emptyList(),
+    val description: String? = null,
+)
+
+/** The upstream provider inside a multi-provider harness such as OpenCode. */
+@Serializable
+data class ModelProvider(val id: String, val name: String = id)
+
+/** One model a harness can start, e.g. `{id:"claude:opus-5-5", harness:"claude", name:"Opus 5.5"}`. */
+@Serializable
+data class HostModel(
+    val id: String,
+    val harness: String,
+    val name: String = id,
+    val nativeId: String? = null,
+    val provider: ModelProvider? = null,
+    val settings: List<ModelSetting> = emptyList(),
+    val contextWindow: Long? = null,
+)
+
+/** `models.list` answer: harness id -> its models, and harness id -> why its list failed. */
+@Serializable
+data class ModelCatalog(
+    val models: Map<String, List<HostModel>> = emptyMap(),
+    val errors: Map<String, String> = emptyMap(),
+)

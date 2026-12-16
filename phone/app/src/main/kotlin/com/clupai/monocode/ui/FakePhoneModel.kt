@@ -317,6 +317,16 @@ class FakePhoneModel(
         _notice.value = "Refreshed"
     }
 
+    override val newSession: StateFlow<NewSessionState?> = MutableStateFlow(null)
+
+    override fun openNewSession() = Unit
+
+    override fun pickNewSession(pick: com.clupai.monocode.core.NewSessionPick) = Unit
+
+    override fun closeNewSession() = Unit
+
+    override fun startNewSession(firstMessage: String) = Unit
+
     override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
 
     override fun takeUnsent(sessionId: String): String? = null

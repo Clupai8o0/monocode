@@ -12,8 +12,12 @@ import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.LiveSession
 import com.clupai.monocode.core.LiveSessionList
+import com.clupai.monocode.core.ModelCatalog
+import com.clupai.monocode.core.NewSessionPick
+import com.clupai.monocode.core.NewSessionPicker
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.ui.NewSessionState
 import com.clupai.monocode.ui.PhoneModel
 import com.clupai.monocode.ui.Screen
 import com.clupai.monocode.ui.Unsent
@@ -69,6 +73,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var mirror: Job? = null
     private var projectsJob: Job? = null
     private var pairJob: Job? = null
+    private var catalogJob: Job? = null
+    private var startJob: Job? = null
     /** Bumped by every pair attempt and by unpair, so a slow older attempt can't commit. */
     private var pairAttempt = 0
     private var foreground = false
@@ -83,6 +89,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     override val notice = MutableStateFlow<String?>(null)
     override val pairingBusy = MutableStateFlow(false)
     override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
+    override val newSession = MutableStateFlow<NewSessionState?>(null)
     private var unsentSerial = 0L
     private val drafts = mutableMapOf<String, String>()
 
@@ -171,6 +178,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // Nothing from here on suspends, so no other attempt or navigation can slip in between stopping
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
+                closeNewSession()
                 val newCacheId = UUID.randomUUID().toString()
                 useCache(newCacheId)
                 unsent.value = emptyMap()
@@ -206,6 +214,7 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun unpair()
     {
+        closeNewSession()
         pairJob?.cancel()
         pairAttempt++
         pairingBusy.value = false
@@ -242,6 +251,10 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun back(): Boolean
     {
+        if (newSession.value != null) {
+            closeNewSession()
+            return true
+        }
         when (val current = screen.value) {
             is Screen.Chat -> {
                 val project = projects.value?.firstOrNull { it.id == current.projectId }
@@ -342,6 +355,116 @@ class RealPhoneModel(context: Context) : PhoneModel
     override fun dismissNotice()
     {
         notice.value = null
+    }
+
+    override fun openNewSession()
+    {
+        val current = client ?: return
+        val project = (screen.value as? Screen.Sessions)?.project ?: return
+        val store = cache
+        catalogJob?.cancel()
+        startJob?.cancel()
+        newSession.value = NewSessionState(loading = true)
+        catalogJob = scope.launch {
+            val (cached, last) = withContext(cacheThread) {
+                runCatching { store.catalog() }.getOrNull() to runCatching { store.lastPick() }.getOrNull()
+            }
+            if (!sheetOwnedBy(current) || store !== cache) {
+                return@launch
+            }
+            if (cached != null) {
+                showCatalog(cached, last)
+            }
+            try {
+                val fresh = current.models(project.id)
+                if (!sheetOwnedBy(current)) {
+                    return@launch
+                }
+                // Keep what the user already picked on the cached list when the fresh list still allows it.
+                showCatalog(fresh, newSession.value?.pick ?: last)
+                newSession.update { it?.copy(loading = false, error = null) }
+                saveQuietly(store) { it.putCatalog(fresh) }
+            } catch (error: HostError) {
+                if (!sheetOwnedBy(current)) {
+                    return@launch
+                }
+                if (error is HostError.Unauthorized) {
+                    link.value = Link.Unauthorized
+                }
+                newSession.update { it?.copy(loading = false, error = "Couldn't load models: ${error.message}") }
+            }
+        }
+    }
+
+    private fun sheetOwnedBy(current: HostClient): Boolean = client === current && newSession.value != null
+
+    private fun showCatalog(catalog: ModelCatalog, last: NewSessionPick?)
+    {
+        val providers = host.value?.providers.orEmpty()
+        newSession.update {
+            it?.copy(
+                catalog = catalog,
+                harnesses = NewSessionPicker.harnesses(providers, catalog),
+                pick = NewSessionPicker.initial(providers, catalog, last),
+            )
+        }
+    }
+
+    override fun pickNewSession(pick: NewSessionPick)
+    {
+        newSession.update { if (it == null || it.starting) it else it.copy(pick = pick) }
+    }
+
+    override fun closeNewSession()
+    {
+        catalogJob?.cancel()
+        catalogJob = null
+        startJob?.cancel()
+        startJob = null
+        newSession.value = null
+    }
+
+    override fun startNewSession(firstMessage: String)
+    {
+        val current = client ?: return
+        val project = (screen.value as? Screen.Sessions)?.project ?: return
+        val state = newSession.value ?: return
+        val pick = state.pick ?: return
+        if (state.starting) {
+            return
+        }
+        val store = cache
+        newSession.value = state.copy(starting = true, error = null)
+        // One id for this tap, so a retry after a lost answer can't start two sessions.
+        val commandId = UUID.randomUUID().toString()
+        startJob = scope.launch {
+            try {
+                val receipt = current.create(project.id, pick, commandId)
+                if (client !== current || newSession.value == null || screen.value != Screen.Sessions(project)) {
+                    return@launch
+                }
+                saveQuietly(store) { it.putLastPick(pick) }
+                catalogJob?.cancel()
+                catalogJob = null
+                newSession.value = null
+                stopLoops()
+                session.value = null
+                screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
+                startLoops()
+                if (firstMessage.isNotBlank()) {
+                    val id = receipt.sessionId
+                    command("Couldn't send", onFailed = { restoreUnsent(id, firstMessage) }) { it.send(id, firstMessage) }
+                }
+            } catch (error: HostError) {
+                if (client !== current || newSession.value == null) {
+                    return@launch
+                }
+                if (error is HostError.Unauthorized) {
+                    link.value = Link.Unauthorized
+                }
+                newSession.update { it?.copy(starting = false, error = "Couldn't start: ${error.message}") }
+            }
+        }
     }
 
     private fun openSessionId(): String? = (screen.value as? Screen.Chat)?.sessionId

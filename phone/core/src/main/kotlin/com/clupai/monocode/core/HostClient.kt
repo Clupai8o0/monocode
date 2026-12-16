@@ -135,6 +135,18 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
         }
     }
 
+    /**
+     * `models.list {projectId?}`: each offered harness's models (and per-harness errors). On a real host this probes the
+     * CLIs, so it can take seconds; callers show a cached catalog meanwhile.
+     */
+    suspend fun models(projectId: String? = null): ModelCatalog = TODO()
+
+    /**
+     * `{type:"create", commandId, projectId, harness, model, modelSettings, runtimeMode}` from [pick]. The receipt's
+     * sessionId is the new session. A retry with the same [commandId] is answered once.
+     */
+    suspend fun create(projectId: String, pick: NewSessionPick, commandId: String = newCommandId()): CommandReceipt = TODO()
+
     /** `{type:"send", commandId, sessionId, text}` */
     suspend fun send(sessionId: String, text: String, commandId: String = newCommandId()): CommandReceipt
     {

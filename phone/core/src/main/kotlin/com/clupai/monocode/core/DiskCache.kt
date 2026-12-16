@@ -51,6 +51,16 @@ class DiskCache(private val dir: File)
     }
 
     @Synchronized
+    /** The last `models.list` answer, shown while a fresh one loads. */
+    fun catalog(): ModelCatalog? = TODO()
+
+    fun putCatalog(value: ModelCatalog): Unit = TODO()
+
+    /** The last pick a session was started with, so the sheet opens on it. */
+    fun lastPick(): NewSessionPick? = TODO()
+
+    fun putLastPick(value: NewSessionPick): Unit = TODO()
+
     fun clear(): Unit
     {
         dir.listFiles()?.forEach { it.deleteRecursively() }
