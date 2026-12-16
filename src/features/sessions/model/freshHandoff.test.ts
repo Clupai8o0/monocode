@@ -153,6 +153,18 @@ describe("buildFreshHandoffBrief", () => {
     expect(text).toContain("which grew long (152K tokens of context).");
   });
 
+  it("words a switch to another harness", () => {
+    const text = buildFreshHandoffBrief({
+      session: make({ title: "Old chat" }),
+      offer: { reason: "switch", to: "Claude Code" },
+      agentRecap: recap,
+    });
+    expect(text).toContain(
+      '("Old chat"), which the user chose to continue in Claude Code. This is a fresh session',
+    );
+    expect(text).toContain(recap);
+  });
+
   it("leaves out the branch when missing", () => {
     const text = buildFreshHandoffBrief({
       session: make(),
@@ -228,6 +240,18 @@ describe("markHandedOff", () => {
     expect(out.branch).toBe("b");
     expect(out.id).toBe(s.id);
     expect(out.blocks).toEqual(s.blocks);
+  });
+
+  it("keeps the earlier link when the chat continues again", () => {
+    const first: HandedOffLink = { sessionId: "a", title: "A", reason: "switch", at: 1 };
+    const second: HandedOffLink = { sessionId: "b", title: "B", reason: "switch", at: 2 };
+    const once = markHandedOff(make(), first);
+    const twice = markHandedOff(once, second);
+    expect(twice.handedOffTo).toEqual(second);
+    expect(twice.handedOffEarlier).toEqual([first]);
+    const thrice = markHandedOff(twice, link);
+    expect(thrice.handedOffEarlier).toEqual([second, first]);
+    expect(once.handedOffEarlier).toBeUndefined();
   });
 
   it("does not mutate the input", () => {

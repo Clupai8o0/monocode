@@ -477,6 +477,12 @@ import {
   saveAutoHandoffTried,
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
+import { registerContinueHost } from "../features/sessions/model/continueHost";
+import { isProviderHidden } from "../features/sessions/model/projectProviders";
+import {
+  blockedText,
+  CLIENT_HARNESSES,
+} from "../features/orchestration/model/modelRoles";
 import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
@@ -487,8 +493,16 @@ import {
   releaseHandoffHold,
   handoffOffer,
   markHandedOff,
+  earlierLinks,
   type HandoffOffer,
 } from "../features/sessions/model/freshHandoff";
+import {
+  CONTINUE_IDLE_TIMEOUT_MS,
+  continueAfterTurn,
+  holdQueueForContinue,
+  continueHoldReason,
+  queueNeedsHold,
+} from "../features/sessions/model/continueTurn";
 import type { FreshHandoffControls } from "../features/sessions/ui/freshHandoffControls";
 import {
   applyBtwHarnessEvent,
@@ -8430,6 +8444,9 @@ function Workspace({
               // Slot 6: working on in a chat that handed off makes it live
               // again, so a later limit shows and can hand off once more.
               handedOffTo: undefined,
+              ...(selected.handedOffTo
+                ? { handedOffEarlier: earlierLinks(selected) }
+                : {}),
               worktreePreparing: createDraftWorktree
                 ? true
                 : selected.worktreePreparing,
@@ -11087,17 +11104,37 @@ function Workspace({
     },
     [freshHandoffAccount],
   );
+  // The model picker's "Continue in <Harness>" waiting on a running turn
+  // (spec continue-in-harness); it wins over an automatic move at a limit.
+  const pendingContinue = useRef(
+    new Map<
+      string,
+      { harness: HarnessId; model: string; stopping?: boolean }
+    >(),
+  );
+  // Queues the continuation paused itself, so their follow-ups still move.
+  const continueHeld = useRef(new Set<string>());
   const onFreshHandoff = useCallback(
-    async (sessionId: string, auto = false) => {
+    async (
+      sessionId: string,
+      auto = false,
+      // The model picker's "Continue in <Harness>": an explicit harness and model.
+      target?: { harness: HarnessId; model: string },
+    ) => {
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
-      const offer = current ? handoffOffer(current, handoffContextMark()) : null;
+      const offer: HandoffOffer | null = !current
+        ? null
+        : target
+          ? { reason: "switch", to: HARNESS_TITLE[target.harness] }
+          : handoffOffer(current, handoffContextMark());
       if (!current || !offer || handoffStarting.current.has(sessionId)) return;
       handoffStarting.current.add(sessionId);
       setHandoffPreparingId(sessionId);
       try {
-        const elsewhere = freshHandoffElsewhere(current, offer);
+        const elsewhere =
+          target?.harness ?? freshHandoffElsewhere(current, offer);
         const harness = elsewhere ?? current.harness;
         const pick = elsewhere
           ? supportsAccountProfiles(elsewhere)
@@ -11127,8 +11164,12 @@ function Workspace({
         const carried = carriedFollowUps(
           current,
           // Read only: an existing runtime knows why its queue is held.
-          chatRuntime(sessionId, current)?.snapshot().holdReason,
+          continueHoldReason(
+            continueHeld.current.has(sessionId),
+            chatRuntime(sessionId, current)?.snapshot().holdReason,
+          ),
         );
+        continueHeld.current.delete(sessionId);
         // One list for the brief and for clearing the old queue.
         const brief = buildFreshHandoffBrief({
           session: current,
@@ -11177,7 +11218,9 @@ function Workspace({
             cwd: current.cwd,
             harness,
             // Another harness starts on its own default model and settings.
-            model: elsewhere ? defaultModelId(elsewhere) : current.model,
+            model:
+              target?.model ??
+              (elsewhere ? defaultModelId(elsewhere) : current.model),
             ...(elsewhere ? {} : { modelSettings: current.modelSettings }),
             runtimeMode: current.runtimeMode,
             // Same working copy: a chat in the project folder stays there, so
@@ -11275,7 +11318,11 @@ function Workspace({
   useEffect(() => {
     if (!continueAuto) return;
     for (const session of sessions) {
-      if (!session.usageLimit || autoHandoffTried.current.has(session.id)) {
+      if (
+        !session.usageLimit ||
+        autoHandoffTried.current.has(session.id) ||
+        pendingContinue.current.has(session.id)
+      ) {
         continue;
       }
       const offer = handoffOffer(session, handoffContextMark());
@@ -12480,6 +12527,193 @@ function Workspace({
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
   }, [onStop]);
+
+  // A picked harness must still be allowed when the work actually moves.
+  // Hidden providers by the working copy (as the picker reads them), client
+  // walls by the project root.
+  const continueAllowed = (s: Session, harness: HarnessId) =>
+    !isProviderHidden(s.worktreeCwd || s.cwd, harness) &&
+    (CLIENT_HARNESSES.includes(harness) ||
+      (!!operatorPolicyRef.current &&
+        !operatorProject(operatorPolicyRef.current, s.cwd).client));
+  // Pause the queue of a chat whose continuation is waiting, so its follow-ups
+  // move with the brief. Called again as rows are added while it waits.
+  const holdContinueQueue = useCallback(
+    (sessionId: string) => {
+      const s = sessionsRef.current.find((item) => item.id === sessionId);
+      if (!s) return;
+      const runtime = queueRuntime(sessionId);
+      const paused = runtime
+        ? (runtime.snapshot().queuePaused ?? false)
+        : s.queueStatus === "paused";
+      if (!queueNeedsHold(s.queuedMessages?.length ?? 0, paused)) return;
+      holdQueueForContinue(s.queuedMessages?.length ?? 0, () => {
+        continueHeld.current.add(sessionId);
+        if (runtime) {
+          runtime.dispatch({ type: "queue.pause" });
+          return;
+        }
+        setSessions((prev) =>
+          prev.map((entry) =>
+            entry.id === sessionId
+              ? { ...entry, queueStatus: "paused" }
+              : entry,
+          ),
+        );
+      });
+    },
+    [queueRuntime],
+  );
+  // Start the pending continuation only once the old agent is confirmed idle;
+  // when it never confirms, ask instead of risking two agents on one copy.
+  const runContinue = useCallback(
+    (sessionId: string, stop?: () => Promise<unknown>) =>
+      continueAfterTurn({
+        stop,
+        idle: () => {
+          const s = sessionsRef.current.find((item) => item.id === sessionId);
+          const runtime = s ? chatRuntime(sessionId, s) : undefined;
+          return runtime ? runtimeIdle(runtime) : Promise.resolve();
+        },
+        timeoutMs: CONTINUE_IDLE_TIMEOUT_MS,
+        confirmStartAnyway: () =>
+          ask(
+            "The previous agent has not confirmed it stopped, so it may still be writing to the same files. Start the new session anyway?",
+            {
+              title: "Continue in another harness",
+              kind: "warning",
+              okLabel: "Start anyway",
+              cancelLabel: "Don't continue",
+            },
+          ),
+        onStopFailed: (error) => {
+          // Never start a second agent on a working copy whose first one
+          // may still be running.
+          pendingContinue.current.delete(sessionId);
+          enqueueHarnessEvent(sessionId, {
+            type: "status",
+            text: `Could not stop the turn, so the chat did not continue: ${error instanceof Error ? error.message : String(error)}`,
+          });
+          flushHarnessEvents();
+        },
+        start: () => {
+          const target = pendingContinue.current.get(sessionId);
+          if (!target) return;
+          pendingContinue.current.delete(sessionId);
+          const now = sessionsRef.current.find((item) => item.id === sessionId);
+          if (now && continueAllowed(now, target.harness)) {
+            void onFreshHandoff(sessionId, false, {
+              harness: target.harness,
+              model: target.model,
+            });
+          }
+        },
+      }).finally(() => {
+        // Declined or failed (a started one already took its entry): nothing
+        // stays pending, and the queue is no longer ours to hold.
+        if (pendingContinue.current.delete(sessionId)) {
+          if (continueHeld.current.delete(sessionId)) {
+            // Not continuing after all: give the queue back to the old chat.
+            const runtime = queueRuntime(sessionId);
+            if (runtime) {
+              runtime.dispatch({ type: "queue.resume" });
+            } else {
+              setSessions((prev) =>
+                prev.map((entry) =>
+                  entry.id === sessionId && entry.queueStatus === "paused"
+                    ? { ...entry, queueStatus: "active" }
+                    : entry,
+                ),
+              );
+            }
+          }
+        }
+      }),
+    [onFreshHandoff, enqueueHarnessEvent, flushHarnessEvents, queueRuntime],
+  );
+  useEffect(
+    () =>
+      registerContinueHost({
+        // No policy loaded yet: treat it as a client project, as at a limit.
+        client: (project, sessionId) => {
+          const root =
+            sessionsRef.current.find((item) => item.id === sessionId)?.cwd ??
+            project;
+          return (
+            !!root &&
+            (!operatorPolicyRef.current ||
+              operatorProject(operatorPolicyRef.current, root).client)
+          );
+        },
+        outText: (harness, project) => {
+          const until = harnessQuotaUntil(harness, Date.now(), project);
+          return until === undefined
+            ? undefined
+            : blockedText({
+                reason: "quota",
+                ...(until !== null ? { until } : {}),
+              });
+        },
+        canContinue: (sessionId) => {
+          const s = sessionsRef.current.find((item) => item.id === sessionId);
+          return (
+            !!s &&
+            !isMonoSession(s.id) &&
+            !s.ephemeral &&
+            !s.inboxAsk &&
+            !s.worktreeRemoved &&
+            !s.cwd.startsWith("remote://") &&
+            s.blocks.some((block) => block.role === "user" && !block.draft)
+          );
+        },
+        continueTo: (sessionId, harness, model, whenBusy) => {
+          const s = sessionsRef.current.find((item) => item.id === sessionId);
+          if (!s || !continueAllowed(s, harness)) return;
+          // A stop is already under way: only the latest pick goes ahead.
+          const waiting = pendingContinue.current.get(sessionId);
+          if (waiting?.stopping) {
+            pendingContinue.current.set(sessionId, {
+              harness,
+              model,
+              stopping: true,
+            });
+            return;
+          }
+          if (s.busy && whenBusy === "stop") {
+            pendingContinue.current.set(sessionId, {
+              harness,
+              model,
+              stopping: true,
+            });
+            void runContinue(sessionId, () => Promise.resolve(onStop(sessionId)));
+            return;
+          }
+          if (s.busy) {
+            pendingContinue.current.set(sessionId, { harness, model });
+            // The queued follow-ups move to the new session with the brief
+            // (spec rule 5): the old harness must not run them first.
+            holdContinueQueue(sessionId);
+            return;
+          }
+          void onFreshHandoff(sessionId, false, { harness, model });
+        },
+      }),
+    [onStop, onFreshHandoff, holdContinueQueue, runContinue],
+  );
+  useEffect(() => {
+    for (const [sessionId, target] of pendingContinue.current) {
+      const s = sessions.find((item) => item.id === sessionId);
+      if (s?.busy && !target.stopping) holdContinueQueue(sessionId);
+      if (s?.busy || target.stopping) continue;
+      if (!s) {
+        pendingContinue.current.delete(sessionId);
+        continue;
+      }
+      // Busy has cleared: still wait for the agent to be confirmed idle.
+      pendingContinue.current.set(sessionId, { ...target, stopping: true });
+      void runContinue(sessionId);
+    }
+  }, [sessions, runContinue, holdContinueQueue]);
 
   const onApproval = useCallback(
     (sessionId: string, requestId: number, decision: ApprovalDecision) => {

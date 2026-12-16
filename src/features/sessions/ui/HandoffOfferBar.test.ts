@@ -102,6 +102,17 @@ describe("UsageLimitNotice hand off", () => {
 });
 
 describe("HandedOffNotice", () => {
+  it("words a picker switch as continued in / continued from", () => {
+    const to = renderToStaticMarkup(
+      createElement(HandedOffNotice, { link: link("switch"), direction: "to" }),
+    );
+    expect(to).toContain("Continued in “Fix the sidebar”");
+    const from = renderToStaticMarkup(
+      createElement(HandedOffNotice, { link: link("switch"), direction: "from" }),
+    );
+    expect(from).toContain("Continued from “Fix the sidebar”");
+  });
+
   it("says where the work moved, with the reason", () => {
     const limit = renderToStaticMarkup(
       createElement(HandedOffNotice, { link: link("limit"), direction: "to" }),

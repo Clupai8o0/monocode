@@ -48,13 +48,19 @@ export function freshHandoffStrips(
 ): ReactNode {
   if (!controls) return null;
   if (session.handedOffTo) {
-    const to = session.handedOffTo.sessionId;
     return (
-      <HandedOffNotice
-        link={session.handedOffTo}
-        direction="to"
-        onOpen={() => controls.onOpen(to)}
-      />
+      <>
+        {[session.handedOffTo, ...(session.handedOffEarlier ?? [])].map(
+          (link) => (
+            <HandedOffNotice
+              key={link.sessionId}
+              link={link}
+              direction="to"
+              onOpen={() => controls.onOpen(link.sessionId)}
+            />
+          ),
+        )}
+      </>
     );
   }
   const offer = handoffOffer(session, controls.contextMark);

@@ -7,6 +7,7 @@ const BUTTON =
 const REASON: Record<HandedOffLink["reason"], string> = {
   limit: "usage limit",
   long: "long thread",
+  switch: "",
 };
 
 /** Composer-top strip linking a chat to the session its work moved to or from. */
@@ -19,7 +20,14 @@ export function HandedOffNotice({
   direction: "to" | "from";
   onOpen?: () => void;
 }) {
-  const lead = direction === "to" ? "Work moved to" : "Continues from";
+  const lead =
+    link.reason === "switch"
+      ? direction === "to"
+        ? "Continued in"
+        : "Continued from"
+      : direction === "to"
+        ? "Work moved to"
+        : "Continues from";
   return (
     <div
       className="px-2 text-content/55"

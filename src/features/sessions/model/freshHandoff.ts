@@ -32,7 +32,10 @@ export function handoffContextMark(): number {
 }
 
 export type HandoffOffer =
-  { reason: "limit" } | { reason: "long"; contextUsed: number };
+  | { reason: "limit" }
+  | { reason: "long"; contextUsed: number }
+  /** The user picked another harness's model in the picker. */
+  | { reason: "switch"; to: string };
 
 /**
  * Should this chat offer "Hand off" now? Null when not.
@@ -109,7 +112,9 @@ export function buildFreshHandoffBrief(input: {
   const why =
     offer.reason === "limit"
       ? "hit its usage limit"
-      : offer.contextUsed === undefined
+      : offer.reason === "switch"
+        ? `the user chose to continue in ${offer.to}`
+        : offer.contextUsed === undefined
         ? "grew long"
         : `grew long (${Math.round(offer.contextUsed / 1000)}K tokens of context)`;
   const workCwd = session.worktreeCwd || session.cwd;
@@ -176,6 +181,20 @@ export function carriedFollowUps(
   );
 }
 
+/** Every link the chat already had, newest first, for a list of "Continued in". */
+export function earlierLinks(session: Session): HandedOffLink[] {
+  const all = [
+    ...(session.handedOffTo ? [session.handedOffTo] : []),
+    ...(session.handedOffEarlier ?? []),
+  ];
+  const seen = new Set<string>();
+  return all
+    .filter((link) =>
+      seen.has(link.sessionId) ? false : (seen.add(link.sessionId), true),
+    )
+    .slice(0, 20);
+}
+
 /**
  * The old chat once its work has moved to `to`. Sets `handedOffTo`, clears
  * `usageLimit` (the limit is dealt with, so it stops needing the user), clears
@@ -191,6 +210,8 @@ export function markHandedOff(
   carried: readonly QueuedMessage[] = [],
 ): Session {
   const next: Session = { ...session, handedOffTo: to };
+  const earlier = earlierLinks(session);
+  if (earlier.length) next.handedOffEarlier = earlier;
   // Only rows the brief really carried, unchanged: a follow-up added or
   // edited while the fresh session launched stays here.
   const moved = new Map(carried.map((row) => [row.id, row.text]));

@@ -301,8 +301,11 @@ export type HandedOffLink = {
   sessionId: string;
   /** The other session's title when the handoff happened. */
   title: string;
-  /** Why the work moved: a usage limit, or a long thread past the context mark. */
-  reason: "limit" | "long";
+  /**
+   * Why the work moved: a usage limit, a long thread past the context mark, or
+   * the user picking another harness's model in the picker.
+   */
+  reason: "limit" | "long" | "switch";
   /** Epoch ms. */
   at: number;
 };
@@ -555,6 +558,8 @@ export type Session = {
   context?: ContextUsage;
   /** Slot 6: this chat's work moved to a fresh session. */
   handedOffTo?: HandedOffLink;
+  /** Links this chat handed off to before `handedOffTo`, newest first. */
+  handedOffEarlier?: HandedOffLink[];
   /** Slot 6: this chat continues work handed over from another session. */
   handedOffFrom?: HandedOffLink;
   /** Slot 6: context level (tokens) at which the user said "Not now" to Hand off. */

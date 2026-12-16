@@ -1,0 +1,310 @@
+{
+  "name": "continue-picker",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\", \"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] build the parser"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Codex\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowDown"
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Search models\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input[aria-label=\"Search models\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "grok"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-continue-in=\"grok\"]",
+      "timeout": 8000
+    },
+    {
+      "do": "press",
+      "selector": "input[aria-label=\"Search models\"]",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Codex\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowDown"
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Search models\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input[aria-label=\"Search models\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "opus"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-picker-group=\"claude\"]",
+      "timeout": 8000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-continue-in=\"claude\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "text": "Continue in Claude Code",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-picker-across-harnesses"
+    },
+    {
+      "do": "measure",
+      "name": "continue-pick-to-tab",
+      "selector": "[data-handed-off-from]",
+      "action": {
+        "do": "press",
+        "selector": "input[aria-label=\"Search models\"]",
+        "key": "Enter"
+      },
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "which the user chose to continue in Claude Code",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-handed-off-from]",
+      "text": "Continued from",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label^=\"Claude\"][aria-keyshortcuts]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-claude-session"
+    },
+    {
+      "do": "click",
+      "selector": "[data-handed-off-from] [data-handed-off-open]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-handed-off-to]",
+      "text": "Continued in",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "build the parser",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "You are continuing work",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-original-unchanged"
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path=\"{{project}}\"]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "click",
+      "text": "Client project"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Codex\"][aria-keyshortcuts]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowDown"
+    },
+    {
+      "do": "press",
+      "selector": "[role=\"menu\"][aria-label=\"Model and settings\"]",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "input[aria-label=\"Search models\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "input[aria-label=\"Search models\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": "input[aria-label=\"Search models\"]",
+      "text": "grok"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-picker-walls]",
+      "text": "Grok Build",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-picker-walls]",
+      "text": "client project",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-continue-in=\"grok\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-client-wall"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
