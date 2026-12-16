@@ -112,8 +112,19 @@ export class HostChildBackend implements ChildBackend {
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
     private readonly directory = join(homedir(), ".monocode-host"),
     private readonly sessionEnv: (id: string) => NodeJS.ProcessEnv = () => ({}),
+    private readonly openRouterKey?: string,
   ) {
     this.events.setMaxListeners(0);
+  }
+
+  private providerEnv(provider: unknown): NodeJS.ProcessEnv {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      key.toUpperCase() !== "OPENROUTER_API_KEY" && !CONTROL_ENV.some((name) => name === key.toUpperCase()),
+    ));
+    if (provider === "opencode" && this.openRouterKey) {
+      env.OPENROUTER_API_KEY = this.openRouterKey;
+    }
+    return env;
   }
 
   async resolve(provider: RemoteProvider): Promise<string> {
@@ -178,7 +189,7 @@ export class HostChildBackend implements ChildBackend {
           timeout: 10_000,
           maxBuffer: 8 * 1024 * 1024,
           windowsHide: true,
-          env: Object.fromEntries(Object.entries(process.env).filter(([key]) => !CONTROL_ENV.some((name) => name === key.toUpperCase()))),
+          env: this.providerEnv(provider),
         });
         return stdout as T;
       }
@@ -357,12 +368,7 @@ export class HostChildBackend implements ChildBackend {
     }
     const launch = await providerLaunch(String(args.command), commandArgs);
     if (this.closing) throw new Error("Host is stopping");
-    const childEnv: NodeJS.ProcessEnv = { ...process.env, MONOCODE_HOST: "1", ...env };
-    for (const key of Object.keys(childEnv)) {
-      if (CONTROL_ENV.some((name) => name === key.toUpperCase())) {
-        delete childEnv[key];
-      }
-    }
+    const childEnv: NodeJS.ProcessEnv = { ...this.providerEnv(args.binaryProvider), MONOCODE_HOST: "1", ...env };
     // Antigravity keys each child generation separately, but grants belong to the session.
     const sessionId = args.binaryProvider === "antigravity" ? id.replace(/#\d+$/, "") : id;
     Object.assign(childEnv, this.sessionEnv(sessionId));

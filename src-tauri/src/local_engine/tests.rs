@@ -210,24 +210,15 @@ impl EngineOps for FakeEngineOps {
 fn engine_drops_the_launchers_provider_accounts() {
     let mut cmd = std::process::Command::new("node");
     cmd.env("CODEX_HOME", "/client").env("CLAUDE_CONFIG_DIR", "/other");
-    super::ops::apply_engine_env(&mut cmd, None);
+    super::ops::apply_engine_env(&mut cmd);
     for name in [
+        "OPENROUTER_API_KEY",
         "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN",
         "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
     ] {
         assert!(cmd.get_envs().any(|(key, value)| key == name && value.is_none()), "{name}");
     }
-}
-
-#[test]
-fn engine_forwards_the_same_login_shell_key_as_foreground_opencode() {
-    let mut cmd = std::process::Command::new("node");
-    let resolved = crate::harness::resolve_openrouter_key(None, || Some("fixture".into()));
-    super::ops::apply_engine_env(&mut cmd, resolved);
-    assert!(cmd.get_envs().any(|(key, value)| {
-        key == "OPENROUTER_API_KEY" && value == Some(std::ffi::OsStr::new("fixture"))
-    }));
 }
 
 #[test]
@@ -396,6 +387,25 @@ fn boot_reuses_live_engine_repairs_rejected_token_and_protects_credentials() {
     assert_eq!(ops.issued_tokens.lock().unwrap().len(), 2);
     super::stop_owned(&ops, owner, &paths.data_dir, Ok(paths.script_path.clone())).unwrap();
     assert_eq!(ops.recorded_commands().last().unwrap(), "stop");
+}
+
+#[test]
+fn exit_waits_for_ownership_from_an_in_flight_start() {
+    let fixture = TempFixture::new();
+    let paths = fixture.paths(b"host");
+    let ops = FakeEngineOps::new("v24.15.0", 5100);
+    let host = super::LocalEngineHost::from_env();
+    std::thread::scope(|scope| {
+        let starting = host.lock_lifecycle();
+        let exit = scope.spawn(|| host.take_owned_on_exit());
+        boot_or_reuse(&ops, &paths, &Mutex::new(()), None, false, |node| {
+            *host.owned.lock().unwrap() = super::OwnedEngine::started(node, &paths.data_dir);
+        }).unwrap();
+        drop(starting);
+        let owned = exit.join().unwrap();
+        super::stop_owned(&ops, owned, &paths.data_dir, Ok(paths.script_path.clone())).unwrap();
+    });
+    assert_eq!(ops.recorded_commands(), ["--version", "stop", "start", "pair", "stop"]);
 }
 
 #[test]

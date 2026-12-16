@@ -275,7 +275,8 @@ pub(crate) fn ensure_tables(conn: &Connection) -> rusqlite::Result<()> {
     for (automation_id, event_key, created_at) in claims {
         conn.execute(
             "INSERT OR IGNORE INTO automation_event_claims
-             (automation_id, event_key, created_at) VALUES (?1, ?2, ?3)",
+             (automation_id, event_key, created_at)
+             SELECT id, ?2, ?3 FROM automations WHERE id = ?1",
             params![automation_id, event_key, created_at],
         )?;
     }

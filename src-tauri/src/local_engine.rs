@@ -3,7 +3,7 @@
 //! it alive; only the instance that started it stops it on exit.
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,8 +38,6 @@ const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const EXIT_STOP_TIMEOUT: Duration = Duration::from_secs(3);
-/// Bound the wait for a start in flight and the stop command together.
-const EXIT_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -217,6 +215,13 @@ impl LocalEngineHost {
             .unwrap_or_else(|e| e.into_inner())
     }
 
+    fn take_owned_on_exit(&self) -> Option<OwnedEngine> {
+        // Startup records ownership before pairing. Wait for it to release
+        // both locks, even if pairing takes its full CLI timeout.
+        let _guard = self.lock_lifecycle();
+        self.owned.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
     fn current_status(&self) -> LocalEngineStatus {
         self.status
             .lock()
@@ -367,7 +372,7 @@ fn run_lifecycle_if(
     match booted {
         Ok(outcome) => {
             if host.shutting_down.load(Ordering::SeqCst) {
-                // The exit worker waits for this lifecycle lock.
+                // Shutdown waits for this lifecycle lock.
                 host.set_status(LocalEngineStatus::off(), "app exit during startup");
             } else {
                 let reason = if outcome.reused {
@@ -383,6 +388,7 @@ fn run_lifecycle_if(
             &format!("{trigger} failed"),
         ),
     }
+    drop(_guard);
     emit_status(app, host.current_status())
 }
 
@@ -540,6 +546,9 @@ pub(crate) fn repair_credential(
         return Err("Local engine is not running".into());
     }
     let _guard = host.lock_lifecycle();
+    if host.shutting_down.load(Ordering::SeqCst) {
+        return Err("Local engine is not running".into());
+    }
     let paths = app_paths(app)?;
     let _boot = BootLock::acquire(&paths.data_dir)?;
     let running = read_json::<HostRunning>(&running_path(&paths.data_dir))
@@ -573,26 +582,13 @@ pub fn shutdown(app: &AppHandle) {
     let data_dir = app_data.join("engine");
     let resource_dir = app.path().resource_dir().ok();
     let script_path = resolve_host_script(resource_dir.as_deref(), cfg!(debug_assertions));
-    let handle = app.clone();
-    let (tx, rx) = mpsc::channel();
-    let _ = thread::Builder::new()
-        .name("local-engine-stop".into())
-        .spawn(move || {
-            let host = handle.state::<LocalEngineHost>();
-            // Wait out a start in flight, so the engine it launches is
-            // stopped too instead of outliving the app.
-            let _guard = host.lock_lifecycle();
-            let owned = host.owned.lock().unwrap_or_else(|e| e.into_inner()).take();
-            let result = stop_owned(&SystemEngineOps, owned, &data_dir, script_path);
-            let _ = tx.send(result);
-        });
-    match rx.recv_timeout(EXIT_WAIT) {
-        Ok(Ok(())) => host.set_status(LocalEngineStatus::off(), "app exit"),
-        Ok(Err(err)) => host.set_status(
+    let owned = host.take_owned_on_exit();
+    match stop_owned(&SystemEngineOps, owned, &data_dir, script_path) {
+        Ok(()) => host.set_status(LocalEngineStatus::off(), "app exit"),
+        Err(err) => host.set_status(
             LocalEngineStatus::off(),
             &format!("app exit (stop reported: {err})"),
         ),
-        Err(_) => host.set_status(LocalEngineStatus::off(), "app exit (stop timed out)"),
     }
 }
 

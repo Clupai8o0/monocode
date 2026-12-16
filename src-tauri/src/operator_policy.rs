@@ -36,11 +36,16 @@ pub(crate) fn verify_checkout(project: &Path, cwd: &Path) -> Result<PathBuf, Str
     if cwd != project {
         // Ask the trusted repository, never the proposed checkout's Git config.
         let trees = crate::worktrees::list(&project)?;
-        let registered = |path: &Path| {
-            let key = verify::policy_key(&path.to_string_lossy());
-            trees.iter().any(|tree| !tree.prunable && verify::policy_key(&tree.path) == key)
-        };
-        if !registered(&project) || !registered(&cwd) {
+        // A project can be a monorepo subfolder. The proposed worker must
+        // still be an exact registered root, never an arbitrary descendant.
+        let project_registered = trees.iter().any(|tree| {
+            !tree.prunable && crate::worktrees::contains_working_dir(Path::new(&tree.path), &project)
+        });
+        let key = verify::policy_key(&cwd.to_string_lossy());
+        let checkout_registered = trees
+            .iter()
+            .any(|tree| !tree.prunable && verify::policy_key(&tree.path) == key);
+        if !project_registered || !checkout_registered {
             return Err("Verify must run in the project or one of its Git worktrees".into());
         }
     }

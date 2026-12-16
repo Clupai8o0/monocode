@@ -42,6 +42,7 @@ struct Inner {
     workers: HashMap<String, String>,
     scratch: HashMap<String, PathBuf>,
     active: HashMap<String, ActiveTurn>,
+    mcp_routes: std::collections::VecDeque<mcp::Route>,
 }
 impl Inner {
     // Provider processes can stay alive between turns, so install the token
@@ -160,6 +161,7 @@ struct Event {
     request_id: String,
     action: String,
     input: Value,
+    receipt_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     mcp_caller: Option<crate::mcp_access::Caller>,
 }
@@ -295,6 +297,7 @@ fn serve(
             request_id: request.request_id,
             action: request.action,
             input: request.input,
+            receipt_only: false,
             mcp_caller: None,
         };
         let delivered = app.emit_to(grant.window.as_str(), "monocode-control-request", event);

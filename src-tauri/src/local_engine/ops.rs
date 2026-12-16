@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -47,8 +47,9 @@ pub(super) struct SystemEngineOps;
 
 // The detached host serves future sessions from other projects. Only the
 // host's per-session account selection may opt a child into another login.
-pub(super) fn apply_engine_env(cmd: &mut Command, openrouter_key: Option<String>) {
+pub(super) fn apply_engine_env(cmd: &mut Command) {
     for name in [
+        "OPENROUTER_API_KEY",
         "CODEX_HOME",
         "OPENAI_API_KEY",
         "CODEX_API_KEY",
@@ -60,9 +61,6 @@ pub(super) fn apply_engine_env(cmd: &mut Command, openrouter_key: Option<String>
         "CLAUDE_CODE_OAUTH_TOKEN",
     ] {
         cmd.env_remove(name);
-    }
-    if let Some(key) = openrouter_key {
-        cmd.env("OPENROUTER_API_KEY", key);
     }
 }
 
@@ -102,7 +100,7 @@ impl EngineOps for SystemEngineOps {
         } else {
             None
         };
-        apply_engine_env(&mut cmd, openrouter_key);
+        apply_engine_env(&mut cmd);
         // Smoke mode only exists in debug builds; a release build ignores it.
         if cfg!(debug_assertions) && std::env::var_os("MONOCODE_SMOKE").is_some() {
             if let Some(path) = smoke_engine_path(
@@ -112,13 +110,22 @@ impl EngineOps for SystemEngineOps {
                 cmd.env("PATH", path);
             }
         }
-        cmd.args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        // Pass the key privately to the OpenCode backend, never via argv or
+        // the environment inherited by project commands and other providers.
+        if openrouter_key.is_some() {
+            cmd.arg("--openrouter-stdin").stdin(Stdio::piped());
+        } else {
+            cmd.stdin(Stdio::null());
+        }
         let mut child = cmd
             .spawn()
             .map_err(|error| format!("Failed to launch {}: {error}", node.display()))?;
+        if let (Some(mut pipe), Some(key)) = (child.stdin.take(), openrouter_key) {
+            thread::spawn(move || {
+                let _ = pipe.write_all(key.as_bytes());
+            });
+        }
         let stdout_rx = spawn_pipe_reader(child.stdout.take());
         let stderr_rx = spawn_pipe_reader(child.stderr.take());
         let deadline = Instant::now() + timeout;

@@ -94,6 +94,32 @@ it.each(["claude", "codex"] as const)("spawns %s using its named login and remov
   }
 });
 
+it("passes the private OpenRouter key only to OpenCode catalog and session commands", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-provider-env-"));
+  const file = join(directory, "provider.cjs");
+  writeFileSync(file, 'console.log("OPENROUTER_API_KEY" in process.env);');
+  const backend = new HostChildBackend({ opencode: file, fx: file }, directory, undefined, "fixture");
+  const lines: string[] = [];
+  const unlisten = await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  vi.stubEnv("OPENROUTER_API_KEY", undefined);
+  try {
+    for (const binaryProvider of ["opencode", "fx"]) {
+      const args = { binaryProvider, command: file, cwd: directory };
+      const output = await backend.invoke<string>("harness_exec", { ...args, args: ["--version"] });
+      expect(output.trim()).toBe(String(binaryProvider === "opencode"));
+      await backend.invoke("harness_spawn", { ...args, sessionId: binaryProvider, args: [] });
+      await vi.waitFor(() => expect(lines).toEqual([String(binaryProvider === "opencode")]));
+      lines.length = 0;
+      expect("OPENROUTER_API_KEY" in process.env).toBe(false);
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    unlisten();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("resolves every provider and runs only allowed provider commands", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-catalog-test-"));
   const file = join(directory, "provider.cjs");

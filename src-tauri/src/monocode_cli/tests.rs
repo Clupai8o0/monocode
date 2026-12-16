@@ -626,6 +626,8 @@ fn sessions_start_rejects_oversized_input_before_contacting_the_engine() {
         ("😀".repeat(101), "ok".to_string()),
         ("ok".to_string(), "😀".repeat(128_001)),
         (" ".to_string(), "ok".to_string()),
+        ("\u{feff} ".to_string(), "ok".to_string()),
+        ("ok".to_string(), " \u{feff}\n".to_string()),
         ("ok".to_string(), "bad\0input".to_string()),
     ] {
         let mut values = args.to_vec();
@@ -719,10 +721,11 @@ fn sessions_start_reads_the_prompt_from_stdin_and_checks_the_mode() {
     harness
         .run_with_stdin(
             &["sessions", "start", "--project", "demo", "--prompt", "-", "--harness", "codex", "--model", "m"],
-            "from stdin\n",
+            "\u{feff}\r\nfrom stdin\n",
         )
         .unwrap();
     assert_eq!(harness.params("commands.dispatch")[1]["text"], "from stdin");
+    assert_eq!(harness.params("sessions.update")[0]["title"], "from stdin");
     let error = harness
         .run(&["sessions", "start", "--project", "demo", "--prompt", "x", "--mode", "yolo"])
         .unwrap_err();

@@ -658,6 +658,22 @@ fn import_automation_runs(
         .iter()
         .all(|required| columns.iter().any(|name| name == required))
     {
+        // Foreign keys are off during import. In preview the source parents
+        // haven't been copied yet, so include them alongside existing ones.
+        let mut parents = std::collections::HashSet::new();
+        for db in target.into_iter().chain(dry_run.then_some(old)) {
+            if table_exists(db, "automations")? && column_exists(db, "automations", "id")? {
+                let mut ids = db
+                    .prepare("SELECT id FROM main.automations WHERE typeof(id) = 'text'")
+                    .map_err(|e| e.to_string())?;
+                let rows = ids
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| e.to_string())?;
+                for id in rows {
+                    parents.insert(id.map_err(|e| e.to_string())?);
+                }
+            }
+        }
         let mut select = old
             .prepare("SELECT id, automation_id, created_at, run_json FROM automation_runs")
             .map_err(|e| e.to_string())?;
@@ -683,6 +699,9 @@ fn import_automation_runs(
             ) else {
                 continue;
             };
+            if !parents.contains(&automation_id) {
+                continue;
+            }
             let Some(json) =
                 crate::automations::imported_run_json(&id, &automation_id, created_at, raw)
             else {
@@ -711,7 +730,7 @@ fn import_automation_runs(
     if skipped > 0 {
         report.skipped.push(Note {
             item: "automation_runs".into(),
-            reason: format!("Skipped {skipped} malformed automation runs."),
+            reason: format!("Skipped {skipped} malformed or orphaned automation runs."),
         });
     }
     add_kind(report, "automationRuns", counts);
@@ -2243,6 +2262,35 @@ mod tests {
         let report = run(&src, &target, None, false).unwrap();
         assert_eq!(report.counts["automationRuns"].imported, 0);
         assert!(report_skipped_item(&report, "automation_runs"));
+    }
+
+    #[test]
+    fn orphaned_event_runs_are_skipped_on_import_and_startup() {
+        let (library, src) = source_tree();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        let mut event = run_json("orphan", "succeeded");
+        event["trigger"] = "event".into();
+        event["eventKey"] = "push:1".into();
+        old.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        old.execute(
+            "INSERT INTO automation_runs VALUES ('orphan', 'a1', 1, ?1)",
+            [event.to_string()],
+        )
+        .unwrap();
+        old.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        crate::automations::ensure_tables(&old).unwrap();
+        assert_eq!(table_row_count(&old, "automation_event_claims").unwrap(), 0);
+        drop(old);
+
+        let target = library.join("target");
+        for dry_run in [true, false, true] {
+            let report = run(&src, &target, None, dry_run).unwrap();
+            let counts = &report.counts["automationRuns"];
+            assert_eq!((counts.found, counts.imported, counts.existing), (1, 0, 0));
+            assert!(report_skipped_item(&report, "automation_runs"));
+        }
+        let db = open_db(&target.join("monocode.db"));
+        assert_eq!(table_row_count(&db, "automation_runs").unwrap(), 0);
     }
 
     #[test]

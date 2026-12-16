@@ -901,6 +901,13 @@ mod tests {
         assert!(checkout(&root, &root).is_ok());
         assert!(checkout(&root, Path::new(&tree.path)).is_ok());
         assert!(checkout(&root, &other).is_err());
+        let project = root.join("packages/app");
+        let unrelated = Path::new(&tree.path).join("packages/other");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
+        assert!(checkout(&project, Path::new(&tree.path)).is_ok());
+        assert!(checkout(&project, &unrelated).is_err());
+        assert!(checkout(&project, &other).is_err());
         #[cfg(unix)]
         {
             let link = root.join("linked");

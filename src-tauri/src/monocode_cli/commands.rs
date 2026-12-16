@@ -521,7 +521,7 @@ fn exec_sessions_start(
         .map(str::to_string)
         .unwrap_or_else(|| title_from_prompt(&prompt));
     // Match the host's JavaScript string lengths before creating a session.
-    if title.trim().is_empty() || title.encode_utf16().count() > 200 {
+    if title.trim_matches(js_whitespace).is_empty() || title.encode_utf16().count() > 200 {
         return Err(CliError::usage("sessions: title must contain 1 to 200 characters"));
     }
     let project = resolve_project_with(ctx, project_ref, true)?;
@@ -594,13 +594,18 @@ fn exec_sessions_start(
     Ok(ok_outcome(value, text))
 }
 
+// JavaScript trim includes the BOM and excludes Unicode NEXT LINE.
+fn js_whitespace(ch: char) -> bool {
+    ch == '\u{feff}' || (ch != '\u{85}' && ch.is_whitespace())
+}
+
 fn resolve_prompt(ctx: &mut Context, raw: &str) -> Result<String, CliError> {
     let text = if raw == "-" {
         ctx.read_stdin()?
     } else {
         raw.to_string()
     };
-    let trimmed = text.trim().to_string();
+    let trimmed = text.trim_matches(js_whitespace).to_string();
     if trimmed.is_empty() {
         return Err(CliError::usage("sessions: prompt must not be empty"));
     }

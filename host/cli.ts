@@ -43,6 +43,7 @@ process.env.PATH = [dirname(process.execPath), process.env.PATH ?? ""].join(
 );
 const args = process.argv.slice(2);
 const command = args[0] ?? "help";
+const openRouterStdin = args.includes("--openrouter-stdin");
 const option = (name: string, fallback: string): string => {
   const i = args.indexOf(`--${name}`);
   if (i < 0) return fallback;
@@ -189,11 +190,12 @@ Connect another computer using an SSH forward to the loopback port.`);
         String(port),
         ...(cliPath ? ["--cli-path", cliPath] : []),
         ...(operatorPolicyPath ? ["--operator-policy", operatorPolicyPath] : []),
+        ...(openRouterStdin ? ["--openrouter-stdin"] : []),
       ],
       {
         detached: true,
         windowsHide: true,
-        stdio: ["ignore", log, log],
+        stdio: [openRouterStdin ? 0 : "ignore", log, log],
         env: process.env,
       },
     );
@@ -248,8 +250,10 @@ Connect another computer using an SSH forward to the loopback port.`);
     store.close();
     throw new Error("Unknown command; run with --help");
   }
+  const openRouterKey = openRouterStdin ? readFileSync(0, "utf8") : process.env.OPENROUTER_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
   const releaseOwner = await acquireHostOwner(directory);
-  const backend = new HostChildBackend({}, directory, (id) => engine?.control.childEnv(id) ?? {});
+  const backend = new HostChildBackend({}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey);
   let cleaned = false;
   let stopping = false;
   let stopRequested = false;

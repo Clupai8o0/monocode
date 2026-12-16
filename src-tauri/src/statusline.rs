@@ -92,6 +92,8 @@ fn stop(child: &mut Child) {
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
+    #[cfg(windows)]
+    crate::harness::terminate_all(&[child.id()]);
     #[cfg(not(unix))]
     let _ = child.kill();
     let _ = child.wait();

@@ -1,6 +1,46 @@
 use super::*;
 use crate::mcp_access;
 
+pub(super) struct Route {
+    client: String,
+    request: String,
+    window: String,
+}
+
+// Receipts live in the window that executed the mutation. Pin the route
+// before sending, including while a request is in flight or has timed out.
+fn route(
+    host: &mut Inner,
+    client: &str,
+    request: &Request,
+    windows: &[&str],
+) -> Result<(String, bool), String> {
+    let mutation = matches!(request.action.as_str(), "sessions.start" | "sessions.send" | "sessions.stop");
+    if mutation {
+        if let Some(previous) = host.mcp_routes.iter().find(|route| {
+            route.client == client && route.request == request.request_id
+        }) {
+            if !windows.contains(&previous.window.as_str()) {
+                return Err("The original window is closed. Check the session before retrying.".into());
+            }
+            return Ok((previous.window.clone(), true));
+        }
+    }
+    let window = executor(host, &request.input, windows)?;
+    if mutation {
+        // Match the bounded receipt history in App.tsx.
+        if host.mcp_routes.len() >= 256 {
+            host.mcp_routes.pop_front();
+        }
+        host.mcp_routes.push_back(Route {
+            client: client.into(),
+            request: request.request_id.clone(),
+            window: window.clone(),
+        });
+    }
+    Ok((window, false))
+}
+
 fn executor(host: &Inner, input: &Value, windows: &[&str]) -> Result<String, String> {
     if let Some(id) = input.get("sessionId").and_then(Value::as_str).map(str::trim) {
         let owner = host.active.get(id).map(|turn| &turn.window).or_else(|| {
@@ -54,12 +94,12 @@ pub(super) fn serve(
             let labels: Vec<_> = windows.iter().map(|window| window.label()).collect();
             let id = uuid::Uuid::new_v4().to_string();
             let (tx, rx) = mpsc::channel();
-            let window = {
+            let (window, receipt_only) = {
                 let mut host = inner.lock().map_err(|_| "Control service unavailable")?;
-                let window = executor(&host, &request.input, &labels)?;
                 if host.pending.len() >= 24 {
                     return Err("Too many pending control requests".into());
                 }
+                let (window, receipt_only) = route(&mut host, &client.id, &request, &labels)?;
                 host.pending.insert(
                     id.clone(),
                     Pending {
@@ -67,7 +107,7 @@ pub(super) fn serve(
                         reply: tx,
                     },
                 );
-                window
+                (window, receipt_only)
             };
             let event = Event {
                 id: id.clone(),
@@ -76,6 +116,7 @@ pub(super) fn serve(
                 request_id: request.request_id.clone(),
                 action: request.action.clone(),
                 input: request.input.clone(),
+                receipt_only,
                 mcp_caller: Some(client.into()),
             };
             let mut result = if app
@@ -103,6 +144,29 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_after_a_window_move_can_only_read_the_original_receipt() {
+        let mut host = Inner::default();
+        let windows = ["main", "secondary"];
+        let request = Request {
+            token: String::new(),
+            namespace: "mcp".into(),
+            action: "sessions.stop".into(),
+            input: json!({"sessionId": "s1"}),
+            request_id: "stop-1".into(),
+        };
+        let first = route(&mut host, "a", &request, &windows).unwrap();
+        assert_eq!(first, ("main".into(), false));
+        host.active.insert("s1".into(), ActiveTurn {
+            window: "secondary".into(), cwd: "/repo".into(), app_allowed: false,
+        });
+        let retry = route(&mut host, "a", &request, &windows).unwrap();
+        assert_eq!(retry, ("main".into(), true));
+        assert!(route(&mut host, "a", &request, &["secondary"]).is_err());
+        let other = route(&mut host, "b", &request, &windows).unwrap();
+        assert_eq!(other, ("secondary".into(), false));
+    }
 
     #[test]
     fn secondary_turn_owns_targeted_calls_and_is_busy_in_main_list() {

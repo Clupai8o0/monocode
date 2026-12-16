@@ -370,6 +370,7 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
     let mut items: Vec<(Contribution, Option<(PathBuf, String)>, String)> = Vec::new();
     let mut verified = HashSet::new();
     let mut parents = HashMap::new();
+    let mut unresolved_amends = Vec::new();
     let mut at = session.updated_at.max(0) as u64;
     for block in blocks {
         if block["role"] == "user" {
@@ -465,8 +466,10 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
                     // by another session makes the earlier contribution an ancestor.
                     let replaces = match (parents.get(&items[prior].2), parents.get(&hash)) {
                         (Some(old), Some(new)) => old == new,
-                        // Without a checkout, only infer an immediate batched amend.
-                        _ => index > 0 && prior + 1 == items.len(),
+                        _ => {
+                            unresolved_amends.push((items[prior].0.reference.clone(), item.reference.clone()));
+                            index > 0 && prior + 1 == items.len()
+                        }
                     };
                     if replaces {
                         items.remove(prior);
@@ -476,6 +479,16 @@ fn scan(session: &Session, blocks: &[Value], previous: &CachedScan) -> CachedSca
             items.push((item, checkout, hash));
         }
     }
+    // Older caches kept only the last contribution in an amend chain.
+    // Walk back from that credit, stopping at any independently credited commit.
+    let credited = |sha: &str| previous.contributions.iter().any(|c| c.kind == "commit" && c.reference == sha);
+    let mut superseded = HashSet::new();
+    for (old, new) in unresolved_amends.into_iter().rev() {
+        if (superseded.contains(&new) || credited(&new)) && !credited(&old) {
+            superseded.insert(old);
+        }
+    }
+    items.retain(|(item, _, _)| !superseded.contains(&item.reference));
     CachedScan { contributions: items.into_iter().map(|(item, _, _)| item).collect(), verified, parents: Some(parents) }
 }
 
@@ -765,6 +778,28 @@ mod tests {
             assert_eq!(found.contributions.last().unwrap().reference, "ccccccc");
         }
         assert_eq!(scan_blocks(&session(), &blocks).len(), 2);
+    }
+    #[test]
+    fn legacy_cache_keeps_separate_amendments_after_checkout_removal() {
+        let blocks = [
+            block("git commit -m a", "[main aaaaaaa] a"),
+            block("git commit --amend", "[main bbbbbbb] revised a"),
+            block("git commit --amend", "[main ccccccc] final a"),
+        ];
+        for (count, amended) in [(2, "b".repeat(40)), (3, "c".repeat(40))] {
+            let mut previous = CachedScan {
+                contributions: vec![item(&session(), "commit", amended.clone(), 10)],
+                verified: HashSet::from(["a".repeat(40), "b".repeat(40), amended.clone()]),
+                parents: None,
+            };
+            for _ in 0..2 {
+                previous = scan(&session(), &blocks[..count], &previous);
+                assert_eq!(previous.contributions.len(), 1);
+                assert_eq!(previous.contributions[0].reference, amended);
+            }
+            previous.contributions.push(item(&session(), "commit", "a".repeat(40), 1));
+            assert_eq!(scan(&session(), &blocks[..count], &previous).contributions.len(), 2);
+        }
     }
     #[test]
     fn amend_chains_and_batched_flags_are_idempotent() {

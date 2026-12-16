@@ -13710,6 +13710,7 @@ function Workspace({
       action: string;
       input: Record<string, unknown>;
       mcpCaller?: McpCaller;
+      receiptOnly?: boolean;
     }>("monocode-control-request", ({ payload }) => {
       const handle = async () => {
         if (payload.namespace === "control") {
@@ -13763,6 +13764,8 @@ function Workspace({
             throw new Error("Request ID was already used with different input");
           return previous.promise;
         }
+        if (payload.receiptOnly)
+          throw new Error("The request receipt is unavailable. Check the session before retrying.");
         const sourceMono =
           monoForSession(source.id) ?? findMono(habitRunMono(source.id) ?? "");
         const canAccessProject = (cwd: string) =>
