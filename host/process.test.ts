@@ -48,6 +48,9 @@ it.runIf(process.platform !== "win32")("identifies ambiguous agy using only help
     await expect(resolveProvider("antigravity")).rejects.toThrow("Antigravity CLI (agy) not found.");
     writeFileSync(candidate, script + "echo 'Start the Agent Client Protocol stdio server'\n");
     expect(await resolveProvider("antigravity")).toBe(candidate);
+    // The real agy prints its help on stderr.
+    writeFileSync(candidate, script + "echo '  acp  Start the Agent Client Protocol (ACP) stdio server' >&2\n");
+    expect(await resolveProvider("antigravity")).toBe(candidate);
     expect(existsSync(sentinel)).toBe(false);
   } finally {
     vi.unstubAllEnvs();

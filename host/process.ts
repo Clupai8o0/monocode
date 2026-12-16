@@ -94,10 +94,11 @@ async function matchesProvider(
       /* not a symlink */
     }
     try {
-      const { stdout } = await promisify(execFile)(candidate, ["--help"], {
+      const { stdout, stderr } = await promisify(execFile)(candidate, ["--help"], {
         timeout: 2000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
       });
-      return stdout.toLowerCase().includes("agent client protocol");
+      // The real agy prints its help on stderr.
+      return `${stdout}\n${stderr}`.toLowerCase().includes("agent client protocol");
     } catch {
       return false;
     }

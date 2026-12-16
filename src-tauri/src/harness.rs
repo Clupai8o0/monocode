@@ -2726,9 +2726,12 @@ fn is_antigravity_agent(path: &Path) -> bool {
         Duration::from_secs(2),
     )
     .is_ok_and(|output| {
-        String::from_utf8_lossy(&output.stdout)
-            .to_lowercase()
-            .contains("agent client protocol")
+        // The real agy prints its help on stderr.
+        [&output.stdout, &output.stderr].iter().any(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .to_lowercase()
+                .contains("agent client protocol")
+        })
     })
 }
 
@@ -4271,6 +4274,19 @@ mod tests {
         assert!(!is_grok_agent(&other));
 
         assert!(!is_grok_agent(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn identifies_agy_whose_help_is_on_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("monocode-agy-stderr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agy = dir.join("agy");
+        std::fs::write(&agy, b"#!/bin/sh\necho '  acp  Start the Agent Client Protocol (ACP) stdio server' >&2\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_antigravity_agent(&agy));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

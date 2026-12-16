@@ -39,24 +39,44 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
         .arg("--help")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     crate::scm::shell::apply_gui_env(&mut command);
     process::isolate(&mut command);
     let Ok(mut child) = command.spawn() else {
         return false;
     };
     let _registration = process::register(child.id());
+    // The real agy prints its help on stderr, so read both streams.
     let stdout = child.stdout.take().unwrap();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = mpsc::sync_channel(2);
+    let err_tx = tx.clone();
     let reader = thread::spawn(move || {
         let mut text = String::new();
         let _ = stdout.take(64 * 1024).read_to_string(&mut text);
         let _ = tx.send(text);
     });
-    let text = rx.recv_timeout(Duration::from_secs(3)).unwrap_or_default();
+    let err_reader = thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.take(64 * 1024).read_to_string(&mut text);
+        let _ = err_tx.send(text);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let mut text = String::new();
+    for _ in 0..2 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(left) {
+            Ok(part) => {
+                text.push_str(&part);
+                text.push('\n');
+            }
+            Err(_) => break,
+        }
+    }
     process::terminate(&mut child);
     drop(rx);
     let _ = reader.join();
+    let _ = err_reader.join();
     let valid = help_matches(kind, &text.to_lowercase());
     if valid {
         cache.lock().unwrap().insert(key, modified);
@@ -95,5 +115,17 @@ mod tests {
         ));
         assert!(help_matches(Kind::Pi, "pi --mode rpc"));
         assert!(help_matches(Kind::Grok, "grok build: x.ai agent stdio"));
+    }
+    #[test]
+    #[cfg(unix)]
+    fn identifies_agy_whose_help_is_on_stderr() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("monocode-core-agy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agy = dir.join("agy");
+        std::fs::write(&agy, b"#!/bin/sh\necho '  acp  Start the Agent Client Protocol (ACP) stdio server' >&2\n").unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches(Kind::Antigravity, &agy));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
