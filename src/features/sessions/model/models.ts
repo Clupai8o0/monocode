@@ -667,7 +667,12 @@ function withLastEffortBeforeCatalog(
 ): Record<string, string> {
   if (hasLiveCatalog(model.harness) || model.settings?.length) return merged;
   const last = loadLastModelSettings();
-  const id = Object.keys(last).find((key) => EFFORT_SETTING_IDS.has(key));
+  // Claude reads `effort`; another agent's saved key must not win over it.
+  const own = model.harness === "claude" ? "effort" : undefined;
+  const id =
+    own && last[own] != null
+      ? own
+      : Object.keys(last).find((key) => EFFORT_SETTING_IDS.has(key));
   if (!id || merged[id] != null) return merged;
   const capped = cappedStartSettings(
     { [id]: last[id]! },

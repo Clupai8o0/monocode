@@ -153,6 +153,11 @@ describe("model settings memory", () => {
     expect(preferredModelSettings(bundled)).toEqual({ effort: "low" });
     saveLastModelSettings({ effort: "max" });
     expect(preferredModelSettings(bundled)).toEqual({ effort: "high" });
+    localStorage.setItem(
+      "monocode.lastModelSettings",
+      JSON.stringify({ reasoningEffort: "low", effort: "medium" }),
+    );
+    expect(preferredModelSettings(bundled).effort).toBe("medium");
   });
 
   it("keeps a restored session's settings without filling in defaults", () => {
