@@ -31,6 +31,13 @@ function row(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
 const nothingHeld = { busy: new Set<string>(), approval: new Set<string>() };
 
 describe("cleanupCandidates", () => {
+  it("protects idle leads until their orchestration is finished or stopped", () => {
+    const rows = (["active", "paused", "finished", "stopped"] as const).map((status) =>
+      row(status, { orchestration: { status, tasks: [] } }),
+    );
+    expect(cleanupCandidates(rows, nothingHeld).map((r) => r.id)).toEqual(["finished", "stopped"]);
+  });
+
   it("leaves out what must not be tidied away unseen", () => {
     const rows = [
       row("plain"),

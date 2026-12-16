@@ -2,6 +2,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import {
   forgetPastChat,
+  isPastMonoChat,
   pastChats,
   pastChatsSnapshot,
   rememberPastChat,
@@ -66,6 +67,32 @@ it("reads the old fork storage key once when the new key is empty", () => {
   forgetPastChat("a", "old-1");
   forgetPastChat("a", "old-2");
   expect(pastChats("a")).toEqual([]);
+});
+
+it("keeps legacy transcript ids even when migration or the next chat evicts them", () => {
+  localStorage.setItem("monocode:mono-past-chat-ids", JSON.stringify(["existing"]));
+  localStorage.setItem("monocode.fork.monoPastConversations", JSON.stringify({
+    a: Array.from({ length: 51 }, (_, at) => ({ id: `old-${at}`, title: "Old", at })),
+  }));
+  expect(pastChats("a")).toHaveLength(50);
+  rememberPastChat("a", { id: "new", title: "New", at: 100 });
+  localStorage.removeItem("monocode.fork.monoPastConversations");
+  expect(pastChats("a").some((chat) => chat.id === "old-1")).toBe(false);
+  for (const id of ["existing", "old-0", "old-1", "new"]) {
+    expect(isPastMonoChat(id)).toBe(true);
+  }
+});
+
+it("repairs an earlier migration without adding old rows back to the visible list", () => {
+  const legacy = { id: "evicted", title: "Old", at: 1 };
+  const current = { id: "visible", title: "Current", at: 2 };
+  localStorage.setItem("monocode.fork.monoPastConversations", JSON.stringify({ a: [legacy] }));
+  localStorage.setItem("monocode:mono-past-chats", JSON.stringify({ a: [current] }));
+  expect(isPastMonoChat(legacy.id)).toBe(true);
+  expect(pastChats("a")).toEqual([current]);
+  expect(JSON.parse(localStorage.getItem("monocode:mono-past-chat-ids")!)).toEqual(
+    expect.arrayContaining([legacy.id, current.id]),
+  );
 });
 
 it("notifies subscribers and returns stable snapshots until changed", () => {

@@ -1,4 +1,6 @@
 import { MEMORY_MAX_BYTES, MEMORY_MAX_LINES } from "./monoFiles";
+import { redactSecrets } from "../../../shared/lib/redactSecrets";
+export { redactSecrets };
 
 /**
  * Edits to the agent's memory files, as text in and text out. The app CLI's
@@ -17,26 +19,6 @@ const UNTIL = / · until (\d{4}-\d{2}-\d{2})\s*$/;
 export function memoryDate(now = new Date()): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-}
-
-const SECRETS: RegExp[] = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
-  /\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi,
-];
-
-/** Anything that looks like a credential, replaced before it reaches disk. */
-export function redactSecrets(text: string): string {
-  return SECRETS.reduce(
-    (out, pattern) =>
-      out.replace(pattern, (match) => `«redacted ${match.length} chars»`),
-    text,
-  );
 }
 
 /** A fact as one dated bullet: `- 2026-10-04 · fact · until 2026-11-01`. */

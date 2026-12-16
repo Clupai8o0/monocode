@@ -40,6 +40,17 @@ it("keeps credentials out of memory", () => {
   );
 });
 
+it("redacts header, environment and quoted command values without dropping later lines", () => {
+  const text = redactSecrets([
+    "Authorization: Bearer fixture-header",
+    "BUILD_API_KEY=fixture-environment check",
+    "check --token 'two words fixture-argument'",
+    "done",
+  ].join("\n"));
+  expect(text.includes("fixture-")).toBe(false);
+  expect(text).toContain("done");
+});
+
 it("does not add a fact it already holds", () => {
   const once = addMemoryEntry("", "- 2026-10-01 · uses pnpm");
   expect(once).toEqual({ text: "- 2026-10-01 · uses pnpm\n", added: true });

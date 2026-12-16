@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
+import { orchestrator } from "../../orchestration/model/orchestration";
 import { powerTimer } from "../../power/model/powerTimers";
 import { projectName } from "../../../shared/lib/paths";
 import {
@@ -14,6 +15,7 @@ import {
   cachedCleanupRows,
   cleanupRowsVersion,
   forgetCleanupRows,
+  freshCleanupCandidate,
   requestCleanupScan,
   restoreCleanupRows,
   subscribeCleanupRows,
@@ -53,6 +55,7 @@ export const TidyControl = memo(function TidyControl({
   const [open, setOpen] = useState(false);
   useSyncExternalStore(subscribeCleanupRows, cleanupRowsVersion);
   useSyncExternalStore(subscribeCloseStates, closeStatesVersion);
+  const runs = useSyncExternalStore(orchestrator.subscribe, orchestrator.snapshot);
 
   const pathsKey = projectPaths.join("\n");
   const paths = useRef(projectPaths);
@@ -83,11 +86,12 @@ export const TidyControl = memo(function TidyControl({
     }
   }, [busyKey]);
 
-  const candidates = cleanupCandidates(cachedCleanupRows(projectPaths), {
-    activeSessionId,
-    busy: busySessionIds,
-    approval: needsSessionIds,
-  });
+  const busy = new Set(busySessionIds);
+  for (const run of runs) {
+    if (run.status === "active" || run.status === "paused") busy.add(run.leadId);
+  }
+  const held = { activeSessionId, busy, approval: needsSessionIds };
+  const candidates = cleanupCandidates(cachedCleanupRows(projectPaths), held);
   const checkKey = candidates.map((c) => `${c.id}@${c.updatedAt}`).join(",");
   const latest = useRef(candidates);
   latest.current = candidates;
@@ -112,16 +116,8 @@ export const TidyControl = memo(function TidyControl({
 
   // Read again before each archive: a session can start working, need the
   // user or be opened while earlier ones are being archived.
-  const guard = useRef({ busySessionIds, needsSessionIds, activeSessionId });
-  guard.current = { busySessionIds, needsSessionIds, activeSessionId };
-  const inUse = (id: string) => {
-    const now = guard.current;
-    return (
-      now.activeSessionId === id ||
-      now.busySessionIds.has(id) ||
-      now.needsSessionIds.has(id)
-    );
-  };
+  const guard = useRef(held);
+  guard.current = held;
 
   // Summaries of what this panel archived, so Undo can put the rows back.
   const archivedRows = useRef(new Map<string, SessionSummary>());
@@ -129,11 +125,13 @@ export const TidyControl = memo(function TidyControl({
     const byId = new Map(latest.current.map((row) => [row.id, row]));
     const archived: string[] = [];
     for (const id of ids) {
-      if (inUse(id)) continue;
+      const selected = byId.get(id);
+      if (!selected) continue;
+      const row = await freshCleanupCandidate(selected, () => guard.current);
+      if (!row) continue;
       if (!(await onArchive(id, true))) break;
       archived.push(id);
-      const row = byId.get(id);
-      if (row) archivedRows.current.set(id, row);
+      archivedRows.current.set(id, row);
     }
     forgetCleanupRows(archived);
     return { archived, kept: ids.length - archived.length };

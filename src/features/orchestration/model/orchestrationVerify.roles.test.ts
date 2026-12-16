@@ -24,6 +24,26 @@ function host(roles: RunModelRoles): OrchestrationHost {
 const go = (h: OrchestrationHost) =>
   checkCompletedTask(h, run, task, { status: "completed", text: "" }, new AbortController().signal, async () => {});
 
+it.each(["pass", "fail", "throw"])("redacts verification data before saving and reporting a %s", async (mode) => {
+  const command = "CHECK_TOKEN=fixture-command npm test";
+  const output = "Authorization: Bearer fixture-output\nresult";
+  const h = host({ list: () => [], explicit: () => false, availability: { installed: [], client: false } });
+  h.verifyCommand = () => command;
+  let ranOriginal = false;
+  h.runVerify = async (_run, _task, value) => {
+    ranOriginal = value === command;
+    if (mode === "throw") throw new Error(output);
+    return { exitCode: mode === "pass" ? 0 : 1, output, timedOut: false, ms: 1 };
+  };
+  const { results, outcome } = await go(h);
+  expect(ranOriginal).toBe(true);
+  const summary = taskCheckSummary({ ...task, ...results });
+  expect(JSON.stringify({ results, outcome, summary }).includes("fixture-")).toBe(false);
+  expect(summary).toContain("npm test");
+  expect(summary).toContain("result");
+  expect(outcome.status).toBe(mode === "pass" ? "completed" : "failed");
+});
+
 describe("slot 8b: reviewers from the table", () => {
   it("skips the worker's own family and runs the second reviewer when set", async () => {
     const lists = {

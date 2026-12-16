@@ -20,6 +20,7 @@ import {
   bannersDue,
   moreUrgent,
   dueAgain,
+  failureKey,
   NEEDS_AGAIN_MS,
   NeedsLedger,
   needsBySession,
@@ -100,12 +101,12 @@ function nextReset(
 
 /**
  * Whether a failure or limit is news: its turn ended within the last minute.
- * No runtime (restored at launch) or no ending: old news, no banner. A turn
- * still in flight: not known yet.
+ * Providers without a runtime report limits only on the live session. Its
+ * usageLimit is never restored from disk.
  */
-function freshEnding(sessionId: string, now: number): boolean | undefined {
-  const snapshot = runtimeFor(sessionId)?.snapshot();
-  if (!snapshot) return false;
+function freshEnding(item: NeedsItem, now: number): boolean | undefined {
+  const snapshot = runtimeFor(item.sessionId)?.snapshot();
+  if (!snapshot) return item.kind === "limit";
   // lastEnding is still the previous turn's until this one ends.
   if (BUSY_PHASES.has(snapshot.phase)) return undefined;
   const ending = snapshot.lastEnding;
@@ -149,7 +150,20 @@ export function useNeedsYou(
 
   // Wake at the next known limit reset, so the limit clears on time.
   useEffect(() => {
-    const at = nextReset(sessions, runtimes, Date.now());
+    const now = Date.now();
+    // A provider lookup can date only the session's limit. Remember the
+    // expired turn before dismissing the notice removes that reset time.
+    const expired: string[] = [];
+    for (const session of sessions) {
+      const reset = session.usageLimit?.resetsAt;
+      if (reset === undefined || reset > now) continue;
+      const rt = runtimes.get(session.id);
+      if (rt?.phase === "failed" && rt.failure?.kind === "limit" && rt.failure.resetsAt === undefined) {
+        expired.push(failureKey(session.id, rt));
+      }
+    }
+    if (expired.length) markFailuresSeen(expired);
+    const at = nextReset(sessions, runtimes, now);
     if (at === undefined) return;
     const timer = setTimeout(
       () => setClock(Date.now()),
@@ -209,7 +223,7 @@ export function useNeedsYou(
       (item) =>
         item.kind === "approval" || item.kind === "question"
           ? item.requestId !== undefined
-          : freshEnding(item.sessionId, now),
+          : freshEnding(item, now),
     );
     for (const item of due) {
       const session = sessionsRef.current.find((s) => s.id === item.sessionId);

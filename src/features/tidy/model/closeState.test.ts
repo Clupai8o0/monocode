@@ -37,12 +37,26 @@ describe("parseCloseLine", () => {
     ).toBe("handover");
   });
 
+  it("strips markdown wrappers without editing underscores in handover paths", () => {
+    const path = "/repos/new_app/file_name.md";
+    expect(parseCloseLine(`__Close:__ Safe to close, handover ready: \`${path}\``)).toEqual({
+      kind: "handover", detail: path,
+    });
+    expect(parseCloseLine(`_Safe to close, handover ready: ${path}_`)?.detail).toBe(path);
+  });
+
   it("does not take prose for a bare close line", () => {
     expect(
       parseCloseLine("Safe to close: yes.\nThe tests still need a look."),
     ).toBeNull();
     expect(parseCloseLine("Safe to close once the tests pass")).toBeNull();
   });
+
+  it.each(["once the tests pass", "if the build succeeds", ", when CI finishes", ": only after review"])(
+    "does not mark a conditional Close line safe (%s)", (condition) => {
+      expect(parseCloseLine(`Close: Safe to close ${condition}`)).toBeNull();
+    },
+  );
 
   it("uses the last close line and ignores other text", () => {
     const text =
