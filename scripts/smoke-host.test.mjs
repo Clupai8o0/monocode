@@ -198,8 +198,20 @@ test("a cli step with `until` runs again until it passes", async () => {
 test("killEngine kills the pid in the smoke app's running.json", async () => {
   const dir = mkdtempSync(join(tmpdir(), "smoke-kill-engine-"));
   mkdirSync(join(dir, "engine"));
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  // Only a process whose command line is the host bundle serving this data
+  // dir is killed; a stale pid reused by anything else is left alone.
+  const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  writeFileSync(join(dir, "engine", "running.json"), JSON.stringify({ pid: other.pid, port: 1 }));
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(killEngineStep({ appData: dir }).ok, false);
+  other.kill("SIGKILL");
+  const child = spawn(
+    process.execPath,
+    ["-e", "setInterval(() => {}, 1000)", "monocode-host", "serve", "--data-dir", join(dir, "engine"), "--port", "1"],
+    { stdio: "ignore" },
+  );
   writeFileSync(join(dir, "engine", "running.json"), JSON.stringify({ pid: child.pid, port: 1 }));
+  await new Promise((done) => setTimeout(done, 100));
   const exited = new Promise((done) => child.on("exit", (_code, signal) => done(signal)));
   assert.deepEqual(killEngineStep({ appData: dir }), { ok: true });
   assert.equal(await exited, "SIGKILL");

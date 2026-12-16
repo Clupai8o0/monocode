@@ -11117,7 +11117,14 @@ function Workspace({
   const pendingContinue = useRef(
     new Map<
       string,
-      { harness: HarnessId; model: string; stopping?: boolean }
+      {
+        harness: HarnessId;
+        model: string;
+        stopping?: boolean;
+        // Without a runtime: whether the queue was paused before the
+        // continuation's own Stop paused it.
+        queuePaused?: boolean;
+      }
     >(),
   );
   // The hold key of each waiting continuation, kept across re-picks and
@@ -11196,7 +11203,7 @@ function Workspace({
       sessionId: string,
       auto = false,
       // The model picker's "Continue in <Harness>": an explicit harness and model.
-      target?: { harness: HarnessId; model: string },
+      target?: { harness: HarnessId; model: string; queuePaused?: boolean },
     ) => {
       const current = sessionsRef.current.find(
         (session) => session.id === sessionId,
@@ -11244,7 +11251,7 @@ function Workspace({
         const known = chatRuntime(sessionId, current)?.snapshot();
         const carried = carriedFollowUps(
           current,
-          known ? userPausedHolds(known.holds) : undefined,
+          known ? userPausedHolds(known.holds) : target?.queuePaused,
         );
         // One list for the brief and for clearing the old queue.
         const brief = buildFreshHandoffBrief({
@@ -11338,7 +11345,26 @@ function Workspace({
             onDeleteQueuedMessage(sessionId, row.id);
           }
         }
-        // Rows left behind (edited or added meanwhile) send as before.
+        // Rows left behind (edited or added meanwhile) send as before, except
+        // after a move to another harness: they wait for the user there, so
+        // the old agent does not start on the working copy the new one has.
+        const left = live.filter(
+          (m) => !unchanged.some((row) => row.id === m.id),
+        );
+        if (elsewhere && left.length) {
+          if (runtime) {
+            runtime.dispatch({ type: "queue.pause" });
+          } else {
+            const pause = (list: Session[]) =>
+              list.map((session) =>
+                session.id === sessionId && session.queuedMessages?.length
+                  ? { ...session, queueStatus: "paused" as const }
+                  : session,
+              );
+            sessionsRef.current = pause(sessionsRef.current);
+            setSessions(pause);
+          }
+        }
         releaseHold();
       } catch (error) {
         report(error, "slot6.handoff");
@@ -12416,6 +12442,8 @@ function Workspace({
    * provider, record the checkpoint, and mark the transcript stopped.
    * `kill` also stops the child (the old path); the runtime kills only as
    * its stop fallback. */
+  // A chat without a runtime: its cancellation still under way, by session.
+  const localCancels = useRef(new Map<string, Promise<void>>());
   const cancelLocalTurn = useCallback(
     (sessionId: string, kill: boolean) => {
       const session = sessionsRef.current.find((s) => s.id === sessionId);
@@ -12467,7 +12495,19 @@ function Workspace({
       } else {
         notifyReviewChanged(sessionId);
       }
-      return Promise.all([cancelling, checkpointFinished]);
+      const done = Promise.all([cancelling, checkpointFinished]);
+      // A continuation waits for this before starting the next agent.
+      const settled = done.then(
+        () => undefined,
+        () => undefined,
+      );
+      localCancels.current.set(sessionId, settled);
+      void settled.then(() => {
+        if (localCancels.current.get(sessionId) === settled) {
+          localCancels.current.delete(sessionId);
+        }
+      });
+      return done;
     },
     [flushHarnessEvents],
   );
@@ -12616,7 +12656,7 @@ function Workspace({
           // Idle is not enough after a stop fallback: wait for its kill.
           return runtime
             ? runtimeIdle(runtime).then(() => runtime.stopped())
-            : Promise.resolve();
+            : (localCancels.current.get(sessionId) ?? Promise.resolve());
         },
         timeoutMs: CONTINUE_IDLE_TIMEOUT_MS,
         confirmStartAnyway: () =>
@@ -12648,6 +12688,9 @@ function Workspace({
             void onFreshHandoff(sessionId, false, {
               harness: target.harness,
               model: target.model,
+              ...(target.queuePaused !== undefined
+                ? { queuePaused: target.queuePaused }
+                : {}),
             });
           }
         },
@@ -12703,6 +12746,13 @@ function Workspace({
         continueTo: (sessionId, harness, model, whenBusy) => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
           if (!s || !continueAllowed(s, harness)) return;
+          // Without a runtime a Stop pauses the queue too: remember whether
+          // the user's queue was paused before it.
+          const queuePaused = chatRuntime(sessionId, s)
+            ? undefined
+            : (pendingContinue.current.get(sessionId)?.queuePaused ??
+              s.queueStatus === "paused");
+          const paused = queuePaused !== undefined ? { queuePaused } : {};
           // A stop is already under way: only the latest pick goes ahead.
           const waiting = pendingContinue.current.get(sessionId);
           if (waiting?.stopping) {
@@ -12710,6 +12760,7 @@ function Workspace({
               harness,
               model,
               stopping: true,
+              ...paused,
             });
             return;
           }
@@ -12718,6 +12769,7 @@ function Workspace({
               harness,
               model,
               stopping: true,
+              ...paused,
             });
             // Rows queued while the stop lands move too, not run here.
             holdContinueQueue(sessionId);
@@ -12725,13 +12777,22 @@ function Workspace({
             return;
           }
           if (s.busy) {
-            pendingContinue.current.set(sessionId, { harness, model });
+            pendingContinue.current.set(sessionId, { harness, model, ...paused });
             // The queued follow-ups move to the new session with the brief
             // (spec rule 5): the old harness must not run them first.
             holdContinueQueue(sessionId);
             return;
           }
-          void onFreshHandoff(sessionId, false, { harness, model });
+          // Idle, but a stop's kill may still be landing: start only once
+          // the old agent is confirmed gone.
+          pendingContinue.current.set(sessionId, {
+            harness,
+            model,
+            stopping: true,
+            ...paused,
+          });
+          holdContinueQueue(sessionId);
+          void runContinue(sessionId);
         },
       }),
     [onStop, onFreshHandoff, holdContinueQueue, runContinue],

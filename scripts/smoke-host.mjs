@@ -98,6 +98,8 @@ function runCliOnce(step, { executable, appData }, left) {
   const done = spawnSync(executable, step.args, {
     encoding: "utf8",
     timeout: Math.min(step.timeout ?? 60_000, left ?? Infinity),
+    // A CLI that ignores SIGTERM must not outlive the deadline.
+    killSignal: "SIGKILL",
     env: {
       ...process.env,
       PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
@@ -127,10 +129,10 @@ export function killEngineStep({ appData }) {
     const running = JSON.parse(readFileSync(join(appData, "engine", "running.json"), "utf8"));
     const pid = Number(running.pid);
     if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: "no engine pid in running.json" };
-    // A stale record's pid may now belong to another process: only a node
-    // process (the engine) is killed.
-    const command = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
-    if (!/\bnode\b/.test(command)) {
+    // A stale record's pid may now belong to another process: only the host
+    // bundle serving this app's data dir is killed (the match the app uses).
+    const command = spawnSync("/bin/ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
+    if (!command.includes("monocode-host") || !command.includes(` serve --data-dir ${join(appData, "engine")} --port `)) {
       return { ok: false, error: `killEngine: pid ${pid} is not a running engine` };
     }
     process.kill(pid, "SIGKILL");

@@ -312,10 +312,18 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             ids: state.pendingSteers.map((m) => m.id),
           })
         : state.holds;
+    // A steer the turn never took joins a hold that covers new rows (a
+    // waiting move), so it is not started here before the move.
+    const covered = coversNew(holds)
+      ? holding(
+          holds,
+          ...state.pendingSteers.map((m) => ({ type: "added" as const, id: m.id })),
+        )
+      : holds;
     const prepended = prepend(state.pendingSteers);
     const queue = [
-      ...prepended.filter((m) => !heldBy(holds, m.id)),
-      ...prepended.filter((m) => heldBy(holds, m.id)),
+      ...prepended.filter((m) => !heldBy(covered, m.id)),
+      ...prepended.filter((m) => heldBy(covered, m.id)),
     ];
     const status =
       turn.stopping || result.status === "interrupted"
@@ -327,7 +335,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       {
         phase: failure ? "failed" : "idle",
         queue,
-        holds,
+        holds: covered,
         pendingSteers: [],
         requests: [],
         failure,

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { flush, refused, setup } from "./sessionRuntime.testkit";
+import { TurnNotReadyError } from "./runtimeTypes";
 
 type Harness = ReturnType<typeof setup>;
 
@@ -72,6 +73,38 @@ const findings: [string, () => Promise<void>][] = [
       expect(started(h)).toEqual(["a"]);
       h.runtime.dispatch({ type: "queue.release", owner: "continue", key: "c1" });
       expect(started(h)).toEqual(["a", "later"]);
+    },
+  ],
+  [
+    "a steer the turn never took is held by a waiting continuation",
+    async () => {
+      const h = await busy();
+      h.runtime.dispatch({ type: "queue.hold", owner: "continue", key: "c1" });
+      h.send("s", "steer");
+      // The turn ends before it takes the steer.
+      await finish(h, 0);
+      h.steers[0]?.reject(new TurnNotReadyError("ended"));
+      await flush();
+      expect(started(h)).toEqual(["a"]);
+      expect(h.runtime.snapshot().heldIds).toContain("s");
+      h.runtime.dispatch({ type: "queue.release", owner: "continue", key: "c1" });
+      expect(started(h)).toEqual(["a", "s"]);
+    },
+  ],
+  [
+    "a steer sent before the turn started is held by a waiting continuation",
+    async () => {
+      const h = setup();
+      h.send("a");
+      h.runtime.dispatch({ type: "queue.hold", owner: "continue", key: "c1" });
+      h.send("s", "steer");
+      // The turn ends without ever taking it.
+      h.turns[0].resolve({ status: "completed" });
+      await flush();
+      expect(started(h)).toEqual(["a"]);
+      expect(h.runtime.snapshot().heldIds).toContain("s");
+      h.runtime.dispatch({ type: "queue.release", owner: "continue", key: "c1" });
+      expect(started(h)).toEqual(["a", "s"]);
     },
   ],
   [
