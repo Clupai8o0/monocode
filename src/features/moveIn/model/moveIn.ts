@@ -58,7 +58,10 @@ const LABELS: Record<string, string> = {
 
 const ORDER = Object.keys(LABELS);
 
-/** Offer only on a fresh new build with old data next to it, once. */
+/**
+ * Offer only on a fresh new build (no sessions yet) with old data next to it,
+ * once. Projects alone don't count: the build may open its launch folder.
+ */
 export function shouldOfferMoveIn(
   status: MoveInStatus,
   storage: Pick<Storage, "getItem">,
@@ -66,8 +69,7 @@ export function shouldOfferMoveIn(
   return (
     status.sourceFound &&
     !status.targetHasData &&
-    storage.getItem(MOVE_IN_KEY) == null &&
-    storage.getItem("monocode.recentProjects") == null
+    storage.getItem(MOVE_IN_KEY) == null
   );
 }
 

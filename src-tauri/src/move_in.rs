@@ -332,7 +332,10 @@ fn import_db_tables(
         .map_err(|e| e.to_string())?;
     }
 
-    if table_exists(main, "automations")? && column_exists(main, "automations", "enabled")? {
+    if table_exists(old, "automations")?
+        && table_exists(main, "automations")?
+        && column_exists(main, "automations", "enabled")?
+    {
         let mut stmt = old
             .prepare("SELECT id FROM automations")
             .map_err(|e| e.to_string())?;
@@ -425,8 +428,11 @@ fn copy_table_rows(
         });
     }
 
+    // INSERT OR IGNORE also drops rows that break NOT NULL, so fill gaps the
+    // old build left empty with the column default (or an empty value).
+    let select_list = select_with_fallbacks(main, table, &cols)?;
     let sql = format!(
-        "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {col_list} FROM old.{table}"
+        "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {select_list} FROM old.{table}"
     );
     let writer = tx.ok_or("Missing transaction")?;
     let imported = writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
@@ -435,6 +441,40 @@ fn copy_table_rows(
         imported,
         existing: found.saturating_sub(imported),
     })
+}
+
+fn select_with_fallbacks(
+    main: &Connection,
+    table: &str,
+    cols: &[String],
+) -> Result<String, String> {
+    let mut stmt = main
+        .prepare(&format!(
+            "SELECT name, \"notnull\", dflt_value, type FROM main.pragma_table_info('{table}')"
+        ))
+        .map_err(|e| e.to_string())?;
+    let info: Vec<(String, i64, Option<String>, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    let parts = cols
+        .iter()
+        .map(|col| match info.iter().find(|(n, ..)| n == col) {
+            Some((_, 1, dflt, ty)) => {
+                let fallback = dflt.clone().unwrap_or_else(|| {
+                    if ty.to_ascii_uppercase().contains("INT") {
+                        "0".to_string()
+                    } else {
+                        "''".to_string()
+                    }
+                });
+                format!("COALESCE({col}, {fallback})")
+            }
+            _ => col.clone(),
+        })
+        .collect::<Vec<_>>();
+    Ok(parts.join(", "))
 }
 
 fn count_existing_rows(
@@ -1241,6 +1281,26 @@ mod tests {
     }
 
     #[test]
+    fn sessions_with_empty_columns_still_import() {
+        let (library, src) = source_tree();
+        let old_db = src.app_support.join("monocode.db");
+        let conn = Connection::open(&old_db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT NOT NULL, harness TEXT NOT NULL,
+               model TEXT, runtime_mode TEXT, title TEXT, created_at INTEGER NOT NULL,
+               updated_at INTEGER NOT NULL);
+             INSERT INTO sessions (id, cwd, harness, created_at, updated_at)
+               VALUES ('bare', '/tmp/x', 'claude', 1, 2);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let target = library.join("target");
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["sessions"].imported, 1);
+    }
+
+    #[test]
     fn in_flight_rows_are_not_imported() {
         let (_library, src) = source_tree();
         let old_db = src.app_support.join("monocode.db");
@@ -1452,7 +1512,11 @@ mod dry_run_on_copy {
             .collect();
         println!("localStorage keys: {}", map.len());
         fs::create_dir_all(&to).unwrap();
-        fs::write(to.join("old-local-storage.json"), serde_json::to_vec(&map).unwrap()).unwrap();
+        fs::write(
+            to.join("old-local-storage.json"),
+            serde_json::to_vec(&map).unwrap(),
+        )
+        .unwrap();
         let target = to.join("data");
         let first = run(&src, &target, None, false).unwrap();
         println!("FIRST {}", serde_json::to_string_pretty(&first).unwrap());

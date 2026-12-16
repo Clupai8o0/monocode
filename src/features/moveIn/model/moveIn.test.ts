@@ -53,7 +53,7 @@ describe("move in", () => {
     expect(shouldOfferMoveIn({ ...status, sourceFound: false }, localStorage)).toBe(false);
     expect(shouldOfferMoveIn({ ...status, targetHasData: true }, localStorage)).toBe(false);
     localStorage.setItem("monocode.recentProjects", "[]");
-    expect(shouldOfferMoveIn(status, localStorage)).toBe(false);
+    expect(shouldOfferMoveIn(status, localStorage)).toBe(true);
     localStorage.clear();
     localStorage.setItem(MOVE_IN_KEY, "{}");
     expect(shouldOfferMoveIn(status, localStorage)).toBe(false);
