@@ -66,7 +66,7 @@ impl Kind {
     pub fn binary_name(self) -> &'static str {
         match self {
             Self::Cursor => "cursor-agent",
-            Self::Antigravity => "agy_acp_server.par",
+            Self::Antigravity => "agy",
             _ => self.id(),
         }
     }
@@ -100,7 +100,7 @@ impl Kind {
             Self::Cursor => "Cursor CLI",
             Self::Grok => "Grok Build CLI",
             Self::OpenCode => "OpenCode CLI",
-            Self::Antigravity => "Antigravity ACP server (agy_acp_server.par)",
+            Self::Antigravity => "Antigravity (agy)",
             Self::Pi => "Pi CLI",
             Self::Omp => "omp CLI",
             Self::Fx => "fx CLI",
@@ -128,6 +128,9 @@ impl Kind {
     /// The same "not found" copy React uses. React only checks that a binary
     /// exists, so the hint never mentions signing in.
     pub fn unavailable_hint(self) -> String {
+        if self == Self::Antigravity {
+            return "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.".into();
+        }
         let name = self.install_name();
         match self.install_command() {
             Some(install) => format!(
@@ -157,7 +160,7 @@ mod tests {
     fn unavailable_hint_matches_the_react_copy() {
         assert_eq!(
             Kind::Antigravity.unavailable_hint(),
-            "Antigravity ACP server (agy_acp_server.par) not found. Install it, or restart MonoCode if it is already installed."
+            "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings."
         );
         assert_eq!(
             Kind::Pi.unavailable_hint(),

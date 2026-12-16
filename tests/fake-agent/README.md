@@ -117,6 +117,8 @@ Jobs never hold the foreground turn open.
 shims `tests/fake-agent/bin/agy` and `tests/fake-agent/bin/grok` (flavour comes
 from `FAKE_ACP_FLAVOR=agy|grok` or `argv[1]` basename).
 
+Use `agy acp` for ACP JSON-RPC; `agy` without a subcommand exits `1` with an error.
+
 - Non-ACP subcommands:
   - `agy -p /quota --output-format json`: emits the Antigravity usage JSON with
     `FAKE_AGY_GEMINI_LEFT` (fraction, default `0.6`) and `FAKE_AGY_CLAUDE_LEFT`

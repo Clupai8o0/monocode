@@ -144,8 +144,10 @@ pub struct AntigravityBinary {
     pub args: Vec<String>,
 }
 
-fn antigravity_args() -> Vec<String> {
-    if cfg!(target_os = "linux") {
+fn antigravity_args(path: &Path) -> Vec<String> {
+    if configured_binary_name_eq(path, "agy") {
+        vec!["acp".into()]
+    } else if cfg!(target_os = "linux") {
         vec!["--uid=".into()]
     } else {
         Vec::new()
@@ -416,8 +418,8 @@ pub fn harness_resolve_configured(
     binary_path: String,
 ) -> Result<ConfiguredBinary, String> {
     resolve_harness_binary_override(&provider, &binary_path).map(|path| ConfiguredBinary {
+        args: (provider == "antigravity").then(|| antigravity_args(&path)),
         path: path.to_string_lossy().into_owned(),
-        args: (provider == "antigravity").then(antigravity_args),
     })
 }
 
@@ -891,16 +893,16 @@ pub fn harness_resolve_devin() -> Result<CursorBinary, String> {
         })
 }
 
-/// Antigravity's ACP server is separate from the interactive agy CLI.
+/// Launch either the legacy server or the agy CLI's ACP subcommand.
 #[tauri::command(async)]
 pub fn harness_resolve_antigravity() -> Result<AntigravityBinary, String> {
     resolve_antigravity()
         .map(|path| AntigravityBinary {
+            args: antigravity_args(&path),
             path: path.to_string_lossy().into_owned(),
-            args: antigravity_args(),
         })
         .ok_or_else(|| {
-            "Antigravity ACP server (agy_acp_server.par) not found. Install Antigravity and run `agy` once in Terminal.".into()
+            "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.".into()
         })
 }
 
@@ -1498,8 +1500,7 @@ pub(crate) fn is_resolved_harness_binary(
     resolved.is_ok_and(|path| path == Path::new(command))
 }
 
-/// Antigravity's quota is read with the `agy` CLI that sits beside the
-/// resolved ACP server, never an arbitrary `agy`.
+/// Quota uses the resolved agy CLI itself, or the CLI beside a legacy server.
 fn is_agy_sibling(command: &str, binary_path: Option<&str>) -> bool {
     let resolved = match binary_path {
         Some(binary_path) => resolve_harness_binary_override("antigravity", binary_path),
@@ -1507,7 +1508,11 @@ fn is_agy_sibling(command: &str, binary_path: Option<&str>) -> bool {
             .ok_or_else(|| "no antigravity".to_string()),
     };
     resolved.is_ok_and(|path| {
-        path.parent().is_some_and(|dir| dir.join("agy") == Path::new(command))
+        if configured_binary_name_eq(&path, "agy") {
+            path == Path::new(command)
+        } else {
+            path.parent().is_some_and(|dir| dir.join("agy") == Path::new(command))
+        }
     })
 }
 
@@ -1894,6 +1899,7 @@ fn is_harness_argv_token(part: &str) -> bool {
             | "hermes"
             | "devin"
             | "agy_acp_server.par"
+            | "agy"
             | "pi"
             | "worker-server"
             | "app-server"
@@ -2234,7 +2240,7 @@ fn resolve_harness_binary_override(provider: &str, binary_path: &str) -> Result<
         "omp" => &["omp"],
         "fx" => &["fx"],
         "hermes" => &["hermes"],
-        "antigravity" => &["agy_acp_server.par"],
+        "antigravity" => &["agy_acp_server.par", "agy"],
         "devin" => &["devin"],
         _ => {
             return Err(format!(
@@ -2366,6 +2372,7 @@ fn validate_configured_harness_binary_identity(
         "omp" => is_omp_agent(path),
         "fx" => is_fx_agent(path),
         "grok" => is_grok_agent(path),
+        "antigravity" => is_antigravity_agent(path),
         _ => true,
     };
     if identity_valid {
@@ -2661,7 +2668,7 @@ fn resolve_devin() -> Option<PathBuf> {
 }
 
 fn resolve_antigravity() -> Option<PathBuf> {
-    if let Some(found) = smoke_resolve(&["agy_acp_server.par"]) {
+    if let Some(found) = smoke_resolve(&["agy_acp_server.par", "agy"]) {
         return found;
     }
     // The .par wrapper is a POSIX self-extracting archive — Antigravity ships
@@ -2679,7 +2686,50 @@ fn resolve_antigravity() -> Option<PathBuf> {
     if let Some(from_shell) = which_via_login_shell("agy_acp_server.par") {
         candidates.push(from_shell);
     }
-    first_binary(candidates)
+    if let Some(legacy) = first_binary(candidates) {
+        return Some(legacy);
+    }
+    let mut candidates = Vec::new();
+    if let Some(from_shell) = which_via_login_shell("agy") {
+        candidates.push(from_shell);
+    }
+    if let Some(home) = dirs_home().map(PathBuf::from) {
+        candidates.push(home.join(".local/bin/agy"));
+    }
+    first_binary_matching(candidates, is_antigravity_agent)
+}
+
+fn is_antigravity_agent(path: &Path) -> bool {
+    if configured_binary_name_eq(path, "agy_acp_server.par") {
+        return true;
+    }
+    if !configured_binary_name_eq(path, "agy") {
+        return false;
+    }
+    if std::fs::read_link(path).is_ok_and(|target| {
+        target.to_string_lossy().to_lowercase().contains("antigravity")
+    }) {
+        return true;
+    }
+    if let Ok(file) = std::fs::File::open(path) {
+        let mut head = Vec::new();
+        let _ = file.take(64 * 1024).read_to_end(&mut head);
+        let text = String::from_utf8_lossy(&head).to_lowercase();
+        if text.contains("antigravity") || text.contains("agent client protocol") {
+            return true;
+        }
+    }
+    exec_output(
+        &path.to_string_lossy(),
+        &["--help".into()],
+        None,
+        Duration::from_secs(2),
+    )
+    .is_ok_and(|output| {
+        String::from_utf8_lossy(&output.stdout)
+            .to_lowercase()
+            .contains("agent client protocol")
+    })
 }
 
 fn is_pi_coding_agent(path: &Path) -> bool {
@@ -4232,26 +4282,47 @@ mod tests {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         let wrapper = dir.join("bin/agy_acp_server.par");
         let server = dir.join("agy_acp_server.par");
+        let cli = dir.join("agy");
+        std::fs::write(&cli, b"#!/bin/sh\n# Antigravity Agent Client Protocol\nexit 1\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(&wrapper, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::write(&server, b"#!/bin/sh\nexit 0\n").unwrap();
         std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let candidates = vec![wrapper.clone(), server.clone()];
+        let candidates = vec![wrapper.clone(), server.clone(), cli.clone()];
         assert_eq!(first_binary(candidates.clone()), Some(server));
         std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(first_binary(candidates), Some(wrapper));
+        let resolved = harness_resolve_configured(
+            "antigravity".into(),
+            cli.to_string_lossy().into_owned(),
+        ).unwrap();
+        assert_eq!(resolved.path, cli.to_string_lossy());
+        assert_eq!(resolved.args, Some(vec!["acp".to_string()]));
+        assert!(is_agy_sibling(
+            &cli.to_string_lossy(),
+            Some(&cli.to_string_lossy()),
+        ));
+        assert_eq!(
+            smoke_pick(Some(&dir), &["agy_acp_server.par", "agy"]),
+            Some(dir.join("agy_acp_server.par")),
+        );
+        std::fs::remove_file(dir.join("agy_acp_server.par")).unwrap();
+        assert_eq!(smoke_pick(Some(&dir), &["agy_acp_server.par", "agy"]), Some(cli));
         assert!(looks_like_harness_argv(
             "/home/user/.local/share/agy-acp/agy_acp_server.par"
         ));
-        assert!(!looks_like_harness_argv("agy --help"));
+        assert!(looks_like_harness_argv("agy acp"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn antigravity_launch_args_match_the_platform_registry() {
+        assert_eq!(antigravity_args(Path::new("/fake/agy")), vec!["acp"]);
+        let legacy = Path::new("/fake/agy_acp_server.par");
         if cfg!(target_os = "linux") {
-            assert_eq!(antigravity_args(), vec!["--uid="]);
+            assert_eq!(antigravity_args(legacy), vec!["--uid="]);
         } else {
-            assert!(antigravity_args().is_empty());
+            assert!(antigravity_args(legacy).is_empty());
         }
     }
 

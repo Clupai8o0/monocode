@@ -52,7 +52,9 @@ pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), 
     let settings = &request.settings;
     match request.kind {
         Kind::Antigravity => {
-            if cfg!(target_os = "linux") {
+            if request.binary.file_name().is_some_and(|name| name == "agy") {
+                command.arg("acp");
+            } else if cfg!(target_os = "linux") {
                 command.arg("--uid=");
             }
         }

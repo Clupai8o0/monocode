@@ -4,6 +4,11 @@ use super::*;
 use std::sync::OnceLock;
 type IdentityCache = HashMap<(Kind, PathBuf), Option<std::time::SystemTime>>;
 pub(super) fn matches(kind: Kind, path: &Path) -> bool {
+    if kind == Kind::Antigravity
+        && path.file_name().is_some_and(|name| name == "agy_acp_server.par")
+    {
+        return true;
+    }
     if kind == Kind::Cursor {
         if path.components().any(|p| p.as_os_str() == ".grok") {
             return false;
@@ -19,7 +24,7 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
             });
         }
     }
-    if !matches!(kind, Kind::Pi | Kind::Omp | Kind::Fx | Kind::Grok) {
+    if !matches!(kind, Kind::Pi | Kind::Omp | Kind::Fx | Kind::Grok | Kind::Antigravity) {
         return true;
     }
     static CACHE: OnceLock<Mutex<IdentityCache>> = OnceLock::new();
@@ -60,6 +65,7 @@ pub(super) fn matches(kind: Kind, path: &Path) -> bool {
 }
 fn help_matches(kind: Kind, text: &str) -> bool {
     match kind {
+        Kind::Antigravity => text.contains("agent client protocol"),
         Kind::Pi | Kind::Omp => text.contains("--mode") && text.contains("rpc"),
         Kind::Fx => {
             text.contains("acp") && (text.contains("fx.sh") || text.contains("coding agent"))
@@ -73,6 +79,8 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_unrelated_binaries_with_the_same_name() {
+        assert!(!help_matches(Kind::Antigravity, "agy: an unrelated utility"));
+        assert!(help_matches(Kind::Antigravity, "acp: agent client protocol stdio server"));
         assert!(!help_matches(
             Kind::Fx,
             "fx: command-line json processing tool"

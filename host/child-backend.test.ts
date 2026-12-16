@@ -9,6 +9,26 @@ import { HostChildBackend } from "./child-backend";
 import { REMOTE_PROVIDERS } from "../src/features/connections/model/protocol";
 import { addAccount } from "./accounts";
 
+it("resolves agy with ACP args for configured and discovered launchers", async () => {
+  const fake = resolve("tests/fake-agent/bin");
+  vi.stubEnv("MONOCODE_SMOKE", "test");
+  vi.stubEnv("MONOCODE_FAKE_AGENTS", fake);
+  try {
+    for (const binaries of [{}, { antigravity: join(fake, "agy") }]) {
+      const backend = new HostChildBackend(binaries);
+      try {
+        expect(await backend.invoke("harness_resolve_antigravity")).toEqual({
+          path: join(fake, "agy"), args: ["acp"],
+        });
+      } finally {
+        await backend.close();
+      }
+    }
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it.each([true, false, undefined, "true"])("sets effort auto only for an explicit true flag (%s)", async (effortAuto) => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-child-effort-"));
   const file = join(directory, "environment.cjs");

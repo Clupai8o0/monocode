@@ -9,6 +9,7 @@ import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
 import {
   HOST_PROTOCOL_VERSION,
+  isRemoteProvider,
   SESSION_WATCH_MAX_MS,
   type HostModelCatalog,
   type RemoteProvider,
@@ -139,7 +140,7 @@ export function createHostServer(
   engine: HostEngine,
   providers: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
-  options: { prewarmModels?: boolean } = {},
+  options: { prewarmModels?: boolean; unavailableProviders?: Partial<Record<RemoteProvider, string>> } = {},
 ) {
   const catalogs = new Map<
     string,
@@ -175,7 +176,7 @@ export function createHostServer(
         : undefined;
     if (!catalog) {
       catalog = (async () => {
-        const result: HostModelCatalog = { models: {}, errors: {} };
+        const result: HostModelCatalog = { models: {}, errors: { ...options.unavailableProviders } };
         await Promise.all(
           providers.map(async (provider) => {
             try {
@@ -195,7 +196,7 @@ export function createHostServer(
       })().then(
         (result) => {
           if (
-            Object.keys(result.errors).length &&
+            providers.some((provider) => result.errors[provider] !== undefined) &&
             catalogs.get(cwd)?.catalog === catalog
           )
             catalogs.delete(cwd);
@@ -236,6 +237,10 @@ export function createHostServer(
     }
   };
   const harnessModels = async (projectId: unknown, harness: RemoteProvider) => {
+    const unavailable = options.unavailableProviders?.[harness];
+    if (unavailable !== undefined) {
+      return { models: {}, errors: { [harness]: unavailable } } as HostModelCatalog;
+    }
     const cwd =
       typeof projectId === "string"
         ? engine.store.project(projectId).cwd
@@ -423,7 +428,8 @@ export function createHostServer(
           }
           case "models.list":
             if (params.harness !== undefined) {
-              if (typeof params.harness !== "string" || !providers.includes(params.harness as RemoteProvider))
+              if (!isRemoteProvider(params.harness) ||
+                (!providers.includes(params.harness) && options.unavailableProviders?.[params.harness] === undefined))
                 throw new Error("Unknown harness for models.list");
               result = await harnessModels(params.projectId, params.harness as RemoteProvider);
             } else {

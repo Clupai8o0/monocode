@@ -10,7 +10,7 @@
   "seed": {
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"antigravity\", \"model\": \"antigravity:gemini-4-neon-high\"}",
-      "monocode.providerBinaryPaths.v1": "{\"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy_acp_server.par\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}"
+      "monocode.providerBinaryPaths.v1": "{\"antigravity\": \"{{repo}}/tests/fake-agent/bin/agy\", \"grok\": \"{{repo}}/tests/fake-agent/bin/grok\"}"
     }
   },
   "steps": [

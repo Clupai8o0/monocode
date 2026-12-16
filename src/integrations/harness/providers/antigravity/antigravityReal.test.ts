@@ -1,17 +1,17 @@
 // Real-endpoint integration test: drives the actual adapter against the
-// installed `agy_acp_server.par` over stdio. Skipped unless AGY_REAL=1 and the
+// installed Antigravity CLI over stdio. Skipped unless AGY_REAL=1 and the
 // endpoint exists — CI and machines without the binary are unaffected.
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { HarnessEvent, SendTurnInput } from "../../core/types";
 
 const BIN =
   process.env.AGY_BIN ??
-  join(homedir(), ".local/bin/agy_acp_server.par");
+  join(homedir(), ".local/bin/agy");
 const REAL = process.env.AGY_REAL === "1" && existsSync(BIN);
-const ARGS = process.platform === "linux" ? ["--uid="] : [];
+const ARGS = basename(BIN) === "agy" ? ["acp"] : process.platform === "linux" ? ["--uid="] : [];
 
 const live = vi.hoisted(() => ({
   children: new Map<string, import("node:child_process").ChildProcess>(),

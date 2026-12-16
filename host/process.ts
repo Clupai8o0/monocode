@@ -1,4 +1,6 @@
 import { createReadStream } from "node:fs";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { access, readFile, realpath, readlink, stat } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
@@ -20,7 +22,7 @@ const binaryNames: Record<RemoteProvider, string[]> = {
   omp: ["omp"],
   fx: ["fx"],
   hermes: ["hermes"],
-  antigravity: ["agy_acp_server.par"],
+  antigravity: ["agy_acp_server.par", "agy"],
   devin: ["devin"],
 };
 
@@ -84,6 +86,22 @@ async function matchesProvider(
   provider: RemoteProvider,
   name: string,
 ): Promise<boolean> {
+  if (provider === "antigravity" && name === "agy") {
+    if (await fileContains(candidate, ["antigravity", "agent client protocol"], 64 * 1024)) return true;
+    try {
+      if ((await readlink(candidate)).toLowerCase().includes("antigravity")) return true;
+    } catch {
+      /* not a symlink */
+    }
+    try {
+      const { stdout } = await promisify(execFile)(candidate, ["--help"], {
+        timeout: 2000, killSignal: "SIGKILL", maxBuffer: 64 * 1024, windowsHide: true,
+      });
+      return stdout.toLowerCase().includes("agent client protocol");
+    } catch {
+      return false;
+    }
+  }
   if (provider === "cursor" && name === "agent") {
     try {
       if ((await readlink(candidate)).toLowerCase().includes("cursor-agent"))
@@ -185,28 +203,33 @@ export async function resolveProvider(
   const windows = process.platform === "win32";
   if (windows && provider === "antigravity")
     throw new Error("Antigravity ACP is not available on Windows");
-  for (const directory of providerDirectories(provider)) {
+  const directories = providerDirectories(provider);
+  // Legacy Antigravity installs win even when agy is earlier on PATH.
+  const searches = provider === "antigravity"
+    ? binaryNames[provider].flatMap((name) => directories.map((directory) => ({ directory, name })))
+    : directories.flatMap((directory) => binaryNames[provider].map((name) => ({ directory, name })));
+  for (const { directory, name } of searches) {
     if (!directory) continue;
-    for (const name of binaryNames[provider]) {
-      for (const extension of windows
-        ? [".exe", ".cmd", ".bat", ".com"]
-        : [""]) {
-        const candidate = join(
-          directory.replace(/^"|"$/g, ""),
-          name + extension,
-        );
-        try {
-          await access(candidate, windows ? constants.F_OK : constants.X_OK);
-          if (!(await stat(candidate)).isFile()) continue;
-          await providerLaunch(candidate, []);
-          if (!(await matchesProvider(candidate, provider, name))) continue;
-          return candidate;
-        } catch {
-          /* try the next installed launcher */
-        }
+    for (const extension of windows
+      ? [".exe", ".cmd", ".bat", ".com"]
+      : [""]) {
+      const candidate = join(
+        directory.replace(/^"|"$/g, ""),
+        name + extension,
+      );
+      try {
+        await access(candidate, windows ? constants.F_OK : constants.X_OK);
+        if (!(await stat(candidate)).isFile()) continue;
+        await providerLaunch(candidate, []);
+        if (!(await matchesProvider(candidate, provider, name))) continue;
+        return candidate;
+      } catch {
+        /* try the next installed launcher */
       }
     }
   }
+  if (provider === "antigravity")
+    throw new Error("Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.");
   throw new Error(
     `${provider} is not installed on this host or is missing from its PATH. Install its native CLI or standard npm package.`,
   );

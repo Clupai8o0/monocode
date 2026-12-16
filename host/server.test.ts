@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AddressInfo } from "node:net";
 import { request } from "node:http";
+import { Readable } from "node:stream";
 import { HostEngine } from "./engine";
 import { HostStore } from "./store";
 import { createHostServer } from "./server";
@@ -33,7 +34,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
 
-async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string, serverOptions?: { prewarmModels?: boolean }) {
+async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string, serverOptions?: { prewarmModels?: boolean; unavailableProviders?: Partial<Record<RemoteProvider, string>> }) {
   const directory = mkdtempSync(join(tmpdir(), "monocode-server-test-"));
   const store = new HostStore(join(directory, "host.db"));
   let turn: SendTurnInput | undefined;
@@ -400,6 +401,46 @@ describe("remote host API", () => {
       (await s.call("git.diff", { projectId: s.project.id, cwd: tree.path }))
         .value.result,
     ).toContain("changed");
+  });
+  it("reports startup resolution failures without advertising unavailable providers", async () => {
+    const reason = "Antigravity CLI (agy) not found. Install Antigravity, or set its path in Settings.";
+    const directory = mkdtempSync(join(tmpdir(), "monocode-unavailable-"));
+    const store = new HostStore(join(directory, "host.db"));
+    const engine = new HostEngine(store, {});
+    const server = createHostServer(engine, ["codex"], undefined, { unavailableProviders: { antigravity: reason } });
+    const { token } = store.issueDevice("test");
+    const call = (method: string, params = {}) => new Promise<{ status: number; value: any }>((resolve) => {
+      const input = Object.assign(Readable.from([Buffer.from(JSON.stringify({ version: 1, environmentId: store.environmentId, method, params }))]), {
+        method: "POST", url: "/rpc", headers: { authorization: `Bearer ${token}` },
+      });
+      const output = {
+        status: 200,
+        setHeader() {},
+        writeHead(status: number) { this.status = status; return this; },
+        end(body: string) { resolve({ status: this.status, value: JSON.parse(body) }); },
+      };
+      server.emit("request", input, output);
+    });
+    modelProbe.mockResolvedValue([]);
+    try {
+      const probes = modelProbe.mock.calls.length;
+      const all = await call("models.list");
+      expect(all.value.result.errors.antigravity).toBe(reason);
+      await call("models.list");
+      expect(modelProbe).toHaveBeenCalledTimes(probes + 1);
+      const one = await call("models.list", { harness: "antigravity" });
+      expect(one.status).toBe(200);
+      expect(one.value.result).toEqual({ models: {}, errors: { antigravity: reason } });
+      const descriptor = await call("environment.describe");
+      expect(descriptor.value.result.providers).toEqual(["codex"]);
+      const bad = await call("models.list", { harness: "unknown" });
+      expect(bad.status).toBe(400);
+    } finally {
+      modelProbe.mockReset();
+      await engine.close();
+      store.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
   it("retries model discovery after a provider becomes available", async () => {
     const s = await setup();

@@ -1,3 +1,3 @@
 #!/bin/sh
-# Named agy so the app accepts it as an Antigravity CLI path (smoke runs).
+# Antigravity CLI: ACP stdio requires the acp subcommand (smoke runs).
 FAKE_ACP_FLAVOR="${FAKE_ACP_FLAVOR:-agy}" exec "$(dirname "$0")/../fake-acp.mjs" "$@"

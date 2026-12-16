@@ -12,6 +12,49 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveProvider } from "./process";
 
+it.runIf(process.platform !== "win32")("finds agy and prefers a legacy .par across search directories", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-agy-resolver-"));
+  const legacy = join(directory, "legacy");
+  mkdirSync(legacy);
+  const agy = join(directory, "agy");
+  const par = join(legacy, "agy_acp_server.par");
+  writeFileSync(agy, "#!/bin/sh\n# Antigravity Agent Client Protocol\nexit 1\n");
+  chmodSync(agy, 0o755);
+  vi.stubEnv("PATH", [directory, legacy].join(":"));
+  vi.stubEnv("MONOCODE_SMOKE", "");
+  try {
+    expect(await resolveProvider("antigravity")).toBe(agy);
+    writeFileSync(par, "#!/bin/sh\nexit 1\n");
+    chmodSync(par, 0o755);
+    expect(await resolveProvider("antigravity")).toBe(par);
+    vi.stubEnv("MONOCODE_SMOKE", "test");
+    vi.stubEnv("MONOCODE_FAKE_AGENTS", directory);
+    expect(await resolveProvider("antigravity")).toBe(agy);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform !== "win32")("identifies ambiguous agy using only help when its header has no markers", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-agy-help-"));
+  const candidate = join(directory, "agy");
+  const sentinel = join(directory, "turn-started");
+  const script = `#!/bin/sh\n#${"x".repeat(64 * 1024)}\nif [ "$1" != "--help" ]; then touch '${sentinel}'; exit 1; fi\n`;
+  vi.stubEnv("MONOCODE_SMOKE", "test");
+  vi.stubEnv("MONOCODE_FAKE_AGENTS", directory);
+  try {
+    writeFileSync(candidate, script + "echo 'unrelated utility'\n", { mode: 0o755 });
+    await expect(resolveProvider("antigravity")).rejects.toThrow("Antigravity CLI (agy) not found.");
+    writeFileSync(candidate, script + "echo 'Start the Agent Client Protocol stdio server'\n");
+    expect(await resolveProvider("antigravity")).toBe(candidate);
+    expect(existsSync(sentinel)).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it.each(["cursor", "pi", "fx"] as const)(
   "does not execute an unrelated ambiguous %s binary while resolving providers",
   async (provider) => {

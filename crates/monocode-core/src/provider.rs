@@ -208,6 +208,13 @@ pub fn resolve_auto(kind: Kind) -> Option<PathBuf> {
             .collect();
         candidates.extend(paths);
     }
+    if kind == Kind::Antigravity {
+        let legacy: Vec<_> = candidates
+            .iter()
+            .map(|path| path.with_file_name("agy_acp_server.par"))
+            .collect();
+        candidates.splice(0..0, legacy);
+    }
     candidates.into_iter().find_map(|p| {
         #[cfg(windows)]
         for ext in ["exe", "cmd", "bat", "com"] {
@@ -1890,6 +1897,26 @@ mod tests {
             model: None,
             settings: Default::default(),
         })
+    }
+    #[test]
+    fn antigravity_launches_the_cli_with_acp_and_keeps_legacy_args() {
+        let mut request = protocol(Kind::Antigravity).request;
+        request.binary = "/fake/agy".into();
+        let mut command = Command::new(&request.binary);
+        acp::configure(&mut command, &request).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            vec![std::ffi::OsStr::new("acp")],
+        );
+        request.binary = "/fake/agy_acp_server.par".into();
+        let mut command = Command::new(&request.binary);
+        acp::configure(&mut command, &request).unwrap();
+        let args: Vec<_> = command.get_args().collect();
+        if cfg!(target_os = "linux") {
+            assert_eq!(args, vec![std::ffi::OsStr::new("--uid=")]);
+        } else {
+            assert!(args.is_empty());
+        }
     }
     #[test]
     fn codex_file_changes_retain_every_edited_path() {

@@ -7,7 +7,7 @@ import { EventEmitter } from "node:events";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -144,10 +144,11 @@ export class HostChildBackend implements ChildBackend {
       const provider = command.slice("harness_resolve_".length);
       if (!isRemoteProvider(provider))
         throw new Error(`Unsupported provider: ${provider}`);
+      const path = await this.resolve(provider);
       return {
-        path: await this.resolve(provider),
+        path,
         ...(provider === "antigravity"
-          ? { args: process.platform === "linux" ? ["--uid="] : [] }
+          ? { args: basename(path) === "agy" ? ["acp"] : process.platform === "linux" ? ["--uid="] : [] }
           : {}),
       } as T;
     }

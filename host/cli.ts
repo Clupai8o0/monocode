@@ -307,12 +307,15 @@ Connect another computer using an SSH forward to the loopback port.`);
       return;
     }
     const available: RemoteProvider[] = [];
+    const unavailableProviders: Partial<Record<RemoteProvider, string>> = {};
     for (const provider of REMOTE_PROVIDERS) {
       try {
         await backend.resolve(provider);
         available.push(provider);
       } catch (error) {
-        console.debug(`[monocode] ${provider} unavailable during discovery: ${error instanceof Error ? error.message : String(error)}`);
+        const reason = error instanceof Error ? error.message : String(error);
+        unavailableProviders[provider] = reason;
+        console.debug(`[monocode] ${provider} unavailable during discovery: ${reason}`);
       }
       if (stopRequested) {
         await stop();
@@ -361,7 +364,7 @@ Connect another computer using an SSH forward to the loopback port.`);
           response.writeHead(400).end();
         }
       });
-    }, { prewarmModels: true });
+    }, { prewarmModels: true, unavailableProviders });
     const listeningServer = server;
     await new Promise<void>((resolve, reject) => {
       listeningServer.once("error", reject);

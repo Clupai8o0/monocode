@@ -274,7 +274,7 @@ if (promptFlag === undefined && (args.includes("--help") || args.includes("-h"))
     writeLine("Cursor fake CLI — Usage: cursor-agent acp");
   } else {
     writeLine(
-      "Antigravity fake CLI — Usage: agy acp | agy models | agy -p /quota --output-format json",
+      "Antigravity fake CLI — Agent Client Protocol: agy acp | agy models | agy -p /quota --output-format json",
     );
   }
   process.exit(0);
@@ -310,6 +310,9 @@ if (
 }
 
 // ACP JSON-RPC mode over stdio.
+if (flavor === "agy" && positionals[0] !== "acp") {
+  fatal(new Error("Antigravity requires a subcommand. Use `agy acp` for ACP stdio."));
+}
 const launchModel = argValue(args, "--model") ?? argValue(args, "-m");
 const launchEffort =
   argValue(args, "--reasoning-effort") ?? argValue(args, "--effort") ?? "high";

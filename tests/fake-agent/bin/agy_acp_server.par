@@ -1,4 +1,0 @@
-#!/bin/sh
-# Named like Antigravity's ACP server so the app accepts it (smoke runs).
-# The `agy` CLI beside it answers /quota and `models`.
-FAKE_ACP_FLAVOR="${FAKE_ACP_FLAVOR:-agy}" exec "$(dirname "$0")/../fake-acp.mjs" "$@"

@@ -94,7 +94,7 @@ async function launchAcp(
   const box = await makeSandbox();
   const home = options.home ?? box.home;
   const defaultArgs =
-    flavor === "grok" ? grokSpawnArgs({ model: "" }) : [];
+    flavor === "grok" ? grokSpawnArgs({ model: "" }) : ["acp"];
   const child = spawn(
     binaryFor(flavor),
     options.args ?? defaultArgs,
@@ -176,6 +176,19 @@ async function launchAcp(
 }
 
 describe("fake ACP CLI subcommands", () => {
+  it("advertises Agent Client Protocol in agy help", async () => {
+    const res = await runCli(BIN_AGY, ["--help"]);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("Agent Client Protocol");
+    expect(res.stdout).toContain("agy acp");
+  });
+  it.each([{ args: [] }, { args: ["--uid="] }, { args: ["unknown", "acp"] }])("requires acp as the first positional ($args)", async ({ args }) => {
+    const res = await runCli(BIN_AGY, args);
+    expect(res.status).toBe(1);
+    expect(res.stdout).toBe("");
+    expect(res.stderr).toContain("agy acp");
+  });
+
   it.each<Flavor>(["agy", "grok"])(
     "prints fake-%s version and records FAKE_AGENT_LOG",
     async (flavor) => {

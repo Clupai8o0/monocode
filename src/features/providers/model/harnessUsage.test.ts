@@ -359,6 +359,8 @@ describe("slot 11c: agy CLI path", () => {
     const { agyCliPath } = await import("./harnessUsage");
     expect(agyCliPath("/Users/x/.local/bin/agy_acp_server.par")).toBe("/Users/x/.local/bin/agy");
     expect(agyCliPath("agy_acp_server.par")).toBe("agy");
+    expect(agyCliPath("/Users/x/.local/bin/agy")).toBe("/Users/x/.local/bin/agy");
+    expect(agyCliPath("agy")).toBe("agy");
   });
 });
 
