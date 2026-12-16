@@ -2,7 +2,7 @@ import type { AgentModel } from "./models";
 import type { HarnessId } from "./session";
 
 const STORAGE_KEY = "monocode.modelCatalog.v1";
-const MAX_MODELS = 600;
+export const MAX_MODELS = 600;
 export const CATALOG_MAX_AGE_MS = 24 * 3600_000;
 type CachedCatalogs = Partial<
   Record<HarnessId, { at: number; models: AgentModel[] }>

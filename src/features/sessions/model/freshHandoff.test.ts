@@ -6,6 +6,7 @@ import {
   dismissHandoffOffer,
   freshHandoffIntent,
   handoffOffer,
+  handoffStillValid,
   markHandedOff,
   DEFAULT_CONTEXT_MARK,
   HANDOFF_OFFER_AGAIN_TOKENS,
@@ -118,8 +119,29 @@ describe("handoffOffer", () => {
   });
 });
 
+it("cancels an explicit switch if a turn starts while policy loads", () => {
+  const initial = make();
+  const offer = { reason: "switch", to: "Cursor" } as const;
+  expect(handoffStillValid(initial, initial, offer)).toBe(true);
+  expect(handoffStillValid(initial, { ...initial, busy: true }, offer)).toBe(false);
+  expect(handoffStillValid(initial, { ...initial, worktreeRemoved: true }, offer)).toBe(false);
+});
+
 describe("buildFreshHandoffBrief", () => {
   const recap = "The parser is done; the formatter still needs tests written.";
+
+  it("keeps an orchestration proposal behind approval, including follow-ups", () => {
+    const session = make({
+      usageLimit: {},
+      blocks: [{ ...user, intent: "orchestrate" }],
+      queuedMessages: [{ id: "q", text: "add tests", attachments: [] }],
+    });
+    expect(freshHandoffIntent(session)).toBe("orchestrate");
+    const brief = buildFreshHandoffBrief({ session, offer: { reason: "limit" } });
+    expect(brief).toContain("approve the assignment");
+    expect(brief).toContain("proposal:\n1. add tests");
+    expect(brief).not.toContain("Do them in order");
+  });
 
   it("keeps Plan mode through a limit until the user approves Build", () => {
     const session = make({

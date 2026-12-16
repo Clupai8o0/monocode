@@ -18,6 +18,12 @@ const byKey: OperatorPolicy = {
 const byFolder: OperatorPolicy = { ...EMPTY_OPERATOR_POLICY, clientFolders: ["/private/tmp"] };
 
 describe("operatorProjectClient", () => {
+  it("applies either side's client restriction to a linked workspace", async () => {
+    expect(await operatorProjectClient(byFolder, "/personal", canonical, "/tmp/tree")).toBe(true);
+    expect(await operatorProjectClient(byFolder, "/tmp/root", canonical, "/other")).toBe(true);
+    expect(await operatorProjectClient(byFolder, "/personal", canonical, "/other")).toBe(false);
+  });
+
   it("expands host Operator rules through aliases without overriding a real-path rule", () => {
     const policy = { ...EMPTY_OPERATOR_POLICY, projects: {
       "/tmp/off": { operator: false },

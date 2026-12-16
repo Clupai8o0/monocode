@@ -1,9 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { verificationTail } from "../../../shared/lib/redactSecrets";
 import type { VerifyOutcome } from "../../orchestration/model/orchestrationVerify";
 import {
   operatorProject,
   operatorReach,
+  operatorWorkspaceClient,
   parseOperatorPolicy,
   withCanonicalPaths,
   type OperatorPolicy,
@@ -32,7 +34,7 @@ export async function runVerify(
   try {
     const result = await pending;
     signal.throwIfAborted();
-    return result;
+    return { ...result, output: verificationTail(result.output) };
   } finally {
     signal.removeEventListener("abort", cancel);
   }
@@ -91,20 +93,22 @@ export function loadOperatorPolicy(
 }
 
 /** Recheck a deferred launch or delivery against both spellings of each path. */
-export async function loadProjectAccess(cwd: string, from = cwd) {
+export async function loadProjectAccess(cwd: string, from = cwd, checkout?: string) {
   const canonical = (path: string) =>
     invoke<string>("operator_path_canonical", { path });
-  const [policy, real, source] = await Promise.all([
+  const [policy, real, source, worktree] = await Promise.all([
     loadOperatorPolicy({ fresh: true }).then((policy) =>
       withCanonicalPaths(policy, canonical),
     ),
     canonical(cwd),
     from === cwd ? undefined : canonical(from),
+    checkout && checkout !== cwd ? canonical(checkout) : undefined,
   ]);
   const given = operatorProject(policy, cwd);
   const resolved = operatorProject(policy, real);
   return {
-    client: given.client || resolved.client,
+    client: operatorWorkspaceClient(policy, cwd, checkout) ||
+      operatorWorkspaceClient(policy, real, worktree),
     operator: given.operator && resolved.operator,
     denial:
       operatorReach(policy, from, cwd) ??

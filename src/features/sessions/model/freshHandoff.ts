@@ -80,10 +80,18 @@ export function handoffOffer(
   return { reason: "long", contextUsed: used };
 }
 
-/** Only an explicit Build turn can move a planning request into implementation. */
-export function freshHandoffIntent(session: Session): "plan" | undefined {
-  return resumeIntentFor(session) === "plan" ? "plan" : undefined;
+/** Recheck the source after awaiting policy, including explicit switches. */
+export function handoffStillValid(initial: Session, current: Session, offer: HandoffOffer): boolean {
+  if (current.cwd !== initial.cwd || current.worktreeCwd !== initial.worktreeCwd ||
+      current.worktreeRemoved || current.harness !== initial.harness) return false;
+  // A switch already busy at entry can be the user's "Start anyway" choice.
+  return offer.reason === "switch"
+    ? !current.busy || !!initial.busy
+    : handoffOffer(current, handoffContextMark())?.reason === offer.reason;
 }
+
+/** Preserve the approval step for both plans and orchestration proposals. */
+export const freshHandoffIntent = resumeIntentFor;
 
 /** Saving a draft can seed the title from its text or attachment names. */
 export function freshHandoffTitle(session: Session): string {
@@ -130,7 +138,7 @@ export function buildFreshHandoffBrief(input: {
   followUps?: readonly QueuedMessage[];
 }): string {
   const { session, offer } = input;
-  const planning = freshHandoffIntent(session) === "plan";
+  const intent = freshHandoffIntent(session);
   const why =
     offer.reason === "limit"
       ? "hit its usage limit"
@@ -151,9 +159,11 @@ export function buildFreshHandoffBrief(input: {
   const sections = [
     `You are continuing work from another session ("${freshHandoffTitle(session)}"), which ${why}. ` +
       "This is a fresh session: the old thread is not loaded. " +
-      (planning
-        ? "Continue planning only. Wait for the user to approve Build before implementing."
-        : "Pick up where it left off and do not redo finished work."),
+      (intent === "orchestrate"
+        ? "Prepare the proposal only. Wait for the user to approve the assignment before implementing."
+        : intent === "plan"
+          ? "Continue planning only. Wait for the user to approve Build before implementing."
+          : "Pick up where it left off and do not redo finished work."),
     `Working copy: ${where}. Run \`git status\` and ` +
       "`git log --oneline -5` first to see what is already done.",
   ];
@@ -165,9 +175,11 @@ export function buildFreshHandoffBrief(input: {
     );
     sections.push(
       "The user had queued these follow-ups in the old session. " +
-        (planning
-          ? "Account for them in the plan:\n"
-          : "Do them in order once you have picked up:\n") +
+        (intent === "orchestrate"
+          ? "Account for them in the proposal:\n"
+          : intent === "plan"
+            ? "Account for them in the plan:\n"
+            : "Do them in order once you have picked up:\n") +
         lines.join("\n"),
     );
   }

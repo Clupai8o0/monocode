@@ -3,7 +3,7 @@ import type { OrchestrationRun, OrchestrationTask } from "./orchestrationState";
 import { pickReviewer, reviewPrompt, type Reviewer } from "./orchestrationReview";
 import { modelFamily, pickForRole, skippedText } from "./modelRoles";
 import type { HarnessId } from "../../sessions/model/session";
-import { redactSecrets } from "../../../shared/lib/redactSecrets";
+import { redactSecrets, verificationTail } from "../../../shared/lib/redactSecrets";
 
 /** Reviewers must not change files: Claude and Codex take the plan intent; the others refuse every tool permission. */
 const READ_ONLY_REVIEWERS: ReadonlySet<HarnessId> = new Set<HarnessId>(["claude", "codex", "cursor", "grok", "devin"]);
@@ -34,7 +34,7 @@ export async function checkCompletedTask(
         const verified = await host.runVerify(run, task, rawCommand, signal);
         signal.throwIfAborted();
         const passed = verified.exitCode === 0 && !verified.timedOut;
-        results.verify = { command, passed, exitCode: verified.exitCode, output: redactSecrets(verified.output).slice(-8000), ms: verified.ms, at: Date.now() };
+        results.verify = { command, passed, exitCode: verified.exitCode, output: verificationTail(verified.output), ms: verified.ms, at: Date.now() };
         if (!passed) {
           const reason = verified.timedOut
             ? "timed out after 10 min"
@@ -51,7 +51,7 @@ export async function checkCompletedTask(
       }
     } catch (error) {
       signal.throwIfAborted();
-      const output = redactSecrets(messageOf(error)).slice(-8000);
+      const output = verificationTail(messageOf(error));
       results.verify = { command, passed: false, exitCode: null, output, ms: 0, at: Date.now() };
       return { outcome: { ...outcome, status: "failed", error: `Verify failed: ${command || "policy"}: ${output}` }, results };
     }

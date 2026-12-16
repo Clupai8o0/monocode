@@ -826,21 +826,23 @@ export function Composer({
               !fileDropStateRef.current.attachmentsSupported
             ) {
               incoming.forEach(revokeAttachment);
-              return;
+              return false;
             }
             if (incoming.length === 0) {
               setPasteError(
                 "Nothing to attach from that drop — the file may have been moved, renamed, or deleted.",
               );
-              return;
+              return false;
             }
             fileDropStateRef.current.addAttachments(incoming);
+            return true;
           })
           .catch((reason: unknown) => {
-            if (pasteGenerationRef.current !== generation) return;
+            if (pasteGenerationRef.current !== generation) return false;
             setPasteError(
               reason instanceof Error ? reason.message : String(reason),
             );
+            return false;
           }),
       );
     },

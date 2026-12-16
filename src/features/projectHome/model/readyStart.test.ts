@@ -5,6 +5,8 @@ import { setProjectFullAccess, setProjectProviderHidden } from "../../sessions/m
 import { checkedReadyLaunch } from "./readyStart";
 import type { ReadyItem } from "./types";
 
+const trees = vi.hoisted(() => vi.fn());
+vi.mock("../../source-control/model/worktrees", () => ({ listWorktrees: trees }));
 const policy = vi.hoisted(() => ({ projects: {} as Record<string, object> }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (name: string, args?: { path: string }) =>
@@ -27,6 +29,27 @@ const item: ReadyItem = {
 beforeEach(() => {
   policy.projects = {};
   localStorage.clear();
+  trees.mockReset();
+});
+
+it("checks both the client status and current repository of a parked checkout", async () => {
+  const linked = { ...item, launch: { ...item.launch, worktreeCwd: "/tree" } };
+  const main = { path: "/project", isMain: true };
+  const checkout = { path: "/tree", isMain: false };
+  trees.mockResolvedValue({ worktrees: [main, checkout] });
+  policy.projects = { "/tree": { client: true } };
+  await expect(checkedReadyLaunch(linked, "/link")).rejects.toThrow(/Client projects/);
+  policy.projects = {};
+  await expect(checkedReadyLaunch(linked, "/link")).resolves.toMatchObject({ worktreeCwd: "/tree" });
+  for (const worktrees of [[main], [main, { ...checkout, missing: true }], [main, { ...checkout, prunable: true }]]) {
+    trees.mockResolvedValue({ worktrees });
+    await expect(checkedReadyLaunch(linked, "/link")).rejects.toThrow(/worktree/i);
+  }
+  // The original repository may still have a stale registration at a reused path.
+  trees.mockImplementation(async (cwd: string) => ({
+    worktrees: cwd === "/link" ? [main, checkout] : [{ path: "/tree", isMain: true }],
+  }));
+  await expect(checkedReadyLaunch(linked, "/link")).rejects.toThrow(/worktree/i);
 });
 
 it("rejects a parked Cursor launch after the real project becomes client-only", async () => {

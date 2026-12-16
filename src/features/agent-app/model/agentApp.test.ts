@@ -2443,6 +2443,17 @@ describe("slot 6b: sessions a session starts", () => {
     expect(launch.sessionPatch?.startedBy).toBeUndefined();
   });
 
+  it("blocks Cursor on a linked client checkout of a personal project", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("cursor");
+    host.policy = async () => ({ version: 1, clientFolders: ["/client"], projects: {} });
+    host.canonical = async (path) => path === featureWorktree.path ? "/client/tree" : path;
+    await expect(handleAgentApp(source, "linked", "sessions.start",
+      { prompt: "x", harness: "cursor", worktreeCwd: featureWorktree.path }, host,
+    )).rejects.toThrow("client project");
+    expect(host.start).not.toHaveBeenCalled();
+  });
+
   it("starts only Claude or Codex in a client project", async () => {
     const { source, host } = fixture();
     availableHarnesses.add("cursor");

@@ -257,26 +257,34 @@ pub fn command_at(path: &Path, project: &str) -> Result<(std::path::PathBuf, Str
     Ok((root.into(), command.to_string()))
 }
 
+// The window redacts before applying the 8,000-character result limit.
+// Keep bounded context, dropping a clipped line whose credential prefix
+// may have fallen out of the buffer.
 #[derive(Default)]
-struct OutputTail(VecDeque<u8>);
+struct OutputTail {
+    bytes: VecDeque<u8>,
+    clipped: bool,
+}
 
 impl OutputTail {
     fn append(&mut self, bytes: &[u8]) {
-        self.0.extend(bytes);
-        let remove = self.0.len().saturating_sub(32_004);
-        self.0.drain(..remove);
+        self.bytes.extend(bytes);
+        let remove = self.bytes.len().saturating_sub(65_536);
+        self.clipped |= remove > 0;
+        self.bytes.drain(..remove);
     }
 
-    fn text(self) -> String {
-        let bytes: Vec<_> = self.0.into_iter().collect();
-        String::from_utf8_lossy(&bytes)
-            .chars()
-            .rev()
-            .take(8000)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect()
+    fn text(mut self) -> String {
+        let bytes = self.bytes.make_contiguous();
+        let start = if self.clipped {
+            bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |i| i + 1)
+        } else {
+            0
+        };
+        String::from_utf8_lossy(&bytes[start..]).into_owned()
     }
 }
 
@@ -544,15 +552,26 @@ mod tests {
     }
 
     #[test]
-    fn output_cap_keeps_the_unicode_tail() {
+    fn output_cap_keeps_complete_unicode_lines_for_redaction() {
         let mut tail = OutputTail::default();
-        for chunk in format!("{}TAIL", "🙂".repeat(9000)).as_bytes().chunks(17) {
+        let text = format!("{}\nTOKEN={}\nTAIL", "🙂".repeat(18_000), "🙂".repeat(8_000));
+        for chunk in text.as_bytes().chunks(17) {
             tail.append(chunk);
         }
         let output = tail.text();
-        assert_eq!(output.chars().count(), 8000);
+        assert!(output.starts_with("TOKEN="));
+        assert_eq!(output.chars().count(), 8011);
         assert!(output.ends_with("TAIL"));
         assert!(!output.contains('�'));
+    }
+
+    #[test]
+    fn output_cap_drops_an_oversized_partial_assignment() {
+        let mut tail = OutputTail::default();
+        tail.append(b"TOKEN=");
+        tail.append(&vec![b'x'; 70_000]);
+        tail.append(b"\ndone");
+        assert_eq!(tail.text(), "done");
     }
 
     #[cfg(unix)]

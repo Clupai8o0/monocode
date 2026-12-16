@@ -12,7 +12,7 @@ import {
   looksLikeProject,
   normalizeProjectPath,
 } from "../../projects/model/recents";
-import { catalogFresh } from "../../sessions/model/catalogCache";
+import { catalogFresh, MAX_MODELS } from "../../sessions/model/catalogCache";
 import {
   applyHarnessModels,
   defaultSessionChoice,
@@ -299,13 +299,14 @@ export function initialQuickChoice(): QuickChoice {
 
 /** Keep the requested provider/model intact while its live catalog loads. */
 export function resolveQuickModel(choice: QuickChoice): AgentModel | null {
+  const models = modelsFor(choice.harness);
   if (
-    !modelsFor(choice.harness).some(
+    !models.some(
       (model) => model.id === choice.model || model.nativeId === choice.model,
     ) &&
-    // A stale overlay may be the first 600 rows of a longer catalog.
+    // Only the saved prefix is stale. A larger list came from full discovery.
     (!hasLiveCatalog(choice.harness) ||
-      (choice.model && !catalogFresh(choice.harness)))
+      (choice.model && models.length <= MAX_MODELS && !catalogFresh(choice.harness)))
   )
     return null;
   const resolved = resolveModel(choice.harness, choice.model);

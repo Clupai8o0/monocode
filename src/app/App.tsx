@@ -53,6 +53,7 @@ import {
 } from "../features/agent-app/model/agentApp";
 import {
   operatorProject,
+  operatorWorkspaceClient,
   operatorVerifyCommand,
   operatorReach,
   withCanonicalPaths,
@@ -499,6 +500,7 @@ import {
   freshHandoffTitle,
   handoffContextMark,
   handoffOffer,
+  handoffStillValid,
   markHandedOff,
   earlierLinks,
   type HandoffOffer,
@@ -644,7 +646,6 @@ import { createSessionRemover } from "../features/sessions/model/sessionRemoval"
 import { shouldGenerateSessionTitle } from "../features/sessions/model/sessionTitle";
 import {
   DEFAULT_PROVIDER_ACCOUNT_ID,
-  providerAccountExists,
   sameProviderAccountId,
   providerAccountLabel,
   supportsAccountProfiles,
@@ -9205,7 +9206,7 @@ function Workspace({
           }
           const operatorClient =
             !!operatorPolicyRef.current &&
-            operatorProject(operatorPolicyRef.current, current.cwd).client;
+            operatorWorkspaceClient(operatorPolicyRef.current, current.cwd, current.worktreeCwd);
           if (operatorCommand.matched || handAgent) {
             const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
             appContext.push(
@@ -9264,7 +9265,7 @@ function Workspace({
               ? windowRolePicker(
                   rolePolicy,
                   proposalDraft.cwd,
-                  await windowProjectClient(rolePolicy, proposalDraft.cwd),
+                  await windowProjectClient(rolePolicy, proposalDraft.cwd, proposalDraft.checkoutCwd),
                 )
               : () => ({ error: "Could not read the operator policy; pick a model for this task" });
             completedProposal = await completeOrRepairOrchestrationProposal(
@@ -10244,6 +10245,7 @@ function Workspace({
       if (
         existing &&
         (existing.cwd !== launch.cwd ||
+          (launch.worktreeCwd && existing.worktreeCwd !== launch.worktreeCwd) ||
           existing.harness !== launch.harness ||
           existing.runtimeMode !== launch.runtimeMode)
       )
@@ -11011,7 +11013,9 @@ function Workspace({
       }
       onUsageLimitDismiss(sessionId);
       try {
-        if (await submitSession(sessionId, CONTINUE_PROMPT)) return true;
+        if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
+          intent: freshHandoffIntent(session),
+        })) return true;
       } catch { /* The submission path reports its desktop error. */ }
       // A rejected continuation previously cleared the limit entirely. Keep
       // that one-attempt scheduler behavior, but retain a manual retry notice.
@@ -11073,7 +11077,7 @@ function Workspace({
         from: session.harness,
         // No policy loaded yet: assume a client project (Claude and Codex
         // only) rather than risk sending client work elsewhere.
-        client: client ?? (!policy || operatorProject(policy, session.cwd).client),
+        client: client ?? (!policy || operatorWorkspaceClient(policy, session.cwd, session.worktreeCwd)),
         installed: isHarnessAvailable,
         hidden: (harness) =>
           isProviderHidden(session.cwd, harness) ||
@@ -11207,6 +11211,7 @@ function Workspace({
           ? { reason: "switch", to: HARNESS_TITLE[target.harness] }
           : handoffOffer(initial, handoffContextMark());
       if (!initial || !offer || handoffStarting.current.has(sessionId)) return;
+      const originalTurn = turnGen.current.get(sessionId);
       handoffStarting.current.add(sessionId);
       setHandoffPreparingId(sessionId);
       // Set once the hold is taken; every way out releases it.
@@ -11220,10 +11225,11 @@ function Workspace({
         const id = crypto.randomUUID();
         holdQueue(sessionId, "handoff", id);
         releaseHold = () => releaseQueue(sessionId, "handoff", id);
-        if (elsewhere && !CLIENT_HARNESSES.includes(elsewhere)) {
-          const access = await loadProjectAccess(initial.cwd);
-          if (target) {
-            if (access.client || isProviderHidden(initial.worktreeCwd || initial.cwd, elsewhere))
+        const destination = elsewhere ?? initial.harness;
+        if (!CLIENT_HARNESSES.includes(destination)) {
+          const access = await loadProjectAccess(initial.cwd, undefined, initial.worktreeCwd);
+          if (target || !elsewhere) {
+            if (access.client || isProviderHidden(initial.worktreeCwd || initial.cwd, destination))
               return;
           } else {
             elsewhere = freshHandoffElsewhere(initial, offer, access.client);
@@ -11233,10 +11239,8 @@ function Workspace({
         const current = sessionsRef.current.find((s) => s.id === sessionId);
         if (
           !current ||
-          current.cwd !== initial.cwd ||
-          current.worktreeCwd !== initial.worktreeCwd ||
-          current.harness !== initial.harness ||
-          (!target && handoffOffer(current, handoffContextMark())?.reason !== offer.reason)
+          turnGen.current.get(sessionId) !== originalTurn ||
+          !handoffStillValid(initial, current, offer)
         ) return;
         const harness = elsewhere ?? current.harness;
         const pick = elsewhere
@@ -11471,11 +11475,17 @@ function Workspace({
         !session?.usageLimit ||
         session.busy ||
         !supportsProviderAccounts(session.harness) ||
-        !providerAccountExists(session.harness, accountId) ||
         sameProviderAccountId(session.providerAccountId, accountId) ||
         usageLimitSwitching.current.has(sessionId)
       )
         return;
+      // Check before copying the native transcript, even if resume would refuse it.
+      const accountError = accountStartError(session.harness, accountId, session.cwd);
+      if (accountError) {
+        enqueueHarnessEvent(sessionId, { type: "status", text: accountError });
+        flushHarnessEvents();
+        return;
+      }
       // Moving the chat restarts its process, which would end its background
       // jobs. Never do that silently: the user stops them first or waits.
       const jobs = session.jobs?.length ?? 0;
@@ -12631,13 +12641,12 @@ function Workspace({
   }, [onStop]);
 
   // A picked harness must still be allowed when the work actually moves.
-  // Hidden providers by the working copy (as the picker reads them), client
-  // walls by the project root.
+  // Check client restrictions on both the project and its working copy.
   const continueAllowed = (s: Session, harness: HarnessId) =>
     !isProviderHidden(s.worktreeCwd || s.cwd, harness) &&
     (CLIENT_HARNESSES.includes(harness) ||
       (!!operatorPolicyRef.current &&
-        !operatorProject(operatorPolicyRef.current, s.cwd).client));
+        !operatorWorkspaceClient(operatorPolicyRef.current, s.cwd, s.worktreeCwd)));
   // Hold the queue of a chat whose continuation is waiting, so its
   // follow-ups (also ones added later) move with the brief. Taken once per
   // continuation; a user pause beside it stays the user's.
@@ -12691,12 +12700,12 @@ function Workspace({
           });
           flushHarnessEvents();
         },
-        start: () => {
+        start: (startAnyway) => {
           const target = pendingContinue.current.get(sessionId);
           if (!target) return;
           pendingContinue.current.delete(sessionId);
           const now = sessionsRef.current.find((item) => item.id === sessionId);
-          if (now && continueAllowed(now, target.harness)) {
+          if (now && (!now.busy || startAnyway) && continueAllowed(now, target.harness)) {
             void onFreshHandoff(sessionId, false, {
               harness: target.harness,
               model: target.model,
@@ -12725,13 +12734,12 @@ function Workspace({
       registerContinueHost({
         // No policy loaded yet: treat it as a client project, as at a limit.
         client: (project, sessionId) => {
-          const root =
-            sessionsRef.current.find((item) => item.id === sessionId)?.cwd ??
-            project;
+          const session = sessionsRef.current.find((item) => item.id === sessionId);
+          const root = session?.cwd ?? project;
           return (
             !!root &&
             (!operatorPolicyRef.current ||
-              operatorProject(operatorPolicyRef.current, root).client)
+              operatorWorkspaceClient(operatorPolicyRef.current, root, session?.worktreeCwd))
           );
         },
         outText: (harness, project) => {
@@ -13287,7 +13295,7 @@ function Workspace({
         const policy = await loadOperatorPolicy({ fresh: true });
         const cwd = orchestrationProjectCwd(run);
         await loadRoleCatalogs(policy, cwd).catch(() => undefined);
-        return windowModelRoles(policy, cwd, await windowProjectClient(policy, cwd));
+        return windowModelRoles(policy, cwd, await windowProjectClient(policy, cwd, orchestrationCheckoutCwd(run)));
       },
       // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
       verifyCommand: async (run) =>

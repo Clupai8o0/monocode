@@ -2,6 +2,8 @@ import {
   LEGACY_AGENTS_KEY,
   LEGACY_PROFILES_KEY,
   legacyMonoRoster,
+  PROJECT_AGENTS_KEY,
+  PROJECT_AGENT_PROFILES_KEY,
   ROSTER_KEY,
 } from "../../monos/model/mono";
 import { isRebuildStorageKey } from "./rebuildKeys";
@@ -170,6 +172,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function mergeSelections(old: unknown, current: unknown): unknown {
+  if (current === undefined) return old;
   return isRecord(old) && isRecord(current) ? { ...old, ...current } : current;
 }
 
@@ -179,7 +182,7 @@ function mergeObjectCurrentWins(
   mergeEntry?: (old: unknown, current: unknown) => unknown,
 ): string {
   const oldParsed = tryParse(oldRaw);
-  const curParsed = curRaw === undefined ? undefined : tryParse(curRaw);
+  const curParsed = curRaw === undefined ? (mergeEntry ? {} : undefined) : tryParse(curRaw);
   if (!isRecord(oldParsed) || !isRecord(curParsed)) {
     return curRaw ?? oldRaw;
   }
@@ -188,10 +191,10 @@ function mergeObjectCurrentWins(
     curParsed,
   );
   for (const [key, value] of Object.entries(oldParsed)) {
-    if (!(key in out)) {
+    if (mergeEntry) {
+      out[key] = mergeEntry(value, out[key]);
+    } else if (!(key in out)) {
       out[key] = value;
-    } else if (mergeEntry) {
-      out[key] = mergeEntry(value, curParsed[key]);
     }
   }
   return JSON.stringify(out);
@@ -271,6 +274,8 @@ function convertLegacyMonos(
   parked: Record<string, string>,
 ): Record<string, string> {
   if (
+    old[PROJECT_AGENTS_KEY] === undefined &&
+    old[PROJECT_AGENT_PROFILES_KEY] === undefined &&
     old[LEGACY_AGENTS_KEY] === undefined &&
     old[LEGACY_PROFILES_KEY] === undefined
   ) {
@@ -297,11 +302,15 @@ function convertLegacyMonos(
     if (usable.length !== entries.length) parked[key] = old[key];
     return Object.fromEntries(usable);
   }
-  const agents = legacyMap(
-    LEGACY_AGENTS_KEY,
-    (value) => typeof value === "string" && !!value.trim(),
-  );
-  const profiles = legacyMap(LEGACY_PROFILES_KEY, isRecord);
+  const validSession = (value: unknown) => typeof value === "string" && !!value.trim();
+  const agents = {
+    ...legacyMap(PROJECT_AGENTS_KEY, validSession),
+    ...legacyMap(LEGACY_AGENTS_KEY, validSession),
+  };
+  const profiles = {
+    ...legacyMap(PROJECT_AGENT_PROFILES_KEY, isRecord),
+    ...legacyMap(LEGACY_PROFILES_KEY, isRecord),
+  };
   if (!Array.isArray(source) || !Array.isArray(here)) return next;
 
   function appearance(key: string): Record<string, string> {
@@ -433,8 +442,8 @@ function oldRailOrder(raw: string | undefined): string[] {
   return [...new Set(parsed.filter((x): x is string => typeof x === "string"))];
 }
 
-function foldersById(folders: unknown): Map<string, unknown> {
-  const byId = new Map<string, unknown>();
+function foldersById(folders: unknown): Map<string, Record<string, unknown>> {
+  const byId = new Map<string, Record<string, unknown>>();
   if (!Array.isArray(folders)) return byId;
   for (const folder of folders) {
     if (isRecord(folder) && typeof folder.id === "string" && folder.id) {
@@ -449,7 +458,17 @@ function mergeFolders(old: unknown, current: unknown): unknown[] {
   for (const [id, folder] of foldersById(old)) {
     if (!merged.has(id)) merged.set(id, folder);
   }
-  return [...merged.values()];
+  // Current folders come first, so reimport cannot move a session back.
+  const seen = new Set<string>();
+  return [...merged.values()].flatMap((folder) => {
+    if (!Array.isArray(folder.sessionIds)) return [folder];
+    const sessionIds = folder.sessionIds.filter((id) => {
+      if (typeof id !== "string" || !id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+    return sessionIds.length ? [{ ...folder, sessionIds }] : [];
+  });
 }
 
 function sessionFolderKeys(raw: string | undefined): string[] {
@@ -487,6 +506,7 @@ function applyMergeWrite(
   counts: LocalStorageMapResult["counts"],
 ): void {
   const curRaw = current[key];
+  const merged = mergeKeyValue(key, oldRaw, curRaw);
   if (key === "monocode.recentProjects") {
     const old = oldProjectPaths(oldRaw);
     const have = new Set(oldProjectPaths(curRaw));
@@ -503,7 +523,7 @@ function applyMergeWrite(
     const old = sessionFolderKeys(oldRaw);
     const have = new Set(sessionFolderKeys(curRaw));
     counts.sessionFolders += old.length;
-    counts.sessionFoldersNew += old.filter((k) => !have.has(k)).length;
+    counts.sessionFoldersNew += sessionFolderKeys(merged).filter((k) => !have.has(k)).length;
   }
   if (key === ROSTER_KEY) {
     const old = monoIds(oldRaw);
@@ -515,7 +535,6 @@ function applyMergeWrite(
     counts.accounts += countAccounts(oldRaw);
   }
 
-  const merged = mergeKeyValue(key, oldRaw, current[key]);
   const currentVal = current[key];
   if (currentVal !== undefined && merged === currentVal) {
     counts.existing += 1;

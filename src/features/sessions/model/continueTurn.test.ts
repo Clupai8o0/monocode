@@ -37,6 +37,7 @@ describe("continueAfterTurn", () => {
     release();
     await run;
     expect(order).toEqual(["idle", "start"]);
+    expect(start).toHaveBeenCalledWith(false);
   });
 
   it("offers a choice on timeout and does not start unless chosen", async () => {
@@ -61,6 +62,7 @@ describe("continueAfterTurn", () => {
       confirmStartAnyway: () => Promise.resolve(true),
     });
     expect(start).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledWith(true);
   });
 
   it("does not start when the stop itself fails", async () => {

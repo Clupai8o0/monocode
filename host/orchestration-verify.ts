@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { verificationTail } from "../src/shared/lib/redactSecrets";
 import type { VerifyOutcome } from "../src/features/orchestration/model/orchestrationVerify";
 
 export function withoutControlEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -23,7 +24,16 @@ export function runVerifyCommand(
     });
     let output = "";
     let timedOut = false;
-    const append = (chunk: string) => { output = (output + chunk).slice(-8000); };
+    // Keep whole lines for redaction. A partial first line may have lost
+    // the assignment name that identifies its value as a credential.
+    let clipped = false;
+    const append = (chunk: string) => {
+      output += chunk;
+      if (output.length > 65_536) {
+        clipped = true;
+        output = output.slice(-65_536);
+      }
+    };
     child.stdout.setEncoding("utf8").on("data", append);
     child.stderr.setEncoding("utf8").on("data", append);
     const kill = () => {
@@ -57,8 +67,12 @@ export function runVerifyCommand(
     });
     child.on("close", (exitCode) => {
       cleanup();
+      if (clipped) {
+        const newline = output.indexOf("\n");
+        output = newline < 0 ? "" : output.slice(newline + 1);
+      }
       if (signal.aborted) reject(signal.reason ?? new Error("Verify cancelled"));
-      else resolve({ exitCode, output, timedOut, ms: Date.now() - started });
+      else resolve({ exitCode, output: verificationTail(output), timedOut, ms: Date.now() - started });
     });
   });
 }

@@ -34,7 +34,7 @@ export async function continueAfterTurn(deps: {
   /** Resolves when the old agent has really stopped writing. */
   idle: () => Promise<unknown>;
   timeoutMs: number;
-  start: () => void;
+  start: (startAnyway: boolean) => void;
   /** The old agent did not confirm in time: true starts the new one anyway. */
   confirmStartAnyway: () => Promise<boolean>;
   onStopFailed?: (error: unknown) => void;
@@ -59,7 +59,7 @@ export async function continueAfterTurn(deps: {
     return;
   }
   if (result === "idle") {
-    deps.start();
+    deps.start(false);
     return;
   }
   const anyway = await deps.confirmStartAnyway();
@@ -69,5 +69,5 @@ export async function continueAfterTurn(deps: {
     deps.onStopFailed?.(late.error);
     return;
   }
-  if (anyway) deps.start();
+  if (anyway) deps.start(true);
 }

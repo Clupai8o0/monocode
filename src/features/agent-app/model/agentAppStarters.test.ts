@@ -6,6 +6,7 @@ import {
   listMonos,
   MONO_COLORS,
   monoForSession,
+  removeMonoProject,
   saveMonoSessionId,
 } from "../../monos/model/mono";
 import {
@@ -585,6 +586,24 @@ describe("monos.all and monos.make", () => {
   });
 
   const daily = { name: "Daily", instructions: "Review", schedule: { kind: "daily" } };
+
+  it.each([false, true])("keeps a concurrent project removal when habit setup fails (projects supplied: %s)", async (explicit) => {
+    rememberProject(APP);
+    rememberProject(SITE);
+    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const { host } = monoHost();
+    const { mono } = await handleAgentApp(chat, "create", "monos.make", {
+      name: "Reader", projects: [APP],
+    }, host) as { mono: { id: string } };
+    vi.mocked(host.habits!.update).mockImplementationOnce(async () => {
+      removeMonoProject(mono.id, APP);
+      throw new Error("disk full");
+    });
+    await expect(handleAgentApp(chat, "edit", "monos.make", {
+      id: mono.id, habit: daily, ...(explicit ? { projects: [APP, SITE] } : {}),
+    }, host)).rejects.toThrow("disk full");
+    expect(findMono(mono.id)?.projects).toEqual([]);
+  });
 
   it("restores standing instructions when the habit save fails", async () => {
     const chat = chatOf(ensureStarterMono(MONO_MAKER)!);

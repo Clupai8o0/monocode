@@ -8,8 +8,9 @@ const SECRETS: RegExp[] = [
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g,
   /\bauthorization["']?\s*[:=][^\r\n]*/gi,
   /\bbearer[ \t]+\S+/gi,
-  /\b(?:\w+_)?(?:password|passwd|secret|token|api[_-]?key|accessToken|refreshToken)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi,
+  /\b(?:\w+_)?(?:password|passwd|secret|token|api[_-]?key|accessToken|refreshToken|secret[_-]?access[_-]?key|(?:database|db)[_-]?(?:url|uri|dsn))["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi,
   /--(?:password|passwd|secret|token|api[_-]?key|access-token)\s+(?:"[^"\r\n]*"|'[^'\r\n]*'|\S+)/gi,
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb)(?:\+[\w-]+)?:\/\/[^\s"']+/gi,
 ];
 
 /** Anything that looks like a credential, replaced before it reaches disk. */
@@ -19,4 +20,9 @@ export function redactSecrets(text: string): string {
       out.replace(pattern, (match) => `«redacted ${match.length} chars»`),
     text,
   );
+}
+
+/** Both verification runners retain context until credentials have been masked. */
+export function verificationTail(output: string): string {
+  return redactSecrets(output).slice(-8000);
 }

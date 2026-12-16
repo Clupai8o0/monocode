@@ -62,9 +62,11 @@ export const HANDED_KEY = "monocode:mono-handed";
 export const LEGACY_AGENTS_KEY = "monocode:monos";
 export const LEGACY_PROFILES_KEY = "monocode:mono-profiles";
 /** And from before Monos had their name. */
+export const PROJECT_AGENTS_KEY = "monocode:project-agents";
+export const PROJECT_AGENT_PROFILES_KEY = "monocode:project-agent-profiles";
 const LEGACY_KEYS: [string, string][] = [
-  ["monocode:project-agents", LEGACY_AGENTS_KEY],
-  ["monocode:project-agent-profiles", LEGACY_PROFILES_KEY],
+  [PROJECT_AGENTS_KEY, LEGACY_AGENTS_KEY],
+  [PROJECT_AGENT_PROFILES_KEY, LEGACY_PROFILES_KEY],
   ["monocode:project-agent-handed", HANDED_KEY],
 ];
 

@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { runVerifyCommand } from "./orchestration-verify";
 
 describe("engine verify runner", () => {
+  it("redacts assignments before taking the saved tail, including across writes", async () => {
+    const result = await runVerifyCommand(process.cwd(),
+      "printf 'TOKEN='; printf 'fixture-boundary\\n%07983d' 0",
+      process.env, new AbortController().signal);
+    expect(result.exitCode).toBe(0);
+    expect(result.output.includes("fixture-boundary")).toBe(false);
+    expect(result.output.endsWith("000")).toBe(true);
+    expect(result.output.length).toBeLessThanOrEqual(8000);
+  });
+
   it("merges output, keeps its tail and removes app/control credentials", async () => {
     const result = await runVerifyCommand(process.cwd(), `printf '%s' "$KEEP:$MONOCODE_APP_TOKEN:$MONOCODE_CONTROL_OTHER"; printf err >&2`, {
       ...process.env, KEEP: "kept", MONOCODE_APP_TOKEN: "secret", MONOCODE_CONTROL_OTHER: "secret",
