@@ -56,7 +56,7 @@ describe("ProjectHomeDialog", () => {
   it("renders plan phases with status chips", () => {
     mockedPlan.mockReturnValue({
       status: "ready",
-      path: "docs/plan.md",
+      path: "/p/docs/plan.md",
       plan: {
         title: "Roadmap",
         hasStatusColumn: true,
@@ -81,7 +81,9 @@ describe("ProjectHomeDialog", () => {
     expect(phase.textContent).toContain("Phase one");
     expect(phase.textContent).toContain("In progress");
     expect(phase.textContent).toContain("Tests green");
-    expect(document.body.textContent).toContain("docs/plan.md");
+    const pathLine = document.querySelector("[data-project-home] p[title]");
+    expect(pathLine?.getAttribute("title")).toBe("/p/docs/plan.md");
+    expect(pathLine?.textContent).toBe("docs/plan.md");
   });
 
   it("calls onOpenModels from the footer", () => {

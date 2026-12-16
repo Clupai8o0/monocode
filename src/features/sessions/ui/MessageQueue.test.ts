@@ -1,9 +1,48 @@
 // @vitest-environment happy-dom
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { monoSessionCompletionMessage } from "../../monos/model/monoSessionCompletion";
 import { MessageQueue } from "./MessageQueue";
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.unstubAllGlobals();
+});
+
+it("expands and collapses queued message text on click", () => {
+  const long = "line one\nline two\nline three";
+  act(() => {
+    root.render(
+      createElement(MessageQueue, {
+        messages: [{ id: "m1", text: long, attachments: [] }],
+        onEdit: vi.fn(),
+        onDelete: vi.fn(),
+      }),
+    );
+  });
+  const btn =
+    container.querySelector<HTMLButtonElement>(
+      "[data-message-queue-card] button.text-left",
+    )!;
+  expect(btn.className).toContain("truncate");
+  act(() => btn.click());
+  expect(btn.className).toContain("whitespace-pre-wrap");
+  act(() => btn.click());
+  expect(btn.className).toContain("truncate");
+});
 
 it("labels a pending completion and offers removal without editing or steering it", () => {
   const message = monoSessionCompletionMessage({

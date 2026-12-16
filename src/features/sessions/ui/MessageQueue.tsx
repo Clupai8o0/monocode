@@ -15,6 +15,24 @@ import type { MessageQueueStatus, QueuedMessage } from "../model/session";
 import { useHoldReason } from "../runtime/RuntimeNotice";
 import type { HoldReason } from "../runtime/runtimeTypes";
 
+function QueuedMessageText({ label }: { label: string }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <button
+      type="button"
+      title={label}
+      onClick={() => setExpanded((value) => !value)}
+      className={`block w-full text-left text-content/75 ${
+        expanded
+          ? "max-h-40 overflow-y-auto whitespace-pre-wrap break-words"
+          : "truncate"
+      }`}
+    >
+      {label}
+    </button>
+  );
+}
+
 const HOLD_TEXT: Record<HoldReason, string> = {
   stopped: "Queue paused because you interrupted",
   failed: "Queue paused after the last turn failed",
@@ -178,9 +196,7 @@ export function MessageQueue({
               ) : (
                 <>
                   <div className="min-w-0 flex-1 py-1">
-                    <div className="truncate text-content/75" title={label}>
-                      {label}
-                    </div>
+                    <QueuedMessageText label={label} />
                     {message.error ? (
                       <p role="alert" className="text-red-400">
                         {message.error}
