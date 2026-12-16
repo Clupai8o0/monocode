@@ -30,6 +30,7 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronUp,
+  FolderOpen,
   RotateCcw,
 } from "../../../shared/ui/icons";
 import { formatInteger } from "../../../shared/lib/numbers";
@@ -47,6 +48,8 @@ import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { isLightScheme } from "../../settings/model/appearance";
 import { loadAutosave, loadFormatOnSave } from "../../settings/model/settings";
 import { formatText } from "../../../shared/lib/format";
+import { report } from "../../../platform/errors/report";
+import { IS_MAC, IS_WIN } from "../../../platform/tauri/platform";
 import {
   basename,
   gitDiffFiles,
@@ -56,6 +59,8 @@ import {
   isMissingFileError,
   notifyGitChanged,
   readTextFileVersioned,
+  REMOTE_PATH_PREFIX,
+  revealPath,
   subscribeGitChanged,
   writeTextFileChecked,
   type GitFileDiffKind,
@@ -116,6 +121,12 @@ import { FilePreviewSearch } from "./FilePreviewSearch";
 type EditorNavigationRequest = EditorNavigation & { token: number };
 
 export const FILE_EDITOR_AUTOSAVE_DELAY_MS = 1_000;
+
+const REVEAL_LABEL = IS_MAC
+  ? "Show in Finder"
+  : IS_WIN
+    ? "Show in File Explorer"
+    : "Open Containing Folder";
 
 const editorScheme = new Compartment();
 const editorGitConfig = new Compartment();
@@ -593,6 +604,8 @@ export function FileEditor({
   }
 
   if (loadState.status === "error") {
+    const tooLarge = loadState.message.startsWith("File is too large to edit");
+    const ActionIcon = tooLarge ? FolderOpen : RotateCcw;
     return (
       <div className="grid h-full place-items-center p-6">
         <div className="max-w-md text-center">
@@ -603,14 +616,24 @@ export function FileEditor({
           <p className="mt-1 text-[12px] leading-5 text-content/50">
             {loadState.message}
           </p>
-          <button
-            type="button"
-            onClick={() => setReloadKey((value) => value + 1)}
-            className="mx-auto mt-4 flex h-7 items-center gap-1.5 rounded-md bg-content/10 px-2.5 text-[12px] text-content hover:bg-content/15"
-          >
-            <RotateCcw className="size-3" strokeWidth={1.75} />
-            Retry
-          </button>
+          {tooLarge && path.startsWith(REMOTE_PATH_PREFIX) ? null : (
+            <button
+              type="button"
+              onClick={() => {
+                if (tooLarge) {
+                  void revealPath(path).catch((error) =>
+                    report(error, "FileEditor.revealPath"),
+                  );
+                } else {
+                  setReloadKey((value) => value + 1);
+                }
+              }}
+              className="mx-auto mt-4 flex h-7 items-center gap-1.5 rounded-md bg-content/10 px-2.5 text-[12px] text-content hover:bg-content/15"
+            >
+              <ActionIcon className="size-3" strokeWidth={1.75} />
+              {tooLarge ? REVEAL_LABEL : "Retry"}
+            </button>
+          )}
         </div>
       </div>
     );

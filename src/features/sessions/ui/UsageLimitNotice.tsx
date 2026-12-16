@@ -3,7 +3,7 @@ import { Clock, Gauge, Play, X } from "../../../shared/ui/icons";
 import type { UsageLimit } from "../model/session";
 import { formatUsageLimitReset, usageLimitWaiting } from "../model/usageLimit";
 import { powerTimer } from "../../power/model/powerTimers";
-import { HandOffButton } from "./HandoffOfferBar";
+import { HandOffButton, HandOffHint } from "./HandoffOfferBar";
 
 const BUTTON =
   "flex h-6 shrink-0 items-center gap-1.5 rounded-md px-1.5 hover:bg-content/10 hover:text-content";
@@ -56,7 +56,7 @@ export function UsageLimitNotice({
         className={
           variant === "mono"
             ? "flex items-center gap-2"
-            : "relative z-0 flex h-8 items-center gap-2 rounded-t-[10px] border border-b-0 border-amber-400/25 bg-amber-400/10 px-2 text-[12px]"
+            : `relative z-0 flex items-center gap-x-2 rounded-t-[10px] border border-b-0 border-amber-400/25 bg-amber-400/10 px-2 text-[12px] ${onHandOff ? "flex-wrap py-1" : "h-8"}`
         }
       >
         <Gauge className="size-3.5 shrink-0 text-amber-400" />
@@ -102,6 +102,7 @@ export function UsageLimitNotice({
             <X className="size-3.5" />
           </button>
         ) : null}
+        {variant === "composer" && onHandOff ? <HandOffHint /> : null}
       </div>
       {variant === "mono" ? (
         <div className="pl-5.5">
@@ -133,6 +134,7 @@ export function UsageLimitNotice({
               onResumeAtReset={onResumeAtReset}
             />
           </div>
+          {onHandOff ? <HandOffHint /> : null}
         </div>
       ) : null}
     </div>

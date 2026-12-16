@@ -44,6 +44,26 @@ it("expands and collapses queued message text on click", () => {
   expect(btn.className).toContain("truncate");
 });
 
+it("sends the selected message during the current turn", () => {
+  const onSteer = vi.fn();
+  act(() =>
+    root.render(
+      createElement(MessageQueue, {
+        messages: [{ id: "m1", text: "Also check this", attachments: [] }],
+        onSteer,
+      }),
+    ),
+  );
+  const label = "Send during the current turn instead of waiting";
+  const button = container.querySelector<HTMLButtonElement>(
+    `button[aria-label="${label}"]`,
+  )!;
+  expect(button?.textContent?.trim()).toBe("Send now");
+  expect(button.title).toBe(label);
+  act(() => button.click());
+  expect(onSteer).toHaveBeenCalledWith("m1");
+});
+
 it("labels a pending completion and offers removal without editing or steering it", () => {
   const message = monoSessionCompletionMessage({
     sessionId: "worker",
@@ -67,7 +87,7 @@ it("labels a pending completion and offers removal without editing or steering i
   expect(container.textContent).not.toContain(
     "MonoCode completion notification",
   );
-  expect(container.textContent).not.toContain("Steer");
+  expect(container.textContent).not.toContain("Send now");
   expect(
     container.querySelector<HTMLButtonElement>(
       '[aria-label="Edit queued message"]',

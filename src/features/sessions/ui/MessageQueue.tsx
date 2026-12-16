@@ -206,12 +206,14 @@ export function MessageQueue({
                   {onSteer && !message.monoSessionCompletion ? (
                     <button
                       type="button"
+                      title="Send during the current turn instead of waiting"
+                      aria-label="Send during the current turn instead of waiting"
                       disabled={sending}
                       onClick={() => onSteer?.(message.id)}
                       className="flex h-6 shrink-0 items-center gap-1.5 rounded-md px-2 text-content/50 transition-colors hover:bg-content/8 hover:text-content/90 disabled:opacity-40"
                     >
                       <CornerDownRight className="size-3.5" />
-                      Steer
+                      Send now
                     </button>
                   ) : null}
                   {onMove && index > 0 ? (
