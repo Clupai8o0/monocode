@@ -86,7 +86,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let disposed = false;
   let disposal: Promise<void> | undefined;
   // The last stop fallback's kill, for `stopped()`.
-  let killing: Promise<void> = Promise.resolve();
+  let killing: { promise: Promise<void>; failed: boolean } | undefined;
   // Called once no steer is waiting for its answer.
   let steerWaiters: (() => void)[] = [];
   function steersSettled(): Promise<void> {
@@ -338,6 +338,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         : failure
           ? "failed"
           : "completed";
+    // A later clean turn supersedes a failed confirmation, never a pending kill.
+    if (status === "completed" && killing?.failed) killing = undefined;
     change(
       {
         phase: failure ? "failed" : "idle",
@@ -730,10 +732,12 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
               reject(error);
             }
           });
-          kill.catch((error: unknown) =>
-            logError(turn, `stop kill failed: ${detail(error)}`),
-          );
-          killing = kill;
+          const confirmation = { promise: kill, failed: false };
+          killing = confirmation;
+          kill.catch((error: unknown) => {
+            confirmation.failed = true;
+            logError(turn, `stop kill failed: ${detail(error)}`);
+          });
           settle(
             turn,
             { status: "interrupted" },
@@ -908,7 +912,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     unsent: () => persisted(state).queue,
     // A steer still waiting for its answer can come back as a queued row:
     // the old agent is only done once it has.
-    stopped: () => killing.then(steersSettled),
+    stopped: () => (killing?.promise ?? Promise.resolve()).then(steersSettled),
     subscribe(listener) {
       if (!disposed) listeners.add(listener);
       return () => {

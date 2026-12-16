@@ -2516,7 +2516,7 @@ const TranscriptBlock = memo(function TranscriptBlock({
     if (block.handback) {
       return (
         <div className={`${embedded ? "" : "px-4"} py-2`}>
-          <HandbackCard meta={block.handback} />
+          <HandbackCard meta={block.handback} cwd={cwd} />
         </div>
       );
     }

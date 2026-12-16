@@ -1,4 +1,5 @@
 import type { HandbackCheck, HandbackMeta } from "../model/sessionHandback";
+import { parseRemotePath } from "../../connections/model/remoteProjects";
 
 const CHECK_BADGE: Record<
   HandbackCheck,
@@ -12,20 +13,18 @@ const CHECK_BADGE: Record<
   },
 };
 
-export function HandbackCard({ meta }: { meta: HandbackMeta }) {
+export function HandbackCard({ meta, cwd }: { meta: HandbackMeta; cwd?: string }) {
   const badge = CHECK_BADGE[meta.check];
+  const environmentId = cwd && parseRemotePath(cwd)?.environmentId;
+  const detail = { sessionId: meta.workerId, ...(environmentId ? { environmentId } : {}) };
   const openTab = () => {
     window.dispatchEvent(
-      new CustomEvent("monocode:open-session", {
-        detail: { sessionId: meta.workerId },
-      }),
+      new CustomEvent("monocode:open-session", { detail }),
     );
   };
   const reviewDiff = () => {
     window.dispatchEvent(
-      new CustomEvent("monocode:review-session-diff", {
-        detail: { sessionId: meta.workerId },
-      }),
+      new CustomEvent("monocode:review-session-diff", { detail }),
     );
   };
 

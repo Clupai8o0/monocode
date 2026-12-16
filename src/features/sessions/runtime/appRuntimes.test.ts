@@ -184,7 +184,7 @@ const BUSY = new Set(["starting", "running", "stopping"]);
 describe("runtimeIdle", () => {
   it("waits for the stopped child's exit even after the kill is acknowledged", async () => {
     vi.useFakeTimers();
-    let exit!: (payload: { sessionId: string; pid: number; code: null }) => void;
+    let exit!: (payload: { sessionId: string; pid: number; code: null; treeExited: boolean }) => void;
     configureChildBackend({
       invoke: async <T>() => 42 as T,
       listen: async <T>(name: string, handler: (event: { payload: T }) => void) => {
@@ -204,10 +204,10 @@ describe("runtimeIdle", () => {
       await runtimeIdle(runtime);
       const done = vi.fn();
       const stopped = runtime.stopped().then(done);
-      exit({ sessionId: session.id, pid: 41, code: null });
+      exit({ sessionId: session.id, pid: 41, code: null, treeExited: true });
       await vi.advanceTimersByTimeAsync(1000);
       expect(done).not.toHaveBeenCalled();
-      exit({ sessionId: session.id, pid: 42, code: null });
+      exit({ sessionId: session.id, pid: 42, code: null, treeExited: true });
       await stopped;
       expect(done).toHaveBeenCalledOnce();
     } finally {

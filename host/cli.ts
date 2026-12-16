@@ -57,7 +57,7 @@ const port = Number(option("port", "3774"));
 const cliPath = option("cli-path", "");
 const operatorPolicyPath = option("operator-policy", "");
 const statePath = join(directory, "running.json");
-type Running = { pid: number; port: number; secret: string };
+type Running = { pid: number; port: number; secret: string; enginePublicKey?: string };
 const readRunning = (): Running | undefined => {
   if (!existsSync(statePath)) return;
   return JSON.parse(readFileSync(statePath, "utf8")) as Running;

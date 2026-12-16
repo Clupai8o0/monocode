@@ -63,7 +63,7 @@ describe("HandbackCard", () => {
     expect(badge?.getAttribute("title")).toBe("vitest");
   });
 
-  it("dispatches open-session and review-session-diff events with the worker id", () => {
+  it.each(["/repo", "remote://machine/repo-worktrees/lead"])("dispatches both actions in the worker's environment from %s", (cwd) => {
     const meta: HandbackMeta = {
       workerId: "worker-99",
       title: "Fix parser edge case",
@@ -83,7 +83,7 @@ describe("HandbackCard", () => {
 
     try {
       act(() => {
-        root.render(<HandbackCard meta={meta} />);
+        root.render(<HandbackCard meta={meta} cwd={cwd} />);
       });
 
       const card = container.querySelector<HTMLElement>("[data-handback-card]")!;
@@ -99,8 +99,11 @@ describe("HandbackCard", () => {
       act(() => openButton.click());
       act(() => reviewButton.click());
 
-      expect(opened).toEqual([{ sessionId: "worker-99" }]);
-      expect(reviewed).toEqual([{ sessionId: "worker-99" }]);
+      const target = cwd === "/repo"
+        ? { sessionId: "worker-99" }
+        : { sessionId: "worker-99", environmentId: "machine" };
+      expect(opened).toEqual([target]);
+      expect(reviewed).toEqual([target]);
     } finally {
       window.removeEventListener("monocode:open-session", onOpen);
       window.removeEventListener("monocode:review-session-diff", onReview);

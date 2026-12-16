@@ -102,7 +102,7 @@ type LinePayload = { sessionId: string; line: string };
 // The desktop batches a frame's stdout lines and SSE events into one event;
 // the remote host still sends them one at a time.
 type LinesPayload = LinePayload | { sessionId: string; lines: string[] };
-type ExitPayload = { sessionId: string; code: number | null; pid?: number };
+type ExitPayload = { sessionId: string; code: number | null; pid?: number; treeExited?: boolean };
 type SsePayload =
   { sessionId: string; data: string } | { sessionId: string; events: string[] };
 type SseEndPayload = { sessionId: string; error?: string | null };
@@ -398,7 +398,7 @@ export function writeChild(sessionId: string, line: string): Promise<void> {
 }
 
 /** A stop unhooks the adapter before sending SIGTERM. A continuation must
- * still see the original child's exit, even if its session id is reused. */
+ * still confirm the original process group exited, even if its id is reused. */
 export async function stopAndWaitForChildExit(
   sessionId: string,
   stop: () => Promise<void>,
@@ -416,7 +416,9 @@ export async function stopAndWaitForChildExit(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const exited = new Promise<void>((resolve, reject) => {
     notify = (exit) => {
-      if (exit.sessionId === sessionId && exit.pid === pid) resolve();
+      if (exit.sessionId !== sessionId || exit.pid !== pid) return;
+      if (exit.treeExited === true) resolve();
+      else reject(new Error("Child exit was not confirmed"));
     };
     exitWaiters.add(notify);
     timer = setTimeout(

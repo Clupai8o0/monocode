@@ -11,7 +11,8 @@ import {
 import type { Block, Session } from "../../sessions/model/session";
 import type { AgentModel } from "../../sessions/model/models";
 import { rememberRemoteProject } from "../model/remoteProjects";
-import { preloadRemoteSession } from "./RemoteSession";
+import { loadRemoteWorker, preloadRemoteSession } from "./RemoteSession";
+import { remoteSessionState } from "../model/remoteSessionState";
 import { remoteSessionActions } from "../model/remoteSessionActions";
 import { rememberRemoteSession, remoteSessionFor } from "../model/connections";
 import "../model/remoteCommands";
@@ -242,6 +243,7 @@ beforeEach(() => {
       if (syncDelay) await syncDelay;
       return { kind: "snapshot", value: host };
     }
+    if (method === "projects.list") return [{ id: "worker-project", name: "other", cwd: "/other" }];
     if (method === "attachments.upload")
       return { offset: (params as { size: number }).size };
     if (method === "commands.dispatch") {
@@ -538,6 +540,19 @@ it("keeps an unopened remote conversation docked while its transcript loads", as
   await settle();
   expect(container.textContent).toContain("Earlier message");
   expect(container.querySelector("[data-session-composer]")).toBe(composer);
+});
+
+it("opens a handback in the worker's own remote project and checkout", async () => {
+  dispatch({
+    type: "create", commandId: "worker", projectId: "worker-project",
+    harness: "codex", model: gpt.id, runtimeMode: "supervised", worktreeCwd: "/other-wt",
+  });
+  const { project, snapshot } = await loadRemoteWorker("env", "host-session");
+  expect(project.key).toBe("remote://env/other");
+  expect(remoteSessionState({ ...shell(), cwd: project.key }, snapshot, project)).toMatchObject({
+    id: "shell", cwd: project.key, worktreeCwd: "remote://env/other-wt",
+  });
+  await expect(loadRemoteWorker("env", "missing")).rejects.toThrow();
 });
 
 it("shows a preloaded conversation's transcript on its first render", async () => {

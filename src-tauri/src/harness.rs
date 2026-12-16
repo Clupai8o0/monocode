@@ -51,6 +51,7 @@ struct HarnessExit {
     session_id: String,
     code: Option<i32>,
     pid: u32,
+    tree_exited: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -1092,8 +1093,10 @@ pub fn harness_spawn(
         if let Some(store) = wait_store {
             store.sync_auth();
         }
+        let mut stopped = false;
         if let Some(host) = wait_app.try_state::<HarnessHost>() {
-            if host.remove_if_pid(&wait_id, wait_pid).is_some() {
+            stopped = host.remove_if_pid(&wait_id, wait_pid).is_none();
+            if !stopped {
                 host.stop_sse(&wait_id);
             }
         }
@@ -1103,6 +1106,7 @@ pub fn harness_spawn(
                 session_id: wait_id,
                 code,
                 pid: wait_pid,
+                tree_exited: confirm_tree_exit(wait_pid, stopped),
             },
         );
     });
@@ -1675,6 +1679,23 @@ fn is_text_file_busy(error: &std::io::Error) -> bool {
 
 fn terminate(pid: u32) {
     terminate_after(pid, KILL_ESCALATE);
+}
+
+// A stop removes the child before signalling it. Its leader may exit while
+// descendants keep writing until the detached SIGKILL escalation runs.
+fn confirm_tree_exit(pid: u32, stopped: bool) -> bool {
+    #[cfg(unix)]
+    {
+        if stopped {
+            wait_until_dead(&[pid], Instant::now() + KILL_ESCALATE + Duration::from_secs(1));
+        }
+        !tree_alive(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, stopped);
+        true
+    }
 }
 
 fn terminate_after(pid: u32, escalate: Duration) {
@@ -3646,16 +3667,21 @@ mod tests {
 
     #[test]
     fn terminate_escalates_after_group_leader_exits() {
-        let mut child = spawn_group(
-            "trap 'exit 0' TERM; sh -c 'trap \"\" TERM; while true; do sleep 1; done' & wait",
-        );
+        let mut child = Command::new("sh")
+            .args(["-c", "sh -c 'trap \"\" TERM; echo ready; exec sleep 30' & wait"])
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let pid = child.id();
-        assert!(tree_alive(pid));
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut ready = String::new();
+        output.read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim(), "ready");
         terminate_after(pid, Duration::from_millis(150));
-        if !wait_dead(pid, &mut child) {
-            let _ = child.kill();
-            panic!("process group survived after its leader exited");
-        }
+        child.wait().unwrap();
+        assert!(confirm_tree_exit(pid, true));
+        assert!(!tree_alive(pid));
     }
 
     fn live_group(script: &str) -> (Arc<LiveChild>, std::process::Child) {

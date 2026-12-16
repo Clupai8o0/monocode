@@ -14,7 +14,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function setup(harness: "codex" | "claude" = "codex", orchestrate = false) {
+function setup(harness: "codex" | "claude" | "grok" = "codex", orchestrate = false) {
   const directory = mkdtempSync(join(tmpdir(), "monocode-engine-test-"));
   const store = new HostStore(join(directory, "host.db"));
   const project = store.addProject(directory, "Test");
@@ -37,7 +37,7 @@ function setup(harness: "codex" | "claude" = "codex", orchestrate = false) {
     answer: vi.fn(),
   };
   const policyPath = join(directory, "operator-policy.json");
-  const engine = new HostEngine(store, { codex: provider, claude: provider, grok: provider }, undefined, {
+  const engine = new HostEngine(store, { codex: provider, claude: provider, grok: provider, antigravity: provider }, undefined, {
     operatorPolicyPath: policyPath, cliPath: "/test/MonoCode",
   });
   const created = engine.command({
@@ -67,6 +67,25 @@ function setup(harness: "codex" | "claude" = "codex", orchestrate = false) {
 }
 
 describe("headless session ownership", () => {
+  it("blocks a client lead before sending its prompt to the provider or title helper", async () => {
+    const { engine, project, policyPath, provider, store, id } = setup("grok", true);
+    provider.generateTitle = vi.fn(async () => null);
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Coordinate" });
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(store.session(id).session.blocks.at(-1)?.text).toMatch(/not allowed in a client project/);
+    expect(provider.send).not.toHaveBeenCalled();
+    expect(provider.generateTitle).not.toHaveBeenCalled();
+    expect(engine.control.orchestrator.run(id)).toBeUndefined();
+  });
+
+  it("rechecks an active lead when its project becomes restricted", async () => {
+    const { engine, project, policyPath, id } = setup("grok", true);
+    await engine.control.beforeTurn(id, "Coordinate");
+    writeFileSync(policyPath, JSON.stringify({ clientFolders: [project.cwd] }));
+    await expect(engine.control.beforeTurn(id, "Continue")).rejects.toThrow(/not allowed in a client project/);
+  });
+
   it("excludes explicit Grok delegation from a client lead's installed providers", async () => {
     const { engine, project, policyPath, id } = setup("codex", true);
     writeFileSync(policyPath, JSON.stringify({ projects: { [project.cwd]: { client: true } } }));
@@ -132,8 +151,12 @@ describe("headless session ownership", () => {
     expect(store.session(id).session.blocks).toContainEqual(draft);
   });
 
-  it.each([false, true])("keeps launch metadata and reports the worker's result once (draft=%s)", async (draft) => {
-    const { engine, store, turns, id } = setup("claude");
+  it.each([
+    { draft: false, compact: false },
+    { draft: true, compact: false },
+    { draft: false, compact: true },
+  ])("keeps launch metadata and reports the worker's result once (draft=$draft, compact=$compact)", async ({ draft, compact }) => {
+    const { engine, store, turns, provider, id } = setup("claude");
     const brief = { goal: "Check output", check: "unit tests" };
     const call = {
       namespace: "app" as const, sessionId: id, action: "sessions.start", requestId: "start",
@@ -155,10 +178,40 @@ describe("headless session ownership", () => {
     expect(store.session(id).session.blocks).toMatchObject([{
       handback: { workerId: result.id, title: "Check output", check: "passed", checkName: "unit tests", outcome: "done" },
     }]);
+    if (compact) {
+      provider.compact = vi.fn(async () => {});
+      engine.command({ type: "compact", commandId: "compact", sessionId: id });
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      expect(provider.compact).toHaveBeenCalledOnce();
+    }
     engine.command({ type: "send", sessionId: id, commandId: "continue", text: "Continue" });
     await vi.waitFor(() => expect(turns).toHaveLength(2));
     expect(turns[1].input.text).toContain(result.id);
     turns[1].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    engine.command({ type: "send", sessionId: id, commandId: "next", text: "Next" });
+    await vi.waitFor(() => expect(turns).toHaveLength(3));
+    expect(turns[2].input.text).toBe("Next");
+    turns[2].finish();
+  });
+
+  it("deduplicates launch retries but rejects a changed title or lead role", async () => {
+    const { engine, id } = setup("claude");
+    const call = {
+      namespace: "app" as const, sessionId: id, action: "sessions.start", requestId: "launch",
+      input: { prompt: "Review", draft: true, title: "Check output", role: "lead" },
+    };
+    const first = await engine.control.handle(call);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 1_000);
+    try {
+      expect(await engine.control.handle(call)).toEqual(first);
+      for (const change of [{ title: "Other" }, { role: "worker" }]) {
+        await expect(engine.control.handle({ ...call, input: { ...call.input, ...change } }))
+          .rejects.toThrow("different payload");
+      }
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("keeps a busy lead's streamed response and the worker's handback", async () => {
@@ -183,7 +236,7 @@ describe("headless session ownership", () => {
     ]);
   });
 
-  it("withholds a handback if the worker project is walled off after launch", async () => {
+  it.each(["launch", "report"])("withholds a handback if the worker project is walled off after %s", async (stage) => {
     const { engine, store, turns, id, directory, policyPath } = setup("claude");
     const target = join(directory, "target");
     const alias = join(directory, "alias");
@@ -195,10 +248,16 @@ describe("headless session ownership", () => {
       input: { project: target, prompt: "Check output" },
     }) as { id: string };
     await vi.waitFor(() => expect(turns).toHaveLength(1));
-    writeFileSync(policyPath, JSON.stringify({ projects: { [alias]: { operator: false } } }));
+    const restrict = () => writeFileSync(policyPath, JSON.stringify({ projects: { [alias]: { operator: false } } }));
+    if (stage === "launch") restrict();
     turns[0].finish();
     await vi.waitFor(() => expect(store.session(worker.id).status).toBe("idle"));
-    expect(store.session(id).session.blocks).toHaveLength(0);
+    expect(store.session(id).session.blocks).toHaveLength(stage === "launch" ? 0 : 1);
+    if (stage === "report") restrict();
+    engine.command({ type: "send", sessionId: id, commandId: "continue", text: "Continue" });
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1].input.text).toBe("Continue");
+    turns[1].finish();
   });
 
   it.each(["send", "compact"] as const)("clears the old draft when a normal %s starts", async (type) => {
@@ -924,6 +983,25 @@ describe("headless session ownership", () => {
   });
 
   describe("follow-up queue while running", () => {
+    it.each([1, null])("fails an unexpected Antigravity exit (%s) and holds the queue", async (code) => {
+      const { engine, store, turns, project, id } = setup();
+      const { sessionId } = engine.command({
+        type: "create", commandId: "worker", projectId: project.id, harness: "antigravity",
+        model: "antigravity:test", runtimeMode: "supervised",
+      }, { sessionPatch: { startedBy: id } });
+      engine.command({ type: "send", commandId: "first", sessionId, text: "Work" });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      engine.command({ type: "send", commandId: "queued", sessionId, text: "Later" });
+      turns[0].input.onEvent({ type: "session.ended", code });
+      turns[0].finish();
+      await vi.waitFor(() => expect(store.session(id).session.blocks).toHaveLength(1));
+      expect(store.session(id).session.blocks[0].handback?.outcome).toBe("failed");
+      expect(store.session(sessionId).session).toMatchObject({
+        queueStatus: "paused", queuedMessages: [{ text: "Later" }],
+      });
+      expect(turns).toHaveLength(1);
+    });
+
     it("holds a fresh Claude limit even with a completed result, until a clean retry", async () => {
       const { engine, store, turns, id } = setup("claude");
       engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
