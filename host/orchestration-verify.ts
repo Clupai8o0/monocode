@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { secretMask, VERIFICATION_TAIL_LENGTH } from "../src/shared/lib/redactSecrets";
+import { secretMask, verificationTail } from "../src/shared/lib/redactSecrets";
 import type { VerifyOutcome } from "../src/features/orchestration/model/orchestrationVerify";
 
 export function withoutControlEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -10,22 +10,22 @@ type VerifyChunk = { order: number; text: string; mask: Uint8Array; skip: number
 
 function mergedTail(chunks: VerifyChunk[]): string {
   chunks.sort((a, b) => a.order - b.order);
-  // The merge can complete an assignment, or interrupt one with unrelated output.
-  // Union both views before replacing anything, keeping one placeholder per run.
-  const merged = secretMask(chunks.map((chunk) => chunk.text).join(""));
+  const output = chunks.map(({ text, skip }) => text.slice(skip)).join("");
+  // A dropped line can start a secret on the other pipe. Carry that mask
+  // and the individual pipe masks into the scan of the exact visible merge.
+  const beforeClip = chunks.some(({ skip }) => skip > 0)
+    ? secretMask(chunks.map(({ text }) => text).join(""))
+    : undefined;
+  const hidden = new Uint8Array(output.length);
   let offset = 0;
-  let safe = "";
-  let redacting = false;
+  let visible = 0;
   for (const { text, mask, skip } of chunks) {
     for (let i = skip; i < text.length; i++) {
-      const hidden = !!(mask[i] || merged[offset + i]);
-      if (!hidden) safe += text[i];
-      else if (!redacting) safe += "«redacted»";
-      redacting = hidden;
+      hidden[visible++] = mask[i] | (beforeClip?.[offset + i] ?? 0);
     }
     offset += text.length;
   }
-  return safe.slice(-VERIFICATION_TAIL_LENGTH);
+  return verificationTail(output, hidden);
 }
 
 /** Only this child's process group is ever signalled. */

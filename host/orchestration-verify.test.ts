@@ -72,6 +72,60 @@ describe("engine verify runner", () => {
     expect(output).toBe("«redacted»\nDone\n");
   });
 
+  it("redacts an assignment joined by dropping a clipped line", async () => {
+    const output = await fixtureOutput(
+      ["stderr", "x".repeat(65_536)],
+      ["stdout", "TOKEN="],
+      ["stderr", "\nfixture-value\n"],
+    );
+    expect(output).toBe("«redacted»\n");
+  });
+
+  it("scans the clipped merge before a pipe's mask can hide the assignment name", async () => {
+    const output = await fixtureOutput(
+      ["stderr", "x".repeat(65_536)],
+      ["stdout", "TOKEN="],
+      ["stderr", "\nfixture-value"],
+      ["stdout", "suffix\nDone\n"],
+    );
+    expect(output).toBe("«redacted»\nDone\n");
+  });
+
+  it("redacts an overlapping assignment starting inside another pipe's value", async () => {
+    const output = await fixtureOutput(
+      ["stdout", "TOKEN=abc"],
+      ["stderr", ";PASSWORD="],
+      ["stdout", " my-password\n"],
+    );
+    expect(output).toBe("«redacted»\n");
+  });
+
+  it("hides both values across seeded interleavings at every pair of split points", async () => {
+    const stdout = "TOKEN=secretvalue\n";
+    const stderr = "PASSWORD= pw123\n";
+    let seed = 0x51a7;
+    for (let i = 0; i <= stdout.length; i++) {
+      for (let j = 0; j <= stderr.length; j++) {
+        for (let trial = 0; trial < 4; trial++) {
+          const out = [stdout.slice(0, i), stdout.slice(i)];
+          const err = [stderr.slice(0, j), stderr.slice(j)];
+          const writes: ["stdout" | "stderr", string][] = [];
+          while (out.length || err.length) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            if (!err.length || (out.length && seed < 0x80000000)) {
+              writes.push(["stdout", out.shift()!]);
+            } else {
+              writes.push(["stderr", err.shift()!]);
+            }
+          }
+          const output = await fixtureOutput(...writes, ["stdout", "Done\n"]);
+          // Only placeholders and line breaks may survive before Done, even for split values.
+          expect(output, JSON.stringify(writes)).toMatch(/^«redacted»(?:«redacted»|\n)*Done\n$/);
+        }
+      }
+    }
+  });
+
   it("drops a clipped assignment without losing later output on either pipe", async () => {
     const output = await fixtureOutput(
       ["stdout", "TOKEN=" + "x".repeat(65_536)],

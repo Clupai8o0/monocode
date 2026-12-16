@@ -13,32 +13,77 @@ const SECRETS: RegExp[] = [
   /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb)(?:\+[\w-]+)?:\/\/[^\s"']+/gi,
 ];
 
-/** Mark matches in the original text, preserving offsets even when patterns overlap. */
-export function secretMask(text: string): Uint8Array {
-  const mask = new Uint8Array(text.length);
+/** Mark matches without changing offsets or erasing another view's matches. */
+export function secretMask(text: string, mask: Uint8Array = new Uint8Array(text.length)): Uint8Array {
+  if (mask.length !== text.length) {
+    return new Uint8Array(text.length).fill(1);
+  }
+  // Repeated prefixes can match the entire remaining suffix at every start.
+  // Bound that work relative to input size and hide the whole view on overflow.
+  let budget = 32 * text.length;
   for (const pattern of SECRETS) {
-    for (const match of text.matchAll(pattern)) {
-      mask.fill(1, match.index, match.index + match[0].length);
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(text))) {
+      budget -= match[0].length;
+      if (budget < 0) {
+        return mask.fill(1);
+      }
+      mask.fill(1, match.index, pattern.lastIndex);
+      // The next assignment can start inside this one's unquoted value.
+      pattern.lastIndex = match.index + 1;
     }
   }
   return mask;
 }
 
-/** Anything that looks like a credential, replaced before it reaches disk. */
-export function redactSecrets(
+const describeSecret = (length: number) => `«redacted ${length} chars»`;
+
+function collapseRuns(text: string, mask: Uint8Array, replace: (length: number) => string): string {
+  let from = 0;
+  let result = "";
+  for (let start = mask.indexOf(1); start !== -1; start = mask.indexOf(1, from)) {
+    result += text.slice(from, start);
+    from = mask.indexOf(0, start);
+    if (from === -1) {
+      from = text.length;
+    }
+    result += replace(from - start);
+  }
+  return result + text.slice(from);
+}
+
+function redactUntilStable(
   text: string,
-  mask: (length: number) => string = (length) => `«redacted ${length} chars»`,
+  replace: (length: number) => string,
+  limit = Infinity,
+  initialMask?: Uint8Array,
 ): string {
-  return SECRETS.reduce(
-    (out, pattern) =>
-      out.replace(pattern, (match) => mask(match.length)),
-    text,
-  );
+  for (let pass = 0; pass < 6; pass++) {
+    const mask = secretMask(text, pass === 0 ? initialMask : undefined);
+    const next = collapseRuns(text, mask, replace);
+    // Both collapsing a run and cutting the tail can create a new match.
+    if (next !== text) {
+      text = next;
+    } else if (text.length > limit) {
+      text = text.slice(-limit);
+    } else {
+      return text;
+    }
+  }
+  // Never return an unchecked intermediate result if the passes run out.
+  return "«redacted»";
+}
+
+/** Anything that looks like a credential, replaced before it reaches disk. */
+export function redactSecrets(text: string, mask = describeSecret): string {
+  return redactUntilStable(text, mask);
 }
 
 export const VERIFICATION_TAIL_LENGTH = 8000;
 
 /** Both verification runners retain context until credentials have been masked. */
-export function verificationTail(output: string): string {
-  return redactSecrets(output).slice(-VERIFICATION_TAIL_LENGTH);
+export function verificationTail(output: string, pipeMask?: Uint8Array): string {
+  const replace = pipeMask ? () => "«redacted»" : describeSecret;
+  return redactUntilStable(output, replace, VERIFICATION_TAIL_LENGTH, pipeMask);
 }
