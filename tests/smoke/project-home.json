@@ -63,6 +63,10 @@
       "timeout": 5000
     },
     {
+      "do": "click",
+      "selector": "[data-project-home] [data-plan-phase=\"1\"] button[aria-expanded]"
+    },
+    {
       "do": "waitFor",
       "in": "[data-project-home]",
       "text": "Check 1a",
@@ -71,6 +75,10 @@
     {
       "do": "snapshot",
       "name": "01-plan-phases"
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-home] [data-plan-phase=\"2\"] button[aria-expanded]"
     },
     {
       "do": "measure",

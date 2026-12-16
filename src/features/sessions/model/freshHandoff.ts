@@ -7,7 +7,8 @@
  * chat says where the work went. Pure: the app glue creates the session.
  */
 import { buildDeterministicHandoff } from "./handoff";
-import type { HandedOffLink, Session } from "./session";
+import type { HoldReason } from "../runtime/runtimeTypes";
+import type { HandedOffLink, QueuedMessage, Session } from "./session";
 
 /** Context level (tokens) at which a long thread offers Hand off. */
 export const DEFAULT_CONTEXT_MARK = 150_000;
@@ -31,8 +32,7 @@ export function handoffContextMark(): number {
 }
 
 export type HandoffOffer =
-  | { reason: "limit" }
-  | { reason: "long"; contextUsed: number };
+  { reason: "limit" } | { reason: "long"; contextUsed: number };
 
 /**
  * Should this chat offer "Hand off" now? Null when not.
@@ -90,13 +90,20 @@ export function handoffOffer(
  * left out when `session.branch` is missing ("Working copy: <workCwd>. Run ...").
  * <recap> = `agentRecap` trimmed when it is at least MIN_AGENT_RECAP characters,
  * otherwise `buildDeterministicHandoff(session)` trimmed. When the recap is empty
- * the whole <handoff> section is left out.
+ * the whole <handoff> section is left out. Queued follow-ups from
+ * `carriedFollowUps(session)` are added last as a numbered list.
  */
 export function buildFreshHandoffBrief(input: {
   session: Session;
   offer: HandoffOffer;
   /** A recap the old agent wrote, when it could be asked (not at a limit). */
   agentRecap?: string;
+  /**
+   * The follow-ups to carry, when the caller already worked them out (with
+   * the runtime's hold reason); the same list must later go to
+   * `markHandedOff`. Defaults to `carriedFollowUps(session)`.
+   */
+  followUps?: readonly QueuedMessage[];
 }): string {
   const { session, offer } = input;
   const why =
@@ -122,18 +129,78 @@ export function buildFreshHandoffBrief(input: {
       "`git log --oneline -5` first to see what is already done.",
   ];
   if (recap) sections.push(`<handoff>\n${recap}\n</handoff>`);
+  const followUps = input.followUps ?? carriedFollowUps(session);
+  if (followUps.length) {
+    const lines = followUps.map(
+      (row, index) => `${index + 1}. ${row.text.trim()}`,
+    );
+    sections.push(
+      "The user had queued these follow-ups in the old session. " +
+        "Do them in order once you have picked up:\n" +
+        lines.join("\n"),
+    );
+  }
   return sections.join("\n\n");
+}
+
+/**
+ * Follow-ups still queued in the old chat that move into the fresh session's
+ * brief. Left behind they would never send (the chat is at its limit) or
+ * would run twice. Nothing moves while the user has the queue paused (a hold
+ * the limit itself put on the queue does not count). These
+ * stay in the old chat: Mono notifications, a row being sent or edited, rows
+ * with attachments (a brief is text only), and plan or orchestrate requests
+ * (the brief would run them as plain instructions, skipping their approval),
+ * and slash commands, which only work typed on their own.
+ */
+export function carriedFollowUps(
+  session: Session,
+  holdReason?: HoldReason,
+): QueuedMessage[] {
+  // A limit holds the queue by itself; only a pause the user chose keeps it.
+  const userPaused =
+    session.queueStatus === "paused" &&
+    (holdReason ?? (session.usageLimit ? "failed" : "paused")) === "paused";
+  if (userPaused) return [];
+  return (session.queuedMessages ?? []).filter(
+    (row) =>
+      !row.monoSessionCompletion &&
+      (row.intent ?? "default") === "default" &&
+      row.id !== session.sendingQueuedMessageId &&
+      row.id !== session.editingQueuedMessageId &&
+      row.attachments.length === 0 &&
+      !row.noteCard &&
+      !row.handoffCard &&
+      row.text.trim().length > 0 &&
+      !row.text.trimStart().startsWith("/"),
+  );
 }
 
 /**
  * The old chat once its work has moved to `to`. Sets `handedOffTo`, clears
  * `usageLimit` (the limit is dealt with, so it stops needing the user), clears
  * `mergeTarget` (the fresh session now owns merging the shared working copy),
- * and clears `handoffDismissedAt`. Everything else is kept as is (the same
+ * clears `handoffDismissedAt`, and drops the queued follow-ups the brief
+ * carried (`carried`, the `carriedFollowUps` snapshot the brief was built
+ * from) when they are still unchanged. Everything else is kept as is (the same
  * object is not mutated).
  */
-export function markHandedOff(session: Session, to: HandedOffLink): Session {
+export function markHandedOff(
+  session: Session,
+  to: HandedOffLink,
+  carried: readonly QueuedMessage[] = [],
+): Session {
   const next: Session = { ...session, handedOffTo: to };
+  // Only rows the brief really carried, unchanged: a follow-up added or
+  // edited while the fresh session launched stays here.
+  const moved = new Map(carried.map((row) => [row.id, row.text]));
+  if (moved.size) {
+    const kept = (session.queuedMessages ?? []).filter(
+      (row) => moved.get(row.id) !== row.text,
+    );
+    if (kept.length) next.queuedMessages = kept;
+    else delete next.queuedMessages;
+  }
   delete next.usageLimit;
   delete next.mergeTarget;
   delete next.handoffDismissedAt;

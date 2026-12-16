@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFreshHandoffBrief,
+  carriedFollowUps,
   dismissHandoffOffer,
   handoffOffer,
   markHandedOff,
@@ -53,13 +54,18 @@ describe("handoffOffer", () => {
   });
 
   it.each([
-    ["handed off", { handedOffTo: { sessionId: "s", title: "t", reason: "long", at: 1 } }],
+    [
+      "handed off",
+      { handedOffTo: { sessionId: "s", title: "t", reason: "long", at: 1 } },
+    ],
     ["ephemeral", { ephemeral: true }],
     ["remote", { cwd: "remote://box/p" }],
     ["worktree removed", { worktreeRemoved: true }],
     ["busy", { busy: true }],
   ] as [string, Partial<Session>][])("skips a %s chat", (_name, extra) => {
-    expect(handoffOffer(long(200_000, { usageLimit: {}, ...extra }))).toBeNull();
+    expect(
+      handoffOffer(long(200_000, { usageLimit: {}, ...extra })),
+    ).toBeNull();
   });
 
   it("skips an inboxAsk chat", () => {
@@ -237,5 +243,149 @@ describe("dismissHandoffOffer", () => {
     expect(out.handoffDismissedAt).toBe(160_000);
     expect(s.handoffDismissedAt).toBeUndefined();
     expect(handoffOffer(out)).toBeNull();
+  });
+});
+
+describe("queued follow-ups move with the handoff", () => {
+  const row = (id: string, text: string, extra = {}) => ({
+    id,
+    text,
+    attachments: [],
+    ...extra,
+  });
+  const queued = (): Session =>
+    make({
+      title: "Old chat",
+      queuedMessages: [
+        row("a", "then add tests"),
+        row("b", "  "),
+        row("c", "update the docs", {
+          attachments: [{ id: "x" } as never],
+        }),
+        row("d", "mono note", { monoSessionCompletion: {} as never }),
+        row("e", "already sending"),
+        row("g", "and the changelog"),
+      ],
+      sendingQueuedMessageId: "e",
+    });
+  const link: HandedOffLink = {
+    sessionId: "new",
+    title: "Fresh",
+    reason: "limit",
+    at: 1,
+  };
+
+  it("lists the text-only rows in order at the end of the brief", () => {
+    const text = buildFreshHandoffBrief({
+      session: queued(),
+      offer: { reason: "limit" },
+    });
+    expect(
+      text.endsWith(
+        "The user had queued these follow-ups in the old session. " +
+          "Do them in order once you have picked up:\n" +
+          "1. then add tests\n" +
+          "2. and the changelog",
+      ),
+    ).toBe(true);
+  });
+
+  it("lists exactly the follow-ups the caller passes", () => {
+    const session = { ...queued(), queueStatus: "paused" as const };
+    const followUps = carriedFollowUps(session, "failed");
+    const text = buildFreshHandoffBrief({
+      session,
+      offer: { reason: "long", contextUsed: 9000 },
+      followUps,
+    });
+    expect(text).toContain("1. then add tests\n2. and the changelog");
+    expect(
+      buildFreshHandoffBrief({
+        session,
+        offer: { reason: "limit" },
+        followUps: [],
+      }),
+    ).not.toContain("queued these follow-ups");
+  });
+
+  it("adds nothing when the queue is empty", () => {
+    const text = buildFreshHandoffBrief({
+      session: make(),
+      offer: { reason: "limit" },
+    });
+    expect(text).not.toContain("queued these follow-ups");
+  });
+
+  it("drops only the carried rows from the old chat", () => {
+    const before = queued();
+    const out = markHandedOff(before, link, carriedFollowUps(before));
+    expect(out.queuedMessages?.map((r) => r.id)).toEqual(["b", "c", "d", "e"]);
+  });
+
+  it("keeps a row edited or added after the brief was built", () => {
+    const before = queued();
+    const carried = carriedFollowUps(before);
+    const later: Session = {
+      ...before,
+      queuedMessages: [
+        row("a", "then add tests AND lint"),
+        ...(before.queuedMessages ?? []).slice(1),
+        row("f", "one more thing"),
+      ],
+    };
+    const ids = markHandedOff(later, link, carried).queuedMessages?.map(
+      (r) => r.id,
+    );
+    expect(ids).toContain("a");
+    expect(ids).toContain("f");
+    expect(ids).not.toContain("g");
+  });
+
+  it("carries nothing while paused, and never the row being edited", () => {
+    expect(carriedFollowUps({ ...queued(), queueStatus: "paused" })).toEqual(
+      [],
+    );
+    expect(
+      carriedFollowUps({ ...queued(), editingQueuedMessageId: "a" }).map(
+        (r) => r.id,
+      ),
+    ).toEqual(["g"]);
+  });
+
+  it("leaves plan and orchestrate requests in the old chat", () => {
+    const session = make({
+      queuedMessages: [
+        row("p", "plan the auth fix", { intent: "plan" }),
+        row("o", "split this up", { intent: "orchestrate" }),
+        row("n", "then add tests"),
+      ],
+    });
+    expect(carriedFollowUps(session).map((r) => r.id)).toEqual(["n"]);
+  });
+
+  it("leaves slash commands in the old chat", () => {
+    const session = make({
+      queuedMessages: [row("s", " /operator check"), row("n", "then lint")],
+    });
+    expect(carriedFollowUps(session).map((r) => r.id)).toEqual(["n"]);
+  });
+
+  it("carries rows the limit held, but not a pause the user chose", () => {
+    const held = { ...queued(), queueStatus: "paused" as const };
+    expect(carriedFollowUps(held, "failed").map((r) => r.id)).toEqual([
+      "a",
+      "g",
+    ]);
+    expect(carriedFollowUps(held, "paused")).toEqual([]);
+    const limited = { ...held, usageLimit: { at: 1 } as never };
+    expect(carriedFollowUps(limited).map((r) => r.id)).toEqual(["a", "g"]);
+  });
+
+  it("clears the queue when everything moved, and keeps it without a snapshot", () => {
+    const before = make({ queuedMessages: [row("a", "go on")] });
+    expect(
+      markHandedOff(before, link, carriedFollowUps(before)).queuedMessages,
+    ).toBeUndefined();
+    expect(markHandedOff(before, link).queuedMessages).toHaveLength(1);
   });
 });

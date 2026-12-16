@@ -82,12 +82,47 @@ describe("ReadyList", () => {
     expect(checkboxes.every((box) => box.checked)).toBe(true);
 
     const startButton = [...list.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Start picked",
+      (btn) => btn.textContent === "Start 2 sessions",
     )!;
     await act(async () => {
       startButton.click();
     });
     expect(mockedStart).toHaveBeenCalledWith(items);
+  });
+
+  it("keeps picks after toggle when new items arrive and labels session count", async () => {
+    const first = [
+      item({ id: "r1", title: "First task" }),
+      item({ id: "r2", title: "Second task" }),
+    ];
+    act(() => {
+      root.render(<ReadyList items={first} />);
+    });
+    const list = () => container.querySelector("[data-ready-list]")!;
+    const checkbox = (id: string) =>
+      list().querySelector<HTMLInputElement>(
+        `[data-ready-item='${id}'] input[type=checkbox]`,
+      )!;
+
+    act(() => checkbox("r1").click());
+
+    const next = [
+      ...first,
+      item({ id: "r3", title: "Fresh suggestion" }),
+    ];
+    act(() => {
+      root.render(<ReadyList items={next} />);
+    });
+
+    expect(checkbox("r1").checked).toBe(false);
+    expect(checkbox("r2").checked).toBe(true);
+    expect(checkbox("r3").checked).toBe(false);
+    expect(list().textContent).toContain("New");
+
+    const startOne = [...list().querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Start 1 session",
+    )!;
+    expect(startOne).not.toBeNull();
   });
 
   it("marks started rows and clears them", () => {
@@ -152,7 +187,7 @@ describe("ReadyList", () => {
       root.render(<ReadyList items={[item({ id: "r1", title: "Fail me" })]} />);
     });
     const startButton = [...container.querySelectorAll("button")].find(
-      (btn) => btn.textContent === "Start picked",
+      (btn) => btn.textContent === "Start 1 session",
     )!;
     await act(async () => startButton.click());
     expect(container.textContent).toContain("Boom");

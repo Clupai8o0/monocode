@@ -4,8 +4,10 @@ import { ProjectHomeDialog } from "./ProjectHomeDialog";
 /** Slot 13: shows project home for whichever project asked for it. */
 export function ProjectHomeHost({
   onOpenModels,
+  onOpenSession,
 }: {
   onOpenModels?: (project: string) => void;
+  onOpenSession: (sessionId: string) => void;
 }) {
   const project = useOpenProjectHome();
   if (!project) return null;
@@ -16,6 +18,7 @@ export function ProjectHomeHost({
       project={project}
       name={name}
       onClose={closeProjectHome}
+      onOpenSession={onOpenSession}
       onOpenModels={
         onOpenModels
           ? () => {

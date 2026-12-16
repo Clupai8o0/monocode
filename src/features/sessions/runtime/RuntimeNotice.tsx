@@ -1,6 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { usageLimitFromError } from "../model/usageLimit";
 import { runtimeFor, runtimeNotice, subscribeRuntimeRegistry } from "./appRuntimes";
-import type { HoldReason, RuntimeSnapshot } from "./runtimeTypes";
+import type { HoldReason, RuntimeFailure, RuntimeSnapshot } from "./runtimeTypes";
 
 const noop = () => () => undefined;
 
@@ -28,14 +29,32 @@ export function useHoldReason(sessionId: string | undefined): HoldReason | undef
   return useSyncExternalStore(subscribe, read, read);
 }
 
+function isUsageLimitFailure(failure: RuntimeFailure | undefined): boolean {
+  if (!failure) return false;
+  if (failure.kind === "limit") return true;
+  return Boolean(
+    usageLimitFromError(failure.detail ?? "") ||
+      usageLimitFromError(failure.message),
+  );
+}
+
 /**
  * Plain-language line above the composer when the last turn failed, with
  * Retry. Reads the runtime directly.
  */
-export function RuntimeNotice({ sessionId }: { sessionId?: string }) {
+export function RuntimeNotice({
+  sessionId,
+  hasUsageLimit = false,
+}: {
+  sessionId?: string;
+  hasUsageLimit?: boolean;
+}) {
   const snapshot = useRuntimeSnapshot(sessionId);
   const notice = snapshot ? runtimeNotice(snapshot) : undefined;
   if (!notice || !sessionId) {
+    return null;
+  }
+  if (hasUsageLimit && isUsageLimitFailure(snapshot?.failure)) {
     return null;
   }
   return (

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { Copy, SmartPhone } from "../../../shared/ui/icons";
@@ -203,34 +203,71 @@ function StateLine({ state }: { state: RemoteControlState }) {
   }
 }
 
+type QrSvgData = {
+  viewSize: number;
+  path: string;
+};
+
+function buildQrSvg(url: string): QrSvgData | null {
+  try {
+    const qr = QRCode.create(url, { errorCorrectionLevel: "L" });
+    const size = qr.modules.size;
+    if (!Number.isFinite(size) || size <= 0) return null;
+    const margin = 1;
+    const parts: string[] = [];
+    for (let row = 0; row < size; row++) {
+      let col = 0;
+      while (col < size) {
+        if (!qr.modules.get(row, col)) {
+          col += 1;
+          continue;
+        }
+        const start = col;
+        while (col < size && qr.modules.get(row, col)) {
+          col += 1;
+        }
+        parts.push(
+          `M${start + margin} ${row + margin}h${col - start}v1h-${col - start}z`,
+        );
+      }
+    }
+    if (parts.length === 0) return null;
+    return { viewSize: size + margin * 2, path: parts.join("") };
+  } catch {
+    return null;
+  }
+}
+
 function SessionLink({ url }: { url: string }) {
-  const [image, setImage] = useState("");
+  const qr = useMemo(() => buildQrSvg(url), [url]);
   const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    let disposed = false;
-    void QRCode.toDataURL(url, {
-      width: 360,
-      margin: 1,
-      errorCorrectionLevel: "L",
-    })
-      .then((value) => {
-        if (!disposed) setImage(value);
-      })
-      .catch(() => undefined);
-    return () => {
-      disposed = true;
-    };
-  }, [url]);
   return (
     <div className="flex flex-col items-center gap-2">
-      {image ? (
-        <img
-          src={image}
-          alt="QR code for this session's Remote Control link"
-          className="size-40 rounded bg-white p-1"
-        />
-      ) : null}
-      <span className="text-content/55">Scan with your phone&apos;s camera.</span>
+      {qr ? (
+        <>
+          <svg
+            viewBox={`0 0 ${qr.viewSize} ${qr.viewSize}`}
+            role="img"
+            aria-label="QR code for this session's Remote Control link"
+            shapeRendering="crispEdges"
+            className="size-40 rounded bg-white p-1"
+          >
+            <rect width={qr.viewSize} height={qr.viewSize} fill="#ffffff" />
+            <path d={qr.path} fill="#000000" />
+          </svg>
+          <span className="text-content/55">
+            Scan with your phone&apos;s camera.
+          </span>
+        </>
+      ) : (
+        <div
+          role="status"
+          data-remote-control-qr-fallback
+          className="flex size-40 items-center justify-center rounded bg-content/6 p-3 text-center text-content/60"
+        >
+          Could not draw the code
+        </div>
+      )}
       <div className="flex w-full items-center gap-1.5">
         <span className="min-w-0 flex-1 truncate text-content/70" title={url}>
           {url}

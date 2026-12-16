@@ -67,6 +67,23 @@ type LiveCoin = Coin & {
 const COIN_SVG = `<svg viewBox="0 0 8 8" width="${COIN_SIZE}" height="${COIN_SIZE}" shape-rendering="crispEdges" fill="#e8b923" aria-hidden="true"><path class="composer-coin-face" d="${COIN_FACE_PATH}"/><path class="composer-coin-edge" d="${COIN_EDGE_PATH}"/></svg>`;
 const STAR_SVG = `<svg viewBox="0 0 8 8" width="${STAR_SIZE}" height="${STAR_SIZE}" shape-rendering="crispEdges" fill="#f4e27a" aria-hidden="true"><path class="composer-coin-face" d="${STAR_FACE_PATH}"/><path class="composer-coin-edge" d="${STAR_EDGE_PATH}"/></svg>`;
 const GEOMETRY_SAMPLE_MS = 100;
+const COMPOSER_NOTICE_SELECTOR = [
+  "[data-usage-limit]",
+  "[data-handoff-offer]",
+  "[data-handed-off-to]",
+  "[data-handed-off-from]",
+  "[data-question-form]",
+  '[data-testid="runtime-notice"]',
+  "[data-rewind-bar]",
+  "[data-jobs-strip]",
+  "[data-ready-card]",
+].join(", ");
+
+function hasComposerNotice(box: HTMLElement): boolean {
+  const stack =
+    box.closest("[data-session-composer]") ?? box.closest("[data-composer]");
+  return Boolean(stack?.querySelector(COMPOSER_NOTICE_SELECTOR));
+}
 
 /** Project pixel mascot running the composer's top ledge while a turn is live. */
 export function ComposerRunner({
@@ -244,6 +261,16 @@ export function ComposerRunner({
       }
       if (!box || document.hidden) {
         showLayer(false);
+        return;
+      }
+      if (hasComposerNotice(box)) {
+        showLayer(false);
+        endStun();
+        if (!busyRef.current && !finished) {
+          finished = true;
+          clearCoins();
+          onExitedRef.current();
+        }
         return;
       }
 

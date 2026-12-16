@@ -277,6 +277,7 @@ function QuestionFields({
       ) : null}
       {options.length === 0 && question.allowCustom ? (
         <input
+          aria-label={question.prompt}
           value={custom}
           onChange={(event) => onCustom(event.target.value)}
           placeholder="Type your answer"
@@ -345,6 +346,7 @@ function QuestionFields({
                 </button>
                 {isCustom && (active || customSelected) ? (
                   <input
+                    aria-label="Your answer"
                     value={custom}
                     onChange={(event) => onCustom(event.target.value)}
                     placeholder="Type your answer"

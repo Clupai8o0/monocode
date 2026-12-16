@@ -263,7 +263,7 @@
     },
     {
       "do": "waitFor",
-      "text": "Steer"
+      "text": "Send now"
     },
     {
       "do": "snapshot",
@@ -271,7 +271,7 @@
     },
     {
       "do": "click",
-      "text": "Steer"
+      "text": "Send now"
     },
     {
       "do": "waitFor",

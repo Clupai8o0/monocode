@@ -56,8 +56,21 @@ export function withUsageLimitAccount(
 /** Providers can still refuse right at the reset; give them a moment. */
 export const USAGE_LIMIT_RESUME_GRACE_MS = 30_000;
 
-/** "3:16 AM · in 4h 42m" today, "Sep 26, 3:16 AM · in 1d 4h" later. */
-export function formatUsageLimitReset(resetsAt: number, now: number): string {
+/** Anything further out than a billing month is treated as an unknown reset time. */
+export const MAX_USAGE_LIMIT_RESET_MS = 31 * 24 * 60 * 60 * 1000;
+
+/** "3:16 AM · in 4h 42m" today, "Sep 26, 3:16 AM · in 1d 4h" later; null when implausible. */
+export function formatUsageLimitReset(
+  resetsAt: number,
+  now: number,
+): string | null {
+  if (!Number.isFinite(resetsAt) || !Number.isFinite(now) || resetsAt <= 0) {
+    return null;
+  }
+  const remaining = resetsAt - now;
+  if (remaining <= 0 || remaining > MAX_USAGE_LIMIT_RESET_MS) {
+    return null;
+  }
   const reset = new Date(resetsAt);
   const sameDay = reset.toDateString() === new Date(now).toDateString();
   const when = reset.toLocaleString(undefined, {
@@ -65,7 +78,7 @@ export function formatUsageLimitReset(resetsAt: number, now: number): string {
     hour: "numeric",
     minute: "2-digit",
   });
-  return `${when} · in ${formatResetDuration(resetsAt - now)}`;
+  return `${when} · in ${formatResetDuration(remaining)}`;
 }
 
 /** Idle, armed, and past its reset: time to send the continue turn. */
@@ -89,7 +102,27 @@ export type MobileUsageLimit = {
 };
 
 export function usageLimitWaiting(limit: UsageLimit, now: number): boolean {
-  return limit.resetsAt != null && limit.resetsAt > now;
+  if (
+    limit.resetsAt == null ||
+    !Number.isFinite(limit.resetsAt) ||
+    limit.resetsAt <= 0
+  ) {
+    return false;
+  }
+  const remaining = limit.resetsAt - now;
+  return remaining > 0 && remaining <= MAX_USAGE_LIMIT_RESET_MS;
+}
+
+export function usageLimitHasReset(limit: UsageLimit, now: number): boolean {
+  if (
+    limit.resetsAt == null ||
+    !Number.isFinite(limit.resetsAt) ||
+    limit.resetsAt <= 0
+  ) {
+    return false;
+  }
+  const elapsed = now - limit.resetsAt;
+  return elapsed >= 0 && elapsed <= MAX_USAGE_LIMIT_RESET_MS;
 }
 
 export function mobileUsageLimit(
@@ -101,6 +134,10 @@ export function mobileUsageLimit(
   const supported =
     !session.cwd.startsWith("remote://") && !session.worktreeRemoved;
   const waiting = usageLimitWaiting(limit, now);
+  const formattedReset =
+    waiting && limit.resetsAt != null
+      ? formatUsageLimitReset(limit.resetsAt, now)
+      : null;
   return {
     token: JSON.stringify([
       session.id,
@@ -116,12 +153,11 @@ export function mobileUsageLimit(
     resumeAtReset: !!limit.resumeAtReset,
     canResume: supported && !session.busy && !waiting,
     canAutoResume: supported && !session.busy && waiting,
-    resetLabel:
-      limit.resetsAt == null
-        ? "Reset time unknown"
-        : waiting
-          ? `Resets ${formatUsageLimitReset(limit.resetsAt, now)}`
-          : "Limit has reset",
+    resetLabel: formattedReset
+      ? `Resets ${formattedReset}`
+      : usageLimitHasReset(limit, now)
+        ? "Limit has reset"
+        : "Reset time unknown",
     limitation: supported
       ? "Automatic continuation requires Monocode running with this session loaded. This preference is kept only until the session closes or the app restarts."
       : session.worktreeRemoved
@@ -144,7 +180,9 @@ export function validateMobileUsageLimit(
     );
   if (!(automatic ? state.canAutoResume : state.canResume))
     throw new Error(
-      state.resetsAt != null && state.resetsAt > Date.now() && !automatic
+      session.usageLimit &&
+        usageLimitWaiting(session.usageLimit, Date.now()) &&
+        !automatic
         ? `${state.resetLabel}. Enable Resume at reset or try again after the allowance resets.`
         : "This session cannot continue right now. Check it on desktop and try again.",
     );

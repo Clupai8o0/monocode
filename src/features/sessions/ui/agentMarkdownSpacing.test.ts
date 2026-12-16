@@ -191,4 +191,41 @@ describe("agent-markdown paragraph spacing", () => {
     expect(paragraph.parentElement?.previousElementSibling).toBeTruthy();
     expect(isZero(declaredMargin(paragraph, "top"))).toBe(true);
   });
+
+  it("removes bullets on task lists and reserves right padding for floating code copy buttons", () => {
+    const rules = cssRules();
+    const taskListRule = rules.find(
+      (rule) =>
+        rule.selectors.some((selector) =>
+          selector.includes("ul:has(> li > input.task-pick)"),
+        ) && /list-style\s*:\s*none/.test(rule.body),
+    );
+    expect(taskListRule).toBeDefined();
+
+    document.body.innerHTML = renderAgentMarkdown("- [ ] First\n- [x] Second");
+    const taskList = document.querySelector<HTMLElement>(".agent-markdown ul");
+    expect(taskList).not.toBeNull();
+    expect(taskList?.querySelector('input[type="checkbox"]')).not.toBeNull();
+
+    const codeCopyPaddingRule = rules.find(
+      (rule) =>
+        rule.selectors.some(
+          (selector) =>
+            selector.includes(".markdown-code-shell:has(.markdown-code-copy)") &&
+            selector.includes('[data-streamdown="code-block-body"]') &&
+            selector.endsWith("pre"),
+        ) && /padding-right\s*:\s*42px/.test(rule.body),
+    );
+    expect(codeCopyPaddingRule).toBeDefined();
+
+    document.body.innerHTML = renderAgentMarkdown("```\nconst x = 1;\n```");
+    expect(
+      document.querySelector(
+        '.agent-markdown .markdown-code-shell [data-streamdown="code-block-body"] pre',
+      ),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(".agent-markdown .markdown-code-shell .markdown-code-copy"),
+    ).not.toBeNull();
+  });
 });

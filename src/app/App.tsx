@@ -480,6 +480,7 @@ import {
 import { defaultModelId } from "../features/sessions/model/models";
 import {
   buildFreshHandoffBrief,
+  carriedFollowUps,
   dismissHandoffOffer,
   handoffContextMark,
   handoffOffer,
@@ -513,6 +514,7 @@ import {
   type MergeResult,
   type MergeStatus,
 } from "../features/source-control/model/worktreeMerge";
+import { waitUntilIdle } from "../features/source-control/model/waitUntilIdle";
 import { CloseUnmergedDialog } from "../features/source-control/ui/CloseUnmergedDialog";
 import { canMergeBack } from "../features/source-control/ui/MergeBackButton";
 import {
@@ -2753,7 +2755,6 @@ function Workspace({
     ],
   );
   const [reminderNoticesHeight, setReminderNoticesHeight] = useState(0);
-  const [harnessUpdateHeight, setHarnessUpdateHeight] = useState(0);
   const [newLayoutNoticeHeight, setNewLayoutNoticeHeight] = useState(0);
   // The footer's slot for the resource pressure chip. Monitoring continues
   // while the footer is hidden.
@@ -9537,8 +9538,28 @@ function Workspace({
   }, []);
 
   const onMergeBack = useCallback(
-    async (sessionId: string): Promise<MergeResult> => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+    async (
+      sessionId: string,
+      options?: { waitForTurn?: boolean },
+    ): Promise<MergeResult> => {
+      const findSession = () =>
+        sessionsRef.current.find((entry) => entry.id === sessionId);
+      // The button offers to merge once the turn ends, so wait for it here
+      // and re-read the chat afterwards: the turn may have moved it. Queued
+      // follow-ups that will run count as part of the work, so a turn that
+      // starts straight after this one is waited for too rather than cut off.
+      if (options?.waitForTurn) {
+        await waitUntilIdle(() => {
+          const entry = findSession();
+          if (!entry) return undefined;
+          return (
+            Boolean(entry.busy) ||
+            (entry.queueStatus === "active" &&
+              Boolean(entry.queuedMessages?.length))
+          );
+        });
+      }
+      const session = findSession();
       if (!session?.worktreeCwd || !session.mergeTarget) {
         throw new Error("This chat has no worktree to merge.");
       }
@@ -11095,7 +11116,17 @@ function Workspace({
         }
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
-        const brief = buildFreshHandoffBrief({ session: current, offer });
+        const carried = carriedFollowUps(
+          current,
+          // Read only: an existing runtime knows why its queue is held.
+          chatRuntime(sessionId, current)?.snapshot().holdReason,
+        );
+        // One list for the brief and for clearing the old queue.
+        const brief = buildFreshHandoffBrief({
+          session: current,
+          offer,
+          followUps: carried,
+        });
         await launchQuickSessionRef.current(
           {
             prompt: brief,
@@ -11108,7 +11139,18 @@ function Workspace({
             // Same working copy: a chat in the project folder stays there, so
             // the fresh session sees its uncommitted edits.
             ...(current.worktreeCwd ? { worktreeCwd: current.worktreeCwd } : {}),
-            reveal: true,
+            // An automatic move opens in the background unless the user is
+            // looking at the limited chat; a click always follows it.
+            // An automatic move only follows the chat on screen: not one in
+            // the background, nor one hidden under Search, Inbox, Notes or
+            // Automations.
+            reveal:
+              !auto ||
+              (sessionId === activeSessionIdRef.current &&
+                !searchViewOpenRef.current &&
+                !inboxViewOpenRef.current &&
+                !notesViewOpenRef.current &&
+                !automationsViewOpenRef.current),
             sessionPatch: {
               title,
               ...(current.worktreeCwd ? {} : { workspaceMode: "current" }),
@@ -11137,10 +11179,26 @@ function Workspace({
         const link = { sessionId: id, title, reason: offer.reason, at };
         const mark = (list: Session[]) =>
           list.map((session) =>
-            session.id === sessionId ? markHandedOff(session, link) : session,
+            session.id === sessionId
+              ? markHandedOff(session, link, carried)
+              : session,
           );
+        const live =
+          sessionsRef.current.find((session) => session.id === sessionId)
+            ?.queuedMessages ?? [];
+        const unchanged = carried.filter((row) =>
+          live.some((m) => m.id === row.id && m.text === row.text),
+        );
         sessionsRef.current = mark(sessionsRef.current);
         setSessions(mark);
+        // A running harness owns the real queue; the session only mirrors it.
+        // Drop the carried rows there too, or a later drain sends them twice.
+        const runtime = queueRuntime(sessionId);
+        if (runtime) {
+          for (const row of unchanged) {
+            onDeleteQueuedMessage(sessionId, row.id);
+          }
+        }
       } catch (error) {
         report(error, "slot6.handoff");
         enqueueHarnessEvent(sessionId, {
@@ -11153,7 +11211,12 @@ function Workspace({
         setHandoffPreparingId((id) => (id === sessionId ? null : id));
       }
     },
-    [freshHandoffAccount, freshHandoffElsewhere],
+    [
+      freshHandoffAccount,
+      freshHandoffElsewhere,
+      queueRuntime,
+      onDeleteQueuedMessage,
+    ],
   );
   // Slot 11b: with the setting on, a limited chat with nowhere else on its
   // own harness moves to another harness once, without the click.
@@ -16953,17 +17016,10 @@ function Workspace({
               }}
             />
           )}
-          <HarnessUpdateNotice
-            topOffset={
-              12 + (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
-            }
-            onHeightChange={setHarnessUpdateHeight}
-          />
+          <HarnessUpdateNotice />
           <NewLayoutNotice
             topOffset={
-              12 +
-              (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
-              (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)
+              12 + (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
             }
             onHeightChange={setNewLayoutNoticeHeight}
           />
@@ -16986,7 +17042,6 @@ function Workspace({
             topOffset={
               12 +
               (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0) +
-              (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0) +
               (newLayoutNoticeHeight ? newLayoutNoticeHeight + 8 : 0)
             }
             onFocusSession={onOpenApprovalSession}
@@ -17004,7 +17059,7 @@ function Workspace({
               onHeightChange={setReminderNoticesHeight}
             />
           ) : null}
-          <ProjectHomeHost />
+          <ProjectHomeHost onOpenSession={onOpenApprovalSession} />
           {whatsNewVersion ? (
             <WhatsNewDialog
               version={whatsNewVersion}

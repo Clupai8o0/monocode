@@ -32,24 +32,44 @@ export function ReadyList({ items, onOpenSession }: Props) {
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const [starting, setStarting] = useState(false);
   const [failures, setFailures] = useState<Map<string, string>>(new Map());
+  const [newIds, setNewIds] = useState<Set<string>>(() => new Set());
 
-  // New items arrive picked; items the user unpicked stay unpicked.
   const seen = useRef<Set<string>>(new Set());
+  const userToggled = useRef(false);
   useEffect(() => {
+    // Work out arrivals here, not inside a state updater: React may run an
+    // updater later (or twice), so side effects there are lost or doubled.
+    const fresh = unstarted
+      .map((item) => item.id)
+      .filter((id) => !seen.current.has(id));
+    for (const id of fresh) seen.current.add(id);
+    const freshSet = new Set(fresh);
+    const pickFresh = !userToggled.current;
     setPicked((prev) => {
       const next = new Set<string>();
       for (const item of unstarted) {
-        if (prev.has(item.id) || !seen.current.has(item.id)) next.add(item.id);
-        seen.current.add(item.id);
+        if (prev.has(item.id) || (pickFresh && freshSet.has(item.id))) {
+          next.add(item.id);
+        }
       }
       return next;
     });
+    if (!pickFresh && fresh.length > 0) {
+      setNewIds((prev) => new Set([...prev, ...fresh]));
+    }
   }, [unstartedIds]);
 
   const pickedItems = unstarted.filter((item) => picked.has(item.id));
   const anyStarted = started.length > 0;
 
   const togglePicked = (id: string) => {
+    userToggled.current = true;
+    setNewIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
     setPicked((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -57,6 +77,10 @@ export function ReadyList({ items, onOpenSession }: Props) {
       return next;
     });
   };
+
+  const pickedCount = pickedItems.length;
+  const startLabel =
+    pickedCount === 1 ? "Start 1 session" : `Start ${pickedCount} sessions`;
 
   const onStart = () => {
     if (pickedItems.length === 0 || starting) return;
@@ -71,13 +95,17 @@ export function ReadyList({ items, onOpenSession }: Props) {
   };
 
   return (
-    <div data-ready-list className="flex flex-col gap-2 font-sans text-[12.5px]">
+    <div
+      data-ready-list
+      className="flex flex-col gap-2 font-sans text-[12.5px]"
+    >
       {unstarted.map((item) => (
         <ReadyRow
           key={item.id}
           item={item}
           started={false}
           checked={picked.has(item.id)}
+          isNew={newIds.has(item.id)}
           onToggleCheck={() => togglePicked(item.id)}
           error={failures.get(item.id)}
         />
@@ -90,7 +118,7 @@ export function ReadyList({ items, onOpenSession }: Props) {
           onClick={onStart}
           className="self-start rounded-md bg-accent px-3 py-1.5 text-[12px] font-medium text-white hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
         >
-          {starting ? "Starting…" : "Start picked"}
+          {starting ? "Starting…" : startLabel}
         </button>
       ) : null}
 
@@ -123,10 +151,12 @@ function ReadyRow({
   onToggleCheck,
   onOpenSession,
   error,
+  isNew,
 }: {
   item: ReadyItem;
   started: boolean;
   checked?: boolean;
+  isNew?: boolean;
   onToggleCheck?: () => void;
   onOpenSession?: (sessionId: string) => void;
   error?: string;
@@ -177,7 +207,14 @@ function ReadyRow({
           </div>
         ) : (
           <>
-            <p className="font-medium leading-snug text-content">{item.title}</p>
+            <p className="font-medium leading-snug text-content">
+              {item.title}
+              {isNew ? (
+                <span className="ml-1.5 text-[11px] font-medium text-accent">
+                  New
+                </span>
+              ) : null}
+            </p>
             <p className="mt-0.5 text-[11.5px] leading-snug text-content/50">
               {REASON_LABEL[item.reason]} · {launchMeta}
             </p>

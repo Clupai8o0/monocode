@@ -106,6 +106,43 @@ it("does not replay a mounted approval after its path is resumed", async () => {
   expect(visibleRequests()).toHaveLength(1);
 });
 
+it("shows project, branch, and expands a long request", async () => {
+  const long = "x".repeat(181);
+  await act(async () =>
+    render([
+      {
+        ...notice("work"),
+        label: long,
+        session: {
+          ...notice("work").session,
+          cwd: "/Users/me/projects/monocode",
+          branch: "mc/fix-auth",
+          title: "Auth fix",
+        },
+      },
+    ]),
+  );
+  const toast = document.querySelector(".approval-toast")!;
+  expect(toast.textContent).toContain("monocode");
+  expect(toast.textContent).toContain("mc/fix-auth");
+  expect(toast.textContent).toContain("Codex");
+  const showAll = [...toast.querySelectorAll("button")].find(
+    (btn) => btn.textContent === "Show all",
+  )!;
+  expect(showAll).not.toBeNull();
+  const titleBtn = [...toast.querySelectorAll("button")].find((btn) =>
+    btn.textContent?.includes("Auth fix"),
+  )!;
+  onFocusSession.mockClear();
+  act(() => titleBtn!.click());
+  expect(onFocusSession).toHaveBeenCalledWith("work");
+  act(() => showAll.click());
+  expect(toast.querySelector(".line-clamp-3")).toBeNull();
+  onFocusSession.mockClear();
+  act(() => showAll.click());
+  expect(onFocusSession).not.toHaveBeenCalled();
+});
+
 it.each(["resume", "expiry", "category"] as const)(
   "does not replay a suppressed request after %s, but shows a new request",
   async (reason) => {
