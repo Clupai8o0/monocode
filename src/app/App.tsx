@@ -11120,7 +11120,9 @@ function Workspace({
             // Same working copy: a chat in the project folder stays there, so
             // the fresh session sees its uncommitted edits.
             ...(current.worktreeCwd ? { worktreeCwd: current.worktreeCwd } : {}),
-            reveal: true,
+            // An automatic move opens in the background unless the user is
+            // looking at the limited chat; a click always follows it.
+            reveal: !auto || sessionId === activeSessionIdRef.current,
             sessionPatch: {
               title,
               ...(current.worktreeCwd ? {} : { workspaceMode: "current" }),

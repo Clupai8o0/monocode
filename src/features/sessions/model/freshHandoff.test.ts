@@ -53,13 +53,18 @@ describe("handoffOffer", () => {
   });
 
   it.each([
-    ["handed off", { handedOffTo: { sessionId: "s", title: "t", reason: "long", at: 1 } }],
+    [
+      "handed off",
+      { handedOffTo: { sessionId: "s", title: "t", reason: "long", at: 1 } },
+    ],
     ["ephemeral", { ephemeral: true }],
     ["remote", { cwd: "remote://box/p" }],
     ["worktree removed", { worktreeRemoved: true }],
     ["busy", { busy: true }],
   ] as [string, Partial<Session>][])("skips a %s chat", (_name, extra) => {
-    expect(handoffOffer(long(200_000, { usageLimit: {}, ...extra }))).toBeNull();
+    expect(
+      handoffOffer(long(200_000, { usageLimit: {}, ...extra })),
+    ).toBeNull();
   });
 
   it("skips an inboxAsk chat", () => {
@@ -237,5 +242,71 @@ describe("dismissHandoffOffer", () => {
     expect(out.handoffDismissedAt).toBe(160_000);
     expect(s.handoffDismissedAt).toBeUndefined();
     expect(handoffOffer(out)).toBeNull();
+  });
+});
+
+describe("queued follow-ups move with the handoff", () => {
+  const row = (id: string, text: string, extra = {}) => ({
+    id,
+    text,
+    attachments: [],
+    ...extra,
+  });
+  const queued = () =>
+    make({
+      title: "Old chat",
+      queuedMessages: [
+        row("a", "then add tests"),
+        row("b", "  "),
+        row("c", "update the docs", {
+          attachments: [{ id: "x" } as never],
+        }),
+        row("d", "mono note", { monoSessionCompletion: {} as never }),
+        row("e", "already sending"),
+      ],
+      sendingQueuedMessageId: "e",
+    });
+
+  it("lists them in order at the end of the brief", () => {
+    const text = buildFreshHandoffBrief({
+      session: queued(),
+      offer: { reason: "limit" },
+    });
+    expect(
+      text.endsWith(
+        "The user had queued these follow-ups in the old session. " +
+          "Do them in order once you have picked up:\n" +
+          "1. then add tests\n" +
+          "2. update the docs [it had attachments; they were not carried over]",
+      ),
+    ).toBe(true);
+  });
+
+  it("adds nothing when the queue is empty", () => {
+    const text = buildFreshHandoffBrief({
+      session: make(),
+      offer: { reason: "limit" },
+    });
+    expect(text).not.toContain("queued these follow-ups");
+  });
+
+  it("drops the carried rows from the old chat only", () => {
+    const out = markHandedOff(queued(), {
+      sessionId: "new",
+      title: "Fresh",
+      reason: "limit",
+      at: 1,
+    });
+    expect(out.queuedMessages?.map((r) => r.id)).toEqual(["b", "d", "e"]);
+  });
+
+  it("clears the queue when everything moved", () => {
+    const out = markHandedOff(make({ queuedMessages: [row("a", "go on")] }), {
+      sessionId: "new",
+      title: "Fresh",
+      reason: "limit",
+      at: 1,
+    });
+    expect(out.queuedMessages).toBeUndefined();
   });
 });
