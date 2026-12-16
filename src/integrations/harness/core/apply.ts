@@ -319,12 +319,15 @@ function addLateCost(session: Session, costUsd: number | undefined): Session {
     return { ...session, blocks, usageTotals: addTurnToTotals(undefined, { costUsd }) };
   }
   const costTurns = totals.costTurns ?? totals.turns;
+  // A turn with no report of its own yet is counted by its first late cost.
+  const turns = current && !current.turnMetrics ? totals.turns + 1 : totals.turns;
   return {
     ...session,
     blocks,
     usageTotals: {
       ...totals,
-      costTurns: hadCost ? costTurns : Math.min(totals.turns, costTurns + 1),
+      turns,
+      costTurns: hadCost ? costTurns : Math.min(turns, costTurns + 1),
       costUsd: totals.costUsd + costUsd,
     },
   };

@@ -494,11 +494,18 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
       live.backgroundAgentTools.clear();
       return;
     }
+    // Final metrics go out before the refresh, so a cost reported while it
+    // runs lands as a late cost on a turn already counted.
+    const metrics = cursorTurnMetricsFromResult(result, turnCostUsd);
+    if (turnCostUsd == null && metrics?.costUsd != null && live.lastCostUsd != null) {
+      // A cost only in the result: move the cumulative baseline past it so the
+      // same total in a later usage_update is not counted again.
+      live.lastCostUsd += metrics.costUsd;
+    }
+    if (metrics && !live.muteUpdates) live.onEvent({ type: "turn.metrics", ...metrics, final: true });
     settleCursorBackgroundAgents(live, "completed");
     await refreshCursorSubagents(live);
     if (live.cancelled || live.muteUpdates) return;
-    const metrics = cursorTurnMetricsFromResult(result, turnCostUsd);
-    if (metrics) live.onEvent({ type: "turn.metrics", ...metrics, final: true });
     live.subagentFinalPolls = 3;
     scheduleCursorSubagents(live, 500);
     live.onEvent({ type: "message.completed" });
@@ -506,8 +513,13 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     wakeCursorToolEnrichment(live);
   } catch (error) {
     live.promptActive = false;
+    const spent = live.turnCostUsd;
     live.turnCostUsd = undefined;
     if (live.cancelled) return;
+    // The failed turn's cost was still spent.
+    if (spent != null && spent > 0 && !live.muteUpdates) {
+      live.onEvent({ type: "turn.metrics", costUsd: spent, final: true });
+    }
     settleCursorBackgroundAgents(live, "failed");
     live.onEvent({
       type: "session.error",

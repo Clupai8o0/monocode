@@ -1399,6 +1399,16 @@ describe("applyHarnessEvent turn metrics", () => {
     expect(session.usageTotals?.costUsd).toBeCloseTo(0.04, 10);
   });
 
+  it("counts a turn whose only report is a late cost", () => {
+    let session = appendUser(newSession("cursor", "/repo"), "First");
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 100, final: true });
+    session = appendUser(session, "Second");
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.02, lateCost: true });
+    expect(session.usageTotals).toMatchObject({ turns: 2, costTurns: 1, costUsd: 0.02 });
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.01, lateCost: true });
+    expect(session.usageTotals).toMatchObject({ turns: 2, costTurns: 1 });
+  });
+
   it("ignores token-only snapshots that are not marked final", () => {
     let session = appendUser(newSession("opencode", "/repo"), "Inspect");
     session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 140, outputTokens: 20 });

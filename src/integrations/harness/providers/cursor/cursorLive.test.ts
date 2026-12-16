@@ -770,4 +770,53 @@ describe("cursor turn metrics and usage_update", () => {
       },
     ]);
   });
+  const usd = (amount: number) =>
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: { sessionUpdate: "usage_update", cost: { amount, currency: "USD" } },
+    });
+
+  it("emits the final metrics before a cost that arrives during the subagent refresh", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    emitAgentStart();
+    stores.subagents.mockImplementation(async () => {
+      usd(0.07);
+      return [];
+    });
+    usd(0.05);
+    reply(promptId, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } });
+    await turn;
+    const metrics = events.filter((event) => event.type === "turn.metrics");
+    expect(metrics[0]).toMatchObject({ final: true, costUsd: 0.05 });
+    const session = events.reduce(applyHarnessEvent, {
+      ...newSession("cursor", "/repo"),
+      blocks: [{ id: "u", role: "user" as const, text: "x" }],
+    });
+    expect(session.usageTotals).toMatchObject({ turns: 1, costTurns: 1 });
+    expect(session.usageTotals?.costUsd).toBeCloseTo(0.07, 10);
+  });
+
+  it("reports the cost spent before a prompt rejects", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    usd(0.04);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    onLine!(JSON.stringify({ jsonrpc: "2.0", id: promptId, error: { code: -1, message: "boom" } }));
+    await turn.catch(() => undefined);
+    expect(events.filter((event) => event.type === "turn.metrics")).toEqual([
+      { type: "turn.metrics", costUsd: 0.04, final: true },
+    ]);
+  });
+
+  it("does not count a result cost again when the same cumulative update follows", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    reply(promptId, { stopReason: "end_turn", usage: { inputTokens: 10, cost: { amount: 0.06, currency: "USD" } } });
+    await turn;
+    usd(0.06);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const metrics = events.filter((event) => event.type === "turn.metrics");
+    expect(metrics).toEqual([
+      { type: "turn.metrics", final: true, inputTokens: 10, costUsd: 0.06 },
+    ]);
+  });
 });
+
