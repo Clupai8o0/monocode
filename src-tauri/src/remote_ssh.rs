@@ -17,6 +17,18 @@ pub struct SshTarget {
     pub target: String,
     pub port: Option<u16>,
     pub remote_port: u16,
+    /// Fork: machines MonoCode created itself (cloud servers) carry their own
+    /// key and pinned host key, and ignore the user's SSH config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<SshIdentity>,
+}
+
+/// Fork: a private key and a known_hosts file owned by MonoCode.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshIdentity {
+    pub key_file: String,
+    pub known_hosts_file: String,
 }
 
 pub fn validate_target(target: &str, port: Option<u16>) -> Result<String, String> {
@@ -165,6 +177,33 @@ impl Job {
 
 fn command(target: &SshTarget, interactive: bool) -> Command {
     let mut command = Command::new("ssh");
+    // OpenSSH keeps the first value of each option, so these come first.
+    if let Some(identity) = &target.identity {
+        command.args([
+            "-F",
+            "none",
+            "-i",
+            &identity.key_file,
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "HostKeyAlgorithms=ssh-ed25519",
+            "-o",
+            &format!("UserKnownHostsFile={}", identity.known_hosts_file),
+            "-o",
+            "GlobalKnownHostsFile=none",
+            "-o",
+            "UpdateHostKeys=no",
+        ]);
+    }
     command.args([
         "-T",
         "-o",
@@ -660,6 +699,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn owned_identity_pins_key_and_host_before_user_defaults() {
+        let target = SshTarget {
+            target: "monocode@203.0.113.7".into(),
+            port: None,
+            remote_port: 3774,
+            identity: Some(SshIdentity {
+                key_file: "/data/cloud/a/id_ed25519".into(),
+                known_hosts_file: "/data/cloud/a/known_hosts".into(),
+            }),
+        };
+        let args: Vec<String> = command(&target, true)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = |value: &str| args.iter().position(|a| a == value).unwrap();
+        assert_eq!(&args[..2], ["-F", "none"]);
+        assert_eq!(args[at("-i") + 1], "/data/cloud/a/id_ed25519");
+        // OpenSSH uses the first value given, so the pinned ones must win.
+        assert!(at("StrictHostKeyChecking=yes") < at("StrictHostKeyChecking=ask"));
+        assert!(args.contains(&"UserKnownHostsFile=/data/cloud/a/known_hosts".to_string()));
+        assert!(args.contains(&"PasswordAuthentication=no".to_string()));
+        let plain = SshTarget {
+            identity: None,
+            ..target
+        };
+        assert!(!command(&plain, true)
+            .get_args()
+            .any(|a| a == "-F" || a == "-i"));
+        let stored: SshTarget =
+            serde_json::from_str(r#"{"target":"me@box","port":null,"remotePort":3774}"#).unwrap();
+        assert!(stored.identity.is_none());
+    }
+
+    #[test]
     fn stale_requests_cannot_invalidate_a_newer_tunnel() {
         let tunnels = Tunnels::default();
         let slot = |generation| {
@@ -706,6 +779,7 @@ mod tests {
             target: required("MONOCODE_TEST_SSH_TARGET"),
             port: Some(required("MONOCODE_TEST_SSH_PORT").parse().unwrap()),
             remote_port: required("MONOCODE_TEST_HOST_PORT").parse().unwrap(),
+            identity: None,
         };
         let make_command = || {
             let mut command = command(&target, false);

@@ -416,6 +416,48 @@ pub fn remote_connect(
     Ok(machine.public())
 }
 
+/// Fork: forget every saved machine `drop` matches and close its tunnel.
+/// Returns the removed machine ids. Used when a cloud server is deleted.
+pub(crate) fn forget_machines(
+    app: &AppHandle,
+    drop: impl Fn(&SshTarget) -> bool,
+) -> Result<Vec<String>, String> {
+    let state = app.state::<RemoteConnections>();
+    let _guard = state
+        .store
+        .lock()
+        .map_err(|_| "Connection store is locked")?;
+    let path = store_path(app)?;
+    let mut machines = read(&path)?;
+    let removed: Vec<String> = machines
+        .iter()
+        .filter(|m| m.ssh.as_ref().is_some_and(&drop))
+        .map(|m| m.id.clone())
+        .collect();
+    if removed.is_empty() {
+        return Ok(removed);
+    }
+    machines.retain(|m| !removed.contains(&m.id));
+    write(&path, &machines)?;
+    for id in &removed {
+        state.tunnels.remove(id);
+    }
+    Ok(removed)
+}
+
+/// Fork: saved SSH targets by machine id, for the cloud list.
+pub(crate) fn ssh_targets(app: &AppHandle) -> Result<Vec<(String, SshTarget)>, String> {
+    let state = app.state::<RemoteConnections>();
+    let _guard = state
+        .store
+        .lock()
+        .map_err(|_| "Connection store is locked")?;
+    Ok(read(&store_path(app)?)?
+        .into_iter()
+        .filter_map(|m| m.ssh.map(|ssh| (m.id, ssh)))
+        .collect())
+}
+
 #[tauri::command(async)]
 pub fn remote_disconnect(
     app: AppHandle,
@@ -542,12 +584,32 @@ fn supported_remote_method(method: &str) -> bool {
     )
 }
 
+/// Fork: work that runs inside an SSH setup job before it connects, such as
+/// creating a cloud server. It returns the target to connect to. When the
+/// rest of the setup fails, `on_failure` gets the error and may clean up.
+pub(crate) struct PrepareTarget {
+    pub(crate) run: Box<dyn FnOnce(&Arc<Job>) -> Result<SshTarget, String> + Send>,
+    pub(crate) on_failure: Box<dyn FnOnce(&str) + Send>,
+}
+
 fn start_ssh_job(
     app: AppHandle,
     target: SshTarget,
     name: String,
     existing: Option<StoredMachine>,
     upgrade: bool,
+) -> Result<String, String> {
+    start_ssh_job_prepared(app, target, name, existing, upgrade, None)
+}
+
+/// Fork: `start_ssh_job` with an optional `PrepareTarget` step first.
+pub(crate) fn start_ssh_job_prepared(
+    app: AppHandle,
+    target: SshTarget,
+    name: String,
+    existing: Option<StoredMachine>,
+    upgrade: bool,
+    prepare: Option<PrepareTarget>,
 ) -> Result<String, String> {
     let job = Job::new();
     let id = job.view().id;
@@ -566,9 +628,16 @@ fn start_ssh_job(
         jobs.insert(id.clone(), job.clone());
     }
     std::thread::spawn(move || {
+        let (run, mut on_failure) = match prepare {
+            Some(prepare) => (Some(prepare.run), Some(prepare.on_failure)),
+            None => (None, None),
+        };
         let prepared = (|| -> Result<(StoredMachine, Tunnel), String> {
+            let mut target = match run {
+                Some(run) => run(&job)?,
+                None => target,
+            };
             let askpass = job.askpass()?;
-            let mut target = target;
             let mut machine = if let Some(mut existing) = existing {
                 if upgrade {
                     let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
@@ -692,6 +761,12 @@ fn start_ssh_job(
             }
             Ok((machine, tunnel))
         })();
+        if let Err(error) = &prepared {
+            if let Some(cleanup) = on_failure.take() {
+                job.message("Setup failed. Cleaning up…");
+                cleanup(error);
+            }
+        }
         job.complete(|| {
             let (mut machine, tunnel) = prepared?;
             let state = app.state::<RemoteConnections>();
@@ -713,6 +788,10 @@ fn start_ssh_job(
             state.tunnels.insert(machine.id.clone(), tunnel);
             Ok(machine.public())
         });
+        // Cancelled at the last moment, or the connection store failed.
+        if let (Some(error), Some(cleanup)) = (job.view().error, on_failure) {
+            cleanup(&error);
+        }
     });
     Ok(id)
 }
@@ -731,6 +810,7 @@ pub fn remote_ssh_begin(
             target,
             port,
             remote_port: 3774,
+            identity: None,
         },
         name.trim().chars().take(100).collect(),
         None,

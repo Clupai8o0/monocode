@@ -216,7 +216,13 @@ export type RemoteMachine = {
   name: string;
   endpoint: string;
   environmentId: string;
-  ssh?: { target: string; port?: number | null; remotePort: number } | null;
+  ssh?: {
+    target: string;
+    port?: number | null;
+    remotePort: number;
+    /** Fork: set on cloud servers MonoCode created (own key, pinned host key). */
+    identity?: { keyFile: string; knownHostsFile: string } | null;
+  } | null;
 };
 
 export type SshSetup = {
