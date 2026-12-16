@@ -364,6 +364,29 @@ describe("Composer image drops", () => {
     expect(attachmentCount()).toBe(0);
   });
 
+  it.each(["rejected", "empty"])("holds Enter and keeps the draft on a %s drop", async (failure) => {
+    await render({ initialDraft: "look" });
+    let finish!: () => void;
+    invoke.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => failure === "empty" ? resolve([]) : reject(new Error("Read failed"));
+    }));
+    await nativeDrop(["/project/image.png"]);
+    const field = container.querySelector("textarea")!;
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submit).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(container.querySelector('[role="alert"]')).not.toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+    expect(field.value).toBe("look");
+    // The failed read cancels only the waiting submission.
+    await act(async () => {
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a failed file inspection", async () => {
     await render();
     invoke.mockRejectedValue(new Error("Cannot read the dropped file."));

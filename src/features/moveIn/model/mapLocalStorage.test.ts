@@ -58,6 +58,30 @@ describe("mapLocalStorage", () => {
     expect(again.writes).toEqual({});
   });
 
+  it("imports pre-Mono project agents and profiles into an existing roster", () => {
+    const key = "monocode:mono-roster";
+    const old = {
+      "monocode:project-agents": JSON.stringify({ "/early": "chat", "/mixed": "older" }),
+      "monocode:project-agent-profiles": JSON.stringify({
+        "/early": { name: "Early", instructions: "Check builds" },
+        "/claimed": { claim: "claimed", name: "Claimed" },
+      }),
+      "monocode:monos": JSON.stringify({ "/mixed": "newer" }),
+    };
+    const here = { id: "here", projects: ["/here"] };
+    const { writes, parked, counts } = mapLocalStorage(old, { [key]: JSON.stringify([here]) });
+    expect(parked).toEqual({});
+    expect(counts.monosNew).toBe(3);
+    expect(Object.keys(writes)).toEqual([key]);
+    expect(JSON.parse(writes[key])).toEqual(expect.arrayContaining([
+      here,
+      expect.objectContaining({ sessionId: "chat", name: "Early", instructions: "Check builds" }),
+      expect.objectContaining({ sessionId: "newer", legacyProject: "/mixed" }),
+      expect.objectContaining({ name: "Claimed", legacyProject: "/claimed" }),
+    ]));
+    expect(mapLocalStorage(old, writes).writes).toEqual({});
+  });
+
   it("keeps a newer source roster entry and parks an unrecognized legacy Mono format", () => {
     const key = "monocode:mono-roster";
     const newer = { id: "newer", legacyProject: "/p", projects: ["/p"] };
@@ -207,6 +231,25 @@ describe("mapLocalStorage", () => {
     const repeat = mapLocalStorage(old, writes);
     expect(repeat.counts.sessionFoldersNew).toBe(0);
     expect(repeat.writes).toEqual({});
+  });
+
+  it("keeps a moved session only in its current folder on reimport", () => {
+    const key = "monocode.sessionFolders";
+    const folder = (id: string, ...sessionIds: string[]) => ({ id, name: id, sessionIds });
+    const old = { [key]: JSON.stringify({
+      "/p": [folder("former", "moved"), folder("mixed", "moved", "other", "other")],
+    }) };
+    const current = { [key]: JSON.stringify({ "/p": [folder("now", "moved")] }) };
+    expect(JSON.parse(mapLocalStorage(old, {}).writes[key])).toEqual({
+      "/p": [folder("former", "moved"), folder("mixed", "other")],
+    });
+    const { writes, counts } = mapLocalStorage(old, current);
+    expect(JSON.parse(writes[key])).toEqual({
+      "/p": [folder("now", "moved"), folder("mixed", "other")],
+    });
+    expect(counts.sessionFoldersNew).toBe(1);
+    expect(mapLocalStorage(old, writes).writes).toEqual({});
+    expect(mapLocalStorage(old, writes).counts.sessionFoldersNew).toBe(0);
   });
 
   it("adds provider settings for missing projects and keeps existing overrides", () => {

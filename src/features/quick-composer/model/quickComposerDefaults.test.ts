@@ -70,9 +70,12 @@ it("does not refresh a truncated cache or substitute the default while discovery
   applyQuickCatalog(liveQuickCatalog());
   expect(loadCachedCatalogs().codex?.at).toBe(0);
   expect(resolveQuickModel(choice)).toBeNull();
+  const removed = { harness: "codex" as const, model: "codex:removed" };
+  expect(resolveQuickModel(removed)).toBeNull();
 
   applyQuickCatalog({ models: { codex: models }, availableHarnesses: ["codex"] });
   expect(resolveQuickModel(choice)?.id).toBe(choice.model);
+  expect(resolveQuickModel(removed)?.id).toBe(defaultModelId("codex"));
   expect(loadCachedCatalogs().codex?.at).toBe(0);
 });
 

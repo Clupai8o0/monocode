@@ -35,9 +35,9 @@ export function installedModelChoices(): ModelAvailability["installed"] {
 }
 
 /** Whether `cwd` is a client project, by its path or its real location. */
-export function windowProjectClient(policy: OperatorPolicy, cwd: string): Promise<boolean> {
-  return operatorProjectClient(policy, cwd, (path) =>
-    invoke<string>("operator_path_canonical", { path }),
+export function windowProjectClient(policy: OperatorPolicy, cwd: string, checkout?: string): Promise<boolean> {
+  return operatorProjectClient(
+    policy, cwd, (path) => invoke<string>("operator_path_canonical", { path }), checkout,
   );
 }
 

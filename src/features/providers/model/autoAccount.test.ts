@@ -12,6 +12,7 @@ import {
   SMOKE_ACCOUNTS_KEY,
   accountStartError,
   autoAccountPick,
+  harnessQuotaUntil,
   resolveRequestedAccount,
   setAutoAccount,
 } from "./autoAccount";
@@ -45,6 +46,15 @@ function seedClaudeTwoAccounts(label = "cx") {
 }
 
 describe("resolveRequestedAccount", () => {
+  it("marks a provider unavailable when every login is blocked, but not when usage is unknown", () => {
+    const cwd = "/personal";
+    saveProviderAccount({ id: "client", provider: "codex", label: "codex-3" });
+    expect(harnessQuotaUntil("codex", Date.now(), cwd)).toBeUndefined();
+    setCachedRateLimits("codex", "default", unavailableRateLimits("codex", "Codex not signed in"));
+    expect(harnessQuotaUntil("codex", Date.now(), cwd)).toBeNull();
+    expect(harnessQuotaUntil("codex", Date.now(), "/Users/test/Documents/projects/upwork/panoptic")).toBeUndefined();
+  });
+
   it("rejects a pinned or selected client login when Auto has no eligible account", () => {
     const cwd = "/Users/test/Documents/projects/panoptic-demo";
     saveProviderAccount({ id: "client", provider: "codex", label: "codex-3" });

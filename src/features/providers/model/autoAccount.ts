@@ -407,7 +407,8 @@ export function harnessQuotaUntil(
   const provider = harness as ProviderAccountProvider;
   const smoke = smokeAccounts();
   const usable = accountCandidates(provider, now, cwd).filter((c) => !c.blocked);
-  if (!usable.length) return undefined;
+  // All logins are blocked. No reset time is known.
+  if (!usable.length) return null;
   let until: number | null = null;
   for (const candidate of usable) {
     if (candidate.headroom == null || candidate.headroom > 0) return undefined;

@@ -368,27 +368,41 @@ function expandedPolicy(
 /** Policies already expanded by `withCanonicalPaths`. */
 const CANONICAL = new WeakSet<OperatorPolicy>();
 
+/** Either the project or its linked checkout can be in a client folder. */
+export function operatorWorkspaceClient(
+  policy: OperatorPolicy,
+  cwd: string,
+  checkout?: string,
+): boolean {
+  return operatorProject(policy, cwd).client ||
+    (!!checkout && checkout !== cwd && operatorProject(policy, checkout).client);
+}
+
 /**
  * Is this a client project, by the path as written or at its real location?
  * Walls resolve real paths, so `/tmp/x` and `/private/tmp/x` get one answer.
- * A `canonical` that fails falls back to the path as written.
+ * An unresolved project alone falls back to the path as written. When
+ * checking a linked checkout, require resolution of both paths.
  */
 export async function operatorProjectClient(
   policy: OperatorPolicy,
   path: string,
   canonical: (path: string) => Promise<string>,
+  checkout?: string,
 ): Promise<boolean> {
-  if (operatorProject(policy, path).client) {
+  if (operatorWorkspaceClient(policy, path, checkout)) {
     return true;
   }
   try {
-    const [expanded, real] = await Promise.all([
+    const [expanded, real, worktree] = await Promise.all([
       withCanonicalPaths(policy, canonical),
       canonical(path),
+      checkout && checkout !== path ? canonical(checkout) : undefined,
     ]);
-    return operatorProject(expanded, real).client;
+    return operatorWorkspaceClient(expanded, real, worktree);
   } catch {
-    return false;
+    // An unresolved linked checkout must not unlock outside providers.
+    return !!checkout && checkout !== path;
   }
 }
 

@@ -26,7 +26,14 @@ const go = (h: OrchestrationHost) =>
 
 it.each(["pass", "fail", "throw"])("redacts verification data before saving and reporting a %s", async (mode) => {
   const command = "CHECK_TOKEN=fixture-command npm test";
-  const output = "Authorization: Bearer fixture-output\nresult";
+  const output = [
+    "Authorization: Bearer fixture-output",
+    'AWS_SECRET_ACCESS_KEY="fixture-cloud"',
+    "DATABASE_URL=fixture-data-source",
+    "connecting to postgresql://user:fixture-db@localhost/app",
+    "mongodb+srv://user:fixture-cluster@localhost/app",
+    "result",
+  ].join("\n");
   const h = host({ list: () => [], explicit: () => false, availability: { installed: [], client: false } });
   h.verifyCommand = () => command;
   let ranOriginal = false;

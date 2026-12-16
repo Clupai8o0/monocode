@@ -6,6 +6,7 @@ import { habitRunMono } from "../../monos/model/monoHabits";
 import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
 import { newChatRuntimeMode } from "../../sessions/model/session";
+import { listWorktrees } from "../../source-control/model/worktrees";
 import type { ReadyItem } from "./types";
 
 /**
@@ -39,9 +40,24 @@ export async function checkedReadyLaunch(
   ) {
     throw new Error("The original project or session is no longer available.");
   }
-  const access = await loadProjectAccess(cwd, sourceCwd);
+  const access = await loadProjectAccess(cwd, sourceCwd, worktreeCwd);
   if (access.denial) throw new Error(access.denial.message);
   if (!access.operator) throw new Error("Operator is off in this project.");
+  if (access.client && !CLIENT_HARNESSES.includes(harness)) {
+    throw new Error("Client projects can only start Claude or Codex sessions.");
+  }
+  if (worktreeCwd && pathKey(worktreeCwd) !== pathKey(cwd)) {
+    // Check both ends: an old registration can survive reuse of the directory.
+    const { worktrees } = await listWorktrees(cwd, { light: true });
+    const main = worktrees.find((tree) => tree.isMain);
+    const chosen = worktrees.find((tree) => pathKey(tree.path) === pathKey(worktreeCwd));
+    const unavailable = "The worktree is no longer available in this project.";
+    if (!main || !chosen || chosen.missing || chosen.prunable) throw new Error(unavailable);
+    const checkout = await listWorktrees(chosen.path, { light: true });
+    if (!checkout.worktrees.some((tree) => tree.isMain && pathKey(tree.path) === pathKey(main.path))) {
+      throw new Error(unavailable);
+    }
+  }
   // Regular sessions set startedBy. A Mono or habit uses the current roster,
   // including when its original chat is no longer open.
   if (!launch.sessionPatch?.startedBy && item.from) {
@@ -50,9 +66,6 @@ export async function checkedReadyLaunch(
       : monoForSession(item.from) ?? findMono(habitRunMono(item.from) ?? "");
     if (!mono || !monoWorksOn(mono, cwd))
       throw new Error("The Mono no longer has access to this project.");
-  }
-  if (access.client && !CLIENT_HARNESSES.includes(harness)) {
-    throw new Error("Client projects can only start Claude or Codex sessions.");
   }
   if (
     !isHarnessAvailable(harness) ||

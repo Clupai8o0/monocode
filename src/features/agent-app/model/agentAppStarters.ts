@@ -632,14 +632,21 @@ async function monosMake(
 
   const monoId = existing?.id ?? createMono(projects ?? []).id;
   const undo: (() => Promise<unknown>)[] = [];
+  const configure = () =>
+    updateMono(monoId, (current) => {
+      if (existing && projects && JSON.stringify(current.projects) !== JSON.stringify(existing.projects)) {
+        throw new Error("Project access changed during setup. Check the Mono's projects and try again.");
+      }
+      return {
+        ...current,
+        ...(name ? { name } : {}),
+        ...(mascot ? { mascot } : {}),
+        ...(color ? { color } : {}),
+        ...(projects ? { projects } : {}),
+      };
+    });
   try {
-    updateMono(monoId, (current) => ({
-      ...current,
-      ...(name ? { name } : {}),
-      ...(mascot ? { mascot } : {}),
-      ...(color ? { color } : {}),
-      ...(projects ? { projects } : {}),
-    }));
+    if (!existing) configure();
     const files = filesBefore ?? (await host.agentFiles(monoId));
     if (!findMono(monoId)) throw new Error("That Mono was removed");
     if (instructions !== undefined && files.soul.trim() !== instructions) {
@@ -682,8 +689,16 @@ async function monosMake(
         };
       }));
     }
+    // Publish existing roster changes last, so a failed write never rolls
+    // back access the user revoked while setup was waiting.
+    const mono = await detail(monoId, host);
+    if (existing) {
+      const updated = configure();
+      if (!updated) throw new Error("That Mono was removed");
+      Object.assign(mono, summary(updated));
+    }
     return {
-      mono: await detail(monoId, host),
+      mono,
       created: !existing,
       note: "Made without starting a turn. It is on the Monos rail; habits stay paused unless enabled:true.",
     };
@@ -691,14 +706,6 @@ async function monosMake(
     const restored = await Promise.allSettled(undo.map((restore) => restore()));
     if (!existing) {
       removeMono(monoId);
-    } else {
-      updateMono(monoId, (current) => ({
-        ...current,
-        name: existing.name,
-        mascot: existing.mascot,
-        color: existing.color,
-        projects: existing.projects,
-      }));
     }
     if (restored.some((result) => result.status === "rejected")) {
       throw new Error("Mono setup failed and some changes could not be undone. Check its instructions and habits.");

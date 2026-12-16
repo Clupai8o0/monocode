@@ -37,6 +37,8 @@ describe("operator policy store", () => {
     });
     const { loadProjectAccess } = await import("./operatorPolicyStore");
     expect((await loadProjectAccess("/shortcut")).client).toBe(true);
+    expect((await loadProjectAccess("/work/personal", undefined, "/shortcut")).client).toBe(true);
+    expect((await loadProjectAccess("/work/personal", undefined, "/customers/tree")).client).toBe(true);
     expect((await loadProjectAccess("/work/personal")).client).toBe(false);
   });
 
@@ -70,6 +72,15 @@ describe("operator policy store", () => {
     expect(invoke).toHaveBeenCalledWith("operator_verify_cancel", { runId: "run-1" });
     finish({ exitCode: 0, output: "late", timedOut: false, ms: 2 });
     await expect(pending).rejects.toThrow();
+  });
+
+  it("redacts the full native output before limiting the saved tail", async () => {
+    const output = "TOKEN=fixture-boundary\n" + "x".repeat(7983);
+    vi.mocked(invoke).mockResolvedValue({ output, exitCode: 0, timedOut: false, ms: 1 });
+    const { runVerify } = await import("./operatorPolicyStore");
+    const result = await runVerify("/project", "/tree", "run", new AbortController().signal);
+    expect(result.output.includes("fixture-boundary")).toBe(false);
+    expect(result.output).toHaveLength(8000);
   });
 
   it("returns verify results and removes the abort listener when finished", async () => {

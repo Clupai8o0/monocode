@@ -605,11 +605,13 @@ function clientProject(
   host: AgentAppHost,
   policy: OperatorPolicy,
   cwd: string,
+  checkout?: string,
 ): Promise<boolean> {
   return operatorProjectClient(
     policy,
     cwd,
     host.canonical ? (path) => host.canonical!(path) : async (path) => path,
+    checkout,
   );
 }
 
@@ -781,6 +783,7 @@ async function pickLaunchRole(
   host: AgentAppHost,
   cwd: string,
   role: WorkerRole,
+  checkout?: string,
 ): Promise<{ harness: HarnessId; model: string; note?: string }> {
   const policy = await operatorPolicy(host);
   await host.loadModelCatalogs?.(policy, cwd).catch(() => undefined);
@@ -788,7 +791,7 @@ async function pickLaunchRole(
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
-  const client = await clientProject(host, policy, cwd);
+  const client = await clientProject(host, policy, cwd, checkout);
   const roles = buildRunModelRoles(
     policy,
     cwd,
@@ -814,6 +817,15 @@ async function startLaunch(
   const prompt = agentPrompt(input.prompt);
   const draft = input.draft ?? false;
   if (typeof draft !== "boolean") throw new Error("draft must be a boolean");
+  const workspaceMode = input.workspaceMode ?? "current";
+  if (workspaceMode !== "current" && workspaceMode !== "worktree")
+    throw new Error("workspaceMode must be current or worktree");
+  const worktreeCwd = optionalString(input.worktreeCwd, "worktreeCwd");
+  if (worktreeCwd && workspaceMode !== "current")
+    throw new Error("worktreeCwd requires workspaceMode current");
+  const currentWorktree = workspaceMode === "current"
+    ? worktreeCwd || (pathKey(cwd) === pathKey(source.cwd) ? source.worktreeCwd : undefined)
+    : undefined;
   const requestedRole = optionalString(input.role, "role", 16);
   if (
     requestedRole !== undefined &&
@@ -832,7 +844,7 @@ async function startLaunch(
     WORKER_ROLES.includes(requestedRole as WorkerRole) &&
     input.harness === undefined &&
     input.model === undefined
-      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole)
+      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole, currentWorktree)
       : undefined;
   const harness = rolePick?.harness ?? input.harness ?? source.harness;
   if (!HARNESSES.includes(harness as HarnessId))
@@ -843,7 +855,7 @@ async function startLaunch(
   // A client project's work stays with Claude and Codex.
   if (
     !CLIENT_HARNESSES.includes(chosenHarness) &&
-    (await clientProject(host, await operatorPolicy(host), cwd))
+    (await clientProject(host, await operatorPolicy(host), cwd, currentWorktree))
   )
     throw new Error(
       `${projectName(cwd)} is a client project; start a claude or codex session there`,
@@ -925,21 +937,12 @@ async function startLaunch(
   const startedBy = normalSession(source, host) ? source.id : undefined;
   const reveal = input.reveal ?? false;
   if (typeof reveal !== "boolean") throw new Error("reveal must be a boolean");
-  const workspaceMode = input.workspaceMode ?? "current";
-  if (workspaceMode !== "current" && workspaceMode !== "worktree")
-    throw new Error("workspaceMode must be current or worktree");
   const worktreeBase = optionalString(input.worktreeBase, "worktreeBase");
   if (worktreeBase && workspaceMode !== "worktree")
     throw new Error("worktreeBase requires workspaceMode worktree");
-  const worktreeCwd = optionalString(input.worktreeCwd, "worktreeCwd");
-  if (worktreeCwd && workspaceMode !== "current")
-    throw new Error("worktreeCwd requires workspaceMode current");
   // A title names a draft before its first turn (Kickoff's "0.1 Repo setup").
   const title = optionalString(input.title, "title", 200);
   const startingMono = host.monoOf?.(source.id);
-  const currentWorktree =
-    worktreeCwd ||
-    (pathKey(cwd) === pathKey(source.cwd) ? source.worktreeCwd : undefined);
   const patch = {
     ...(resolvedAccount
       ? {
@@ -974,9 +977,7 @@ async function startLaunch(
     // A Mono delegates work without navigating the user out of their chat.
     reveal: host.isMono(source.id) ? false : reveal,
     workspaceMode,
-    ...(workspaceMode === "current" && currentWorktree
-      ? { worktreeCwd: currentWorktree }
-      : {}),
+    ...(currentWorktree ? { worktreeCwd: currentWorktree } : {}),
     ...(worktreeBase ? { worktreeBase } : {}),
     ...(Object.keys(patch).length ? { sessionPatch: patch } : {}),
   };
