@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
+import { pendingApprovalForSession } from "../../notifications/model/approvalToast";
 import {
   sessionDisplayTitle,
   type Session,
@@ -18,6 +19,37 @@ type Props = {
   lookup: (sessionId: string) => Session | undefined;
   onOpenSession: (sessionId: string) => void;
 };
+
+function needsRowSince(session: Session, item: NeedsItem): number | undefined {
+  if (item.kind === "approval" && item.requestId !== undefined) {
+    for (const block of session.blocks) {
+      if (
+        block.approval?.requestId === item.requestId &&
+        !block.approval.decided
+      ) {
+        return block.sentAt ?? block.startedAt;
+      }
+    }
+  }
+  if (item.kind === "question" && session.pendingQuestion) {
+    for (let i = session.blocks.length - 1; i >= 0; i--) {
+      const block = session.blocks[i];
+      const at = block.sentAt ?? block.startedAt;
+      if (at !== undefined) return at;
+    }
+  }
+  return undefined;
+}
+
+function needsRowPreview(
+  session: Session,
+  item: NeedsItem,
+): string | undefined {
+  if (item.kind !== "approval" && item.kind !== "question") return undefined;
+  const pending = pendingApprovalForSession(session);
+  if (!pending || pending.requestId !== item.requestId) return undefined;
+  return pending.label;
+}
 
 /** Slot 5: the sidebar header's bell and its list of what waits on the user. */
 export const NeedsYouControl = memo(function NeedsYouControl({
@@ -45,6 +77,8 @@ export const NeedsYouControl = memo(function NeedsYouControl({
         title: sessionDisplayTitle(session.title, session.harness),
         projectName: projectName(session.cwd),
         kind: item.kind,
+        since: needsRowSince(session, item),
+        preview: needsRowPreview(session, item),
       });
     }
     for (const id of doneIds) {

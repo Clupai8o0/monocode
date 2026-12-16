@@ -5,6 +5,7 @@ import { PHASE_STATUS_LABEL } from "../model/planModel";
 import { useReadyItems } from "../model/readyList";
 import { usePlan } from "../model/usePlan";
 import type { PhaseStatus, PlanPhase } from "../model/types";
+import { planPathLabel } from "./planPathLabel";
 import { ReadyList } from "./ReadyList";
 
 const STATUS_CHIP: Record<PhaseStatus, string> = {
@@ -45,7 +46,7 @@ export function ProjectHomeDialog({
         <section>
           <h3 className="text-[13px] font-semibold text-content">Plan</h3>
           <div className="mt-3">
-            <PlanSection state={planState} />
+            <PlanSection state={planState} project={project} />
           </div>
         </section>
 
@@ -82,8 +83,10 @@ export function ProjectHomeDialog({
 
 function PlanSection({
   state,
+  project,
 }: {
   state: ReturnType<typeof usePlan>;
+  project: string;
 }) {
   if (state.status === "loading") {
     return (
@@ -114,7 +117,9 @@ function PlanSection({
   }
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-[11px] text-content/45">{state.path}</p>
+      <p className="text-[11px] text-content/45" title={state.path}>
+        {planPathLabel(state.path, project)}
+      </p>
       {state.plan.phases.map((phase) => (
         <PlanPhaseRow key={phase.id} phase={phase} />
       ))}
