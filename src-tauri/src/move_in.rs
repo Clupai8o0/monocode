@@ -20,6 +20,7 @@ const DATA_FOLDERS: &[&str] = &[
     "generated-images",
     "backgrounds",
     "checkpoints",
+    "note-assets",
 ];
 
 const DB_IMPORT_TABLES: &[(&str, &str)] = &[
@@ -298,6 +299,15 @@ fn import_db_tables(
         ids.into_iter().collect()
     };
 
+    // Sessions already here keep their own queue status on a re-run.
+    if table_exists(main, "sessions")? {
+        main.execute_batch(
+            "DROP TABLE IF EXISTS temp.move_in_existing_sessions;
+             CREATE TEMP TABLE move_in_existing_sessions AS SELECT id FROM main.sessions;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
 
     for (table, kind) in DB_IMPORT_TABLES {
@@ -326,7 +336,8 @@ fn import_db_tables(
         tx.execute(
             "UPDATE main.sessions SET queue_status = 'paused'
              WHERE queue_status = 'active'
-               AND id IN (SELECT id FROM old.sessions)",
+               AND id IN (SELECT id FROM old.sessions)
+               AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)",
             [],
         )
         .map_err(|e| e.to_string())?;
@@ -350,10 +361,21 @@ fn import_db_tables(
             let sql = format!("UPDATE automations SET enabled = 0 WHERE id IN ({placeholders})");
             tx.execute(&sql, params_from_iter(ids.iter()))
                 .map_err(|e| e.to_string())?;
+            // Event runs read the flag inside the definition too.
+            if column_exists(main, "automations", "definition_json")? {
+                let sql = format!(
+                    "UPDATE automations SET definition_json =
+                       json_set(definition_json, '$.enabled', json('false'))
+                     WHERE id IN ({placeholders}) AND json_valid(definition_json)"
+                );
+                tx.execute(&sql, params_from_iter(ids.iter()))
+                    .map_err(|e| e.to_string())?;
+            }
         }
     }
 
     tx.commit().map_err(|e| e.to_string())?;
+    let _ = main.execute_batch("DROP TABLE IF EXISTS temp.move_in_existing_sessions;");
     detach_old_db(main)?;
     Ok(())
 }
@@ -1298,6 +1320,32 @@ mod tests {
         let target = library.join("target");
         let report = run(&src, &target, None, false).unwrap();
         assert_eq!(report.counts["sessions"].imported, 1);
+    }
+
+    #[test]
+    fn rerun_leaves_sessions_already_here_alone() {
+        let (library, src) = source_tree();
+        seed_session(&src.app_support.join("monocode.db"), "s1", Some("active")).unwrap();
+        let target = library.join("target");
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        conn.execute(
+            "UPDATE sessions SET queue_status = 'active' WHERE id = 's1'",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let status: String = conn
+            .query_row(
+                "SELECT queue_status FROM sessions WHERE id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "active");
     }
 
     #[test]

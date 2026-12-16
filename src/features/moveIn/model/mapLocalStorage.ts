@@ -100,18 +100,21 @@ function mergePathArrays(oldRaw: string, curRaw: string | undefined): string {
   if (!Array.isArray(oldParsed) || !Array.isArray(curParsed)) {
     return curRaw ?? oldRaw;
   }
-  const out: string[] = [];
+  // Items are paths, or objects with a path (archived projects carry
+  // {path, archivedAt}). The old order leads.
+  const pathOf = (item: unknown): string | undefined => {
+    if (typeof item === "string") return item;
+    if (item && typeof item === "object" && typeof (item as { path?: unknown }).path === "string") {
+      return (item as { path: string }).path;
+    }
+    return undefined;
+  };
+  const out: unknown[] = [];
   const seen = new Set<string>();
-  for (const item of oldParsed) {
-    if (typeof item !== "string") continue;
-    if (seen.has(item)) continue;
-    seen.add(item);
-    out.push(item);
-  }
-  for (const item of curParsed) {
-    if (typeof item !== "string") continue;
-    if (seen.has(item)) continue;
-    seen.add(item);
+  for (const item of [...oldParsed, ...curParsed]) {
+    const path = pathOf(item);
+    if (path === undefined || seen.has(path)) continue;
+    seen.add(path);
     out.push(item);
   }
   return JSON.stringify(out);

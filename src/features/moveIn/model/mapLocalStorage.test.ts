@@ -160,3 +160,13 @@ describe("mapLocalStorage", () => {
     expect(second.writes).toEqual({});
   });
 });
+describe("archived projects", () => {
+  it("merges {path, archivedAt} entries by path", () => {
+    const result = mapLocalStorage(
+      { "monocode.archivedProjects": JSON.stringify([{ path: "/a", archivedAt: 1 }]) },
+      { "monocode.archivedProjects": JSON.stringify([{ path: "/b", archivedAt: 2 }, { path: "/a", archivedAt: 3 }]) },
+    );
+    const merged = JSON.parse(result.writes["monocode.archivedProjects"]);
+    expect(merged.map((item: { path: string }) => item.path).sort()).toEqual(["/a", "/b"]);
+  });
+});
