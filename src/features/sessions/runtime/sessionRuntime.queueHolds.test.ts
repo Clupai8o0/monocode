@@ -92,6 +92,25 @@ const findings: [string, () => Promise<void>][] = [
     },
   ],
   [
+    "Retry clears a rejected steer's failure but not its waiting continuation",
+    async () => {
+      const h = await busy();
+      h.runtime.dispatch({ type: "queue.hold", owner: "continue", key: "c1" });
+      h.send("s", "steer");
+      await finish(h, 0);
+      h.steers[0].reject(new Error("refused"));
+      await flush();
+      expect(h.runtime.snapshot().queue[0].error).toBe("refused");
+      expect(h.runtime.snapshot().holds).toContainEqual(
+        expect.objectContaining({ owner: "failure", ids: ["s"] }),
+      );
+      h.runtime.dispatch({ type: "queue.resume" });
+      expect(started(h)).toEqual(["a"]);
+      h.runtime.dispatch({ type: "queue.release", owner: "continue", key: "c1" });
+      expect(started(h)).toEqual(["a", "s"]);
+    },
+  ],
+  [
     "a steer sent before the turn started is held by a waiting continuation",
     async () => {
       const h = setup();

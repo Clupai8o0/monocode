@@ -4,8 +4,14 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ADD_TO_CHAT_EVENT,
+  consumeQuoteRequest,
   type AddToChatRequest,
 } from "../model/quoteDraft";
+import {
+  clearComposerDraft,
+  getComposerDraft,
+  setComposerDraft,
+} from "../model/draftCache";
 import { resetTaskPicks } from "../model/taskPicks";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { TaskPicksReply } from "./TaskPicks";
@@ -27,11 +33,59 @@ afterEach(() => {
   container.remove();
   localStorage.clear();
   resetTaskPicks();
+  clearComposerDraft("session-9");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 describe("TaskPicksReply", () => {
+  it("only removes a line added by the last checked owner in this draft", () => {
+    const id = "session-9";
+    setComposerDraft(id, "Keep this");
+    const onAdd = (event: Event) => {
+      const request = (event as CustomEvent<AddToChatRequest>).detail;
+      const draft = getComposerDraft(id) ?? "";
+      const next = consumeQuoteRequest(draft, null, { ...request, id: 1 });
+      setComposerDraft(id, next.draft);
+    };
+    window.addEventListener(ADD_TO_CHAT_EVENT, onAdd);
+    try {
+      act(() => {
+        root.render(
+          createElement(
+            TaskPicksReply,
+            { blockId: "reply", sessionId: id },
+            createElement(AgentMarkdown, {
+              text: "- [ ] Run tests\n- [ ] Run tests\n- [ ] Keep this\n- [x] Run tests",
+            }),
+          ),
+        );
+      });
+      const boxes = container.querySelectorAll<HTMLInputElement>(
+        "input.task-pick",
+      );
+      const toggle = (index: number) => act(() => boxes[index].click());
+      toggle(0);
+      toggle(1);
+      toggle(0);
+      expect(getComposerDraft(id)).toBe("Keep this\nRun tests");
+      toggle(3); // Checked in the reply, never picked for this draft.
+      expect(getComposerDraft(id)).toBe("Keep this\nRun tests");
+      toggle(1);
+      expect(getComposerDraft(id)).toBe("Keep this");
+      toggle(2);
+      toggle(2);
+      expect(getComposerDraft(id)).toBe("Keep this");
+      toggle(0);
+      clearComposerDraft(id);
+      setComposerDraft(id, "Run tests");
+      toggle(0);
+      expect(getComposerDraft(id)).toBe("Run tests");
+    } finally {
+      window.removeEventListener(ADD_TO_CHAT_EVENT, onAdd);
+    }
+  });
+
   it("dispatches line and removeLine add-to-chat events with sessionId when ticking and unticking", () => {
     const events: AddToChatRequest[] = [];
     const onAdd = (event: Event) => {

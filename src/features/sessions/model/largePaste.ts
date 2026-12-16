@@ -53,22 +53,9 @@ export function pastedFirstLine(text: string): string {
   return "";
 }
 
-/** Derive a short ASCII `.txt` filename from the first line of pasted text. */
-export function pastedFileName(text: string): string {
-  const first = pastedFirstLine(text);
-  if (!first) return "pasted-text.txt";
-  const words = first
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .match(/[a-z0-9]+/g);
-  if (!words || words.length === 0) return "pasted-text.txt";
-  return `pasted-${words.slice(0, 4).join("-")}.txt`;
-}
-
-/** Wrap pasted text in a `text/plain` File named after its first line. */
+/** Clipboard text can be sensitive. Keep it out of paths and metadata. */
 export function pastedTextFile(text: string): File {
-  return new File([text], pastedFileName(text), { type: "text/plain" });
+  return new File([text], "pasted-text.txt", { type: "text/plain" });
 }
 
 /** Format byte size as rounded KB under 1 MB, or one-decimal MB at or above. */

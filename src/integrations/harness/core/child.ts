@@ -125,6 +125,7 @@ const sseBuffer = new Map<string, string[]>();
 const ownedChildren = new Set<string>();
 const ownedSse = new Set<string>();
 const livePid = new Map<string, number>();
+const exitWaiters = new Set<(exit: ExitPayload) => void>();
 const pendingExit = new Map<
   string,
   Array<{ code: number | null; pid: number }>
@@ -199,6 +200,7 @@ function ensureBridge() {
     register(
       listen<ExitPayload>("harness-exit", (event) => {
         const { sessionId, code, pid } = event.payload;
+        for (const notify of exitWaiters) notify(event.payload);
         const handler = exitHandlers.get(sessionId);
         if (!handler || pid == null || pid <= 0) return;
         const currentPid = livePid.get(sessionId);
@@ -393,6 +395,41 @@ export async function spawnChild(
 
 export function writeChild(sessionId: string, line: string): Promise<void> {
   return invoke("harness_write", { sessionId, line });
+}
+
+/** A stop unhooks the adapter before sending SIGTERM. A continuation must
+ * still see the original child's exit, even if its session id is reused. */
+export async function stopAndWaitForChildExit(
+  sessionId: string,
+  stop: () => Promise<void>,
+): Promise<void> {
+  const pid = livePid.get(sessionId);
+  if (pid == null) {
+    // A spawn can still be crossing the bridge. Stop it, but don't treat
+    // the acknowledgement as proof that the untracked child is gone.
+    const unconfirmed = ownedChildren.has(sessionId);
+    await stop();
+    if (unconfirmed) throw new Error("Child exit was not confirmed");
+    return;
+  }
+  let notify!: (exit: ExitPayload) => void;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const exited = new Promise<void>((resolve, reject) => {
+    notify = (exit) => {
+      if (exit.sessionId === sessionId && exit.pid === pid) resolve();
+    };
+    exitWaiters.add(notify);
+    timer = setTimeout(
+      () => reject(new Error("Child exit was not confirmed")),
+      10_000,
+    );
+  });
+  try {
+    await Promise.all([stop(), exited]);
+  } finally {
+    clearTimeout(timer);
+    exitWaiters.delete(notify);
+  }
 }
 
 export function killChild(sessionId: string): Promise<void> {

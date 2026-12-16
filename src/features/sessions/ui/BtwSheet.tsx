@@ -1,4 +1,11 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { ChevronDown, Plus, RefreshCw, X } from "../../../shared/ui/icons";
 
 import { Composer } from "./Composer";
@@ -13,6 +20,8 @@ import {
   sessionBtwThreads,
 } from "../model/btw";
 import { groupTurns } from "../model/transcriptActivity";
+import { ComposerDraft } from "../model/draftCache";
+import { acknowledgeQuoteRequest, type QuoteRequest } from "../model/quoteDraft";
 import {
   DEFAULT_RUNTIME_MODE,
   HARNESS_TITLE,
@@ -102,7 +111,9 @@ export function useBtwConversation({
   const [rendered, setRendered] = useState(false);
   if (open && !rendered) setRendered(true);
   const [drafts, setDrafts] = useState<{ id: string; turnId: string }[]>([]);
-  const draftTextsRef = useRef<Record<string, string>>({});
+  const tabDrafts = useRef(new Map<string, ComposerDraft>());
+  const taskRequestId = useRef(0);
+  const [taskRequest, setTaskRequest] = useState<QuoteRequest>();
   const [activeId, setActiveId] = useState<string | null>(null);
   const [draftModel, setDraftModel] = useState<string | null>(null);
   const [draftModelSettings, setDraftModelSettings] = useState<Record<
@@ -146,6 +157,16 @@ export function useBtwConversation({
   const active =
     tabs.find((tab) => tab.id === activeId) ?? tabs[tabs.length - 1];
   const activeTabId = active?.id ?? null;
+  const pickTask = useCallback(
+    (label: string, key: string, ticked: boolean) => {
+      if (!activeTabId) return;
+      const mode = tabDrafts.current.get(activeTabId)?.pick(label, key, ticked);
+      if (mode) {
+        setTaskRequest({ id: ++taskRequestId.current, text: label, mode });
+      }
+    },
+    [activeTabId],
+  );
   const persisted = active?.thread;
   const tabHarness = active
     ? tabHarnessFor(blocks, active, harness)
@@ -218,7 +239,7 @@ export function useBtwConversation({
     setRequestedOpen(false);
     setRendered(false);
     setDrafts([]);
-    draftTextsRef.current = {};
+    tabDrafts.current.clear();
     setOptimistic(null);
     setDraftModel(null);
     setDraftModelSettings(null);
@@ -259,7 +280,7 @@ export function useBtwConversation({
     setActiveId(id);
     setDraftModel(null);
     setDraftModelSettings(null);
-    draftTextsRef.current[id] = "";
+    tabDrafts.current.set(id, new ComposerDraft());
     setSeed((current) => ({ key: current.key + 1, text: "" }));
     return { id, turn };
   };
@@ -271,7 +292,7 @@ export function useBtwConversation({
     setActiveId(id);
     setSeed((current) => ({
       key: current.key + 1,
-      text: draftTextsRef.current[id] ?? "",
+      text: tabDrafts.current.get(id)?.text ?? "",
     }));
   };
 
@@ -287,6 +308,11 @@ export function useBtwConversation({
     harness: composerHarness,
     canAsk: tabHarness != null,
     seed,
+    pickTask,
+    taskRequest,
+    acknowledgeTask(id: number) {
+      setTaskRequest((current) => acknowledgeQuoteRequest(current, id));
+    },
     model: selectedModel,
     modelSettings: selectedModelSettings,
     canStartDraft: btwOpenTargetTurnId(turns, blocks, harness, managed) != null,
@@ -306,7 +332,7 @@ export function useBtwConversation({
         setActiveId(existing.id);
         setSeed((current) => ({
           key: current.key + 1,
-          text: draftTextsRef.current[existing.id] ?? "",
+          text: tabDrafts.current.get(existing.id)?.text ?? "",
         }));
         setRequestedOpen(true);
         return true;
@@ -316,7 +342,7 @@ export function useBtwConversation({
       if (!tab) return false;
       if (options?.draft) {
         setRequestedOpen(true);
-        draftTextsRef.current[tab.id] = text;
+        tabDrafts.current.get(tab.id)!.update(text);
         setSeed((current) => ({ key: current.key + 1, text }));
         return true;
       }
@@ -336,7 +362,7 @@ export function useBtwConversation({
           setDrafts((current) =>
             current.filter((entry) => entry.id !== tab.id),
           );
-          delete draftTextsRef.current[tab.id];
+          tabDrafts.current.delete(tab.id);
           setActiveId(previousActiveId);
           return false;
         }
@@ -348,7 +374,10 @@ export function useBtwConversation({
       startDraft();
     },
     changeDraft(text: string) {
-      if (activeTabId) draftTextsRef.current[activeTabId] = text;
+      if (!activeTabId) return;
+      const draft = tabDrafts.current.get(activeTabId) ?? new ComposerDraft();
+      draft.update(text);
+      tabDrafts.current.set(activeTabId, draft);
     },
     close() {
       setRequestedOpen(false);
@@ -363,7 +392,7 @@ export function useBtwConversation({
       const remaining = tabs.filter((entry) => entry.id !== tab.id);
       setDrafts((current) => current.filter((entry) => entry.id !== tab.id));
       if (tab.thread) onDelete?.(tab.turn, tab.id);
-      delete draftTextsRef.current[tab.id];
+      tabDrafts.current.delete(tab.id);
       if (remaining.length === 0) {
         setRequestedOpen(false);
         return;
@@ -784,6 +813,7 @@ export function BtwSheet({
           <div className="btw-sheet-body min-h-0 flex-1">
             <AgentTranscript
               key={activeTabId ?? ""}
+              taskTarget={btw.pickTask}
               blocks={threadBlocks}
               busy={running}
               visible={visible && open}
@@ -826,6 +856,7 @@ export function BtwSheet({
               <Composer
                 key={`${activeTabId}:${btw.seed.key}`}
                 compact
+                textOnly
                 enabled={visible && open}
                 disabled={!btw.canAsk}
                 focused={visible && open && !running}
@@ -843,6 +874,8 @@ export function BtwSheet({
                 inputAriaLabel="By-the-way question"
                 allowedModelHarnesses={[harness]}
                 initialDraft={btw.seed.text}
+                quoteRequest={btw.taskRequest}
+                onQuoteRequestConsumed={btw.acknowledgeTask}
                 onDraftChange={btw.changeDraft}
                 onFocus={() => {}}
                 onCwdChange={() => {}}

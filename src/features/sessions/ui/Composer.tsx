@@ -225,6 +225,7 @@ type Props = {
   focusToken?: number;
   shell?: boolean;
   compact?: boolean;
+  textOnly?: boolean;
   placeholder?: string;
   inputAriaLabel?: string;
   disabled?: boolean;
@@ -374,6 +375,7 @@ export function Composer({
   hotkeys = false,
   shell = false,
   compact = false,
+  textOnly = false,
   placeholder,
   inputAriaLabel,
   disabled = false,
@@ -470,8 +472,8 @@ export function Composer({
   const draftResetTokenRef = useRef(draftResetToken);
   /** Bumped when the draft is cleared, so a late file read cannot land on the next one. */
   const pasteGenerationRef = useRef(0);
-  /** Pasted and dropped files still reading when Send is pressed. */
-  const pasteFlightRef = useRef<Promise<void> | null>(null);
+  /** A failed read cancels the send waiting for this batch. */
+  const pasteFlightRef = useRef<Promise<boolean> | null>(null);
   const submitLockRef = useRef(false);
   const positionedInitialDraft = useRef(false);
   const slashRef = useRef<SlashToken | null>(null);
@@ -482,7 +484,11 @@ export function Composer({
   // re-render with the latest draft (remote sessions on every poll), so keep
   // the mount-time value; the effect below applies later changes.
   const [mountDraft] = useState(initialDraft);
-  const status = useSessionStatus(statusSession, enabled && !hideTopBar);
+  const status = useSessionStatus(
+    statusSession,
+    enabled && !hideTopBar,
+    remoteSession,
+  );
   const { branches: draftBranches } = useProjectBranchesState(
     executionCwd,
     draftWorkspace && enabled && !busy,
@@ -654,6 +660,7 @@ export function Composer({
     : undefined;
   const rankedSkills = rankSkills(slashItems, slash?.query ?? "", skillLimit);
   const attachmentsSupported =
+    !textOnly &&
     (!remote || !!remoteFeatures?.attachments) &&
     harnessSupportsAttachments(harness);
   const skillNames = useMemo(
@@ -792,13 +799,15 @@ export function Composer({
   });
   fileDropStateRef.current = { attachmentsSupported, remote, addAttachments };
 
-  const rememberAttachmentRead = useCallback((work: Promise<void>) => {
+  const rememberAttachmentRead = useCallback((work: Promise<void | boolean>) => {
     const flight = work.then(
-      () => undefined,
-      () => undefined,
+      (result) => result !== false,
+      () => false,
     );
     const previous = pasteFlightRef.current;
-    const joined = previous ? previous.then(() => flight) : flight;
+    const joined = previous
+      ? Promise.all([previous, flight]).then(([ok, next]) => ok && next)
+      : flight;
     pasteFlightRef.current = joined;
     void joined.finally(() => {
       if (pasteFlightRef.current === joined) pasteFlightRef.current = null;
@@ -1360,7 +1369,7 @@ export function Composer({
     let pending = pasteFlightRef.current;
     const generation = pasteGenerationRef.current;
     while (pending) {
-      await pending;
+      if (!(await pending)) return;
       // A reset or an earlier send retired this draft while the read was out.
       if (pasteGenerationRef.current !== generation) return;
       pending = pasteFlightRef.current;
@@ -1765,28 +1774,29 @@ export function Composer({
         const firstLine = pastedFirstLine(text);
         const size = file.size;
         rememberAttachmentRead(
-          attachmentsFromFiles([file]).then((pasted) => {
-            if (pasteGenerationRef.current !== generation) {
-              pasted.forEach(revokeAttachment);
-              return;
-            }
-            const attached = pasted[0];
-            if (!attached) {
-              setPasteError("Could not attach the pasted text.");
-              return;
-            }
-            addAttachments([attached]);
-            if (
-              attachmentsRef.current.some((item) => item.id === attached.id)
-            ) {
+          attachmentsFromFiles([file])
+            .catch(() => [])
+            .then((pasted) => {
+              if (pasteGenerationRef.current !== generation) {
+                pasted.forEach(revokeAttachment);
+                return;
+              }
+              const attached = pasted[0];
+              if (attached) addAttachments([attached]);
+              if (
+                !attached ||
+                !attachmentsRef.current.some((item) => item.id === attached.id)
+              ) {
+                setPasteError("Could not attach the pasted text.");
+                return false;
+              }
               setLargePaste({
                 attachmentId: attached.id,
                 text,
                 firstLine,
                 size,
               });
-            }
-          }),
+            }),
         );
         return;
       }

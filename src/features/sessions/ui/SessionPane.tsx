@@ -1104,6 +1104,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                           : monoTranscript.blocks
                       }
                       sessionId={remoteSession ? undefined : session.id}
+                      taskTarget={session.id}
                       historicalBlockIds={monoTranscript.historicalBlockIds}
                       initialTurns={monoPaged ? MONO_PAGE_TURNS : undefined}
                       pageSize={monoPaged ? MONO_PAGE_TURNS : undefined}

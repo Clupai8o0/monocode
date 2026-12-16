@@ -3,7 +3,6 @@ import {
   formatPasteSize,
   isLargePaste,
   LARGE_PASTE_BYTES,
-  pastedFileName,
   pastedFirstLine,
   pastedTextFile,
 } from "./largePaste";
@@ -54,31 +53,13 @@ describe("pastedFirstLine", () => {
   });
 });
 
-describe("pastedFileName", () => {
-  it("uses the first four normalized words of the first line", () => {
-    expect(
-      pastedFileName("\n  Error: Cannot read property 'foo' of undefined\nmore"),
-    ).toBe("pasted-error-cannot-read-property.txt");
-  });
-
-  it("normalizes diacritics with NFKD and keeps ASCII alphanumeric runs", () => {
-    expect(pastedFileName("Café Naïve Résumé 2026 extra")).toBe(
-      "pasted-cafe-naive-resume-2026.txt",
-    );
-  });
-
-  it("falls back to pasted-text.txt when no alphanumeric words exist", () => {
-    expect(pastedFileName("   \n--- === !!!")).toBe("pasted-text.txt");
-    expect(pastedFileName("")).toBe("pasted-text.txt");
-  });
-});
-
 describe("pastedTextFile", () => {
-  it("creates a text/plain File with the derived name and content", async () => {
+  it("keeps clipboard contents out of the filename", async () => {
     const text = "Server log output\nline 2";
     const file = pastedTextFile(text);
     expect(file).toBeInstanceOf(File);
-    expect(file.name).toBe("pasted-server-log-output.txt");
+    expect(file.name).toBe("pasted-text.txt");
+    expect(await file.text()).toBe(text);
     expect(file.type).toBe("text/plain");
     expect(file.size).toBe(new TextEncoder().encode(text).byteLength);
   });

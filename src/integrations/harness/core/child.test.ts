@@ -170,6 +170,32 @@ describe("child bridge", () => {
     release();
   });
 
+  it("does not confirm a stop when the child's pid is still unknown", async () => {
+    const child = await loadChild();
+    const spawned = deferred<number>();
+    mocks.invoke.mockImplementation((command: string) =>
+      command === "harness_spawn" ? spawned.promise : Promise.resolve(),
+    );
+    const starting = child.spawnChild("probe", "fake", [], "/repo");
+    await expect(
+      child.stopAndWaitForChildExit("probe", () => child.killChild("probe")),
+    ).rejects.toThrow("Child exit was not confirmed");
+    expect(mocks.invoke).toHaveBeenCalledWith("harness_kill", { sessionId: "probe" });
+    spawned.reject(new Error("cancelled"));
+    await expect(starting).rejects.toThrow("cancelled");
+  });
+
+  it("rejects a stop when the bridge never receives the child's exit", async () => {
+    vi.useFakeTimers();
+    const child = await loadChild();
+    mocks.invoke.mockResolvedValue(42);
+    await child.spawnChild("probe", "fake", [], "/repo");
+    const stopped = child.stopAndWaitForChildExit("probe", () => child.killChild("probe"));
+    const result = expect(stopped).rejects.toThrow("Child exit was not confirmed");
+    await vi.runAllTimersAsync();
+    await result;
+  });
+
   it("passes stored overrides through resolution and command validation", async () => {
     vi.stubGlobal("localStorage", {
       getItem: (key: string) =>
