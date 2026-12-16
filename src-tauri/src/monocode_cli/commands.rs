@@ -412,6 +412,12 @@ fn exec_projects_show(ctx: &mut Context, reference: &str) -> Result<Outcome, Cli
 }
 
 fn resolve_project(ctx: &mut Context, reference: &str) -> Result<Value, CliError> {
+    resolve_project_with(ctx, reference, false)
+}
+
+/// Like `resolve_project`; with `open_missing`, an existing folder the engine
+/// does not know yet (say one only the app opened) is added by its realpath.
+fn resolve_project_with(ctx: &mut Context, reference: &str, open_missing: bool) -> Result<Value, CliError> {
     let list = call_rpc(ctx, "projects.list", json!({}))?;
     let projects = list.as_array().ok_or_else(|| CliError::failed("invalid projects.list"))?;
     if let Some(p) = projects
@@ -451,6 +457,9 @@ fn resolve_project(ctx: &mut Context, reference: &str) -> Result<Value, CliError
                 return Ok(p.clone());
             }
         }
+    }
+    if open_missing && ref_canon.is_dir() {
+        return open_project(ctx, &ref_canon);
     }
     Err(CliError::not_found(format!(
         "No project {reference}; see monocode projects list"
@@ -508,7 +517,7 @@ fn exec_sessions_start(
     timeout_secs: u64,
 ) -> Result<Outcome, CliError> {
     let prompt = resolve_prompt(ctx, prompt_raw)?;
-    let project = resolve_project(ctx, project_ref)?;
+    let project = resolve_project_with(ctx, project_ref, true)?;
     let project_id = project
         .get("id")
         .and_then(Value::as_str)

@@ -8,7 +8,7 @@
 //   cargo build --manifest-path src-tauri/Cargo.toml --bin monocode).
 // Needs build/host/monocode-host.mjs (npm run host:build).
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { loadavg, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -114,6 +114,19 @@ try {
   timings["sessions start (no wait)"] = quick.ms;
   check("sessions start returns", quick.code === 0 && typeof quick.json?.result?.sessionId === "string", `${quick.ms} ms ${quick.stdout.trim()} ${quick.stderr.trim()}`);
   check("sessions start under 1 s", quick.ms < 1000, `${quick.ms} ms`);
+
+  // Bug 5: a folder the app opened (not known to the engine) resolves by
+  // realpath, through a symlink and a trailing slash, to one project.
+  const outside = join(appData, "opened-by-app");
+  mkdirSync(outside);
+  const link = join(appData, "opened-link");
+  symlinkSync(outside, link);
+  const viaLink = cli(["sessions", "start", "--project", `${link}/`, "--harness", "codex", "--prompt", "via link", "--json"]);
+  const viaReal = cli(["sessions", "start", "--project", outside, "--harness", "codex", "--prompt", "via real", "--json"]);
+  check("sessions start opens an app-opened folder", viaLink.code === 0 && viaReal.code === 0, `${viaLink.stdout.trim()} ${viaLink.stderr.trim()}`);
+  const real = realpathSync(outside);
+  const matching = (cli(["projects", "list", "--json"]).json?.result ?? []).filter((p) => p.cwd === real);
+  check("an app-opened folder is one project by realpath", matching.length === 1, JSON.stringify(matching));
 
   const started = cli(["sessions", "start", "--project", "demo", "--harness", "codex", "--prompt", "hello from the cli", "--title", "CLI hello", "--wait", "--timeout", "120", "--json"]);
   const id = started.json?.result?.sessionId;
