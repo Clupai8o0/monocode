@@ -45,6 +45,31 @@ beforeEach(() => {
 });
 afterEach(resetHarnessModelOverlays);
 
+it.each([
+  ["claude:opus-5-5", "claude-opus-5-5"],
+  ["claude:opus-5-6", "claude-opus-5-6"],
+  ["claude:opus-5-6", "opus-5-6"],
+  ["claude:sonnet-5", "claude-opus-5-5"],
+  ["claude:sonnet", "claude-opus-5-5"],
+])("keeps %s when the only live entry is an alias for %s", async (model, aliasTarget) => {
+  setHarnessModels("claude", [
+    { harness: "claude", id: "claude:opus", name: "Opus", nativeId: "opus", aliasTarget },
+  ]);
+  const saved = { ...item, launch: { ...item.launch, harness: "claude" as const, model } };
+  expect(resolveModel("claude", model).id).toBe(model);
+  await expect(checkedReadyLaunch(saved, "/link")).resolves.toMatchObject({ model });
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it("does not treat a reconstructed but unlisted version as supported", async () => {
+  setHarnessModels("claude", [
+    { harness: "claude", id: "claude:opus", name: "Opus", nativeId: "opus", aliasTarget: "claude-opus-5-5" },
+  ]);
+  const saved = { ...item, launch: { ...item.launch, harness: "claude" as const, model: "claude:opus-99" } };
+  await expect(checkedReadyLaunch(saved, "/link")).rejects.toThrow(/model/i);
+  expect(refresh).toHaveBeenCalledWith(["claude"]);
+});
+
 it("loads the exact restored OpenCode model beyond the cached prefix or refuses to start", async () => {
   const catalog = Array.from({ length: MAX_MODELS + 1 }, (_, i) => ({
     harness: "opencode" as const, id: `opencode:example/model-${i}`, name: `Model ${i}`,

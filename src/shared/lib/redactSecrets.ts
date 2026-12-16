@@ -14,10 +14,13 @@ const SECRETS: RegExp[] = [
 ];
 
 /** Anything that looks like a credential, replaced before it reaches disk. */
-export function redactSecrets(text: string): string {
+export function redactSecrets(
+  text: string,
+  mask: (length: number) => string = (length) => `«redacted ${length} chars»`,
+): string {
   return SECRETS.reduce(
     (out, pattern) =>
-      out.replace(pattern, (match) => `«redacted ${match.length} chars»`),
+      out.replace(pattern, (match) => mask(match.length)),
     text,
   );
 }

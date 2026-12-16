@@ -927,9 +927,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     sessionId: deps.sessionId,
     snapshot: () => state,
     unsent: () => persisted(state).queue,
-    // A steer still waiting for its answer can come back as a queued row:
-    // the old agent is only done once it has.
-    stopped: () => (killing?.promise ?? Promise.resolve()).then(steersSettled),
+    async stopped() {
+      // Another stop can replace the confirmation while we wait for a kill
+      // or for a pending steer to come back as a queued row.
+      while (killing || steering.size > 0) {
+        await (killing?.promise ?? steersSettled());
+      }
+    },
     subscribe(listener) {
       if (!disposed) listeners.add(listener);
       return () => {

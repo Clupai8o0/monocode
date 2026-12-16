@@ -373,6 +373,21 @@ function lookupModel(id: string): AgentModel | undefined {
   return findModel(id) ?? bundledById.get(id);
 }
 
+const CLAUDE_ALIAS = /^(opus|sonnet|haiku)$/;
+
+/** Saved sessions can retain unknown ids. A new launch needs evidence that
+ * the exact choice is supported, even when only an alias is advertised. */
+export function supportsExactModel(harness: HarnessId, id: string): boolean {
+  const model = resolveModel(harness, id);
+  if (model.harness !== harness || model.id !== id) return false;
+  if (lookupModel(id)?.harness === harness) return true;
+  const native = comparableNativeId(harness, nativeModelId(model));
+  if (harness === "claude" && CLAUDE_ALIAS.test(native)) return true;
+  return modelsFor(harness).some(
+    (entry) => entry.aliasTarget != null && comparableNativeId(harness, entry.aliasTarget) === native,
+  );
+}
+
 export function resolveModel(harness: HarnessId, id?: string): AgentModel {
   const available = modelsFor(harness);
   if (id) {
@@ -384,7 +399,7 @@ export function resolveModel(harness: HarnessId, id?: string): AgentModel {
     );
     if (byNative) return byNative;
     // Keep moving Claude aliases as aliases until the CLI advertises them.
-    if (harness === "claude" && /^(opus|sonnet|haiku)$/.test(slug)) {
+    if (harness === "claude" && CLAUDE_ALIAS.test(slug)) {
       return {
         id: `claude:${slug}`,
         harness,

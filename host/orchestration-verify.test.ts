@@ -8,18 +8,52 @@ vi.mock("node:child_process", async (original) => {
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
 
+async function fixtureOutput(...writes: ["stdout" | "stderr", string][]) {
+  const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  vi.mocked(spawn).mockReturnValueOnce(child);
+  const pending = runVerifyCommand(process.cwd(), "fixture", {}, new AbortController().signal);
+  for (const [stream, text] of writes) child[stream].write(text);
+  child.emit("close", 0);
+  return (await pending).output;
+}
+
 describe("engine verify runner", () => {
+  it("redacts a name on stdout and a value on stderr before truncating", async () => {
+    const output = await fixtureOutput(
+      ["stdout", "TOKEN="],
+      ["stderr", "fixture-boundary\n" + "x".repeat(7982)],
+    );
+    expect(output.includes("fixture-boundary")).toBe(false);
+    expect(output.endsWith("x".repeat(7982))).toBe(true);
+  });
+
+  it("keeps a late stderr failure before the final stdout message in a long run", async () => {
+    const output = await fixtureOutput(
+      ["stdout", "x".repeat(9000) + "\n"],
+      ["stderr", "check failed\n"],
+      ["stdout", "Done\n"],
+    );
+    expect(output).toHaveLength(8000);
+    expect(output.endsWith("check failed\nDone\n")).toBe(true);
+  });
+
   it.each(["stdout", "stderr"] as const)("redacts a split %s assignment across an unrelated warning", async (stream) => {
-    const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
-    vi.mocked(spawn).mockReturnValueOnce(child);
-    const pending = runVerifyCommand(process.cwd(), "fixture", {}, new AbortController().signal);
-    child[stream].write("TOKEN=");
-    child[stream === "stdout" ? "stderr" : "stdout"].write("warning\n");
-    child[stream].write("fixture-value\n");
-    child.emit("close", 0);
-    const { output } = await pending;
+    const output = await fixtureOutput(
+      [stream, "TOKEN="],
+      [stream === "stdout" ? "stderr" : "stdout", "warning\n"],
+      [stream, "fixture-value\n"],
+    );
     expect(output.includes("fixture-value")).toBe(false);
     expect(output).toContain("warning");
+  });
+
+  it("drops a clipped assignment without losing later output on either pipe", async () => {
+    const output = await fixtureOutput(
+      ["stdout", "TOKEN=" + "x".repeat(65_536)],
+      ["stderr", "warning\n"],
+      ["stdout", "fixture-end\nDone\n"],
+    );
+    expect(output === "warning\nDone\n").toBe(true);
   });
 
   it("redacts assignments before taking the saved tail, including across writes", async () => {

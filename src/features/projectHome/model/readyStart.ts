@@ -5,7 +5,7 @@ import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
 import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
 import { habitRunMono } from "../../monos/model/monoHabits";
 import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
-import { modelsFor } from "../../sessions/model/models";
+import { supportsExactModel } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
 import { newChatRuntimeMode } from "../../sessions/model/session";
 import { listWorktrees } from "../../source-control/model/worktrees";
@@ -81,10 +81,9 @@ export async function checkedReadyLaunch(
   }
   // A restored catalog can be only a prefix. Never let launch resolution
   // substitute the default for the model the user accepted.
-  const hasModel = () => modelsFor(harness).some((model) => model.id === launch.model);
-  if (launch.model && !hasModel()) {
+  if (launch.model && !supportsExactModel(harness, launch.model)) {
     await refreshHarnessCatalogs([harness]);
-    if (!hasModel()) throw new Error("The suggested model is unavailable.");
+    if (!supportsExactModel(harness, launch.model)) throw new Error("The suggested model is unavailable.");
   }
   return {
     ...launch,
