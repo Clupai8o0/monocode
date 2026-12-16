@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { CloudMachines } from "../../../fork/cloud/CloudMachines";
 import { MachineDetailLine } from "../../../fork/machines/MachinePill";
 import { useEffect, useRef, useState } from "react";
 import { Internet, Loader, Plus, Trash2 } from "../../../shared/ui/icons";
@@ -45,6 +46,7 @@ export function ConnectionsSettings() {
   const currentJob = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
   const progress = useRef<HTMLDivElement>(null);
+  const [sshHosts, setSshHosts] = useState<string[]>([]);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -108,6 +110,22 @@ export function ConnectionsSettings() {
       clearTimeout(timer);
     };
   }, [jobId, updatingMachine]);
+  useEffect(() => {
+    if (!adding) {
+      setSshHosts([]);
+      return;
+    }
+    let disposed = false;
+    void invoke<string[]>("remote_ssh_hosts")
+      .then((hosts) => {
+        if (!disposed && Array.isArray(hosts) && hosts.length > 0)
+          setSshHosts(hosts);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, [adding]);
   useEffect(() => {
     setAnswer("");
     setAnswering(false);
@@ -276,7 +294,9 @@ export function ConnectionsSettings() {
                   <MachineDetailLine machineId={machine.id} name={machine.name} />
                   <div className="mt-1 truncate text-[12px] text-content/45">
                     {machine.ssh
-                      ? `SSH · ${machine.ssh.target}${machine.ssh.port ? ` · port ${machine.ssh.port}` : ""}`
+                      ? machine.ssh.identity
+                        ? "Cloud server"
+                        : `SSH · ${machine.ssh.target}${machine.ssh.port ? ` · port ${machine.ssh.port}` : ""}`
                       : machine.endpoint}
                   </div>
                   <div className="mt-1 text-[12px] text-content/50">
@@ -387,6 +407,7 @@ export function ConnectionsSettings() {
           Add your always-on Windows, Mac, or Linux machine to get started.
         </div>
       ) : null}
+      <CloudMachines />
       {adding && (
         <form
           className="flex flex-col gap-4 rounded-xl border border-stroke p-5"
@@ -415,6 +436,22 @@ export function ConnectionsSettings() {
               spellCheck={false}
             />
           </label>
+          {sshHosts.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-content/65">
+              <span>From your SSH config:</span>
+              {sshHosts.map((host) => (
+                <button
+                  key={host}
+                  type="button"
+                  disabled={busy}
+                  className="rounded-lg border border-content/15 bg-content/3 px-2 py-1 text-[12px] hover:bg-selection disabled:opacity-40"
+                  onClick={() => setTarget(host)}
+                >
+                  {host}
+                </button>
+              ))}
+            </div>
+          ) : null}
           <label className="flex flex-col gap-1.5 text-[12px] text-content/65">
             Name <span className="sr-only">(optional)</span>
             <input

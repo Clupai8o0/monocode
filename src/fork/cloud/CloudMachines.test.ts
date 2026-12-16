@@ -1,0 +1,254 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { ConnectionsSettings } from "../../features/connections/ui/ConnectionsSettings";
+import { refreshRemoteMachines } from "../../features/connections/model/connections";
+import type { SshSetup } from "../../features/connections/model/protocol";
+import { CloudMachines } from "./CloudMachines";
+import type { CloudOffer, CloudStatus } from "./cloudApi";
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock(
+  "../../features/connections/model/connections",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("../../features/connections/model/connections")
+      >();
+    return { ...actual, refreshRemoteMachines: vi.fn() };
+  },
+);
+
+const emptyStatus: CloudStatus = {
+  hasHetznerToken: false,
+  hasClaudeToken: false,
+  servers: [],
+  unknown: [],
+};
+
+const offers: CloudOffer[] = [
+  {
+    name: "cpx22",
+    cores: 2,
+    memoryGb: 4,
+    diskGb: 80,
+    architecture: "x86",
+    priceHourly: 0.012,
+    priceMonthly: 8,
+    currency: "EUR",
+  },
+  {
+    name: "cpx32",
+    cores: 4,
+    memoryGb: 8,
+    diskGb: 160,
+    architecture: "x86",
+    priceHourly: 0.024,
+    priceMonthly: 16,
+    currency: "EUR",
+  },
+];
+
+let container: HTMLDivElement;
+let root: Root;
+let cloudStatus: CloudStatus;
+let job: SshSetup;
+
+function installInvoke() {
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_machines") return [];
+    if (command === "cloud_status") return { ...cloudStatus };
+    if (command === "cloud_offers") return [...offers];
+    if (command === "cloud_save_tokens") {
+      const args = params as {
+        hetznerToken?: string | null;
+        claudeToken?: string | null;
+      };
+      if (args.hetznerToken)
+        cloudStatus = { ...cloudStatus, hasHetznerToken: true };
+      if (args.claudeToken)
+        cloudStatus = { ...cloudStatus, hasClaudeToken: true };
+      return;
+    }
+    if (command === "cloud_create") return "cloud-job";
+    if (command === "cloud_delete") {
+      const { serverId } = params as { serverId: number };
+      cloudStatus = {
+        ...cloudStatus,
+        servers: cloudStatus.servers.filter((s) => s.serverId !== serverId),
+        unknown: cloudStatus.unknown.filter((s) => s.serverId !== serverId),
+      };
+      return;
+    }
+    if (command === "remote_ssh_poll") return { ...job };
+    if (command === "remote_ssh_cancel") return;
+    if (command === "remote_ssh_hosts") return ["vivobook", "lenovo", "pi"];
+    throw new Error(`Unexpected command ${command}`);
+  });
+}
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
+  cloudStatus = { ...emptyStatus };
+  job = { id: "cloud-job", message: "Creating server…", done: false };
+  vi.mocked(refreshRemoteMachines).mockClear();
+  vi.mocked(invoke).mockReset();
+  installInvoke();
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+const button = (name: string | RegExp) =>
+  [...container.querySelectorAll("button")].find((entry) =>
+    typeof name === "string"
+      ? entry.textContent?.trim() === name
+      : name.test(entry.textContent ?? ""),
+  )!;
+
+async function renderCloud() {
+  await act(async () => root.render(createElement(CloudMachines)));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+it("asks for prices only once a Hetzner token is saved", async () => {
+  await renderCloud();
+  expect(
+    vi
+      .mocked(invoke)
+      .mock.calls.some(([command]) => command === "cloud_offers"),
+  ).toBe(false);
+  expect(container.querySelector("details")?.open).toBe(true);
+});
+
+it("renders offers with prices and selects a server type", async () => {
+  cloudStatus = { ...emptyStatus, hasHetznerToken: true, hasClaudeToken: true };
+  await renderCloud();
+  expect(container.textContent).toContain("€0.012/h · about €8/mo");
+  expect(container.textContent).toContain("cpx32");
+  const cpx32 = container.querySelector<HTMLInputElement>(
+    'input[type="radio"][value="cpx32"]',
+  )!;
+  await act(async () => {
+    cpx32.click();
+  });
+  expect(cpx32.checked).toBe(true);
+});
+
+it("calls cloud_create with selected args and polls until done", async () => {
+  cloudStatus = { ...emptyStatus, hasHetznerToken: true, hasClaudeToken: true };
+  await renderCloud();
+  await act(async () => {
+    const repo = container.querySelector<HTMLInputElement>(
+      'input[placeholder="https://github.com/org/repo"]',
+    )!;
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(repo, "https://github.com/org/demo");
+    repo.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => button(/^Create and connect/).click());
+  expect(invoke).toHaveBeenCalledWith("cloud_create", {
+    serverType: "cpx22",
+    location: "sin",
+    repo: "https://github.com/org/demo",
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(container.textContent).toContain("Creating server…");
+  job = {
+    id: "cloud-job",
+    message: "Ready",
+    done: true,
+    machine: {
+      id: "m1",
+      name: "Hetzner cpx22 · sin",
+      environmentId: "env",
+      endpoint: "ssh://monocode@1.2.3.4",
+      ssh: {
+        target: "monocode@1.2.3.4",
+        remotePort: 3774,
+        identity: { keyFile: "/x/key", knownHostsFile: "/x/known" },
+      },
+    },
+  };
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(400);
+  });
+  expect(container.textContent).toContain("is ready");
+  expect(refreshRemoteMachines).toHaveBeenCalled();
+});
+
+it("confirms delete before cloud_delete", async () => {
+  cloudStatus = {
+    ...emptyStatus,
+    hasHetznerToken: true,
+    servers: [
+      {
+        serverId: 42,
+        name: "monocode-ab12cd",
+        ip: "203.0.113.7",
+        serverType: "cpx22",
+        location: "sin",
+        createdAt: Math.floor(Date.now() / 1000) - 7200,
+        priceHourly: 0.012,
+        currency: "EUR",
+      },
+    ],
+  };
+  await renderCloud();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>(
+        '[aria-label="Delete monocode-ab12cd"]',
+      )!
+      .click(),
+  );
+  expect(invoke).not.toHaveBeenCalledWith("cloud_delete", expect.anything());
+  await act(async () => button("Delete server").click());
+  expect(invoke).toHaveBeenCalledWith("cloud_delete", { serverId: 42 });
+});
+
+it("never shows saved tokens in the inputs", async () => {
+  cloudStatus = {
+    ...emptyStatus,
+    hasHetznerToken: true,
+    hasClaudeToken: true,
+  };
+  await renderCloud();
+  expect(container.textContent).toContain("Saved");
+  const passwords = container.querySelectorAll<HTMLInputElement>(
+    'input[type="password"]',
+  );
+  expect([...passwords].every((input) => input.value === "")).toBe(true);
+});
+
+it("fills the SSH address from SSH config chips", async () => {
+  await act(async () => root.render(createElement(ConnectionsSettings)));
+  await act(async () => button("Add machine").click());
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(container.textContent).toContain("From your SSH config:");
+  expect(container.textContent).toContain("vivobook");
+  await act(async () => button("lenovo").click());
+  expect(
+    container.querySelector<HTMLInputElement>(
+      'input[placeholder="user@my-mac-mini or an SSH alias"]',
+    )!.value,
+  ).toBe("lenovo");
+});
