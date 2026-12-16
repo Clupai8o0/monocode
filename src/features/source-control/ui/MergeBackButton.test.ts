@@ -139,6 +139,36 @@ describe("MergeBackButton", () => {
     ).toBe("Merged into main · worktree removed");
   });
 
+  it("waits for a running turn to end before showing the merged notice", async () => {
+    invoke.mockResolvedValue(status({ ahead: 1 }));
+    let finishMerge!: (value: MergeResult) => void;
+    const onMergeBack = vi.fn(
+      () =>
+        new Promise<MergeResult>((resolve) => {
+          finishMerge = resolve;
+        }),
+    );
+    await render({ busy: false, onMergeBack });
+    await render({ busy: true, onMergeBack });
+
+    act(() => {
+      button("Merge into main")!.click();
+    });
+    expect(onMergeBack).toHaveBeenCalledTimes(1);
+    const waiting = button("Waiting for the turn to end…")!;
+    expect(waiting).toBeDefined();
+    expect(waiting.disabled).toBe(true);
+    expect(container.querySelector("[data-merge-result='merged']")).toBeNull();
+
+    await act(async () => {
+      finishMerge(result({ status: "merged", removed: true }));
+    });
+    expect(container.querySelector("button")).toBeNull();
+    expect(
+      container.querySelector("[data-merge-result='merged']")?.textContent,
+    ).toBe("Merged into main · worktree removed");
+  });
+
   it("lists conflicting files and asks the agent to fix them", async () => {
     invoke.mockResolvedValue(status({ ahead: 1 }));
     const conflicts = ["src/a.ts", "src/b.ts"];
