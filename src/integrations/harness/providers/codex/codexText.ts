@@ -150,6 +150,8 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
       session.turnDone = resolve;
       session.turnFailed = reject;
     });
+    // Shutdown can reject completion before turn/start returns. Keep the original rejection for the race below.
+    void turnPromise.catch(() => undefined);
 
     const turnStart = session.rpc.request(
       "turn/start",

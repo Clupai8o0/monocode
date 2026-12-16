@@ -11,9 +11,10 @@ import type { HarnessEvent } from "../src/integrations/harness/core/types";
 it("uses agy acp for both a catalog probe and a session with the fake CLI", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-agy-acp-"));
   const path = resolve("tests/fake-agent/bin/agy");
-  const backend = new HostChildBackend({ antigravity: path }, directory, () => ({
+  const sessionEnv = vi.fn((_id: string) => ({
     FAKE_AGENT_HOME: directory, FAKE_AGENT_SPEED: "0.01",
   }));
+  const backend = new HostChildBackend({ antigravity: path }, directory, sessionEnv);
   const invoke = vi.spyOn(backend, "invoke");
   configureChildBackend(backend);
   const release = await acquireHarnessBridge();
@@ -29,6 +30,9 @@ it("uses agy acp for both a catalog probe and a session with the fake CLI", asyn
     expect(events).toContainEqual({ type: "message.completed" });
     const spawns = invoke.mock.calls.filter(([command]) => command === "harness_spawn");
     expect(spawns).toHaveLength(2);
+    expect(spawns[1][1]?.sessionId).toMatch(/^fake-agy-session#\d+$/);
+    expect(sessionEnv).toHaveBeenLastCalledWith("fake-agy-session");
+    expect(sessionEnv).toHaveBeenNthCalledWith(1, spawns[0][1]?.sessionId);
     for (const [, args] of spawns) {
       expect(args).toMatchObject({ command: path, args: ["acp"], binaryProvider: "antigravity" });
     }

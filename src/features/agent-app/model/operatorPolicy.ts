@@ -324,6 +324,29 @@ export async function withCanonicalPaths(
     Promise.all(policy.clientFolders.map(resolve)),
     Promise.all(keys.map(resolve)),
   ]);
+  return expandedPolicy(policy, keys, folders, resolvedKeys);
+}
+
+/** Synchronous counterpart for host decisions made during turn settlement. */
+export function withCanonicalPathsSync(
+  policy: OperatorPolicy,
+  canonical: (path: string) => string,
+): OperatorPolicy {
+  const keys = Object.keys(policy.projects);
+  return expandedPolicy(
+    policy,
+    keys,
+    policy.clientFolders.map((path) => canonical(path)),
+    keys.map((path) => canonical(path)),
+  );
+}
+
+function expandedPolicy(
+  policy: OperatorPolicy,
+  keys: string[],
+  folders: string[],
+  resolvedKeys: string[],
+): OperatorPolicy {
   const clientFolders = [...policy.clientFolders];
   for (const folder of folders) {
     if (!clientFolders.some((known) => pathKey(known) === pathKey(folder))) {
@@ -379,18 +402,7 @@ export function operatorProjectClientSync(
     return true;
   }
   try {
-    const clientFolders = [...policy.clientFolders];
-    for (const folder of policy.clientFolders) {
-      clientFolders.push(canonical(folder));
-    }
-    const projects = { ...policy.projects };
-    for (const key of Object.keys(policy.projects)) {
-      const real = pathKey(canonical(key));
-      if (!(real in projects)) {
-        projects[real] = policy.projects[key];
-      }
-    }
-    return operatorProject({ ...policy, clientFolders, projects }, canonical(path)).client;
+    return operatorProject(withCanonicalPathsSync(policy, canonical), canonical(path)).client;
   } catch {
     return false;
   }

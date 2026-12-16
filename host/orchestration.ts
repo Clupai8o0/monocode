@@ -6,12 +6,12 @@ import { HARNESSES, type HarnessId } from "../src/features/sessions/model/sessio
 import { modelsFor } from "../src/features/sessions/model/models";
 import { setHarnessAvailability } from "../src/integrations/harness/core/availabilityState";
 import type { HarnessEvent } from "../src/integrations/harness/core/types";
-import type { RemoteProvider } from "../src/features/connections/model/protocol";
+import type { HostSession, RemoteProvider } from "../src/features/connections/model/protocol";
 import type { HostEngine } from "./engine";
 import { ControlGrants } from "./control-grants";
 import type { ControlCall } from "./control-server";
 import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
-import { operatorProject, operatorProjectClientSync, operatorVerifyCommand } from "../src/features/agent-app/model/operatorPolicy";
+import { operatorProject, operatorProjectClientSync, operatorReach, operatorVerifyCommand, withCanonicalPathsSync, type OperatorPolicy } from "../src/features/agent-app/model/operatorPolicy";
 import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
@@ -19,6 +19,7 @@ import { accountEnv } from "./accounts";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
 import { buildRunModelRoles } from "../src/features/orchestration/model/runModelRoles";
+import { CLIENT_HARNESSES } from "../src/features/orchestration/model/modelRoles";
 import { parseQuotaSnapshot, snapshotQuotaUntil } from "../src/features/providers/model/harnessQuotaSnapshot";
 
 /** Slot 11c: the window's quota snapshot, written beside the Operator policy. */
@@ -46,6 +47,11 @@ function canonicalPath(path: string): string {
   }
 }
 
+function clientWorkspace(policy: OperatorPolicy, project: string, checkout: string): boolean {
+  return operatorProjectClientSync(policy, project, canonicalPath) ||
+    (checkout !== project && operatorProjectClientSync(policy, checkout, canonicalPath));
+}
+
 export type EngineControlOptions = {
   cliPath?: string;
   operatorPolicyPath?: string;
@@ -61,9 +67,16 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   }
 
   session(id: string) {
-    const value = this.engine.session(id)?.session;
+    const value = this.engine.session(id);
+    if (!value) {
+      return undefined;
+    }
+    // Providers use cwd for execution. The orchestrator expects the project and checkout separately.
+    const session = value.session.worktreeCwd
+      ? { ...value.session, cwd: this.engine.store.project(value.projectId).cwd }
+      : value.session;
     // Acceptance already marks a turn busy; its provider hasn't started yet.
-    return value && this.control.startingLeads.has(id) ? { ...value, busy: false } : value;
+    return this.control.startingLeads.has(id) ? { ...session, busy: false } : session;
   }
   sessions() { return this.engine.sessions().map((value) => value.session); }
   choices() { return this.control.choices(); }
@@ -72,7 +85,7 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0]) {
     const policy = this.control.policy.read();
     const cwd = orchestrationProjectCwd(run);
-    return buildRunModelRoles(policy, cwd, operatorProjectClientSync(policy, cwd, canonicalPath), this.control.choices(), engineQuotaUntil(this.control.options.operatorPolicyPath, cwd));
+    return buildRunModelRoles(policy, cwd, clientWorkspace(policy, cwd, orchestrationCheckoutCwd(run)), this.control.choices(), engineQuotaUntil(this.control.options.operatorPolicyPath, cwd));
   }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     // Same rule order as the window and Rust; a symlinked rule applies at the real path.
@@ -95,6 +108,11 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   async createWorker(run: Parameters<OrchestrationHost["createWorker"]>[0], task: Parameters<OrchestrationHost["createWorker"]>[1]) {
     if (this.control.stopping) {
       throw new Error("Host is stopping");
+    }
+    // Retained tasks can predate the current project policy.
+    if (!CLIENT_HARNESSES.includes(task.harness) &&
+      clientWorkspace(this.control.policy.read(), orchestrationProjectCwd(run), orchestrationCheckoutCwd(run))) {
+      throw new Error(`Harness "${task.harness}" is not allowed in a client project.`);
     }
     const prepared = await this.worktrees.prepare(run, task);
     const lead = this.engine.session(run.leadId)!;
@@ -207,6 +225,15 @@ export class EngineControl {
     }
   }
 
+  /** A worker can finish long after the Operator policy that permitted its launch changed. */
+  canHandBack(lead: HostSession, worker: HostSession): boolean {
+    const policy = withCanonicalPathsSync(this.policy.read(), canonicalPath);
+    const from = operatorSessionProject(this.engine.store, lead, policy).cwd;
+    const to = operatorSessionProject(this.engine.store, worker, policy).cwd;
+    return operatorProject(policy, from).operator && operatorProject(policy, canonicalPath(from)).operator &&
+      !operatorReach(policy, from, to) && !operatorReach(policy, canonicalPath(from), canonicalPath(to));
+  }
+
   async beforeTurn(id: string, text: string, ownerSend = false): Promise<string> {
     await this.ready;
     if (this.stopping) {
@@ -218,13 +245,27 @@ export class EngineControl {
     if (value.orchestrate && (!run || (run.status === "paused" && ownerSend))) {
       this.startingLeads.add(id);
       try {
-        await this.orchestrator.start(id, value.orchestrate.allowedHarnesses ?? this.available, value.orchestrate.maxWorkers ?? 3);
+        const requested = value.orchestrate.allowedHarnesses ?? this.available;
+        const client = clientWorkspace(this.policy.read(), this.engine.store.project(value.projectId).cwd, value.session.cwd);
+        const allowed = client ? requested.filter((harness) => CLIENT_HARNESSES.includes(harness)) : requested;
+        await this.orchestrator.start(id, allowed, value.orchestrate.maxWorkers ?? 3);
       } finally {
         this.startingLeads.delete(id);
       }
     }
     if (value.orchestrate && this.orchestrator.run(id)?.status === "paused") {
       throw new Error("Resume or stop orchestration before sending the lead another turn.");
+    }
+    // The current user block was just appended. Send cards since the previous message once.
+    const blocks = value.session.blocks;
+    const handbacks = [];
+    for (let index = blocks.length - 2; index >= 0; index--) {
+      const block = blocks[index];
+      if (block.role === "user" && !block.draft && !block.internal) break;
+      if (block.handback) handbacks.unshift(block.handback);
+    }
+    if (handbacks.length) {
+      text += `\n\n<handbacks>\n${JSON.stringify(handbacks).replace(/[<>]/g, " ")}\n</handbacks>`;
     }
     return this.orchestrator.prompt(id, text);
   }

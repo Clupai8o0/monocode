@@ -11,6 +11,7 @@ let onLine: ((line: string) => void) | undefined;
 let output = "Generated text";
 let threadCount = 0;
 let failTurn = false;
+let holdTurnStart = false;
 let missingResume = false;
 const spawnChild = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]) => undefined),
@@ -55,6 +56,7 @@ vi.mock("../../core/child", () => ({
             },
       );
     } else if (request.method === "turn/start") {
+      if (holdTurnStart) return;
       receive({ id: request.id, result: { turn: { id: "turn_1" } } });
       setTimeout(() => {
         receive({
@@ -112,6 +114,7 @@ beforeEach(() => {
   output = "Generated text";
   threadCount = 0;
   failTurn = false;
+  holdTurnStart = false;
   missingResume = false;
   spawnChild.mockClear();
   prepareCodexMonoContext.mockClear();
@@ -238,6 +241,17 @@ it("retains resumable behavior when a side question's saved thread is missing", 
   });
   expect(threadStarts()).toHaveLength(1);
   expect(threadStarts()[0].params).not.toHaveProperty("ephemeral");
+});
+
+it("handles shutdown while turn/start is still pending", async () => {
+  holdTurnStart = true;
+  const prompt = runCodexTextPrompt({ cwd: "/repo", prompt: "Generate text" });
+  const rejected = expect(prompt).rejects.toThrow(/exited|stopped/);
+  await vi.waitFor(() => expect(sent.some((request) => request.method === "turn/start")).toBe(true));
+  await stopCodexTextPrompt();
+  await rejected;
+  // Give Node a turn to surface an unhandled rejection from the completion promise.
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
 it("keeps a failed generation and its retry unsaved", async () => {

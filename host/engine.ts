@@ -50,6 +50,8 @@ import { accountEnv } from "./accounts";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
 import { runReviewText } from "./orchestration-review";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
+import type { QuickLaunch } from "../src/features/quick-composer/model/quickComposer";
+import { addHandback, handbackFromWorker } from "../src/features/sessions/model/sessionHandback";
 
 // Streamed output is written in batches. Anything a user may need to act on
 // (approvals, questions, errors, completion) is written immediately.
@@ -395,6 +397,9 @@ export class HostEngine {
       }
     } else {
       await this.provider(value.session.harness).stop(id);
+      // stop forgets the provider conversation, including during orchestration recovery.
+      const retained = this.session(id);
+      if (retained && retained.status !== "running") this.bindProvider(retained);
     }
   }
 
@@ -595,7 +600,14 @@ export class HostEngine {
     this.retryTimers.set(id, timer);
   }
 
-  command(raw: unknown, internal?: { sessionId?: string; orchestrationLeadId?: string; managed?: boolean; agent?: boolean; queuedId?: string }): CommandReceipt {
+  command(raw: unknown, internal?: {
+    sessionId?: string;
+    sessionPatch?: QuickLaunch["sessionPatch"];
+    orchestrationLeadId?: string;
+    managed?: boolean;
+    agent?: boolean;
+    queuedId?: string;
+  }): CommandReceipt {
     if (this.closing) throw new Error("Host is stopping");
     const command = parseCommand(raw);
     if (command.commandId.startsWith("queued-send:") && !internal?.queuedId)
@@ -641,6 +653,8 @@ export class HostEngine {
           createdAt: now,
           updatedAt: now,
           session: {
+            title: "New remote session",
+            ...internal?.sessionPatch,
             id: internal?.sessionId ?? randomUUID(),
             cwd,
             ...(internal?.orchestrationLeadId ? { orchestrationLeadId: internal.orchestrationLeadId } : {}),
@@ -649,7 +663,6 @@ export class HostEngine {
             model: command.model,
             runtimeMode: command.runtimeMode,
             modelSettings: command.modelSettings ?? {},
-            title: "New remote session",
             ...(cwd !== project.cwd
               ? { ...(command.autoWorktreeBranch ? { branch: command.autoWorktreeBranch } : {}), worktreeCwd: cwd }
               : {}),
@@ -721,7 +734,7 @@ export class HostEngine {
             ...value,
             session: {
               ...value.session,
-              title: value.session.blocks.length
+              title: value.session.blocks.length || value.session.title !== "New remote session"
                 ? value.session.title
                 : titleFromPrompt(
                     command.text,
@@ -851,6 +864,8 @@ export class HostEngine {
           const sessionForSend = queued
             ? dequeueQueuedMessage(value.session, queued.id)
             : value.session;
+          // Only a direct owner submission replaces the composer's unsent draft.
+          const keepDraft = !draft && (internal?.agent || internal?.managed || !!internal?.queuedId);
           value = {
             ...value,
             status: "running",
@@ -869,7 +884,7 @@ export class HostEngine {
                   : value.session.title,
               blocks: [
                 ...sessionForSend.blocks
-                  .filter((block) => !block.draft)
+                  .filter((block) => !block.draft || keepDraft)
                   .map((block) =>
                     block === plan
                       ? {
@@ -1083,6 +1098,7 @@ export class HostEngine {
     active.done = Promise.resolve()
       .then(async () => {
         let error: string | undefined;
+        let interrupted = false;
         try {
           if (!this.closing && !active.cancelled) {
             const prepared = await this.control.beforeTurn(session.id, prompt ?? "", ownerSend);
@@ -1096,6 +1112,7 @@ export class HostEngine {
               modelSettings: session.modelSettings,
               runtimeMode: session.runtimeMode,
               providerAccountId: session.providerAccountId,
+              controlsAgents: this.control.orchestrator.run(session.id)?.status === "active",
               intent,
               onEvent: (event) => this.event(session.id, runId!, event),
             };
@@ -1104,6 +1121,12 @@ export class HostEngine {
               await provider.send({
                 ...input,
                 text: prepared,
+                onTurnResult: (result) => {
+                  if (result.status !== "completed") {
+                    interrupted = result.status === "interrupted" || result.status === "cancelled";
+                    error = result.error || active.error || `Provider turn ${result.status}.`;
+                  }
+                },
                 attachments: attachments?.map((file) =>
                   isVisionImage(file.mimeType) &&
                   file.path &&
@@ -1140,14 +1163,16 @@ export class HostEngine {
           const clean = !active.cancelled && !error && !this.closing && !active.persistenceFailed;
           let next = this.settled(
             latest,
-            this.closing || active.persistenceFailed ? "interrupted" : "idle",
+            this.closing || active.persistenceFailed || (interrupted && !active.cancelled) ? "interrupted" : "idle",
             message,
             undefined,
             active.cancelled,
           );
           // A clean turn after an error or usage limit (a retry) shows the
           // provider works again, so it releases the queue that was held.
-          if (clean && (next.session.queueStatus === "paused" || next.session.usageLimit)) {
+          if (!clean && next.session.queuedMessages?.length) {
+            next.session.queueStatus = "paused";
+          } else if (clean && (next.session.queueStatus === "paused" || next.session.usageLimit)) {
             next = {
               ...next,
               session: {
@@ -1167,7 +1192,7 @@ export class HostEngine {
         // stop/forget releases callbacks and native resources; bind only retained
         // provider conversation identity for an explicit future follow-up.
         this.bindProvider(this.store.session(session.id));
-        this.notifyCompletion(session.id, active.cancelled ? "cancelled" : error ? "failed" : "completed", error);
+        this.notifyCompletion(session.id, active.cancelled || interrupted ? "cancelled" : error ? "failed" : "completed", error);
       })
       .catch((error) => {
         active.error = error instanceof Error ? error.message : String(error);
@@ -1182,22 +1207,40 @@ export class HostEngine {
   }
 
   private notifyCompletion(id: string, status: "completed" | "failed" | "cancelled", error?: string): void {
-    const blocks = this.store.session(id).session.blocks;
+    const worker = this.store.session(id);
+    const { blocks, startedBy } = worker.session;
     const start = blocks.findLastIndex((block) => block.role === "user" && !block.draft);
     this.control.settled(id, {
       status, text: blocks.slice(start + 1).findLast((block) => block.role === "assistant")?.text ?? "",
       ...(error ? { error } : {}),
     });
+    if (!startedBy || startedBy === id) return;
+    try {
+      const lead = this.session(startedBy);
+      if (!lead || lead.movedTo || !this.control.canHandBack(lead, worker)) return;
+      const outcome = this.closing || status === "cancelled" ? "stopped" : status === "failed" ? "failed" : "done";
+      const meta = handbackFromWorker(worker.session, outcome, worker.updatedAt);
+      this.flush(startedBy);
+      const current = this.store.session(startedBy);
+      const session = addHandback(current.session, meta, randomUUID());
+      const saved = this.save({ ...current, session }, { type: "session.handback", workerId: id });
+      const live = this.live.get(startedBy);
+      if (live) live.value = saved;
+    } catch {
+      // A failed notification must not retry or change the worker's settlement.
+      console.error("Could not deliver the worker handback");
+    }
   }
 
   private event(id: string, runId: string, event: HarnessEvent): void {
     const live = this.live.get(id);
     if (!live || live.value.runId !== runId || live.value.status !== "running")
       return;
-    if (event.type === "session.error") {
+    if (event.type === "session.error" || event.type === "usage.limited") {
       const active = this.running.get(id);
       if (active) {
-        active.error = event.message;
+        // A limit can be the only failure signal, even with a "completed" result.
+        active.error = event.type === "session.error" ? event.message : active.error ?? "Usage limit reached.";
       }
     }
     const session = applyHarnessEvent(live.value.session, event);

@@ -113,15 +113,20 @@ export async function runClient({ bin, token, endpointFile, calls, onReply = () 
 
 async function main() {
   const options = {};
+  const token = process.env.MONOCODE_MCP_TOKEN;
   for (let i = 2; i < process.argv.length; i += 2) {
     const flag = process.argv[i];
-    if (!["--bin", "--token", "--endpoint-file", "--calls"].includes(flag) || process.argv[i + 1] === undefined) {
-      throw new Error("usage: mcp-client.mjs --bin PATH --token TOKEN --endpoint-file PATH --calls JSON");
+    if (!["--bin", "--endpoint-file", "--calls"].includes(flag) || process.argv[i + 1] === undefined) {
+      console.error("usage: mcp-client.mjs --bin PATH --endpoint-file PATH --calls JSON (set MONOCODE_MCP_TOKEN in the environment)");
+      process.exitCode = 1;
+      return;
     }
     options[flag] = process.argv[i + 1];
   }
-  const token = options["--token"] ?? process.env.MONOCODE_MCP_TOKEN;
   try {
+    if (!token) {
+      throw new Error("Set MONOCODE_MCP_TOKEN in the environment");
+    }
     await runClient({
       bin: options["--bin"], token, endpointFile: options["--endpoint-file"],
       calls: JSON.parse(options["--calls"] ?? "[]"),
