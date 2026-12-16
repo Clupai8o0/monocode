@@ -85,6 +85,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let flushingSteers = false;
   let disposed = false;
   let disposal: Promise<void> | undefined;
+  // The last stop fallback's kill, for `stopped()`.
+  let killing: Promise<void> = Promise.resolve();
   let active: LiveTurn | undefined;
   const restoredQueue = deps.restore?.queue ?? [];
   let state: RuntimeSnapshot = immutable({
@@ -688,15 +690,20 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             );
             return;
           }
-          try {
-            void deps.port
-              .kill()
-              .catch((error: unknown) =>
-                logError(turn, `stop kill failed: ${detail(error)}`),
-              );
-          } catch (error) {
-            logError(turn, `stop kill failed: ${detail(error)}`);
-          }
+          // The turn settles now, but the child is only gone once the kill
+          // lands: `stopped()` waits for it (a continuation must not start a
+          // second agent beside one that may still be writing).
+          const kill = new Promise<void>((resolve, reject) => {
+            try {
+              deps.port.kill().then(resolve, reject);
+            } catch (error) {
+              reject(error);
+            }
+          });
+          kill.catch((error: unknown) =>
+            logError(turn, `stop kill failed: ${detail(error)}`),
+          );
+          killing = kill;
           settle(
             turn,
             { status: "interrupted" },
@@ -869,6 +876,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     sessionId: deps.sessionId,
     snapshot: () => state,
     unsent: () => persisted(state).queue,
+    stopped: () => killing,
     subscribe(listener) {
       if (!disposed) listeners.add(listener);
       return () => {

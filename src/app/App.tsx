@@ -11139,21 +11139,23 @@ function Workspace({
         }
         return;
       }
-      const apply = (list: Session[]) =>
-        list.map((s) =>
-          s.id !== sessionId ||
-          s.queueHolds?.some((h) => h.owner === owner && h.key === key)
-            ? s
-            : {
-                ...s,
-                queueHolds: reduceHolds(s.queueHolds ?? [], {
-                  type: "hold",
-                  owner,
-                  key,
-                  ids: (s.queuedMessages ?? []).map((m) => m.id),
-                }),
-              },
-        );
+      // The same list back when the hold is already there: this runs on
+      // every sessions change while a continuation waits.
+      const apply = (list: Session[]) => {
+        const s = list.find((item) => item.id === sessionId);
+        if (!s || s.queueHolds?.some((h) => h.owner === owner && h.key === key))
+          return list;
+        const held: Session = {
+          ...s,
+          queueHolds: reduceHolds(s.queueHolds ?? [], {
+            type: "hold",
+            owner,
+            key,
+            ids: (s.queuedMessages ?? []).map((m) => m.id),
+          }),
+        };
+        return list.map((item) => (item === s ? held : item));
+      };
       sessionsRef.current = apply(sessionsRef.current);
       setSessions(apply);
     },
@@ -11171,18 +11173,19 @@ function Workspace({
           runtime.dispatch({ type: "queue.release", owner, key });
         }
       }
-      const apply = (list: Session[]) =>
-        list.map((s) => {
-          if (s.id !== sessionId || !s.queueHolds) return s;
-          const queueHolds = reduceHolds(s.queueHolds, {
-            type: "release",
-            owner,
-            key,
-          });
-          const next: Session = { ...s, queueHolds };
-          if (!queueHolds.length) delete next.queueHolds;
-          return next;
+      const apply = (list: Session[]) => {
+        const s = list.find((item) => item.id === sessionId);
+        if (!s?.queueHolds?.some((h) => h.owner === owner && h.key === key))
+          return list;
+        const queueHolds = reduceHolds(s.queueHolds, {
+          type: "release",
+          owner,
+          key,
         });
+        const next: Session = { ...s, queueHolds };
+        if (!queueHolds.length) delete next.queueHolds;
+        return list.map((item) => (item === s ? next : item));
+      };
       sessionsRef.current = apply(sessionsRef.current);
       setSessions(apply);
     },
@@ -12610,7 +12613,10 @@ function Workspace({
         idle: () => {
           const s = sessionsRef.current.find((item) => item.id === sessionId);
           const runtime = s ? chatRuntime(sessionId, s) : undefined;
-          return runtime ? runtimeIdle(runtime) : Promise.resolve();
+          // Idle is not enough after a stop fallback: wait for its kill.
+          return runtime
+            ? runtimeIdle(runtime).then(() => runtime.stopped())
+            : Promise.resolve();
         },
         timeoutMs: CONTINUE_IDLE_TIMEOUT_MS,
         confirmStartAnyway: () =>
@@ -12713,6 +12719,8 @@ function Workspace({
               model,
               stopping: true,
             });
+            // Rows queued while the stop lands move too, not run here.
+            holdContinueQueue(sessionId);
             void runContinue(sessionId, () => Promise.resolve(onStop(sessionId)));
             return;
           }

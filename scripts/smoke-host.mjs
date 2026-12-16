@@ -80,7 +80,12 @@ export async function runCliStep(step, context) {
       if (until && step.name) result.marks = { [step.name]: Date.now() - started };
       return result;
     }
-    await sleep(250);
+    // Never sleep past the deadline, nor start a try after it.
+    await sleep(Math.min(250, Math.max(0, until - Date.now())));
+    if (Date.now() >= until) {
+      if (step.name) result.marks = { [step.name]: Date.now() - started };
+      return result;
+    }
   }
 }
 
@@ -122,6 +127,12 @@ export function killEngineStep({ appData }) {
     const running = JSON.parse(readFileSync(join(appData, "engine", "running.json"), "utf8"));
     const pid = Number(running.pid);
     if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: "no engine pid in running.json" };
+    // A stale record's pid may now belong to another process: only a node
+    // process (the engine) is killed.
+    const command = spawnSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" }).stdout ?? "";
+    if (!/\bnode\b/.test(command)) {
+      return { ok: false, error: `killEngine: pid ${pid} is not a running engine` };
+    }
     process.kill(pid, "SIGKILL");
     return { ok: true };
   } catch (error) {

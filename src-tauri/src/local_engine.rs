@@ -255,6 +255,13 @@ fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEn
 /// `None` skips (someone else already restarted it); `Some(false)` reuses a
 /// live engine another process (a CLI call) started meanwhile; `Some(true)`
 /// forces a fresh start.
+/// True when the window shows a running engine on a port the live record
+/// no longer uses.
+fn engine_moved(state: EngineState, port: Option<u16>, running: Option<&HostRunning>) -> bool {
+    state == EngineState::Running
+        && matches!(running, Some(record) if record.pid != 0 && Some(record.port) != port)
+}
+
 fn died_recheck(
     observed: EngineState,
     now: EngineState,
@@ -300,7 +307,7 @@ fn run_lifecycle_if(
                 LocalEngineStatus::failed(error),
                 &format!("{trigger} failed"),
             );
-            return host.current_status();
+            return emit_status(app, host.current_status());
         }
     };
     // Decide under the boot file lock too: a CLI call may have booted a fresh
@@ -312,7 +319,7 @@ fn run_lifecycle_if(
                 LocalEngineStatus::failed(error),
                 &format!("{trigger} failed"),
             );
-            return host.current_status();
+            return emit_status(app, host.current_status());
         }
     };
     let Some(force_restart) = decide() else {
@@ -363,7 +370,11 @@ fn run_lifecycle_if(
             &format!("{trigger} failed"),
         ),
     }
-    let status = host.current_status();
+    emit_status(app, host.current_status())
+}
+
+/// Tells the window the engine state, failures included, and returns it.
+fn emit_status(app: &AppHandle, status: LocalEngineStatus) -> LocalEngineStatus {
     if let Err(error) = app.emit(LOCAL_ENGINE_STATUS_EVENT, &status) {
         eprintln!("[local-engine] could not tell the window the engine state: {error}");
     }
@@ -413,6 +424,23 @@ fn run_watchdog(app: AppHandle) {
             lifecycle_busy,
             &backoff,
         );
+        // A CLI call replaced the engine between polls: it is alive, but on
+        // another port. Reuse it under the locks so the window follows it.
+        if action == WatchAction::Idle
+            && !lifecycle_busy
+            && engine_moved(status.state, status.port, running.as_ref())
+        {
+            let recheck = app.clone();
+            run_lifecycle_if(&app, "engine moved", move || {
+                let host = recheck.state::<LocalEngineHost>();
+                let current = app_paths(&recheck)
+                    .ok()
+                    .and_then(|paths| read_json::<HostRunning>(&running_path(&paths.data_dir)));
+                let status = host.current_status();
+                engine_moved(status.state, status.port, current.as_ref()).then_some(false)
+            });
+            continue;
+        }
         match action {
             WatchAction::Idle | WatchAction::Wait => {}
             WatchAction::Restart => {

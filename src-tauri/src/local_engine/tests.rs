@@ -15,9 +15,9 @@ use super::state::{
     AppCredential, AppEngineRecord, ReuseDecision,
 };
 use super::{
-    died_recheck, watch_step, EngineState, WatchAction, WatchBackoff, EXIT_STOP_TIMEOUT,
-    LOCAL_ENGINE_MACHINE_ID, LOCAL_ENGINE_MACHINE_NAME, WATCH_BACKOFF_INITIAL_SECS,
-    WATCH_BACKOFF_MAX_SECS,
+    died_recheck, engine_moved, watch_step, EngineState, WatchAction, WatchBackoff,
+    EXIT_STOP_TIMEOUT, LOCAL_ENGINE_MACHINE_ID, LOCAL_ENGINE_MACHINE_NAME,
+    WATCH_BACKOFF_INITIAL_SECS, WATCH_BACKOFF_MAX_SECS,
 };
 use crate::remote::{self, StoredMachine};
 
@@ -694,4 +694,27 @@ fn died_recheck_keeps_an_engine_a_cli_call_just_booted() {
         Some(false)
     );
     assert_eq!(died_recheck(failed, failed, None, None, alive), Some(true));
+}
+
+#[test]
+fn engine_moved_spots_a_replacement_on_another_port() {
+    let record = |pid, port| HostRunning { pid, port };
+    let moved = record(42, 9001);
+    assert!(engine_moved(EngineState::Running, Some(9000), Some(&moved)));
+    assert!(!engine_moved(
+        EngineState::Running,
+        Some(9001),
+        Some(&moved)
+    ));
+    assert!(!engine_moved(
+        EngineState::Starting,
+        Some(9000),
+        Some(&moved)
+    ));
+    assert!(!engine_moved(EngineState::Running, Some(9000), None));
+    assert!(!engine_moved(
+        EngineState::Running,
+        Some(9000),
+        Some(&record(0, 9001))
+    ));
 }
