@@ -46,6 +46,8 @@ pub mod monocode_cli;
 mod mono_chat;
 mod mono_contributions;
 mod mono_transcript;
+mod move_in;
+mod move_in_commands;
 mod notes;
 mod notifications;
 mod harness_quota;
@@ -611,6 +613,10 @@ pub fn run() {
             pty::pty_status,
             pty::pty_kill,
             pty::pty_kill_all,
+            move_in_commands::move_in_status,
+            move_in_commands::move_in_read_local_storage,
+            move_in_commands::move_in_preview,
+            move_in_commands::move_in_import,
             mono_contributions::mono_contributions,
             mono_contributions::mono_turn_times,
             session_store::session_upsert,

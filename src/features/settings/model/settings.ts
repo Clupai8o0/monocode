@@ -288,6 +288,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "update upgrade release what's new build changelog",
   },
   {
+    id: "move-in",
+    section: "general",
+    label: "Move in",
+    keywords: "import old monocode data migrate bring over transfer",
+  },
+  {
     id: "sounds",
     section: "general",
     label: "Sounds",

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { MoveInPanel } from "../../moveIn/ui/MoveIn";
 import {
   setContinueElsewhereAuto,
   useContinueElsewhereAuto,
@@ -1061,6 +1062,14 @@ function GeneralPage({
             />
           </Row>
         )}
+      </Group>
+
+      <Group
+        id="move-in"
+        title="Move in"
+        description="Bring over projects, sessions, Monos and settings from the MonoCode you used before."
+      >
+        <MoveInPanel />
       </Group>
 
       <Group title="About">

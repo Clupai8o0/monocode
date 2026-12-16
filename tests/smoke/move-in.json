@@ -1,0 +1,104 @@
+{
+  "name": "move-in",
+  "timeoutMs": 120000,
+  "env": {
+    "MONOCODE_MOVE_IN_FROM": "{{repo}}/tests/fixtures/move-in/Library"
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-move-in-offer]",
+      "text": "Bring it over",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-offer"
+    },
+    {
+      "do": "measure",
+      "name": "import-to-summary",
+      "action": {
+        "do": "click",
+        "text": "Bring it over"
+      },
+      "selector": "[data-move-in-summary]",
+      "timeout": 30000
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-kind=\"sessions\"]",
+      "text": "Sessions"
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-kind=\"projects\"]",
+      "text": "Projects"
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-kind=\"monos\"]",
+      "text": "Monos"
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-kind=\"settings\"]",
+      "text": "Settings"
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-kind=\"accounts\"]",
+      "text": "Accounts"
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-summary]",
+      "text": "Games"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-summary"
+    },
+    {
+      "do": "reload"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"/tmp/movein-fixture/alpha\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path=\"/tmp/movein-fixture/beta\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "text": "Bring over your MonoCode data",
+      "timeout": 1500
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path=\"/tmp/movein-fixture/alpha\"]"
+    },
+    {
+      "do": "waitFor",
+      "text": "Fixture alpha one",
+      "timeout": 10000
+    },
+    {
+      "do": "expectNot",
+      "text": "Working",
+      "timeout": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "03-alpha-sessions"
+    }
+  ]
+}
