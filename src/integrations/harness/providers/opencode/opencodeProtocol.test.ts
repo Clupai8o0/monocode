@@ -489,3 +489,41 @@ describe("flattenOpenCodeModels context window", () => {
     expect(models[0]?.contextWindow).toBe(200_000);
   });
 });
+
+describe("OpenCode catalog leaves out models that cannot chat", () => {
+  const embedding = {
+    id: "text-embedding-3-small",
+    providerID: "openai",
+    name: "text-embedding-3-small",
+    family: "text-embedding",
+    limit: { context: 8191, output: 1536 },
+    capabilities: { toolcall: false, reasoning: false, attachment: false },
+  };
+  const chat = {
+    id: "gpt-6.1",
+    providerID: "openai",
+    name: "GPT-6.1",
+    family: "gpt",
+    limit: { context: 400000, output: 128000 },
+    capabilities: { toolcall: true },
+  };
+
+  it("v1 `models --verbose` output", () => {
+    const stdout = [
+      "openai/text-embedding-3-small",
+      JSON.stringify(embedding, null, 2),
+      "openai/gpt-6.1",
+      JSON.stringify(chat, null, 2),
+    ].join("\n");
+    const ids = flattenOpenCodeModels(parseModelsCliOutput(stdout), []).map((m) => m.nativeId);
+    expect(ids).toEqual(["openai/gpt-6.1"]);
+  });
+
+  it("v2 catalog", () => {
+    const ids = flattenOpenCodeModels(
+      parseV2Catalog([embedding, chat], [{ id: "openai", name: "OpenAI" }]),
+      [],
+    ).map((m) => m.nativeId);
+    expect(ids).toEqual(["openai/gpt-6.1"]);
+  });
+});

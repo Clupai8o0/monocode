@@ -10,7 +10,6 @@ import {
   watchChild,
 } from "../../core/child";
 import {
-  fallbackGrokModels,
   grokAuthMethodId,
   grokSpawnArgs,
   modelsFromGrokModelsOutput,
@@ -44,18 +43,27 @@ export function refreshGrokCatalog(): Promise<void> {
   return inflight;
 }
 
+/** The live list from Grok Build itself (ACP, else `grok models`). With
+ * neither, this fails with both reasons: a built-in list would go stale
+ * (it once showed 4.6 and 4.5 after 4.7 shipped) and hide the cause. */
 export async function discoverGrokModels(workingDirectory?: string) {
+  let acpError = "";
   const fromAcp = await discoverViaAcp(workingDirectory).catch((error: unknown) => {
     console.debug("[monocode] grok ACP catalog failed", error);
+    acpError = error instanceof Error ? error.message : String(error);
     return [];
   });
   if (fromAcp.length > 0) return fromAcp;
+  let cliError = "";
   const fromCli = await discoverViaCli(workingDirectory).catch((error: unknown) => {
     console.debug("[monocode] grok CLI catalog failed", error);
+    cliError = error instanceof Error ? error.message : String(error);
     return [];
   });
   if (fromCli.length > 0) return fromCli;
-  return fallbackGrokModels();
+  throw new Error(
+    `Grok Build listed no models (ACP: ${acpError || "no models"}; grok models: ${cliError || "no models"})`,
+  );
 }
 
 async function discoverViaAcp(workingDirectory?: string) {

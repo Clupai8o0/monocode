@@ -28,6 +28,8 @@ const AGENT_HEADER_RE = /^(.+)\s+\((\S+)\)\s*$/;
 type OpenCodeModelJson = {
   id?: string;
   name?: string;
+  family?: string;
+  capabilities?: { toolcall?: boolean; output?: { text?: boolean } };
   variants?: Record<string, unknown>;
   limit?: { context?: number; input?: number; output?: number };
 };
@@ -161,9 +163,20 @@ export function parseV2Catalog(
         )
       : (asRecord(model.variants) ?? {});
     const limit = asRecord(model.limit);
+    const capabilities = asRecord(model.capabilities);
+    const output = asRecord(capabilities?.output);
     provider.models[modelID] = {
       id: modelID,
       name: stringField(model, "name"),
+      family: stringField(model, "family"),
+      capabilities: capabilities
+        ? {
+            toolcall:
+              typeof capabilities.toolcall === "boolean" ? capabilities.toolcall : undefined,
+            output:
+              typeof output?.text === "boolean" ? { text: output.text } : undefined,
+          }
+        : undefined,
       variants,
       limit: limit
         ? {
@@ -285,6 +298,14 @@ export function parseAgentListCliOutput(stdout: string): OpenCodeAgent[] {
   return agents;
 }
 
+/** OpenCode lists every model a provider sells, embeddings included; only
+ * models that write text and are not embedding models can run a session. */
+function canChat(modelId: string, model: OpenCodeModelJson): boolean {
+  if (/embed/i.test(model.family ?? "") || /(^|[-_/.])embed/i.test(model.id ?? modelId))
+    return false;
+  return model.capabilities?.output?.text !== false;
+}
+
 export function flattenOpenCodeModels(
   parsed: { providers: Map<string, ParsedProvider>; connected: string[] },
   agents: OpenCodeAgent[],
@@ -298,6 +319,7 @@ export function flattenOpenCodeModels(
   for (const provider of parsed.providers.values()) {
     if (!connected.has(provider.id)) continue;
     for (const [modelId, model] of Object.entries(provider.models)) {
+      if (!canChat(modelId, model)) continue;
       const name = model.name?.trim() || titleCaseSlug(modelId);
       const nativeId = `${provider.id}/${model.id ?? modelId}`;
       const contextWindow = model.limit?.context;

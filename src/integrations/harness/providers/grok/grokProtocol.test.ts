@@ -3,7 +3,6 @@ import {
   askQuestionResponse,
   askQuestionsFromAcp,
   eventsFromAcpUpdate,
-  fallbackGrokModels,
   grokAuthMethodId,
   grokEffort,
   grokPromptBlocks,
@@ -313,10 +312,6 @@ describe("grok protocol", () => {
       "grok-4.6",
       "grok-4.5",
     ]);
-  });
-
-  it("ships a grok-4.6 fallback catalog", () => {
-    expect(fallbackGrokModels()[0]?.nativeId).toBe("grok-4.6");
   });
 
   it("reads a session id from ACP setup results", () => {
