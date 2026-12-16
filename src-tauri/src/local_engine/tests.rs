@@ -195,7 +195,7 @@ impl EngineOps for FakeEngineOps {
             .push(data_dir.to_path_buf());
     }
 
-    fn check_describe(&self, _port: u16, token: &str) -> DescribeCheck {
+    fn check_describe(&self, _data_dir: &Path, _port: u16, token: &str) -> DescribeCheck {
         if self.accepted_tokens.lock().unwrap().contains(token) {
             DescribeCheck::Ok {
                 environment_id: self.environment_id.clone(),

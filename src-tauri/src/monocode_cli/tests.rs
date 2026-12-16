@@ -412,6 +412,9 @@ fn every_command_has_help_with_usage() {
         assert!(text.contains("--json"), "{topic} mentions --json");
     }
     let top = help::help_text(None).unwrap();
+    let config: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+    let product = config["productName"].as_str().unwrap();
+    assert!(top.contains(&format!("ln -s \"/Applications/{product}.app/Contents/MacOS/monocode\" ")));
     for word in ["projects list", "sessions start", "settings set", "Exit codes", "MONOCODE_CLI_NO_START"] {
         assert!(top.contains(word), "top help lacks {word}");
     }
@@ -613,6 +616,24 @@ fn sessions_list_covers_every_project_or_one() {
     let one = harness.run(&["sessions", "list", "--project", "other"]).unwrap();
     assert_eq!(one.value.as_array().unwrap().len(), 1);
     assert!(one.text.contains("s1") && one.text.contains("Fix"), "{}", one.text);
+}
+
+#[test]
+fn sessions_start_rejects_oversized_input_before_contacting_the_engine() {
+    let harness = Harness::new();
+    let args = ["sessions", "start", "--project", "demo", "--prompt", "-", "--title"];
+    for (title, prompt) in [
+        ("😀".repeat(101), "ok".to_string()),
+        ("ok".to_string(), "😀".repeat(128_001)),
+        (" ".to_string(), "ok".to_string()),
+        ("ok".to_string(), "bad\0input".to_string()),
+    ] {
+        let mut values = args.to_vec();
+        values.push(&title);
+        let error = harness.run_with_stdin(&values, &prompt).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Usage);
+        assert!(harness.methods().is_empty());
+    }
 }
 
 #[test]
@@ -846,6 +867,24 @@ fn sessions_send_queues_a_busy_session_and_sends_to_an_idle_one() {
     assert_eq!(outcome.value["status"], "running");
     // sessions.get is asked for the full session, never "unchanged since".
     assert_eq!(idle.params("sessions.get")[0], json!({ "sessionId": "s1", "revision": -1 }));
+}
+
+#[test]
+fn sessions_send_wait_reports_a_follow_up_held_after_a_failed_or_cancelled_turn() {
+    for notice in ["error", "interrupt"] {
+        let harness = Harness::new();
+        harness.on("sessions.get", host_session("s1", "running", 1));
+        harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+        let mut held = turn_session(json!([
+            { "role": "user", "id": "earlier", "text": "first" },
+            { "role": "system", "notice": notice, "text": "Stopped" }
+        ]));
+        held["session"]["queuedMessages"] = json!([{ "id": "@sent", "text": "more" }]);
+        harness.on("sessions.get", held);
+        let error = harness.run(&["sessions", "send", "s1", "--prompt", "more", "--wait"]).unwrap_err();
+        assert!(error.message.contains("still queued") && error.message.contains("may run later"));
+        assert_eq!(harness.params("commands.dispatch").len(), 1);
+    }
 }
 
 #[test]

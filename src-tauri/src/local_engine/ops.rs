@@ -36,7 +36,7 @@ pub(super) trait EngineOps: Send + Sync {
     fn is_pid_alive(&self, pid: u32) -> bool;
     fn is_engine_pid(&self, pid: u32, data_dir: &Path) -> bool;
     fn free_loopback_port(&self) -> Result<u16, String>;
-    fn check_describe(&self, port: u16, token: &str) -> DescribeCheck;
+    fn check_describe(&self, data_dir: &Path, port: u16, token: &str) -> DescribeCheck;
     /// SIGTERMs every host `serve` still running for `data_dir`, including
     /// one that came up after its `start` call gave up, before running.json
     /// named it.
@@ -183,9 +183,12 @@ impl EngineOps for SystemEngineOps {
         crate::harness::harness_free_port()
     }
 
-    fn check_describe(&self, port: u16, token: &str) -> DescribeCheck {
+    fn check_describe(&self, data_dir: &Path, port: u16, token: &str) -> DescribeCheck {
         let endpoint = format!("http://127.0.0.1:{port}");
-        match remote::rpc_status(&endpoint, token, None, "environment.describe", json!({})) {
+        match remote::rpc_status_capped(
+            &endpoint, token, None, "environment.describe", json!({}),
+            remote::MAX_RESPONSE_BYTES, Some(data_dir),
+        ) {
             Ok(result) => {
                 if result.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
                     return DescribeCheck::Rejected("Incompatible host protocol version".into());

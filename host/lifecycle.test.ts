@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPublicKey, verify } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseStopReason, requestLifecycle, waitForHostStop } from "./lifecycle";
+import { engineIdentity, parseStopReason, requestLifecycle, waitForHostStop } from "./lifecycle";
 import { recordHostStop } from "./boot";
 
 const directories: string[] = [];
@@ -22,6 +23,21 @@ function setup() {
 }
 
 describe("host lifecycle", () => {
+  it("binds listener proof to the current launch and a fresh challenge", () => {
+    const nonce = "a".repeat(32);
+    const engine = engineIdentity();
+    const key = createPublicKey({
+      format: "jwk",
+      key: { kty: "OKP", crv: "Ed25519", x: engine.publicKey },
+    });
+    const valid = (proof: string) =>
+      verify(null, Buffer.from(nonce), key, Buffer.from(proof, "base64url"));
+    expect(valid(engine.proof(nonce)!)).toBe(true);
+    expect(valid(engineIdentity().proof(nonce)!)).toBe(false);
+    expect(valid(engine.proof("b".repeat(32))!)).toBe(false);
+    expect(engine.proof("invalid")).toBeUndefined();
+  });
+
   it.each([undefined, "stopped", "update"])("accepts stop reason %s", (reason) => {
     expect(parseStopReason(reason)).toBe(reason ?? "stopped");
   });

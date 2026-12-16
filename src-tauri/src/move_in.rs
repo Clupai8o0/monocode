@@ -338,6 +338,32 @@ fn import_db_tables(
     target: &Path,
 ) -> Result<(), String> {
     attach_old_db(main, old)?;
+    let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
+
+    // Sequence numbers are local to one conversation. Decide once, before
+    // inserting any parent rows, which transcripts belong to this build.
+    main.execute_batch(
+        "DROP TABLE IF EXISTS temp.move_in_existing_monos;
+         CREATE TEMP TABLE move_in_existing_monos (id TEXT PRIMARY KEY NOT NULL);",
+    )
+    .map_err(|e| e.to_string())?;
+    for (table, key) in [
+        ("sessions", "id"),
+        ("mono_transcripts", "session_id"),
+        ("mono_turns", "session_id"),
+        ("mono_blocks", "session_id"),
+    ] {
+        if table_exists(main, table)? {
+            main.execute(
+                &format!(
+                    "INSERT OR IGNORE INTO temp.move_in_existing_monos
+                     SELECT DISTINCT {key} FROM main.{table}"
+                ),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
 
     if dry_run {
         for (table, kind) in DB_IMPORT_TABLES {
@@ -360,6 +386,7 @@ fn import_db_tables(
         if orch.found > 0 || orch.imported > 0 || orch.existing > 0 {
             add_kind(report, "orchestration", orch);
         }
+        drop(tx);
         detach_old_db(main)?;
         return Ok(());
     }
@@ -395,14 +422,6 @@ fn import_db_tables(
         )
         .map_err(|e| e.to_string())?;
     }
-    if table_exists(main, "mono_blocks")? {
-        main.execute_batch(
-            "DROP TABLE IF EXISTS temp.move_in_existing_blocks;
-             CREATE TEMP TABLE move_in_existing_blocks AS
-               SELECT session_id, seq FROM main.mono_blocks;",
-        )
-        .map_err(|e| e.to_string())?;
-    }
     if table_exists(main, "automation_runs")? {
         main.execute_batch(
             "DROP TABLE IF EXISTS temp.move_in_existing_runs;
@@ -410,8 +429,6 @@ fn import_db_tables(
         )
         .map_err(|e| e.to_string())?;
     }
-
-    let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
 
     for (table, kind) in DB_IMPORT_TABLES {
         if !table_exists(old, table)? || !table_exists(main, table)? {
@@ -520,7 +537,7 @@ fn import_db_tables(
     let _ = main.execute_batch(
         "DROP TABLE IF EXISTS temp.move_in_existing_sessions;
          DROP TABLE IF EXISTS temp.move_in_existing_notes;
-         DROP TABLE IF EXISTS temp.move_in_existing_blocks;
+         DROP TABLE IF EXISTS temp.move_in_existing_monos;
          DROP TABLE IF EXISTS temp.move_in_existing_runs;",
     );
     detach_old_db(main)?;
@@ -554,7 +571,7 @@ fn rewrite_imported_paths(
             "block_json",
             true,
             "(session_id, seq) IN (SELECT session_id, seq FROM old.mono_blocks)
-             AND (session_id, seq) NOT IN (SELECT session_id, seq FROM temp.move_in_existing_blocks)",
+             AND session_id NOT IN (SELECT id FROM temp.move_in_existing_monos)",
         ),
     ];
     for (table, column, is_json, scope) in spots {
@@ -662,14 +679,22 @@ fn copy_table_rows(
         return Ok(KindCount::default());
     }
     let found = table_row_count(old, table)?;
+    let scope = if matches!(table, "mono_transcripts" | "mono_turns" | "mono_blocks") {
+        " WHERE session_id NOT IN (SELECT id FROM temp.move_in_existing_monos)"
+    } else {
+        ""
+    };
 
     if dry_run {
-        let existing_in_target = count_existing_rows(old, main, table, &cols)?;
-        let imported = found.saturating_sub(existing_in_target);
+        let imported = if scope.is_empty() {
+            found.saturating_sub(count_existing_rows(old, main, table, &cols)?)
+        } else {
+            table_row_count(main, &format!("old.{table}{scope}"))?
+        };
         return Ok(KindCount {
             found,
             imported,
-            existing: existing_in_target,
+            existing: found.saturating_sub(imported),
         });
     }
 
@@ -677,7 +702,7 @@ fn copy_table_rows(
     // old build left empty with the column default (or an empty value).
     let (col_list, select_list) = select_with_fallbacks(main, table, &cols, false)?;
     let sql = format!(
-        "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {select_list} FROM old.{table}"
+        "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {select_list} FROM old.{table}{scope}"
     );
     let writer = tx.ok_or("Missing transaction")?;
     let mut imported = writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
@@ -856,13 +881,37 @@ fn copy_data_folders(
     }
 
     let remote = src.app_support.join("remote-machines.json");
-    if remote.is_file() {
+    if remote.is_file() && !remote.is_symlink() {
         files.found += 1;
         let dest = target.join("remote-machines.json");
-        match copy_single_file(&remote, &dest, dry_run)? {
-            CopyOutcome::Imported => files.imported += 1,
-            CopyOutcome::Existing => files.existing += 1,
-            CopyOutcome::Skipped => {}
+        // Startup may already have registered this build's local engine.
+        // Merge under the same lock used by the desktop and CLI writers.
+        let _lock = if dry_run {
+            None
+        } else {
+            Some(crate::remote::lock_store_file(&dest)?)
+        };
+        if dest.is_symlink() {
+            return Err("The destination remote connection store is a link".into());
+        }
+        let mut machines = crate::remote::read(&dest)?;
+        let before = machines.len();
+        for machine in crate::remote::read(&remote)? {
+            if machine.id != crate::local_engine::LOCAL_ENGINE_MACHINE_ID
+                && !machines.iter().any(|m| {
+                    m.id == machine.id || m.environment_id == machine.environment_id
+                })
+            {
+                machines.push(machine);
+            }
+        }
+        if machines.len() == before {
+            files.existing += 1;
+        } else {
+            if !dry_run {
+                crate::remote::write(&dest, &machines)?;
+            }
+            files.imported += 1;
         }
     }
 
@@ -1005,6 +1054,9 @@ fn copy_parked(
                 counts.imported += 1;
             } else {
                 fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
+                if dest.is_symlink() {
+                    return Err("The parked local storage file is a link".into());
+                }
                 let new_file = !dest.is_file();
                 // Keep keys parked by earlier imports; the latest values win.
                 let mut merged = if new_file {
@@ -1027,9 +1079,7 @@ fn copy_parked(
                     }
                 }
                 let json = serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?;
-                let tmp = dest.with_extension("json.tmp");
-                fs::write(&tmp, json).map_err(|e| e.to_string())?;
-                fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
+                write_file_atomic(&dest, |file| std::io::Write::write_all(file, json.as_bytes()))?;
                 if new_file {
                     counts.imported += 1;
                 } else {
@@ -1146,19 +1196,32 @@ fn side_file_name(name: &str) -> String {
 /// Copies through a side file and renames it into place, so a copy that was
 /// cut short never looks finished on the next run.
 fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    write_file_atomic(to, |output| {
+        let mut input = fs::File::open(from)?;
+        std::io::copy(&mut input, output)?;
+        output.set_permissions(input.metadata()?.permissions())
+    })
+}
+
+fn write_file_atomic(
+    to: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
     let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
     // A name nobody else uses, created exclusively: never an existing file or
     // a link, and never data that belongs to the destination.
     let part = to.with_file_name(side_file_name(name));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(&part).map_err(|e| e.to_string())?;
     let result = (|| -> std::io::Result<()> {
-        let mut input = fs::File::open(from)?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)?;
-        std::io::copy(&mut input, &mut output)?;
+        write(&mut output)?;
         drop(output);
-        fs::set_permissions(&part, fs::metadata(from)?.permissions())?;
         fs::rename(&part, to)
     })();
     if result.is_err() {
@@ -1794,6 +1857,36 @@ mod tests {
     }
 
     #[test]
+    fn rerun_never_appends_old_turns_to_a_diverged_mono() {
+        let (library, src) = source_tree();
+        let db = src.app_support.join("monocode.db");
+        seed_session(&db, "s", None).unwrap();
+        Connection::open(&db).unwrap().execute_batch(
+            "INSERT INTO mono_transcripts VALUES ('s');
+             INSERT INTO mono_turns VALUES ('s', 0), ('s', 2);
+             INSERT INTO mono_blocks VALUES
+               ('s', 0, 'old', '{}', '', 1, 0),
+               ('s', 1, 'reply', '{}', '', 0, 0),
+               ('s', 2, 'next', '{}', '', 1, 0);"
+        ).unwrap();
+        let target = library.join("target");
+        assert_eq!(run(&src, &target, None, false).unwrap().counts["monoBlocks"].imported, 3);
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        conn.execute_batch(
+            "DELETE FROM mono_blocks WHERE seq > 0;
+             DELETE FROM mono_turns WHERE seq > 0;
+             UPDATE mono_blocks SET block_id = 'new';"
+        ).unwrap();
+        for dry_run in [true, false] {
+            let report = run(&src, &target, None, dry_run).unwrap();
+            assert_eq!(report.counts["monoBlocks"].imported, 0);
+            assert_eq!(report.counts["monoTurns"].imported, 0);
+        }
+        assert_eq!(table_row_count(&conn, "mono_blocks").unwrap(), 1);
+        assert_eq!(table_row_count(&conn, "mono_turns").unwrap(), 1);
+    }
+
+    #[test]
     fn old_sessions_without_user_flag_show_in_sidebar() {
         let (library, src) = source_tree();
         let conn = Connection::open(src.app_support.join("monocode.db")).unwrap();
@@ -1819,6 +1912,7 @@ mod tests {
         assert_eq!(flag, 1);
     }
 
+    #[cfg(unix)]
     #[test]
     fn credential_symlinks_are_not_recreated() {
         let (library, src) = source_tree();
@@ -1828,6 +1922,52 @@ mod tests {
         let target = library.join("target");
         run(&src, &target, None, false).unwrap();
         assert!(fs::symlink_metadata(target.join("monos/auth.json")).is_err());
+    }
+
+    #[test]
+    fn remote_connections_merge_around_the_running_engine_once() {
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let machine = |id: &str, name: &str, env: &str| serde_json::json!({
+            "id": id, "name": name, "endpoint": "https://example.invalid",
+            "environmentId": env, "token": ""
+        });
+        let local = crate::local_engine::LOCAL_ENGINE_MACHINE_ID;
+        let path = target.join("remote-machines.json");
+        fs::write(&path, serde_json::json!([
+            machine(local, "Current", "here"), machine("one", "Updated", "a")
+        ]).to_string()).unwrap();
+        fs::write(src.app_support.join("remote-machines.json"), serde_json::json!([
+            machine(local, "Legacy", "there"), machine("one", "Old", "a"),
+            machine("duplicate", "Duplicate", "a"), machine("two", "New", "b")
+        ]).to_string()).unwrap();
+        let preview = run(&src, &target, None, true).unwrap();
+        assert_eq!(preview.counts["files"].imported, 1);
+        assert_eq!(crate::remote::read(&path).unwrap().len(), 2);
+        assert_eq!(run(&src, &target, None, false).unwrap().counts["files"].imported, 1);
+        let machines = crate::remote::read(&path).unwrap();
+        let names: Vec<_> = machines.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["Current", "Updated", "New"]);
+        assert_eq!(run(&src, &target, None, false).unwrap().counts["files"].existing, 1);
+    }
+
+    #[test]
+    fn parked_storage_ignores_a_planted_temporary_link() {
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        let parked = target.join("imported-parked");
+        fs::create_dir_all(&parked).unwrap();
+        let outside = library.join("outside.txt");
+        fs::write(&outside, "unchanged").unwrap();
+        let temporary = parked.join("local-storage.json.tmp");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &temporary).unwrap();
+        #[cfg(not(unix))]
+        fs::hard_link(&outside, &temporary).unwrap();
+        run(&src, &target, Some(&serde_json::json!({"a": "1"})), false).unwrap();
+        assert_eq!(fs::read_to_string(outside).unwrap(), "unchanged");
+        assert!(parked.join("local-storage.json").is_file());
     }
 
     #[test]
@@ -1963,6 +2103,7 @@ mod tests {
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"full-contents");
     }
 
+    #[cfg(unix)]
     #[test]
     fn leftover_part_file_symlink_is_not_followed() {
         let (library, src) = source_tree();
@@ -1980,6 +2121,7 @@ mod tests {
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"new-contents");
     }
 
+    #[cfg(unix)]
     #[test]
     fn destination_part_named_data_and_modes_survive() {
         use std::os::unix::fs::PermissionsExt;
@@ -2193,6 +2335,7 @@ mod tests {
         assert_eq!(rows[0].1, format!("{}/backgrounds/x.png", target.display()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn symlinked_destination_ancestor_is_rejected() {
         let (library, src) = source_tree();
@@ -2247,6 +2390,7 @@ mod tests {
         assert_eq!(report.counts["sessions"].existing, 0);
     }
 
+    #[cfg(unix)]
     #[test]
     fn provider_symlink_recreated_not_followed() {
         let (library, src) = source_tree();
@@ -2256,7 +2400,6 @@ mod tests {
 
         let accounts = src.app_support.join("provider-accounts/codex/meter-a");
         fs::create_dir_all(accounts.parent().unwrap()).unwrap();
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&secret_dir, &accounts).unwrap();
 
         let target = library.join("target");
@@ -2268,7 +2411,6 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
-        #[cfg(unix)]
         assert_eq!(fs::read_link(&dest).unwrap(), secret_dir);
     }
 

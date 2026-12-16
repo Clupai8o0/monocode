@@ -14,11 +14,12 @@ pub async fn operator_verify_run(
     cwd: String,
     run_id: String,
 ) -> Result<VerifyOutcome, String> {
-    let command = verify::command_at(&operator_policy_path(&app)?, &project)?;
+    let (policy_root, command) = verify::command_at(&operator_policy_path(&app)?, &project)?;
     let lease = state.start(run_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let cwd = verify_checkout(&policy_root, Path::new(&cwd))?;
         verify::run_command(
-            Path::new(&cwd),
+            &cwd,
             &command,
             lease,
             std::time::Duration::from_secs(600),
@@ -27,6 +28,23 @@ pub async fn operator_verify_run(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+pub(crate) fn verify_checkout(project: &Path, cwd: &Path) -> Result<PathBuf, String> {
+    let project = project.canonicalize().map_err(|e| e.to_string())?;
+    let cwd = cwd.canonicalize().map_err(|e| e.to_string())?;
+    if cwd != project {
+        // Ask the trusted repository, never the proposed checkout's Git config.
+        let trees = crate::worktrees::list(&project)?;
+        let registered = |path: &Path| {
+            let key = verify::policy_key(&path.to_string_lossy());
+            trees.iter().any(|tree| !tree.prunable && verify::policy_key(&tree.path) == key)
+        };
+        if !registered(&project) || !registered(&cwd) {
+            return Err("Verify must run in the project or one of its Git worktrees".into());
+        }
+    }
+    Ok(cwd)
 }
 
 #[tauri::command]

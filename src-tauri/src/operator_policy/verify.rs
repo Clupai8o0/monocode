@@ -170,7 +170,7 @@ fn output_ready(reader: &std::io::PipeReader) -> Result<bool, String> {
     }
 }
 
-fn policy_key(path: &str) -> String {
+pub(super) fn policy_key(path: &str) -> String {
     let bytes = path.as_bytes();
     let drive = bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
@@ -208,7 +208,7 @@ fn policy_key(path: &str) -> String {
     }
 }
 
-pub fn command_at(path: &Path, project: &str) -> Result<String, String> {
+pub fn command_at(path: &Path, project: &str) -> Result<(std::path::PathBuf, String), String> {
     let missing = "No verify command for this project";
     let text = super::load_at(path)?.ok_or(missing)?;
     let value: serde_json::Value = serde_json::from_str(&text)
@@ -227,7 +227,7 @@ pub fn command_at(path: &Path, project: &str) -> Result<String, String> {
         .as_object()
         .ok_or("Operator projects must be an object")?;
     let key = policy_key(project);
-    let rule = projects
+    let (root, rule) = projects
         .iter()
         .find(|(path, _)| policy_key(path) == key)
         .or_else(|| {
@@ -241,7 +241,6 @@ pub fn command_at(path: &Path, project: &str) -> Result<String, String> {
                 .iter()
                 .find(|(path, _)| policy_key(&super::canonical(path)).to_lowercase() == real_key)
         })
-        .map(|(_, rule)| rule)
         .ok_or(missing)?;
     let command = rule
         .get("verifyCommand")
@@ -255,7 +254,7 @@ pub fn command_at(path: &Path, project: &str) -> Result<String, String> {
     if command.chars().count() > 2000 {
         return Err("verifyCommand exceeds 2000 characters".into());
     }
-    Ok(command.to_string())
+    Ok((root.into(), command.to_string()))
 }
 
 #[derive(Default)]
@@ -387,6 +386,7 @@ pub fn run_command(
         let key = key.to_string_lossy().to_uppercase();
         !key.starts_with("MONOCODE_CONTROL_") && !key.starts_with("MONOCODE_APP_")
     }));
+    shell.env("PATH", crate::harness::gui_search_path());
     // Cancel may arrive before this blocking thread starts, or during spawn.
     let mut group = lease
         .control
@@ -515,7 +515,7 @@ mod tests {
         let path = dir.join("operator-policy.json");
         std::fs::write(&path, r#"{"version":1,"projects":{"C:\\Work\\Repo\\":{"verifyCommand":" test -f done.txt "}}}"#).unwrap();
         assert_eq!(
-            command_at(&path, "c:/work/repo").unwrap(),
+            command_at(&path, "c:/work/repo").unwrap().1,
             "test -f done.txt"
         );
         #[cfg(unix)]
@@ -532,7 +532,7 @@ mod tests {
             });
             std::fs::write(&path, symlink_policy.to_string()).unwrap();
             assert_eq!(
-                command_at(&path, real.to_str().unwrap()).unwrap(),
+                command_at(&path, real.to_str().unwrap()).unwrap().1,
                 "cargo test"
             );
         }
@@ -642,6 +642,26 @@ mod tests {
         .unwrap();
         assert_eq!(result.exit_code, None);
         assert!(!dir.join("should-not-exist").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_replaces_a_restricted_inherited_path() {
+        let dir = directory();
+        let lease = VerifyRuns::default().start("path".into()).unwrap();
+        let result = run_command(
+            &dir,
+            "test \"$PATH\" = \"$EXPECTED_PATH\"",
+            lease,
+            Duration::from_secs(10),
+            vec![
+                ("PATH".into(), "/restricted".into()),
+                ("EXPECTED_PATH".into(), crate::harness::gui_search_path().into()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(result.exit_code, Some(0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

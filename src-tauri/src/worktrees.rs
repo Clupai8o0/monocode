@@ -72,7 +72,7 @@ fn parse_worktrees(text: &str) -> Vec<Worktree> {
     result
 }
 
-fn list(root: &Path) -> Result<Vec<Worktree>, String> {
+pub(crate) fn list(root: &Path) -> Result<Vec<Worktree>, String> {
     Ok(parse_worktrees(&git(
         root,
         &["worktree", "list", "--porcelain", "-z"],
@@ -163,6 +163,17 @@ pub fn git_worktrees(
 }
 
 fn create(root: &Path, branch: &str, base: &str, existing: bool) -> Result<Worktree, String> {
+    let (tree, main) = create_unseeded(root, branch, base, existing)?;
+    crate::worktree_seed::seed_ignored_files(Path::new(&main), Path::new(&tree.path));
+    Ok(tree)
+}
+
+fn create_unseeded(
+    root: &Path,
+    branch: &str,
+    base: &str,
+    existing: bool,
+) -> Result<(Worktree, String), String> {
     let branch = branch.trim();
     if branch.starts_with('-') || branch.starts_with('@') || branch.is_empty() {
         return Err("Enter a valid branch name".into());
@@ -229,10 +240,10 @@ fn create(root: &Path, branch: &str, base: &str, existing: bool) -> Result<Workt
             ],
         )?;
     }
-    let _seed = crate::worktree_seed::seed_ignored_files(Path::new(&main.path), &path);
     list(root)?
         .into_iter()
         .find(|tree| same_path(Path::new(&tree.path), &path))
+        .map(|tree| (tree, main.path.clone()))
         .ok_or_else(|| {
             "Worktree created, but could not be found. Refresh the working copies.".into()
         })
@@ -383,7 +394,7 @@ fn create_seeded(root: &Path, branch: &str) -> Result<Worktree, String> {
             ));
         }
     }
-    let tree = create(root, branch, "HEAD", branch_exists)?;
+    let (tree, main) = create_unseeded(root, branch, "HEAD", branch_exists)?;
     if let Err(error) = copy_checkout_state(root, Path::new(&tree.path)) {
         let _ = remove(root, Path::new(&tree.path), true);
         if !branch_exists {
@@ -391,6 +402,8 @@ fn create_seeded(root: &Path, branch: &str) -> Result<Worktree, String> {
         }
         return Err(error);
     }
+    // The lead's dirty checkout can change which files Git will ignore.
+    crate::worktree_seed::seed_ignored_files(Path::new(&main), Path::new(&tree.path));
     Ok(tree)
 }
 
@@ -875,6 +888,42 @@ mod tests {
             git(&root, &["rev-parse", "--verify", "refs/heads/feature/test"]).unwrap(),
             commit
         );
+    }
+
+    #[test]
+    fn verify_accepts_only_the_project_and_its_registered_checkouts() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        let tree = create(&root, "worker", "HEAD", false).unwrap();
+        let other = repo.0.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let checkout = crate::operator_policy::verify_checkout;
+        assert!(checkout(&root, &root).is_ok());
+        assert!(checkout(&root, Path::new(&tree.path)).is_ok());
+        assert!(checkout(&root, &other).is_err());
+        #[cfg(unix)]
+        {
+            let link = root.join("linked");
+            std::os::unix::fs::symlink(&other, &link).unwrap();
+            assert!(checkout(&root, &link).is_err());
+        }
+    }
+
+    #[test]
+    fn orchestration_seeds_only_files_ignored_after_the_lead_edits() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, "setup.local\nsetup.keep\n");
+        commit_gitignore(&root);
+        let lead = create(&root, "lead", "HEAD", false).unwrap();
+        let lead = Path::new(&lead.path);
+        std::fs::write(root.join(".worktreeinclude"), "setup.*\n").unwrap();
+        std::fs::write(root.join("setup.local"), "fixture").unwrap();
+        std::fs::write(root.join("setup.keep"), "fixture").unwrap();
+        write_gitignore(lead, "setup.keep\n");
+        let worker = create_seeded(lead, "mc/orch-ignore").unwrap();
+        assert!(!Path::new(&worker.path).join("setup.local").exists());
+        assert!(Path::new(&worker.path).join("setup.keep").is_file());
     }
 
     #[test]
