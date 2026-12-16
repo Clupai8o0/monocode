@@ -931,7 +931,13 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       // Another stop can replace the confirmation while we wait for a kill
       // or for a pending steer to come back as a queued row.
       while (killing || steering.size > 0) {
-        await (killing?.promise ?? steersSettled());
+        const confirmation = killing;
+        try {
+          await (confirmation?.promise ?? steersSettled());
+        } catch (error) {
+          // A replacement waits for both kills and carries this failure forward.
+          if (!killing || killing === confirmation) throw error;
+        }
       }
     },
     subscribe(listener) {

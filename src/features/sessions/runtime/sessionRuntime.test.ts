@@ -309,7 +309,7 @@ describe("SessionRuntime", () => {
     expect(h.runtime.snapshot()).toBe(snapshot);
     expect(h.onEvent).not.toHaveBeenCalled();
   });
-  it("keeps an existing stopped waiter pending until a later kill finishes", async () => {
+  it.each([false, true])("waits for a later kill before settling stopped (first kill fails: %s)", async (fails) => {
     const h = setup();
     const first = deferred<void>();
     const second = deferred<void>();
@@ -318,15 +318,19 @@ describe("SessionRuntime", () => {
     h.runtime.dispatch({ type: "stop" });
     h.advance(STOP_KILL_AFTER_MS);
     const done = vi.fn();
-    const stopped = h.runtime.stopped().then(done);
+    const stopped = h.runtime.stopped();
+    void stopped.then(done, done);
     h.send("next");
     h.runtime.dispatch({ type: "stop" });
     h.advance(STOP_KILL_AFTER_MS);
-    first.resolve();
+    const failure = new Error("first kill failed");
+    if (fails) first.reject(failure);
+    else first.resolve();
     await flush();
     expect(done).not.toHaveBeenCalled();
     second.resolve();
-    await stopped;
+    if (fails) await expect(stopped).rejects.toBe(failure);
+    else await expect(stopped).resolves.toBeUndefined();
     expect(done).toHaveBeenCalledOnce();
   });
   it("keeps an earlier stop pending when a later child exits first", async () => {

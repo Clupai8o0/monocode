@@ -18,6 +18,23 @@ async function fixtureOutput(...writes: ["stdout" | "stderr", string][]) {
 }
 
 describe("engine verify runner", () => {
+  it.each(["stdout", "stderr"] as const)("masks a value starting on %s and continuing on the other pipe", async (stream) => {
+    const output = await fixtureOutput(
+      [stream, "TOKEN=first"],
+      [stream === "stdout" ? "stderr" : "stdout", "second\nDone\n"],
+    );
+    expect(output).toBe("«redacted»\nDone\n");
+  });
+
+  it("compacts a long token before keeping the newest 8000 characters", async () => {
+    const output = await fixtureOutput(
+      ["stdout", "x".repeat(9000) + "\ncheck failed\nTOKEN=" + "y".repeat(8300)],
+      ["stdout", "\nDone\n"],
+    );
+    expect(output).toHaveLength(8000);
+    expect(output.endsWith("\ncheck failed\n«redacted»\nDone\n")).toBe(true);
+  });
+
   it("redacts a name on stdout and a value on stderr before truncating", async () => {
     const output = await fixtureOutput(
       ["stdout", "TOKEN="],
@@ -37,14 +54,22 @@ describe("engine verify runner", () => {
     expect(output.endsWith("check failed\nDone\n")).toBe(true);
   });
 
-  it.each(["stdout", "stderr"] as const)("redacts a split %s assignment across an unrelated warning", async (stream) => {
+  it.each(["stdout", "stderr"] as const)("unions overlapping %s and merged assignments around a warning", async (stream) => {
     const output = await fixtureOutput(
       [stream, "TOKEN="],
-      [stream === "stdout" ? "stderr" : "stdout", "warning\n"],
+      [stream === "stdout" ? "stderr" : "stdout", "first warning\n"],
       [stream, "fixture-value\n"],
     );
-    expect(output.includes("fixture-value")).toBe(false);
-    expect(output).toContain("warning");
+    // The merge sees TOKEN=first, while the original pipe sees TOKEN=fixture-value.
+    expect(output).toBe("«redacted» warning\n«redacted»\n");
+  });
+
+  it("scans the clipped line for assignments continued on the other pipe", async () => {
+    const output = await fixtureOutput(
+      ["stdout", "x".repeat(65_536) + " TOKEN=first"],
+      ["stderr", "second\nDone\n"],
+    );
+    expect(output).toBe("«redacted»\nDone\n");
   });
 
   it("drops a clipped assignment without losing later output on either pipe", async () => {

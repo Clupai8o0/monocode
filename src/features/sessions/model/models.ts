@@ -380,7 +380,9 @@ const CLAUDE_ALIAS = /^(opus|sonnet|haiku)$/;
 export function supportsExactModel(harness: HarnessId, id: string): boolean {
   const model = resolveModel(harness, id);
   if (model.harness !== harness || model.id !== id) return false;
-  if (lookupModel(id)?.harness === harness) return true;
+  // Only Claude can still launch bundled versions hidden behind a live alias.
+  const listed = harness === "claude" ? lookupModel(id) : findModel(id);
+  if (listed?.harness === harness) return true;
   const native = comparableNativeId(harness, nativeModelId(model));
   if (harness === "claude" && CLAUDE_ALIAS.test(native)) return true;
   return modelsFor(harness).some(

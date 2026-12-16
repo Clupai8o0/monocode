@@ -13,6 +13,17 @@ const SECRETS: RegExp[] = [
   /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|mssql|sqlserver|cockroachdb)(?:\+[\w-]+)?:\/\/[^\s"']+/gi,
 ];
 
+/** Mark matches in the original text, preserving offsets even when patterns overlap. */
+export function secretMask(text: string): Uint8Array {
+  const mask = new Uint8Array(text.length);
+  for (const pattern of SECRETS) {
+    for (const match of text.matchAll(pattern)) {
+      mask.fill(1, match.index, match.index + match[0].length);
+    }
+  }
+  return mask;
+}
+
 /** Anything that looks like a credential, replaced before it reaches disk. */
 export function redactSecrets(
   text: string,
@@ -25,7 +36,9 @@ export function redactSecrets(
   );
 }
 
+export const VERIFICATION_TAIL_LENGTH = 8000;
+
 /** Both verification runners retain context until credentials have been masked. */
 export function verificationTail(output: string): string {
-  return redactSecrets(output).slice(-8000);
+  return redactSecrets(output).slice(-VERIFICATION_TAIL_LENGTH);
 }

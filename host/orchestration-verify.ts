@@ -1,9 +1,31 @@
 import { spawn } from "node:child_process";
-import { redactSecrets, verificationTail } from "../src/shared/lib/redactSecrets";
+import { secretMask, VERIFICATION_TAIL_LENGTH } from "../src/shared/lib/redactSecrets";
 import type { VerifyOutcome } from "../src/features/orchestration/model/orchestrationVerify";
 
 export function withoutControlEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !/^MONOCODE_(CONTROL|APP)_/i.test(key)));
+}
+
+type VerifyChunk = { order: number; text: string; mask: Uint8Array; skip: number };
+
+function mergedTail(chunks: VerifyChunk[]): string {
+  chunks.sort((a, b) => a.order - b.order);
+  // The merge can complete an assignment, or interrupt one with unrelated output.
+  // Union both views before replacing anything, keeping one placeholder per run.
+  const merged = secretMask(chunks.map((chunk) => chunk.text).join(""));
+  let offset = 0;
+  let safe = "";
+  let redacting = false;
+  for (const { text, mask, skip } of chunks) {
+    for (let i = skip; i < text.length; i++) {
+      const hidden = !!(mask[i] || merged[offset + i]);
+      if (!hidden) safe += text[i];
+      else if (!redacting) safe += "«redacted»";
+      redacting = hidden;
+    }
+    offset += text.length;
+  }
+  return safe.slice(-VERIFICATION_TAIL_LENGTH);
 }
 
 /** Only this child's process group is ever signalled. */
@@ -23,8 +45,7 @@ export function runVerifyCommand(
       detached: !windows, windowsHide: true,
     });
     let timedOut = false;
-    // Redact each pipe as a whole so a warning on the other pipe cannot
-    // split an assignment. Keep the read order for the combined tail.
+    // Scan each pipe as a whole, keeping raw chunks in read order for the merge.
     let sequence = 0;
     const capture = (pipe: typeof child.stdout) => {
       const chunks: { order: number; text: string }[] = [];
@@ -44,18 +65,16 @@ export function runVerifyCommand(
       });
       return () => {
         const output = chunks.map((chunk) => chunk.text).join("");
-        // A clipped line may have lost the name identifying its value.
-        const start = clipped ? output.indexOf("\n") + 1 : 0;
-        if (clipped && !start) return [];
-        // A fixed-width mask keeps each chunk at its original offset.
-        const safe = redactSecrets(output.slice(start), (size) => "•".repeat(size));
-        let offset = -start;
-        for (const chunk of chunks) {
-          const end = offset + chunk.text.length;
-          chunk.text = safe.slice(Math.max(0, offset), Math.max(0, end));
-          offset = end;
-        }
-        return chunks;
+        // Keep a clipped line for the merged scan, but never display it:
+        // the missing prefix may have identified a credential.
+        const skip = clipped ? output.indexOf("\n") + 1 || output.length : 0;
+        const mask = secretMask(output);
+        let offset = 0;
+        return chunks.map((chunk) => {
+          const start = offset;
+          offset += chunk.text.length;
+          return { ...chunk, mask: mask.subarray(start, offset), skip: Math.max(0, skip - start) };
+        });
       };
     };
     const stdout = capture(child.stdout);
@@ -92,9 +111,7 @@ export function runVerifyCommand(
     child.on("close", (exitCode) => {
       cleanup();
       if (signal.aborted) return reject(signal.reason ?? new Error("Verify cancelled"));
-      const chunks = [...stdout(), ...stderr()].sort((a, b) => a.order - b.order);
-      // An assignment can also start on one pipe and finish on the other.
-      const output = verificationTail(chunks.map((chunk) => chunk.text).join(""));
+      const output = mergedTail([...stdout(), ...stderr()]);
       resolve({ exitCode, output, timedOut, ms: Date.now() - started });
     });
   });

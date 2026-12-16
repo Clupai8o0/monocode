@@ -70,6 +70,18 @@ it("does not treat a reconstructed but unlisted version as supported", async () 
   expect(refresh).toHaveBeenCalledWith(["claude"]);
 });
 
+it("refreshes and rejects a bundled OpenCode model missing from the live catalog", async () => {
+  const model = "opencode:glm-5";
+  const saved = { ...item, launch: { ...item.launch, harness: "opencode" as const, model } };
+  await expect(checkedReadyLaunch(saved, "/link")).resolves.toMatchObject({ model });
+  expect(refresh).not.toHaveBeenCalled();
+  setHarnessModels("opencode", [
+    { harness: "opencode", id: "opencode:example/current", name: "Current" },
+  ]);
+  await expect(checkedReadyLaunch(saved, "/link")).rejects.toThrow(/model is unavailable/i);
+  expect(refresh).toHaveBeenCalledWith(["opencode"]);
+});
+
 it("loads the exact restored OpenCode model beyond the cached prefix or refuses to start", async () => {
   const catalog = Array.from({ length: MAX_MODELS + 1 }, (_, i) => ({
     harness: "opencode" as const, id: `opencode:example/model-${i}`, name: `Model ${i}`,
