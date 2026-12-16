@@ -1409,6 +1409,13 @@ describe("applyHarnessEvent turn metrics", () => {
     expect(session.usageTotals).toMatchObject({ turns: 2, costTurns: 1 });
   });
 
+  it("counts one turn when a late cost starts the totals before its report", () => {
+    let session = appendUser(newSession("cursor", "/repo"), "First");
+    session = applyHarnessEvent(session, { type: "turn.metrics", costUsd: 0.02, lateCost: true });
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 5, final: true });
+    expect(session.usageTotals).toMatchObject({ turns: 1, costTurns: 1, inputTokens: 5 });
+  });
+
   it("does not count a turn twice when a late cost lands before its own report", () => {
     let session = appendUser(newSession("cursor", "/repo"), "First");
     session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 100, final: true });

@@ -34,11 +34,14 @@ export function useLocalEngineSessions(
     const environmentId = machine.environmentId;
     let disposed = false;
     const { link, release } = holdMachineLink(machine.id);
+    let generation = 0;
     const load = async () => {
+      const mine = ++generation;
       try {
         const projects = await remoteRequest<HostProject[]>(machine.id, "projects.list", {});
         const project = await engineProjectForFolder(folder, projects, canonicalFolder);
-        if (disposed) return;
+        // A newer lookup started meanwhile: its answer wins.
+        if (disposed || mine !== generation) return;
         setKey(project ? rememberRemoteProject(environmentId, project).key : undefined);
         setLooked(folder);
       } catch (reason) {

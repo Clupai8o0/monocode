@@ -316,6 +316,9 @@ function addLateCost(session: Session, costUsd: number | undefined): Session {
   }
   const totals = session.usageTotals;
   if (!totals) {
+    if (current && !current.turnMetrics) {
+      blocks[userIndex] = { ...blocks[userIndex], turnMetrics: { ...blocks[userIndex].turnMetrics, lateCounted: true } };
+    }
     return { ...session, blocks, usageTotals: addTurnToTotals(undefined, { costUsd }) };
   }
   const costTurns = totals.costTurns ?? totals.turns;
