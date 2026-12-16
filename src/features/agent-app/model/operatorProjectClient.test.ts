@@ -5,6 +5,7 @@ import {
   EMPTY_OPERATOR_POLICY,
   operatorProjectClient,
   operatorProjectClientSync,
+  withCanonicalPathsSync,
   type OperatorPolicy,
 } from "./operatorPolicy";
 
@@ -17,6 +18,18 @@ const byKey: OperatorPolicy = {
 const byFolder: OperatorPolicy = { ...EMPTY_OPERATOR_POLICY, clientFolders: ["/private/tmp"] };
 
 describe("operatorProjectClient", () => {
+  it("expands host Operator rules through aliases without overriding a real-path rule", () => {
+    const policy = { ...EMPTY_OPERATOR_POLICY, projects: {
+      "/tmp/off": { operator: false },
+      "/tmp/override": { operator: true },
+      "/private/tmp/override": { operator: false },
+    } };
+    const expanded = withCanonicalPathsSync(policy, real);
+    expect(expanded.projects["/private/tmp/off"].operator).toBe(false);
+    expect(expanded.projects["/private/tmp/override"].operator).toBe(false);
+    expect(policy.projects).not.toHaveProperty("/private/tmp/off");
+  });
+
   it.each([byKey, byFolder])("sees a client project through another path spelling", async (policy) => {
     expect(await operatorProjectClient(policy, "/tmp/x-client", canonical)).toBe(true);
     expect(operatorProjectClientSync(policy, "/tmp/x-client", real)).toBe(true);

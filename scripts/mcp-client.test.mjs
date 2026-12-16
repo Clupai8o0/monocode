@@ -61,9 +61,9 @@ test("client exchanges initialize, notification, list and calls with timing and 
 test("CLI prints one JSON line per reply and exits zero on a tool error", async (t) => {
   const f = fixture(t);
   const { stdout, stderr } = await execute(process.execPath, [
-    "scripts/mcp-client.mjs", "--bin", f.bin, "--token", f.token,
+    "scripts/mcp-client.mjs", "--bin", f.bin,
     "--endpoint-file", f.endpointFile, "--calls", JSON.stringify([{ tool: "fail" }]),
-  ]);
+  ], { env: { ...process.env, MONOCODE_MCP_TOKEN: f.token } });
   const replies = stdout.trim().split("\n").map(JSON.parse);
   assert.equal(replies.length, 3);
   assert.equal(replies[2].result.isError, true);

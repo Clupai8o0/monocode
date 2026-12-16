@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SendTurnInput } from "../src/integrations/harness/core/types";
 import type { HostProvider } from "./providers";
 import { HostEngine, parseCommand } from "./engine";
+import { EngineOrchestrationHost } from "./orchestration";
 import { HostStore } from "./store";
 import { readAttachmentChunk, writeAttachmentChunk } from "./attachments";
 
@@ -13,7 +14,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function setup(harness: "codex" | "claude" = "codex") {
+function setup(harness: "codex" | "claude" = "codex", orchestrate = false) {
   const directory = mkdtempSync(join(tmpdir(), "monocode-engine-test-"));
   const store = new HostStore(join(directory, "host.db"));
   const project = store.addProject(directory, "Test");
@@ -25,17 +26,20 @@ function setup(harness: "codex" | "claude" = "codex") {
           turns.push({ input, finish: resolve });
         }),
     ),
-    cancel: vi.fn(async () => {
-      turns.at(-1)?.finish();
+    cancel: vi.fn(async (id) => {
+      turns.findLast((turn) => turn.input.sessionId === id)?.finish();
     }),
-    stop: vi.fn(async () => {
-      turns.at(-1)?.finish();
+    stop: vi.fn(async (id) => {
+      turns.findLast((turn) => turn.input.sessionId === id)?.finish();
     }),
     bind: vi.fn(),
     approve: vi.fn(),
     answer: vi.fn(),
   };
-  const engine = new HostEngine(store, { codex: provider, claude: provider });
+  const policyPath = join(directory, "operator-policy.json");
+  const engine = new HostEngine(store, { codex: provider, claude: provider, grok: provider }, undefined, {
+    operatorPolicyPath: policyPath, cliPath: "/test/MonoCode",
+  });
   const created = engine.command({
     type: "create",
     commandId: "create",
@@ -43,6 +47,7 @@ function setup(harness: "codex" | "claude" = "codex") {
     harness,
     model: `${harness}:test`,
     runtimeMode: "supervised",
+    ...(orchestrate ? { orchestrate: {} } : {}),
   });
   cleanups.push(async () => {
     await engine.close();
@@ -51,6 +56,7 @@ function setup(harness: "codex" | "claude" = "codex") {
   });
   return {
     directory,
+    policyPath,
     store,
     provider,
     project,
@@ -61,6 +67,140 @@ function setup(harness: "codex" | "claude" = "codex") {
 }
 
 describe("headless session ownership", () => {
+  it("excludes explicit Grok delegation from a client lead's installed providers", async () => {
+    const { engine, project, policyPath, id } = setup("codex", true);
+    writeFileSync(policyPath, JSON.stringify({ projects: { [project.cwd]: { client: true } } }));
+    await engine.control.beforeTurn(id, "Coordinate");
+    const run = engine.control.orchestrator.run(id)!;
+    expect(run.allowedHarnesses).toEqual(["codex", "claude"]);
+    await expect(engine.control.handle({
+      namespace: "control", sessionId: id, action: "delegate", requestId: "delegate",
+      input: { harness: "grok", title: "Work", prompt: "Work", files: ["."] },
+    })).rejects.toThrow(/not allowed/);
+    expect(engine.control.orchestrator.run(id)!.tasks).toHaveLength(0);
+  });
+
+  it("uses the parent project's client and verification rules in a linked checkout", async () => {
+    const { engine, store, project, policyPath, id } = setup("codex", true);
+    const checkout = join(project.cwd, "linked");
+    mkdirSync(checkout);
+    const value = store.session(id);
+    store.save({
+      ...value, revision: value.revision + 1,
+      session: { ...value.session, cwd: checkout, worktreeCwd: checkout },
+      orchestrate: { allowedHarnesses: ["codex", "grok"] },
+    }, { type: "session.test" });
+    writeFileSync(policyPath, JSON.stringify({ projects: { [project.cwd]: { client: true, verifyCommand: "verify" } } }));
+    await engine.control.beforeTurn(id, "Coordinate");
+    const run = engine.control.orchestrator.run(id)!;
+    const host = new EngineOrchestrationHost(engine, engine.control);
+    expect(run.workspace).toMatchObject({ projectCwd: project.cwd, checkoutCwd: checkout, kind: "worktree" });
+    expect(run.allowedHarnesses).toEqual(["codex"]);
+    expect(host.modelRoles(run).availability.client).toBe(true);
+    expect(await host.verifyCommand(run)).toBe("verify");
+    expect(engine.session(id)!.session.cwd).toBe(checkout);
+  });
+
+  it.each([true, false])("grants Codex loopback access only for an active lead (lead=%s)", async (lead) => {
+    const { engine, turns, id } = setup("codex", lead);
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    expect(turns[0].input.controlsAgents === true).toBe(lead);
+    turns[0].finish();
+  });
+
+  it("preserves the owner's draft across immediate and queued Operator sends", async () => {
+    const { engine, store, project, turns, id } = setup();
+    const source = engine.command({
+      type: "create", commandId: "source", projectId: project.id, harness: "codex",
+      model: "codex:test", runtimeMode: "supervised",
+    }).sessionId;
+    engine.command({ type: "draft", commandId: "draft", sessionId: id, text: "Later" });
+    const draft = store.session(id).session.blocks[0];
+    for (const prompt of ["First", "Second"]) {
+      await engine.control.handle({
+        namespace: "app", sessionId: source, action: "sessions.send", requestId: prompt,
+        input: { sessionId: id, prompt },
+      });
+    }
+    for (const index of [0, 1]) {
+      await vi.waitFor(() => expect(turns).toHaveLength(index + 1));
+      expect(store.session(id).session.blocks).toContainEqual(draft);
+      turns[index].finish();
+    }
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(store.session(id).session.blocks).toContainEqual(draft);
+  });
+
+  it.each([false, true])("keeps launch metadata and reports the worker's result once (draft=%s)", async (draft) => {
+    const { engine, store, turns, id } = setup("claude");
+    const brief = { goal: "Check output", check: "unit tests" };
+    const call = {
+      namespace: "app" as const, sessionId: id, action: "sessions.start", requestId: "start",
+      input: { title: "Check output", prompt: "Review", draft, brief },
+    };
+    const result = await engine.control.handle(call) as { id: string; handback: boolean };
+    expect(result.handback).toBe(true);
+    expect(store.session(result.id).session).toMatchObject({ title: "Check output", startedBy: id, brief });
+    if (draft) {
+      expect(turns).toHaveLength(0);
+      const block = store.session(result.id).session.blocks[0];
+      engine.command({ type: "send", commandId: "draft-send", sessionId: result.id, draftBlockId: block.id, text: block.text });
+    }
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].input.onEvent({ type: "message.delta", text: "Looks good\nCheck: passed" });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(result.id).status).toBe("idle"));
+    expect(await engine.control.handle(call)).toEqual(result);
+    expect(store.session(id).session.blocks).toMatchObject([{
+      handback: { workerId: result.id, title: "Check output", check: "passed", checkName: "unit tests", outcome: "done" },
+    }]);
+    engine.command({ type: "send", sessionId: id, commandId: "continue", text: "Continue" });
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    expect(turns[1].input.text).toContain(result.id);
+    turns[1].finish();
+  });
+
+  it("keeps a busy lead's streamed response and the worker's handback", async () => {
+    const { engine, store, turns, id } = setup("claude");
+    engine.command({ type: "send", commandId: "lead", sessionId: id, text: "Coordinate" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    const worker = await engine.control.handle({
+      namespace: "app", sessionId: id, action: "sessions.start", requestId: "worker",
+      input: { prompt: "Check output" },
+    }) as { id: string };
+    await vi.waitFor(() => expect(turns).toHaveLength(2));
+    turns[0].input.onEvent({ type: "message.delta", text: "Still " });
+    turns[1].input.onTurnResult?.({ status: "failed", error: "Worker failed" });
+    turns[1].finish();
+    await vi.waitFor(() => expect(store.session(worker.id).status).toBe("idle"));
+    turns[0].input.onEvent({ type: "message.delta", text: "working" });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    expect(store.session(id).session.blocks).toMatchObject([
+      { role: "user" }, { role: "assistant", text: "Still working" },
+      { handback: { workerId: worker.id, outcome: "failed" } },
+    ]);
+  });
+
+  it("withholds a handback if the worker project is walled off after launch", async () => {
+    const { engine, store, turns, id, directory, policyPath } = setup("claude");
+    const target = join(directory, "target");
+    const alias = join(directory, "alias");
+    mkdirSync(target);
+    symlinkSync(target, alias, "dir");
+    store.addProject(target, "target");
+    const worker = await engine.control.handle({
+      namespace: "app", sessionId: id, action: "sessions.start", requestId: "worker",
+      input: { project: target, prompt: "Check output" },
+    }) as { id: string };
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    writeFileSync(policyPath, JSON.stringify({ projects: { [alias]: { operator: false } } }));
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(worker.id).status).toBe("idle"));
+    expect(store.session(id).session.blocks).toHaveLength(0);
+  });
+
   it.each(["send", "compact"] as const)("clears the old draft when a normal %s starts", async (type) => {
     const { engine, store, turns, provider, id } = setup();
     provider.compact = (input) => provider.send({ ...input, text: "/compact" });
@@ -784,6 +924,51 @@ describe("headless session ownership", () => {
   });
 
   describe("follow-up queue while running", () => {
+    it("holds a fresh Claude limit even with a completed result, until a clean retry", async () => {
+      const { engine, store, turns, id } = setup("claude");
+      engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      engine.command({ type: "send", commandId: "queued", sessionId: id, text: "Later" });
+      const resetsAt = Date.now() + 60_000;
+      turns[0].input.onEvent({ type: "usage.limited", resetsAt });
+      turns[0].input.onTurnResult?.({ status: "completed" });
+      turns[0].finish();
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      expect(store.session(id).session).toMatchObject({
+        usageLimit: { resetsAt }, queueStatus: "paused", queuedMessages: [{ text: "Later" }],
+      });
+      expect(turns).toHaveLength(1);
+      engine.command({ type: "send", commandId: "retry", sessionId: id, text: "Retry" });
+      await vi.waitFor(() => expect(turns).toHaveLength(2));
+      turns[1].finish();
+      await vi.waitFor(() => expect(turns).toHaveLength(3));
+      expect(store.session(id).session.usageLimit).toBeUndefined();
+      expect(turns[2].input.text).toBe("Later");
+      turns[2].finish();
+    });
+
+    it.each(["interrupted", "cancelled", "failed"] as const)(
+      "holds the queue and reports a provider-only %s result to orchestration",
+      async (status) => {
+        const { engine, store, turns, id } = setup();
+        const done = vi.fn();
+        engine.control.completions.set(id, done);
+        engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
+        await vi.waitFor(() => expect(turns).toHaveLength(1));
+        engine.command({ type: "send", commandId: "queued", sessionId: id, text: "Later" });
+        turns[0].input.onTurnResult?.({ status, ...(status === "failed" ? { error: "Provider failed" } : {}) });
+        expect(done).not.toHaveBeenCalled();
+        turns[0].finish();
+        await vi.waitFor(() => expect(done).toHaveBeenCalledOnce());
+        expect(done).toHaveBeenCalledWith(expect.objectContaining({
+          status: status === "failed" ? "failed" : "cancelled",
+        }));
+        expect(store.session(id).session).toMatchObject({ queueStatus: "paused", queuedMessages: [{ text: "Later" }] });
+        expect(store.session(id).session.blocks.at(-1)?.notice).toBe(status === "failed" ? "error" : "interrupt");
+        expect(turns).toHaveLength(1);
+      },
+    );
+
     it("queues a send, dispatches it after the turn settles, and deduplicates commandId", async () => {
       const { engine, store, turns, id } = setup();
       engine.command({
@@ -957,6 +1142,31 @@ describe("headless session ownership", () => {
       turns2[1].finish();
       await vi.waitFor(() => expect(store2.session(id).status).toBe("idle"));
     });
+  });
+
+  it("restores the conversation after an idle stop and orchestration restart", async () => {
+    const { engine, store, turns, id, provider } = setup("codex", true);
+    engine.command({ type: "send", commandId: "first", sessionId: id, text: "Work" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].input.onEvent({ type: "session.providerBound", providerSessionId: "thread" });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    vi.mocked(provider.bind).mockClear();
+    await engine.stopSession(id);
+    expect(provider.bind).toHaveBeenCalledWith(id, "thread", store.session(id).session.cwd, "default");
+    await engine.close();
+    let binding: string | undefined;
+    const recovered = new HostEngine(store, {
+      codex: {
+        ...provider,
+        bind: (_id, thread) => { binding = thread; },
+        stop: async () => { binding = undefined; },
+      },
+    });
+    cleanups.push(() => recovered.close());
+    await recovered.control.ready;
+    expect(recovered.control.orchestrator.run(id)?.status).toBe("paused");
+    expect(binding).toBe("thread");
   });
 
   it("recovers interrupted durable state without replaying an uncertain provider send", async () => {

@@ -363,7 +363,9 @@ export class HostChildBackend implements ChildBackend {
         delete childEnv[key];
       }
     }
-    Object.assign(childEnv, this.sessionEnv(id));
+    // Antigravity keys each child generation separately, but grants belong to the session.
+    const sessionId = args.binaryProvider === "antigravity" ? id.replace(/#\d+$/, "") : id;
+    Object.assign(childEnv, this.sessionEnv(sessionId));
     for (const key of Object.keys(childEnv)) {
       if (key.toUpperCase() === "MONOCODE_EFFORT_AUTO") {
         delete childEnv[key];

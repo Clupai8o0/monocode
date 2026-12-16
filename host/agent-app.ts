@@ -49,7 +49,7 @@ export async function handleEngineApp(
       ? { ...own, cwd: value.session.cwd } : own;
   };
   const project = projectFor(sourceValue);
-  // Operator uses project identity; providers and the orchestrator use concrete checkouts.
+  // Operator uses project identity while providers run in concrete checkouts.
   const session = (id: string): Session | null => {
     const value = engine.session(id);
     if (!value || value.movedTo) {
@@ -181,7 +181,7 @@ export async function handleEngineApp(
         type: "create", commandId: `create-${boundedId(id)}`, projectId: target.id,
         harness: launch.harness, model: launch.model, modelSettings: launch.modelSettings,
         runtimeMode: launch.runtimeMode, accountId: selectedAccount, worktreeCwd: launch.worktreeCwd,
-      }, { sessionId: startedId });
+      }, { sessionId: startedId, sessionPatch: launch.sessionPatch });
       engine.command({ type: launch.draft ? "draft" : "send", commandId: `send-${boundedId(id)}`, sessionId: startedId, text: launch.prompt }, { agent: true });
     },
     stop: (id) => engine.stopSession(id),
