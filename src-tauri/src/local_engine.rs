@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -29,7 +29,11 @@ pub const LOCAL_ENGINE_MACHINE_NAME: &str = "This Mac · background";
 /// Sent to the window when a start or restart settles, so a machine list read
 /// before the engine registered itself is read again.
 pub const LOCAL_ENGINE_STATUS_EVENT: &str = "monocode:local-engine-status";
+pub const LOCAL_ENGINE_DIED_EVENT: &str = "monocode:local-engine-died";
 const PAIR_DEVICE_NAME: &str = "MonoCode app";
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
+const WATCH_BACKOFF_INITIAL_SECS: u64 = 2;
+const WATCH_BACKOFF_MAX_SECS: u64 = 30;
 const MIN_NODE_VERSION: (u32, u32) = (22, 13);
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -90,6 +94,75 @@ impl LocalEngineStatus {
     }
     fn failed(error: String) -> Self {
         Self::new(EngineState::Failed, None, Some(error))
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalEngineDiedPayload {
+    pub pid: u32,
+    pub at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum WatchAction {
+    #[default]
+    Idle,
+    Restart,
+    Wait,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+struct WatchBackoff {
+    pub retry_after_ms: u64,
+    pub step_secs: u64,
+}
+
+impl WatchBackoff {
+    fn after_failure(self, now_ms: u64) -> Self {
+        let step = if self.step_secs == 0 {
+            WATCH_BACKOFF_INITIAL_SECS
+        } else {
+            (self.step_secs * 2).min(WATCH_BACKOFF_MAX_SECS)
+        };
+        Self {
+            retry_after_ms: now_ms.saturating_add(step.saturating_mul(1000)),
+            step_secs: step,
+        }
+    }
+}
+
+fn watch_step(
+    state: EngineState,
+    running: Option<&HostRunning>,
+    alive: impl Fn(u32) -> bool,
+    now_ms: u64,
+    lifecycle_busy: bool,
+    backoff: &WatchBackoff,
+) -> WatchAction {
+    if lifecycle_busy || state == EngineState::Starting {
+        return WatchAction::Idle;
+    }
+    match state {
+        EngineState::Off | EngineState::Starting => WatchAction::Idle,
+        EngineState::Running => {
+            let dead = match running {
+                None => true,
+                Some(record) => record.pid == 0 || !alive(record.pid),
+            };
+            if dead {
+                WatchAction::Restart
+            } else {
+                WatchAction::Idle
+            }
+        }
+        EngineState::Failed => {
+            if backoff.retry_after_ms == 0 || now_ms >= backoff.retry_after_ms {
+                WatchAction::Restart
+            } else {
+                WatchAction::Wait
+            }
+        }
     }
 }
 
@@ -169,12 +242,23 @@ fn app_paths(app: &AppHandle) -> Result<EnginePaths, String> {
 }
 
 fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEngineStatus {
+    run_lifecycle_if(app, force_restart, trigger, || true)
+}
+
+/// `run_lifecycle`, but only when `still_needed` holds once the lifecycle
+/// lock is held, so a restart someone else just finished is not redone.
+fn run_lifecycle_if(
+    app: &AppHandle,
+    force_restart: bool,
+    trigger: &str,
+    still_needed: impl FnOnce() -> bool,
+) -> LocalEngineStatus {
     let host = app.state::<LocalEngineHost>();
     if host.disabled || host.shutting_down.load(Ordering::SeqCst) {
         return host.current_status();
     }
     let _guard = host.lock_lifecycle();
-    if host.shutting_down.load(Ordering::SeqCst) {
+    if host.shutting_down.load(Ordering::SeqCst) || !still_needed() {
         return host.current_status();
     }
     if force_restart || host.current_status().state != EngineState::Starting {
@@ -227,6 +311,93 @@ fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEn
     status
 }
 
+fn epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn emit_engine_died(app: &AppHandle, pid: u32) {
+    let payload = LocalEngineDiedPayload {
+        pid,
+        at: epoch_ms(),
+    };
+    if let Err(error) = app.emit(LOCAL_ENGINE_DIED_EVENT, &payload) {
+        eprintln!("[local-engine] could not tell the window the engine died: {error}");
+    }
+}
+
+fn run_watchdog(app: AppHandle) {
+    let mut backoff = WatchBackoff::default();
+    loop {
+        thread::sleep(WATCH_INTERVAL);
+        let host = app.state::<LocalEngineHost>();
+        if host.disabled || host.shutting_down.load(Ordering::SeqCst) {
+            break;
+        }
+        let lifecycle_busy = host.lifecycle_lock.try_lock().is_err();
+        let status = host.current_status();
+        if status.state == EngineState::Failed && backoff.retry_after_ms == 0 {
+            backoff = backoff.after_failure(epoch_ms());
+        }
+        let running = match app_paths(&app) {
+            Ok(paths) => read_json::<HostRunning>(&running_path(&paths.data_dir)),
+            Err(_) => None,
+        };
+        let now_ms = epoch_ms();
+        let action = watch_step(
+            status.state,
+            running.as_ref(),
+            |pid| SystemEngineOps.is_pid_alive(pid),
+            now_ms,
+            lifecycle_busy,
+            &backoff,
+        );
+        match action {
+            WatchAction::Idle | WatchAction::Wait => {}
+            WatchAction::Restart => {
+                if status.state == EngineState::Running {
+                    let pid = running.as_ref().map(|record| record.pid).unwrap_or(0);
+                    eprintln!("[local-engine] engine process is gone (pid={pid}); restarting");
+                    emit_engine_died(&app, pid);
+                }
+                let observed = status.state;
+                let seen_pid = running.as_ref().map(|record| record.pid);
+                let recheck = app.clone();
+                // Forced, after the recheck below: a reuse attempt on a dead record
+                // left the engine down in the engine-kill smoke.
+                let next = run_lifecycle_if(&app, true, "engine died", move || {
+                    // Under the lock: skip when a manual restart got there first.
+                    let host = recheck.state::<LocalEngineHost>();
+                    let now = host.current_status().state;
+                    if now != observed {
+                        return false;
+                    }
+                    if observed != EngineState::Running {
+                        return true;
+                    }
+                    let current = app_paths(&recheck).ok().and_then(|paths| {
+                        read_json::<HostRunning>(&running_path(&paths.data_dir))
+                    });
+                    match current {
+                        None => true,
+                        Some(record) => {
+                            Some(record.pid) == seen_pid
+                                && (record.pid == 0 || !SystemEngineOps.is_pid_alive(record.pid))
+                        }
+                    }
+                });
+                if next.state == EngineState::Running {
+                    backoff = WatchBackoff::default();
+                } else if next.state == EngineState::Failed {
+                    backoff = backoff.after_failure(epoch_ms());
+                }
+            }
+        }
+    }
+}
+
 pub fn start_background(app: &AppHandle) {
     let host = app.state::<LocalEngineHost>();
     if host.disabled {
@@ -237,6 +408,18 @@ pub fn start_background(app: &AppHandle) {
         .name("local-engine-start".into())
         .spawn(move || {
             let _ = run_lifecycle(&handle, false, "app startup");
+            if handle
+                .try_state::<LocalEngineHost>()
+                .is_some_and(|h| !h.shutting_down.load(Ordering::SeqCst) && !h.disabled)
+            {
+                let watch_app = handle.clone();
+                if let Err(watch_err) = thread::Builder::new()
+                    .name("local-engine-watch".into())
+                    .spawn(move || run_watchdog(watch_app))
+                {
+                    eprintln!("[local-engine] could not spawn watchdog thread: {watch_err}");
+                }
+            }
         })
     {
         host.set_status(

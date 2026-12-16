@@ -275,6 +275,11 @@
       "name": "01-ten-streaming"
     },
     {
+      "do": "lag",
+      "name": "ten-finish-lag",
+      "ms": 10000
+    },
+    {
       "do": "waitFor",
       "in": "[data-transcript-content]",
       "text": "Long stream completed",

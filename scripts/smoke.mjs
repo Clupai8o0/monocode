@@ -126,7 +126,14 @@ async function main() {
   const loaded = realAgents
     ? realScript(await readFile(absScript, "utf8"), resolve(realProject))
     : await loadScript(absScript);
-  const { script, project } = loaded;
+  const { script: loadedScript, project } = loaded;
+  // Scripts that need the real CLIs are skipped in hermetic (fake-agent) runs,
+  // so they never count as failures there.
+  if (loadedScript.realAgentsOnly && !realAgents) {
+    console.log(`${loadedScript.name}: SKIP (needs --real-agents)`);
+    process.exit(0);
+  }
+  const { realAgentsOnly: _realOnly, ...script } = loadedScript;
   const outDir = resolve(
     outOverride ?? defaultOutDir(script.name),
   );

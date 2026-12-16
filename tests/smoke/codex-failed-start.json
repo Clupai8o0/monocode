@@ -4,7 +4,7 @@
   "seed": {
     "localStorage": {
       "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
-      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/missing/codex\"}"
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
     }
   },
   "steps": [
@@ -32,7 +32,7 @@
     {
       "do": "type",
       "selector": "textarea[placeholder^=\"Ask, build\"]",
-      "text": "[[fake:reply]] no-binary"
+      "text": "[[fake:fail-start]] no-binary"
     },
     {
       "do": "press",

@@ -893,25 +893,6 @@ function AgentTranscriptComponent({
     );
   }, [visibleTurnCount, turns.length, initialTurns]);
 
-  useEffect(() => {
-    if (bottomAligned || !visible || visibleTurnCount >= initialTurns) return;
-    // Paint the opening window first, then warm one historical turn at a time.
-    // Expanding all twenty at once forced a large synchronous WebKit layout.
-    let timer = 0;
-    const frame = requestAnimationFrame(() => {
-      timer = window.setTimeout(() => {
-        if (stickToBottom.current)
-          startTransition(() =>
-            setVisibleTurnCount((count) => Math.min(initialTurns, count + 1)),
-          );
-      }, 16);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      clearTimeout(timer);
-    };
-  }, [bottomAligned, initialTurns, visible, visibleTurnCount]);
-
   const prepareToPrepend = useCallback(() => {
     const el = scroller.current;
     if (el) {
@@ -936,6 +917,39 @@ function AgentTranscriptComponent({
     }
     stickToBottom.current = false;
   }, [bottomAligned]);
+
+  useEffect(() => {
+    if (bottomAligned || !visible || visibleTurnCount >= initialTurns) return;
+    // Paint the opening window first, then warm one historical turn at a time.
+    // Expanding all twenty at once forced a large synchronous WebKit layout.
+    // A frame never comes while the window is hidden or occluded, so a timer
+    // also grows the window; without it older turns stayed unbuilt.
+    let timer = 0;
+    let fallback = 0;
+    let done = false;
+    const grow = () => {
+      if (done) return;
+      done = true;
+      cancelAnimationFrame(frame);
+      clearTimeout(fallback);
+      // A reader who left the end keeps their place while the window
+      // still grows above them; stopping here left older turns unbuilt.
+      if (!stickToBottom.current) prepareToPrepend();
+      startTransition(() =>
+        setVisibleTurnCount((count) => Math.min(initialTurns, count + 1)),
+      );
+    };
+    const frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(grow, 16);
+    });
+    fallback = window.setTimeout(grow, 250);
+    return () => {
+      done = true;
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      clearTimeout(fallback);
+    };
+  }, [bottomAligned, initialTurns, visible, visibleTurnCount, prepareToPrepend]);
 
   const loadEarlier = useCallback(async () => {
     if (loadEarlierPending.current) return;

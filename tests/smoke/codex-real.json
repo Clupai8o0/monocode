@@ -1,5 +1,6 @@
 {
   "name": "codex-real",
+  "realAgentsOnly": true,
   "timeoutMs": 420000,
   "seed": {
     "localStorage": {

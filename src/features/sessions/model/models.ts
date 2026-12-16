@@ -573,6 +573,30 @@ export function mergeModelSettings(
   return next;
 }
 
+/**
+ * A restored session's settings, checked against a freshly loaded catalog.
+ * Keeps only what the session already had (dropping values the model no
+ * longer offers) and never fills in catalog defaults: a session started
+ * without an effort runs on the agent's own default, and writing the
+ * catalog's default in later would switch the running agent on its own.
+ */
+export function keepModelSettings(
+  model: AgentModel,
+  current: Record<string, string> = {},
+): Record<string, string> {
+  if (modelsFor(model.harness).length === 0) return { ...current };
+  const next: Record<string, string> = {};
+  const known = new Map((model.settings ?? []).map((s) => [s.id, s]));
+  for (const [id, raw] of Object.entries(current)) {
+    const setting = known.get(id);
+    if (!setting) continue;
+    const value =
+      setting.kind === "select" ? compatibleSettingValue(setting, raw) : raw;
+    if (value != null) next[id] = value;
+  }
+  return next;
+}
+
 const EFFORT_SETTING_IDS = new Set([
   "effort",
   "reasoning",
@@ -616,7 +640,9 @@ export function preferredModelSettings(
   model: AgentModel,
   current?: Record<string, string>,
 ): Record<string, string> {
-  if (modelsFor(model.harness).length === 0) return { ...current };
+  if (modelsFor(model.harness).length === 0) {
+    return withLastEffortBeforeCatalog(model, { ...current }, current);
+  }
   // A new session starts at most on High (or the session's own level):
   // the reply's Effort line raises it when a task needs more.
   const stored = cappedStartSettings(
@@ -625,7 +651,36 @@ export function preferredModelSettings(
     current,
     model.harness === "claude",
   );
-  return mergeModelSettings(model, { ...current, ...stored });
+  const merged = mergeModelSettings(model, { ...current, ...stored });
+  return withLastEffortBeforeCatalog(model, merged, current);
+}
+
+/**
+ * Before the agent's live catalog arrives, the bundled model has no effort
+ * setting, so the merge drops the last chosen effort and the session would
+ * start on the agent's default. Carry it (held to the start cap) instead.
+ */
+function withLastEffortBeforeCatalog(
+  model: AgentModel,
+  merged: Record<string, string>,
+  current?: Record<string, string>,
+): Record<string, string> {
+  if (hasLiveCatalog(model.harness) || model.settings?.length) return merged;
+  const last = loadLastModelSettings();
+  // Claude reads `effort`; another agent's saved key must not win over it.
+  const own = model.harness === "claude" ? "effort" : undefined;
+  const id =
+    own && last[own] != null
+      ? own
+      : Object.keys(last).find((key) => EFFORT_SETTING_IDS.has(key));
+  if (!id || merged[id] != null) return merged;
+  const capped = cappedStartSettings(
+    { [id]: last[id]! },
+    id,
+    current,
+    model.harness === "claude",
+  );
+  return { ...merged, [id]: capped[id]! };
 }
 
 export function loadLastModelSettings(): Record<string, string> {

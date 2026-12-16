@@ -115,15 +115,7 @@
       "ms": 1500
     },
     {
-      "do": "write",
-      "path": "{{project}}/.kill-engine-now",
-      "text": "now"
-    },
-    {
-      "do": "file",
-      "path": "{{project}}/.kill-engine-now",
-      "missing": true,
-      "timeout": 15000
+      "do": "killEngine"
     },
     {
       "do": "mark",
@@ -138,21 +130,32 @@
       "name": "01-after-kill-3s"
     },
     {
-      "do": "wait",
-      "ms": 12000
-    },
-    {
-      "do": "snapshot",
-      "name": "02-after-kill-15s"
-    },
-    {
       "do": "expectNot",
       "selector": "button[aria-label=\"Stop\"]",
-      "timeout": 20000
+      "timeout": 12000
+    },
+    {
+      "do": "mark",
+      "name": "turn-settled"
     },
     {
       "do": "snapshot",
       "name": "03-settled"
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "interrupted"
+    },
+    {
+      "do": "waitFor",
+      "text": "The local engine",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "text": "SSH tunnel",
+      "timeout": 500
     },
     {
       "do": "expect",

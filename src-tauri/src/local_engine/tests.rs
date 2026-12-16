@@ -13,7 +13,12 @@ use super::state::{
     read_json, resolve_host_script, running_path, upsert_local_engine_machine, write_private_json,
     AppCredential, AppEngineRecord, ReuseDecision,
 };
-use super::{EXIT_STOP_TIMEOUT, LOCAL_ENGINE_MACHINE_ID, LOCAL_ENGINE_MACHINE_NAME};
+use super::{
+    watch_step, EngineState, WatchAction, WatchBackoff, EXIT_STOP_TIMEOUT,
+    LOCAL_ENGINE_MACHINE_ID, LOCAL_ENGINE_MACHINE_NAME, WATCH_BACKOFF_INITIAL_SECS,
+    WATCH_BACKOFF_MAX_SECS,
+};
+use super::state::HostRunning;
 use crate::remote::{self, StoredMachine};
 
 struct TempFixture {
@@ -362,6 +367,103 @@ fn stray_engine_scan_matches_only_this_data_dir() {
     );
     assert_eq!(host_command_pids_in(&listing, dir, "serve"), vec![101]);
     assert_eq!(host_command_pids_in(&listing, dir, "start"), vec![103]);
+}
+
+#[test]
+fn watch_step_restarts_when_pid_is_dead_or_running_file_is_missing() {
+    let running = HostRunning { pid: 4242, port: 5100 };
+    let alive = |pid: u32| pid == 4242;
+    assert_eq!(
+        watch_step(EngineState::Running, None, alive, 0, false, &WatchBackoff::default()),
+        WatchAction::Restart
+    );
+    assert_eq!(
+        watch_step(
+            EngineState::Running,
+            Some(&running),
+            |_| false,
+            0,
+            false,
+            &WatchBackoff::default()
+        ),
+        WatchAction::Restart
+    );
+    assert_eq!(
+        watch_step(
+            EngineState::Running,
+            Some(&running),
+            alive,
+            0,
+            false,
+            &WatchBackoff::default()
+        ),
+        WatchAction::Idle
+    );
+}
+
+#[test]
+fn watch_step_idles_while_starting_off_or_lifecycle_is_busy() {
+    let running = HostRunning { pid: 1, port: 80 };
+    assert_eq!(
+        watch_step(
+            EngineState::Starting,
+            Some(&running),
+            |_| false,
+            0,
+            false,
+            &WatchBackoff::default()
+        ),
+        WatchAction::Idle
+    );
+    assert_eq!(
+        watch_step(EngineState::Off, Some(&running), |_| false, 0, false, &WatchBackoff::default()),
+        WatchAction::Idle
+    );
+    assert_eq!(
+        watch_step(
+            EngineState::Running,
+            Some(&running),
+            |_| false,
+            0,
+            true,
+            &WatchBackoff::default()
+        ),
+        WatchAction::Idle
+    );
+}
+
+#[test]
+fn watch_step_waits_then_restarts_failed_engine_with_backoff() {
+    let base = 1_000_000u64;
+    let backoff = WatchBackoff::default().after_failure(base);
+    assert_eq!(backoff.step_secs, WATCH_BACKOFF_INITIAL_SECS);
+    assert_eq!(
+        watch_step(EngineState::Failed, None, |_| true, base, false, &backoff),
+        WatchAction::Wait
+    );
+    assert_eq!(
+        watch_step(
+            EngineState::Failed,
+            None,
+            |_| true,
+            backoff.retry_after_ms,
+            false,
+            &backoff
+        ),
+        WatchAction::Restart
+    );
+
+    let mut stepped = backoff;
+    let mut expected = WATCH_BACKOFF_INITIAL_SECS;
+    while expected < WATCH_BACKOFF_MAX_SECS {
+        let at = stepped.retry_after_ms;
+        let next = stepped.after_failure(at);
+        expected = (expected * 2).min(WATCH_BACKOFF_MAX_SECS);
+        assert_eq!(next.step_secs, expected);
+        stepped = next;
+    }
+    let capped = stepped.after_failure(stepped.retry_after_ms);
+    assert_eq!(capped.step_secs, WATCH_BACKOFF_MAX_SECS);
 }
 
 #[test]

@@ -14,6 +14,7 @@ import {
   loadLastModelChoice,
   loadLastModelSettings,
   loadRecentModelChoices,
+  keepModelSettings,
   mergeModelSettings,
   modelEffortSetting,
   modelPickerTabs,
@@ -143,6 +144,30 @@ describe("model settings memory", () => {
       fast: "true",
     });
     expect(preferredModelSettings(haiku)).toEqual({ thinking: "false" });
+  });
+
+  it("carries the last effort onto a bundled model before the live catalog", () => {
+    saveLastModelSettings({ effort: "low" });
+    const bundled = resolveModel("claude", "claude:sonnet-5");
+    expect(bundled.settings ?? []).toEqual([]);
+    expect(preferredModelSettings(bundled)).toEqual({ effort: "low" });
+    saveLastModelSettings({ effort: "max" });
+    expect(preferredModelSettings(bundled)).toEqual({ effort: "high" });
+    localStorage.setItem(
+      "monocode.lastModelSettings",
+      JSON.stringify({ reasoningEffort: "low", effort: "medium" }),
+    );
+    expect(preferredModelSettings(bundled).effort).toBe("medium");
+  });
+
+  it("keeps a restored session's settings without filling in defaults", () => {
+    setHarnessModels("claude", [opus]);
+    expect(keepModelSettings(opus, {})).toEqual({});
+    expect(keepModelSettings(opus, { effort: "medium" })).toEqual({});
+    expect(keepModelSettings(opus, { effort: "xhigh", other: "x" })).toEqual({
+      effort: "xhigh",
+    });
+    resetHarnessModelOverlays();
   });
 
   it("merges newly saved settings into previously stored ones", () => {

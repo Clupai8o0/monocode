@@ -104,6 +104,61 @@ describe("transcript first paint", () => {
     expect(scroller.scrollTop).toBe(2000);
   });
 
+  it("keeps building the window after the reader scrolls up", async () => {
+    act(() =>
+      root.render(
+        createElement(AgentTranscript, {
+          blocks: conversation(6),
+          visible: true,
+        }),
+      ),
+    );
+    const scroller = container.querySelector<HTMLElement>(".agent-transcript");
+    if (!scroller) throw new Error("missing scroller");
+    Object.defineProperty(scroller, "clientHeight", {
+      configurable: true,
+      get: () => 150,
+    });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => renderedTurns() * 100,
+    });
+    expect(renderedTurns()).toBe(3);
+    // The reader leaves the end before the older turns are built.
+    act(() => {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -200, bubbles: true }));
+      scroller.scrollTop = 0;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+    }
+    expect(renderedTurns()).toBe(6);
+    expect(container.textContent).toContain("Question 0");
+  });
+
+  it("builds the window when no frame comes (hidden window)", async () => {
+    vi.stubGlobal("requestAnimationFrame", () => 0);
+    vi.stubGlobal("cancelAnimationFrame", () => undefined);
+    act(() =>
+      root.render(
+        createElement(AgentTranscript, {
+          blocks: conversation(6),
+          visible: true,
+        }),
+      ),
+    );
+    expect(renderedTurns()).toBe(3);
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+    }
+    expect(renderedTurns()).toBe(6);
+  });
+
   it("shows every turn of a short chat at once", () => {
     act(() =>
       root.render(

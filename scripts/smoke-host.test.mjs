@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,6 +11,8 @@ import {
   resolveGlob,
   resolveWorktree,
   routeMcpSteps,
+  killEngineStep,
+  runCliStep,
   runHostStep,
   serveHostSteps,
   setupProject,
@@ -177,4 +179,41 @@ test("cli steps run the binary with the smoke app data and check output", async 
   const badCode = await runHostStep({ do: "cli", args: ["fail"] }, context);
   assert.match(badCode.error, /exit 3/);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a cli step with `until` runs again until it passes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-cli-until-"));
+  const counter = join(dir, "n");
+  const script = `n=$(cat '${counter}' 2>/dev/null || echo 0); n=$((n+1)); echo $n > '${counter}'; [ $n -ge 3 ] && echo ready`;
+  const context = { executable: "/bin/sh", appData: dir };
+  const once = await runCliStep({ args: ["-c", script], expect: "ready" }, context);
+  assert.equal(once.ok, false);
+  const waited = await runCliStep({ name: "up", args: ["-c", script], expect: "ready", until: 5000 }, context);
+  assert.equal(waited.ok, true);
+  assert.equal(readFileSync(counter, "utf8").trim(), "3");
+  assert.ok(waited.marks.up >= 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("killEngine kills the pid in the smoke app's running.json", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "smoke-kill-engine-"));
+  mkdirSync(join(dir, "engine"));
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  writeFileSync(join(dir, "engine", "running.json"), JSON.stringify({ pid: child.pid, port: 1 }));
+  const exited = new Promise((done) => child.on("exit", (_code, signal) => done(signal)));
+  assert.deepEqual(killEngineStep({ appData: dir }), { ok: true });
+  assert.equal(await exited, "SIGKILL");
+  rmSync(join(dir, "engine", "running.json"));
+  assert.equal(killEngineStep({ appData: dir }).ok, false);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("a cli step with `until` stops a hung try at the deadline", async () => {
+  const started = Date.now();
+  const result = await runCliStep(
+    { args: ["-c", "sleep 5; echo ready"], until: 300, name: "slow" },
+    { executable: "/bin/sh", appData: tmpdir() },
+  );
+  assert.equal(result.ok, false);
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
 });

@@ -1,8 +1,10 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import {
   LOCAL_ENGINE_MACHINE_ID,
   localEngineStatus,
+  offlineNotice,
+  restartNotice,
   restartLocalEngine,
 } from "./localEngine";
 
@@ -83,4 +85,30 @@ it("rejects malformed local engine replies", async () => {
     vi.mocked(invoke).mockResolvedValueOnce(bad);
     await expect(restartLocalEngine()).rejects.toThrow(/Invalid local engine/);
   }
+});
+
+describe("engine banners", () => {
+  it("never mentions a host or SSH tunnel for the local engine", () => {
+    const down = offlineNotice(
+      LOCAL_ENGINE_MACHINE_ID,
+      "This Mac",
+      false,
+      "Machine is unreachable. Check the host and SSH tunnel, then reconnect.",
+    );
+    expect(down.text).toBe("The local engine stopped. Restarting it…");
+    expect(down.detail).toBeUndefined();
+    expect(
+      restartNotice(LOCAL_ENGINE_MACHINE_ID, "This Mac", "crashed and restarted", ""),
+    ).toBe("The local engine stopped unexpectedly and restarted.");
+  });
+
+  it("keeps the host wording for remote machines", () => {
+    expect(offlineNotice("vivobook", "Vivobook", true, "x")).toEqual({
+      text: "Waiting to send: Vivobook is offline. Your message will send when it’s back.",
+      detail: "x",
+    });
+    expect(restartNotice("vivobook", "Vivobook", "was stopped", " at 10:00")).toBe(
+      "Vivobook host was stopped at 10:00.",
+    );
+  });
 });

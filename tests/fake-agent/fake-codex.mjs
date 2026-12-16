@@ -181,6 +181,10 @@ const emit = createWire(async (frame) => {
       reject("A turn is already in progress for this thread");
       return;
     }
+    if (scenarioFor(userText(params.input)).name === "fail-start") {
+      reject("codex failed to start");
+      return;
+    }
     const settings = params.collaborationMode?.settings;
     thread.model = params.model ?? settings?.model ?? thread.model;
     thread.effort =

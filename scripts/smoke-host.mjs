@@ -42,6 +42,12 @@ export function routeMcpSteps(script) {
     if (step.do === "cli") {
       return routeCliStep(step, index, mcpSteps);
     }
+    if (step.do === "killEngine") {
+      // Node kills the smoke app's background engine (chaos smokes).
+      const path = `monocode-kill-engine:${index}`;
+      mcpSteps.set(path, step);
+      return { do: "write", path, delete: true };
+    }
     if (step.do === "measure" && step.action?.do === "cli") {
       return { ...step, action: routeCliStep(step.action, `${index}.action`, mcpSteps) };
     }
@@ -58,8 +64,27 @@ export function routeMcpSteps(script) {
   return { script: { ...script, steps }, mcpSteps };
 }
 
-/** Runs the smoke binary as the `monocode` CLI against the smoke app's data. */
-async function runCliStep(step, { executable, appData }) {
+/**
+ * Runs the smoke binary as the `monocode` CLI against the smoke app's data.
+ * `until` (ms): run it again every 250 ms until it passes or the time is up,
+ * e.g. to wait for the engine instead of sleeping a fixed time.
+ */
+export async function runCliStep(step, context) {
+  const until = Number(step.until) > 0 ? Date.now() + Number(step.until) : 0;
+  const started = Date.now();
+  for (;;) {
+    // Each try only gets the time left before the deadline.
+    const left = until ? Math.max(1, until - Date.now()) : undefined;
+    const result = runCliOnce(step, context, left);
+    if (result.ok || !until || Date.now() >= until) {
+      if (until && step.name) result.marks = { [step.name]: Date.now() - started };
+      return result;
+    }
+    await sleep(250);
+  }
+}
+
+function runCliOnce(step, { executable, appData }, left) {
   if (!executable || !appData) {
     return { ok: false, error: "cli step needs the smoke binary and app data folder" };
   }
@@ -67,7 +92,7 @@ async function runCliStep(step, { executable, appData }) {
   const started = Date.now();
   const done = spawnSync(executable, step.args, {
     encoding: "utf8",
-    timeout: step.timeout ?? 60_000,
+    timeout: Math.min(step.timeout ?? 60_000, left ?? Infinity),
     env: {
       ...process.env,
       PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),
@@ -91,13 +116,27 @@ async function runCliStep(step, { executable, appData }) {
   return { ok: true, marks };
 }
 
+/** `killEngine`: SIGKILL the engine recorded in `<appData>/engine/running.json`. */
+export function killEngineStep({ appData }) {
+  try {
+    const running = JSON.parse(readFileSync(join(appData, "engine", "running.json"), "utf8"));
+    const pid = Number(running.pid);
+    if (!Number.isInteger(pid) || pid <= 1) return { ok: false, error: "no engine pid in running.json" };
+    process.kill(pid, "SIGKILL");
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: `killEngine: ${error instanceof Error ? error.message : String(error)}` };
+  }
+}
+
 export function mergeMcpResults(result, mcpSteps, marks) {
   return {
     ...result,
     marks: { ...result.marks, ...marks },
     steps: result.steps?.map((step) => mcpSteps.has(`monocode-mcp-step:${step.i}`)
       ? { ...step, do: "mcp" }
-      : mcpSteps.has(`monocode-cli-step:${step.i}`) ? { ...step, do: "cli" } : step),
+      : mcpSteps.has(`monocode-cli-step:${step.i}`) ? { ...step, do: "cli" }
+      : mcpSteps.has(`monocode-kill-engine:${step.i}`) ? { ...step, do: "killEngine" } : step),
   };
 }
 
@@ -359,6 +398,9 @@ export async function runHostStep(step, context) {
   }
   if (step.do === "cli") {
     return runCliStep(step, context);
+  }
+  if (step.do === "killEngine") {
+    return killEngineStep(context);
   }
   if (step.do === "mcp") {
     return runMcpStep(step, context);
