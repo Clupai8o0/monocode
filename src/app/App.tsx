@@ -11152,7 +11152,15 @@ function Workspace({
           setSessions(applyHold);
         }
         const releaseHold = () => {
-          if (runtimeHeld) heldRuntime?.dispatch({ type: "queue.resume" });
+          // Only our own pause, and only when nothing was held before it: a
+          // Stop or failure hold stays held for the user to release.
+          if (
+            runtimeHeld &&
+            heldIds.length === 0 &&
+            heldRuntime?.snapshot().holdReason === "paused"
+          ) {
+            heldRuntime.dispatch({ type: "queue.resume" });
+          }
           if (!hold?.held) return;
           const release = (list: Session[]) =>
             list.map((s) => (s.id === sessionId ? releaseHandoffHold(s) : s));

@@ -97,5 +97,7 @@ function mergeSessionFolders(fromKey: string, toPath: string): void {
     }
   }
   saveSessionFolders(toPath, merged);
+  // A save that failed (storage quota) must not lose the source.
+  if (JSON.stringify(loadSessionFolders(toPath)) !== JSON.stringify(merged)) return;
   saveSessionFolders(fromKey, []);
 }
