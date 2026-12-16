@@ -19,20 +19,20 @@ class DiskCacheTest
         val pick = NewSessionPick(
             "codex", "codex:fake-codex", mapOf("reasoningEffort" to "low", "fast" to "false"), "auto",
         )
-        assertNull(cache.catalog())
+        assertNull(cache.catalog("p1"))
         assertNull(cache.lastPick())
-        cache.putCatalog(catalog)
+        cache.putCatalog("p1", catalog)
         cache.putLastPick(pick)
         val reopened = DiskCache(dir)
-        assertEquals(catalog, reopened.catalog())
+        assertEquals(catalog, reopened.catalog("p1"))
         assertEquals(pick, reopened.lastPick())
-        assertEquals(setOf("catalog.json", "last-pick.json"), dir.list()!!.toSet())
+        assertEquals(setOf("catalog-p1.json", "last-pick.json"), dir.list()!!.toSet())
     }
 
     @Test fun missingCatalogAndLastPickReturnNull()
     {
         val cache = DiskCache(folder.newFolder())
-        assertNull(cache.catalog())
+        assertNull(cache.catalog("p1"))
         assertNull(cache.lastPick())
     }
 
@@ -41,9 +41,9 @@ class DiskCacheTest
         val dir = folder.newFolder()
         val cache = DiskCache(dir)
         for (invalid in listOf("{broken", "[]")) {
-            File(dir, "catalog.json").writeText(invalid)
+            File(dir, "catalog-p1.json").writeText(invalid)
             File(dir, "last-pick.json").writeText(invalid)
-            assertNull(cache.catalog())
+            assertNull(cache.catalog("p1"))
             assertNull(cache.lastPick())
             assertTrue(dir.list()!!.isEmpty())
         }
@@ -52,10 +52,10 @@ class DiskCacheTest
     @Test fun unreadableCatalogAndLastPickReturnNull()
     {
         val dir = folder.newFolder()
-        File(dir, "catalog.json").mkdir()
+        File(dir, "catalog-p1.json").mkdir()
         File(dir, "last-pick.json").mkdir()
         val cache = DiskCache(dir)
-        assertNull(cache.catalog())
+        assertNull(cache.catalog("p1"))
         assertNull(cache.lastPick())
     }
 

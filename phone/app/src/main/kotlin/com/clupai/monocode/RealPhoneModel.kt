@@ -75,6 +75,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var pairJob: Job? = null
     private var catalogJob: Job? = null
     private var startJob: Job? = null
+    /** The last create that got no answer, and its command id, for a retry of the same thing. */
+    private var pendingCreate: Pair<Triple<HostClient, String, NewSessionPick>, String>? = null
     /** Bumped by every pair attempt and by unpair, so a slow older attempt can't commit. */
     private var pairAttempt = 0
     private var foreground = false
@@ -235,6 +237,7 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun openProject(project: HostProject)
     {
+        closeNewSession()
         stopLoops()
         sessions.value = cache.sessions(project.id)
         screen.value = Screen.Sessions(project)
@@ -243,6 +246,7 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun openSession(summary: SessionSummary)
     {
+        closeNewSession()
         stopLoops()
         session.value = cache.session(summary.id)
         screen.value = Screen.Chat(summary.projectId, summary.id, summary.title)
@@ -363,50 +367,58 @@ class RealPhoneModel(context: Context) : PhoneModel
         val project = (screen.value as? Screen.Sessions)?.project ?: return
         val store = cache
         catalogJob?.cancel()
-        startJob?.cancel()
         newSession.value = NewSessionState(loading = true)
         catalogJob = scope.launch {
             val (cached, last) = withContext(cacheThread) {
-                runCatching { store.catalog() }.getOrNull() to runCatching { store.lastPick() }.getOrNull()
+                runCatching { store.catalog(project.id) }.getOrNull() to runCatching { store.lastPick() }.getOrNull()
             }
-            if (!sheetOwnedBy(current) || store !== cache) {
+            if (!sheetOwnedBy(current, project) || store !== cache) {
                 return@launch
             }
             if (cached != null) {
                 showCatalog(cached, last)
             }
             try {
+                // A pairing made by an older build listed only Claude and Codex; ask again so every harness shows.
+                val described = current.describe()
                 val fresh = current.models(project.id)
-                if (!sheetOwnedBy(current)) {
+                if (!sheetOwnedBy(current, project)) {
                     return@launch
                 }
+                host.value = described
+                prefs.edit().putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described)).apply()
                 // Keep what the user already picked on the cached list when the fresh list still allows it.
                 showCatalog(fresh, newSession.value?.pick ?: last)
-                newSession.update { it?.copy(loading = false, error = null) }
-                saveQuietly(store) { it.putCatalog(fresh) }
+                newSession.update { it?.copy(loading = false, loadError = null) }
+                saveQuietly(store) { it.putCatalog(project.id, fresh) }
             } catch (error: HostError) {
-                if (!sheetOwnedBy(current)) {
+                if (!sheetOwnedBy(current, project)) {
                     return@launch
                 }
                 if (error is HostError.Unauthorized) {
                     link.value = Link.Unauthorized
                 }
-                newSession.update { it?.copy(loading = false, error = "Couldn't load models: ${error.message}") }
+                newSession.update { it?.copy(loading = false, loadError = "Couldn't load models: ${error.message}") }
             }
         }
     }
 
-    private fun sheetOwnedBy(current: HostClient): Boolean = client === current && newSession.value != null
+    private fun sheetOwnedBy(current: HostClient, project: HostProject): Boolean =
+        client === current && newSession.value != null && screen.value == Screen.Sessions(project)
 
     private fun showCatalog(catalog: ModelCatalog, last: NewSessionPick?)
     {
         val providers = host.value?.providers.orEmpty()
         newSession.update {
-            it?.copy(
-                catalog = catalog,
-                harnesses = NewSessionPicker.harnesses(providers, catalog),
-                pick = NewSessionPicker.initial(providers, catalog, last),
-            )
+            if (it == null || it.starting) {
+                it
+            } else {
+                it.copy(
+                    catalog = catalog,
+                    harnesses = NewSessionPicker.harnesses(providers, catalog),
+                    pick = NewSessionPicker.initial(providers, catalog, last),
+                )
+            }
         }
     }
 
@@ -417,10 +429,9 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun closeNewSession()
     {
+        // A create already sent keeps going (see startNewSession); only the catalog load stops.
         catalogJob?.cancel()
         catalogJob = null
-        startJob?.cancel()
-        startJob = null
         newSession.value = null
     }
 
@@ -430,40 +441,48 @@ class RealPhoneModel(context: Context) : PhoneModel
         val project = (screen.value as? Screen.Sessions)?.project ?: return
         val state = newSession.value ?: return
         val pick = state.pick ?: return
-        if (state.starting) {
+        if (state.starting || startJob?.isActive == true) {
             return
         }
         val store = cache
         newSession.value = state.copy(starting = true, error = null)
-        // One id for this tap, so a retry after a lost answer can't start two sessions.
-        val commandId = UUID.randomUUID().toString()
+        // Same project and pick as an unanswered earlier tap: same command id, so the host answers it once.
+        val key = Triple(current, project.id, pick)
+        val commandId = pendingCreate?.takeIf { it.first == key }?.second ?: UUID.randomUUID().toString()
+        pendingCreate = key to commandId
         startJob = scope.launch {
-            try {
-                val receipt = current.create(project.id, pick, commandId)
-                if (client !== current || newSession.value == null || screen.value != Screen.Sessions(project)) {
-                    return@launch
+            val receipt = try {
+                current.create(project.id, pick, commandId)
+            } catch (error: HostError) {
+                if (client === current) {
+                    if (error is HostError.Unauthorized) {
+                        link.value = Link.Unauthorized
+                    }
+                    newSession.update { it?.copy(starting = false, error = "Couldn't start: ${error.message}") }
                 }
-                saveQuietly(store) { it.putLastPick(pick) }
+                return@launch
+            }
+            pendingCreate = null
+            if (client !== current) {
+                return@launch
+            }
+            val id = receipt.sessionId
+            val stillWaiting = newSession.value?.starting == true && screen.value == Screen.Sessions(project)
+            if (stillWaiting) {
                 catalogJob?.cancel()
                 catalogJob = null
                 newSession.value = null
                 stopLoops()
                 session.value = null
-                screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
+                screen.value = Screen.Chat(project.id, id, "New session")
                 startLoops()
-                if (firstMessage.isNotBlank()) {
-                    val id = receipt.sessionId
-                    command("Couldn't send", onFailed = { restoreUnsent(id, firstMessage) }) { it.send(id, firstMessage) }
-                }
-            } catch (error: HostError) {
-                if (client !== current || newSession.value == null) {
-                    return@launch
-                }
-                if (error is HostError.Unauthorized) {
-                    link.value = Link.Unauthorized
-                }
-                newSession.update { it?.copy(starting = false, error = "Couldn't start: ${error.message}") }
+            } else {
+                notice.value = "Started the session; it's in the project's list."
             }
+            if (firstMessage.isNotBlank()) {
+                command("Couldn't send", onFailed = { restoreUnsent(id, firstMessage) }) { it.send(id, firstMessage) }
+            }
+            saveQuietly(store) { it.putLastPick(pick) }
         }
     }
 

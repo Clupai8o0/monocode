@@ -1,6 +1,5 @@
 package com.clupai.monocode.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,6 +34,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -113,12 +114,25 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                 }
 
                 state.harnesses.isEmpty() && !state.loading -> {
-                    Text(
-                        text = "This host has no harness with models.",
-                        color = Mono.TextMuted,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "This host has no harness with models.",
+                            color = Mono.TextMuted,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                        )
+                        // Why each harness came back empty, e.g. its CLI isn't installed or signed in.
+                        for ((harness, why) in catalog?.errors.orEmpty()) {
+                            Text(
+                                text = "${HARNESS_LABELS[harness] ?: harness}: $why",
+                                color = Mono.TextFaint,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
 
                 catalog != null && pick != null -> {
@@ -156,6 +170,8 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                 OutlinedTextField(
                     value = firstMessage,
                     onValueChange = { firstMessage = it },
+                    // The start call already holds the text; edits now would be dropped.
+                    readOnly = state.starting,
                     label = { Text("First message (optional)") },
                     textStyle = TextStyle(
                         fontSize = 15.sp,
@@ -170,6 +186,27 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                         .fillMaxWidth()
                         .testTag("new-session-message"),
                 )
+            }
+
+            state.loadError?.let { message ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = message,
+                        color = Mono.Error,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = { model.openNewSession() },
+                        modifier = Modifier.testTag("new-session-retry"),
+                    ) {
+                        Text("Try again", color = Mono.Accent)
+                    }
+                }
             }
 
             state.error?.let { message ->
@@ -396,7 +433,7 @@ private fun ModelRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 6.dp)
             .testTag("model-${hostModel.id}"),
         verticalAlignment = Alignment.CenterVertically,
