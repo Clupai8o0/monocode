@@ -1,15 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { applyHarnessEvents } from "../../../integrations/harness/core/apply";
 import {
   buildFreshHandoffBrief,
   carriedFollowUps,
   dismissHandoffOffer,
+  freshHandoffIntent,
   handoffOffer,
   markHandedOff,
   DEFAULT_CONTEXT_MARK,
   HANDOFF_OFFER_AGAIN_TOKENS,
 } from "./freshHandoff";
 import { canDispatchQueuedHead } from "./messageQueue";
-import { newSession, type HandedOffLink, type Session } from "./session";
+import { newSession, titleFromPrompt, type HandedOffLink, type Session } from "./session";
 
 const user = { id: "u1", role: "user" as const, text: "fix it" };
 
@@ -118,6 +120,34 @@ describe("handoffOffer", () => {
 
 describe("buildFreshHandoffBrief", () => {
   const recap = "The parser is done; the formatter still needs tests written.";
+
+  it("keeps Plan mode through a limit until the user approves Build", () => {
+    const session = make({
+      usageLimit: {},
+      blocks: [
+        { ...user, intent: "plan", text: "migrate the database" },
+        { ...user, id: "steer", sentAt: 2, text: "include a rollback plan" },
+        { ...user, id: "draft", draft: true },
+      ],
+    });
+    expect(freshHandoffIntent(session)).toBe("plan");
+    const text = buildFreshHandoffBrief({ session, offer: { reason: "limit" } });
+    expect(text).toContain("Build");
+    session.blocks.push({ ...user, id: "build", text: "Build approved plan" });
+    expect(freshHandoffIntent(session)).toBeUndefined();
+  });
+
+  it("includes sent messages only, even when a draft was saved last", () => {
+    const text = buildFreshHandoffBrief({
+      session: make({
+        title: titleFromPrompt("unsent notes", "codex"),
+        blocks: [user, { ...user, id: "draft", text: "unsent notes", draft: true }],
+      }),
+      offer: { reason: "switch", to: "Claude Code" },
+    });
+    expect(text).toContain("User: fix it");
+    expect(text).not.toContain("unsent notes");
+  });
 
   it("words a limit handoff", () => {
     const s = make({ title: "Old chat", branch: "feat/x" });
@@ -404,6 +434,41 @@ describe("queued follow-ups move with the handoff", () => {
     expect(carriedFollowUps(held, true)).toEqual([]);
     const limited = { ...held, usageLimit: { at: 1 } as never };
     expect(carriedFollowUps(limited).map((r) => r.id)).toEqual(["a", "g"]);
+  });
+
+  it("leaves restored rows behind even when a new limit holds the whole queue", () => {
+    const session = make({
+      usageLimit: {},
+      queueStatus: "paused",
+      queuedMessages: [row("old", "release"), row("new", "add tests")],
+    });
+    const holds = [
+      { owner: "quit", key: "quit", ids: ["old"], seq: 1 },
+      { owner: "failure", key: "failure", ids: ["old", "new"], seq: 2 },
+    ] as const;
+    const followUps = carriedFollowUps(session, false, holds);
+    const text = buildFreshHandoffBrief({ session, offer: { reason: "limit" }, followUps });
+    expect(text).not.toContain("release");
+    expect(text).toContain("add tests");
+    expect(markHandedOff(session, link, followUps).queuedMessages).toEqual([
+      session.queuedMessages![0],
+    ]);
+    expect(carriedFollowUps({ ...session, queueHolds: holds })).toEqual(followUps);
+  });
+
+  it("preserves a pre-existing pause on an app-drained queue at a limit", () => {
+    const before = make({
+      harness: "cursor",
+      queueStatus: "paused",
+      queuedMessages: [row("old", "release")],
+    });
+    const limit = [
+      { type: "session.error", message: "Quota exceeded" },
+      { type: "usage.limited", resetsAt: 1000 },
+    ] as const;
+    expect(carriedFollowUps(applyHarnessEvents(before, limit))).toEqual([]);
+    const active = applyHarnessEvents({ ...before, queueStatus: "active" }, limit);
+    expect(carriedFollowUps(active)).toEqual(before.queuedMessages);
   });
 
   it("clears the queue when everything moved, and keeps it without a snapshot", () => {

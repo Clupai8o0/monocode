@@ -1,14 +1,24 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it } from "vitest";
 import {
+  loadCachedCatalogs,
+  saveCatalog,
+} from "../../sessions/model/catalogCache";
+import {
   defaultModelId,
+  hydrateCachedCatalogs,
   loadLastModelChoice,
   resetHarnessModelOverlays,
   saveLastModelChoice,
   savePickerProviderVisible,
   setHarnessModels,
 } from "../../sessions/model/models";
-import { initialQuickChoice, resolveQuickModel } from "./quickComposer";
+import {
+  applyQuickCatalog,
+  initialQuickChoice,
+  liveQuickCatalog,
+  resolveQuickModel,
+} from "./quickComposer";
 
 beforeEach(() => {
   localStorage.clear();
@@ -46,6 +56,31 @@ it("preserves a live-only model until its provider catalog arrives", () => {
   ]);
   expect(resolveQuickModel(choice)?.id).toBe("codex:gpt-5.6-luna");
   expect(initialQuickChoice()).toEqual(choice);
+});
+
+it("does not refresh a truncated cache or substitute the default while discovery runs", () => {
+  const models = Array.from({ length: 601 }, (_, i) => ({
+    harness: "codex" as const,
+    id: `codex:model-${i}`,
+    name: `Model ${i}`,
+  }));
+  const choice = { harness: "codex" as const, model: "codex:model-600" };
+  saveCatalog("codex", models);
+  hydrateCachedCatalogs();
+  applyQuickCatalog(liveQuickCatalog());
+  expect(loadCachedCatalogs().codex?.at).toBe(0);
+  expect(resolveQuickModel(choice)).toBeNull();
+
+  applyQuickCatalog({ models: { codex: models }, availableHarnesses: ["codex"] });
+  expect(resolveQuickModel(choice)?.id).toBe(choice.model);
+  expect(loadCachedCatalogs().codex?.at).toBe(0);
+});
+
+it("keeps the workspace's discovery time when the panel receives a complete catalog", () => {
+  saveCatalog("codex", [{ harness: "codex", id: "codex:one", name: "One" }], 123);
+  hydrateCachedCatalogs();
+  applyQuickCatalog(liveQuickCatalog());
+  expect(loadCachedCatalogs().codex?.at).toBe(123);
 });
 
 it("uses an enabled provider while the configured default is hidden", () => {

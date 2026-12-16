@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
 import type { Session } from "../model/session";
+import { BUSY_PHASES, type RuntimeSnapshot } from "../runtime/runtimeTypes";
 import {
   effortAfterTurn,
+  effortChangeFor,
   emitEffortChange,
   resumeIntentFor,
   resumeText,
@@ -50,6 +52,23 @@ function turnKey(session: Session): string {
 export type EffortStep =
   | { kind: "change"; sessionId: string; change: EffortChange }
   | { kind: "send"; sessionId: string; text: string; intent?: "plan" | "orchestrate" };
+
+/** The runtime can start a queued turn before React sees the idle snapshot.
+ * A queued message takes the place of a send-on, so only change the setting. */
+export function effortBeforeQueueDrain(
+  projected: Session,
+  previous: RuntimeSnapshot | undefined,
+): EffortChange | null {
+  if (
+    projected.busy ||
+    !projected.queuedMessages?.length ||
+    !previous ||
+    !BUSY_PHASES.has(previous.phase)
+  ) {
+    return null;
+  }
+  return effortChangeFor(projected);
+}
 
 /** What to do after this sessions update. Updates `state`. */
 export function effortSteps(

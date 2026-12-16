@@ -1,5 +1,9 @@
-import { useEffortAsks } from "../features/sessions/hooks/useEffortAsks";
 import {
+  effortBeforeQueueDrain,
+  useEffortAsks,
+} from "../features/sessions/hooks/useEffortAsks";
+import {
+  emitEffortChange,
   endedForEffortRaise,
   withEffortChange,
 } from "../features/sessions/model/effortAsk";
@@ -489,6 +493,8 @@ import {
   buildFreshHandoffBrief,
   carriedFollowUps,
   dismissHandoffOffer,
+  freshHandoffIntent,
+  freshHandoffTitle,
   handoffContextMark,
   handoffOffer,
   markHandedOff,
@@ -11087,9 +11093,13 @@ function Workspace({
         // only) rather than risk sending client work elsewhere.
         client: !policy || operatorProject(policy, session.cwd).client,
         installed: isHarnessAvailable,
+        hidden: (harness) =>
+          isProviderHidden(session.cwd, harness) ||
+          isProviderHidden(session.worktreeCwd, harness),
         hasRoom: (harness) => {
           const cursor = harness === "cursor" ? getCursorUsage() : null;
           return roomFrom({
+            now,
             headrooms: supportsProviderAccounts(harness)
               ? accountCandidates(harness as ProviderAccountProvider, now, session.cwd)
                   .filter((c) => !c.blocked)
@@ -11239,7 +11249,8 @@ function Workspace({
         );
         const id = crypto.randomUUID();
         const at = Date.now();
-        const title = `${current.title.replace(/ \(continued\)$/, "")} (continued)`;
+        const fromTitle = freshHandoffTitle(current);
+        const title = `${fromTitle.replace(/ \(continued\)$/, "")} (continued)`;
         // An automatic move happens once per chain: the new session never
         // moves on by itself, so two limited harnesses cannot ping-pong.
         if (auto) {
@@ -11248,11 +11259,12 @@ function Workspace({
         }
         // The app's own brief: asking the old agent would cost a turn on a
         // full context (or fail at a limit) and miss the 3 s budget.
-        // Read only: an existing runtime knows whether the user paused it.
+        // Only the runtime knows which restored rows still have a quit hold.
         const known = chatRuntime(sessionId, current)?.snapshot();
         const carried = carriedFollowUps(
           current,
           known ? userPausedHolds(known.holds) : target?.queuePaused,
+          known?.holds,
         );
         // One list for the brief and for clearing the old queue.
         const brief = buildFreshHandoffBrief({
@@ -11270,6 +11282,7 @@ function Workspace({
         await launchQuickSessionRef.current(
           {
             prompt: brief,
+            intent: freshHandoffIntent(current),
             cwd: current.cwd,
             harness,
             // Another harness starts on its own default model and settings.
@@ -11302,7 +11315,7 @@ function Workspace({
                 : {}),
               handedOffFrom: {
                 sessionId: current.id,
-                title: current.title,
+                title: fromTitle,
                 reason: offer.reason,
                 at,
               },
@@ -13091,7 +13104,7 @@ function Workspace({
         ? respondHarnessQuestion(session.harness, sessionId, requestId, reply)
         : undefined;
     },
-    changed: (sessionId, snapshot) => {
+    changed: (sessionId, snapshot, previous) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);
       if (!current) return;
       // A runtime left from before a move to another provider must not touch
@@ -13101,12 +13114,18 @@ function Workspace({
         return;
       }
       const projected = projectRuntime(current, snapshot);
-      if (projected === current) return;
+      const change = effortBeforeQueueDrain(projected, previous);
+      const updated = change ? withEffortChange(projected, change) : projected;
+      if (updated === current) return;
       const next = sessionsRef.current.map((s) =>
-        s.id === sessionId ? projected : s,
+        s.id === sessionId ? updated : s,
       );
       sessionsRef.current = next;
       setSessions(next);
+      if (change) {
+        applyLiveSettings(updated);
+        emitEffortChange(sessionId, change);
+      }
     },
     canStart: (sessionId) => {
       const current = sessionsRef.current.find((s) => s.id === sessionId);

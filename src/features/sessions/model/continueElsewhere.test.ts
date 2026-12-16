@@ -28,6 +28,16 @@ describe("continueElsewhereTarget", () => {
     expect(continueElsewhereTarget({ from: "codex", client: false, installed: all, hasRoom: room({ cursor: true }) })).toBe("cursor");
   });
 
+  it("never continues in a project-hidden provider, even as the last option", () => {
+    expect(continueElsewhereTarget({
+      from: "claude",
+      client: false,
+      installed: all,
+      hidden: (h) => h === "cursor",
+      hasRoom: room({ codex: false, cursor: true }),
+    })).toBeNull();
+  });
+
   it("keeps client projects on Claude and Codex", () => {
     expect(continueElsewhereTarget({ from: "codex", client: true, installed: all, hasRoom: room({ claude: false }) })).toBeNull();
     expect(continueElsewhereTarget({ from: "claude", client: true, installed: all, hasRoom: room({}) })).toBe("codex");
@@ -52,6 +62,20 @@ describe("continueElsewhereAuto", () => {
 });
 
 describe("roomFrom", () => {
+  it("lets Cursor continue once its exhausted Auto cycle resets", async () => {
+    const { roomFrom } = await import("./continueElsewhere");
+    const roomAt = (resetsAt: number | null) => roomFrom({
+      headrooms: [],
+      quotaUntil: undefined,
+      cursorBars: [{ label: "Auto", usedPercent: 100, resetsAt }],
+      now: 1000,
+    });
+    expect(roomAt(999)).toBe(true);
+    expect(roomAt(1000)).toBe(true);
+    expect(roomAt(1001)).toBe(false);
+    expect(roomAt(null)).toBe(false);
+  });
+
   it("knows room from headroom, a used-up harness, and Cursor's plan bars", async () => {
     const { roomFrom } = await import("./continueElsewhere");
     expect(roomFrom({ headrooms: [null, 0.8], quotaUntil: undefined })).toBe(true);
