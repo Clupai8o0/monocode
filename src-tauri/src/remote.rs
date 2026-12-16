@@ -584,11 +584,14 @@ fn supported_remote_method(method: &str) -> bool {
     )
 }
 
+/// Runs on the setup thread and returns the SSH target to connect to.
+pub(crate) type PrepareRun = Box<dyn FnOnce(&Arc<Job>) -> Result<SshTarget, String> + Send>;
+
 /// Fork: work that runs inside an SSH setup job before it connects, such as
 /// creating a cloud server. It returns the target to connect to. When the
 /// rest of the setup fails, `on_failure` gets the error and may clean up.
 pub(crate) struct PrepareTarget {
-    pub(crate) run: Box<dyn FnOnce(&Arc<Job>) -> Result<SshTarget, String> + Send>,
+    pub(crate) run: PrepareRun,
     pub(crate) on_failure: Box<dyn FnOnce(&str) + Send>,
 }
 
@@ -761,6 +764,14 @@ pub(crate) fn start_ssh_job_prepared(
             }
             Ok((machine, tunnel))
         })();
+        // A cancel that lands after setup finished still rolls back, and the
+        // rollback runs before the job reports done.
+        let prepared = match prepared {
+            Ok(_) if job.cancelled.load(std::sync::atomic::Ordering::Relaxed) => {
+                Err("Connection cancelled".to_string())
+            }
+            other => other,
+        };
         if let Err(error) = &prepared {
             if let Some(cleanup) = on_failure.take() {
                 job.message("Setup failed. Cleaning up…");

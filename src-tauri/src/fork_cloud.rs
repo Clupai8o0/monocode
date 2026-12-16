@@ -15,6 +15,11 @@ use crate::remote_ssh::{self, HostPlatform, Job, SshIdentity, SshTarget};
 
 const HETZNER_DEFAULT_BASE: &str = "https://api.hetzner.cloud/v1";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
+const DELETE_CONFIRM_TIMEOUT: Duration = Duration::from_secs(90);
+#[cfg(not(test))]
+const DELETE_POLL: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const DELETE_POLL: Duration = Duration::from_millis(10);
 const REMOTE_PORT: u16 = 3774;
 const CLOUD_USER: &str = "monocode";
 const CLOUD_READY_MARKER: &str = "/var/lib/monocode-cloud-ready";
@@ -154,7 +159,25 @@ fn write_store(path: &Path, store: &CloudStore) -> Result<(), String> {
 }
 
 fn load_store(app: &AppHandle) -> Result<CloudStore, String> {
+    let _guard = STORE_LOCK.lock().map_err(|_| "Cloud store is locked")?;
     read_store(&store_path(app)?)
+}
+
+/// Every read-modify-write of `cloud.json` goes through this one lock and
+/// starts from the file as it is now, so concurrent creates, deletes and token
+/// saves cannot overwrite each other. Never hold it across network calls.
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+fn update_store<T>(
+    app: &AppHandle,
+    change: impl FnOnce(&mut CloudStore) -> Result<T, String>,
+) -> Result<T, String> {
+    let _guard = STORE_LOCK.lock().map_err(|_| "Cloud store is locked")?;
+    let path = store_path(app)?;
+    let mut store = read_store(&path)?;
+    let value = change(&mut store)?;
+    write_store(&path, &store)?;
+    Ok(value)
 }
 
 fn validate_hetzner_token(token: &str) -> Result<(), String> {
@@ -275,13 +298,49 @@ impl HetznerClient {
             Err(ureq::Error::Status(status, response)) => {
                 let mut text = String::new();
                 let _ = response.into_reader().read_to_string(&mut text);
-                Err(format!(
+                Err(self.redact(&format!(
                     "Hetzner API error (HTTP {status}): {}",
-                    text.trim()
-                ))
+                    hetzner_error_text(&text)
+                )))
             }
-            Err(ureq::Error::Transport(error)) => Err(error.to_string()),
+            Err(ureq::Error::Transport(error)) => Err(self.redact(&error.to_string())),
         }
+    }
+
+    /// Error text shown in Settings must never carry the token.
+    fn redact(&self, text: &str) -> String {
+        if self.token.is_empty() {
+            text.to_string()
+        } else {
+            text.replace(&self.token, "[token]")
+        }
+    }
+
+    /// Every item of a paged list endpoint (Hetzner pages at 25 by default).
+    fn get_all(&self, path: &str, key: &str) -> Result<Value, String> {
+        let mut items = Vec::new();
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let mut page = 1;
+        for _ in 0..40 {
+            let response = self.request(
+                "GET",
+                &format!("{path}{separator}per_page=50&page={page}"),
+                None,
+            )?;
+            if let Some(list) = response.get(key).and_then(Value::as_array) {
+                items.extend(list.iter().cloned());
+            }
+            match response
+                .get("meta")
+                .and_then(|m| m.get("pagination"))
+                .and_then(|p| p.get("next_page"))
+                .and_then(Value::as_i64)
+            {
+                Some(next) if next > page => page = next,
+                _ => break,
+            }
+        }
+        Ok(json!({ key: items }))
     }
 
     fn get_locations(&self) -> Result<Value, String> {
@@ -289,11 +348,22 @@ impl HetznerClient {
     }
 
     fn get_server_types(&self) -> Result<Value, String> {
-        self.request("GET", "/server_types", None)
+        self.get_all("/server_types", "server_types")
     }
 
     fn list_cloud_servers(&self) -> Result<Value, String> {
-        self.request("GET", "/servers?label_selector=monocode%3Dcloud", None)
+        self.get_all("/servers?label_selector=monocode%3Dcloud", "servers")
+    }
+
+    /// The id of the server named `name`, if Hetzner has one.
+    fn find_server_by_name(&self, name: &str) -> Result<Option<i64>, String> {
+        let response = self.request("GET", &format!("/servers?name={name}"), None)?;
+        Ok(response
+            .get("servers")
+            .and_then(Value::as_array)
+            .and_then(|list| list.first())
+            .and_then(|server| server.get("id"))
+            .and_then(Value::as_i64))
     }
 
     fn get_server(&self, id: i64) -> Result<Value, String> {
@@ -339,11 +409,28 @@ impl HetznerClient {
         self.request("POST", "/servers", Some(&body))
     }
 
+    /// Deletes a server and returns only once Hetzner no longer has it: a
+    /// DELETE starts an action that can still fail, and the server bills
+    /// until it is really gone.
     fn delete_server(&self, id: i64) -> Result<(), String> {
         match self.request("DELETE", &format!("/servers/{id}"), None) {
-            Ok(_) => Ok(()),
-            Err(error) if error.contains("HTTP 404") => Ok(()),
-            Err(error) => Err(error),
+            Ok(_) => {}
+            Err(error) if error.contains("HTTP 404") => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let deadline = Instant::now() + DELETE_CONFIRM_TIMEOUT;
+        loop {
+            match self.get_server(id) {
+                Err(error) if error.contains("HTTP 404") => return Ok(()),
+                Err(error) => return Err(error),
+                Ok(_) if Instant::now() >= deadline => {
+                    return Err(
+                        "Hetzner has not finished deleting the server yet. Try Delete again in a minute."
+                            .into(),
+                    );
+                }
+                Ok(_) => std::thread::sleep(DELETE_POLL),
+            }
         }
     }
 
@@ -353,6 +440,19 @@ impl HetznerClient {
             Err(error) if error.contains("HTTP 404") => Ok(()),
             Err(error) => Err(error),
         }
+    }
+}
+
+/// `code: message` from a Hetzner error body, else the body cut short.
+fn hetzner_error_text(body: &str) -> String {
+    let parsed: Option<Value> = serde_json::from_str(body).ok();
+    let error = parsed.as_ref().and_then(|v| v.get("error"));
+    let code = error.and_then(|e| e.get("code")).and_then(Value::as_str);
+    let message = error.and_then(|e| e.get("message")).and_then(Value::as_str);
+    match (code, message) {
+        (Some(code), Some(message)) => format!("{code}: {message}"),
+        (Some(code), None) => code.to_string(),
+        _ => body.trim().chars().take(300).collect(),
     }
 }
 
@@ -508,30 +608,39 @@ pub(crate) fn cloud_init(
     // the YAML structure.
     let runcmd = serde_json::to_string(&steps.join(" && ")).unwrap_or_default();
 
-    format!(
-        "#cloud-config\n\
-users:\n\
-  - name: {CLOUD_USER}\n\
-    shell: /bin/bash\n\
-    lock_passwd: true\n\
-    ssh_authorized_keys:\n\
-      - {user_pub}\n\
-disable_root: true\n\
-ssh_pwauth: false\n\
-ssh_deletekeys: true\n\
-ssh_genkeytypes: []\n\
-ssh_keys:\n\
-  ed25519_private: |\n\
-{host_priv_block}\n\
-  ed25519_public: {host_pub}\n\
-packages:\n\
-  - git\n\
-  - curl\n\
-  - ca-certificates\n\
-  - tar\n\
-runcmd:\n\
-  - {runcmd}\n"
-    )
+    // Plain lines joined by "\n": a `\` line continuation in a Rust string
+    // would strip the YAML indentation.
+    let lines = [
+        "#cloud-config".to_string(),
+        "users:".to_string(),
+        format!("  - name: {CLOUD_USER}"),
+        "    shell: /bin/bash".to_string(),
+        // "*" = no password can match, but the account is not locked: sshd
+        // refuses key logins to locked ("!") accounts when UsePAM is off.
+        "    lock_passwd: false".to_string(),
+        "    hashed_passwd: \"*\"".to_string(),
+        "    ssh_authorized_keys:".to_string(),
+        format!("      - {}", user_pub.trim()),
+        "disable_root: true".to_string(),
+        "ssh_pwauth: false".to_string(),
+        "ssh_deletekeys: true".to_string(),
+        // The ed25519 key is supplied below, so nothing is generated.
+        "ssh_genkeytypes: [ed25519]".to_string(),
+        "ssh_keys:".to_string(),
+        "  ed25519_private: |".to_string(),
+        host_priv_block,
+        format!("  ed25519_public: {}", host_pub.trim()),
+        "packages:".to_string(),
+        "  - git".to_string(),
+        "  - curl".to_string(),
+        "  - ca-certificates".to_string(),
+        "  - tar".to_string(),
+        "runcmd:".to_string(),
+        format!("  - {runcmd}"),
+    ];
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
 }
 
 fn run_ssh_keygen(key_path: &Path) -> Result<(), String> {
@@ -627,53 +736,47 @@ fn apply_token(
     field: &mut Option<String>,
     action: TokenAction,
     validate: fn(&str) -> Result<(), String>,
-    check_new: Option<&HetznerClient>,
 ) -> Result<(), String> {
     match action {
         TokenAction::Keep => {}
         TokenAction::Clear => *field = None,
         TokenAction::Set(value) => {
             validate(&value)?;
-            if let Some(client) = check_new {
-                client.get_locations()?;
-            }
             *field = Some(value.trim().to_string());
         }
     }
     Ok(())
 }
 
-fn cleanup_server_best_effort(
+/// Deletes a server this app created and, only once Hetzner confirms it is
+/// gone, its SSH key, record, local keys and saved connection. If the delete
+/// fails the record stays, so Settings keeps showing a server that still bills.
+fn cleanup_server(
     app: &AppHandle,
-    client: Option<&HetznerClient>,
+    client: &HetznerClient,
     local_id: Option<&str>,
     server_id: i64,
     ssh_key_id: Option<i64>,
-) {
-    if let Some(client) = client {
-        let _ = client.delete_server(server_id);
-        if let Some(key) = ssh_key_id {
-            let _ = client.delete_ssh_key(key);
-        }
+) -> Result<(), String> {
+    client.delete_server(server_id)?;
+    if let Some(key) = ssh_key_id {
+        let _ = client.delete_ssh_key(key);
     }
-    if let Ok(path) = store_path(app) {
-        if let Ok(mut store) = read_store(&path) {
-            store.servers.retain(|s| s.server_id != server_id);
-            let _ = write_store(&path, &store);
-        }
-    }
+    update_store(app, |store| {
+        store.servers.retain(|s| s.server_id != server_id);
+        Ok(())
+    })?;
     if let Some(local_id) = local_id {
-        if let Ok(dir) = server_dir(app, local_id) {
-            let _ = std::fs::remove_dir_all(dir);
-        }
+        let dir = server_dir(app, local_id)?;
         let _ = remote::forget_machines(app, |target| {
-            target.identity.as_ref().is_some_and(|id| {
-                server_dir(app, local_id)
-                    .ok()
-                    .is_some_and(|dir| PathBuf::from(&id.key_file).starts_with(dir))
-            })
+            target
+                .identity
+                .as_ref()
+                .is_some_and(|id| PathBuf::from(&id.key_file).starts_with(&dir))
         });
+        let _ = std::fs::remove_dir_all(&dir);
     }
+    Ok(())
 }
 
 fn wait_server_running(
@@ -747,8 +850,10 @@ fn send_claude_token(
     let token = token.trim();
     let quoted = remote_ssh::shell_quote(token);
     let script = format!(
-        "set -eu\n\
+        "set +x\n\
+set -eu\n\
 umask 077\n\
+export XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n\
 mkdir -p ~/.config/environment.d\n\
 cat > ~/.config/environment.d/60-monocode-cloud.conf <<'EOF'\n\
 CLAUDE_CODE_OAUTH_TOKEN={token}\n\
@@ -757,8 +862,32 @@ chmod 600 ~/.config/environment.d/60-monocode-cloud.conf\n\
 CLAUDE_CODE_OAUTH_TOKEN={quoted} systemctl --user import-environment CLAUDE_CODE_OAUTH_TOKEN\n"
     );
     job.message("Configuring Claude on the server…");
-    remote_ssh::run_script(target, HostPlatform::Unix, script, job, askpass)?;
-    Ok(())
+    remote_ssh::run_script(target, HostPlatform::Unix, script, job, askpass)
+        .map(|_| ())
+        .map_err(|error| {
+            format!(
+                "Could not configure Claude on the server: {}",
+                error.replace(token, "[token]")
+            )
+        })
+}
+
+/// What a cloud create has done so far, for cleanup if it fails.
+#[derive(Clone, Default)]
+struct Provisioning {
+    local_id: String,
+    api_name: String,
+    ssh_key_id: Option<i64>,
+    server_id: Option<i64>,
+    server_requested: bool,
+}
+
+fn ensure_running(job: &Arc<Job>) -> Result<(), String> {
+    if job.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        Err("Connection cancelled".into())
+    } else {
+        Ok(())
+    }
 }
 
 fn random_server_name() -> String {
@@ -834,15 +963,61 @@ fn parse_ssh_config_file(
             }
         } else if keyword == "include" && allow_include {
             for pattern in parts {
-                if pattern.contains(['*', '?']) {
-                    continue;
+                for included in expand_include(home, pattern) {
+                    parse_ssh_config_file(home, &included, hosts, seen, false)?;
                 }
-                let expanded = expand_ssh_path(home, pattern);
-                parse_ssh_config_file(home, &expanded, hosts, seen, false)?;
             }
         }
     }
     Ok(())
+}
+
+/// Files an `Include` names, sorted as ssh reads them. Wildcards are
+/// supported in the file name only (e.g. `config.d/*.conf`).
+fn expand_include(home: &Path, pattern: &str) -> Vec<PathBuf> {
+    let path = expand_ssh_path(home, pattern);
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return Vec::new();
+    };
+    if !name.contains(['*', '?']) {
+        return vec![path];
+    }
+    let Some(parent) = path.parent() else {
+        return Vec::new();
+    };
+    if parent.to_string_lossy().contains(['*', '?']) {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            wildcard_match(
+                name.as_bytes(),
+                entry.file_name().to_string_lossy().as_bytes(),
+            )
+        })
+        .map(|entry| entry.path())
+        .filter(|p| p.is_file())
+        .collect();
+    found.sort();
+    found
+}
+
+/// `*` and `?` matching, as in ssh_config patterns.
+fn wildcard_match(pattern: &[u8], text: &[u8]) -> bool {
+    match (pattern.first(), text.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => {
+            wildcard_match(&pattern[1..], text)
+                || (!text.is_empty() && wildcard_match(pattern, &text[1..]))
+        }
+        (Some(b'?'), Some(_)) => wildcard_match(&pattern[1..], &text[1..]),
+        (Some(p), Some(t)) if p == t => wildcard_match(&pattern[1..], &text[1..]),
+        _ => false,
+    }
 }
 
 /// `~` expands to home; relative paths are relative to `~/.ssh`, as ssh does
@@ -947,25 +1122,33 @@ pub async fn cloud_save_tokens(
     tauri::async_runtime::spawn_blocking(move || {
         let hetzner_action = token_action(hetzner_token)?;
         let claude_action = token_action(claude_token)?;
-        let path = store_path(&app)?;
-        let mut store = read_store(&path)?;
-        let check_client = match &hetzner_action {
-            TokenAction::Set(token) => Some(HetznerClient::new(HETZNER_DEFAULT_BASE, token)),
-            _ => None,
-        };
-        apply_token(
-            &mut store.hetzner_token,
-            hetzner_action,
-            validate_hetzner_token,
-            check_client.as_ref(),
-        )?;
-        apply_token(
-            &mut store.claude_token,
-            claude_action,
-            validate_claude_token,
-            None,
-        )?;
-        write_store(&path, &store)
+        if let TokenAction::Set(token) = &claude_action {
+            validate_claude_token(token)?;
+        }
+        // Network checks first, outside the store lock.
+        if let TokenAction::Set(token) = &hetzner_action {
+            validate_hetzner_token(token)?;
+            let client = HetznerClient::new(HETZNER_DEFAULT_BASE, token.trim());
+            client.get_locations()?;
+            // A token from another Hetzner project cannot see the servers
+            // already listed, so it would report them deleted while they bill.
+            for server in load_store(&app)?.servers {
+                match client.get_server(server.server_id) {
+                    Ok(_) => {}
+                    Err(error) if error.contains("HTTP 404") => {
+                        return Err(format!(
+                            "This token can't see your server {} (is it from another Hetzner project?). Delete your servers first, or use a token from the same project.",
+                            server.name
+                        ));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        update_store(&app, |store| {
+            apply_token(&mut store.hetzner_token, hetzner_action, validate_hetzner_token)?;
+            apply_token(&mut store.claude_token, claude_action, validate_claude_token)
+        })
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1034,7 +1217,7 @@ pub async fn cloud_create(
     let app_prepare = app.clone();
     let app_for_failure = app.clone();
     let hetzner_for_failure = hetzner.clone();
-    let cleanup_info = Arc::new(Mutex::new(None::<(String, i64, i64)>));
+    let cleanup_info = Arc::new(Mutex::new(None::<Provisioning>));
     let cleanup_for_run = cleanup_info.clone();
     let cleanup_for_fail = cleanup_info.clone();
 
@@ -1050,6 +1233,18 @@ pub async fn cloud_create(
             let currency = currency.clone();
 
             let local_id = uuid::Uuid::new_v4().to_string();
+            let api_name = random_server_name();
+            let record = |change: &dyn Fn(&mut Provisioning)| {
+                if let Ok(mut slot) = cleanup_for_run.lock() {
+                    let entry = slot.get_or_insert_with(|| Provisioning {
+                        local_id: local_id.clone(),
+                        api_name: api_name.clone(),
+                        ..Provisioning::default()
+                    });
+                    change(entry);
+                }
+            };
+            record(&|_| {});
             let dir = server_dir(&app, &local_id)?;
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             #[cfg(unix)]
@@ -1070,25 +1265,38 @@ pub async fn cloud_create(
             let host_pub = read_trimmed(&dir.join("host_ed25519.pub"))?;
             let user_data = cloud_init(&user_pub, &host_priv, &host_pub, repo.as_deref());
 
-            let api_name = random_server_name();
+            ensure_running(job)?;
             job.message("Registering SSH key with Hetzner…");
             let ssh_key_id = client.create_ssh_key(&api_name, &user_pub)?;
-            if let Ok(mut slot) = cleanup_for_run.lock() {
-                *slot = Some((local_id.clone(), 0, ssh_key_id));
-            }
+            record(&|p| p.ssh_key_id = Some(ssh_key_id));
 
+            ensure_running(job)?;
             job.message("Creating cloud server…");
-            let create_response =
-                client.create_server(&api_name, &server_type, &location, ssh_key_id, &user_data)?;
+            // From here a lost reply may still mean a server exists.
+            record(&|p| p.server_requested = true);
+            let create_response = match client.create_server(
+                &api_name,
+                &server_type,
+                &location,
+                ssh_key_id,
+                &user_data,
+            ) {
+                Ok(response) => response,
+                Err(error) => {
+                    if error.starts_with("Hetzner API error (HTTP 4") {
+                        // Rejected outright: nothing was created.
+                        record(&|p| p.server_requested = false);
+                    }
+                    return Err(error);
+                }
+            };
             let server_id = create_response
                 .get("server")
                 .and_then(|s| s.get("id"))
                 .and_then(Value::as_i64)
                 .ok_or_else(|| "Hetzner did not return a server id".to_string())?;
             // Record the server for cleanup before anything else can fail.
-            if let Ok(mut slot) = cleanup_for_run.lock() {
-                *slot = Some((local_id.clone(), server_id, ssh_key_id));
-            }
+            record(&|p| p.server_id = Some(server_id));
 
             let created_at = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -1107,19 +1315,19 @@ pub async fn cloud_create(
                 price_hourly,
                 currency,
             };
-            let path = store_path(&app)?;
-            let mut store = read_store(&path)?;
-            store.servers.push(stored);
-            write_store(&path, &store)?;
+            update_store(&app, |store| {
+                store.servers.push(stored);
+                Ok(())
+            })?;
 
             let server = wait_server_running(&client, server_id, job)?;
             let ip = server_ipv4(&server).ok_or("Cloud server has no public IPv4 address")?;
-            if let Ok(mut store) = read_store(&path) {
+            let _ = update_store(&app, |store| {
                 if let Some(entry) = store.servers.iter_mut().find(|s| s.local_id == local_id) {
                     entry.ip = ip.clone();
-                    let _ = write_store(&path, &store);
                 }
-            }
+                Ok(())
+            });
 
             let known_hosts = dir.join("known_hosts");
             std::fs::write(
@@ -1154,20 +1362,39 @@ pub async fn cloud_create(
             Ok(target)
         }),
         on_failure: Box::new(move |_error: &str| {
-            let info = cleanup_for_fail.lock().ok().and_then(|g| g.clone());
-            if let Some((local_id, server_id, ssh_key_id)) = info {
-                let client = HetznerClient::new(HETZNER_DEFAULT_BASE, &hetzner_for_failure);
-                if server_id > 0 {
-                    cleanup_server_best_effort(
+            let Some(provisioning) = cleanup_for_fail.lock().ok().and_then(|g| g.clone()) else {
+                return;
+            };
+            let client = HetznerClient::new(HETZNER_DEFAULT_BASE, &hetzner_for_failure);
+            let mut server_id = provisioning.server_id;
+            if server_id.is_none() && provisioning.server_requested {
+                // The create request may have worked though its reply was lost.
+                for attempt in 0..3 {
+                    if let Ok(Some(id)) = client.find_server_by_name(&provisioning.api_name) {
+                        server_id = Some(id);
+                        break;
+                    }
+                    if attempt < 2 {
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+            }
+            match server_id {
+                // On failure the record stays and Settings shows the server.
+                Some(id) => {
+                    let _ = cleanup_server(
                         &app_for_failure,
-                        Some(&client),
-                        Some(&local_id),
-                        server_id,
-                        Some(ssh_key_id),
+                        &client,
+                        Some(&provisioning.local_id),
+                        id,
+                        provisioning.ssh_key_id,
                     );
-                } else {
-                    let _ = client.delete_ssh_key(ssh_key_id);
-                    if let Ok(dir) = server_dir(&app_for_failure, &local_id) {
+                }
+                None => {
+                    if let Some(key) = provisioning.ssh_key_id {
+                        let _ = client.delete_ssh_key(key);
+                    }
+                    if let Ok(dir) = server_dir(&app_for_failure, &provisioning.local_id) {
                         let _ = std::fs::remove_dir_all(dir);
                     }
                 }
@@ -1186,8 +1413,7 @@ pub async fn cloud_delete(app: AppHandle, server_id: i64) -> Result<(), String> 
 }
 
 fn cloud_delete_sync(app: &AppHandle, server_id: i64) -> Result<(), String> {
-    let path = store_path(app)?;
-    let mut store = read_store(&path)?;
+    let store = load_store(app)?;
     // Without a token the server cannot be deleted, so keep it listed: dropping
     // it here would leave a server billing with nothing in the app to show it.
     let token = store
@@ -1212,21 +1438,13 @@ fn cloud_delete_sync(app: &AppHandle, server_id: i64) -> Result<(), String> {
             return Err("That server was not created by MonoCode.".into());
         }
     }
-    client.delete_server(server_id)?;
-    if let Some(entry) = entry {
-        let _ = client.delete_ssh_key(entry.ssh_key_id);
-        let dir = server_dir(app, &entry.local_id)?;
-        let _ = remote::forget_machines(app, |target| {
-            target
-                .identity
-                .as_ref()
-                .is_some_and(|id| PathBuf::from(&id.key_file).starts_with(&dir))
-        });
-        let _ = std::fs::remove_dir_all(&dir);
-        store.servers.retain(|s| s.server_id != server_id);
-        write_store(&path, &store)?;
-    }
-    Ok(())
+    cleanup_server(
+        app,
+        &client,
+        entry.as_ref().map(|e| e.local_id.as_str()),
+        server_id,
+        entry.as_ref().map(|e| e.ssh_key_id),
+    )
 }
 
 #[tauri::command(async)]
@@ -1280,10 +1498,18 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
             "ssh-ed25519 AAA-host test",
             Some("https://github.com/org/repo.git"),
         );
-        assert!(init.starts_with("#cloud-config\n"));
+        assert!(init.starts_with("#cloud-config\nusers:\n"));
+        // Exact layout: YAML depends on the indentation.
+        assert!(init.contains(
+            "\nusers:\n  - name: monocode\n    shell: /bin/bash\n    lock_passwd: false\n    hashed_passwd: \"*\"\n    ssh_authorized_keys:\n      - ssh-ed25519 AAA-user test\ndisable_root: true\n"
+        ));
+        assert!(init.contains(
+            "\nssh_keys:\n  ed25519_private: |\n    -----BEGIN OPENSSH PRIVATE KEY-----\n    abc\n    -----END OPENSSH PRIVATE KEY-----\n  ed25519_public: ssh-ed25519 AAA-host test\npackages:\n  - git\n"
+        ));
+        assert!(init.contains("\nruncmd:\n  - \""));
+        assert!(init.ends_with("\"\n"));
         assert!(init.contains("AAA-user"));
         assert!(init.contains("ed25519_public: ssh-ed25519 AAA-host test"));
-        assert!(init.contains("    -----BEGIN OPENSSH PRIVATE KEY-----\n    abc\n"));
         assert!(!init.to_lowercase().contains("bearer"));
         assert!(!init.contains("CLAUDE_CODE_OAUTH_TOKEN"));
         assert!(!init.contains("hetzner"));
@@ -1442,21 +1668,52 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
                             let _ = std::io::Read::read_exact(&mut reader, &mut body);
                         }
                         let parts: Vec<_> = request_line.split_whitespace().collect();
-                        if parts.len() >= 2 {
-                            log_clone.lock().unwrap().push(Entry {
-                                method: parts[0].to_string(),
-                                path: parts[1].to_string(),
+                        let (method, path) = if parts.len() >= 2 {
+                            (parts[0].to_string(), parts[1].to_string())
+                        } else {
+                            (String::new(), String::new())
+                        };
+                        let deleted = {
+                            let mut log = log_clone.lock().unwrap();
+                            log.push(Entry {
+                                method: method.clone(),
+                                path: path.clone(),
                                 auth,
                                 body: String::from_utf8_lossy(&body).into_owned(),
                             });
-                        }
-                        let response_body = b"{\"ssh_key\":{\"id\":9},\"server\":{\"id\":7}}";
+                            // Gone after the second GET following DELETE, so the
+                            // client must keep polling until then.
+                            let gets_after_delete = log
+                                .iter()
+                                .skip_while(|e| !(e.method == "DELETE" && e.path == "/servers/7"))
+                                .filter(|e| e.method == "GET" && e.path == "/servers/7")
+                                .count();
+                            gets_after_delete >= 2
+                        };
+                        let (status, response_body) = if method == "GET"
+                            && path == "/servers/7"
+                            && deleted
+                        {
+                            ("404 Not Found", r#"{"error":{"code":"not_found","message":"no server for testtoken"}}"#.to_string())
+                        } else if method == "GET" && path == "/servers/8" {
+                            ("403 Forbidden", r#"{"error":{"code":"forbidden","message":"token testtoken lacks write"}}"#.to_string())
+                        } else if path.starts_with("/server_types?") && path.contains("page=1") {
+                            ("200 OK", r#"{"server_types":[{"name":"a"}],"meta":{"pagination":{"page":1,"next_page":2}}}"#.to_string())
+                        } else if path.starts_with("/server_types?") && path.contains("page=2") {
+                            ("200 OK", r#"{"server_types":[{"name":"b"}],"meta":{"pagination":{"page":2,"next_page":null}}}"#.to_string())
+                        } else {
+                            (
+                                "200 OK",
+                                r#"{"ssh_key":{"id":9},"server":{"id":7},"action":{"id":1}}"#
+                                    .to_string(),
+                            )
+                        };
                         let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             response_body.len()
                         );
                         let _ = stream.write_all(header.as_bytes());
-                        let _ = stream.write_all(response_body);
+                        let _ = stream.write_all(response_body.as_bytes());
                     }
                     Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(5));
@@ -1479,6 +1736,19 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         );
         client.delete_server(7).unwrap();
         client.delete_ssh_key(9).unwrap();
+        let types = client.get_server_types().unwrap();
+        let names: Vec<_> = types["server_types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["a", "b"]);
+        let error = client.get_server(8).unwrap_err();
+        assert_eq!(
+            error,
+            "Hetzner API error (HTTP 403): forbidden: token [token] lacks write"
+        );
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         handle.join().unwrap();
 
@@ -1497,6 +1767,14 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         assert!(entries
             .iter()
             .any(|e| e.method == "DELETE" && e.path == "/servers/7"));
+        // Delete waited until the server was really gone.
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| e.method == "GET" && e.path == "/servers/7")
+                .count(),
+            2
+        );
         assert!(entries
             .iter()
             .any(|e| e.method == "DELETE" && e.path == "/ssh_keys/9"));
@@ -1548,16 +1826,19 @@ loginctl() {{ :; }}\ntouch() {{ :; }}\n{chain}\n"
         )
         .unwrap();
         std::fs::write(ssh.join("relative"), "Host rel\n  HostName 10.0.0.9\n").unwrap();
+        std::fs::create_dir_all(ssh.join("config.d")).unwrap();
+        std::fs::write(ssh.join("config.d/a.conf"), "Host globbed\n").unwrap();
+        std::fs::write(ssh.join("config.d/b.txt"), "Host not-included\n").unwrap();
         std::fs::write(
             ssh.join("config"),
-            "# comment\nHost vivobook lenovo\n  HostName x\nInclude ~/.ssh/included\nInclude relative\n\
+            "# comment\nHost vivobook lenovo\n  HostName x\nInclude ~/.ssh/included\nInclude relative\nInclude config.d/*.conf\n\
 Host pi?\nHost deep\nHost github-work\n  HostName github.com\n  User git\n\
 Host github.com\n  User git\nHost=eqhost\nHost after\n  HostName 1.2.3.4\n",
         )
         .unwrap();
         let hosts = parse_remote_ssh_hosts(&dir, &ssh.join("config")).unwrap();
         for expected in [
-            "vivobook", "lenovo", "inc1", "inc2", "ok", "deep", "rel", "eqhost", "after",
+            "vivobook", "lenovo", "inc1", "inc2", "ok", "deep", "rel", "eqhost", "after", "globbed",
         ] {
             assert!(
                 hosts.contains(&expected.to_string()),
@@ -1566,7 +1847,155 @@ Host github.com\n  User git\nHost=eqhost\nHost after\n  HostName 1.2.3.4\n",
         }
         assert!(!hosts.iter().any(|h| h.contains('*') || h.contains('?')));
         assert!(!hosts.contains(&"github-work".to_string()));
+        assert!(!hosts.contains(&"not-included".to_string()));
         assert!(!hosts.contains(&"github.com".to_string()));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // Local end-to-end check on a throwaway Linux VM (OrbStack), run by
+    // scripts/cloud-e2e-local.sh: phase 1 writes keys and user-data, the
+    // script creates the VM, phase 2 drives the real SSH steps against it.
+
+    fn e2e_dir() -> PathBuf {
+        PathBuf::from(std::env::var("MONOCODE_CLOUD_E2E_DIR").expect("MONOCODE_CLOUD_E2E_DIR"))
+    }
+
+    fn e2e_target(dir: &Path, ip: &str, known_hosts: &Path) -> SshTarget {
+        SshTarget {
+            target: format!("{CLOUD_USER}@{ip}"),
+            port: None,
+            remote_port: REMOTE_PORT,
+            identity: Some(SshIdentity {
+                key_file: dir.join("id_ed25519").to_string_lossy().into_owned(),
+                known_hosts_file: known_hosts.to_string_lossy().into_owned(),
+            }),
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn e2e_write_cloud_init() {
+        let dir = e2e_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        run_ssh_keygen(&dir.join("id_ed25519")).unwrap();
+        run_ssh_keygen(&dir.join("host_ed25519")).unwrap();
+        let repo = std::env::var("MONOCODE_CLOUD_E2E_REPO").ok();
+        let init = cloud_init(
+            &read_trimmed(&dir.join("id_ed25519.pub")).unwrap(),
+            &read_trimmed(&dir.join("host_ed25519")).unwrap(),
+            &read_trimmed(&dir.join("host_ed25519.pub")).unwrap(),
+            repo.as_deref(),
+        );
+        // Hetzner's Ubuntu image ships sshd; OrbStack's has none. Installing it
+        // as a package runs after cloud-init has written the pinned host key, so
+        // the key survives and sshd gets the stricter config cloud-init leaves.
+        let init = init.replacen("packages:\n", "packages:\n  - openssh-server\n", 1);
+        std::fs::write(dir.join("user-data"), init).unwrap();
+    }
+
+    #[test]
+    #[ignore]
+    fn e2e_connect_and_configure() {
+        let dir = e2e_dir();
+        let ip = std::env::var("MONOCODE_CLOUD_E2E_IP").expect("MONOCODE_CLOUD_E2E_IP");
+        let known_hosts = dir.join("known_hosts");
+        let line = known_hosts_line(&ip, &dir.join("host_ed25519.pub")).unwrap();
+        std::fs::write(&known_hosts, format!("{line}\n")).unwrap();
+        let target = e2e_target(&dir, &ip, &known_hosts);
+        let job = Job::new();
+        let askpass = job.askpass().unwrap();
+
+        let started = Instant::now();
+        wait_cloud_ready(&target, &job, &askpass).unwrap();
+        eprintln!("cloud-init ready after {:?}", started.elapsed());
+
+        let token = "sk-ant-oat01-e2e_FAKE-token";
+        send_claude_token(&target, token, &job, &askpass).unwrap();
+        let check = format!(
+            "set -eu\n\
+export XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n\
+stat -c 'mode=%a' ~/.config/environment.d/60-monocode-cloud.conf\n\
+systemctl --user show-environment | grep -c '^CLAUDE_CODE_OAUTH_TOKEN={token}$'\n\
+loginctl show-user {CLOUD_USER} -p Linger\n\
+~/.local/bin/claude --version\n"
+        );
+        let out =
+            remote_ssh::run_script(&target, HostPlatform::Unix, check, &job, &askpass).unwrap();
+        eprintln!("{out}");
+        assert!(out.contains("mode=600"), "{out}");
+        assert!(out.contains("Linger=yes"), "{out}");
+        assert!(
+            out.lines().any(|l| l.trim() == "1"),
+            "token not imported: {out}"
+        );
+        assert!(out.contains("Claude Code"), "{out}");
+
+        // A host key other than the pinned one must be refused.
+        let wrong = dir.join("known_hosts_wrong");
+        let wrong_line = known_hosts_line(&ip, &dir.join("id_ed25519.pub")).unwrap();
+        std::fs::write(&wrong, format!("{wrong_line}\n")).unwrap();
+        let spoofed = e2e_target(&dir, &ip, &wrong);
+        let refused = remote_ssh::run_script(
+            &spoofed,
+            HostPlatform::Unix,
+            "echo hi\n".into(),
+            &job,
+            &askpass,
+        );
+        assert!(refused.is_err(), "connected despite a wrong host key");
+
+        if std::env::var("MONOCODE_CLOUD_E2E_BOOTSTRAP").is_ok() {
+            let started = Instant::now();
+            let out = remote_ssh::run_script(
+                &target,
+                HostPlatform::Unix,
+                remote_ssh::bootstrap_script(HostPlatform::Unix),
+                &job,
+                &askpass,
+            )
+            .unwrap();
+            // Same parsing as the real connect flow in remote.rs.
+            let info: serde_json::Value =
+                serde_json::from_str(out.lines().last().unwrap_or("")).unwrap();
+            let port = info["port"].as_u64().filter(|p| *p > 0).expect("host port");
+            eprintln!("host bootstrap after {:?}, port {port}", started.elapsed());
+            let pair = remote_ssh::run_script(
+                &target,
+                HostPlatform::Unix,
+                remote_ssh::pairing_script(HostPlatform::Unix, "e2e"),
+                &job,
+                &askpass,
+            )
+            .unwrap();
+            let pair: serde_json::Value =
+                serde_json::from_str(pair.lines().last().unwrap_or("")).unwrap();
+            assert_eq!(pair["token"].as_str().map(str::len), Some(43), "{pair}");
+            assert!(pair["environmentId"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()));
+            // The host must be running and must have the Claude token, since
+            // every Claude session it starts inherits its environment.
+            let status = remote_ssh::run_script(
+                &target,
+                HostPlatform::Unix,
+                format!(
+                    "set -eu\n\
+export XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n\
+systemctl --user is-active monocode-host.service\n\
+pid=$(systemctl --user show -p MainPID --value monocode-host.service)\n\
+tr '\\0' '\\n' < /proc/$pid/environ | grep -c '^CLAUDE_CODE_OAUTH_TOKEN={token}$'\n\
+curl -s -o /dev/null -w 'http=%{{http_code}}\\n' http://127.0.0.1:{port}/ || true\n"
+                ),
+                &job,
+                &askpass,
+            )
+            .unwrap();
+            eprintln!("host service:\n{}", status.trim());
+            assert!(status.lines().any(|l| l.trim() == "active"), "{status}");
+            assert!(
+                status.lines().any(|l| l.trim() == "1"),
+                "host lacks token: {status}"
+            );
+        }
     }
 }

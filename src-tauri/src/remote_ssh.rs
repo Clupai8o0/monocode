@@ -197,7 +197,16 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
             "-o",
             "HostKeyAlgorithms=ssh-ed25519",
             "-o",
-            &format!("UserKnownHostsFile={}", identity.known_hosts_file),
+            // ssh splits this value on spaces ("Application Support"), so quote
+            // it; it also expands % tokens.
+            &format!(
+                "UserKnownHostsFile=\"{}\"",
+                identity
+                    .known_hosts_file
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('%', "%%")
+            ),
             "-o",
             "GlobalKnownHostsFile=none",
             "-o",
@@ -718,8 +727,23 @@ mod tests {
         assert_eq!(args[at("-i") + 1], "/data/cloud/a/id_ed25519");
         // OpenSSH uses the first value given, so the pinned ones must win.
         assert!(at("StrictHostKeyChecking=yes") < at("StrictHostKeyChecking=ask"));
-        assert!(args.contains(&"UserKnownHostsFile=/data/cloud/a/known_hosts".to_string()));
+        assert!(args.contains(&"UserKnownHostsFile=\"/data/cloud/a/known_hosts\"".to_string()));
         assert!(args.contains(&"PasswordAuthentication=no".to_string()));
+        let spaced = SshTarget {
+            identity: Some(SshIdentity {
+                key_file: "/Users/me/Library/Application Support/x/id_ed25519".into(),
+                known_hosts_file: "/Users/me/Library/Application Support/x/known_hosts".into(),
+            }),
+            ..target.clone()
+        };
+        let spaced_args: Vec<String> = command(&spaced, true)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(spaced_args.contains(
+            &"UserKnownHostsFile=\"/Users/me/Library/Application Support/x/known_hosts\""
+                .to_string()
+        ));
         let plain = SshTarget {
             identity: None,
             ..target

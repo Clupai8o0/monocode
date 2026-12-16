@@ -147,6 +147,32 @@ it("renders offers with prices and selects a server type", async () => {
   expect(cpx32.checked).toBe(true);
 });
 
+it("drops the old location's prices when the location changes", async () => {
+  cloudStatus = { ...emptyStatus, hasHetznerToken: true, hasClaudeToken: true };
+  await renderCloud();
+  expect(button(/^Create and connect/).textContent).toContain("€0.012/h");
+  const usual = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "cloud_offers") throw new Error("Hetzner API error");
+    return usual(command, params);
+  });
+  const select = container.querySelector<HTMLSelectElement>("select")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLSelectElement.prototype,
+      "value",
+    )!.set!.call(select, "nbg1");
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  const create = button(/^Create and connect/);
+  expect(create.textContent).toBe("Create and connect");
+  expect(create.disabled).toBe(true);
+  expect(container.textContent).not.toContain("€0.012/h");
+});
+
 it("calls cloud_create with selected args and polls until done", async () => {
   cloudStatus = { ...emptyStatus, hasHetznerToken: true, hasClaudeToken: true };
   await renderCloud();

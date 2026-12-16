@@ -176,6 +176,9 @@ export function CloudMachines() {
       return;
     }
     let disposed = false;
+    // Drop the old location's prices so Create can't quote them while the
+    // new list loads or after it fails.
+    setOffers([]);
     setOffersLoading(true);
     setError("");
     void cloudOffers(location)

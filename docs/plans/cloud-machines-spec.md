@@ -36,7 +36,7 @@ Tauri commands (register in `lib.rs` next to the `remote::` ones, marked `// For
 
 - `CloudServerView = { serverId, name, ip, serverType, location, createdAt, priceHourly, currency, machineId?: string }`; `machineId` is the saved machine whose `ssh.identity.keyFile` is inside this server's dir.
 - `unknown` = servers Hetzner lists with label `monocode=cloud` (`GET /servers?label_selector=monocode%3Dcloud`) that are not in the store, so nothing is billed unseen. Only when a Hetzner token is saved; API errors go to `apiError`, never fail the call.
-- `Offer = { name, cores, memoryGb, diskGb, architecture, priceHourly, priceMonthly, currency }`: from `GET /server_types` (prices for that location, `price_hourly.gross` / `price_monthly.gross` as numbers) joined with `GET /datacenters` (keep only types in `server_types.available` of a datacenter whose `location.name` matches). Skip deprecated types.
+- `Offer = { name, cores, memoryGb, diskGb, architecture, priceHourly, priceMonthly, currency }`: from `GET /server_types` (prices for that location, `price_hourly.gross` / `price_monthly.gross` as numbers) filtered by `server_types[].locations[]` (keep a type when its entry for that location has `available` not false and no `deprecation`). `GET /datacenters` returns 410 since 1 Oct 2026, so never call it. Skip deprecated types.
 - Tokens are never returned to the renderer. Validate: Hetzner token 1-200 chars of `[A-Za-z0-9]`; Claude token 1-400 chars of `[A-Za-z0-9_-]`.
 - `repo`: optional, must match `^https://[A-Za-z0-9.-]+/[A-Za-z0-9._/-]+$` (no `..`), max 300 chars.
 
