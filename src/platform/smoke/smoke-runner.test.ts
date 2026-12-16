@@ -29,6 +29,8 @@ describe("smoke runner helpers", () => {
       outDir: "/tmp/proof",
       noBuild: false,
       keepData: true,
+      realAgents: false,
+      project: undefined,
     });
   });
 
