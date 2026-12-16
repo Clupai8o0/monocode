@@ -182,24 +182,47 @@ fn rewrite_legacy_paths(text: &str, prefixes: &[String], target: &Path) -> Strin
     out
 }
 
-/// SQL that does the same as `rewrite_legacy_paths` on a column.
-fn rewrite_sql(column: &str, prefixes: &[String], target: &Path) -> String {
-    let quote = |text: &str| text.replace('\'', "''");
-    let here = target.display().to_string();
-    let mut expr = column.to_string();
-    for prefix in prefixes {
-        if *prefix == here {
-            continue;
+/// Rewrites legacy paths inside every string of a JSON value.
+fn rewrite_json_strings(value: &mut Value, prefixes: &[String], target: &Path) -> bool {
+    match value {
+        Value::String(text) => {
+            let next = rewrite_legacy_paths(text, prefixes, target);
+            let changed = next != *text;
+            *text = next;
+            changed
         }
-        for folder in DATA_FOLDERS {
-            expr = format!(
-                "replace({expr}, '{}/{folder}/', '{}/{folder}/')",
-                quote(prefix),
-                quote(&here)
-            );
-        }
+        Value::Array(items) => items.iter_mut().fold(false, |acc, v| {
+            rewrite_json_strings(v, prefixes, target) || acc
+        }),
+        Value::Object(map) => map.values_mut().fold(false, |acc, v| {
+            rewrite_json_strings(v, prefixes, target) || acc
+        }),
+        _ => false,
     }
-    expr
+}
+
+/// A JSON column: parse, rewrite string values, encode again, so a target
+/// with `"` or `\` stays valid JSON. Text that isn't JSON is left alone.
+fn rewrite_json_text(text: &str, prefixes: &[String], target: &Path) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut value) => {
+            if rewrite_json_strings(&mut value, prefixes, target) {
+                serde_json::to_string(&value).unwrap_or_else(|_| text.to_string())
+            } else {
+                text.to_string()
+            }
+        }
+        Err(_) => text.to_string(),
+    }
+}
+
+/// localStorage values may be JSON or plain text.
+fn rewrite_local_storage_value(text: &str, prefixes: &[String], target: &Path) -> String {
+    if serde_json::from_str::<Value>(text).is_ok() {
+        rewrite_json_text(text, prefixes, target)
+    } else {
+        rewrite_legacy_paths(text, prefixes, target)
+    }
 }
 
 pub fn read_local_storage(src: &Source, target: &Path) -> Result<Vec<(String, String)>, String> {
@@ -213,7 +236,7 @@ pub fn read_local_storage(src: &Source, target: &Path) -> Result<Vec<(String, St
     let prefixes = legacy_prefixes(src);
     Ok(result
         .into_iter()
-        .map(|(key, value)| (key, rewrite_legacy_paths(&value, &prefixes, target)))
+        .map(|(key, value)| (key, rewrite_local_storage_value(&value, &prefixes, target)))
         .collect())
 }
 
@@ -515,23 +538,26 @@ fn rewrite_imported_paths(
     prefixes: &[String],
     target: &Path,
 ) -> Result<(), String> {
-    let spots: [(&str, &str, &str); 4] = [
-        ("sessions", "blocks_json", SESSION_SCOPE),
-        ("sessions", "queued_messages_json", SESSION_SCOPE),
+    // (table, column, is JSON, scope)
+    let spots: [(&str, &str, bool, &str); 4] = [
+        ("sessions", "blocks_json", true, SESSION_SCOPE),
+        ("sessions", "queued_messages_json", true, SESSION_SCOPE),
         (
             "notes",
             "body",
+            false,
             "id IN (SELECT id FROM old.notes)
              AND id NOT IN (SELECT id FROM temp.move_in_existing_notes)",
         ),
         (
             "mono_blocks",
             "block_json",
+            true,
             "(session_id, seq) IN (SELECT session_id, seq FROM old.mono_blocks)
              AND (session_id, seq) NOT IN (SELECT session_id, seq FROM temp.move_in_existing_blocks)",
         ),
     ];
-    for (table, column, scope) in spots {
+    for (table, column, is_json, scope) in spots {
         if !table_exists(old, table)?
             || !column_exists(old, table, column)?
             || !table_exists(tx, table)?
@@ -543,12 +569,37 @@ fn rewrite_imported_paths(
             .map(|p| format!("instr({column}, '{}/') > 0", p.replace('\'', "''")))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let sql = format!(
-            "UPDATE main.{table} SET {column} = {}
-             WHERE ({has_legacy}) AND {scope}",
-            rewrite_sql(column, prefixes, target)
-        );
-        tx.execute(&sql, []).map_err(|e| e.to_string())?;
+        let rows: Vec<(i64, String)> = {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT rowid, {column} FROM main.{table}
+                     WHERE {column} IS NOT NULL AND ({has_legacy}) AND {scope}"
+                ))
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?;
+            mapped
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?
+        };
+        let mut update = tx
+            .prepare(&format!(
+                "UPDATE main.{table} SET {column} = ?1 WHERE rowid = ?2"
+            ))
+            .map_err(|e| e.to_string())?;
+        for (rowid, text) in rows {
+            let next = if is_json {
+                rewrite_json_text(&text, prefixes, target)
+            } else {
+                rewrite_legacy_paths(&text, prefixes, target)
+            };
+            if next != text {
+                update
+                    .execute(rusqlite::params![next, rowid])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
     }
     Ok(())
 }
@@ -1079,13 +1130,26 @@ enum CopyOutcome {
     Skipped,
 }
 
+/// `<name>.movein-part-<uuid>`, or for a long name a short hash of it, so
+/// the side file never passes the 255-byte file name limit.
+fn side_file_name(name: &str) -> String {
+    use sha2::Digest;
+    let id = uuid::Uuid::new_v4();
+    if name.len() <= 150 {
+        return format!("{name}.movein-part-{id}");
+    }
+    let digest = sha2::Sha256::digest(name.as_bytes());
+    let short: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!(".{short}.movein-part-{id}")
+}
+
 /// Copies through a side file and renames it into place, so a copy that was
 /// cut short never looks finished on the next run.
 fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
     let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
     // A name nobody else uses, created exclusively: never an existing file or
     // a link, and never data that belongs to the destination.
-    let part = to.with_file_name(format!("{name}.movein-part-{}", uuid::Uuid::new_v4()));
+    let part = to.with_file_name(side_file_name(name));
     let result = (|| -> std::io::Result<()> {
         let mut input = fs::File::open(from)?;
         let mut output = fs::OpenOptions::new()
@@ -2054,6 +2118,65 @@ mod tests {
             .query_row("SELECT body FROM notes WHERE id = 'n1'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(body, format!("![x]({here}/note-assets/n.png)"));
+    }
+
+    #[test]
+    fn target_with_quote_and_backslash_keeps_json_valid() {
+        let (library, src) = source_tree();
+        let legacy = src.app_support.display().to_string();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        seed_session(&src.app_support.join("monocode.db"), "s1", None).unwrap();
+        old.execute(
+            "UPDATE sessions SET blocks_json = ?1 WHERE id = 's1'",
+            [format!(
+                "[{{\"path\":\"{legacy}/generated-images/a.png\"}}]"
+            )],
+        )
+        .unwrap();
+        drop(old);
+        let target = library.join("odd \"q\" \\b");
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let blocks: String = conn
+            .query_row(
+                "SELECT blocks_json FROM sessions WHERE id = 's1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let parsed: Value = serde_json::from_str(&blocks).expect("valid json");
+        assert_eq!(
+            parsed[0]["path"].as_str().unwrap(),
+            format!("{}/generated-images/a.png", target.display())
+        );
+    }
+
+    #[test]
+    fn local_storage_json_value_stays_valid_with_odd_target() {
+        let prefixes = vec!["/old".to_string()];
+        let target = Path::new("/new \"x\" \\y");
+        let out =
+            rewrite_local_storage_value("{\"bg\":\"/old/backgrounds/x.png\"}", &prefixes, target);
+        let parsed: Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["bg"], "/new \"x\" \\y/backgrounds/x.png");
+        assert_eq!(
+            rewrite_local_storage_value("/old/backgrounds/x.png", &prefixes, target),
+            "/new \"x\" \\y/backgrounds/x.png"
+        );
+    }
+
+    #[test]
+    fn side_file_name_stays_under_255_bytes() {
+        let dir = std::env::temp_dir().join(format!("mi-long-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let name = "a".repeat(250);
+        let from = dir.join("src.bin");
+        fs::write(&from, b"x").unwrap();
+        let to = dir.join(&name);
+        copy_file_atomic(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"x");
+        assert!(side_file_name(&name).len() <= 255);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

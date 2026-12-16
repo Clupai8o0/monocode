@@ -17,6 +17,11 @@
       "timeout": 20000
     },
     {
+      "do": "expect",
+      "in": "[data-move-in-quit-first]",
+      "text": "Quit the old MonoCode"
+    },
+    {
       "do": "snapshot",
       "name": "01-offer"
     },

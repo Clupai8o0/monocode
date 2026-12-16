@@ -11,6 +11,9 @@ import {
   type MoveInSummary,
 } from "../model/moveIn";
 
+const QUIT_FIRST =
+  "Quit the old MonoCode before you bring it over. A copy taken while it is open can miss its last changes.";
+
 const RUNNING_NOTE =
   "The old MonoCode is still open. Quit it first for a consistent copy: it may still be saving settings.";
 
@@ -154,6 +157,11 @@ export function MoveInPanel() {
           </SecondaryButton>
         </div>
       </div>
+      {phase.kind !== "done" ? (
+        <p data-move-in-quit-first className="text-[12px] text-content/70">
+          {QUIT_FIRST}
+        </p>
+      ) : null}
       {status?.oldAppRunning ? (
         <p className="text-[12px] text-amber-400">{RUNNING_NOTE}</p>
       ) : null}
@@ -223,6 +231,11 @@ export function MoveInOffer() {
       fitViewport
     >
       <div data-move-in-offer className="flex flex-col gap-4 p-5 pt-2">
+        {phase.kind !== "done" ? (
+          <p data-move-in-quit-first className="text-[12px] text-content/70">
+            {QUIT_FIRST}
+          </p>
+        ) : null}
         {status?.oldAppRunning && phase.kind !== "done" ? (
           <p className="text-[12px] text-amber-400">{RUNNING_NOTE}</p>
         ) : null}
