@@ -441,14 +441,7 @@ fn import_db_tables(
         && !column_exists(old, "sessions", "has_user_message")?
     {
         // Older builds had no flag; without it the sidebar hides the chats.
-        tx.execute(
-            "UPDATE main.sessions SET has_user_message = 1
-             WHERE has_user_message = 0
-               AND blocks_json LIKE '%\"role\":\"user\"%'
-               AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)",
-            [],
-        )
-        .map_err(|e| e.to_string())?;
+        backfill_user_messages(&tx).map_err(|e| e.to_string())?;
     }
 
     if table_exists(main, "sessions")? && table_exists(old, "sessions")? {
@@ -529,6 +522,29 @@ fn import_db_tables(
 
 const SESSION_SCOPE: &str = "id IN (SELECT id FROM old.sessions)
      AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)";
+
+fn backfill_user_messages(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let mut stmt = tx.prepare(&format!(
+        "SELECT rowid, blocks_json FROM main.sessions
+         WHERE has_user_message = 0 AND {SESSION_SCOPE}"
+    ))?;
+    let mut rows = stmt.query([])?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(1)?;
+        if serde_json::from_str::<Vec<Value>>(&text)
+            .is_ok_and(|blocks| blocks.iter().any(|block| block["role"] == "user"))
+        {
+            ids.push(row.get::<_, i64>(0)?);
+        }
+    }
+    let mut update =
+        tx.prepare("UPDATE main.sessions SET has_user_message = 1 WHERE rowid = ?1")?;
+    for id in ids {
+        update.execute([id])?;
+    }
+    Ok(())
+}
 
 /// Imported images point into the old data dir; aim them at this one so the
 /// old folder can be deleted. Only rows that came from the old database.
@@ -916,7 +932,6 @@ fn import_provider_accounts(
                     }
                 }
             } else if meta.is_dir() {
-                counts.existing += 1;
                 report.skipped.push(Note {
                     item: format!("{provider}/{name}"),
                     reason: "real login folder, not copied; sign in again".into(),
@@ -945,6 +960,7 @@ fn copy_parked(
     if handoffs.is_dir() {
         counts.found += 1;
         let dest = parked_dir.join("handoffs");
+        check_no_symlink_below(target, &dest.join("x"))?;
         if !dry_run {
             fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
         }
@@ -1143,28 +1159,45 @@ fn side_file_name(name: &str) -> String {
     format!(".{short}.movein-part-{id}")
 }
 
-/// Copies through a side file and renames it into place, so a copy that was
-/// cut short never looks finished on the next run.
-fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
+/// Publish only a finished side file, without replacing a concurrent writer's file.
+fn copy_file_atomic(from: &Path, to: &Path, pause_habits: bool) -> Result<CopyOutcome, String> {
     let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
     // A name nobody else uses, created exclusively: never an existing file or
     // a link, and never data that belongs to the destination.
     let part = to.with_file_name(side_file_name(name));
-    let result = (|| -> std::io::Result<()> {
-        let mut input = fs::File::open(from)?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)?;
-        std::io::copy(&mut input, &mut output)?;
+    let mut input = fs::File::open(from).map_err(|e| e.to_string())?;
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .map_err(|e| e.to_string())?;
+    let result = (|| -> std::io::Result<CopyOutcome> {
+        if pause_habits {
+            // A requested run bypasses the scheduler's enabled check.
+            // Unreadable habits are left behind rather than copied live.
+            let Ok(mut habits) =
+                serde_json::from_reader::<_, Vec<Value>>(std::io::BufReader::new(&input))
+            else {
+                return Ok(CopyOutcome::Skipped);
+            };
+            for habit in habits.iter_mut().filter_map(Value::as_object_mut) {
+                habit.insert("enabled".into(), Value::Bool(false));
+                habit.remove("runRequested");
+            }
+            serde_json::to_writer_pretty(&mut output, &habits)?;
+        } else {
+            std::io::copy(&mut input, &mut output)?;
+        }
+        output.set_permissions(input.metadata()?.permissions())?;
         drop(output);
-        fs::set_permissions(&part, fs::metadata(from)?.permissions())?;
-        fs::rename(&part, to)
+        match fs::hard_link(&part, to) {
+            Ok(()) => Ok(CopyOutcome::Imported),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(CopyOutcome::Existing),
+            Err(e) => Err(e),
+        }
     })();
-    if result.is_err() {
-        let _ = fs::remove_file(&part);
-    }
-    result.map_err(|e| e.to_string())
+    let _ = fs::remove_file(&part);
+    result.map_err(|e| format!("{}: {e}", from.display()))
 }
 
 /// Refuses to write below a symlink inside the new data folder, which could
@@ -1196,7 +1229,7 @@ fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome
     if is_credential_name(from.file_name(), false) {
         return Ok(CopyOutcome::Skipped);
     }
-    if to.exists() {
+    if to.symlink_metadata().is_ok() {
         return Ok(CopyOutcome::Existing);
     }
     if dry_run {
@@ -1205,8 +1238,7 @@ fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    copy_file_atomic(from, to)?;
-    Ok(CopyOutcome::Imported)
+    copy_file_atomic(from, to, false)
 }
 
 fn copy_tree(
@@ -1324,7 +1356,7 @@ fn walk_copy(
             *cred += 1;
             continue;
         }
-        if dest.exists() {
+        if dest.symlink_metadata().is_ok() {
             *existing += 1;
             continue;
         }
@@ -1335,8 +1367,14 @@ fn walk_copy(
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        copy_file_atomic(&path, &dest)?;
-        *imported += 1;
+        let pause_habits = root.file_name() == Some(OsStr::new("monos"))
+            && current.parent() == Some(root)
+            && path.file_name() == Some(OsStr::new("habits.json"));
+        match copy_file_atomic(&path, &dest, pause_habits)? {
+            CopyOutcome::Imported => *imported += 1,
+            CopyOutcome::Existing => *existing += 1,
+            CopyOutcome::Skipped => {}
+        }
     }
     Ok(())
 }
@@ -1502,20 +1540,8 @@ fn choose_local_storage_db(webkit: &Path) -> Option<PathBuf> {
     let base = webkit.join("WebsiteData/Default");
     let mut candidates = Vec::new();
     collect_local_storage_dbs(&base, &mut candidates);
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.retain(|db| origin_score(db) >= 2);
-    if candidates.is_empty() {
-        return None;
-    }
-    candidates.sort_by(|left, right| {
-        let left_score = origin_score(left);
-        let right_score = origin_score(right);
-        right_score
-            .cmp(&left_score)
-            .then_with(|| file_size(right).cmp(&file_size(left)))
-    });
+    candidates.retain(|db| has_app_origin(db));
+    candidates.sort_by_key(|db| std::cmp::Reverse(file_size(db)));
     candidates.into_iter().next()
 }
 
@@ -1537,24 +1563,18 @@ fn collect_local_storage_dbs(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn origin_score(db: &Path) -> i32 {
+fn has_app_origin(db: &Path) -> bool {
     let Some(parent) = db.parent() else {
-        return 0;
+        return false;
     };
     let origin = parent.join("../origin");
     let Ok(bytes) = fs::read(origin) else {
-        return 0;
+        return false;
     };
-    let text = String::from_utf8_lossy(&bytes);
-    let has_tauri = text.contains("tauri");
-    let has_localhost = text.contains("localhost");
-    if has_tauri && has_localhost {
-        2
-    } else if has_tauri || has_localhost {
-        1
-    } else {
-        0
-    }
+    // WebKit stores each 8-bit string as a little-endian length, a 1 tag
+    // and the bytes, then a 0 for no port. A top/client pair must match twice.
+    const APP: &[u8] = b"\x05\0\0\0\x01tauri\x09\0\0\0\x01localhost\0";
+    bytes == b"tauri://localhost" || bytes == APP || bytes.strip_prefix(APP) == Some(APP)
 }
 
 fn file_size(path: &Path) -> u64 {
@@ -1820,6 +1840,44 @@ mod tests {
     }
 
     #[test]
+    fn user_flag_checks_only_imported_top_level_blocks() {
+        let (library, src) = source_tree();
+        let conn = Connection::open(src.app_support.join("monocode.db")).unwrap();
+        conn.execute_batch(
+            r#"CREATE TABLE sessions (id TEXT PRIMARY KEY, blocks_json TEXT);
+               INSERT INTO sessions VALUES
+                 ('spaced', '[{"role":"assistant"}, {"role": "user"}]'),
+                 ('nested', '[{"data":{"role":"user"}}]'),
+                 ('broken', '[{"role":"user"}'),
+                 ('existing', '[{"role":"user"}]');"#,
+        )
+        .unwrap();
+        drop(conn);
+        let target = library.join("target");
+        fs::create_dir_all(&target).unwrap();
+        let db = target.join("monocode.db");
+        seed_session(&db, "existing", None).unwrap();
+        let conn = Connection::open(&db).unwrap();
+        conn.execute(
+            r#"UPDATE sessions SET blocks_json = '[{"role":"user"}]' WHERE id = 'existing'"#,
+            [],
+        )
+        .unwrap();
+
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["sessions"].imported, 3);
+        let mut stmt = conn
+            .prepare("SELECT id FROM sessions WHERE has_user_message = 1")
+            .unwrap();
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(ids, ["spaced"]);
+    }
+
+    #[test]
     fn credential_symlinks_are_not_recreated() {
         let (library, src) = source_tree();
         let monos = src.app_support.join("monos");
@@ -1961,6 +2019,61 @@ mod tests {
         fs::write(dest_dir.join("a.png.movein-part-dead"), b"fu").unwrap();
         run(&src, &target, None, false).unwrap();
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"full-contents");
+    }
+
+    #[test]
+    fn atomic_copy_preserves_a_late_destination() {
+        let dir = temp("late-file");
+        let from = dir.join("from");
+        let to = dir.join("to");
+        fs::write(&from, b"import").unwrap();
+        // Simulate another writer winning after the caller's existence check.
+        assert!(!to.exists());
+        fs::write(&to, b"mine").unwrap();
+        assert_eq!(
+            copy_file_atomic(&from, &to, false).unwrap(),
+            CopyOutcome::Existing
+        );
+        assert_eq!(fs::read(&to).unwrap(), b"mine");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn only_new_mono_habits_are_paused() {
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        let habits = r#"[{"id":"a","name":"Morning","instructions":"Say hi",
+                           "schedule":{"scheduleKind":"daily","time":"09:00"},
+                           "enabled":true,"runRequested":true,"nextRunAt":42},
+                         {"id":"b","enabled":false,"runRequested":true},{"id":"c"}]"#;
+        let new = "monos/new/habits.json";
+        let existing = "monos/old/habits.json";
+        let other = "checkpoints/new/habits.json";
+        for file in [new, existing, other] {
+            let path = src.app_support.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, habits).unwrap();
+        }
+        fs::create_dir_all(target.join("monos/old")).unwrap();
+        fs::write(target.join(existing), habits).unwrap();
+
+        run(&src, &target, None, false).unwrap();
+        let copied: Value = serde_json::from_slice(&fs::read(target.join(new)).unwrap()).unwrap();
+        assert_eq!(
+            copied,
+            serde_json::json!([
+                {"id":"a","name":"Morning","instructions":"Say hi",
+                 "schedule":{"scheduleKind":"daily","time":"09:00"},
+                 "enabled":false,"nextRunAt":42},
+                {"id":"b","enabled":false},{"id":"c","enabled":false}
+            ])
+        );
+        assert_eq!(
+            fs::read_to_string(src.app_support.join(new)).unwrap(),
+            habits
+        );
+        assert_eq!(fs::read_to_string(target.join(existing)).unwrap(), habits);
+        assert_eq!(fs::read_to_string(target.join(other)).unwrap(), habits);
     }
 
     #[test]
@@ -2173,7 +2286,7 @@ mod tests {
         let from = dir.join("src.bin");
         fs::write(&from, b"x").unwrap();
         let to = dir.join(&name);
-        copy_file_atomic(&from, &to).unwrap();
+        copy_file_atomic(&from, &to, false).unwrap();
         assert_eq!(fs::read(&to).unwrap(), b"x");
         assert!(side_file_name(&name).len() <= 255);
         let _ = fs::remove_dir_all(&dir);
@@ -2206,6 +2319,22 @@ mod tests {
         std::os::unix::fs::symlink(&outside, target.join("monos")).unwrap();
         assert!(run(&src, &target, None, false).is_err());
         assert!(!outside.join("m1").exists());
+    }
+
+    #[test]
+    fn symlinked_handoffs_directory_is_rejected() {
+        let (library, src) = source_tree();
+        let from = src.app_support.join("handoffs");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("note.md"), b"handoff").unwrap();
+        let outside = library.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let target = library.join("target");
+        let parked = target.join("imported-parked");
+        fs::create_dir_all(&parked).unwrap();
+        std::os::unix::fs::symlink(&outside, parked.join("handoffs")).unwrap();
+        assert!(run(&src, &target, None, false).is_err());
+        assert!(!outside.join("note.md").exists());
     }
 
     #[test]
@@ -2273,6 +2402,21 @@ mod tests {
     }
 
     #[test]
+    fn real_login_folder_is_only_skipped() {
+        let (library, src) = source_tree();
+        let account = "provider-accounts/codex/real";
+        fs::create_dir_all(src.app_support.join(account)).unwrap();
+        let target = library.join("target");
+        for dry_run in [true, false] {
+            let report = run(&src, &target, None, dry_run).unwrap();
+            let counts = &report.counts["accounts"];
+            assert_eq!((counts.found, counts.imported, counts.existing), (1, 0, 0));
+            assert!(report_skipped_item(&report, "codex/real"));
+            assert!(!target.join(account).exists());
+        }
+    }
+
+    #[test]
     fn credential_files_skipped() {
         let (_library, src) = source_tree();
         let folder = src.app_support.join("monos/proj");
@@ -2326,6 +2470,36 @@ mod tests {
         let rows = read_local_storage(&src, Path::new("/tmp/x")).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "large");
+    }
+
+    #[test]
+    fn local_storage_requires_exact_app_origin() {
+        let (_library, src) = source_tree();
+        let dir = src.webkit.join("WebsiteData/Default/a/b");
+        let db = dir.join("LocalStorage/localstorage.sqlite3");
+        write_local_storage_db(&db, "key", "value").unwrap();
+        let origin = dir.join("origin");
+        let fixture = include_bytes!(concat!(
+            "../../tests/fixtures/move-in/Library/WebKit/com.monocode.desktop/",
+            "WebsiteData/Default/salt1/salt1/origin"
+        ));
+        let record = b"\x05\0\0\0\x01tauri\x09\0\0\0\x01localhost\0";
+        for bytes in [b"tauri://localhost".as_slice(), record, fixture] {
+            fs::write(&origin, bytes).unwrap();
+            assert_eq!(choose_local_storage_db(&src.webkit).as_ref(), Some(&db));
+        }
+        let foreign = b"\x05\0\0\0\x01tauri\x0e\0\0\0\x01localhost.evil\0";
+        for bytes in [
+            b"http://localhost:1420".as_slice(),
+            b"tauri://localhost.evil",
+            b"xtauri://localhostx",
+            b"https://localhost/tauri",
+            foreign,
+            &[record.as_slice(), foreign].concat(),
+        ] {
+            fs::write(&origin, bytes).unwrap();
+            assert_eq!(choose_local_storage_db(&src.webkit), None, "{bytes:?}");
+        }
     }
 
     fn write_local_storage_db(path: &Path, key: &str, value: &str) -> Result<(), String> {
