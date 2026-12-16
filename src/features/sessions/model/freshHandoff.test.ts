@@ -334,6 +334,17 @@ describe("queued follow-ups move with the handoff", () => {
     ).toEqual(["g"]);
   });
 
+  it("leaves plan and orchestrate requests in the old chat", () => {
+    const session = make({
+      queuedMessages: [
+        row("p", "plan the auth fix", { intent: "plan" }),
+        row("o", "split this up", { intent: "orchestrate" }),
+        row("n", "then add tests"),
+      ],
+    });
+    expect(carriedFollowUps(session).map((r) => r.id)).toEqual(["n"]);
+  });
+
   it("clears the queue when everything moved, and keeps it without a snapshot", () => {
     const before = make({ queuedMessages: [row("a", "go on")] });
     expect(

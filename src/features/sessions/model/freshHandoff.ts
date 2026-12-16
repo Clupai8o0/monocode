@@ -31,8 +31,7 @@ export function handoffContextMark(): number {
 }
 
 export type HandoffOffer =
-  | { reason: "limit" }
-  | { reason: "long"; contextUsed: number };
+  { reason: "limit" } | { reason: "long"; contextUsed: number };
 
 /**
  * Should this chat offer "Hand off" now? Null when not.
@@ -141,14 +140,16 @@ export function buildFreshHandoffBrief(input: {
  * Follow-ups still queued in the old chat that move into the fresh session's
  * brief. Left behind they would never send (the chat is at its limit) or
  * would run twice. Nothing moves while the user has the queue paused. These
- * stay in the old chat: Mono notifications, a row being sent or edited, and
- * rows with attachments (a brief is text only).
+ * stay in the old chat: Mono notifications, a row being sent or edited, rows
+ * with attachments (a brief is text only), and plan or orchestrate requests
+ * (the brief would run them as plain instructions, skipping their approval).
  */
 export function carriedFollowUps(session: Session): QueuedMessage[] {
   if (session.queueStatus === "paused") return [];
   return (session.queuedMessages ?? []).filter(
     (row) =>
       !row.monoSessionCompletion &&
+      (row.intent ?? "default") === "default" &&
       row.id !== session.sendingQueuedMessageId &&
       row.id !== session.editingQueuedMessageId &&
       row.attachments.length === 0 &&

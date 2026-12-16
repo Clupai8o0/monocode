@@ -11161,8 +11161,22 @@ function Workspace({
               ? markHandedOff(session, link, carried)
               : session,
           );
+        const live =
+          sessionsRef.current.find((session) => session.id === sessionId)
+            ?.queuedMessages ?? [];
+        const unchanged = carried.filter((row) =>
+          live.some((m) => m.id === row.id && m.text === row.text),
+        );
         sessionsRef.current = mark(sessionsRef.current);
         setSessions(mark);
+        // A running harness owns the real queue; the session only mirrors it.
+        // Drop the carried rows there too, or a later drain sends them twice.
+        const runtime = queueRuntime(sessionId);
+        if (runtime) {
+          for (const row of unchanged) {
+            onDeleteQueuedMessage(sessionId, row.id);
+          }
+        }
       } catch (error) {
         report(error, "slot6.handoff");
         enqueueHarnessEvent(sessionId, {
@@ -11175,7 +11189,12 @@ function Workspace({
         setHandoffPreparingId((id) => (id === sessionId ? null : id));
       }
     },
-    [freshHandoffAccount, freshHandoffElsewhere],
+    [
+      freshHandoffAccount,
+      freshHandoffElsewhere,
+      queueRuntime,
+      onDeleteQueuedMessage,
+    ],
   );
   // Slot 11b: with the setting on, a limited chat with nowhere else on its
   // own harness moves to another harness once, without the click.
