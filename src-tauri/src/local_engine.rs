@@ -242,12 +242,23 @@ fn app_paths(app: &AppHandle) -> Result<EnginePaths, String> {
 }
 
 fn run_lifecycle(app: &AppHandle, force_restart: bool, trigger: &str) -> LocalEngineStatus {
+    run_lifecycle_if(app, force_restart, trigger, || true)
+}
+
+/// `run_lifecycle`, but only when `still_needed` holds once the lifecycle
+/// lock is held, so a restart someone else just finished is not redone.
+fn run_lifecycle_if(
+    app: &AppHandle,
+    force_restart: bool,
+    trigger: &str,
+    still_needed: impl FnOnce() -> bool,
+) -> LocalEngineStatus {
     let host = app.state::<LocalEngineHost>();
     if host.disabled || host.shutting_down.load(Ordering::SeqCst) {
         return host.current_status();
     }
     let _guard = host.lock_lifecycle();
-    if host.shutting_down.load(Ordering::SeqCst) {
+    if host.shutting_down.load(Ordering::SeqCst) || !still_needed() {
         return host.current_status();
     }
     if force_restart || host.current_status().state != EngineState::Starting {
@@ -347,11 +358,34 @@ fn run_watchdog(app: AppHandle) {
             WatchAction::Idle | WatchAction::Wait => {}
             WatchAction::Restart => {
                 if status.state == EngineState::Running {
-                    let pid = running.map(|record| record.pid).unwrap_or(0);
+                    let pid = running.as_ref().map(|record| record.pid).unwrap_or(0);
                     eprintln!("[local-engine] engine process is gone (pid={pid}); restarting");
                     emit_engine_died(&app, pid);
                 }
-                let next = run_lifecycle(&app, true, "engine died");
+                let observed = status.state;
+                let seen_pid = running.as_ref().map(|record| record.pid);
+                let recheck = app.clone();
+                let next = run_lifecycle_if(&app, true, "engine died", move || {
+                    // Under the lock: skip when a manual restart got there first.
+                    let host = recheck.state::<LocalEngineHost>();
+                    let now = host.current_status().state;
+                    if now != observed {
+                        return false;
+                    }
+                    if observed != EngineState::Running {
+                        return true;
+                    }
+                    let current = app_paths(&recheck).ok().and_then(|paths| {
+                        read_json::<HostRunning>(&running_path(&paths.data_dir))
+                    });
+                    match current {
+                        None => true,
+                        Some(record) => {
+                            Some(record.pid) == seen_pid
+                                && (record.pid == 0 || !SystemEngineOps.is_pid_alive(record.pid))
+                        }
+                    }
+                });
                 if next.state == EngineState::Running {
                     backoff = WatchBackoff::default();
                 } else if next.state == EngineState::Failed {

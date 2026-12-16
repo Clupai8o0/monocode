@@ -73,7 +73,9 @@ export async function runCliStep(step, context) {
   const until = Number(step.until) > 0 ? Date.now() + Number(step.until) : 0;
   const started = Date.now();
   for (;;) {
-    const result = runCliOnce(step, context);
+    // Each try only gets the time left before the deadline.
+    const left = until ? Math.max(1, until - Date.now()) : undefined;
+    const result = runCliOnce(step, context, left);
     if (result.ok || !until || Date.now() >= until) {
       if (until && step.name) result.marks = { [step.name]: Date.now() - started };
       return result;
@@ -82,7 +84,7 @@ export async function runCliStep(step, context) {
   }
 }
 
-function runCliOnce(step, { executable, appData }) {
+function runCliOnce(step, { executable, appData }, left) {
   if (!executable || !appData) {
     return { ok: false, error: "cli step needs the smoke binary and app data folder" };
   }
@@ -90,7 +92,7 @@ function runCliOnce(step, { executable, appData }) {
   const started = Date.now();
   const done = spawnSync(executable, step.args, {
     encoding: "utf8",
-    timeout: step.timeout ?? 60_000,
+    timeout: Math.min(step.timeout ?? 60_000, left ?? Infinity),
     env: {
       ...process.env,
       PATH: [fakeAgents, process.env.PATH].filter(Boolean).join(delimiter),

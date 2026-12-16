@@ -207,3 +207,13 @@ test("killEngine kills the pid in the smoke app's running.json", async () => {
   assert.equal(killEngineStep({ appData: dir }).ok, false);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("a cli step with `until` stops a hung try at the deadline", async () => {
+  const started = Date.now();
+  const result = await runCliStep(
+    { args: ["-c", "sleep 5; echo ready"], until: 300, name: "slow" },
+    { executable: "/bin/sh", appData: tmpdir() },
+  );
+  assert.equal(result.ok, false);
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+});
