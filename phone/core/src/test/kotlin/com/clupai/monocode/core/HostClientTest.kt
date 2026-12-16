@@ -50,7 +50,10 @@ class HostClientTest
         val body = parseObject(describe.body.readUtf8())
         assertEquals(JsonPrimitive(1), body["version"])
         assertEquals(JsonPrimitive("environment.describe"), body["method"])
-        assertEquals(json("{}"), body["params"])
+        assertEquals(
+            json("""{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity"]}"""),
+            body["params"],
+        )
 
         val projects = parseObject(server.takeRequest().body.readUtf8())
         assertEquals(json("""{"version":1,"environmentId":"env-1","method":"projects.list","params":{}}"""), projects)
@@ -177,6 +180,90 @@ class HostClientTest
         assertNotEquals(HostClient.newCommandId(), HostClient.newCommandId())
         UUID.fromString(HostClient.newCommandId())
         assertTrue(HostClient.defaultHttp().readTimeoutMillis >= SESSION_WATCH_MAX_MS + 15_000)
+    }
+
+    @Test fun modelsListDecodesTheLiveCatalogAndOmitsNullProject() = runBlocking {
+        enqueue(DESCRIPTOR)
+        enqueue(MODEL_CATALOG)
+        val catalog = client.models()
+        val codex = catalog.models.getValue("codex").single()
+        assertEquals("codex:fake-codex", codex.id)
+        assertEquals("codex", codex.harness)
+        assertEquals("Fake Codex", codex.name)
+        assertEquals("fake-codex", codex.nativeId)
+        assertEquals(ModelSetting(
+            "reasoningEffort", "Reasoning", "select", "medium",
+            listOf(SettingChoice("low", "Low"), SettingChoice("medium", "Medium"), SettingChoice("high", "High")),
+        ), codex.settings.single())
+        val claudeEffort = catalog.models.getValue("claude").single().settings.single()
+        assertEquals("effort", claudeEffort.id)
+        assertEquals("high", claudeEffort.value)
+        assertEquals(listOf("low", "medium", "high", "xhigh", "max"), claudeEffort.options.map { it.value })
+        assertEquals(HostModel("grok:grok-4.7", "grok", "Grok 4.7", contextWindow = 200_000), catalog.models.getValue("grok").single())
+        assertEquals("cursor-agent not found", catalog.errors["cursor"])
+        server.takeRequest()
+        assertEquals(
+            json("""{"version":1,"environmentId":"env-1","method":"models.list","params":{}}"""),
+            parseObject(server.takeRequest().body.readUtf8()),
+        )
+
+        enqueue(MODEL_CATALOG)
+        assertEquals(catalog, client.models("p1"))
+        assertEquals(
+            json("""{"version":1,"environmentId":"env-1","method":"models.list","params":{"projectId":"p1"}}"""),
+            parseObject(server.takeRequest().body.readUtf8()),
+        )
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun modelsListDecodesToggleSettingsAndWrapsInvalidCatalogs() = runBlocking {
+        enqueue(DESCRIPTOR)
+        enqueue("""{"models":{"codex":[{"id":"codex:fast","harness":"codex","settings":[{"id":"fast","label":"Fast","kind":"toggle","value":"false","options":[{"value":"true","label":"On"},{"value":"false","label":"Off"}]}]}]}}""")
+        assertEquals(ModelSetting(
+            "fast", "Fast", "toggle", "false", listOf(SettingChoice("true", "On"), SettingChoice("false", "Off")),
+        ), client.models().models.getValue("codex").single().settings.single())
+        enqueue("""{"models":[]}""")
+        assertThrowsSuspend<HostError.Network> { client.models() }
+        Unit
+    }
+
+    @Test fun createDispatchesTheExactPickAndDecodesTheLiveReceipt() = runBlocking {
+        enqueue(DESCRIPTOR)
+        enqueue("""{"commandId":"c-test-1","sessionId":"72200d18-413d-488e-b3b5-1eca6bfa8d75","revision":1}""")
+        val pick = NewSessionPick(
+            harness = "codex",
+            model = "codex:fake-codex",
+            modelSettings = mapOf("reasoningEffort" to "low", "fast" to "false"),
+            runtimeMode = "auto-accept-edits",
+        )
+        val receipt = client.create("p", pick, "c-test-1")
+        assertEquals(CommandReceipt("c-test-1", "72200d18-413d-488e-b3b5-1eca6bfa8d75", 1), receipt)
+        server.takeRequest()
+        val create = parseObject(server.takeRequest().body.readUtf8())
+        assertEquals(
+            json("""{"version":1,"environmentId":"env-1","method":"commands.dispatch","params":{"type":"create","commandId":"c-test-1","projectId":"p","harness":"codex","model":"codex:fake-codex","modelSettings":{"reasoningEffort":"low","fast":"false"},"runtimeMode":"auto-accept-edits"}}"""),
+            create,
+        )
+    }
+
+    @Test fun createIncludesEmptySettingsAndGeneratesACommandId() = runBlocking {
+        enqueue(DESCRIPTOR)
+        enqueue("""{"commandId":"receipt","sessionId":"s","revision":1}""")
+        client.create("p", NewSessionPick("grok", "grok:grok-4.7"))
+        server.takeRequest()
+        val params = parseObject(server.takeRequest().body.readUtf8()).params()
+        UUID.fromString((params.getValue("commandId") as JsonPrimitive).content)
+        assertEquals(json("{}"), params["modelSettings"])
+        assertEquals(JsonPrimitive("supervised"), params["runtimeMode"])
+    }
+
+    @Test fun describeAdvertisesEveryPhoneHarnessWithoutAnEnvironmentId() = runBlocking {
+        enqueue(DESCRIPTOR)
+        assertEquals("env-1", client.describe().environmentId)
+        assertEquals(
+            json("""{"version":1,"method":"environment.describe","params":{"supportedProviders":["claude","codex","cursor","grok","opencode","antigravity"]}}"""),
+            parseObject(server.takeRequest().body.readUtf8()),
+        )
     }
 }
 

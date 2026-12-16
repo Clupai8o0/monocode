@@ -7,7 +7,7 @@ import kotlinx.serialization.encodeToString
 
 /**
  * Last-known host data as JSON files under [dir], so screens draw before the network answers.
- * Files: `projects.json`, `sessions-<projectId>.json`, `session-<sessionId>.json` (ids are sanitised to
+ * Files: `projects.json`, `catalog.json`, `last-pick.json`, `sessions-<projectId>.json`, `session-<sessionId>.json` (ids are sanitised to
  * `[A-Za-z0-9_-]`). Writes go to a temp file then rename, so a crash never leaves half a file.
  * Reads return null on a missing or unreadable file (and delete an unreadable one). Thread-safe.
  * [clear] removes everything (used on unpair).
@@ -50,16 +50,31 @@ class DiskCache(private val dir: File)
         write("session-${sanitize(value.meta.id)}.json", HostJson.encodeToString(value))
     }
 
-    @Synchronized
     /** The last `models.list` answer, shown while a fresh one loads. */
-    fun catalog(): ModelCatalog? = TODO()
+    @Synchronized
+    fun catalog(): ModelCatalog?
+    {
+        return read("catalog.json")
+    }
 
-    fun putCatalog(value: ModelCatalog): Unit = TODO()
+    @Synchronized
+    fun putCatalog(value: ModelCatalog): Unit
+    {
+        write("catalog.json", HostJson.encodeToString(value))
+    }
 
     /** The last pick a session was started with, so the sheet opens on it. */
-    fun lastPick(): NewSessionPick? = TODO()
+    @Synchronized
+    fun lastPick(): NewSessionPick?
+    {
+        return read("last-pick.json")
+    }
 
-    fun putLastPick(value: NewSessionPick): Unit = TODO()
+    @Synchronized
+    fun putLastPick(value: NewSessionPick): Unit
+    {
+        write("last-pick.json", HostJson.encodeToString(value))
+    }
 
     fun clear(): Unit
     {

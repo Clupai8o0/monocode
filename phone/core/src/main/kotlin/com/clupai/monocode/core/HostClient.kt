@@ -139,13 +139,35 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
      * `models.list {projectId?}`: each offered harness's models (and per-harness errors). On a real host this probes the
      * CLIs, so it can take seconds; callers show a cached catalog meanwhile.
      */
-    suspend fun models(projectId: String? = null): ModelCatalog = TODO()
+    suspend fun models(projectId: String? = null): ModelCatalog
+    {
+        return decoding {
+            HostJson.decodeFromJsonElement(rpc("models.list", buildJsonObject {
+                if (projectId != null) {
+                    put("projectId", projectId)
+                }
+            }))
+        }
+    }
 
     /**
      * `{type:"create", commandId, projectId, harness, model, modelSettings, runtimeMode}` from [pick]. The receipt's
      * sessionId is the new session. A retry with the same [commandId] is answered once.
      */
-    suspend fun create(projectId: String, pick: NewSessionPick, commandId: String = newCommandId()): CommandReceipt = TODO()
+    suspend fun create(projectId: String, pick: NewSessionPick, commandId: String = newCommandId()): CommandReceipt
+    {
+        return dispatch(buildJsonObject {
+            put("type", "create")
+            put("commandId", commandId)
+            put("projectId", projectId)
+            put("harness", pick.harness)
+            put("model", pick.model)
+            put("modelSettings", buildJsonObject {
+                pick.modelSettings.forEach { (key, value) -> put(key, value) }
+            })
+            put("runtimeMode", pick.runtimeMode)
+        })
+    }
 
     /** `{type:"send", commandId, sessionId, text}` */
     suspend fun send(sessionId: String, text: String, commandId: String = newCommandId()): CommandReceipt
@@ -244,7 +266,11 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
 
     private suspend fun describeHost(): HostDescriptor
     {
-        val descriptor = HostJson.decodeFromJsonElement<HostDescriptor>(request("environment.describe", buildJsonObject {}, null))
+        val descriptor = HostJson.decodeFromJsonElement<HostDescriptor>(request(
+            "environment.describe",
+            buildJsonObject { put("supportedProviders", HostJson.encodeToJsonElement(PHONE_HARNESSES)) },
+            null,
+        ))
         environmentId = descriptor.environmentId
         return descriptor
     }

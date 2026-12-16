@@ -8,6 +8,27 @@ import kotlinx.serialization.json.put
 
 internal const val DESCRIPTOR = """{"protocolVersion":1,"environmentId":"env-1","name":"Mac.local","platform":"darwin","boot":{"bootId":"boot-1","startedAt":123},"providers":["codex","claude"],"capabilities":["sessions"]}"""
 
+internal const val MODEL_CATALOG = """{
+    "models": {
+        "codex": [{
+            "id": "codex:fake-codex", "harness": "codex", "name": "Fake Codex", "nativeId": "fake-codex",
+            "settings": [{
+                "id": "reasoningEffort", "label": "Reasoning", "kind": "select", "value": "medium",
+                "options": [{"value":"low","label":"Low"},{"value":"medium","label":"Medium"},{"value":"high","label":"High"}]
+            }]
+        }],
+        "claude": [{
+            "id": "claude:fake-claude", "harness": "claude", "name": "fake-claude",
+            "settings": [{
+                "id": "effort", "label": "Reasoning", "kind": "select", "value": "high",
+                "options": [{"value":"low","label":"Low"},{"value":"medium","label":"Medium"},{"value":"high","label":"High"},{"value":"xhigh","label":"Extra High"},{"value":"max","label":"Max"}]
+            }]
+        }],
+        "grok": [{"id":"grok:grok-4.7","harness":"grok","name":"Grok 4.7","settings":[],"contextWindow":200000}]
+    },
+    "errors": {"cursor":"cursor-agent not found"}
+}"""
+
 internal fun snapshot(revision: Long = 1, text: String = "hello"): String
 {
     return """{"kind":"snapshot","value":{"projectId":"p","revision":$revision,"runId":"run-1","status":"running","updatedAt":123,"session":{"id":"s","title":"Chat","harness":"claude","model":"opus","busy":true,"context":{"used":170},"blocks":[{"id":"a","role":"user","text":${JsonPrimitive(text)}}]}}}"""
