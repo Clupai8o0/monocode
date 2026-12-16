@@ -36,8 +36,8 @@ pub fn move_in_status(app: AppHandle) -> Result<MoveInStatus, String> {
 }
 
 #[tauri::command(async)]
-pub fn move_in_read_local_storage() -> Result<Vec<(String, String)>, String> {
-    move_in::read_local_storage(&source()?)
+pub fn move_in_read_local_storage(app: AppHandle) -> Result<Vec<(String, String)>, String> {
+    move_in::read_local_storage(&source()?, &target_dir(&app)?)
 }
 
 #[tauri::command(async)]

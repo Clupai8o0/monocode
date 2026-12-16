@@ -151,15 +151,70 @@ pub fn old_app_running() -> bool {
     }
 }
 
-pub fn read_local_storage(src: &Source) -> Result<Vec<(String, String)>, String> {
+/// Old data-dir prefixes that imported paths may start with: the source folder
+/// itself, and the usual place under `~/Library` (a dry run reads a copy).
+fn legacy_prefixes(src: &Source) -> Vec<String> {
+    let mut out = vec![src.app_support.display().to_string()];
+    if let Some(home) = crate::dirs_home() {
+        let usual = PathBuf::from(home)
+            .join("Library/Application Support")
+            .join(APP_SUPPORT_BUNDLE)
+            .display()
+            .to_string();
+        if !out.contains(&usual) {
+            out.push(usual);
+        }
+    }
+    out
+}
+
+fn rewrite_legacy_paths(text: &str, prefixes: &[String], target: &Path) -> String {
+    let here = target.display().to_string();
+    let mut out = text.to_string();
+    for prefix in prefixes {
+        if *prefix == here {
+            continue;
+        }
+        for folder in DATA_FOLDERS {
+            out = out.replace(&format!("{prefix}/{folder}/"), &format!("{here}/{folder}/"));
+        }
+    }
+    out
+}
+
+/// SQL that does the same as `rewrite_legacy_paths` on a column.
+fn rewrite_sql(column: &str, prefixes: &[String], target: &Path) -> String {
+    let quote = |text: &str| text.replace('\'', "''");
+    let here = target.display().to_string();
+    let mut expr = column.to_string();
+    for prefix in prefixes {
+        if *prefix == here {
+            continue;
+        }
+        for folder in DATA_FOLDERS {
+            expr = format!(
+                "replace({expr}, '{}/{folder}/', '{}/{folder}/')",
+                quote(prefix),
+                quote(&here)
+            );
+        }
+    }
+    expr
+}
+
+pub fn read_local_storage(src: &Source, target: &Path) -> Result<Vec<(String, String)>, String> {
     let Some(db_path) = choose_local_storage_db(&src.webkit) else {
         return Ok(Vec::new());
     };
     let temp = temp_dir("move-in-localstorage")?;
-    let copy = copy_sqlite_bundle(&db_path, &temp.join("localstorage.sqlite3"))?;
+    let copy = snapshot_sqlite(&db_path, &temp.join("localstorage.sqlite3"))?;
     let result = read_item_table(&copy)?;
     let _ = fs::remove_dir_all(&temp);
-    Ok(result)
+    let prefixes = legacy_prefixes(src);
+    Ok(result
+        .into_iter()
+        .map(|(key, value)| (key, rewrite_legacy_paths(&value, &prefixes, target)))
+        .collect())
 }
 
 pub fn run(
@@ -219,7 +274,7 @@ fn import_database(
     }
 
     let temp = temp_dir("move-in-db")?;
-    let old_copy = copy_sqlite_bundle(&old_db, &temp.join("monocode.db"))?;
+    let old_copy = snapshot_sqlite(&old_db, &temp.join("monocode.db"))?;
     let old_conn = Connection::open(&old_copy).map_err(|e| e.to_string())?;
 
     let target_db = target.join("monocode.db");
@@ -235,13 +290,13 @@ fn import_database(
         main_conn
             .execute_batch("PRAGMA foreign_keys = OFF;")
             .map_err(|e| e.to_string())?;
-        import_db_tables(&old_conn, &mut main_conn, dry_run, report)?;
+        import_db_tables(&old_conn, &mut main_conn, dry_run, report, src, target)?;
         main_conn
             .execute_batch("PRAGMA foreign_keys = ON;")
             .map_err(|e| e.to_string())?;
     } else if target_ready {
         let mut main_conn = Connection::open(&target_db).map_err(|e| e.to_string())?;
-        import_db_tables(&old_conn, &mut main_conn, dry_run, report)?;
+        import_db_tables(&old_conn, &mut main_conn, dry_run, report, src, target)?;
     } else {
         import_db_tables_dry_no_target(&old_conn, report)?;
     }
@@ -256,6 +311,8 @@ fn import_db_tables(
     main: &mut Connection,
     dry_run: bool,
     report: &mut MoveInReport,
+    src: &Source,
+    target: &Path,
 ) -> Result<(), String> {
     attach_old_db(main, old)?;
 
@@ -308,6 +365,14 @@ fn import_db_tables(
         .map_err(|e| e.to_string())?;
     }
 
+    if table_exists(main, "automation_runs")? {
+        main.execute_batch(
+            "DROP TABLE IF EXISTS temp.move_in_existing_runs;
+             CREATE TEMP TABLE move_in_existing_runs AS SELECT id FROM main.automation_runs;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
     let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
 
     for (table, kind) in DB_IMPORT_TABLES {
@@ -348,7 +413,7 @@ fn import_db_tables(
         .map_err(|e| e.to_string())?;
     }
 
-    if table_exists(main, "sessions")? {
+    if table_exists(main, "sessions")? && table_exists(old, "sessions")? {
         tx.execute(
             "UPDATE main.sessions SET queue_status = 'paused'
              WHERE queue_status = 'active'
@@ -390,9 +455,80 @@ fn import_db_tables(
         }
     }
 
+    // Runs that were waiting or running would launch when the app starts
+    // (automation_runs_recover); an import must never start work.
+    if table_exists(old, "automation_runs")? && table_exists(main, "automation_runs")? {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        tx.execute(
+            "UPDATE main.automation_runs SET run_json = json_set(run_json,
+               '$.status', 'cancelled',
+               '$.completedAt', ?1,
+               '$.error', 'Not run: brought over from the old MonoCode.')
+             WHERE id IN (SELECT id FROM old.automation_runs)
+               AND id NOT IN (SELECT id FROM temp.move_in_existing_runs)
+               AND json_valid(run_json)
+               AND json_extract(run_json, '$.status') IN ('pending', 'running')",
+            [now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    rewrite_imported_paths(old, &tx, &legacy_prefixes(src), target)?;
+
     tx.commit().map_err(|e| e.to_string())?;
-    let _ = main.execute_batch("DROP TABLE IF EXISTS temp.move_in_existing_sessions;");
+    let _ = main.execute_batch(
+        "DROP TABLE IF EXISTS temp.move_in_existing_sessions;
+         DROP TABLE IF EXISTS temp.move_in_existing_runs;",
+    );
     detach_old_db(main)?;
+    Ok(())
+}
+
+/// Imported images point into the old data dir; aim them at this one so the
+/// old folder can be deleted. Only rows that came from the old database.
+fn rewrite_imported_paths(
+    old: &Connection,
+    tx: &rusqlite::Transaction<'_>,
+    prefixes: &[String],
+    target: &Path,
+) -> Result<(), String> {
+    let spots: [(&str, &str, &str); 4] = [
+        (
+            "sessions",
+            "blocks_json",
+            "id IN (SELECT id FROM old.sessions)",
+        ),
+        (
+            "sessions",
+            "queued_messages_json",
+            "id IN (SELECT id FROM old.sessions)",
+        ),
+        ("notes", "body", "id IN (SELECT id FROM old.notes)"),
+        (
+            "mono_blocks",
+            "block_json",
+            "(session_id, seq) IN (SELECT session_id, seq FROM old.mono_blocks)",
+        ),
+    ];
+    for (table, column, scope) in spots {
+        if !table_exists(old, table)? || !column_exists(old, table, column)? {
+            continue;
+        }
+        let has_legacy = prefixes
+            .iter()
+            .map(|p| format!("instr({column}, '{}/') > 0", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let sql = format!(
+            "UPDATE main.{table} SET {column} = {}
+             WHERE ({has_legacy}) AND {scope}",
+            rewrite_sql(column, prefixes, target)
+        );
+        tx.execute(&sql, []).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -467,29 +603,60 @@ fn copy_table_rows(
 
     // INSERT OR IGNORE also drops rows that break NOT NULL, so fill gaps the
     // old build left empty with the column default (or an empty value).
-    let (col_list, select_list) = select_with_fallbacks(main, table, &cols)?;
+    let (col_list, select_list) = select_with_fallbacks(main, table, &cols, false)?;
     let sql = format!(
         "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {select_list} FROM old.{table}"
     );
     let writer = tx.ok_or("Missing transaction")?;
     let mut imported = writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
-    // A new note whose slug is taken here gets a suffixed slug instead of
-    // being dropped as if it were already here.
+    // A new note whose slug is taken here gets a suffixed slug (kept unique)
+    // instead of being dropped as if it were already here.
     if table == "notes" && cols.iter().any(|c| c == "slug") && cols.iter().any(|c| c == "id") {
-        let renamed = select_list.replace(
-            "COALESCE(slug, ''",
-            "COALESCE(slug || '-' || substr(id, 1, 8), ''",
-        );
-        let renamed = if renamed == select_list {
-            select_list.replace("slug", "slug || '-' || substr(id, 1, 8)")
-        } else {
-            renamed
-        };
-        let sql = format!(
-            "INSERT OR IGNORE INTO main.notes ({col_list}) SELECT {renamed} FROM old.notes
-             WHERE id NOT IN (SELECT id FROM main.notes)"
-        );
-        imported += writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
+        let (list, with_param) = select_with_fallbacks(main, table, &cols, true)?;
+        let mut stmt = writer
+            .prepare(
+                "SELECT id, COALESCE(slug, '') FROM old.notes
+                 WHERE id NOT IN (SELECT id FROM main.notes)",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(|row| row.ok())
+            .collect();
+        drop(stmt);
+        for (id, slug) in rows {
+            let tag: String = id.chars().take(8).collect();
+            let base = if slug.is_empty() {
+                tag
+            } else {
+                format!("{slug}-{tag}")
+            };
+            let mut candidate = base.clone();
+            let mut n = 1;
+            loop {
+                let taken: bool = writer
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM main.notes WHERE slug = ?1)",
+                        [&candidate],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if !taken {
+                    break;
+                }
+                n += 1;
+                candidate = format!("{base}-{n}");
+            }
+            let sql = format!(
+                "INSERT OR IGNORE INTO main.notes ({col_list_p}) SELECT {with_param} FROM old.notes
+                 WHERE id = ?2",
+                col_list_p = list
+            );
+            imported += writer
+                .execute(&sql, rusqlite::params![candidate, id])
+                .map_err(|e| e.to_string())? as u64;
+        }
     }
     Ok(KindCount {
         found,
@@ -502,6 +669,7 @@ fn select_with_fallbacks(
     main: &Connection,
     table: &str,
     cols: &[String],
+    slug_param: bool,
 ) -> Result<(String, String), String> {
     let mut stmt = main
         .prepare(&format!(
@@ -526,6 +694,7 @@ fn select_with_fallbacks(
     let mut parts = cols
         .iter()
         .map(|col| match info.iter().find(|(n, ..)| n == col) {
+            _ if slug_param && col == "slug" => "?1".to_string(),
             Some((_, 1, dflt, ty)) => format!("COALESCE({col}, {})", fallback_for(dflt, ty)),
             _ => col.clone(),
         })
@@ -604,6 +773,7 @@ fn copy_data_folders(
             continue;
         }
         let to = target.join(folder);
+        check_no_symlink_below(target, &to.join("x"))?;
         let (found, imported, existing, cred_note) = copy_tree(&from, &to, dry_run)?;
         files.found += found;
         files.imported += imported;
@@ -661,6 +831,7 @@ fn import_provider_accounts(
                 .join(provider.as_ref())
                 .join(name.as_ref());
             if meta.file_type().is_symlink() {
+                check_no_symlink_below(target, &dest)?;
                 let link_target = fs::read_link(&path).map_err(|e| e.to_string())?;
                 match recreate_symlink(&path, &dest, &link_target, dry_run)? {
                     CopyOutcome::Imported => counts.imported += 1,
@@ -695,6 +866,7 @@ fn copy_parked(
     report: &mut MoveInReport,
 ) -> Result<(), String> {
     let parked_dir = target.join("imported-parked");
+    check_no_symlink_below(target, &parked_dir.join("x"))?;
     let mut counts = KindCount::default();
 
     let handoffs = src.app_support.join("handoffs");
@@ -763,11 +935,20 @@ fn copy_parked(
                 fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
                 let new_file = !dest.is_file();
                 // Keep keys parked by earlier imports; the latest values win.
-                let mut merged = fs::read_to_string(&dest)
-                    .ok()
-                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .filter(Value::is_object)
-                    .unwrap_or_else(|| Value::Object(Default::default()));
+                let mut merged = if new_file {
+                    Value::Object(Default::default())
+                } else {
+                    let text = fs::read_to_string(&dest).map_err(|e| e.to_string())?;
+                    serde_json::from_str::<Value>(&text)
+                        .ok()
+                        .filter(Value::is_object)
+                        .ok_or_else(|| {
+                            format!(
+                                "{} is damaged; fix or move it, then import again",
+                                dest.display()
+                            )
+                        })?
+                };
                 if let (Some(into), Some(from)) = (merged.as_object_mut(), value.as_object()) {
                     for (key, val) in from {
                         into.insert(key.clone(), val.clone());
@@ -877,6 +1058,45 @@ enum CopyOutcome {
     Skipped,
 }
 
+/// Copies through a side file and renames it into place, so a copy that was
+/// cut short never looks finished on the next run.
+fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
+    let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
+    let part = to.with_file_name(format!("{name}.movein-part"));
+    let result = fs::copy(from, &part)
+        .map(|_| ())
+        .and_then(|_| fs::rename(&part, to));
+    if result.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    result.map_err(|e| e.to_string())
+}
+
+/// Refuses to write below a symlink inside the new data folder, which could
+/// point anywhere. `root` itself may be a link; only what is below it is checked.
+fn check_no_symlink_below(root: &Path, dest: &Path) -> Result<(), String> {
+    let Ok(rel) = dest.strip_prefix(root) else {
+        return Err(format!("{} is outside the data folder", dest.display()));
+    };
+    let mut current = root.to_path_buf();
+    let parts: Vec<_> = rel.components().collect();
+    // The last component is the file or link being written; only its parents count.
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!(
+                    "{} is a link; not writing through it",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    Ok(())
+}
+
 fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome, String> {
     if is_credential_name(from.file_name(), false) {
         return Ok(CopyOutcome::Skipped);
@@ -890,7 +1110,7 @@ fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::copy(from, to).map_err(|e| e.to_string())?;
+    copy_file_atomic(from, to)?;
     Ok(CopyOutcome::Imported)
 }
 
@@ -985,6 +1205,12 @@ fn walk_copy(
                 *cred += 1;
                 continue;
             }
+            if fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!(
+                    "{} is a link; not writing through it",
+                    dest.display()
+                ));
+            }
             if !dry_run {
                 fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
             }
@@ -1014,7 +1240,7 @@ fn walk_copy(
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::copy(&path, &dest).map_err(|e| e.to_string())?;
+        copy_file_atomic(&path, &dest)?;
         *imported += 1;
     }
     Ok(())
@@ -1097,6 +1323,65 @@ fn temp_dir(label: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// One consistent copy of a (possibly live, WAL) database, as a single file.
+/// The old folder is never opened in place (SQLite would touch its -shm), so
+/// the file and its -wal/-shm are copied aside first, checked, and then
+/// folded into one standalone file with SQLite's backup API. A copy that
+/// raced a checkpoint fails the check and is taken again.
+fn snapshot_sqlite(from: &Path, dest: &Path) -> Result<PathBuf, String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let name = dest
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("snapshot.db");
+    let side = dest.with_file_name(format!("{name}.bundle"));
+    let mut last = String::new();
+    for _ in 0..3 {
+        let bundle = copy_sqlite_bundle(from, &side.join("db"))?;
+        match fold_into_one_file(&bundle, dest) {
+            Ok(()) => {
+                let _ = fs::remove_dir_all(&side);
+                return Ok(dest.to_path_buf());
+            }
+            Err(error) => {
+                last = error;
+                let _ = fs::remove_dir_all(&side);
+                for suffix in ["", "-wal", "-shm"] {
+                    let _ = fs::remove_file(dest.with_file_name(format!("{name}{suffix}")));
+                }
+            }
+        }
+    }
+    Err(format!(
+        "could not take a consistent copy of {}: {last}",
+        from.display()
+    ))
+}
+
+fn fold_into_one_file(bundle: &Path, dest: &Path) -> Result<(), String> {
+    let source = Connection::open(bundle).map_err(|e| e.to_string())?;
+    let check: String = source
+        .query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if check != "ok" {
+        return Err(format!("copy failed its check: {check}"));
+    }
+    let mut out = Connection::open(dest).map_err(|e| e.to_string())?;
+    {
+        let backup = rusqlite::backup::Backup::new(&source, &mut out).map_err(|e| e.to_string())?;
+        backup
+            .run_to_completion(256, std::time::Duration::from_millis(1), None)
+            .map_err(|e| e.to_string())?;
+    }
+    out.query_row("PRAGMA journal_mode = DELETE", [], |row| {
+        row.get::<_, String>(0)
+    })
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn copy_sqlite_bundle(from: &Path, dest: &Path) -> Result<PathBuf, String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1122,6 +1407,10 @@ fn choose_local_storage_db(webkit: &Path) -> Option<PathBuf> {
     let base = webkit.join("WebsiteData/Default");
     let mut candidates = Vec::new();
     collect_local_storage_dbs(&base, &mut candidates);
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.retain(|db| origin_score(db) >= 2);
     if candidates.is_empty() {
         return None;
     }
@@ -1483,6 +1772,229 @@ mod tests {
         assert!(report_skipped_item(&report, "in_flight_sessions"));
     }
 
+    fn open_db(path: &Path) -> Connection {
+        drop(SessionStore::open(path.to_path_buf()).unwrap());
+        Connection::open(path).unwrap()
+    }
+
+    fn seed_note(conn: &Connection, id: &str, slug: &str, body: &str) {
+        conn.execute(
+            "INSERT INTO notes (id, slug, title, body, tags_json, created_at, updated_at)
+             VALUES (?1, ?2, 't', ?3, '[]', 1, 1)",
+            rusqlite::params![id, slug, body],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn imported_pending_and_running_runs_are_cancelled() {
+        let (library, src) = source_tree();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        old.execute(
+            "INSERT INTO automations (id, definition_json, enabled, next_run_at, updated_at)
+             VALUES ('a1', '{}', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        for (id, status) in [("r1", "pending"), ("r2", "running"), ("r3", "succeeded")] {
+            old.execute(
+                "INSERT INTO automation_runs (id, automation_id, created_at, run_json)
+                 VALUES (?1, 'a1', 1, ?2)",
+                rusqlite::params![id, format!("{{\"id\":\"{id}\",\"status\":\"{status}\"}}")],
+            )
+            .unwrap();
+        }
+        drop(old);
+        let target = library.join("target");
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let status = |id: &str| -> String {
+            conn.query_row(
+                "SELECT json_extract(run_json, '$.status') FROM automation_runs WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(status("r1"), "cancelled");
+        assert_eq!(status("r2"), "cancelled");
+        assert_eq!(status("r3"), "succeeded");
+    }
+
+    #[test]
+    fn old_db_without_sessions_table_imports() {
+        let (library, src) = source_tree();
+        let old = Connection::open(src.app_support.join("monocode.db")).unwrap();
+        old.execute_batch(
+            "CREATE TABLE notes (id TEXT PRIMARY KEY, slug TEXT, title TEXT, body TEXT,
+               tags_json TEXT, created_at INTEGER, updated_at INTEGER);
+             INSERT INTO notes VALUES ('n1', 's', 't', 'b', '[]', 1, 1);",
+        )
+        .unwrap();
+        drop(old);
+        let target = library.join("target");
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["notes"].imported, 1);
+    }
+
+    #[test]
+    fn malformed_parked_local_storage_is_not_overwritten() {
+        let (library, src) = source_tree();
+        let target = library.join("target");
+        let parked = target.join("imported-parked");
+        fs::create_dir_all(&parked).unwrap();
+        fs::write(parked.join("local-storage.json"), b"{not json").unwrap();
+        let value = serde_json::json!({"monocode.x": "1"});
+        let result = run(&src, &target, Some(&value), false);
+        assert!(result.is_err());
+        assert_eq!(
+            fs::read(parked.join("local-storage.json")).unwrap(),
+            b"{not json"
+        );
+    }
+
+    #[test]
+    fn interrupted_copy_leaves_no_half_file_and_retry_finishes() {
+        let (library, src) = source_tree();
+        let from = src.app_support.join("generated-images");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("a.png"), b"full-contents").unwrap();
+        let target = library.join("target");
+        let dest_dir = target.join("generated-images");
+        fs::create_dir_all(&dest_dir).unwrap();
+        // What an interrupted copy leaves behind.
+        fs::write(dest_dir.join("a.png.movein-part"), b"fu").unwrap();
+        run(&src, &target, None, false).unwrap();
+        assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"full-contents");
+        assert!(!dest_dir.join("a.png.movein-part").exists());
+    }
+
+    #[test]
+    fn sqlite_snapshot_is_one_file_with_wal_contents() {
+        let dir = temp("snapshot");
+        let db = dir.join("live.db");
+        let live = Connection::open(&db).unwrap();
+        live.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE t (x INTEGER);
+             INSERT INTO t VALUES (7);",
+        )
+        .unwrap();
+        // The connection stays open, so the row is only in the -wal file.
+        let before = dir_fingerprint(&dir);
+        let out = temp("snap-out");
+        let snap = snapshot_sqlite(&db, &out.join("copy.db")).unwrap();
+        assert_eq!(before, dir_fingerprint(&dir));
+        let conn = Connection::open(&snap).unwrap();
+        let x: i64 = conn.query_row("SELECT x FROM t", [], |r| r.get(0)).unwrap();
+        assert_eq!(x, 7);
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+        drop(live);
+    }
+
+    #[test]
+    fn note_slug_keeps_looping_until_unique() {
+        let (library, src) = source_tree();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        seed_note(&old, "abcdefgh-1", "plan", "old");
+        drop(old);
+        let target = library.join("target");
+        let new = open_db(&target.join("monocode.db"));
+        seed_note(&new, "other-1", "plan", "mine");
+        seed_note(&new, "other-2", "plan-abcdefgh", "mine too");
+        drop(new);
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["notes"].imported, 1);
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let slug: String = conn
+            .query_row("SELECT slug FROM notes WHERE id = 'abcdefgh-1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(slug, "plan-abcdefgh-2");
+    }
+
+    #[test]
+    fn legacy_data_dir_paths_are_rewritten_in_imported_rows() {
+        let (library, src) = source_tree();
+        let legacy = src.app_support.display().to_string();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        seed_session(&src.app_support.join("monocode.db"), "s1", None).unwrap();
+        old.execute(
+            "UPDATE sessions SET blocks_json = ?1 WHERE id = 's1'",
+            [format!(
+                "[{{\"path\":\"{legacy}/generated-images/a.png\"}},{{\"db\":\"{legacy}/monocode.db\"}}]"
+            )],
+        )
+        .unwrap();
+        seed_note(
+            &old,
+            "n1",
+            "n",
+            &format!("![x]({legacy}/note-assets/n.png)"),
+        );
+        drop(old);
+        let target = library.join("target");
+        run(&src, &target, None, false).unwrap();
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let blocks: String = conn
+            .query_row(
+                "SELECT blocks_json FROM sessions WHERE id = 's1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let here = target.display().to_string();
+        assert!(blocks.contains(&format!("{here}/generated-images/a.png")));
+        assert!(!blocks.contains(&format!("{legacy}/generated-images")));
+        assert!(blocks.contains(&format!("{legacy}/monocode.db")));
+        let body: String = conn
+            .query_row("SELECT body FROM notes WHERE id = 'n1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(body, format!("![x]({here}/note-assets/n.png)"));
+    }
+
+    #[test]
+    fn legacy_paths_are_rewritten_in_local_storage_values() {
+        let (library, src) = source_tree();
+        let legacy = src.app_support.display().to_string();
+        let db = src
+            .webkit
+            .join("WebsiteData/Default/a/b/LocalStorage/localstorage.sqlite3");
+        write_local_storage_db(&db, "bg", &format!("{legacy}/backgrounds/x.png")).unwrap();
+        fs::write(db.parent().unwrap().join("../origin"), b"tauri://localhost").unwrap();
+        let target = library.join("target");
+        let rows = read_local_storage(&src, &target).unwrap();
+        assert_eq!(rows[0].1, format!("{}/backgrounds/x.png", target.display()));
+    }
+
+    #[test]
+    fn symlinked_destination_ancestor_is_rejected() {
+        let (library, src) = source_tree();
+        let from = src.app_support.join("monos/m1");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("a.txt"), b"a").unwrap();
+        let outside = library.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let target = library.join("target");
+        fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("monos")).unwrap();
+        assert!(run(&src, &target, None, false).is_err());
+        assert!(!outside.join("m1").exists());
+    }
+
+    #[test]
+    fn local_storage_without_verified_origin_is_not_read() {
+        let (_library, src) = source_tree();
+        let db = src
+            .webkit
+            .join("WebsiteData/Default/a/b/LocalStorage/localstorage.sqlite3");
+        write_local_storage_db(&db, "k", "v").unwrap();
+        let rows = read_local_storage(&src, Path::new("/tmp/x")).unwrap();
+        assert!(rows.is_empty());
+    }
+
     fn report_skipped_item(report: &MoveInReport, item: &str) -> bool {
         report.skipped.iter().any(|note| note.item == item)
     }
@@ -1587,7 +2099,7 @@ mod tests {
         )
         .unwrap();
 
-        let rows = read_local_storage(&src).unwrap();
+        let rows = read_local_storage(&src, Path::new("/tmp/x")).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].0, "large");
     }
@@ -1663,7 +2175,7 @@ mod dry_run_on_copy {
         let from = PathBuf::from(std::env::var("MOVE_IN_DRY_FROM").expect("MOVE_IN_DRY_FROM"));
         let to = PathBuf::from(std::env::var("MOVE_IN_DRY_TO").expect("MOVE_IN_DRY_TO"));
         let src = Source::from_library(&from);
-        let entries = read_local_storage(&src).unwrap();
+        let entries = read_local_storage(&src, &to.join("data")).unwrap();
         let map: serde_json::Map<String, serde_json::Value> = entries
             .into_iter()
             .map(|(key, value)| (key, serde_json::Value::String(value)))

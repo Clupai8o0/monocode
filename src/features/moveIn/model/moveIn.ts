@@ -98,18 +98,13 @@ export function summarize(
       existing: prev.existing + Math.max(0, found - imported),
     };
   };
-  const wrote = (key: string) => key in mapped.writes;
   const c = mapped.counts;
-  add("projects", c.projects, wrote("monocode.recentProjects") ? c.projects : 0);
-  add("railOrder", c.railOrder, wrote("monocode.projectRailOrder") ? c.railOrder : 0);
-  add(
-    "sessionFolders",
-    c.sessionFolders,
-    wrote("monocode.sessionFolders") ? c.sessionFolders : 0,
-  );
-  add("monos", c.monos, wrote("monocode:mono-roster") ? c.monos : 0);
+  add("projects", c.projects, c.projectsNew);
+  add("railOrder", c.railOrder, c.railOrderNew);
+  add("sessionFolders", c.sessionFolders, c.sessionFoldersNew);
+  add("monos", c.monos, c.monosNew);
   // Accounts are counted once, by the links Rust recreates.
-  add("settings", c.settings + c.existing, c.settings);
+  add("settings", c.settings, c.settingsNew);
   const parkedStorage = parkedSummary(mapped.parked).map((group) => ({
     item: `${group.feature} (${group.keys.length} saved setting${group.keys.length === 1 ? "" : "s"})`,
     reason: "not in the new build yet; kept in imported-parked/local-storage.json",

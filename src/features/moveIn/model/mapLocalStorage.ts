@@ -13,6 +13,12 @@ export type LocalStorageMapResult = {
     monos: number;
     accounts: number;
     settings: number;
+    /** Entries (not keys) that are new here, per kind. */
+    projectsNew: number;
+    railOrderNew: number;
+    sessionFoldersNew: number;
+    monosNew: number;
+    settingsNew: number;
     parked: number;
     skipped: number;
     existing: number;
@@ -304,34 +310,37 @@ function mergeKeyValue(key: string, oldRaw: string, curRaw?: string): string {
   return curRaw ?? oldRaw;
 }
 
-function countOldProjects(oldRaw: string): number {
-  const parsed = tryParse(oldRaw);
-  if (!Array.isArray(parsed)) return 0;
+function oldProjectPaths(raw: string | undefined): string[] {
+  const parsed = raw === undefined ? undefined : tryParse(raw);
+  if (!Array.isArray(parsed)) return [];
   const paths = new Set<string>();
   for (const item of parsed) {
     if (!item || typeof item !== "object") continue;
     const path = (item as { path?: unknown }).path;
     if (typeof path === "string") paths.add(path);
   }
-  return paths.size;
+  return [...paths];
 }
 
-function countRailOrder(oldRaw: string): number {
-  const parsed = tryParse(oldRaw);
-  if (!Array.isArray(parsed)) return 0;
-  return parsed.filter((x) => typeof x === "string").length;
+function oldRailOrder(raw: string | undefined): string[] {
+  const parsed = raw === undefined ? undefined : tryParse(raw);
+  if (!Array.isArray(parsed)) return [];
+  return [...new Set(parsed.filter((x): x is string => typeof x === "string"))];
 }
 
-function countSessionFolderProjects(oldRaw: string): number {
-  const parsed = tryParse(oldRaw);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return 0;
-  return Object.keys(parsed as Record<string, unknown>).length;
+function sessionFolderKeys(raw: string | undefined): string[] {
+  const parsed = raw === undefined ? undefined : tryParse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
+  return Object.keys(parsed as Record<string, unknown>);
 }
 
-function countMonos(oldRaw: string): number {
-  const parsed = tryParse(oldRaw);
-  if (!Array.isArray(parsed)) return 0;
-  return parsed.length;
+function monoIds(raw: string | undefined): string[] {
+  const parsed = raw === undefined ? undefined : tryParse(raw);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.map((item, index) => {
+    const id = (item as { id?: unknown } | null)?.id;
+    return typeof id === "string" ? id : `#${index}`;
+  });
 }
 
 function countAccounts(oldRaw: string): number {
@@ -351,17 +360,30 @@ function applyMergeWrite(
   writes: Record<string, string>,
   counts: LocalStorageMapResult["counts"],
 ): void {
+  const curRaw = current[key];
   if (key === "monocode.recentProjects") {
-    counts.projects += countOldProjects(oldRaw);
+    const old = oldProjectPaths(oldRaw);
+    const have = new Set(oldProjectPaths(curRaw));
+    counts.projects += old.length;
+    counts.projectsNew += old.filter((path) => !have.has(path)).length;
   }
   if (key === "monocode.projectRailOrder") {
-    counts.railOrder += countRailOrder(oldRaw);
+    const old = oldRailOrder(oldRaw);
+    const have = new Set(oldRailOrder(curRaw));
+    counts.railOrder += old.length;
+    counts.railOrderNew += old.filter((path) => !have.has(path)).length;
   }
   if (key === "monocode.sessionFolders") {
-    counts.sessionFolders += countSessionFolderProjects(oldRaw);
+    const old = sessionFolderKeys(oldRaw);
+    const have = new Set(sessionFolderKeys(curRaw));
+    counts.sessionFolders += old.length;
+    counts.sessionFoldersNew += old.filter((k) => !have.has(k)).length;
   }
   if (key === "monocode:mono-roster") {
-    counts.monos += countMonos(oldRaw);
+    const old = monoIds(oldRaw);
+    const have = new Set(monoIds(curRaw));
+    counts.monos += old.length;
+    counts.monosNew += old.filter((id) => !have.has(id)).length;
   }
   if (key === "monocode.providerAccounts.v1") {
     counts.accounts += countAccounts(oldRaw);
@@ -414,6 +436,11 @@ export function mapLocalStorage(
     monos: 0,
     accounts: 0,
     settings: 0,
+    projectsNew: 0,
+    railOrderNew: 0,
+    sessionFoldersNew: 0,
+    monosNew: 0,
+    settingsNew: 0,
     parked: 0,
     skipped: 0,
     existing: 0,
@@ -447,6 +474,7 @@ export function mapLocalStorage(
       } else {
         writes[key] = value;
         counts.settings += 1;
+        counts.settingsNew += 1;
       }
       continue;
     }

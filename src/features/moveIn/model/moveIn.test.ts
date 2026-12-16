@@ -88,4 +88,36 @@ describe("move in", () => {
     expect(localStorage.getItem("monocode.projectRailOrder")).toBe(JSON.stringify(["/p/a"]));
     expect(before.length).toBeGreaterThan(0);
   });
+
+  it("counts what is new per entry, not per key", async () => {
+    localStorage.setItem(
+      "monocode.recentProjects",
+      JSON.stringify([{ path: "/p/a", openedAt: 9 }]),
+    );
+    localStorage.setItem("monocode.uiScale", "2");
+    invoke.mockImplementation(async (command: string) => {
+      if (command === "move_in_read_local_storage") {
+        return [
+          [
+            "monocode.recentProjects",
+            JSON.stringify([
+              { path: "/p/a", openedAt: 2 },
+              { path: "/p/b", openedAt: 1 },
+              { path: "/p/c", openedAt: 1 },
+            ]),
+          ],
+          ["monocode.projectRailOrder", JSON.stringify(["/p/a", "/p/b"])],
+          ["monocode.uiScale", "1.1"],
+          ["monocode.themeHue", "200"],
+        ];
+      }
+      if (command === "move_in_preview") return report(true);
+      throw new Error(command);
+    });
+    const summary = await previewMoveIn(localStorage);
+    const row = (kind: string) => summary.rows.find((r) => r.kind === kind);
+    expect(row("projects")).toMatchObject({ found: 3, imported: 2, existing: 1 });
+    expect(row("railOrder")).toMatchObject({ found: 2, imported: 2, existing: 0 });
+    expect(row("settings")).toMatchObject({ found: 2, imported: 1, existing: 1 });
+  });
 });
