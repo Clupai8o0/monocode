@@ -170,6 +170,13 @@ describe("model settings memory", () => {
     resetHarnessModelOverlays();
   });
 
+  it("keeps the chosen effort while the harness has no live catalog yet", () => {
+    const bundled = resolveModel("claude", "claude:sonnet-5");
+    expect(keepModelSettings(bundled, { effort: "low" })).toEqual({
+      effort: "low",
+    });
+  });
+
   it("merges newly saved settings into previously stored ones", () => {
     saveLastModelSettings({ effort: "xhigh", fast: "true" });
     saveLastModelSettings({ thinking: "true" });

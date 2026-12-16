@@ -584,7 +584,10 @@ export function keepModelSettings(
   model: AgentModel,
   current: Record<string, string> = {},
 ): Record<string, string> {
-  if (modelsFor(model.harness).length === 0) return { ...current };
+  // Without the live catalog the bundled model lists no settings: checking
+  // against it would drop the chosen effort (the effort-meter smoke).
+  if (modelsFor(model.harness).length === 0 || !hasLiveCatalog(model.harness))
+    return { ...current };
   const next: Record<string, string> = {};
   const known = new Map((model.settings ?? []).map((s) => [s.id, s]));
   for (const [id, raw] of Object.entries(current)) {

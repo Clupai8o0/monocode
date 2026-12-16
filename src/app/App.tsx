@@ -2323,7 +2323,13 @@ function Workspace({
     void refreshHarnessCatalogs(harnesses).then(() => {
       setSessions((prev) =>
         prev.map((session) => {
-          if (!isLiveHarness(session.harness)) return session;
+          // Only the harnesses just refreshed: a chat opened meanwhile on
+          // another harness has no live catalog to check against yet.
+          if (
+            !isLiveHarness(session.harness) ||
+            !harnesses.includes(session.harness)
+          )
+            return session;
           const resolved = resolveModel(session.harness, session.model);
           // Never fill in catalog defaults here: that changed a running
           // agent's effort on its own after a reopen.
