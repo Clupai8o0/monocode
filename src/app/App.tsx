@@ -510,6 +510,7 @@ import {
   type MergeResult,
   type MergeStatus,
 } from "../features/source-control/model/worktreeMerge";
+import { waitUntilIdle } from "../features/source-control/model/waitUntilIdle";
 import { CloseUnmergedDialog } from "../features/source-control/ui/CloseUnmergedDialog";
 import { canMergeBack } from "../features/source-control/ui/MergeBackButton";
 import {
@@ -9538,8 +9539,18 @@ function Workspace({
   }, []);
 
   const onMergeBack = useCallback(
-    async (sessionId: string): Promise<MergeResult> => {
-      const session = sessionsRef.current.find((entry) => entry.id === sessionId);
+    async (
+      sessionId: string,
+      options?: { waitForTurn?: boolean },
+    ): Promise<MergeResult> => {
+      const findSession = () =>
+        sessionsRef.current.find((entry) => entry.id === sessionId);
+      // The button offers to merge once the turn ends, so wait for it here
+      // and re-read the chat afterwards: the turn may have moved it.
+      if (options?.waitForTurn) {
+        await waitUntilIdle(() => findSession()?.busy);
+      }
+      const session = findSession();
       if (!session?.worktreeCwd || !session.mergeTarget) {
         throw new Error("This chat has no worktree to merge.");
       }

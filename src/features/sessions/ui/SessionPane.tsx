@@ -234,7 +234,11 @@ export type SessionPaneProps = {
   /** Slot 3: hide the rewind bar, keeping the files as they are. */
   onDismissRewind?: (sessionId: string) => void;
   /** Slot 3: merge the chat's own worktree branch into its target. */
-  onMergeBack?: (sessionId: string) => Promise<MergeResult>;
+  /** `waitForTurn`: the button may be pressed mid-turn; merge when it ends. */
+  onMergeBack?: (
+    sessionId: string,
+    options?: { waitForTurn?: boolean },
+  ) => Promise<MergeResult>;
   /** Slot 3: ask the agent to resolve a merge-back conflict. */
   onAskAgentToFixMerge?: (sessionId: string, conflicts: string[]) => void;
   /** Slot 6: Hand off to a fresh session. */
@@ -1007,7 +1011,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
               target={session.mergeTarget}
               busy={!!session.busy}
               onMergeBack={
-                onMergeBack ? () => onMergeBack(session.id) : undefined
+                onMergeBack
+                  ? () => onMergeBack(session.id, { waitForTurn: true })
+                  : undefined
               }
               onAskAgentToFix={
                 onAskAgentToFixMerge
