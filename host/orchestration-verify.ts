@@ -22,20 +22,30 @@ export function runVerifyCommand(
       cwd, env: withoutControlEnv(env), stdio: ["ignore", "pipe", "pipe"],
       detached: !windows, windowsHide: true,
     });
-    let output = "";
     let timedOut = false;
-    // Keep whole lines for redaction. A partial first line may have lost
-    // the assignment name that identifies its value as a credential.
-    let clipped = false;
-    const append = (chunk: string) => {
-      output += chunk;
-      if (output.length > 65_536) {
-        clipped = true;
-        output = output.slice(-65_536);
-      }
+    // A warning on one pipe must never split an assignment on the other.
+    // Keep each bounded separately, with the last writer last in the saved tail.
+    let last = child.stdout;
+    const capture = (pipe: typeof child.stdout) => {
+      let output = "";
+      let clipped = false;
+      pipe.setEncoding("utf8").on("data", (chunk: string) => {
+        last = pipe;
+        output += chunk;
+        if (output.length > 65_536) {
+          clipped = true;
+          output = output.slice(-65_536);
+        }
+      });
+      return () => {
+        // A clipped line may have lost the name identifying its value.
+        if (!clipped) return verificationTail(output);
+        const newline = output.indexOf("\n");
+        return newline < 0 ? "" : verificationTail(output.slice(newline + 1));
+      };
     };
-    child.stdout.setEncoding("utf8").on("data", append);
-    child.stderr.setEncoding("utf8").on("data", append);
+    const stdout = capture(child.stdout);
+    const stderr = capture(child.stderr);
     const kill = () => {
       if (!child.pid) return;
       if (windows) {
@@ -67,12 +77,10 @@ export function runVerifyCommand(
     });
     child.on("close", (exitCode) => {
       cleanup();
-      if (clipped) {
-        const newline = output.indexOf("\n");
-        output = newline < 0 ? "" : output.slice(newline + 1);
-      }
-      if (signal.aborted) reject(signal.reason ?? new Error("Verify cancelled"));
-      else resolve({ exitCode, output: verificationTail(output), timedOut, ms: Date.now() - started });
+      if (signal.aborted) return reject(signal.reason ?? new Error("Verify cancelled"));
+      const tails = last === child.stdout ? [stderr(), stdout()] : [stdout(), stderr()];
+      const output = tails.filter(Boolean).join("\n").slice(-8000);
+      resolve({ exitCode, output, timedOut, ms: Date.now() - started });
     });
   });
 }

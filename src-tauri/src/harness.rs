@@ -159,6 +159,8 @@ struct LiveChild {
     cwd: PathBuf,
     stdin: Mutex<ChildStdin>,
     pid: u32,
+    #[cfg(windows)]
+    kill_result: mpsc::Sender<Option<i32>>,
     identity: Option<String>,
     account: Option<HarnessAccount>,
 }
@@ -1019,10 +1021,14 @@ pub fn harness_spawn(
         .take()
         .ok_or_else(|| "Failed to open harness stderr".to_string())?;
 
+    #[cfg(windows)]
+    let (kill_result, taskkill_status) = mpsc::channel();
     let live = Arc::new(LiveChild {
         cwd: workdir.clone(),
         stdin: Mutex::new(stdin),
         pid,
+        #[cfg(windows)]
+        kill_result,
         identity: crate::resources::identity(pid),
         account,
     });
@@ -1100,13 +1106,17 @@ pub fn harness_spawn(
                 host.stop_sse(&wait_id);
             }
         }
+        #[cfg(windows)]
+        let tree_exited = stopped && confirm_taskkill(taskkill_status);
+        #[cfg(not(windows))]
+        let tree_exited = confirm_tree_exit(wait_pid, stopped);
         let _ = wait_app.emit(
             EXIT_EVENT,
             HarnessExit {
                 session_id: wait_id,
                 code,
                 pid: wait_pid,
-                tree_exited: confirm_tree_exit(wait_pid, stopped),
+                tree_exited,
             },
         );
     });
@@ -1261,6 +1271,9 @@ pub async fn harness_write(
 pub fn harness_kill(host: State<'_, HarnessHost>, session_id: String) -> Result<(), String> {
     host.stop_sse(&session_id);
     if let Some(live) = host.kill_session(&session_id) {
+        #[cfg(windows)]
+        let _ = live.kill_result.send(taskkill(live.pid));
+        #[cfg(not(windows))]
         terminate(live.pid);
     }
     Ok(())
@@ -1681,21 +1694,32 @@ fn terminate(pid: u32) {
     terminate_after(pid, KILL_ESCALATE);
 }
 
+// The leader can exit before taskkill finishes processing its descendants.
+#[cfg(any(windows, test))]
+fn confirm_taskkill(status: mpsc::Receiver<Option<i32>>) -> bool {
+    matches!(status.recv_timeout(KILL_ESCALATE), Ok(Some(0)))
+}
+
+#[test]
+fn only_successful_taskkill_confirms_tree_exit() {
+    for code in [Some(1), None, Some(0)] {
+        let (tx, rx) = mpsc::channel();
+        tx.send(code).unwrap();
+        assert_eq!(confirm_taskkill(rx), code == Some(0));
+    }
+    let (tx, rx) = mpsc::channel();
+    drop(tx);
+    assert!(!confirm_taskkill(rx));
+}
+
 // A stop removes the child before signalling it. Its leader may exit while
 // descendants keep writing until the detached SIGKILL escalation runs.
+#[cfg(not(windows))]
 fn confirm_tree_exit(pid: u32, stopped: bool) -> bool {
-    #[cfg(unix)]
-    {
-        if stopped {
-            wait_until_dead(&[pid], Instant::now() + KILL_ESCALATE + Duration::from_secs(1));
-        }
-        !tree_alive(pid)
+    if stopped {
+        wait_until_dead(&[pid], Instant::now() + KILL_ESCALATE + Duration::from_secs(1));
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (pid, stopped);
-        true
-    }
+    !tree_alive(pid)
 }
 
 fn terminate_after(pid: u32, escalate: Duration) {
@@ -1705,7 +1729,7 @@ fn terminate_after(pid: u32, escalate: Duration) {
     #[cfg(windows)]
     {
         let _ = escalate;
-        signal_tree(pid, TreeSignal::Kill);
+        let _ = taskkill(pid);
     }
     #[cfg(not(windows))]
     {
@@ -1724,7 +1748,7 @@ pub(crate) fn terminate_all(pids: &[u32]) {
     let pids: Vec<u32> = pids.iter().copied().filter(|pid| *pid > 1).collect();
     #[cfg(windows)]
     for pid in pids {
-        signal_tree(pid, TreeSignal::Kill);
+        let _ = taskkill(pid);
     }
     #[cfg(not(windows))]
     {
@@ -1764,12 +1788,28 @@ fn wait_until_dead(pids: &[u32], until: Instant) {
     }
 }
 
+#[cfg(windows)]
+fn taskkill(pid: u32) -> Option<i32> {
+    if pid <= 1 {
+        return None;
+    }
+    let mut cmd = Command::new("taskkill");
+    crate::hide_window_console(&mut cmd);
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?
+        .code()
+}
+
+#[cfg(not(windows))]
 enum TreeSignal {
-    #[cfg(not(windows))]
     Term,
     Kill,
 }
 
+#[cfg(not(windows))]
 fn signal_tree(pid: u32, signal: TreeSignal) {
     #[cfg(unix)]
     {
@@ -1786,16 +1826,6 @@ fn signal_tree(pid: u32, signal: TreeSignal) {
             libc::kill(-ipid, sig);
             libc::kill(ipid, sig);
         }
-    }
-    #[cfg(windows)]
-    {
-        let _ = signal;
-        let mut cmd = Command::new("taskkill");
-        crate::hide_window_console(&mut cmd);
-        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = cmd.status();
     }
     #[cfg(not(any(unix, windows)))]
     {

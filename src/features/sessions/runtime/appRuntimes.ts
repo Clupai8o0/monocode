@@ -337,6 +337,7 @@ function sameQueue(a: readonly QueuedMessage[] | undefined, b: readonly QueuedMe
  */
 export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Session {
   const busy = BUSY_PHASES.has(snapshot.phase);
+  const runtimeBusy = busy || !!snapshot.stopUnconfirmed;
   const turnReady = snapshot.phase === "running";
   const queued = snapshot.queue.length > 0;
   const hasJobs = snapshot.jobs.length > 0;
@@ -344,7 +345,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   const sending = snapshot.steeringIds[0];
   if (
     !!session.busy === busy &&
-    !!session.runtimeBusy === busy &&
+    !!session.runtimeBusy === runtimeBusy &&
     !!session.turnReady === turnReady &&
     sameQueue(session.queuedMessages, snapshot.queue) &&
     sameJobs(session.jobs, snapshot.jobs) &&
@@ -357,7 +358,7 @@ export function projectRuntime(session: Session, snapshot: RuntimeSnapshot): Ses
   return {
     ...session,
     busy,
-    runtimeBusy: busy || undefined,
+    runtimeBusy: runtimeBusy || undefined,
     turnReady,
     jobs: hasJobs ? [...snapshot.jobs] : undefined,
     queuedMessages: queued ? [...snapshot.queue] : undefined,

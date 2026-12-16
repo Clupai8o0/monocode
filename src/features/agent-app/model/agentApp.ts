@@ -600,19 +600,19 @@ async function reachableAppProjects(
   return checked.flat();
 }
 
-/** Client project by the path as written or its real location. */
-function clientProject(
+/** A new or explicitly chosen checkout still receives the source's prompt. */
+async function clientProject(
   host: AgentAppHost,
   policy: OperatorPolicy,
   cwd: string,
   checkout?: string,
+  sourceCheckout?: string,
 ): Promise<boolean> {
-  return operatorProjectClient(
-    policy,
-    cwd,
-    host.canonical ? (path) => host.canonical!(path) : async (path) => path,
-    checkout,
-  );
+  const canonical = host.canonical?.bind(host) ?? (async (path: string) => path);
+  if (checkout && sourceCheckout && checkout !== sourceCheckout) {
+    if (await operatorProjectClient(policy, cwd, canonical, sourceCheckout)) return true;
+  }
+  return operatorProjectClient(policy, cwd, canonical, checkout ?? sourceCheckout);
 }
 
 /** The wall between two paths, checked as given and as they are on disk. */
@@ -784,6 +784,7 @@ async function pickLaunchRole(
   cwd: string,
   role: WorkerRole,
   checkout?: string,
+  sourceCheckout?: string,
 ): Promise<{ harness: HarnessId; model: string; note?: string }> {
   const policy = await operatorPolicy(host);
   await host.loadModelCatalogs?.(policy, cwd).catch(() => undefined);
@@ -791,7 +792,7 @@ async function pickLaunchRole(
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
-  const client = await clientProject(host, policy, cwd, checkout);
+  const client = await clientProject(host, policy, cwd, checkout, sourceCheckout);
   const roles = buildRunModelRoles(
     policy,
     cwd,
@@ -844,7 +845,7 @@ async function startLaunch(
     WORKER_ROLES.includes(requestedRole as WorkerRole) &&
     input.harness === undefined &&
     input.model === undefined
-      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole, currentWorktree)
+      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole, currentWorktree, source.worktreeCwd)
       : undefined;
   const harness = rolePick?.harness ?? input.harness ?? source.harness;
   if (!HARNESSES.includes(harness as HarnessId))
@@ -855,7 +856,7 @@ async function startLaunch(
   // A client project's work stays with Claude and Codex.
   if (
     !CLIENT_HARNESSES.includes(chosenHarness) &&
-    (await clientProject(host, await operatorPolicy(host), cwd, currentWorktree))
+    (await clientProject(host, await operatorPolicy(host), cwd, currentWorktree, source.worktreeCwd))
   )
     throw new Error(
       `${projectName(cwd)} is a client project; start a claude or codex session there`,

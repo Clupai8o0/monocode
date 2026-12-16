@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { MAX_MODELS, saveCatalog } from "../../sessions/model/catalogCache";
+import { hydrateCachedCatalogs, resetHarnessModelOverlays, resolveModel, setHarnessModels } from "../../sessions/model/models";
 import { createMono, removeMonoProject } from "../../monos/model/mono";
 import { setProjectFullAccess, setProjectProviderHidden } from "../../sessions/model/projectProviders";
 import { __resetReadyCache, addReadyItem, markReadyStarted, readyItems } from "./readyList";
@@ -16,6 +18,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 const available = vi.hoisted(() => vi.fn());
 const probe = vi.hoisted(() => vi.fn());
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("../../../integrations/harness/core/registry", () => ({ refreshHarnessCatalogs: refresh }));
 vi.mock("../../../integrations/harness/core/availability", () => ({
   isHarnessAvailable: available,
   probeHarnessAvailability: probe,
@@ -36,7 +40,30 @@ beforeEach(() => {
   __resetReadyCache();
   available.mockReset().mockReturnValue(true);
   probe.mockReset().mockResolvedValue(undefined);
+  refresh.mockReset().mockResolvedValue(undefined);
   trees.mockReset();
+});
+afterEach(resetHarnessModelOverlays);
+
+it("loads the exact restored OpenCode model beyond the cached prefix or refuses to start", async () => {
+  const catalog = Array.from({ length: MAX_MODELS + 1 }, (_, i) => ({
+    harness: "opencode" as const, id: `opencode:example/model-${i}`, name: `Model ${i}`,
+  }));
+  const model = catalog[MAX_MODELS].id;
+  saveCatalog("opencode", catalog);
+  hydrateCachedCatalogs();
+  addReadyItem({ ...item, launch: { ...item.launch, harness: "opencode", model } });
+  __resetReadyCache();
+  const [restored] = readyItems(item.project);
+  expect(resolveModel("opencode", model).id).not.toBe(model);
+  await expect(checkedReadyLaunch(restored, "/link")).rejects.toThrow(/model/i);
+  refresh.mockImplementationOnce(async () => {
+    await Promise.resolve();
+    setHarnessModels("opencode", catalog);
+  });
+  const launch = await checkedReadyLaunch(restored, "/link");
+  expect(refresh).toHaveBeenCalledWith(["opencode"]);
+  expect(resolveModel(launch.harness, launch.model).id).toBe(model);
 });
 
 it("waits for provider discovery when starting three restored Claude suggestions", async () => {

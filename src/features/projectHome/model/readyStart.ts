@@ -1,9 +1,11 @@
 import { isHarnessAvailable, probeHarnessAvailability } from "../../../integrations/harness/core/availability";
+import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
 import { pathKey } from "../../../shared/lib/paths";
 import { loadProjectAccess } from "../../agent-app/data/operatorPolicyStore";
 import { findMono, monoForSession, monoWorksOn } from "../../monos/model/mono";
 import { habitRunMono } from "../../monos/model/monoHabits";
 import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
+import { modelsFor } from "../../sessions/model/models";
 import { isProviderHidden } from "../../sessions/model/projectProviders";
 import { newChatRuntimeMode } from "../../sessions/model/session";
 import { listWorktrees } from "../../source-control/model/worktrees";
@@ -76,6 +78,13 @@ export async function checkedReadyLaunch(
     isProviderHidden(worktreeCwd, harness)
   ) {
     throw new Error("This provider is unavailable in this project.");
+  }
+  // A restored catalog can be only a prefix. Never let launch resolution
+  // substitute the default for the model the user accepted.
+  const hasModel = () => modelsFor(harness).some((model) => model.id === launch.model);
+  if (launch.model && !hasModel()) {
+    await refreshHarnessCatalogs([harness]);
+    if (!hasModel()) throw new Error("The suggested model is unavailable.");
   }
   return {
     ...launch,

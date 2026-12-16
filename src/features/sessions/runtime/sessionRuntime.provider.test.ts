@@ -170,9 +170,10 @@ describe("SessionRuntime provider turns and jobs", () => {
       phase: "idle",
       lastEnding: { status: "stopped" },
     });
-    expect(h.runtime.snapshot().log.at(-1)?.reason).toBe(
+    expect(h.runtime.snapshot().log.slice(-2).map((entry) => entry.reason)).toEqual([
       "stop fallback: killed after 1500 ms",
-    );
+      "stop confirmed",
+    ]);
 
     const settledSnapshot = h.runtime.snapshot();
     h.watch.turnEnded({ status: "completed" });

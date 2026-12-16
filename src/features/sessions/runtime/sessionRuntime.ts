@@ -85,7 +85,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   let flushingSteers = false;
   let disposed = false;
   let disposal: Promise<void> | undefined;
-  // The last stop fallback's kill, for `stopped()`.
+  // Outstanding stop fallbacks, for `stopped()` and handoff eligibility.
   let killing: { promise: Promise<void>; failed: boolean } | undefined;
   // Called once no steer is waiting for its answer.
   let steerWaiters: (() => void)[] = [];
@@ -151,6 +151,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     const owner = holdOwner(holds, queueIds);
     state = immutable({
       ...next,
+      stopUnconfirmed: !!killing,
       holds,
       heldIds,
       holdReason: owner ? legacyReason(owner) : undefined,
@@ -732,12 +733,28 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
               reject(error);
             }
           });
-          const confirmation = { promise: kill, failed: false };
+          // The runtime can already accept another turn. A second stop
+          // must not release the checkout before both children have exited.
+          const promise = killing
+            ? Promise.allSettled([killing.promise, kill]).then((results) => {
+                for (const result of results) {
+                  if (result.status === "rejected") throw result.reason;
+                }
+              })
+            : kill;
+          const confirmation = { promise, failed: false };
           killing = confirmation;
-          kill.catch((error: unknown) => {
-            confirmation.failed = true;
-            logError(turn, `stop kill failed: ${detail(error)}`);
-          });
+          promise.then(
+            () => {
+              if (killing !== confirmation) return;
+              killing = undefined;
+              change({}, "stop confirmed");
+            },
+            (error: unknown) => {
+              confirmation.failed = true;
+              logError(turn, `stop kill failed: ${detail(error)}`);
+            },
+          );
           settle(
             turn,
             { status: "interrupted" },

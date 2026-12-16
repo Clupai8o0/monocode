@@ -1,7 +1,27 @@
-import { describe, expect, it } from "vitest";
+import { ChildProcess, spawn } from "node:child_process";
+import { PassThrough } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { runVerifyCommand } from "./orchestration-verify";
 
+vi.mock("node:child_process", async (original) => {
+  const actual = await original<typeof import("node:child_process")>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
 describe("engine verify runner", () => {
+  it.each(["stdout", "stderr"] as const)("redacts a split %s assignment across an unrelated warning", async (stream) => {
+    const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    vi.mocked(spawn).mockReturnValueOnce(child);
+    const pending = runVerifyCommand(process.cwd(), "fixture", {}, new AbortController().signal);
+    child[stream].write("TOKEN=");
+    child[stream === "stdout" ? "stderr" : "stdout"].write("warning\n");
+    child[stream].write("fixture-value\n");
+    child.emit("close", 0);
+    const { output } = await pending;
+    expect(output.includes("fixture-value")).toBe(false);
+    expect(output).toContain("warning");
+  });
+
   it("redacts assignments before taking the saved tail, including across writes", async () => {
     const result = await runVerifyCommand(process.cwd(),
       "printf 'TOKEN='; printf 'fixture-boundary\\n%07983d' 0",

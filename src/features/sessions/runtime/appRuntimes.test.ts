@@ -185,6 +185,39 @@ describe("ensureRuntime", () => {
 const BUSY = new Set(["starting", "running", "stopping"]);
 
 describe("runtimeIdle", () => {
+  it.each([true, false])("blocks a long handoff until the stop is confirmed (success: %s)", async (success) => {
+    vi.useFakeTimers();
+    try {
+      let session = codexSession({
+        blocks: [{ id: "u", role: "user", text: "keep going" }],
+        context: { used: 200_000 },
+      });
+      let finish!: () => void;
+      const { value } = hooks({
+        cancelTurn: async () => {},
+        killTurn: () => new Promise<void>((resolve, reject) => {
+          finish = () => success ? resolve() : reject(new Error("unconfirmed"));
+        }),
+        changed: (_, snapshot) => { session = projectRuntime(session, snapshot); },
+      });
+      const runtime = ensureRuntime(session, () => value);
+      runtime.dispatch({ type: "send", message: message("x") });
+      runtime.dispatch({ type: "stop" });
+      await vi.advanceTimersByTimeAsync(STOP_KILL_AFTER_MS);
+      expect(session.busy).toBe(false);
+      expect(handoffOffer(session)).toBeNull();
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      if (success) {
+        expect(handoffOffer(session)?.reason).toBe("long");
+      } else {
+        expect(handoffOffer(session)).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("waits for the stopped child's exit even after the kill is acknowledged", async () => {
     vi.useFakeTimers();
     let exit!: (payload: { sessionId: string; pid: number; code: null; treeExited: boolean }) => void;

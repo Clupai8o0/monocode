@@ -7,7 +7,7 @@ import {
   type PersistedRuntime,
   type RuntimeSnapshot,
 } from "./runtimeTypes";
-import { flush, message, refused, setup } from "./sessionRuntime.testkit";
+import { deferred, flush, message, refused, setup } from "./sessionRuntime.testkit";
 
 describe("SessionRuntime", () => {
   it.each(["provider accepted", "steer requested"])(
@@ -309,6 +309,21 @@ describe("SessionRuntime", () => {
     expect(h.runtime.snapshot()).toBe(snapshot);
     expect(h.onEvent).not.toHaveBeenCalled();
   });
+  it("keeps an earlier stop pending when a later child exits first", async () => {
+    const h = setup();
+    const first = deferred<void>();
+    h.port.kill.mockReturnValueOnce(first.promise);
+    for (const id of ["first", "next"]) {
+      h.send(id);
+      h.runtime.dispatch({ type: "stop" });
+      h.advance(STOP_KILL_AFTER_MS);
+      await flush();
+    }
+    expect(h.runtime.snapshot().stopUnconfirmed).toBe(true);
+    first.resolve();
+    await h.runtime.stopped();
+    expect(h.runtime.snapshot().stopUnconfirmed).toBe(false);
+  });
   it("clears a failed stop confirmation only after a later turn succeeds", async () => {
     const h = setup();
     h.port.kill.mockRejectedValueOnce(new Error("unconfirmed"));
@@ -358,9 +373,10 @@ describe("SessionRuntime", () => {
     h.advance(STOP_KILL_AFTER_MS);
     await flush();
     expect(h.port.kill).toHaveBeenCalledTimes(1);
-    expect(h.runtime.snapshot().log.at(-1)?.reason).toBe(
+    expect(h.runtime.snapshot().log.slice(-2).map((entry) => entry.reason)).toEqual([
       "stop fallback: killed after 1500 ms",
-    );
+      "stop confirmed",
+    ]);
   });
   it("logs cancel and kill errors instead of swallowing them", async () => {
     const h = setup();

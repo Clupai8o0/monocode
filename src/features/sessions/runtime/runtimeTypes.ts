@@ -128,6 +128,8 @@ export type RuntimeSnapshot = {
   /** Grows by one on every change, including queue edits. */
   revision: number;
   phase: RuntimePhase;
+  /** A fallback ended the turn, but the child may still be writing. */
+  stopUnconfirmed?: boolean;
   /** Set while busy; the last turn after it ends. */
   turn?: RuntimeTurn;
   lastEnding?: TurnEnding;

@@ -2454,6 +2454,30 @@ describe("slot 6b: sessions a session starts", () => {
     expect(host.start).not.toHaveBeenCalled();
   });
 
+  it("keeps the lead's client restriction when launching in a different checkout", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("cursor");
+    source.worktreeCwd = featureWorktree.path;
+    host.canonical = async (path) => path === featureWorktree.path ? "/client/tree" : path;
+    host.policy = async () => ({
+      version: 1, clientFolders: ["/client"], projects: {},
+      models: { frontend: [
+        { harness: "cursor", model: modelsFor("cursor")[0].id, weight: 90 },
+        { harness: "codex", model: "codex:test", weight: 50 },
+      ] },
+    });
+    for (const target of [{ workspaceMode: "worktree" }, { worktreeCwd: source.cwd }]) {
+      await expect(handleAgentApp(source, "outside", "sessions.start",
+        { prompt: "x", harness: "cursor", ...target }, host,
+      )).rejects.toThrow("client project");
+    }
+    expect(host.start).not.toHaveBeenCalled();
+    await expect(handleAgentApp(source, "role-tree", "sessions.start",
+      { prompt: "x", role: "frontend", workspaceMode: "worktree" }, host,
+    )).resolves.toMatchObject({ harness: "codex" });
+    expect(vi.mocked(host.start).mock.calls[0][0].worktreeCwd).toBeUndefined();
+  });
+
   it("starts only Claude or Codex in a client project", async () => {
     const { source, host } = fixture();
     availableHarnesses.add("cursor");
