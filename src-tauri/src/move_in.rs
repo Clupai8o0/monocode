@@ -1,0 +1,1463 @@
+//! Import data from the legacy MonoCode desktop app folder into the current app data dir.
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rusqlite::{params_from_iter, Connection};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::session_store::SessionStore;
+
+const APP_SUPPORT_BUNDLE: &str = "com.monocode.desktop";
+const DATA_FOLDERS: &[&str] = &[
+    "monos",
+    "codex-monos",
+    "project-logos",
+    "generated-images",
+    "backgrounds",
+    "checkpoints",
+];
+
+const DB_IMPORT_TABLES: &[(&str, &str)] = &[
+    ("sessions", "sessions"),
+    ("notes", "notes"),
+    ("automations", "automations"),
+    ("automation_runs", "automationRuns"),
+    ("session_reminders", "reminders"),
+    ("mono_transcripts", "monoTranscripts"),
+    ("mono_turns", "monoTurns"),
+    ("mono_blocks", "monoBlocks"),
+];
+
+const ORCHESTRATION_TABLES: &[&str] = &[
+    "orchestration_runs",
+    "orchestration_sidebar",
+    "orchestration_workers",
+];
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct KindCount {
+    pub found: u64,
+    pub imported: u64,
+    pub existing: u64,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub item: String,
+    pub reason: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveInReport {
+    pub counts: BTreeMap<String, KindCount>,
+    pub skipped: Vec<Note>,
+    pub parked: Vec<Note>,
+    pub old_app_running: bool,
+    pub dry_run: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveInStatus {
+    pub source_found: bool,
+    pub old_app_running: bool,
+    pub target_has_data: bool,
+    pub source: String,
+}
+
+pub struct Source {
+    pub app_support: PathBuf,
+    pub webkit: PathBuf,
+}
+
+impl Source {
+    pub fn from_library(library_root: &Path) -> Source {
+        Source {
+            app_support: library_root
+                .join("Application Support")
+                .join(APP_SUPPORT_BUNDLE),
+            webkit: library_root.join("WebKit").join(APP_SUPPORT_BUNDLE),
+        }
+    }
+
+    pub fn detect() -> Option<Source> {
+        let library_root = std::env::var("MONOCODE_MOVE_IN_FROM")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| crate::dirs_home().map(|home| PathBuf::from(home).join("Library")))?;
+        let src = Source::from_library(&library_root);
+        if src.app_support.is_dir() {
+            Some(src)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn status(src: Option<&Source>, target: &Path) -> MoveInStatus {
+    let source_found = src.is_some();
+    let source = src
+        .map(|s| s.app_support.display().to_string())
+        .unwrap_or_default();
+    MoveInStatus {
+        source_found,
+        old_app_running: old_app_running(),
+        target_has_data: target_has_session_data(target),
+        source,
+    }
+}
+
+pub fn old_app_running() -> bool {
+    #[cfg(not(target_os = "macos"))]
+    {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let current = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(_) => return false,
+        };
+        let output = match Command::new("/bin/ps").args(["-axo", "comm="]).output() {
+            Ok(output) => output,
+            Err(_) => return false,
+        };
+        if !output.status.success() {
+            return false;
+        }
+        let needle = "/MonoCode.app/Contents/MacOS/monocode";
+        let current = current.canonicalize().unwrap_or(current);
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let comm = line.trim();
+            if !comm.ends_with(needle) {
+                continue;
+            }
+            let exe = PathBuf::from(comm);
+            let exe = exe.canonicalize().unwrap_or(exe);
+            if exe != current {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub fn read_local_storage(src: &Source) -> Result<Vec<(String, String)>, String> {
+    let Some(db_path) = choose_local_storage_db(&src.webkit) else {
+        return Ok(Vec::new());
+    };
+    let temp = temp_dir("move-in-localstorage")?;
+    let copy = copy_sqlite_bundle(&db_path, &temp.join("localstorage.sqlite3"))?;
+    let result = read_item_table(&copy)?;
+    let _ = fs::remove_dir_all(&temp);
+    Ok(result)
+}
+
+pub fn run(
+    src: &Source,
+    target: &Path,
+    parked_local_storage: Option<&Value>,
+    dry_run: bool,
+) -> Result<MoveInReport, String> {
+    let mut report = MoveInReport {
+        old_app_running: old_app_running(),
+        dry_run,
+        ..MoveInReport::default()
+    };
+    if !dry_run {
+        fs::create_dir_all(target).map_err(|e| e.to_string())?;
+    }
+
+    import_database(src, target, dry_run, &mut report)?;
+    copy_data_folders(src, target, dry_run, &mut report)?;
+    import_provider_accounts(src, target, dry_run, &mut report)?;
+    copy_parked(src, target, parked_local_storage, dry_run, &mut report)?;
+    note_fixed_skips(src, &mut report);
+    note_unknown_top_level(src, &mut report)?;
+
+    Ok(report)
+}
+
+fn target_has_session_data(target: &Path) -> bool {
+    let db = target.join("monocode.db");
+    let Ok(conn) = Connection::open(&db) else {
+        return false;
+    };
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sessions')",
+        [],
+        |row| row.get::<_, i64>(0),
+    )
+    .ok()
+    .filter(|exists| *exists > 0)
+    .and_then(|_| {
+        conn.query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .ok()
+    })
+    .map(|count: i64| count >= 1)
+    .unwrap_or(false)
+}
+
+fn import_database(
+    src: &Source,
+    target: &Path,
+    dry_run: bool,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    let old_db = src.app_support.join("monocode.db");
+    if !old_db.is_file() {
+        return Ok(());
+    }
+
+    let temp = temp_dir("move-in-db")?;
+    let old_copy = copy_sqlite_bundle(&old_db, &temp.join("monocode.db"))?;
+    let old_conn = Connection::open(&old_copy).map_err(|e| e.to_string())?;
+
+    let target_db = target.join("monocode.db");
+    let target_ready = if dry_run {
+        target_db.is_file()
+    } else {
+        drop(SessionStore::open(target_db.clone())?);
+        true
+    };
+
+    if target_ready && !dry_run {
+        let mut main_conn = Connection::open(&target_db).map_err(|e| e.to_string())?;
+        main_conn
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|e| e.to_string())?;
+        import_db_tables(&old_conn, &mut main_conn, dry_run, report)?;
+        main_conn
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|e| e.to_string())?;
+    } else if target_ready {
+        let mut main_conn = Connection::open(&target_db).map_err(|e| e.to_string())?;
+        import_db_tables(&old_conn, &mut main_conn, dry_run, report)?;
+    } else {
+        import_db_tables_dry_no_target(&old_conn, report)?;
+    }
+
+    note_db_skipped_tables(&old_conn, report)?;
+    let _ = fs::remove_dir_all(&temp);
+    Ok(())
+}
+
+fn import_db_tables(
+    old: &Connection,
+    main: &mut Connection,
+    dry_run: bool,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    attach_old_db(main, old)?;
+
+    if dry_run {
+        for (table, kind) in DB_IMPORT_TABLES {
+            if !table_exists(old, table)? || !table_exists(main, table)? {
+                continue;
+            }
+            let counts = copy_table_rows(old, main, table, true, None)?;
+            add_kind(report, kind, counts);
+        }
+        let mut orch = KindCount::default();
+        for table in ORCHESTRATION_TABLES {
+            if !table_exists(old, table)? || !table_exists(main, table)? {
+                continue;
+            }
+            let counts = copy_table_rows(old, main, table, true, None)?;
+            orch.found += counts.found;
+            orch.imported += counts.imported;
+            orch.existing += counts.existing;
+        }
+        if orch.found > 0 || orch.imported > 0 || orch.existing > 0 {
+            add_kind(report, "orchestration", orch);
+        }
+        detach_old_db(main)?;
+        return Ok(());
+    }
+
+    let automation_before: std::collections::HashSet<String> = {
+        let ids: Vec<String> = if table_exists(main, "automations")? {
+            let mut stmt = main
+                .prepare("SELECT id FROM automations")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|row| row.ok()).collect()
+        } else {
+            Vec::new()
+        };
+        ids.into_iter().collect()
+    };
+
+    let tx = main.unchecked_transaction().map_err(|e| e.to_string())?;
+
+    for (table, kind) in DB_IMPORT_TABLES {
+        if !table_exists(old, table)? || !table_exists(main, table)? {
+            continue;
+        }
+        let counts = copy_table_rows(old, main, table, false, Some(&tx))?;
+        add_kind(report, kind, counts);
+    }
+
+    let mut orch = KindCount::default();
+    for table in ORCHESTRATION_TABLES {
+        if !table_exists(old, table)? || !table_exists(main, table)? {
+            continue;
+        }
+        let counts = copy_table_rows(old, main, table, false, Some(&tx))?;
+        orch.found += counts.found;
+        orch.imported += counts.imported;
+        orch.existing += counts.existing;
+    }
+    if orch.found > 0 || orch.imported > 0 || orch.existing > 0 {
+        add_kind(report, "orchestration", orch);
+    }
+
+    if table_exists(main, "sessions")? {
+        tx.execute(
+            "UPDATE main.sessions SET queue_status = 'paused'
+             WHERE queue_status = 'active'
+               AND id IN (SELECT id FROM old.sessions)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+
+    if table_exists(main, "automations")? && column_exists(main, "automations", "enabled")? {
+        let mut stmt = old
+            .prepare("SELECT id FROM automations")
+            .map_err(|e| e.to_string())?;
+        let ids: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(|row| row.ok())
+            .filter(|id| !automation_before.contains(id))
+            .collect();
+        if !ids.is_empty() {
+            let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
+            let sql = format!("UPDATE automations SET enabled = 0 WHERE id IN ({placeholders})");
+            tx.execute(&sql, params_from_iter(ids.iter()))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    detach_old_db(main)?;
+    Ok(())
+}
+
+fn attach_old_db(main: &Connection, old: &Connection) -> Result<(), String> {
+    let old_path = old.path().ok_or("Invalid old db path")?;
+    let escaped = old_path.replace('\'', "''");
+    main.execute_batch(&format!("ATTACH DATABASE '{escaped}' AS old;"))
+        .map_err(|e| e.to_string())
+}
+
+fn detach_old_db(main: &Connection) -> Result<(), String> {
+    main.execute_batch("DETACH DATABASE old;")
+        .map_err(|e| e.to_string())
+}
+
+fn import_db_tables_dry_no_target(
+    old: &Connection,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    for (table, kind) in DB_IMPORT_TABLES {
+        if !table_exists(old, table)? {
+            continue;
+        }
+        let found = table_row_count(old, table)?;
+        add_kind(
+            report,
+            kind,
+            KindCount {
+                found,
+                imported: found,
+                existing: 0,
+            },
+        );
+    }
+    let mut orch = KindCount::default();
+    for table in ORCHESTRATION_TABLES {
+        if !table_exists(old, table)? {
+            continue;
+        }
+        let found = table_row_count(old, table)?;
+        orch.found += found;
+        orch.imported += found;
+    }
+    if orch.found > 0 {
+        add_kind(report, "orchestration", orch);
+    }
+    Ok(())
+}
+
+fn copy_table_rows(
+    old: &Connection,
+    main: &Connection,
+    table: &str,
+    dry_run: bool,
+    tx: Option<&rusqlite::Transaction<'_>>,
+) -> Result<KindCount, String> {
+    let cols = shared_columns(old, main, table)?;
+    if cols.is_empty() {
+        return Ok(KindCount::default());
+    }
+    let col_list = cols.join(", ");
+    let found = table_row_count(old, table)?;
+
+    if dry_run {
+        let existing_in_target = count_existing_rows(old, main, table, &cols)?;
+        let imported = found.saturating_sub(existing_in_target);
+        return Ok(KindCount {
+            found,
+            imported,
+            existing: existing_in_target,
+        });
+    }
+
+    let sql = format!(
+        "INSERT OR IGNORE INTO main.{table} ({col_list}) SELECT {col_list} FROM old.{table}"
+    );
+    let writer = tx.ok_or("Missing transaction")?;
+    let imported = writer.execute(&sql, []).map_err(|e| e.to_string())? as u64;
+    Ok(KindCount {
+        found,
+        imported,
+        existing: found.saturating_sub(imported),
+    })
+}
+
+fn count_existing_rows(
+    _old: &Connection,
+    main: &Connection,
+    table: &str,
+    _cols: &[String],
+) -> Result<u64, String> {
+    let pk_cols = primary_key_columns(main, table)?;
+    if pk_cols.is_empty() {
+        return Ok(0);
+    }
+    let match_on = pk_cols
+        .iter()
+        .map(|col| format!("main.{col} = old_row.{col}"))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let sql = format!(
+        "SELECT COUNT(*) FROM old.{table} AS old_row
+         WHERE EXISTS (SELECT 1 FROM main.{table} AS main WHERE {match_on})"
+    );
+    main.query_row(&sql, [], |row| row.get::<_, i64>(0))
+        .map(|n| n as u64)
+        .map_err(|e| e.to_string())
+}
+
+fn note_db_skipped_tables(old: &Connection, report: &mut MoveInReport) -> Result<(), String> {
+    let checks: [(&str, &str); 4] = [
+        (
+            "in_flight_sessions",
+            "running sessions import as interrupted; they won't restart",
+        ),
+        (
+            "workspace_snapshot",
+            "open tabs are not carried over; sessions stay in the sidebar",
+        ),
+        (
+            "worktree_removals",
+            "worktree removal bookkeeping not copied",
+        ),
+        ("automation_event_claims", "runtime bookkeeping"),
+    ];
+    for (table, reason) in checks {
+        if table_exists(old, table)? && table_row_count(old, table)? > 0 {
+            report.skipped.push(Note {
+                item: table.to_string(),
+                reason: reason.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn copy_data_folders(
+    src: &Source,
+    target: &Path,
+    dry_run: bool,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    let mut files = KindCount::default();
+    for folder in DATA_FOLDERS {
+        let from = src.app_support.join(folder);
+        if !from.is_dir() {
+            continue;
+        }
+        let to = target.join(folder);
+        let (found, imported, existing, cred_note) = copy_tree(&from, &to, dry_run)?;
+        files.found += found;
+        files.imported += imported;
+        files.existing += existing;
+        if let Some(note) = cred_note {
+            report.skipped.push(note);
+        }
+    }
+
+    let remote = src.app_support.join("remote-machines.json");
+    if remote.is_file() {
+        files.found += 1;
+        let dest = target.join("remote-machines.json");
+        match copy_single_file(&remote, &dest, dry_run)? {
+            CopyOutcome::Imported => files.imported += 1,
+            CopyOutcome::Existing => files.existing += 1,
+            CopyOutcome::Skipped => {}
+        }
+    }
+
+    if files.found > 0 {
+        add_kind(report, "files", files);
+    }
+    Ok(())
+}
+
+fn import_provider_accounts(
+    src: &Source,
+    target: &Path,
+    dry_run: bool,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    let from_root = src.app_support.join("provider-accounts");
+    if !from_root.is_dir() {
+        return Ok(());
+    }
+    let mut counts = KindCount::default();
+    for provider_entry in fs::read_dir(&from_root).map_err(|e| e.to_string())? {
+        let provider_entry = provider_entry.map_err(|e| e.to_string())?;
+        if !symlink_metadata_is_dir(&provider_entry.path())? {
+            continue;
+        }
+        let provider = provider_entry.file_name();
+        let provider = provider.to_string_lossy();
+        let provider_dir = provider_entry.path();
+        for account_entry in fs::read_dir(&provider_dir).map_err(|e| e.to_string())? {
+            let account_entry = account_entry.map_err(|e| e.to_string())?;
+            let name = account_entry.file_name();
+            let name = name.to_string_lossy();
+            let path = account_entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            counts.found += 1;
+            let dest = target
+                .join("provider-accounts")
+                .join(provider.as_ref())
+                .join(name.as_ref());
+            if meta.file_type().is_symlink() {
+                let link_target = fs::read_link(&path).map_err(|e| e.to_string())?;
+                match recreate_symlink(&path, &dest, &link_target, dry_run)? {
+                    CopyOutcome::Imported => counts.imported += 1,
+                    CopyOutcome::Existing => counts.existing += 1,
+                    CopyOutcome::Skipped => {
+                        report.skipped.push(Note {
+                            item: format!("{provider}/{name}"),
+                            reason: "account path already exists with different content".into(),
+                        });
+                    }
+                }
+            } else if meta.is_dir() {
+                counts.existing += 1;
+                report.skipped.push(Note {
+                    item: format!("{provider}/{name}"),
+                    reason: "real login folder, not copied; sign in again".into(),
+                });
+            }
+        }
+    }
+    if counts.found > 0 {
+        add_kind(report, "accounts", counts);
+    }
+    Ok(())
+}
+
+fn copy_parked(
+    src: &Source,
+    target: &Path,
+    parked_local_storage: Option<&Value>,
+    dry_run: bool,
+    report: &mut MoveInReport,
+) -> Result<(), String> {
+    let parked_dir = target.join("imported-parked");
+    let mut counts = KindCount::default();
+
+    let handoffs = src.app_support.join("handoffs");
+    if handoffs.is_dir() {
+        counts.found += 1;
+        let dest = parked_dir.join("handoffs");
+        if !dry_run {
+            fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
+        }
+        if dry_run {
+            if dest.exists() {
+                counts.existing += 1;
+            } else {
+                counts.imported += 1;
+            }
+        } else if dest.exists() {
+            counts.existing += 1;
+        } else {
+            copy_tree_no_credentials(&handoffs, &dest)?;
+            counts.imported += 1;
+        }
+        report.parked.push(Note {
+            item: "handoffs".into(),
+            reason: "session handoff notes".into(),
+        });
+    }
+
+    for file in [
+        "fork-workspaces.db",
+        "fork-workspaces.db-wal",
+        "fork-workspaces.db-shm",
+        "relay-written.json",
+    ] {
+        let from = src.app_support.join(file);
+        if !from.is_file() {
+            continue;
+        }
+        counts.found += 1;
+        let dest = parked_dir.join(file);
+        if dry_run {
+            if dest.is_file() {
+                counts.existing += 1;
+            } else {
+                counts.imported += 1;
+            }
+        } else {
+            fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
+            match copy_single_file(&from, &dest, false)? {
+                CopyOutcome::Imported => counts.imported += 1,
+                CopyOutcome::Existing => counts.existing += 1,
+                CopyOutcome::Skipped => {}
+            }
+        }
+    }
+
+    if let Some(value) = parked_local_storage {
+        if value.as_object().is_some_and(|o| !o.is_empty()) {
+            counts.found += 1;
+            let dest = parked_dir.join("local-storage.json");
+            if dry_run {
+                counts.imported += 1;
+            } else {
+                fs::create_dir_all(&parked_dir).map_err(|e| e.to_string())?;
+                let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+                let new_file = !dest.is_file();
+                fs::write(&dest, json).map_err(|e| e.to_string())?;
+                if new_file {
+                    counts.imported += 1;
+                } else {
+                    counts.existing += 1;
+                }
+            }
+        }
+    }
+
+    if src.app_support.join("relay-written.json").is_file() {
+        report.parked.push(Note {
+            item: "relay-written.json".into(),
+            reason: "relay".into(),
+        });
+    }
+    if src.app_support.join("fork-workspaces.db").is_file()
+        || src.app_support.join("fork-workspaces.db-wal").is_file()
+        || src.app_support.join("fork-workspaces.db-shm").is_file()
+    {
+        report.parked.push(Note {
+            item: "fork-workspaces".into(),
+            reason: "saved workspaces".into(),
+        });
+    }
+
+    if counts.found > 0 {
+        add_kind(report, "parked", counts);
+    }
+    Ok(())
+}
+
+fn note_fixed_skips(src: &Source, report: &mut MoveInReport) {
+    for entry in fs::read_dir(&src.app_support)
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("fork-mono-contributions.db") {
+            report.skipped.push(Note {
+                item: name.to_string(),
+                reason: "cache, rebuilt".into(),
+            });
+        } else if name == "fork-mcp-endpoint" {
+            report.skipped.push(Note {
+                item: name.to_string(),
+                reason: "runtime".into(),
+            });
+        } else if name == ".window-state.json" {
+            report.skipped.push(Note {
+                item: name.to_string(),
+                reason: "window positions".into(),
+            });
+        }
+    }
+}
+
+fn note_unknown_top_level(src: &Source, report: &mut MoveInReport) -> Result<(), String> {
+    for entry in fs::read_dir(&src.app_support).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if is_handled_top_level(&name) {
+            continue;
+        }
+        report.skipped.push(Note {
+            item: name.to_string(),
+            reason: "unknown, not imported".into(),
+        });
+    }
+    Ok(())
+}
+
+fn is_handled_top_level(name: &str) -> bool {
+    if name == "monocode.db"
+        || name.starts_with("monocode.db-")
+        || name == "remote-machines.json"
+        || name == "provider-accounts"
+        || name == "handoffs"
+        || name == "fork-workspaces.db"
+        || name == "fork-workspaces.db-wal"
+        || name == "fork-workspaces.db-shm"
+        || name == "relay-written.json"
+        || name.starts_with("fork-mono-contributions.db")
+        || name == "fork-mcp-endpoint"
+        || name == ".window-state.json"
+    {
+        return true;
+    }
+    DATA_FOLDERS.iter().any(|folder| *folder == name)
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum CopyOutcome {
+    Imported,
+    Existing,
+    Skipped,
+}
+
+fn copy_single_file(from: &Path, to: &Path, dry_run: bool) -> Result<CopyOutcome, String> {
+    if is_credential_name(from.file_name(), false) {
+        return Ok(CopyOutcome::Skipped);
+    }
+    if to.exists() {
+        return Ok(CopyOutcome::Existing);
+    }
+    if dry_run {
+        return Ok(CopyOutcome::Imported);
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::copy(from, to).map_err(|e| e.to_string())?;
+    Ok(CopyOutcome::Imported)
+}
+
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    dry_run: bool,
+) -> Result<(u64, u64, u64, Option<Note>), String> {
+    let mut found = 0u64;
+    let mut imported = 0u64;
+    let mut existing = 0u64;
+    let mut cred = 0u64;
+    walk_copy(
+        from,
+        to,
+        from,
+        dry_run,
+        &mut found,
+        &mut imported,
+        &mut existing,
+        &mut cred,
+    )?;
+    let cred_note = if cred > 0 {
+        let folder = from.file_name().and_then(OsStr::to_str).unwrap_or("files");
+        Some(Note {
+            item: folder.to_string(),
+            reason: format!(
+                "{folder}: {cred} credential files not copied; sign in again if needed"
+            ),
+        })
+    } else {
+        None
+    };
+    Ok((found, imported, existing, cred_note))
+}
+
+fn copy_tree_no_credentials(from: &Path, to: &Path) -> Result<(), String> {
+    let mut found = 0u64;
+    let mut imported = 0u64;
+    let mut existing = 0u64;
+    let mut cred = 0u64;
+    walk_copy(
+        from,
+        to,
+        from,
+        false,
+        &mut found,
+        &mut imported,
+        &mut existing,
+        &mut cred,
+    )?;
+    Ok(())
+}
+
+fn walk_copy(
+    root: &Path,
+    dest_root: &Path,
+    current: &Path,
+    dry_run: bool,
+    found: &mut u64,
+    imported: &mut u64,
+    existing: &mut u64,
+    cred: &mut u64,
+) -> Result<(), String> {
+    for entry in fs::read_dir(current).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        let rel = path
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_path_buf();
+        let dest = dest_root.join(&rel);
+
+        if meta.file_type().is_symlink() {
+            *found += 1;
+            let target = fs::read_link(&path).map_err(|e| e.to_string())?;
+            match recreate_symlink(&path, &dest, &target, dry_run)? {
+                CopyOutcome::Imported => *imported += 1,
+                CopyOutcome::Existing => *existing += 1,
+                CopyOutcome::Skipped => {}
+            }
+            continue;
+        }
+
+        if meta.is_dir() {
+            if is_secrets_dir(&path) {
+                *cred += 1;
+                continue;
+            }
+            if !dry_run {
+                fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+            }
+            walk_copy(
+                root, dest_root, &path, dry_run, found, imported, existing, cred,
+            )?;
+            continue;
+        }
+
+        if !meta.is_file() {
+            continue;
+        }
+
+        *found += 1;
+        if is_credential_name(path.file_name(), is_login_home(root)) {
+            *cred += 1;
+            continue;
+        }
+        if dest.exists() {
+            *existing += 1;
+            continue;
+        }
+        if dry_run {
+            *imported += 1;
+            continue;
+        }
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::copy(&path, &dest).map_err(|e| e.to_string())?;
+        *imported += 1;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn recreate_symlink(
+    _from: &Path,
+    dest: &Path,
+    target: &Path,
+    dry_run: bool,
+) -> Result<CopyOutcome, String> {
+    if dest.symlink_metadata().is_ok() {
+        if dest.is_symlink() {
+            if fs::read_link(dest).ok().as_deref() == Some(target) {
+                return Ok(CopyOutcome::Existing);
+            }
+        }
+        return Ok(CopyOutcome::Skipped);
+    }
+    if dry_run {
+        return Ok(CopyOutcome::Imported);
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::os::unix::fs::symlink(target, dest).map_err(|e| e.to_string())?;
+    Ok(CopyOutcome::Imported)
+}
+
+#[cfg(not(unix))]
+fn recreate_symlink(
+    _from: &Path,
+    _dest: &Path,
+    _target: &Path,
+    _dry_run: bool,
+) -> Result<CopyOutcome, String> {
+    Ok(CopyOutcome::Skipped)
+}
+
+fn is_secrets_dir(path: &Path) -> bool {
+    path.file_name()
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| name == "secrets")
+        && fs::symlink_metadata(path)
+            .ok()
+            .is_some_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+}
+
+/// `codex-monos` is a CLI login home, so any token- or secret-named file there
+/// is treated as a credential. Elsewhere (checkpoints hold project source, e.g.
+/// `auth-token.css`) only the well-known credential file names count.
+fn is_login_home(root: &Path) -> bool {
+    root.file_name().and_then(OsStr::to_str) == Some("codex-monos")
+}
+
+fn is_credential_name(name: Option<&OsStr>, login_home: bool) -> bool {
+    let Some(name) = name.and_then(OsStr::to_str) else {
+        return false;
+    };
+    let lower = name.to_lowercase();
+    lower == "auth.json"
+        || lower == ".credentials.json"
+        || lower == "credentials.json"
+        || lower.ends_with(".pem")
+        || lower.ends_with(".key")
+        || (login_home && (lower.contains("token") || lower.contains("secret")))
+}
+
+fn add_kind(report: &mut MoveInReport, kind: &str, delta: KindCount) {
+    let entry = report.counts.entry(kind.to_string()).or_default();
+    entry.found += delta.found;
+    entry.imported += delta.imported;
+    entry.existing += delta.existing;
+}
+
+fn temp_dir(label: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("monocode-{label}-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+fn copy_sqlite_bundle(from: &Path, dest: &Path) -> Result<PathBuf, String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::copy(from, dest).map_err(|e| e.to_string())?;
+    for suffix in ["-wal", "-shm"] {
+        let side = {
+            let name = from.file_name().and_then(OsStr::to_str).unwrap_or("");
+            from.with_file_name(format!("{name}{suffix}"))
+        };
+        if side.is_file() {
+            let dest_side = {
+                let name = dest.file_name().and_then(OsStr::to_str).unwrap_or("");
+                dest.with_file_name(format!("{name}{suffix}"))
+            };
+            let _ = fs::copy(&side, &dest_side);
+        }
+    }
+    Ok(dest.to_path_buf())
+}
+
+fn choose_local_storage_db(webkit: &Path) -> Option<PathBuf> {
+    let base = webkit.join("WebsiteData/Default");
+    let mut candidates = Vec::new();
+    collect_local_storage_dbs(&base, &mut candidates);
+    if candidates.is_empty() {
+        return None;
+    }
+    candidates.sort_by(|left, right| {
+        let left_score = origin_score(left);
+        let right_score = origin_score(right);
+        right_score
+            .cmp(&left_score)
+            .then_with(|| file_size(right).cmp(&file_size(left)))
+    });
+    candidates.into_iter().next()
+}
+
+fn collect_local_storage_dbs(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(read) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in read.flatten() {
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).ok();
+        let Some(meta) = meta else { continue };
+        if meta.is_dir() && !meta.file_type().is_symlink() {
+            let local = path.join("LocalStorage/localstorage.sqlite3");
+            if local.is_file() {
+                out.push(local);
+            }
+            collect_local_storage_dbs(&path, out);
+        }
+    }
+}
+
+fn origin_score(db: &Path) -> i32 {
+    let Some(parent) = db.parent() else {
+        return 0;
+    };
+    let origin = parent.join("../origin");
+    let Ok(bytes) = fs::read(origin) else {
+        return 0;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let has_tauri = text.contains("tauri");
+    let has_localhost = text.contains("localhost");
+    if has_tauri && has_localhost {
+        2
+    } else if has_tauri || has_localhost {
+        1
+    } else {
+        0
+    }
+}
+
+fn file_size(path: &Path) -> u64 {
+    fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+fn read_item_table(db: &Path) -> Result<Vec<(String, String)>, String> {
+    let conn = Connection::open(db).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT key, value FROM ItemTable")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let key: String = row.get(0)?;
+            let value: Vec<u8> = row.get(1)?;
+            Ok((key, decode_utf16_le(&value)))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+fn decode_utf16_le(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    String::from_utf16_lossy(&units)
+}
+
+fn table_exists(conn: &Connection, table: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [table],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        params_from_iter([table, column]),
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn table_row_count(conn: &Connection, table: &str) -> Result<u64, String> {
+    let sql = format!("SELECT COUNT(*) FROM {table}");
+    conn.query_row(&sql, [], |row| row.get::<_, i64>(0))
+        .map(|n| n as u64)
+        .map_err(|e| e.to_string())
+}
+
+fn shared_columns(old: &Connection, main: &Connection, table: &str) -> Result<Vec<String>, String> {
+    let target_cols = table_columns(main, table)?;
+    let old_cols = table_columns(old, table)?;
+    let old_set: std::collections::HashSet<_> = old_cols.iter().collect();
+    Ok(target_cols
+        .into_iter()
+        .filter(|col| old_set.contains(col))
+        .collect())
+}
+
+fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let cols = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| e.to_string())?
+        .filter_map(|row| row.ok())
+        .collect();
+    Ok(cols)
+}
+
+fn primary_key_columns(conn: &Connection, table: &str) -> Result<Vec<String>, String> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut rows: Vec<(i64, String)> = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, i64>(5)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|row| row.ok())
+        .filter(|(pk, _)| *pk > 0)
+        .collect();
+    rows.sort_by_key(|(pk, _)| *pk);
+    Ok(rows.into_iter().map(|(_, name)| name).collect())
+}
+
+fn symlink_metadata_is_dir(path: &Path) -> Result<bool, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    Ok(meta.is_dir() && !meta.file_type().is_symlink())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+    use std::collections::HashMap;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("monocode-move-in-{label}-{}", uuid::Uuid::new_v4()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn now() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    }
+
+    fn seed_session(db: &Path, id: &str, queue_status: Option<&str>) -> Result<(), String> {
+        let store = SessionStore::open(db.to_path_buf())?;
+        drop(store);
+        let conn = Connection::open(db).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT OR REPLACE INTO sessions (
+               id, cwd, harness, model, model_settings, runtime_mode, title,
+               blocks_json, created_at, updated_at, queue_status
+             ) VALUES (?1, '/tmp', 'test', 'test', '{}', 'local', ?2, '[]', ?3, ?3, ?4)",
+            rusqlite::params![id, format!("title-{id}"), now(), queue_status],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn source_tree() -> (PathBuf, Source) {
+        let library = temp("library");
+        let src = Source::from_library(&library);
+        fs::create_dir_all(&src.app_support).unwrap();
+        (library, src)
+    }
+
+    fn dir_fingerprint(root: &Path) -> HashMap<PathBuf, (u64, u64)> {
+        let mut out = HashMap::new();
+        fingerprint_dir(root, root, &mut out);
+        out
+    }
+
+    fn fingerprint_dir(root: &Path, dir: &Path, out: &mut HashMap<PathBuf, (u64, u64)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                fingerprint_dir(root, &path, out);
+            } else if meta.is_file() {
+                let len = meta.len();
+                let modified = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                out.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    (len, modified),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sessions_import_and_active_becomes_paused() {
+        let (library, src) = source_tree();
+        let old_db = src.app_support.join("monocode.db");
+        seed_session(&old_db, "s1", Some("active")).unwrap();
+
+        let target = library.join("target");
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["sessions"].imported, 1);
+
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let status: String = conn
+            .query_row(
+                "SELECT queue_status FROM sessions WHERE id = 's1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(status, "paused");
+    }
+
+    #[test]
+    fn in_flight_rows_are_not_imported() {
+        let (_library, src) = source_tree();
+        let old_db = src.app_support.join("monocode.db");
+        seed_session(&old_db, "s1", None).unwrap();
+        let conn = Connection::open(&old_db).unwrap();
+        conn.execute(
+            "INSERT INTO in_flight_sessions (session_id, cwd, sort_index) VALUES ('s1', '/tmp', 1)",
+            [],
+        )
+        .unwrap();
+
+        let target = temp("in-flight-target");
+        let report = run(&src, &target, None, false).unwrap();
+
+        let main = Connection::open(target.join("monocode.db")).unwrap();
+        let count: i64 = main
+            .query_row("SELECT COUNT(*) FROM in_flight_sessions", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+        assert!(report_skipped_item(&report, "in_flight_sessions"));
+    }
+
+    fn report_skipped_item(report: &MoveInReport, item: &str) -> bool {
+        report.skipped.iter().any(|note| note.item == item)
+    }
+
+    #[test]
+    fn second_run_imports_nothing() {
+        let (_library, src) = source_tree();
+        seed_session(&src.app_support.join("monocode.db"), "s1", None).unwrap();
+        let target = temp("second-run");
+        run(&src, &target, None, false).unwrap();
+        let report = run(&src, &target, None, false).unwrap();
+        for count in report.counts.values() {
+            assert_eq!(count.imported, 0);
+        }
+    }
+
+    #[test]
+    fn dry_run_writes_nothing() {
+        let (_library, src) = source_tree();
+        seed_session(&src.app_support.join("monocode.db"), "s1", None).unwrap();
+        let target = temp("dry-run");
+        let report = run(&src, &target, None, true).unwrap();
+        assert!(report.dry_run);
+        assert!(!target.join("monocode.db").exists());
+        assert_eq!(report.counts["sessions"].imported, 1);
+        assert_eq!(report.counts["sessions"].existing, 0);
+    }
+
+    #[test]
+    fn provider_symlink_recreated_not_followed() {
+        let (library, src) = source_tree();
+        let secret_dir = library.join("real-account");
+        fs::create_dir_all(&secret_dir).unwrap();
+        fs::write(secret_dir.join("token.txt"), b"secret").unwrap();
+
+        let accounts = src.app_support.join("provider-accounts/codex/meter-a");
+        fs::create_dir_all(accounts.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&secret_dir, &accounts).unwrap();
+
+        let target = library.join("target");
+        let report = run(&src, &target, None, false).unwrap();
+        assert_eq!(report.counts["accounts"].imported, 1);
+
+        let dest = target.join("provider-accounts/codex/meter-a");
+        assert!(fs::symlink_metadata(&dest)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        #[cfg(unix)]
+        assert_eq!(fs::read_link(&dest).unwrap(), secret_dir);
+    }
+
+    #[test]
+    fn credential_files_skipped() {
+        let (_library, src) = source_tree();
+        let folder = src.app_support.join("monos/proj");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("auth.json"), b"x").unwrap();
+        fs::write(folder.join("keep.txt"), b"ok").unwrap();
+
+        let target = temp("cred");
+        let report = run(&src, &target, None, false).unwrap();
+        assert!(!target.join("monos/proj/auth.json").exists());
+        assert!(target.join("monos/proj/keep.txt").is_file());
+        assert!(report
+            .skipped
+            .iter()
+            .any(|n| n.reason.contains("credential")));
+    }
+
+    #[test]
+    fn parked_folder_written() {
+        let (_library, src) = source_tree();
+        let handoffs = src.app_support.join("handoffs/note.md");
+        fs::create_dir_all(handoffs.parent().unwrap()).unwrap();
+        fs::write(&handoffs, b"handoff").unwrap();
+        fs::write(src.app_support.join("relay-written.json"), b"[]").unwrap();
+
+        let target = temp("parked");
+        let parked = serde_json::json!({ "k": "v" });
+        let report = run(&src, &target, Some(&parked), false).unwrap();
+        assert!(target.join("imported-parked/handoffs/note.md").is_file());
+        assert!(target.join("imported-parked/local-storage.json").is_file());
+        assert!(report.counts.contains_key("parked"));
+    }
+
+    #[test]
+    fn read_local_storage_prefers_tauri_localhost_origin() {
+        let (_library, src) = source_tree();
+        let small = src
+            .webkit
+            .join("WebsiteData/Default/a/b/LocalStorage/localstorage.sqlite3");
+        let large = src
+            .webkit
+            .join("WebsiteData/Default/c/d/LocalStorage/localstorage.sqlite3");
+        write_local_storage_db(&small, "small", "value-small").unwrap();
+        write_local_storage_db(&large, "large", "value-large").unwrap();
+        fs::write(
+            large.parent().unwrap().join("../origin"),
+            b"tauri://localhost",
+        )
+        .unwrap();
+
+        let rows = read_local_storage(&src).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "large");
+    }
+
+    fn write_local_storage_db(path: &Path, key: &str, value: &str) -> Result<(), String> {
+        fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
+        let conn = Connection::open(path).map_err(|e| e.to_string())?;
+        conn.execute(
+            "CREATE TABLE ItemTable (
+               key TEXT UNIQUE ON CONFLICT REPLACE,
+               value BLOB NOT NULL ON CONFLICT FAIL
+             )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        let bytes = encode_utf16_le(value);
+        conn.execute(
+            "INSERT INTO ItemTable (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, bytes],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn encode_utf16_le(text: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        for unit in text.encode_utf16() {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn status_reports_source_and_target() {
+        let (_library, src) = source_tree();
+        seed_session(&src.app_support.join("monocode.db"), "s1", None).unwrap();
+        let target = temp("status-target");
+        run(&src, &target, None, false).unwrap();
+
+        let st = status(Some(&src), &target);
+        assert!(st.source_found);
+        assert!(st.target_has_data);
+        assert!(st.source.contains("Application Support"));
+    }
+
+    #[test]
+    fn source_tree_never_modified() {
+        let (_library, src) = source_tree();
+        seed_session(&src.app_support.join("monocode.db"), "s1", None).unwrap();
+        let folder = src.app_support.join("monos/x");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), b"a").unwrap();
+
+        let before = dir_fingerprint(&src.app_support);
+        let target = temp("immutable-source");
+        run(&src, &target, None, false).unwrap();
+        let after = dir_fingerprint(&src.app_support);
+        assert_eq!(before, after);
+    }
+}
+
+/// Real-data dry run: `MOVE_IN_DRY_FROM=<library copy> MOVE_IN_DRY_TO=<empty dir>
+/// cargo test --lib move_in::dry_run_on_copy -- --ignored --nocapture`.
+/// Prints counts only, never values; writes the old localStorage to
+/// `<to>/old-local-storage.json` for the TS mapper check.
+#[cfg(test)]
+mod dry_run_on_copy {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn dry_run_on_copy() {
+        let from = PathBuf::from(std::env::var("MOVE_IN_DRY_FROM").expect("MOVE_IN_DRY_FROM"));
+        let to = PathBuf::from(std::env::var("MOVE_IN_DRY_TO").expect("MOVE_IN_DRY_TO"));
+        let src = Source::from_library(&from);
+        let entries = read_local_storage(&src).unwrap();
+        let map: serde_json::Map<String, serde_json::Value> = entries
+            .into_iter()
+            .map(|(key, value)| (key, serde_json::Value::String(value)))
+            .collect();
+        println!("localStorage keys: {}", map.len());
+        fs::create_dir_all(&to).unwrap();
+        fs::write(to.join("old-local-storage.json"), serde_json::to_vec(&map).unwrap()).unwrap();
+        let target = to.join("data");
+        let first = run(&src, &target, None, false).unwrap();
+        println!("FIRST {}", serde_json::to_string_pretty(&first).unwrap());
+        let second = run(&src, &target, None, false).unwrap();
+        let again: u64 = second.counts.values().map(|count| count.imported).sum();
+        println!("SECOND imported total: {again}");
+    }
+}

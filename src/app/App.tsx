@@ -148,6 +148,7 @@ import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePre
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
 import { NewLayoutNotice } from "./shell/NewLayoutNotice";
 import { WhatsNewDialog } from "./shell/WhatsNewDialog";
+import { MoveInOffer } from "../features/moveIn/ui/MoveIn";
 import { ProviderSignInDialog } from "../features/sessions/ui/ProviderSignInDialog";
 import {
   MonoViewActions,
@@ -17108,6 +17109,7 @@ function Workspace({
             />
           ) : null}
           <ProjectHomeHost onOpenSession={onOpenApprovalSession} />
+          <MoveInOffer />
           {whatsNewVersion ? (
             <WhatsNewDialog
               version={whatsNewVersion}
