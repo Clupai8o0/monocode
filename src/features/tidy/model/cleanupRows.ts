@@ -2,6 +2,7 @@ import {
   listSessionsByProject,
   type SessionSummary,
 } from "../../sessions/data/sessionStore";
+import { cleanupCandidates, type CleanupHeld } from "./cleanupModel";
 
 /**
  * Fork feature: the session list of every project, kept between looks. It lets
@@ -73,6 +74,17 @@ export async function readCleanupProject(
     emit();
   }
   return rows;
+}
+
+/** A cached tick only applies to the same, still eligible session revision. */
+export async function freshCleanupCandidate(
+  selected: SessionSummary,
+  held: () => CleanupHeld,
+): Promise<SessionSummary | undefined> {
+  const rows = await readCleanupProject(selected.cwd).catch(() => []);
+  const row = rows.find((entry) => entry.id === selected.id);
+  if (!row || row.updatedAt !== selected.updatedAt) return undefined;
+  return cleanupCandidates([row], held())[0];
 }
 
 /** Drops sessions just removed, so the count falls before the next read. */

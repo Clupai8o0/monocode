@@ -19,7 +19,7 @@ export type CloseState = {
 const CLOSE_LINE = /^(?:[-*+]\s+)?close\s*:\s*(.*)$/i;
 const UNSAFE = /^not safe to close\b[\s:,-]*(.*)$/i;
 const HANDOVER = /^safe to close\s*,?\s*handover ready\b[\s:,-]*(.*)$/i;
-const SAFE = /^safe to close\b/i;
+const SAFE = /^safe to close\s*(?:\.?$|:(?!\s*(?:only\s+)?(?:if|when|once|after|unless|provided|as soon as)\b))/i;
 /** A reply may end on the close line alone, without the recap's "Close:". */
 const BARE_CLOSE_LINE = /^(?:not )?safe to close\s*(?:[:,.]|$)/i;
 
@@ -27,7 +27,10 @@ const BARE_CLOSE_LINE = /^(?:not )?safe to close\s*(?:[:,.]|$)/i;
 export function parseCloseLine(text: string): CloseState | null {
   const lines = text.trimEnd().split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i].replace(/[*`_]/g, "").trim();
+    const line = lines[i]
+      .replace(/[*`]/g, "")
+      .replace(/(^|[\s:])(_{1,2})(.+?)\2(?=$|[\s:,.])/g, "$1$3")
+      .trim();
     const match = CLOSE_LINE.exec(line);
     const bare = i === lines.length - 1 && BARE_CLOSE_LINE.test(line);
     if (!match && !bare) {
@@ -76,7 +79,8 @@ export function closeStateOfBlocks(
 
 // --- Store -----------------------------------------------------------------
 
-type Entry = { at: number; state: CloseState | null };
+// Re-read old transcripts whose cached verdict predates the stricter parser.
+type Entry = { at: number; state: CloseState | null; parser: 2 };
 
 const STORAGE_KEY = "monocode.fork.closeStates";
 const MAX_ENTRIES = 2000;
@@ -97,7 +101,7 @@ function store(): Map<string, Entry> {
     const raw = localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as [string, Entry][]) : [];
     for (const [id, entry] of parsed) {
-      if (typeof id === "string" && typeof entry?.at === "number") {
+      if (typeof id === "string" && entry?.parser === 2 && typeof entry.at === "number") {
         entries.set(id, entry);
       }
     }
@@ -164,7 +168,7 @@ export function setCloseState(
 ) {
   const map = store();
   map.delete(sessionId);
-  map.set(sessionId, { at: updatedAt, state });
+  map.set(sessionId, { at: updatedAt, state, parser: 2 });
   save();
   emit();
 }

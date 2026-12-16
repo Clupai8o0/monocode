@@ -55,6 +55,8 @@ export function cleanupCandidates(
       !row.draft &&
       !row.sidebarHidden &&
       !row.orchestrationLeadId &&
+      row.orchestration?.status !== "active" &&
+      row.orchestration?.status !== "paused" &&
       !isMonoSession(row.id) &&
       !isHabitRun(row.id) &&
       !isHeld(row.id, held),

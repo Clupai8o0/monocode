@@ -248,6 +248,23 @@ describe("local orchestration", () => {
     expect(f.tasks()[0].verify).toMatchObject({ passed: false, exitCode: null, output: "partial log" });
   });
 
+  it("settles a verified worker when reviewer policy cannot be read", async () => {
+    const f = setup();
+    f.host.verifyCommand = () => "npm test";
+    f.host.runVerify = async () => ({ exitCode: 0, output: "PASS", timedOut: false, ms: 1 });
+    f.host.runReview = vi.fn();
+    await f.start();
+    await f.delegate(["src"]);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.host.modelRoles = async () => { throw new Error("policy unreadable"); };
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    expect(f.tasks()[0].verify).toMatchObject({ passed: true });
+    expect(f.tasks()[0].review).toEqual({ failed: "policy unreadable" });
+    expect(f.manager.run("lead")!.dispatches!.at(-1)!.stage).toBe("settled");
+    expect(f.host.runReview).not.toHaveBeenCalled();
+  });
+
   it("completes when the reviewer errors, preserving its failure", async () => {
     const f = setup();
     f.host.choices = () => [
@@ -1695,6 +1712,51 @@ describe("slot 8b: delegate by role", () => {
     explicit: () => true,
     availability: { installed: [], client: false },
   });
+  it("blocks explicit client-project assignments, including a named role and queued retries", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "cursor", models: [{ id: "cursor:test", name: "Test" }] },
+    ];
+    let client = true;
+    f.host.modelRoles = async () => ({ ...table([]), availability: { installed: [], client } });
+    await f.start(["cursor"]);
+    const pick = { harness: "cursor", model: "cursor:test" };
+    await expect(f.delegate(["a"], pick)).rejects.toThrow("client project");
+    await expect(f.delegate(["a"], { ...pick, role: "frontend" })).rejects.toThrow("client project");
+    expect(f.tasks()).toHaveLength(0);
+    client = false;
+    await f.delegate(["a"], pick);
+    await vi.waitFor(() => expect(f.completions.size).toBe(1));
+    f.completions.get(f.tasks()[0].sessionId)!({ status: "completed", text: "done" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("completed"));
+    client = true;
+    await f.call("message", { taskId: f.tasks()[0].id, text: "Follow up" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("failed"));
+    expect(f.tasks()[0].error).toContain("client project");
+    expect(f.host.createWorker).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not prepare a cancelled worker after an asynchronous dispatch policy check", async () => {
+    const f = setup();
+    f.host.choices = () => [
+      { harness: "cursor", models: [{ id: "cursor:test", name: "Test" }] },
+    ];
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => { resume = resolve; });
+    f.host.modelRoles = async (run) => {
+      if (run.tasks.length) await pending;
+      return table([]);
+    };
+    await f.start(["cursor"]);
+    await f.delegate(["a"], { harness: "cursor" });
+    await vi.waitFor(() => expect(f.tasks()[0].status).toBe("running"));
+    await f.call("cancel", { taskId: f.tasks()[0].id });
+    resume();
+    await f.manager.drain();
+    expect(f.host.createWorker).not.toHaveBeenCalled();
+    expect(f.tasks()[0].status).toBe("cancelled");
+  });
+
   it("fills harness and model from the role table, and follows a table change", async () => {
     const f = setup();
     f.host.choices = () => [

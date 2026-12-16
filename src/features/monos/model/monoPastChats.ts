@@ -48,12 +48,13 @@ function parseEntry(raw: unknown): PastChat | null {
   return { id: record.id, title: record.title, at };
 }
 
-function normalizeList(raw: unknown): PastChat[] {
+function normalizeList(raw: unknown, ids: Set<string>): PastChat[] {
   if (!Array.isArray(raw)) return [];
   const deduped = new Map<string, PastChat>();
   for (const item of raw) {
     const parsed = parseEntry(item);
     if (!parsed) continue;
+    ids.add(parsed.id);
     const existing = deduped.get(parsed.id);
     if (!existing || parsed.at >= existing.at) {
       deduped.set(parsed.id, parsed);
@@ -64,7 +65,7 @@ function normalizeList(raw: unknown): PastChat[] {
     .slice(0, MAX_PER_MONO);
 }
 
-function parseRecord(raw: string | null): Record<string, PastChat[]> {
+function parseRecord(raw: string | null, ids: Set<string>): Record<string, PastChat[]> {
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -75,7 +76,7 @@ function parseRecord(raw: string | null): Record<string, PastChat[]> {
     for (const [monoId, value] of Object.entries(
       parsed as Record<string, unknown>,
     )) {
-      const list = normalizeList(value);
+      const list = normalizeList(value, ids);
       if (list.length > 0) result[monoId] = list;
     }
     return result;
@@ -86,17 +87,17 @@ function parseRecord(raw: string | null): Record<string, PastChat[]> {
 
 function readAll(): Record<string, PastChat[]> {
   const raw = safeGet(KEY);
-  if (raw !== null) {
-    return parseRecord(raw);
-  }
-  const legacyRaw = safeGet(LEGACY_KEY);
-  if (legacyRaw === null) {
-    return {};
-  }
-  const migrated = parseRecord(legacyRaw);
-  // Migrate once so the old key is never re-read after items are removed.
-  safeSet(KEY, JSON.stringify(migrated));
-  return migrated;
+  const legacyRaw = raw === null || raw !== cachedRaw ? safeGet(LEGACY_KEY) : null;
+  if (raw === null && legacyRaw === null) return {};
+  const ids = pastChatIds();
+  const before = ids.size;
+  // Older migrations capped the visible list without indexing its transcripts.
+  // Recover their ids too, but never put removed rows back on a current list.
+  const legacy = parseRecord(legacyRaw, ids);
+  const all = raw === null ? legacy : parseRecord(raw, ids);
+  if (ids.size !== before) safeSet(IDS_KEY, JSON.stringify([...ids]));
+  if (raw === null) safeSet(KEY, JSON.stringify(all));
+  return all;
 }
 
 function rebuildCache(): void {
@@ -156,8 +157,8 @@ function pastChatIds(): Set<string> {
 
 /** True when this session id is a chat some Mono set aside; its transcript lives in the Mono store. */
 export function isPastMonoChat(sessionId: string): boolean {
-  if (pastChatIds().has(sessionId)) return true;
   rebuildCache();
+  if (pastChatIds().has(sessionId)) return true;
   for (const chats of cachedByMono.values()) {
     if (chats.some((chat) => chat.id === sessionId)) return true;
   }

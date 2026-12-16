@@ -3,6 +3,7 @@ import type { OrchestrationRun, OrchestrationTask } from "./orchestrationState";
 import { pickReviewer, reviewPrompt, type Reviewer } from "./orchestrationReview";
 import { modelFamily, pickForRole, skippedText } from "./modelRoles";
 import type { HarnessId } from "../../sessions/model/session";
+import { redactSecrets } from "../../../shared/lib/redactSecrets";
 
 /** Reviewers must not change files: Claude and Codex take the plan intent; the others refuse every tool permission. */
 const READ_ONLY_REVIEWERS: ReadonlySet<HarnessId> = new Set<HarnessId>(["claude", "codex", "cursor", "grok", "devin"]);
@@ -24,15 +25,16 @@ export async function checkCompletedTask(
   if (host.verifyCommand || host.runVerify) {
     let command = "";
     try {
-      command = ((await host.verifyCommand?.(run)) ?? "").trim();
-      if (command) {
+      const rawCommand = ((await host.verifyCommand?.(run)) ?? "").trim();
+      command = redactSecrets(rawCommand);
+      if (rawCommand) {
         await progress("verifying", results);
         signal.throwIfAborted();
         if (!host.runVerify) throw new Error("Verify runner is unavailable");
-        const verified = await host.runVerify(run, task, command, signal);
+        const verified = await host.runVerify(run, task, rawCommand, signal);
         signal.throwIfAborted();
         const passed = verified.exitCode === 0 && !verified.timedOut;
-        results.verify = { command, passed, exitCode: verified.exitCode, output: verified.output.slice(-8000), ms: verified.ms, at: Date.now() };
+        results.verify = { command, passed, exitCode: verified.exitCode, output: redactSecrets(verified.output).slice(-8000), ms: verified.ms, at: Date.now() };
         if (!passed) {
           const reason = verified.timedOut
             ? "timed out after 10 min"
@@ -49,12 +51,12 @@ export async function checkCompletedTask(
       }
     } catch (error) {
       signal.throwIfAborted();
-      const output = messageOf(error).slice(-8000);
+      const output = redactSecrets(messageOf(error)).slice(-8000);
       results.verify = { command, passed: false, exitCode: null, output, ms: 0, at: Date.now() };
       return { outcome: { ...outcome, status: "failed", error: `Verify failed: ${command || "policy"}: ${output}` }, results };
     }
   }
-  if (host.runReview || host.taskDiff) {
+  async function runReviews() {
     // Slot 8b: Settings → Models and roles picks the reviewers when the host has a table.
     // Read first: it may load catalogs the choices below should include.
     const roles = await host.modelRoles?.(run);
@@ -99,7 +101,7 @@ export async function checkCompletedTask(
         return { ...reviewer, text: text.slice(0, 12_000), at: Date.now(), ...(note ? { note } : {}) };
       } catch (error) {
         signal.throwIfAborted();
-        return { failed: messageOf(error).slice(0, 12_000) };
+        return { failed: redactSecrets(messageOf(error)).slice(0, 12_000) };
       }
     };
     results.review = await review(first.reviewer, first.note);
@@ -109,6 +111,16 @@ export async function checkCompletedTask(
     if (roles?.explicit("secondReviewer") && !emptyDiff) {
       const second = fromTable("secondReviewer", first.reviewer);
       results.secondReview = await review(second.reviewer, second.note);
+    }
+  }
+  if (host.runReview || host.taskDiff) {
+    try {
+      await runReviews();
+    } catch (error) {
+      signal.throwIfAborted();
+      // Setup can fail before a reviewer is selected. Reviews are advisory.
+      const key = results.review ? "secondReview" : "review";
+      results[key] = { failed: redactSecrets(messageOf(error)).slice(0, 12_000) };
     }
   }
   return { outcome, results };

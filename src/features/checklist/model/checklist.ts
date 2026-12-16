@@ -78,18 +78,15 @@ export function applyChecklistOp(
 ): Checklist {
   const action = op.action;
   // A set or add with no usable steps is a bad call, not "erase the list".
-  if ((action === "set" || action === "add") && !Array.isArray(op.items))
-    return list;
-  if (action === "set") {
+  if (action === "set" || action === "add") {
+    const items = toItems(op.items).filter((item) => item.text.trim());
+    if (!items.length) return list;
+    if (action === "add") {
+      return { ...list, items: [...list.items, ...items].slice(0, MAX_CHECKLIST_ITEMS) };
+    }
     const title =
       typeof op.title === "string" && op.title ? op.title : list.title;
-    return { title, items: toItems(op.items).slice(0, MAX_CHECKLIST_ITEMS) };
-  }
-  if (action === "add") {
-    return {
-      ...list,
-      items: [...list.items, ...toItems(op.items)].slice(0, MAX_CHECKLIST_ITEMS),
-    };
+    return { title, items: items.slice(0, MAX_CHECKLIST_ITEMS) };
   }
   if (action === "clear") {
     return { title: DEFAULT_TITLE, items: [] };

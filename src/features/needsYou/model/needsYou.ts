@@ -143,7 +143,8 @@ export function needsItems(input: NeedsInput): NeedsItem[] {
     }
     const failed = rt?.phase === "failed" ? rt.failure : undefined;
     const ul = s.usageLimit;
-    if ((ul || failed?.kind === "limit") && !s.handedOffTo) {
+    const runtimeLimit = rt && failed?.kind === "limit" && !seenFailures.has(failureKey(id, rt));
+    if ((ul || runtimeLimit) && !s.handedOffTo) {
       const expired =
         (ul?.resetsAt !== undefined && now >= ul.resetsAt) ||
         (failed?.resetsAt !== undefined && now >= failed.resetsAt);

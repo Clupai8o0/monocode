@@ -9,6 +9,7 @@ const {
   SCAN_GAP_MS,
   cachedCleanupRows,
   forgetCleanupRows,
+  freshCleanupCandidate,
   readCleanupProject,
   requestCleanupScan,
   resetCleanupRows,
@@ -41,6 +42,29 @@ it("reads every project and keeps the rows", async () => {
     "/b#1",
   ]);
   expect(cachedCleanupRows(["/b"]).map((r) => r.id)).toEqual(["/b#1"]);
+});
+
+it("rechecks each selected row against storage and live holds before archiving", async () => {
+  const selected = { id: "a", cwd: "/a", updatedAt: 1 } as const;
+  const busy = new Set<string>();
+  const held = () => ({ busy, approval: new Set<string>() });
+  const check = () => freshCleanupCandidate(selected as never, held);
+  for (const change of [
+    { pinned: true }, { draft: true }, { updatedAt: 2 }, { archived: true },
+    { orchestration: { status: "paused", tasks: [] } },
+  ]) {
+    listSessionsByProject.mockResolvedValueOnce([{ ...selected, ...change }]);
+    expect(await check()).toBeUndefined();
+  }
+  listSessionsByProject.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("unavailable"));
+  expect(await check()).toBeUndefined();
+  expect(await check()).toBeUndefined();
+  listSessionsByProject.mockResolvedValue([selected]);
+  const checking = check();
+  busy.add("a");
+  expect(await checking).toBeUndefined();
+  busy.clear();
+  expect(await check()).toEqual(selected);
 });
 
 it("keeps the old rows when a project stops reading", async () => {

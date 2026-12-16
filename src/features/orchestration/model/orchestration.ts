@@ -5,6 +5,7 @@ import type { ApprovalDecision, HarnessEvent } from "../../../integrations/harne
 import { pendingApprovalForSession } from "../../notifications/model/approvalToast";
 import { checkCompletedTask, taskCheckSummary, type VerifyOutcome } from "./orchestrationVerify";
 import {
+  CLIENT_HARNESSES,
   pickForRole,
   skippedText,
   WORKER_ROLES,
@@ -1097,6 +1098,7 @@ export class Orchestrator {
           throw new Error(
             `Harness "${harness}" is not allowed in this run. Allowed: ${listed(run.allowedHarnesses)}.`,
           );
+        await this.checkProjectHarness(run, harness);
         await this.host!.loadChoices?.();
         const choice = this.host!.choices().find(
           (entry) => entry.harness === harness,
@@ -1516,6 +1518,11 @@ export class Orchestrator {
       }));
   }
 
+  private async checkProjectHarness(run: OrchestrationRun, harness: HarnessId) {
+    if (!CLIENT_HARNESSES.includes(harness) && (await this.host?.modelRoles?.(run))?.availability.client)
+      throw new Error(`Harness "${harness}" is not allowed in a client project.`);
+  }
+
   /** Slot 8b: the worker for `role`, with the rows skipped on the way. */
   private async pickRunRole(
     run: OrchestrationRun,
@@ -1651,6 +1658,8 @@ export class Orchestrator {
           });
           this.writeChecks.set(dispatchId, new Set());
           try {
+            // Approved plans and resumed tasks can reach dispatch without delegate.
+            await this.checkProjectHarness(run, task.harness);
             if (
               !this.host
                 .choices()
@@ -1663,10 +1672,15 @@ export class Orchestrator {
               throw new Error(
                 "The assigned harness/model is no longer available. Review this task before retrying.",
               );
-            const activeRun = this.run(run.leadId)!;
-            const activeTask = activeRun.tasks.find(
+            const activeRun = this.run(run.leadId);
+            const activeTask = activeRun?.tasks.find(
               (entry) => entry.id === task.id,
-            )!;
+            );
+            if (
+              this.suspended || activeRun?.status !== "active" ||
+              activeTask?.status !== "running" || activeTask.activeDispatchId !== dispatchId
+            )
+              continue;
             const prepared = await this.host.createWorker(
               activeRun,
               activeTask,

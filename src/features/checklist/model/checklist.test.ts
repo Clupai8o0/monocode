@@ -51,6 +51,16 @@ describe("checklist fold", () => {
     expect(fold(set, { action: "set", items: ["Only"] }).title).toBe("Swap");
   });
 
+  it("keeps the original checklist when a replacement contains no usable steps", () => {
+    const list = fold(set);
+    for (const items of [[null, {}], [], [" ", { text: "" }]]) {
+      expect(applyChecklistOp(list, { action: "set", title: "Bad", items })).toBe(list);
+    }
+    expect(fold(set, { action: "set", items: [null, "Valid"] }).items).toEqual([
+      { text: "Valid", done: false },
+    ]);
+  });
+
   it("add appends, check and uncheck toggle by 1-based number", () => {
     const list = fold(
       set,

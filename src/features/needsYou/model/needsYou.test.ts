@@ -151,6 +151,15 @@ describe("needsItems", () => {
       const items = run([sess()], { s1: r });
       expect(items.map((i) => i.kind)).toEqual(["limit"]);
     });
+    it("ignores only the expired runtime ending when the session notice is gone", () => {
+      const r = rt({
+        phase: "failed", failure: { kind: "limit" },
+        lastEnding: { status: "failed", at: 42, kind: "limit" },
+      });
+      const seenFailures = new Set([failureKey("s1", r)]);
+      expect(run([sess()], { s1: r }, { seenFailures })).toEqual([]);
+      expect(run([sess({ usageLimit: {} })], { s1: r }, { seenFailures })[0].kind).toBe("limit");
+    });
   });
 
   describe("failed", () => {

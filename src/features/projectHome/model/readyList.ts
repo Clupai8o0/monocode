@@ -8,6 +8,8 @@ const MAX_ITEMS = 200;
 
 const listeners = new Set<() => void>();
 let cache: ReadyItem[] | null = null;
+// Replay only local edits a refused write left unsaved, including removals.
+const unsaved = new Map<string, ReadyItem | null>();
 let snapshotVersion = 0;
 // One snapshot per filter: the chat card and project home read different
 // filters in the same render, and a shared slot would hand each a new array
@@ -66,7 +68,7 @@ function parseItem(raw: unknown): ReadyItem | null {
       cwd: l.cwd,
       harness: l.harness as HarnessId,
       reveal: l.reveal,
-      ...(typeof l.model === "string" ? { model: l.model } : {}),
+      model: typeof l.model === "string" ? l.model : undefined,
       ...(l.draft === true ? { draft: true } : {}),
     },
     reason: o.reason,
@@ -95,44 +97,44 @@ function parseItem(raw: unknown): ReadyItem | null {
  * kept rather than overwritten from this window's older copy. Falls back to
  * memory when storage cannot be read (a refused write stays in memory).
  */
-function readFresh(): ReadyItem[] {
-  try {
-    if (localStorage.getItem(STORAGE_KEY) !== null) cache = null;
-  } catch {
-    // Keep the memory copy.
-  }
-  return readAll();
-}
-
-function readAll(): ReadyItem[] {
-  if (cache) {
+function readAll(fresh = false): ReadyItem[] {
+  if (cache && !fresh) {
     return cache;
   }
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) {
-      cache = [];
-      return cache;
-    }
-    cache = parsed
+    cache = (Array.isArray(parsed) ? parsed : [])
       .map((row) => parseItem(row))
-      .filter((row): row is ReadyItem => row != null)
-      .sort((a, b) => a.addedAt - b.addedAt);
+      .filter((row): row is ReadyItem => row != null);
   } catch {
+    if (cache) return cache;
     cache = [];
   }
+  if (unsaved.size) {
+    cache = cache.filter((row) => !unsaved.has(row.id));
+    for (const row of unsaved.values()) {
+      if (row) cache.push(row);
+    }
+  }
+  cache.sort((a, b) => a.addedAt - b.addedAt);
   return cache;
 }
 
 function writeAll(items: ReadyItem[]) {
   const sorted = [...items].sort((a, b) => a.addedAt - b.addedAt);
-  cache = sorted;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(sorted));
+    unsaved.clear();
   } catch {
-    // Quota or private mode: memory cache still updates for this window.
+    const before = new Map(cache?.map((row) => [row.id, row]));
+    for (const row of sorted) {
+      if (before.get(row.id) !== row) unsaved.set(row.id, row);
+      before.delete(row.id);
+    }
+    for (const id of before.keys()) unsaved.set(id, null);
   }
+  cache = sorted;
   notify(true);
 }
 
@@ -163,7 +165,7 @@ export function readyItems(project?: string): ReadyItem[] {
 }
 
 export function addReadyItem(item: ReadyItem): boolean {
-  const items = readFresh();
+  const items = readAll(true);
   if (items.some((row) => row.id === item.id)) {
     return false;
   }
@@ -176,7 +178,7 @@ export function addReadyItem(item: ReadyItem): boolean {
 }
 
 export function markReadyStarted(id: string, sessionId: string, at: number): void {
-  const items = readFresh();
+  const items = readAll(true);
   const index = items.findIndex((row) => row.id === id);
   if (index < 0) {
     return;
@@ -187,14 +189,14 @@ export function markReadyStarted(id: string, sessionId: string, at: number): voi
 }
 
 export function removeReadyItem(id: string): void {
-  writeAll(readFresh().filter((row) => row.id !== id));
+  writeAll(readAll(true).filter((row) => row.id !== id));
 }
 
 /** Removes the listed items that have started; unstarted ones stay. */
 export function clearReadyItems(ids: readonly string[]): void {
   const drop = new Set(ids);
   writeAll(
-    readFresh().filter((row) => !drop.has(row.id) || row.startedAt == null),
+    readAll(true).filter((row) => !drop.has(row.id) || row.startedAt == null),
   );
 }
 
@@ -246,6 +248,7 @@ export function useReadyItems(project?: string, from?: string): ReadyItem[] {
 /** Tests: clear in-memory cache so the next read hits localStorage again. */
 export function __resetReadyCache(): void {
   cache = null;
+  unsaved.clear();
   snapshotVersion++;
   filteredCache.clear();
 }

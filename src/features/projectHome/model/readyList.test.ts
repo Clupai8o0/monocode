@@ -147,6 +147,18 @@ describe("readyList", () => {
     expect(again().map((row) => row.id)).toEqual(["good"]);
   });
 
+  it("drops an invalid saved model without losing other launch settings", async () => {
+    const saved = item({ id: "a", addedAt: 1 });
+    storage.set(STORAGE_KEY, JSON.stringify([
+      { ...saved, launch: { ...saved.launch, model: 9, workspaceMode: "worktree" } },
+      item({ id: "b", addedAt: 2, launch: launch({ model: "valid" }) }),
+    ]));
+    const [a, b] = (await mod()).readyItems();
+    expect(a.launch.model).toBeUndefined();
+    expect(a.launch.workspaceMode).toBe("worktree");
+    expect(b.launch.model).toBe("valid");
+  });
+
   it("caps at 200 items, dropping oldest started first", async () => {
     const { addReadyItem, readyItems, markReadyStarted, __resetReadyCache } = await mod();
     __resetReadyCache();
@@ -200,5 +212,23 @@ describe("readyList", () => {
     vi.mocked(localStorage).setItem = () => { throw new Error("quota"); };
     expect(mod.addReadyItem(item({ id: "ready-q-1", addedAt: 1 }))).toBe(true);
     expect(mod.readyItems("/repo").map((row) => row.id)).toContain("ready-q-1");
+  });
+
+  it("keeps failed writes through later edits and merges another window's additions on recovery", async () => {
+    const m = await mod();
+    const a = item({ id: "a", addedAt: 1 });
+    m.addReadyItem(a);
+    const save = localStorage.setItem;
+    localStorage.setItem = () => { throw new Error("quota"); };
+    m.addReadyItem(item({ id: "b", addedAt: 2 }));
+    m.addReadyItem(item({ id: "c", addedAt: 3 }));
+    expect(m.readyItems().map((row) => row.id)).toEqual(["a", "b", "c"]);
+    m.removeReadyItem("a");
+    storage.set(STORAGE_KEY, JSON.stringify([a, item({ id: "d", addedAt: 4 })]));
+    localStorage.setItem = save;
+    m.markReadyStarted("b", "session", 5);
+    m.__resetReadyCache();
+    expect(m.readyItems().map((row) => row.id)).toEqual(["b", "c", "d"]);
+    expect(m.readyItems()[0].startedAt).toBe(5);
   });
 });
