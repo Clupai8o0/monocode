@@ -21,6 +21,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "write",
   "snapshot",
   "wait",
+  "scroll",
   "mark",
   "rss",
   "measure",
@@ -383,6 +384,17 @@ function parseStep(raw: unknown, index: number): SmokeStep {
         throw new Error(`step ${index}: ms must be a non-negative number`);
       }
       return { do: "wait", ms: record.ms };
+    }
+    case "scroll": {
+      const to = record.to;
+      if (to !== "top" && to !== "bottom") {
+        return fail(index, "to must be top or bottom");
+      }
+      return {
+        do: "scroll",
+        selector: requireString(record.selector, "selector", index),
+        to,
+      };
     }
     case "mark":
       return {

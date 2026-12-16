@@ -325,6 +325,30 @@ export async function runSmokeStep(
         const outcome = await runHostStep(step, ctx, stepTimeout(step));
         return { ...outcome, ms: ctx.now() - started };
       }
+      case "scroll": {
+        let target = document.querySelector<HTMLElement>(step.selector);
+        if (!target) {
+          return {
+            ok: false,
+            ms: ctx.now() - started,
+            error: `scroll target not found for selector: ${step.selector}`,
+          };
+        }
+        while (
+          target.parentElement &&
+          !/(auto|scroll)/.test(getComputedStyle(target).overflowY)
+        ) {
+          target = target.parentElement;
+        }
+        // A reader's wheel comes first: apps keep a transcript pinned to
+        // the end until an upward wheel, key or touch lets it go.
+        const distance = Math.max(1, target.scrollHeight);
+        const deltaY = step.to === "top" ? -distance : distance;
+        target.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true }));
+        target.scrollTop = step.to === "top" ? 0 : target.scrollHeight;
+        target.dispatchEvent(new Event("scroll"));
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "wait":
         await ctx.sleep(step.ms);
         return { ok: true, ms: step.ms };

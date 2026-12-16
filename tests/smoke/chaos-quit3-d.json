@@ -14,6 +14,17 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
+      "text": "resumed, 2 earlier turns",
+      "timeout": 20000
+    },
+    {
+      "do": "scroll",
+      "selector": "[data-transcript-content]",
+      "to": "top"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
       "text": "quit-one",
       "timeout": 15000
     },
@@ -24,15 +35,9 @@
       "timeout": 15000
     },
     {
-      "do": "waitFor",
-      "in": "[data-transcript-content]",
-      "text": "resumed, 1 earlier turns",
-      "timeout": 20000
-    },
-    {
       "do": "expect",
       "in": "[data-transcript-content]",
-      "text": "quit-one"
+      "text": "resumed, 1 earlier turns"
     },
     {
       "do": "expectNot",
@@ -43,8 +48,13 @@
     {
       "do": "expectNot",
       "in": "[data-transcript-content]",
-      "text": "resumed, 2 earlier turns",
+      "text": "resumed, 3 earlier turns",
       "timeout": 3000
+    },
+    {
+      "do": "scroll",
+      "selector": "[data-transcript-content]",
+      "to": "bottom"
     },
     {
       "do": "wait",

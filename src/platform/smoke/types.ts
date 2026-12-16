@@ -78,6 +78,8 @@ export type SmokeStep =
     }
   | { do: "snapshot"; name: string }
   | { do: "wait"; ms: number }
+  /** Scrolls the nearest scrolling ancestor of `selector` (or itself), as a reader would. */
+  | { do: "scroll"; selector: string; to: "top" | "bottom" }
   | { do: "mark"; name: string }
   | { do: "rss"; name: string }
   /** Time from the action until the target shows, or with `gone` until it goes. */

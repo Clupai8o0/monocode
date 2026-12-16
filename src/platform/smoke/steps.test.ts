@@ -413,3 +413,36 @@ describe("message targets", () => {
     ).toMatchObject({ ok: true });
   });
 });
+
+describe("scroll", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("scrolls the selector's scrolling ancestor to the top and fires scroll", async () => {
+    document.body.innerHTML =
+      '<div id="s" style="overflow-y: auto"><div data-inner>x</div></div>';
+    const scroller = document.getElementById("s")!;
+    scroller.scrollTop = 500;
+    const seen = vi.fn();
+    const wheel = vi.fn((event: WheelEvent) => event.deltaY);
+    scroller.addEventListener("scroll", seen);
+    scroller.addEventListener("wheel", wheel);
+    const result = await runSmokeStep(
+      { do: "scroll", selector: "[data-inner]", to: "top" },
+      stepCtx(),
+    );
+    expect(result.ok).toBe(true);
+    expect(scroller.scrollTop).toBe(0);
+    expect(seen).toHaveBeenCalled();
+    expect(wheel.mock.results[0]?.value).toBeLessThan(0);
+  });
+
+  it("fails when nothing matches", async () => {
+    const result = await runSmokeStep(
+      { do: "scroll", selector: "[data-missing]", to: "top" },
+      stepCtx(),
+    );
+    expect(result.ok).toBe(false);
+  });
+});
