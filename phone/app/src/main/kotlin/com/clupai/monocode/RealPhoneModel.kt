@@ -390,7 +390,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // A pairing made by an older build listed only Claude and Codex; ask again so every harness shows.
                 val described = current.describe()
                 val fresh = current.models(project.id)
-                if (!sheetOwnedBy(current, project)) {
+                if (!isActive || !sheetOwnedBy(current, project)) {
                     return@launch
                 }
                 host.value = described
@@ -400,7 +400,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 newSession.update { it?.copy(loading = false, loadError = null) }
                 saveQuietly(store) { it.putCatalog(project.id, fresh) }
             } catch (error: HostError) {
-                if (!sheetOwnedBy(current, project)) {
+                if (!isActive || !sheetOwnedBy(current, project)) {
                     return@launch
                 }
                 if (error is HostError.Unauthorized) {
@@ -496,7 +496,8 @@ class RealPhoneModel(context: Context) : PhoneModel
             val receipt = try {
                 current.create(project.id, pick, commandId)
             } catch (error: HostError) {
-                if (client !== current) {
+                // A cancelled start (navigation, pairing) may still see its failure; the sheet is no longer its own.
+                if (!isActive || client !== current) {
                     return@launch
                 }
                 if (error is HostError.Unauthorized) {
@@ -525,7 +526,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 return@launch
             }
             unanswered.remove(key)
-            if (client !== current || screen.value != Screen.Sessions(project)) {
+            if (!isActive || client !== current || screen.value != Screen.Sessions(project)) {
                 return@launch
             }
             val id = receipt.sessionId
@@ -540,7 +541,8 @@ class RealPhoneModel(context: Context) : PhoneModel
             if (firstMessage.isNotBlank()) {
                 command("Couldn't send", onFailed = { restoreUnsent(id, firstMessage) }) { it.send(id, firstMessage) }
             }
-            saveQuietly(store) { it.putLastPick(pick) }
+            // Its own job, so leaving the new chat at once can't cancel the save.
+            scope.launch { saveQuietly(store) { it.putLastPick(pick) } }
         }
     }
 
