@@ -365,6 +365,21 @@ fn import_db_tables(
         .map_err(|e| e.to_string())?;
     }
 
+    if table_exists(main, "notes")? {
+        main.execute_batch(
+            "DROP TABLE IF EXISTS temp.move_in_existing_notes;
+             CREATE TEMP TABLE move_in_existing_notes AS SELECT id FROM main.notes;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    if table_exists(main, "mono_blocks")? {
+        main.execute_batch(
+            "DROP TABLE IF EXISTS temp.move_in_existing_blocks;
+             CREATE TEMP TABLE move_in_existing_blocks AS
+               SELECT session_id, seq FROM main.mono_blocks;",
+        )
+        .map_err(|e| e.to_string())?;
+    }
     if table_exists(main, "automation_runs")? {
         main.execute_batch(
             "DROP TABLE IF EXISTS temp.move_in_existing_runs;
@@ -481,11 +496,16 @@ fn import_db_tables(
     tx.commit().map_err(|e| e.to_string())?;
     let _ = main.execute_batch(
         "DROP TABLE IF EXISTS temp.move_in_existing_sessions;
+         DROP TABLE IF EXISTS temp.move_in_existing_notes;
+         DROP TABLE IF EXISTS temp.move_in_existing_blocks;
          DROP TABLE IF EXISTS temp.move_in_existing_runs;",
     );
     detach_old_db(main)?;
     Ok(())
 }
+
+const SESSION_SCOPE: &str = "id IN (SELECT id FROM old.sessions)
+     AND id NOT IN (SELECT id FROM temp.move_in_existing_sessions)";
 
 /// Imported images point into the old data dir; aim them at this one so the
 /// old folder can be deleted. Only rows that came from the old database.
@@ -496,25 +516,26 @@ fn rewrite_imported_paths(
     target: &Path,
 ) -> Result<(), String> {
     let spots: [(&str, &str, &str); 4] = [
+        ("sessions", "blocks_json", SESSION_SCOPE),
+        ("sessions", "queued_messages_json", SESSION_SCOPE),
         (
-            "sessions",
-            "blocks_json",
-            "id IN (SELECT id FROM old.sessions)",
+            "notes",
+            "body",
+            "id IN (SELECT id FROM old.notes)
+             AND id NOT IN (SELECT id FROM temp.move_in_existing_notes)",
         ),
-        (
-            "sessions",
-            "queued_messages_json",
-            "id IN (SELECT id FROM old.sessions)",
-        ),
-        ("notes", "body", "id IN (SELECT id FROM old.notes)"),
         (
             "mono_blocks",
             "block_json",
-            "(session_id, seq) IN (SELECT session_id, seq FROM old.mono_blocks)",
+            "(session_id, seq) IN (SELECT session_id, seq FROM old.mono_blocks)
+             AND (session_id, seq) NOT IN (SELECT session_id, seq FROM temp.move_in_existing_blocks)",
         ),
     ];
     for (table, column, scope) in spots {
-        if !table_exists(old, table)? || !column_exists(old, table, column)? {
+        if !table_exists(old, table)?
+            || !column_exists(old, table, column)?
+            || !table_exists(tx, table)?
+        {
             continue;
         }
         let has_legacy = prefixes
@@ -1063,9 +1084,21 @@ enum CopyOutcome {
 fn copy_file_atomic(from: &Path, to: &Path) -> Result<(), String> {
     let name = to.file_name().and_then(OsStr::to_str).unwrap_or("file");
     let part = to.with_file_name(format!("{name}.movein-part"));
-    let result = fs::copy(from, &part)
-        .map(|_| ())
-        .and_then(|_| fs::rename(&part, to));
+    // A leftover side file (or a link planted in its place) is replaced, never
+    // written through.
+    if fs::symlink_metadata(&part).is_ok() {
+        fs::remove_file(&part).map_err(|e| e.to_string())?;
+    }
+    let result = (|| -> std::io::Result<()> {
+        let mut input = fs::File::open(from)?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&part)?;
+        std::io::copy(&mut input, &mut output)?;
+        drop(output);
+        fs::rename(&part, to)
+    })();
     if result.is_err() {
         let _ = fs::remove_file(&part);
     }
@@ -1867,6 +1900,52 @@ mod tests {
         run(&src, &target, None, false).unwrap();
         assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"full-contents");
         assert!(!dest_dir.join("a.png.movein-part").exists());
+    }
+
+    #[test]
+    fn leftover_part_file_symlink_is_not_followed() {
+        let (library, src) = source_tree();
+        let from = src.app_support.join("generated-images");
+        fs::create_dir_all(&from).unwrap();
+        fs::write(from.join("a.png"), b"new-contents").unwrap();
+        let outside = library.join("outside.txt");
+        fs::write(&outside, b"keep me").unwrap();
+        let target = library.join("target");
+        let dest_dir = target.join("generated-images");
+        fs::create_dir_all(&dest_dir).unwrap();
+        std::os::unix::fs::symlink(&outside, dest_dir.join("a.png.movein-part")).unwrap();
+        run(&src, &target, None, false).unwrap();
+        assert_eq!(fs::read(&outside).unwrap(), b"keep me");
+        assert_eq!(fs::read(dest_dir.join("a.png")).unwrap(), b"new-contents");
+    }
+
+    #[test]
+    fn rows_already_here_keep_their_paths() {
+        let (library, src) = source_tree();
+        let legacy = src.app_support.display().to_string();
+        let old = open_db(&src.app_support.join("monocode.db"));
+        seed_note(
+            &old,
+            "n1",
+            "n",
+            &format!("![x]({legacy}/note-assets/n.png)"),
+        );
+        drop(old);
+        let target = library.join("target");
+        let new = open_db(&target.join("monocode.db"));
+        seed_note(
+            &new,
+            "n1",
+            "mine",
+            &format!("see {legacy}/note-assets/n.png"),
+        );
+        drop(new);
+        run(&src, &target, None, false).unwrap();
+        let conn = Connection::open(target.join("monocode.db")).unwrap();
+        let body: String = conn
+            .query_row("SELECT body FROM notes WHERE id = 'n1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(body, format!("see {legacy}/note-assets/n.png"));
     }
 
     #[test]
