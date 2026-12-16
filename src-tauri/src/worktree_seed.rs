@@ -167,8 +167,16 @@ fn include_pathspecs(text: &str) -> Vec<String> {
         let pattern = line.trim_end_matches('/');
         let prefix = if pattern.contains('/') { "" } else { "**/" };
         let glob = pattern.trim_start_matches('/');
-        let suffix = if line.ends_with('/') { "/**" } else { "" };
-        specs.push(format!(":(glob){prefix}{glob}{suffix}"));
+        if line.ends_with('/') {
+            specs.push(format!(":(glob){prefix}{glob}/**"));
+        } else {
+            // `config` may name a file or a directory: list both, and let the
+            // pattern file decide.
+            specs.push(format!(":(glob){prefix}{glob}"));
+            if !glob.ends_with("**") {
+                specs.push(format!(":(glob){prefix}{glob}/**"));
+            }
+        }
     }
     specs
 }
@@ -305,8 +313,18 @@ fn copy_regular_file(from: &Path, to: &Path, meta: &std::fs::Metadata) -> Result
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::copy(from, to).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(to, meta.permissions()).map_err(|e| e.to_string())?;
+    // create_new: never truncate or follow a file that appeared after the
+    // existence check (O_EXCL also refuses a symlink in its place).
+    let mut source = std::fs::File::open(from).map_err(|e| e.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    // Private until the copy is done: secrets never sit world-readable.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut dest = options.open(to).map_err(|e| e.to_string())?;
+    std::io::copy(&mut source, &mut dest).map_err(|e| e.to_string())?;
+    dest.set_permissions(meta.permissions())
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 

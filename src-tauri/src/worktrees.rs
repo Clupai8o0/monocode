@@ -1656,4 +1656,18 @@ mod tests {
         );
         assert!(!target.join(".env").exists());
     }
+
+    #[test]
+    fn seed_includes_directory_contents_for_a_rule_without_slash() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        write_gitignore(&root, "config/\n");
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::write(root.join("config/secrets.json"), "{}\n").unwrap();
+        std::fs::write(root.join(".worktreeinclude"), "config\n").unwrap();
+
+        let target = seed_target(&root);
+        let report = crate::worktree_seed::seed_ignored_files(&root, &target);
+        assert_eq!(report.copied, ["config/secrets.json"]);
+    }
 }
