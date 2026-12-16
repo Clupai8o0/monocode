@@ -13,6 +13,11 @@ vi.mock("../model/readyList", () => ({
   clearReadyItems: vi.fn(),
 }));
 
+vi.mock("../../providers/model/providerAccounts", () => ({
+  supportsProviderAccounts: (harness: string) => harness === "claude",
+  providerAccountLabel: () => "Plus · cx",
+}));
+
 import { startReadyItems } from "../model/readyStart";
 import { clearReadyItems } from "../model/readyList";
 
@@ -176,6 +181,122 @@ describe("ReadyList", () => {
     )!;
     act(() => clear.click());
     expect(mockedClear).toHaveBeenCalledWith(["a", "b"]);
+  });
+
+  it("shows destination when project differs from homeProject", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          homeProject="/chat/proj"
+          items={[item({ id: "r1", title: "Remote", project: "/other/worktree" })]}
+        />,
+      );
+    });
+    const row = container.querySelector("[data-ready-item='r1']")!;
+    expect(row.textContent).toContain("→ worktree");
+    expect(row.querySelector("[title='/other/worktree']")).not.toBeNull();
+  });
+
+  it("hides destination when project matches homeProject or homeProject is unset", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          homeProject="/same/proj"
+          items={[
+            item({ id: "r1", title: "Local", project: "/same/proj" }),
+            item({ id: "r2", title: "Local slash", project: "/same/proj/" }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).not.toContain("→");
+
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[item({ id: "r3", title: "No home", project: "/else/where" })]}
+        />,
+      );
+    });
+    expect(container.textContent).not.toContain("→");
+  });
+
+  it("shows effort from modelSettings when present", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "With effort",
+              launch: { ...baseLaunch, modelSettings: { effort: "high" } },
+            }),
+            item({
+              id: "r2",
+              title: "Plain",
+              launch: { ...baseLaunch, modelSettings: { fast: "true" } },
+            }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("high effort");
+    const noEffort = container.querySelector("[data-ready-item='r2']")!;
+    expect(noEffort.textContent).not.toMatch(/ effort/);
+  });
+
+  it("shows provider account label when harness supports accounts", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "Account",
+              launch: {
+                ...baseLaunch,
+                sessionPatch: { providerAccountId: "acct-1" },
+              },
+            }),
+          ]}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Plus · cx");
+  });
+
+  it("toggles brief visibility and aria-expanded; hides control for empty prompt", () => {
+    act(() => {
+      root.render(
+        <ReadyList
+          items={[
+            item({
+              id: "r1",
+              title: "Brief",
+              launch: { ...baseLaunch, prompt: "Line one\nLine two" },
+            }),
+            item({
+              id: "r2",
+              title: "Empty",
+              launch: { ...baseLaunch, prompt: "   " },
+            }),
+          ]}
+        />,
+      );
+    });
+    const briefRow = container.querySelector("[data-ready-item='r1']")!;
+    const emptyRow = container.querySelector("[data-ready-item='r2']")!;
+    expect(emptyRow.textContent).not.toContain("Show brief");
+
+    const briefButton = [...briefRow.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "Show brief",
+    )!;
+    expect(briefButton.getAttribute("aria-expanded")).toBe("false");
+    act(() => briefButton.click());
+    expect(briefButton.getAttribute("aria-expanded")).toBe("true");
+    expect(briefButton.textContent).toBe("Hide brief");
+    expect(briefRow.textContent).toContain("Line one");
+    expect(briefRow.textContent).toContain("Line two");
   });
 
   it("shows inline failures from startReadyItems", async () => {

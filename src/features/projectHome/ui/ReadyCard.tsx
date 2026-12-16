@@ -9,9 +9,9 @@ type Props = {
   onOpenProjectHome?: () => void;
 };
 
-// A chat's card shows what that chat suggested, whichever project the work
-// goes to; `project` stays for callers that pass it.
-export function ReadyCard({ sessionId, onOpenProjectHome }: Props) {
+// A chat's card shows what that chat suggested, naming the destination when
+// it differs from this chat's project.
+export function ReadyCard({ sessionId, project, onOpenProjectHome }: Props) {
   const items = useReadyItems(undefined, sessionId);
   const unstarted = items.filter((item) => !item.startedAt);
   const [open, setOpen] = useState(unstarted.length > 0);
@@ -65,6 +65,7 @@ export function ReadyCard({ sessionId, onOpenProjectHome }: Props) {
         <div className="mt-2">
           <ReadyList
             items={items}
+            homeProject={project}
             onOpenSession={(id) => {
               window.dispatchEvent(
                 new CustomEvent("monocode:open-session", {
