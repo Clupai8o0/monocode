@@ -11,7 +11,6 @@ use crate::remote;
 
 #[derive(Debug, Deserialize)]
 struct HostRunning {
-    pid: u32,
     port: u16,
 }
 
@@ -23,6 +22,7 @@ struct AppCredential {
 }
 
 struct EngineRpc {
+    engine_dir: PathBuf,
     endpoint: String,
     token: String,
     environment_id: String,
@@ -37,6 +37,7 @@ impl Rpc for EngineRpc {
             method,
             params,
             remote::LOCAL_MAX_RESPONSE_BYTES,
+            Some(&self.engine_dir),
         ) {
             Ok(value) => Ok(value),
             Err(failure) => {
@@ -55,8 +56,10 @@ impl Rpc for EngineRpc {
 
 pub fn connect(human_stderr: Rc<Cell<bool>>) -> Box<dyn FnMut() -> Result<Box<dyn Rpc>, CliError>> {
     Box::new(move || {
-        let (endpoint, cred) = ensure_engine(&human_stderr)?;
+        let app_data = resolve_app_data_dir()?;
+        let (endpoint, cred) = ensure_engine(&app_data, &human_stderr)?;
         Ok(Box::new(EngineRpc {
+            engine_dir: app_data.join("engine"),
             endpoint,
             token: cred.token,
             environment_id: cred.environment_id,
@@ -64,8 +67,7 @@ pub fn connect(human_stderr: Rc<Cell<bool>>) -> Box<dyn FnMut() -> Result<Box<dy
     })
 }
 
-fn ensure_engine(human_stderr: &Cell<bool>) -> Result<(String, AppCredential), CliError> {
-    let app_data = resolve_app_data_dir()?;
+fn ensure_engine(app_data: &Path, human_stderr: &Cell<bool>) -> Result<(String, AppCredential), CliError> {
     let engine_dir = app_data.join("engine");
     if let Some((endpoint, cred)) = try_fast_path(&engine_dir) {
         return Ok((endpoint, cred));
@@ -78,7 +80,7 @@ fn ensure_engine(human_stderr: &Cell<bool>) -> Result<(String, AppCredential), C
     if human_stderr.get() {
         eprintln!("Starting the MonoCode engine...");
     }
-    let port = crate::local_engine::boot_for_cli(&app_data, !human_stderr.get()).map_err(CliError::engine)?;
+    let port = crate::local_engine::boot_for_cli(app_data, !human_stderr.get()).map_err(CliError::engine)?;
     let cred = read_credential(&engine_dir).ok_or_else(|| {
         CliError::engine("The engine started but credentials are missing.")
     })?;
@@ -88,18 +90,15 @@ fn ensure_engine(human_stderr: &Cell<bool>) -> Result<(String, AppCredential), C
 fn try_fast_path(engine_dir: &Path) -> Option<(String, AppCredential)> {
     let running = read_json::<HostRunning>(&engine_dir.join("running.json"))?;
     let cred = read_credential(engine_dir)?;
-    // A stale running.json can name a port some other program now holds;
-    // only send the token when the recorded engine process is still alive.
-    if !pid_alive(running.pid) {
-        return None;
-    }
     let endpoint = format!("http://127.0.0.1:{}", running.port);
-    let described = remote::rpc_status(
+    let described = remote::rpc_status_capped(
         &endpoint,
         &cred.token,
         Some(&cred.environment_id),
         "environment.describe",
         serde_json::json!({}),
+        remote::MAX_RESPONSE_BYTES,
+        Some(engine_dir),
     )
     .ok()?;
     // An engine from an older build lacks the CLI's methods; booting
@@ -110,23 +109,6 @@ fn try_fast_path(engine_dir: &Path) -> Option<(String, AppCredential)> {
         return None;
     }
     Some((endpoint, cred))
-}
-
-fn pid_alive(pid: u32) -> bool
-{
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        // SAFETY: signal 0 only checks that the process exists.
-        unsafe { libc::kill(pid as i32, 0) == 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        // No cheap check here; the describe call below still has to succeed.
-        true
-    }
 }
 
 fn read_credential(engine_dir: &Path) -> Option<AppCredential> {
@@ -251,12 +233,16 @@ pub(crate) fn resource_dir_candidates(os: Os, exe_dir: &Path, product_name: &str
     }
 }
 
-/// The first resource folder that holds the bundled host, if any.
-pub(crate) fn find_resource_dir(exe: &Path) -> Option<PathBuf> {
-    let product = serde_json::from_str::<Value>(include_str!("../../tauri.conf.json"))
+pub(super) fn product_name() -> String {
+    serde_json::from_str::<Value>(include_str!("../../tauri.conf.json"))
         .ok()
         .and_then(|conf| conf.get("productName").and_then(Value::as_str).map(str::to_string))
-        .unwrap_or_else(|| "monocode".to_string());
+        .unwrap_or_else(|| "monocode".to_string())
+}
+
+/// The first resource folder that holds the bundled host, if any.
+pub(crate) fn find_resource_dir(exe: &Path) -> Option<PathBuf> {
+    let product = product_name();
     let exe_dir = exe.parent()?;
     resource_dir_candidates(Os::current(), exe_dir, &product)
         .into_iter()
@@ -267,6 +253,18 @@ pub(crate) fn find_resource_dir(exe: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod os_tests {
     use super::*;
+
+    #[test]
+    fn cli_rpc_requires_the_running_engine_identity() {
+        let mut rpc = EngineRpc {
+            engine_dir: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            endpoint: "http://127.0.0.1:0".into(),
+            token: String::new(),
+            environment_id: "fixture".into(),
+        };
+        let error = rpc.call("environment.describe", serde_json::json!({})).unwrap_err();
+        assert!(error.message.contains("Could not verify the local engine"));
+    }
 
     fn p(text: &str) -> Option<PathBuf> {
         Some(PathBuf::from(text))

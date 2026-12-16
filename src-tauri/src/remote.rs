@@ -142,7 +142,7 @@ pub(crate) fn write(path: &Path, machines: &[StoredMachine]) -> Result<(), Strin
 
 /// Hosts split large session syncs into pieces below this cap
 /// (`host/sync-transfer.ts`), so it bounds memory without limiting transcripts.
-const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 pub(crate) struct RpcFailure {
@@ -158,7 +158,7 @@ pub(crate) fn rpc_status(
     method: &str,
     params: Value,
 ) -> Result<Value, RpcFailure> {
-    rpc_status_capped(endpoint, token, environment_id, method, params, MAX_RESPONSE_BYTES)
+    rpc_status_capped(endpoint, token, environment_id, method, params, MAX_RESPONSE_BYTES, None)
 }
 
 /// The CLI talks to its own local engine and reads whole transcripts, which
@@ -174,6 +174,69 @@ pub(crate) fn rpc_timeout(method: &str) -> std::time::Duration {
     }
 }
 
+#[derive(Deserialize)]
+struct EngineIdentity {
+    pid: u32,
+    port: u16,
+    #[serde(rename = "enginePublicKey")]
+    public_key: String,
+}
+
+fn agent_builder(method: &str) -> ureq::AgentBuilder {
+    ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(std::time::Duration::from_secs(5))
+        .timeout(rpc_timeout(method))
+}
+
+// A PID can be reused. Authenticate the listener and allow only one connection
+// so a reconnect cannot send the bearer to a new owner.
+fn engine_agent(
+    endpoint: &str,
+    method: &str,
+    identity: &EngineIdentity,
+    challenge: impl FnOnce(ureq::Request) -> Option<ureq::Response>,
+) -> Option<ureq::Agent> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use ring::signature;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let port = identity.port;
+    if port == 0
+        || endpoint != format!("http://127.0.0.1:{port}")
+        || identity.public_key.len() != 43
+        || !crate::local_engine::engine_pid_alive(identity.pid)
+    {
+        return None;
+    }
+    let connected = AtomicBool::new(false);
+    let agent = agent_builder(method)
+        .resolver(move |_: &str| {
+            if connected.swap(true, Ordering::Relaxed) {
+                return Err(std::io::ErrorKind::ConnectionAborted.into());
+            }
+            Ok(vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))])
+        })
+        .build();
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let request = agent
+        .get(&format!("{endpoint}/lifecycle"))
+        .set("X-MonoCode-Challenge", &nonce)
+        .timeout(std::time::Duration::from_secs(2));
+    let response = challenge(request)?;
+    if response.status() != 200 {
+        return None;
+    }
+    let mut proof = Vec::new();
+    // A 64-byte Ed25519 signature is 86 base64url characters without padding.
+    response.into_reader().take(87).read_to_end(&mut proof).ok()?;
+    let public_key = URL_SAFE_NO_PAD.decode(&identity.public_key).ok()?;
+    let proof = URL_SAFE_NO_PAD.decode(proof).ok()?;
+    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
+        .verify(nonce.as_bytes(), &proof)
+        .ok()?;
+    Some(agent)
+}
+
 pub(crate) fn rpc_status_capped(
     endpoint: &str,
     token: &str,
@@ -181,12 +244,21 @@ pub(crate) fn rpc_status_capped(
     method: &str,
     params: Value,
     max_bytes: u64,
+    engine_dir: Option<&Path>,
 ) -> Result<Value, RpcFailure> {
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(std::time::Duration::from_secs(5))
-        .timeout(rpc_timeout(method))
-        .build();
+    let agent = match engine_dir {
+        Some(dir) => std::fs::read(dir.join("running.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|identity| engine_agent(endpoint, method, &identity, |req| req.call().ok()))
+            .ok_or_else(|| RpcFailure {
+                status: None,
+                // An unverified or slow response must not trigger a restart.
+                unreachable: false,
+                message: "Could not verify the local engine. Restart it and try again.".into(),
+            })?,
+        None => agent_builder(method).build(),
+    };
     let payload = json!({ "version": 1, "environmentId": environment_id, "method": method, "params": params });
     let response = agent
         .post(&format!("{endpoint}/rpc"))
@@ -416,12 +488,19 @@ pub fn remote_request(
         .as_ref()
         .map(|lease| lease.endpoint.as_str())
         .unwrap_or(&active_machine.endpoint);
-    let mut response = rpc_status(
+    let engine_dir = if active_machine.id == crate::local_engine::LOCAL_ENGINE_MACHINE_ID {
+        Some(app.path().app_data_dir().map_err(|e| e.to_string())?.join("engine"))
+    } else {
+        None
+    };
+    let mut response = rpc_status_capped(
         first_endpoint,
         &active_machine.token,
         Some(&active_machine.environment_id),
         &method,
         params.clone(),
+        MAX_RESPONSE_BYTES,
+        engine_dir.as_deref(),
     );
     if active_machine.id == crate::local_engine::LOCAL_ENGINE_MACHINE_ID
         && tunnel_lease.is_none()
@@ -430,14 +509,16 @@ pub fn remote_request(
             .err()
             .is_some_and(|error| matches!(error.status, Some(401 | 403)))
     {
-        if let Ok(repaired) = crate::local_engine::repair_credential(&app, &state) {
+        if let Ok(repaired) = crate::local_engine::repair_credential(&app, &state, first_endpoint) {
             active_machine = repaired;
-            response = rpc_status(
+            response = rpc_status_capped(
                 &active_machine.endpoint,
                 &active_machine.token,
                 Some(&active_machine.environment_id),
                 &method,
                 params,
+                MAX_RESPONSE_BYTES,
+                engine_dir.as_deref(),
             );
         }
     }
@@ -752,6 +833,52 @@ pub fn remote_ssh_cancel(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn local_engine_rejects_an_unrelated_listener_before_authorization() {
+        let endpoint = "http://127.0.0.1:3210";
+        let identity = EngineIdentity {
+            port: 3210,
+            pid: std::process::id(),
+            public_key: "A".repeat(43),
+        };
+        for status in [401, 403, 200] {
+            let mut challenged = false;
+            let agent = engine_agent(endpoint, "sessions.list", &identity, |request| {
+                challenged = true;
+                assert!(request.header("Authorization").is_none());
+                assert_eq!(request.header("X-MonoCode-Challenge").unwrap().len(), 32);
+                ureq::Response::new(status, "test", &"0".repeat(32)).ok()
+            });
+            assert!(challenged);
+            assert!(agent.is_none());
+        }
+    }
+
+    #[test]
+    fn local_engine_requires_a_fresh_signature_even_for_a_live_pid() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let key = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let key = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
+        let endpoint = "http://127.0.0.1:3210";
+        let identity = EngineIdentity {
+            port: 3210,
+            pid: std::process::id(),
+            public_key: URL_SAFE_NO_PAD.encode(key.public_key().as_ref()),
+        };
+        let mut proof = String::new();
+        let agent = engine_agent(endpoint, "environment.describe", &identity, |request| {
+            let nonce = request.header("X-MonoCode-Challenge").unwrap();
+            proof = URL_SAFE_NO_PAD.encode(key.sign(nonce.as_bytes()).as_ref());
+            ureq::Response::new(200, "OK", &proof).ok()
+        });
+        assert!(agent.is_some());
+        let replay = engine_agent(endpoint, "environment.describe", &identity, |_| {
+            ureq::Response::new(200, "OK", &proof).ok()
+        });
+        assert!(replay.is_none());
+    }
+
+    #[test]
     fn the_response_cap_is_a_parameter() {
         use std::io::{Read, Write};
         let serve = |body: String| {
@@ -766,9 +893,9 @@ mod tests {
             url
         };
         let body = json!({ "result": { "pad": "x".repeat(2000) } }).to_string();
-        let small = rpc_status_capped(&serve(body.clone()), "t", None, "m", json!({}), 1000);
+        let small = rpc_status_capped(&serve(body.clone()), "t", None, "m", json!({}), 1000, None);
         assert!(small.unwrap_err().message.contains("too large"));
-        let big = rpc_status_capped(&serve(body), "t", None, "m", json!({}), 10_000).unwrap();
+        let big = rpc_status_capped(&serve(body), "t", None, "m", json!({}), 10_000, None).unwrap();
         assert_eq!(big["pad"].as_str().unwrap().len(), 2000);
     }
     #[test]

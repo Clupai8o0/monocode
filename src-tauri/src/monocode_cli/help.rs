@@ -75,6 +75,7 @@ pub fn help_text(topic: Option<&str>) -> Option<String> {
 }
 
 fn top_help() -> String {
+    let product = super::engine::product_name();
     format!(
         r#"MonoCode command-line interface
 
@@ -108,7 +109,7 @@ Environment:
   MONOCODE_CLI_NO_START=1  Do not start the background engine; fail if it is off
 
 Install:
-  ln -s /Applications/MonoCode.app/Contents/MacOS/monocode ~/.local/bin/monocode
+  ln -s "/Applications/{product}.app/Contents/MacOS/monocode" ~/.local/bin/monocode
 
 Run monocode help <group> for more detail.
 "#

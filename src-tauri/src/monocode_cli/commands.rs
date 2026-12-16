@@ -517,6 +517,13 @@ fn exec_sessions_start(
     timeout_secs: u64,
 ) -> Result<Outcome, CliError> {
     let prompt = resolve_prompt(ctx, prompt_raw)?;
+    let title = title_flag
+        .map(str::to_string)
+        .unwrap_or_else(|| title_from_prompt(&prompt));
+    // Match the host's JavaScript string lengths before creating a session.
+    if title.trim().is_empty() || title.encode_utf16().count() > 200 {
+        return Err(CliError::usage("sessions: title must contain 1 to 200 characters"));
+    }
     let project = resolve_project_with(ctx, project_ref, true)?;
     let project_id = project
         .get("id")
@@ -526,9 +533,6 @@ fn exec_sessions_start(
     let mode = resolve_mode(mode_flag, &settings)?;
     let harness = resolve_harness(ctx, harness_flag, &settings)?;
     let model = resolve_model(ctx, model_flag, &settings, project_id, &harness)?;
-    let title = title_flag
-        .map(str::to_string)
-        .unwrap_or_else(|| title_from_prompt(&prompt));
     let create_id = Uuid::new_v4().to_string();
     let created = call_rpc(
         ctx,
@@ -599,6 +603,9 @@ fn resolve_prompt(ctx: &mut Context, raw: &str) -> Result<String, CliError> {
     let trimmed = text.trim().to_string();
     if trimmed.is_empty() {
         return Err(CliError::usage("sessions: prompt must not be empty"));
+    }
+    if trimmed.contains('\0') || trimmed.encode_utf16().count() > 256_000 {
+        return Err(CliError::usage("sessions: prompt must be at most 256,000 characters and contain no NUL"));
     }
     Ok(trimmed)
 }
@@ -740,6 +747,11 @@ fn wait_for_session(
     }
     let blocks = turn_blocks(&snapshot, command_id);
     let Some(blocks) = blocks else {
+        if session_has_id(&snapshot, "queuedMessages", command_id) {
+            return Err(CliError::failed(
+                "Your message is still queued and may run later. Do not resend it.",
+            ));
+        }
         return Err(CliError::failed(
             "The engine never recorded this turn; it may have failed to start",
         ));
@@ -824,6 +836,14 @@ fn resolve_session_prefix(ctx: &mut Context, prefix: &str) -> Result<String, Cli
     }
 }
 
+fn session_has_id(snapshot: &Value, key: &str, id: &str) -> bool {
+    snapshot
+        .get("session")
+        .and_then(|s| s.get(key))
+        .and_then(Value::as_array)
+        .is_some_and(|items| items.iter().any(|m| m.get("id").and_then(Value::as_str) == Some(id)))
+}
+
 fn exec_sessions_send(
     ctx: &mut Context,
     reference: &str,
@@ -858,21 +878,10 @@ fn exec_sessions_send(
     // this message is waiting in the queue now.
     let session_id = session_id.to_string();
     let session_id = session_id.as_str();
-    let has_id = |after: &Value, key: &str| {
-        after
-            .get("session")
-            .and_then(|s| s.get(key))
-            .and_then(Value::as_array)
-            .is_some_and(|items| {
-                items
-                    .iter()
-                    .any(|m| m.get("id").and_then(Value::as_str) == Some(command_id.as_str()))
-            })
-    };
     let was_running = match session_get(ctx, session_id, false) {
         Ok(after) => {
-            has_id(&after, "queuedMessages")
-                || (status == "running" && !has_id(&after, "blocks"))
+            session_has_id(&after, "queuedMessages", &command_id)
+                || (status == "running" && !session_has_id(&after, "blocks", &command_id))
         }
         Err(_) => status == "running",
     };

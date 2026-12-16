@@ -513,9 +513,14 @@ pub fn start_background(app: &AppHandle) {
     }
 }
 
+pub(crate) fn engine_pid_alive(pid: u32) -> bool {
+    SystemEngineOps.is_pid_alive(pid)
+}
+
 pub(crate) fn repair_credential(
     app: &AppHandle,
     remote: &RemoteConnections,
+    endpoint: &str,
 ) -> Result<StoredMachine, String> {
     let host = app.state::<LocalEngineHost>();
     if host.disabled || host.shutting_down.load(Ordering::SeqCst) {
@@ -523,12 +528,10 @@ pub(crate) fn repair_credential(
     }
     let _guard = host.lock_lifecycle();
     let paths = app_paths(app)?;
-    let port = host
-        .current_status()
-        .port
-        .or_else(|| read_json::<HostRunning>(&running_path(&paths.data_dir)).map(|r| r.port))
-        .filter(|p| *p > 0)
-        .ok_or("Local engine port is unavailable")?;
+    let _boot = BootLock::acquire(&paths.data_dir)?;
+    let running = read_json::<HostRunning>(&running_path(&paths.data_dir))
+        .filter(|r| endpoint == format!("http://127.0.0.1:{}", r.port) && engine_pid_alive(r.pid))
+        .ok_or("The local engine changed during credential repair")?;
     let ops = SystemEngineOps;
     let env_node = std::env::var("MONOCODE_ENGINE_NODE").ok();
     let node = ops.resolve_node(env_node.as_deref())?;
@@ -537,7 +540,7 @@ pub(crate) fn repair_credential(
     upsert_local_engine_machine(
         &remote.store,
         &paths.machines_store_path,
-        port,
+        running.port,
         &cred.environment_id,
         &cred.token,
     )

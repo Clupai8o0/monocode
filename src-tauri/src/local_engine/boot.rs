@@ -137,12 +137,12 @@ fn ensure_paired_and_verified(
             }
             Ok(cred)
         };
-    match ops.check_describe(port, &cred.token) {
+    match ops.check_describe(data_dir, port, &cred.token) {
         DescribeCheck::Ok { environment_id } => save_env(cred, environment_id),
         DescribeCheck::Unauthorized(status) if !fresh => {
             engine_log!("[local-engine] credential rejected with HTTP {status}; pairing again once");
             cred = pair_once(ops, node, script, data_dir).map_err(VerifyFailure::Fatal)?;
-            match ops.check_describe(port, &cred.token) {
+            match ops.check_describe(data_dir, port, &cred.token) {
                 DescribeCheck::Ok { environment_id } => save_env(cred, environment_id),
                 DescribeCheck::Unauthorized(code) => Err(VerifyFailure::Fatal(format!(
                     "Local engine rejected re-paired credential (HTTP {code})"

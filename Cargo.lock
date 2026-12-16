@@ -2901,6 +2901,7 @@ dependencies = [
  "quinn",
  "raw-window-handle",
  "regex",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

@@ -130,7 +130,7 @@ fn run(cwd: &str, input: &str, config_dir: &Path, home: &Path) -> Result<Option<
         return Ok(None);
     };
     let workdir = Path::new(cwd);
-    let mut command_builder = Command::new("/bin/sh");
+    let mut command_builder = Command::new(if cfg!(windows) { "powershell.exe" } else { "/bin/sh" });
     command_builder
         .args(["-c", &command])
         .current_dir(if workdir.is_absolute() && workdir.is_dir() {
@@ -210,7 +210,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[cfg(unix)]
     fn fixture(command: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let home =
             std::env::temp_dir().join(format!("monocode-statusline-{}", uuid::Uuid::new_v4()));
@@ -222,6 +221,15 @@ mod tests {
         )
         .unwrap();
         (home, settings)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn runs_a_status_command_with_windows_powershell() {
+        let (home, _) = fixture("Write-Output 'ready'");
+        let output = run("", "{}", &home.join(".claude"), &home).unwrap();
+        assert_eq!(output.as_deref(), Some("ready"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

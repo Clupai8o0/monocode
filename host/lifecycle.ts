@@ -1,8 +1,21 @@
+import { generateKeyPairSync, sign } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { recordHostStop } from "./boot";
 
 export type StopReason = "stopped" | "update";
+
+// Only this launch can prove it owns the listener. The signing key stays in memory.
+export function engineIdentity() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  return {
+    publicKey: publicKey.export({ format: "jwk" }).x,
+    proof(challenge: string | string[] | undefined) {
+      if (typeof challenge !== "string" || !/^[a-f0-9]{32}$/.test(challenge)) return;
+      return sign(null, Buffer.from(challenge), privateKey).toString("base64url");
+    },
+  };
+}
 
 export function parseStopReason(reason: unknown = "stopped"): StopReason {
   if (reason !== "stopped" && reason !== "update") {

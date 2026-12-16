@@ -32,7 +32,7 @@ import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
 import { recordHostBoot, recordHostStop } from "./boot";
-import { parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
+import { engineIdentity, parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
 import { startControlServer } from "./control-server";
 
 process.umask(0o077);
@@ -333,9 +333,18 @@ Connect another computer using an SSH forward to the loopback port.`);
     control.endpoint = controlServer.endpoint;
     console.debug(`[monocode] control listening on ${controlServer.endpoint}`);
     const secret = randomBytes(32).toString("base64url");
+    const identity = engineIdentity();
     // A separate local administrative credential cannot be used as a paired
     // client credential, and is never sent to the desktop.
     server = createHostServer(engine, available, (request, response) => {
+      if (request.method === "GET" && !request.headers.origin) {
+        const proof = identity.proof(request.headers["x-monocode-challenge"]);
+        if (proof) {
+          response.setHeader("Cache-Control", "no-store");
+          response.end(proof);
+          return;
+        }
+      }
       if (
         request.method !== "POST" ||
         request.headers.origin ||
@@ -376,7 +385,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     writeFileSync(
       statePath,
-      JSON.stringify({ pid: process.pid, port, secret }),
+      JSON.stringify({ pid: process.pid, port, secret, enginePublicKey: identity.publicKey }),
       { mode: 0o600 },
     );
     ready = true;
