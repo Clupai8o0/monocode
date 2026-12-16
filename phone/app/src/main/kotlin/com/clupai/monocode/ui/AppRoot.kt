@@ -31,6 +31,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
     MonoTheme {
         val screen by model.screen.collectAsState()
         val notice by model.notice.collectAsState()
+        val newSession by model.newSession.collectAsState()
         val snackbarHostState = remember { SnackbarHostState() }
 
         BackHandler {
@@ -58,6 +59,10 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                 Screen.Projects -> ProjectsScreen(model = model)
                 is Screen.Sessions -> SessionsScreen(model = model, project = current.project)
                 is Screen.Chat -> ChatScreen(model = model, screen = current)
+            }
+
+            if (newSession != null && screen is Screen.Sessions) {
+                NewSessionSheet(model = model, state = newSession!!)
             }
 
             SnackbarHost(

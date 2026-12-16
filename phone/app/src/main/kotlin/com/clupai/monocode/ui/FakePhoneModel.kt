@@ -8,8 +8,14 @@ import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.HostSession
+import com.clupai.monocode.core.HostModel
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.ModelCatalog
+import com.clupai.monocode.core.ModelProvider
+import com.clupai.monocode.core.ModelSetting
+import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.SettingChoice
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
 import com.clupai.monocode.core.QuestionPrompt
@@ -257,6 +263,86 @@ class FakePhoneModel(
     private val _session = MutableStateFlow<HostSession?>(sampleSession)
     private val _notice = MutableStateFlow<String?>(null)
     private val _pairingBusy = MutableStateFlow(false)
+    private val _newSession = MutableStateFlow<NewSessionState?>(null)
+
+    private val effortOptions = listOf(
+        SettingChoice("low", "Low"),
+        SettingChoice("medium", "Medium"),
+        SettingChoice("high", "High"),
+        SettingChoice("xhigh", "Extra high"),
+        SettingChoice("max", "Max"),
+    )
+
+    private val reasoningEffortOptions = listOf(
+        SettingChoice("low", "Low"),
+        SettingChoice("medium", "Medium"),
+        SettingChoice("high", "High"),
+    )
+
+    private val sampleCatalog = ModelCatalog(
+        models = mapOf(
+            "claude" to listOf(
+                HostModel(
+                    id = "claude:opus-5.5",
+                    harness = "claude",
+                    name = "Opus 5.5",
+                    settings = listOf(
+                        ModelSetting(
+                            id = "effort",
+                            label = "Effort",
+                            kind = "select",
+                            value = "high",
+                            options = effortOptions,
+                        ),
+                    ),
+                ),
+                HostModel(
+                    id = "claude:sonnet-5.5",
+                    harness = "claude",
+                    name = "Sonnet 5.5",
+                    settings = listOf(
+                        ModelSetting(
+                            id = "effort",
+                            label = "Effort",
+                            kind = "select",
+                            value = "high",
+                            options = effortOptions,
+                        ),
+                    ),
+                ),
+            ),
+            "codex" to listOf(
+                HostModel(
+                    id = "codex:gpt-6.1-sol",
+                    harness = "codex",
+                    name = "GPT 6.1 Sol",
+                    settings = listOf(
+                        ModelSetting(
+                            id = "reasoningEffort",
+                            label = "Reasoning",
+                            kind = "select",
+                            value = "medium",
+                            options = reasoningEffortOptions,
+                        ),
+                    ),
+                ),
+            ),
+            "opencode" to listOf(
+                HostModel(
+                    id = "opencode:glm-5",
+                    harness = "opencode",
+                    name = "GLM 5",
+                    provider = ModelProvider(id = "zai", name = "Z.ai"),
+                ),
+                HostModel(
+                    id = "opencode:minimax-2.5",
+                    harness = "opencode",
+                    name = "MiniMax 2.5",
+                    provider = ModelProvider(id = "minimax", name = "MiniMax"),
+                ),
+            ),
+        ),
+    )
 
     override val screen: StateFlow<Screen> = _screen.asStateFlow()
     override val pairing: StateFlow<Pairing?> = _pairing.asStateFlow()
@@ -317,15 +403,90 @@ class FakePhoneModel(
         _notice.value = "Refreshed"
     }
 
-    override val newSession: StateFlow<NewSessionState?> = MutableStateFlow(null)
+    override val newSession: StateFlow<NewSessionState?> = _newSession.asStateFlow()
 
-    override fun openNewSession() = Unit
+    override fun openNewSession()
+    {
+        if (_screen.value !is Screen.Sessions) {
+            return
+        }
+        val firstClaudeId = sampleCatalog.models["claude"]!!.first().id
+        _newSession.value = NewSessionState(
+            catalog = sampleCatalog,
+            harnesses = listOf("claude", "codex", "opencode"),
+            pick = NewSessionPick(
+                harness = "claude",
+                model = firstClaudeId,
+                modelSettings = mapOf("effort" to "high"),
+            ),
+            loading = false,
+        )
+    }
 
-    override fun pickNewSession(pick: com.clupai.monocode.core.NewSessionPick) = Unit
+    override fun pickNewSession(pick: NewSessionPick)
+    {
+        _newSession.value = _newSession.value?.copy(pick = pick)
+    }
 
-    override fun closeNewSession() = Unit
+    override fun closeNewSession()
+    {
+        _newSession.value = null
+    }
 
-    override fun startNewSession(firstMessage: String) = Unit
+    override fun startNewSession(firstMessage: String)
+    {
+        val sessionsScreen = _screen.value as? Screen.Sessions ?: return
+        val state = _newSession.value ?: return
+        val pick = state.pick ?: return
+        if (state.starting) {
+            return
+        }
+        _newSession.value = state.copy(starting = true, error = null)
+        val newId = "sess-${System.currentTimeMillis()}"
+        val title = firstMessage.lineSequence().firstOrNull()?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+            ?: "New session"
+        val summary = SessionSummary(
+            id = newId,
+            projectId = sessionsScreen.project.id,
+            title = title,
+            harness = pick.harness,
+            model = pick.model,
+            status = "idle",
+            revision = 0,
+            updatedAt = System.currentTimeMillis(),
+        )
+        val currentList = _sessions.value.orEmpty()
+        _sessions.value = listOf(summary) + currentList
+        _newSession.value = null
+        _screen.value = Screen.Chat(
+            projectId = summary.projectId,
+            sessionId = summary.id,
+            title = summary.title,
+        )
+        _session.value = HostSession(
+            meta = SessionMeta(
+                id = newId,
+                title = title,
+                harness = pick.harness,
+                model = pick.model,
+            ),
+            blocks = if (firstMessage.isNotBlank()) {
+                listOf(
+                    Block(
+                        id = "b-user-1",
+                        role = "user",
+                        text = firstMessage,
+                    ),
+                )
+            } else {
+                emptyList()
+            },
+            projectId = sessionsScreen.project.id,
+            revision = 0,
+            status = "idle",
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
 
     override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
 
@@ -418,6 +579,20 @@ private fun SessionsScreenPreview()
     val project = model.projects.value!!.first()
     MonoTheme {
         SessionsScreen(model = model, project = project)
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun NewSessionSheetPreview()
+{
+    val model = FakePhoneModel()
+    val project = model.projects.value!!.first()
+    model.openProject(project)
+    model.openNewSession()
+    val state = model.newSession.value!!
+    MonoTheme {
+        NewSessionSheet(model = model, state = state)
     }
 }
 
