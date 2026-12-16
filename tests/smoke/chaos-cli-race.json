@@ -1,0 +1,329 @@
+{
+  "name": "chaos-cli-race",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/.cli-race-go",
+      "text": "go"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] app-1"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 700
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] app-2"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 700
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] app-3"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 700
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] app-4"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 700
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] app-5"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 700
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:reply]] app-6"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 700
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/.cli-race-done",
+      "equals": "done\n",
+      "timeout": 90000
+    },
+    {
+      "do": "mark",
+      "name": "cli-loop-done"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-01\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-02\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-03\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-04\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-05\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-06\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-07\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-08\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-09\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-10\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-11\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-12\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-13\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-14\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-15\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-16\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-17\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-18\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-19\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-project-path$=\"/race-20\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-rail"
+    },
+    {
+      "do": "cli",
+      "name": "cli.list",
+      "args": [
+        "projects",
+        "list",
+        "--json"
+      ],
+      "expect": "race-20"
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path$=\"/race-01\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "race session 1",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path$=\"/race-10\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "race session 10",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path$=\"/race-20\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-session-list]",
+      "text": "race session 20",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-session"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

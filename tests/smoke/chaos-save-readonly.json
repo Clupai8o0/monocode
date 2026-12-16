@@ -1,0 +1,97 @@
+{
+  "name": "chaos-save-readonly",
+  "timeoutMs": 90000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "ro/b.txt": "bee\n"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/.ro-ready",
+      "equals": "ro\n",
+      "timeout": 15000
+    },
+    {
+      "do": "press",
+      "key": "Meta+p"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "type",
+      "selector": "input[placeholder^=\"Go to File\"]",
+      "text": "ro/b.txt"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "press",
+      "selector": "input[placeholder^=\"Go to File\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".cm-content",
+      "text": "bee",
+      "timeout": 5000
+    },
+    {
+      "do": "type",
+      "selector": ".cm-content",
+      "text": "edited while full"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "press",
+      "selector": ".cm-content",
+      "key": "Meta+s"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "waitFor",
+      "text": "Save failed",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-save-refused"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/ro/b.txt",
+      "equals": "bee\n",
+      "timeout": 2000
+    },
+    {
+      "do": "expect",
+      "in": ".cm-content",
+      "text": "edited while full"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
