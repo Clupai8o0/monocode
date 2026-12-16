@@ -815,13 +815,23 @@ fn wait_fails_a_cancelled_or_unrecorded_turn() {
 }
 
 #[test]
-fn sessions_send_refuses_a_busy_session_and_sends_to_an_idle_one() {
+fn sessions_send_queues_a_busy_session_and_sends_to_an_idle_one() {
     let harness = Harness::new();
     harness.on("sessions.get", host_session("s1", "running", 3));
-    let busy = harness.run(&["sessions", "send", "s1", "--prompt", "more"]).unwrap_err();
-    assert_eq!(busy.kind, ErrorKind::Failed);
-    assert!(busy.message.contains("sessions stop"), "{}", busy.message);
-    assert!(harness.params("commands.dispatch").is_empty());
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    let queued = harness.run(&["sessions", "send", "s1", "--prompt", "more"]).unwrap();
+    let sent = &harness.params("commands.dispatch")[0];
+    assert_eq!(
+        (sent["type"].as_str(), sent["sessionId"].as_str(), sent["text"].as_str()),
+        (Some("send"), Some("s1"), Some("more"))
+    );
+    assert_eq!(queued.value["status"], "queued");
+    assert!(queued
+        .value
+        .get("commandId")
+        .and_then(Value::as_str)
+        .is_some());
+    assert!(queued.text.contains("Queued"));
 
     let idle = Harness::new();
     idle.on("sessions.get", host_session("s1", "idle", 3));
@@ -831,8 +841,29 @@ fn sessions_send_refuses_a_busy_session_and_sends_to_an_idle_one() {
     assert_eq!((sent["type"].as_str(), sent["sessionId"].as_str(), sent["text"].as_str()),
         (Some("send"), Some("s1"), Some("more")));
     assert_eq!(outcome.value["sessionId"], "s1");
+    assert_eq!(outcome.value["status"], "running");
     // sessions.get is asked for the full session, never "unchanged since".
     assert_eq!(idle.params("sessions.get")[0], json!({ "sessionId": "s1", "revision": -1 }));
+}
+
+#[test]
+fn sessions_send_wait_waits_for_a_queued_turn_after_the_current_one_finishes() {
+    let harness = Harness::new();
+    harness.on("sessions.get", host_session("s1", "running", 3));
+    harness.on("commands.dispatch", json!({ "sessionId": "s1" }));
+    let mut idle_with_ours = turn_session(json!([
+        { "id": "@sent", "role": "user", "text": "more" },
+        { "role": "assistant", "text": "done" },
+    ]));
+    idle_with_ours["status"] = json!("running");
+    harness.on("sessions.get", idle_with_ours.clone());
+    harness.on("sessions.watch", json!({ "bootId": "b", "listRevision": 1, "changed": [], "timedOut": false }));
+    idle_with_ours["status"] = json!("idle");
+    harness.on("sessions.get", idle_with_ours);
+    let outcome = harness
+        .run(&["sessions", "send", "s1", "--prompt", "more", "--wait"])
+        .unwrap();
+    assert_eq!(outcome.value["reply"], "done");
 }
 
 #[test]

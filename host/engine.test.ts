@@ -636,7 +636,7 @@ describe("headless session ownership", () => {
     },
   );
 
-  it("serializes concurrent sends and accepts only one approval decision for a run", async () => {
+  it("queues a follow-up while running and accepts only one approval decision for a run", async () => {
     const { engine, store, turns, provider, id } = setup();
     engine.command({
       type: "send",
@@ -644,14 +644,15 @@ describe("headless session ownership", () => {
       sessionId: id,
       text: "Work",
     });
-    expect(() =>
-      engine.command({
-        type: "send",
-        commandId: "other-send",
-        sessionId: id,
-        text: "More work",
-      }),
-    ).toThrow("already running");
+    engine.command({
+      type: "send",
+      commandId: "other-send",
+      sessionId: id,
+      text: "More work",
+    });
+    expect(store.session(id).session.queuedMessages).toMatchObject([
+      { id: "other-send", text: "More work" },
+    ]);
     await vi.waitFor(() => expect(turns).toHaveLength(1));
     turns[0].input.onEvent({
       type: "approval.requested",
@@ -719,6 +720,159 @@ describe("headless session ownership", () => {
       engine.command({ ...reply, commandId: "other-answer" }),
     ).toThrow("already resolved");
     expect(provider.answer).toHaveBeenCalledTimes(1);
+  });
+
+  describe("follow-up queue while running", () => {
+    it("queues a send, dispatches it after the turn settles, and deduplicates commandId", async () => {
+      const { engine, store, turns, id } = setup();
+      engine.command({
+        type: "send",
+        commandId: "first",
+        sessionId: id,
+        text: "Work",
+      });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      engine.command({
+        type: "send",
+        commandId: "queued",
+        sessionId: id,
+        text: "Follow up",
+      });
+      engine.command({
+        type: "send",
+        commandId: "queued",
+        sessionId: id,
+        text: "Follow up",
+      });
+      expect(store.session(id).session.queuedMessages).toHaveLength(1);
+      turns[0].finish();
+      await vi.waitFor(() => expect(turns).toHaveLength(2));
+      expect(turns[1].input.text).toBe("Follow up");
+      const snapshot = store.session(id);
+      expect(snapshot.session.blocks.some((block) => block.id === "queued")).toBe(
+        true,
+      );
+      expect(snapshot.session.queuedMessages).toBeUndefined();
+      turns[1].finish();
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+    });
+
+    it("still refuses compact and draft sends while running", async () => {
+      const { engine, store, turns, id } = setup();
+      engine.command({
+        type: "send",
+        commandId: "first",
+        sessionId: id,
+        text: "Work",
+      });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      expect(store.session(id).status).toBe("running");
+      expect(() =>
+        engine.command({ type: "compact", commandId: "c", sessionId: id }),
+      ).toThrow("already running");
+      expect(() =>
+        engine.command({
+          type: "send",
+          commandId: "draft-send",
+          sessionId: id,
+          text: "Go",
+          draftBlockId: "draft",
+        }),
+      ).toThrow("already running");
+    });
+
+    it("keeps the queue when the turn is stopped", async () => {
+      const { engine, store, turns, id } = setup();
+      engine.command({
+        type: "send",
+        commandId: "first",
+        sessionId: id,
+        text: "Work",
+      });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      engine.command({
+        type: "send",
+        commandId: "queued",
+        sessionId: id,
+        text: "Later",
+      });
+      engine.command({
+        type: "cancel",
+        commandId: "stop",
+        sessionId: id,
+        runId: store.session(id).runId!,
+      });
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      expect(store.session(id).session.queuedMessages).toMatchObject([
+        { id: "queued", text: "Later" },
+      ]);
+      expect(turns).toHaveLength(1);
+    });
+
+    it("persists a held queue across a store reload and sends it after the next clean turn", async () => {
+      const { directory, engine, store, turns, provider, id } = setup();
+      engine.command({
+        type: "send",
+        commandId: "first",
+        sessionId: id,
+        text: "Work",
+      });
+      await vi.waitFor(() => expect(turns).toHaveLength(1));
+      engine.command({
+        type: "send",
+        commandId: "queued",
+        sessionId: id,
+        text: "After reload",
+      });
+      engine.command({
+        type: "cancel",
+        commandId: "stop",
+        sessionId: id,
+        runId: store.session(id).runId!,
+      });
+      await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+      await engine.close();
+
+      const store2 = new HostStore(join(directory, "host.db"));
+      const turns2: Array<{ input: SendTurnInput; finish: () => void }> = [];
+      const provider2: HostProvider = {
+        send: vi.fn(
+          (input) =>
+            new Promise<void>((resolve) => {
+              turns2.push({ input, finish: resolve });
+            }),
+        ),
+        cancel: vi.fn(async () => {
+          turns2.at(-1)?.finish();
+        }),
+        stop: vi.fn(async () => {
+          turns2.at(-1)?.finish();
+        }),
+        bind: vi.fn(),
+        approve: vi.fn(),
+        answer: vi.fn(),
+      };
+      const engine2 = new HostEngine(store2, {
+        codex: provider2,
+        claude: provider2,
+      });
+      cleanups.push(async () => {
+        await engine2.close();
+        store2.close();
+      });
+      expect(store2.session(id).session.queuedMessages).toMatchObject([
+        { id: "queued", text: "After reload" },
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(turns2).toHaveLength(0);
+      engine2.command({ type: "send", commandId: "next", sessionId: id, text: "Next" });
+      await vi.waitFor(() => expect(turns2).toHaveLength(1));
+      turns2[0].finish();
+      await vi.waitFor(() => expect(turns2).toHaveLength(2));
+      expect(turns2[1].input.text).toBe("After reload");
+      turns2[1].finish();
+      await vi.waitFor(() => expect(store2.session(id).status).toBe("idle"));
+    });
   });
 
   it("recovers interrupted durable state without replaying an uncertain provider send", async () => {

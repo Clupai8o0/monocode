@@ -24,6 +24,10 @@ import {
 } from "../src/features/sessions/model/session";
 import { namedWorktreeBranch } from "../src/features/source-control/model/worktrees";
 import {
+  canDispatchQueuedHead,
+  dequeueQueuedMessage,
+} from "../src/features/sessions/model/messageQueue";
+import {
   hostInterruptedMessage,
   HOST_ACCOUNT_ID,
   movedMessage,
@@ -356,6 +360,8 @@ export class HostEngine {
       this.bindProvider(value);
     }
     this.control = new EngineControl(this, controlOptions, Object.keys(providers) as RemoteProvider[]);
+    // A queue left after a stop or an interrupted turn waits for the user (as
+    // after a stop): it goes after the next turn that ends cleanly.
   }
 
   session(id: string): HostSession | undefined {
@@ -589,7 +595,7 @@ export class HostEngine {
     this.retryTimers.set(id, timer);
   }
 
-  command(raw: unknown, internal?: { sessionId?: string; orchestrationLeadId?: string; managed?: boolean; agent?: boolean }): CommandReceipt {
+  command(raw: unknown, internal?: { sessionId?: string; orchestrationLeadId?: string; managed?: boolean; agent?: boolean; queuedId?: string }): CommandReceipt {
     if (this.closing) throw new Error("Host is stopping");
     const command = parseCommand(raw);
     const signature = createHash("sha256")
@@ -747,8 +753,43 @@ export class HostEngine {
             },
           };
         } else if (command.type === "send" || command.type === "compact") {
-          if (value.status === "running")
+          if (
+            value.status === "running" &&
+            (command.type === "compact" ||
+              command.draftBlockId !== undefined ||
+              command.planBlockId !== undefined)
+          )
             throw new Error("This session is already running");
+          if (
+            value.status === "running" &&
+            command.type === "send" &&
+            command.draftBlockId === undefined &&
+            command.planBlockId === undefined
+          ) {
+            const attachments = resolveAttachments(
+              this.store,
+              command.attachments ?? [],
+            );
+            const queued = value.session.queuedMessages ?? [];
+            if (!queued.some((message) => message.id === command.commandId)) {
+              value = {
+                ...value,
+                session: {
+                  ...value.session,
+                  queuedMessages: [
+                    ...queued,
+                    {
+                      id: command.commandId,
+                      text: command.text,
+                      attachments,
+                      ...(command.intent ? { intent: command.intent } : {}),
+                    },
+                  ],
+                  queueStatus: "active",
+                },
+              };
+            }
+          } else {
           if (command.type === "compact" && !provider.compact)
             throw new Error(
               "Context compaction is unavailable for this provider",
@@ -778,9 +819,16 @@ export class HostEngine {
               plan.plan?.status === "built")
           )
             throw new Error("Plan is not ready to build");
+          const queued =
+            command.type === "send"
+              ? value.session.queuedMessages?.find(
+                  (message) => message.id === (internal?.queuedId ?? command.commandId),
+                )
+              : undefined;
           const attachments =
             command.type === "send"
               ? (draft?.attachments ??
+                queued?.attachments ??
                 resolveAttachments(this.store, command.attachments ?? []))
               : [];
           const runId = randomUUID();
@@ -798,12 +846,15 @@ export class HostEngine {
             value.session.harness,
             value.session.model,
           );
+          const sessionForSend = queued
+            ? dequeueQueuedMessage(value.session, queued.id)
+            : value.session;
           value = {
             ...value,
             status: "running",
             runId,
             session: {
-              ...value.session,
+              ...sessionForSend,
               busy: true,
               pendingQuestion: undefined,
               title:
@@ -815,7 +866,7 @@ export class HostEngine {
                     )
                   : value.session.title,
               blocks: [
-                ...value.session.blocks
+                ...sessionForSend.blocks
                   .filter((block) => !block.draft)
                   .map((block) =>
                     block === plan
@@ -830,7 +881,7 @@ export class HostEngine {
                       : block,
                   ),
                 {
-                  id: command.commandId,
+                  id: queued?.id ?? command.commandId,
                   role: "user",
                   text: command.type === "compact" ? "/compact" : command.text,
                   ...(attachments.length ? { attachments } : {}),
@@ -851,7 +902,10 @@ export class HostEngine {
             this.run(
               saved,
               command.type === "compact" ? null : command.text,
-              command.type === "send" ? command.intent : undefined,
+              command.type === "send"
+                ? (command.intent ??
+                  (queued?.intent === "plan" || queued?.intent === "build" ? queued.intent : undefined))
+                : undefined,
               attachments,
               command.type === "send" && !internal?.agent && !internal?.managed,
             );
@@ -863,6 +917,7 @@ export class HostEngine {
               );
             }
           };
+          }
         } else {
           if (value.runId !== command.runId || value.status !== "running")
             throw new Error(
@@ -1080,7 +1135,7 @@ export class HostEngine {
               : active.cancelled
               ? "Stopped by you."
               : error;
-          this.save(
+          const settled = this.save(
             this.settled(
               latest,
               this.closing || active.persistenceFailed ? "interrupted" : "idle",
@@ -1090,6 +1145,15 @@ export class HostEngine {
             ),
             { type: "settled", error, cancelled: active.cancelled },
           );
+          // A user stop or failed turn keeps follow-ups queued; only a clean
+          // idle settlement drains the head automatically.
+          const drained =
+            !active.cancelled &&
+            !error &&
+            !this.closing &&
+            !active.persistenceFailed &&
+            settled.status === "idle";
+          if (drained) queueMicrotask(() => this.tryDispatchQueuedFollowUp(session.id));
         }
         this.running.delete(session.id);
         // stop/forget releases callbacks and native resources; bind only retained
@@ -1143,6 +1207,29 @@ export class HostEngine {
         () => this.scheduledFlush(id, this.provider(session.harness)),
         FLUSH_MS,
       );
+  }
+
+  private tryDispatchQueuedFollowUp(sessionId: string): void {
+    const value = this.store.session(sessionId);
+    if (value.status !== "idle" || this.running.has(sessionId)) return;
+    if (!canDispatchQueuedHead(value.session)) return;
+    const head = value.session.queuedMessages![0]!;
+    // The queued id was already used as the receipt for queueing it, so the
+    // send gets its own command id; its user block keeps the queued id.
+    try {
+      this.command(
+        {
+          type: "send",
+          commandId: `${head.id}:queued-send`,
+          sessionId,
+          text: head.text,
+          ...(head.intent ? { intent: head.intent } : {}),
+        },
+        { queuedId: head.id },
+      );
+    } catch (error) {
+      console.error("Queued follow-up could not be sent:", error instanceof Error ? error.message : error);
+    }
   }
 
   private settled(

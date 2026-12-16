@@ -834,11 +834,7 @@ fn exec_sessions_send(
         .get("status")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
-    if status == "running" {
-        return Err(CliError::failed(
-            "Session is still running; use monocode sessions stop first",
-        ));
-    }
+    let was_running = status == "running";
     let command_id = Uuid::new_v4().to_string();
     call_rpc(
         ctx,
@@ -850,8 +846,20 @@ fn exec_sessions_send(
             "text": prompt,
         }),
     )?;
-    let mut value = json!({ "sessionId": session_id, "status": "running" });
-    let mut final_status = "running".to_string();
+    let mut value = if was_running {
+        json!({
+            "sessionId": session_id,
+            "status": "queued",
+            "commandId": command_id,
+        })
+    } else {
+        json!({ "sessionId": session_id, "status": "running" })
+    };
+    let mut final_status = if was_running {
+        "queued".to_string()
+    } else {
+        "running".to_string()
+    };
     if wait {
         let (st, reply) = wait_for_session(ctx, session_id, &command_id, timeout_secs)?;
         final_status = st;
@@ -860,7 +868,11 @@ fn exec_sessions_send(
             value["reply"] = json!(reply);
         }
     }
-    let text = format!("Sent to session {session_id} [{final_status}]");
+    let text = if was_running && !wait {
+        "Queued; it is sent when the current turn ends.".to_string()
+    } else {
+        format!("Sent to session {session_id} [{final_status}]")
+    };
     Ok(ok_outcome(value, text))
 }
 
