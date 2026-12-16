@@ -75,8 +75,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var pairJob: Job? = null
     private var catalogJob: Job? = null
     private var startJob: Job? = null
-    /** The last create that got no answer, and its command id, for a retry of the same thing. */
-    private var pendingCreate: Pair<Triple<HostClient, String, NewSessionPick>, String>? = null
+    /** Creates that got no answer -> their command id, keyed by host, project and pick, so a retry is answered once. */
+    private val unanswered = mutableMapOf<Triple<HostClient, String, NewSessionPick>, String>()
     /** Bumped by every pair attempt and by unpair, so a slow older attempt can't commit. */
     private var pairAttempt = 0
     private var foreground = false
@@ -181,6 +181,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
                 dropNewSession()
+                unanswered.clear()
                 val newCacheId = UUID.randomUUID().toString()
                 useCache(newCacheId)
                 unsent.value = emptyMap()
@@ -217,6 +218,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     override fun unpair()
     {
         dropNewSession()
+        unanswered.clear()
         pairJob?.cancel()
         pairAttempt++
         pairingBusy.value = false
@@ -406,6 +408,13 @@ class RealPhoneModel(context: Context) : PhoneModel
         }
     }
 
+    private fun isUnanswered(pick: NewSessionPick?): Boolean
+    {
+        val current = client ?: return false
+        val project = (screen.value as? Screen.Sessions)?.project ?: return false
+        return pick != null && Triple(current, project.id, pick) in unanswered
+    }
+
     private fun newSessionDraftKey(projectId: String): String = "new-session:$projectId"
 
     private fun sheetOwnedBy(current: HostClient, project: HostProject): Boolean =
@@ -420,7 +429,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 catalog = catalog,
                 harnesses = NewSessionPicker.harnesses(providers, catalog),
                 // While a start runs, or one got no answer, the pick stays exactly as sent so a retry matches it.
-                pick = if (it.starting || (it.pick != null && pendingCreate?.first?.third == it.pick)) {
+                pick = if (it.starting || isUnanswered(it.pick)) {
                     it.pick
                 } else {
                     NewSessionPicker.initial(providers, catalog, last)
@@ -477,8 +486,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         newSession.value = state.copy(starting = true, error = null)
         // Same project and pick as an earlier tap that got no answer: same command id, so the host answers it once.
         val key = Triple(current, project.id, pick)
-        val commandId = pendingCreate?.takeIf { it.first == key }?.second ?: UUID.randomUUID().toString()
-        pendingCreate = key to commandId
+        val commandId = unanswered.getOrPut(key) { UUID.randomUUID().toString() }
         startJob = scope.launch {
             val receipt = try {
                 current.create(project.id, pick, commandId)
@@ -491,7 +499,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 }
                 if (error is HostError.Remote) {
                     // A refusal is final: nothing was created, so the next try is a new command.
-                    pendingCreate = null
+                    unanswered.remove(key)
                 }
                 val providers = host.value?.providers.orEmpty()
                 newSession.update {
@@ -511,7 +519,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 }
                 return@launch
             }
-            pendingCreate = null
+            unanswered.remove(key)
             if (client !== current || screen.value != Screen.Sessions(project)) {
                 return@launch
             }
