@@ -1,0 +1,165 @@
+{
+  "name": "merge-mid-turn",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "keep.txt": "keep\n"
+    },
+    "ignore": [
+      "*.log"
+    ]
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:edit path=a.txt]] turn-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Wrote a.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-merge-work]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:long secs=4]] turn-two"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Streaming step 1.",
+      "timeout": 10000
+    },
+    {
+      "do": "expect",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "click",
+      "text": "Merge into main"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-merge-back]",
+      "text": "Waiting for the turn to end\u2026",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-waiting-for-turn"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Long stream completed",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Merged mc/",
+      "timeout": 15000
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "into main."
+    },
+    {
+      "do": "expect",
+      "in": "[data-transcript-content]",
+      "text": "Worktree removed"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-merged"
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/a.txt",
+      "equals": "Written by fake-agent.\n",
+      "timeout": 3000
+    },
+    {
+      "do": "git",
+      "args": [
+        "branch",
+        "--show-current"
+      ],
+      "cwd": "{{project}}",
+      "expect": "main"
+    },
+    {
+      "do": "git",
+      "args": [
+        "worktree",
+        "list"
+      ],
+      "cwd": "{{project}}",
+      "expectNot": "mc/",
+      "timeout": 5000
+    },
+    {
+      "do": "git",
+      "args": [
+        "branch",
+        "--list"
+      ],
+      "cwd": "{{project}}",
+      "expectNot": "mc/",
+      "timeout": 5000
+    }
+  ]
+}
