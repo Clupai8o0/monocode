@@ -5,8 +5,8 @@ let loading: Promise<typeof PdfJs> | null = null;
 /**
  * Load pdf.js on first use, so the app does not pay for it at startup.
  *
- * The worker is a same-origin module file, which the app CSP already allows
- * (`script-src 'self'`). Nothing else is fetched: see `openPdf`.
+ * The worker and its image decoders are same-origin modules, which the app
+ * CSP already allows (`script-src 'self'`).
  */
 export function loadPdfJs(): Promise<typeof PdfJs> {
   loading ??= Promise.all([
@@ -28,9 +28,9 @@ export function loadPdfJs(): Promise<typeof PdfJs> {
 /**
  * Open PDF bytes for canvas rendering.
  *
- * The CSP forbids fetch, wasm and eval, so pdf.js is told not to fetch its
- * decoders or font data and not to use wasm (v6 no longer uses eval). Fonts a PDF does not
- * embed fall back to system fonts.
+ * With WASM disabled by CSP, pdf.js still uses wasmUrl to import its JS
+ * decoders for CCITT, JBIG2 and JPEG 2000. Vite copies them to /pdfjs/ on build.
+ * Fonts a PDF does not embed fall back to system fonts.
  */
 export async function openPdf(
   bytes: Uint8Array,
@@ -39,6 +39,7 @@ export async function openPdf(
   return pdfjs.getDocument({
     data: bytes,
     useWasm: false,
+    wasmUrl: import.meta.env.DEV ? "/node_modules/pdfjs-dist/wasm/" : "/pdfjs/",
     enableXfa: false,
     useSystemFonts: true,
     // Font faces stay on: turning them off drew page 1 in 2.3 s instead of

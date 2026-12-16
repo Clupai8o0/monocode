@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
+  PDFPageProxy,
   RenderTask,
   TextLayer,
 } from "pdfjs-dist";
@@ -370,6 +371,7 @@ function PdfPages({
   return (
     <div
       className="flex h-full min-h-0 flex-col"
+      data-image-zoom={hovered && visible ? "" : undefined}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}
     >
@@ -478,6 +480,7 @@ function PdfPage({
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
+  const pageRef = useRef<PDFPageProxy | null>(null);
   const drawnRef = useRef<{
     doc: PDFDocumentProxy;
     scale: number;
@@ -505,6 +508,8 @@ function PdfPage({
   useEffect(() => {
     const canvas = canvasRef.current;
     const clearDrawing = () => {
+      pageRef.current?.cleanup();
+      pageRef.current = null;
       if (canvas) {
         canvas.width = 0;
         canvas.height = 0;
@@ -515,8 +520,8 @@ function PdfPage({
     };
     const drawn = drawnRef.current;
     if (!visible || !near) {
-      // Pages scrolled away or in a hidden tab give their bitmaps back.
-      if (drawn || (canvas && canvas.width > 0)) {
+      // Release decoded images too, even if the draw was cancelled mid-render.
+      if (pageRef.current || (canvas && canvas.width > 0)) {
         clearDrawing();
         setFailed(false);
       }
@@ -539,6 +544,7 @@ function PdfPage({
       try {
         const page = await doc.getPage(number);
         if (cancelled) return;
+        pageRef.current = page;
         const base = page.getViewport({ scale: 1 });
         onMeasure(number, { width: base.width, height: base.height });
         const viewport = page.getViewport({ scale: scale * pixelRatio });

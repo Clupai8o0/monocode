@@ -84,6 +84,7 @@ async function render(
         cwd: "/repo",
         sessions: [],
         onClose: vi.fn(),
+        onReload: vi.fn(),
         onSelectSection,
         onOpenSession: vi.fn(),
         onArchiveSession: vi.fn(),
@@ -126,6 +127,24 @@ afterEach(async () => {
 });
 
 describe("settings pages", () => {
+  it("routes the post-import reload through the app's unsaved-file guard", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "move_in_read_local_storage") return [];
+      if (command === "move_in_import") return { counts: {}, skipped: [], parked: [] };
+      return undefined;
+    });
+    const reload = vi.spyOn(window.location, "reload").mockImplementation(() => {});
+    const onReload = vi.fn();
+    await render("general", { onReload });
+    const button = (label: string) =>
+      [...container.querySelectorAll<HTMLButtonElement>("[data-move-in-panel] button")]
+        .find((node) => node.textContent === label)!;
+    await act(async () => button("Import").click());
+    await act(async () => button("Reload to see it").click());
+    expect(onReload).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it("saves each Mono's session visibility and restores it when settings reopen", async () => {
     const mono = createMono();
     const other = createMono();

@@ -61,6 +61,7 @@ async function render() {
         cwd: "/repo",
         sessions: [],
         onClose: vi.fn(),
+        onReload: vi.fn(),
         onSelectSection: vi.fn(),
         onOpenSession: vi.fn(),
         onArchiveSession: vi.fn(),

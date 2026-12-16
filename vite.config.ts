@@ -1,4 +1,5 @@
-import { defineConfig } from "vite";
+import { readFileSync } from "node:fs";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -9,7 +10,27 @@ export default defineConfig(async ({ mode }) => {
   const stable = mode === "stable";
 
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: "pdfjs-decoders",
+        apply: "build",
+        buildStart() {
+          // The worker imports these files by their original names at runtime.
+          for (const decoder of ["jbig2", "openjpeg"]) {
+            const name = `${decoder}_nowasm_fallback.js`;
+            this.emitFile({
+              type: "asset",
+              fileName: `pdfjs/${name}`,
+              source: readFileSync(
+                new URL(`./node_modules/pdfjs-dist/wasm/${name}`, import.meta.url),
+              ),
+            });
+          }
+        },
+      } satisfies Plugin,
+    ],
     worker: { format: "es" },
     resolve: {
       alias: [

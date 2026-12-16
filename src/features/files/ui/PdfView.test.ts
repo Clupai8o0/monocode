@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PdfView } from "./PdfView";
 
 type FakePage = {
+  cleanup: ReturnType<typeof vi.fn>;
   getViewport: ReturnType<typeof vi.fn>;
   render: ReturnType<typeof vi.fn>;
   streamTextContent: ReturnType<typeof vi.fn>;
@@ -75,6 +76,7 @@ function createFakePdf(
       if (!page) {
         const dims = sizeForPage(pageNumber);
         page = {
+          cleanup: vi.fn(),
           getViewport: vi.fn(({ scale }: { scale: number }) => ({
             width: dims.width * scale,
             height: dims.height * scale,
@@ -268,6 +270,41 @@ describe("PdfView", () => {
     expect(placeholders[39]?.getAttribute("data-pdf-rendered")).toBeNull();
     expect(container.textContent).toContain("1 / 50");
     expect(container.textContent).toContain("Open externally");
+  });
+
+  it("releases offscreen page data and redraws on return", async () => {
+    await renderViewer();
+    const page = currentPdf.pages.get(1)!;
+    expect(page.cleanup).not.toHaveBeenCalled();
+
+    act(() => triggerPageIntersection(1, false));
+    expect(page.cleanup).toHaveBeenCalledOnce();
+    expect(container.querySelector("canvas")?.width).toBe(0);
+
+    act(() => triggerPageIntersection(1, true));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(page.render).toHaveBeenCalledTimes(2);
+    await renderViewer("/repo/manual.pdf", false);
+    expect(page.cleanup).toHaveBeenCalledTimes(2);
+  });
+
+  it("claims zoom shortcuts only while visible and hovered", async () => {
+    await renderViewer();
+    const view = container.querySelector("[data-pdf-view]")!;
+    const marker = () => document.querySelector("[data-image-zoom]");
+    expect(marker()).toBeNull();
+    act(() => {
+      view.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    });
+    expect(marker()).not.toBeNull();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", metaKey: true }));
+    });
+    expect(container.querySelector('[title="Fit width"]')?.textContent).toBe("125%");
+    await renderViewer("/repo/manual.pdf", false);
+    expect(marker()).toBeNull();
   });
 
   it("defers watcher reloads while hidden and reopens once on becoming visible", async () => {
