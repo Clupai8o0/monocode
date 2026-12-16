@@ -26,6 +26,7 @@ import type { HarnessEvent } from "./types";
 import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
 import {
   addTurnToTotals,
+  countsTowardTotals,
   sameJobs,
 } from "../../../features/sessions/model/usageMeters";
 
@@ -290,19 +291,17 @@ function mergeTurnMetrics(
 }
 
 /**
- * Only a metrics event with `costUsd` counts toward the session totals: Claude
- * sends exactly one per turn (provider-started turns too), while providers
- * without cost may send several snapshots per turn and would double count.
+ * A `turn.metrics` event with a cost, or a turn's final report, counts toward
+ * the session totals; cost adds only when `costUsd` is finite.
  */
 function addUsageTotals(
   session: Session,
   event: Extract<HarnessEvent, { type: "turn.metrics" }>,
 ): Session {
-  const costUsd = event.costUsd;
-  if (costUsd == null || !Number.isFinite(costUsd)) return session;
+  if (!countsTowardTotals(event)) return session;
   return {
     ...session,
-    usageTotals: addTurnToTotals(session.usageTotals, { ...event, costUsd }),
+    usageTotals: addTurnToTotals(session.usageTotals, event),
   };
 }
 

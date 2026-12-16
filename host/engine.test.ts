@@ -636,6 +636,39 @@ describe("headless session ownership", () => {
     },
   );
 
+  it("accumulates usageTotals with costTurns 0 for a Codex-like token-only turn", async () => {
+    const { engine, store, turns, id } = setup("codex");
+    engine.command({
+      type: "send",
+      commandId: "codex-usage-turn",
+      sessionId: id,
+      text: "Check totals",
+    });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].input.onEvent({ type: "message.delta", text: "Checked" });
+    turns[0].input.onEvent({
+      type: "turn.metrics",
+      inputTokens: 140,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10, final: true,
+    });
+    turns[0].finish();
+    await vi.waitFor(() => expect(store.session(id).status).toBe("idle"));
+
+    const persisted = store.session(id).session;
+    expect(persisted.usageTotals).toEqual({
+      turns: 1,
+      costTurns: 0,
+      inputTokens: 140,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+      costUsd: 0,
+    });
+    expect(persisted.usageTotals!.inputTokens).toBeGreaterThan(0);
+  });
+
   it("queues a follow-up while running and accepts only one approval decision for a run", async () => {
     const { engine, store, turns, provider, id } = setup();
     engine.command({

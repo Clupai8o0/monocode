@@ -641,3 +641,133 @@ describe("cursor background subagents", () => {
     expect(agentEvents(events).at(-1)).toMatchObject({ status: "completed" });
   });
 });
+
+describe("cursor turn metrics and usage_update", () => {
+  it("maps ACP usage on session/prompt result to turn.metrics and session totals", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    reply(promptId, {
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 100,
+        outputTokens: 40,
+        thoughtTokens: 10,
+        cachedReadTokens: 300,
+        cachedWriteTokens: 100,
+        totalTokens: 550,
+      },
+    });
+    await turn;
+
+    const metrics = events.filter((event) => event.type === "turn.metrics");
+    expect(metrics).toEqual([
+      {
+        type: "turn.metrics", final: true,
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: 300,
+        cacheWriteTokens: 100,
+        cacheHitPercent: 60,
+      },
+    ]);
+
+    const session = events.reduce(
+      applyHarnessEvent,
+      newSession("cursor", "/repo"),
+    );
+    expect(session.usageTotals).toEqual({
+      turns: 1,
+      costTurns: 0,
+      inputTokens: 100,
+      outputTokens: 50,
+      cacheReadTokens: 300,
+      cacheWriteTokens: 100,
+      costUsd: 0,
+    });
+  });
+
+  it("maps usage_update context and USD cost, ignoring non-USD cost", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 12_000,
+        size: 200_000,
+        cost: { amount: 0.05, currency: "USD" },
+      },
+    });
+    reply(promptId, {
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 200,
+        outputTokens: 30,
+        totalTokens: 230,
+      },
+    });
+    await turn;
+
+    expect(events).toContainEqual({
+      type: "context",
+      used: 12_000,
+      window: 200_000,
+    });
+    expect(events.filter((event) => event.type === "turn.metrics")).toEqual([
+      {
+        type: "turn.metrics", final: true,
+        inputTokens: 200,
+        outputTokens: 30,
+        costUsd: 0.05,
+      },
+    ]);
+
+    // Second turn with non-USD cost: context updates, tokens count, cost ignored.
+    const secondEvents: HarnessEvent[] = [];
+    const secondTurn = sendCursorTurn({
+      sessionId: "cursor-live",
+      cwd: "/repo",
+      model: "cursor:composer-2.5",
+      modelSettings: {},
+      runtimeMode: "supervised",
+      text: "follow up",
+      attachments: [],
+      onEvent: (event) => secondEvents.push(event),
+    });
+    await waitFor(
+      () =>
+        parse().filter((message) => message.method === "session/prompt")
+          .length === 2,
+      "second session/prompt",
+    );
+    const secondPromptId = parse()
+      .filter((message) => message.method === "session/prompt")
+      .at(-1)!.id as number;
+    notify("session/update", {
+      sessionId: "cursor_1",
+      update: {
+        sessionUpdate: "usage_update",
+        used: 15_000,
+        size: 200_000,
+        cost: { amount: 0.09, currency: "EUR" },
+      },
+    });
+    reply(secondPromptId, {
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 80,
+        outputTokens: 10,
+        totalTokens: 90,
+      },
+    });
+    await secondTurn;
+
+    expect(
+      secondEvents.filter((event) => event.type === "turn.metrics"),
+    ).toEqual([
+      {
+        type: "turn.metrics", final: true,
+        inputTokens: 80,
+        outputTokens: 10,
+      },
+    ]);
+  });
+});

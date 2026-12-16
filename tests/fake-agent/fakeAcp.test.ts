@@ -197,8 +197,10 @@ describe("fake ACP CLI subcommands", () => {
     const box = await makeSandbox();
     const agyLink = join(box.cwd, "agy");
     const grokLink = join(box.cwd, "grok");
+    const cursorLink = join(box.cwd, "cursor-agent");
     await symlink(FAKE_ACP, agyLink);
     await symlink(FAKE_ACP, grokLink);
+    await symlink(FAKE_ACP, cursorLink);
 
     const agyRes = await runCli(agyLink, ["--version"], {
       FAKE_ACP_FLAVOR: undefined,
@@ -206,10 +208,15 @@ describe("fake ACP CLI subcommands", () => {
     const grokRes = await runCli(grokLink, ["--version"], {
       FAKE_ACP_FLAVOR: undefined,
     });
+    const cursorRes = await runCli(cursorLink, ["--version"], {
+      FAKE_ACP_FLAVOR: undefined,
+    });
     expect(agyRes.status).toBe(0);
     expect(agyRes.stdout.trim()).toBe("fake-agy 0.0.1");
     expect(grokRes.status).toBe(0);
     expect(grokRes.stdout.trim()).toBe("fake-grok 0.0.1");
+    expect(cursorRes.status).toBe(0);
+    expect(cursorRes.stdout.trim()).toBe("fake-cursor 0.0.1");
   });
 
   it("prints Antigravity /quota JSON shape with defaults and env overrides", async () => {
@@ -467,7 +474,16 @@ describe("fake ACP stdio protocol", () => {
         sessionId,
         prompt: [{ type: "text", text: "hello" }],
       });
-      expect(promptRes.result).toEqual({ stopReason: "end_turn" });
+      expect(promptRes.result).toEqual({
+        stopReason: "end_turn",
+        usage: {
+          inputTokens: 100,
+          outputTokens: 20,
+          totalTokens: 170,
+          cachedReadTokens: 40,
+          cachedWriteTokens: 10,
+        },
+      });
 
       const parseUpdate =
         flavor === "agy"
@@ -499,7 +515,16 @@ describe("fake ACP stdio protocol", () => {
       sessionId,
       prompt: [{ type: "text", text: "plain message" }],
     });
-    expect(envDefault.result).toEqual({ stopReason: "end_turn" });
+    expect(envDefault.result).toMatchObject({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 100,
+        outputTokens: 20,
+        totalTokens: 170,
+        cachedReadTokens: 40,
+        cachedWriteTokens: 10,
+      },
+    });
 
     let events = a.frames
       .filter((f) => f.method === "session/update")
@@ -515,7 +540,7 @@ describe("fake ACP stdio protocol", () => {
       sessionId,
       prompt: [{ type: "text", text: "[[fake:reply context=123456]] hi" }],
     });
-    expect(first.result).toEqual({ stopReason: "end_turn" });
+    expect(first.result).toMatchObject({ stopReason: "end_turn" });
 
     events = a.frames
       .slice(beforeToken)
@@ -532,7 +557,7 @@ describe("fake ACP stdio protocol", () => {
       sessionId,
       prompt: [{ type: "text", text: '[[fake:say text="Exact ACP output"]]' }],
     });
-    expect(second.result).toEqual({ stopReason: "end_turn" });
+    expect(second.result).toMatchObject({ stopReason: "end_turn" });
     events = a.frames
       .slice(beforeSecond)
       .filter((f) => f.method === "session/update")

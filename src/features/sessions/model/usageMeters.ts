@@ -1,4 +1,38 @@
+import { formatTokens } from "./contextUsage";
 import type { AgentJob, SessionUsageTotals, TurnMetrics } from "./session";
+
+function nonNegativeNumber(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : 0;
+}
+
+function hasFiniteNonNegative(value: number | undefined): boolean {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/** True when a `turn.metrics` event carries any token count or a finite cost. */
+/**
+ * Whether a `turn.metrics` event adds to the session totals: a cost (Claude
+ * sends one per turn) or a report marked `final` (one per turn: Codex, Cursor).
+ * Other token-only events are running snapshots and would double count.
+ */
+export function countsTowardTotals(metrics: TurnMetrics & { final?: boolean }): boolean {
+  return (
+    hasFiniteNonNegative(metrics.costUsd) ||
+    (metrics.final === true && hasTurnMetricsUsage(metrics))
+  );
+}
+
+export function hasTurnMetricsUsage(metrics: TurnMetrics): boolean {
+  return (
+    hasFiniteNonNegative(metrics.costUsd) ||
+    hasFiniteNonNegative(metrics.inputTokens) ||
+    hasFiniteNonNegative(metrics.outputTokens) ||
+    hasFiniteNonNegative(metrics.cacheReadTokens) ||
+    hasFiniteNonNegative(metrics.cacheWriteTokens)
+  );
+}
 
 /**
  * Share of the session's prompt tokens served from the cache, as a whole
@@ -44,36 +78,58 @@ export function formatCostUsd(cost: number | undefined): string | null {
 /** What the context meter adds for the whole session, or null without totals. */
 export function sessionUsageSummary(
   totals: SessionUsageTotals | undefined,
-): { cost: string | null; cacheHit: string | null; line: string } | null {
+): {
+  cost: string | null;
+  tokens: string;
+  cacheHit: string | null;
+  line: string;
+} | null {
   if (!totals) {
     return null;
   }
-  const cost = formatCostUsd(totals.costUsd);
+  const totalTokens =
+    nonNegativeNumber(totals.inputTokens) +
+    nonNegativeNumber(totals.outputTokens) +
+    nonNegativeNumber(totals.cacheReadTokens) +
+    nonNegativeNumber(totals.cacheWriteTokens);
+  const tokens = `${formatTokens(totalTokens)} tokens`;
+  const cost = totals.costTurns > 0 ? formatCostUsd(totals.costUsd) : null;
+  const costPart = cost
+    ? totals.costTurns < totals.turns
+      ? `${cost} (${totals.costTurns} of ${totals.turns} turns)`
+      : `${cost} this session`
+    : null;
   const percent = sessionCacheHitPercent(totals);
   const cacheHit = percent === null ? null : `${percent}% cache hits`;
-  const parts = [cost ? `${cost} this session` : null, cacheHit].filter(
+  const parts = [costPart, tokens, cacheHit].filter(
     (part): part is string => part !== null,
   );
   return {
     cost,
+    tokens,
     cacheHit,
-    line: parts.length > 0 ? parts.join(" · ") : "No usage yet",
+    line: parts.join(" · "),
   };
 }
 
 /** Add one finished turn to the session totals (a fresh object). */
 export function addTurnToTotals(
   totals: SessionUsageTotals | undefined,
-  turn: TurnMetrics & { costUsd: number },
+  turn: TurnMetrics,
 ): SessionUsageTotals {
+  const hasCost = hasFiniteNonNegative(turn.costUsd);
   return {
     turns: (totals?.turns ?? 0) + 1,
-    inputTokens: (totals?.inputTokens ?? 0) + (turn.inputTokens ?? 0),
-    outputTokens: (totals?.outputTokens ?? 0) + (turn.outputTokens ?? 0),
-    cacheReadTokens: (totals?.cacheReadTokens ?? 0) + (turn.cacheReadTokens ?? 0),
+    costTurns: (totals?.costTurns ?? 0) + (hasCost ? 1 : 0),
+    inputTokens: (totals?.inputTokens ?? 0) + nonNegativeNumber(turn.inputTokens),
+    outputTokens:
+      (totals?.outputTokens ?? 0) + nonNegativeNumber(turn.outputTokens),
+    cacheReadTokens:
+      (totals?.cacheReadTokens ?? 0) + nonNegativeNumber(turn.cacheReadTokens),
     cacheWriteTokens:
-      (totals?.cacheWriteTokens ?? 0) + (turn.cacheWriteTokens ?? 0),
-    costUsd: (totals?.costUsd ?? 0) + turn.costUsd,
+      (totals?.cacheWriteTokens ?? 0) +
+      nonNegativeNumber(turn.cacheWriteTokens),
+    costUsd: (totals?.costUsd ?? 0) + (hasCost ? turn.costUsd! : 0),
   };
 }
 

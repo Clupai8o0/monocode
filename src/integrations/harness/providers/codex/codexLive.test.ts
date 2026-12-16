@@ -488,12 +488,25 @@ describe("codex live turn sequence", () => {
     notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
     await turn;
 
-    expect(
-      events.filter((event) => event.type === "turn.metrics").at(-1),
-    ).toEqual({
-      type: "turn.metrics",
+    expect(events.filter((event) => event.type === "turn.metrics")).toEqual([
+      {
+        type: "turn.metrics", final: true,
+        inputTokens: 3_000,
+        outputTokens: 300,
+      },
+    ]);
+    const session = events.reduce(
+      applyHarnessEvent,
+      newSession("codex", "/repo"),
+    );
+    expect(session.usageTotals).toEqual({
+      turns: 1,
+      costTurns: 0,
       inputTokens: 3_000,
       outputTokens: 300,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0,
     });
   });
 

@@ -609,6 +609,7 @@ describe("sanitizeSessionForPersist", () => {
     const before = persistFingerprint(session);
     session.usageTotals = {
       turns: 2,
+      costTurns: 2,
       inputTokens: 100,
       outputTokens: 20,
       cacheReadTokens: 80,

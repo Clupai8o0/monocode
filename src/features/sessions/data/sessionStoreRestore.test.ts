@@ -48,6 +48,7 @@ describe("restoring saved usage and cost", () => {
 
   const totals = {
     turns: 2,
+    costTurns: 2,
     inputTokens: 100,
     outputTokens: 20,
     cacheReadTokens: 80,
@@ -57,6 +58,8 @@ describe("restoring saved usage and cost", () => {
 
   it.each([
     totals,
+    { ...totals, costTurns: 0, costUsd: 0 },
+    { ...totals, costTurns: 1 },
     Object.fromEntries(Object.keys(totals).map((key) => [key, 0])),
   ])(
     "keeps totals and per-turn cost through save and reload: %j",
@@ -78,13 +81,28 @@ describe("restoring saved usage and cost", () => {
     },
   );
 
+  it("loads old saved totals without costTurns as costTurns = turns", async () => {
+    const { costTurns: _omitted, ...legacyTotals } = totals;
+    const record = codexRecord();
+    record.usageTotals = legacyTotals;
+    invoke.mockResolvedValueOnce(record);
+    const loaded = await readSession(record.id);
+    expect(loaded?.usageTotals).toEqual({ ...legacyTotals, costTurns: 2 });
+  });
+
   const invalidTotals: unknown[] = [undefined, null, [], "totals", 1, {}];
   for (const key of Object.keys(totals)) {
-    for (const value of [undefined, null, "1", -1, NaN, Infinity, -Infinity]) {
+    const badValues =
+      key === "costTurns"
+        ? [null, "1", -1, NaN, Infinity, -Infinity]
+        : [undefined, null, "1", -1, NaN, Infinity, -Infinity];
+    for (const value of badValues) {
       invalidTotals.push({ ...totals, [key]: value });
     }
   }
   invalidTotals.push({ ...totals, turns: 1.5 });
+  invalidTotals.push({ ...totals, costTurns: 1.5 });
+  invalidTotals.push({ ...totals, costTurns: totals.turns + 1 });
 
   it.each(invalidTotals.map((value) => [value]))(
     "drops invalid totals on load: %j",

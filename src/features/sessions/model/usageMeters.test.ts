@@ -10,6 +10,7 @@ import {
 
 const totals = {
   turns: 3,
+  costTurns: 3,
   inputTokens: 100,
   outputTokens: 400,
   cacheReadTokens: 800,
@@ -85,11 +86,43 @@ describe("sessionUsageSummary", () => {
     expect(sessionUsageSummary(undefined)).toBeNull();
   });
 
-  it("joins cost and cache hits", () => {
+  it("joins cost, tokens, and cache hits when all turns have cost", () => {
     expect(sessionUsageSummary(totals)).toEqual({
       cost: "$0.08",
+      tokens: "1.4K tokens",
       cacheHit: "80% cache hits",
-      line: "$0.08 this session · 80% cache hits",
+      line: "$0.08 this session · 1.4K tokens · 80% cache hits",
+    });
+  });
+
+  it("omits cost when no turns reported cost", () => {
+    expect(
+      sessionUsageSummary({
+        ...totals,
+        costTurns: 0,
+        costUsd: 0,
+      }),
+    ).toEqual({
+      cost: null,
+      tokens: "1.4K tokens",
+      cacheHit: "80% cache hits",
+      line: "1.4K tokens · 80% cache hits",
+    });
+  });
+
+  it("notes partial cost coverage when only some turns reported cost", () => {
+    expect(
+      sessionUsageSummary({
+        ...totals,
+        turns: 3,
+        costTurns: 1,
+        costUsd: 0.084,
+      }),
+    ).toEqual({
+      cost: "$0.08",
+      tokens: "1.4K tokens",
+      cacheHit: "80% cache hits",
+      line: "$0.08 (1 of 3 turns) · 1.4K tokens · 80% cache hits",
     });
   });
 
@@ -102,7 +135,7 @@ describe("sessionUsageSummary", () => {
         cacheWriteTokens: 0,
         costUsd: 0.003,
       })?.line,
-    ).toBe("<$0.01 this session");
+    ).toBe("<$0.01 this session · 400 tokens");
   });
 });
 
@@ -114,6 +147,7 @@ describe("addTurnToTotals", () => {
     });
     expect(first).toEqual({
       turns: 1,
+      costTurns: 1,
       inputTokens: 10,
       outputTokens: 0,
       cacheReadTokens: 0,
@@ -128,6 +162,7 @@ describe("addTurnToTotals", () => {
     });
     expect(second).toEqual({
       turns: 2,
+      costTurns: 2,
       inputTokens: 10,
       outputTokens: 4,
       cacheReadTokens: 3,
@@ -135,6 +170,37 @@ describe("addTurnToTotals", () => {
       costUsd: 0.75,
     });
     expect(first.turns).toBe(1);
+  });
+
+  it("accumulates tokens without cost without incrementing costTurns", () => {
+    const first = addTurnToTotals(undefined, {
+      inputTokens: 140,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+    });
+    expect(first).toEqual({
+      turns: 1,
+      costTurns: 0,
+      inputTokens: 140,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+      costUsd: 0,
+    });
+    const second = addTurnToTotals(first, {
+      inputTokens: 60,
+      costUsd: 0.02,
+    });
+    expect(second).toEqual({
+      turns: 2,
+      costTurns: 1,
+      inputTokens: 200,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+      costUsd: 0.02,
+    });
   });
 });
 

@@ -85,7 +85,10 @@ import {
   type ControlOutcome,
 } from "../features/orchestration/model/orchestration";
 import { modelsFor } from "../features/sessions/model/models";
-import { addTurnToTotals } from "../features/sessions/model/usageMeters";
+import {
+  addTurnToTotals,
+  countsTowardTotals,
+} from "../features/sessions/model/usageMeters";
 import { report } from "../platform/errors/report";
 import { isHarnessAvailable } from "../integrations/harness/core/availability";
 import {
@@ -2156,24 +2159,20 @@ function Workspace({
   const flushHarnessEvents = harnessEvents.flush;
   const flushForegroundHarnessEvents = harnessEvents.flushForeground;
 
-  /** Add a stopped turn's late cost to the session totals only. */
+  /** Add a stopped turn's late usage/cost to the session totals only. */
   const countLateTurnCost = useCallback(
     (
       sessionId: string,
       metrics: Extract<HarnessEvent, { type: "turn.metrics" }>,
     ) => {
-      const costUsd = metrics.costUsd;
-      if (costUsd == null || !Number.isFinite(costUsd)) return;
+      if (!countsTowardTotals(metrics)) return;
       flushHarnessEvents();
       // Through the ref too, or a pending event flush puts the old totals back.
       sessionsRef.current = sessionsRef.current.map((session) =>
         session.id === sessionId
           ? {
               ...session,
-              usageTotals: addTurnToTotals(session.usageTotals, {
-                ...metrics,
-                costUsd,
-              }),
+              usageTotals: addTurnToTotals(session.usageTotals, metrics),
             }
           : session,
       );
@@ -8877,9 +8876,9 @@ function Workspace({
         };
         const routeTurnEvent = (event: HarnessEvent) => {
           if (turnGen.current.get(sessionId) !== gen) {
-            // A stopped turn's result still cost money: count it in the
+            // A stopped turn's result still spent tokens/money: count it in the
             // session totals, though its transcript has moved on.
-            if (event.type === "turn.metrics" && event.costUsd != null)
+            if (event.type === "turn.metrics" && countsTowardTotals(event))
               countLateTurnCost(sessionId, event);
             return;
           }

@@ -347,6 +347,8 @@ export type AgentJob = {
  */
 export type SessionUsageTotals = {
   turns: number;
+  /** Turns whose cost in USD was reported by the provider. */
+  costTurns: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;

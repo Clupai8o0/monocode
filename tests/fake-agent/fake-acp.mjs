@@ -30,6 +30,19 @@ const GROK_DEFAULT_MODELS = [
   { id: "grok-4.7-build-fast", name: "Grok 4.7 Build Fast" },
 ];
 
+const CURSOR_DEFAULT_MODELS = [
+  { id: "composer-2.5", name: "Composer 2.5" },
+  { id: "auto", name: "Auto" },
+];
+
+const ACP_USAGE = {
+  inputTokens: 100,
+  outputTokens: 20,
+  totalTokens: 170,
+  cachedReadTokens: 40,
+  cachedWriteTokens: 10,
+};
+
 const EFFORT_OPTIONS = [
   { value: "low", name: "Low" },
   { value: "medium", name: "Medium" },
@@ -60,13 +73,15 @@ function resolveFlavor() {
   if (env) {
     if (env === "agy" || env === "antigravity") return "agy";
     if (env === "grok") return "grok";
+    if (env === "cursor" || env === "cursor-agent") return "cursor";
     throw new Error(`Unknown FAKE_ACP_FLAVOR: ${process.env.FAKE_ACP_FLAVOR}`);
   }
   const base = basename(process.argv[1] ?? "").toLowerCase();
   if (base.startsWith("agy") || base.includes("antigravity")) return "agy";
   if (base.startsWith("grok")) return "grok";
+  if (base.startsWith("cursor")) return "cursor";
   throw new Error(
-    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok`,
+    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok|cursor`,
   );
 }
 
@@ -91,7 +106,12 @@ function extraModels() {
 }
 
 function modelsForFlavor(flavor) {
-  const base = flavor === "agy" ? AGY_DEFAULT_MODELS : GROK_DEFAULT_MODELS;
+  const base =
+    flavor === "agy"
+      ? AGY_DEFAULT_MODELS
+      : flavor === "cursor"
+        ? CURSOR_DEFAULT_MODELS
+        : GROK_DEFAULT_MODELS;
   const list = base.map((entry) => ({ ...entry }));
   for (const extra of extraModels()) {
     if (!list.some((entry) => entry.id === extra)) {
@@ -250,6 +270,8 @@ if (promptFlag === undefined && (args.includes("--help") || args.includes("-h"))
     writeLine(
       "Grok Build fake CLI — Usage: grok agent stdio | grok models | grok usage --json",
     );
+  } else if (flavor === "cursor") {
+    writeLine("Cursor fake CLI — Usage: cursor-agent acp");
   } else {
     writeLine(
       "Antigravity fake CLI — Usage: agy acp | agy models | agy -p /quota --output-format json",
@@ -598,6 +620,9 @@ async function runPrompt(session, turn) {
   emit({
     jsonrpc: "2.0",
     id: turn.id,
-    result: { stopReason },
+    result:
+      stopReason === "end_turn"
+        ? { stopReason, usage: ACP_USAGE }
+        : { stopReason },
   });
 }

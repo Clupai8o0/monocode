@@ -23,14 +23,13 @@ function ringClass(ratio: number): string {
 /**
  * Circular gauge for how full the model context window is.
  *
- * Renders nothing until the harness reports both halves — Cursor's ACP stream
- * carries no usage at all, and a ring guessing at a number is worse than no
- * ring. A conversation with nothing in it yet is the exception: its context
- * is known to be empty, so `empty` shows a bare ring.
+ * Renders nothing until the harness reports both halves — a ring guessing at a
+ * number is worse than no ring. A conversation with nothing in it yet is the
+ * exception: its context is known to be empty, so `empty` shows a bare ring.
  *
- * With `usageTotals` (Claude reports cost), the popover also shows the
- * session's cost and cache hit rate, and `costLabel` puts the cost beside the
- * ring. Totals only change at turn end, so nothing here polls.
+ * With `usageTotals`, the popover also shows the session's tokens, cache hit
+ * rate, and cost (when reported), and `costLabel` puts the cost beside the
+ * ring when known. Totals only change at turn end, so nothing here polls.
  */
 export function ContextMeter({
   usage,

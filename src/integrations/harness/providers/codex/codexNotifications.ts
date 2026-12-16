@@ -20,6 +20,7 @@ import {
   mapCodexNotification,
   mapCodexSubagentSteps,
   stringField,
+  takeCodexTurnUsage,
 } from "./codexProtocol";
 import { codexAsyncQuestions } from "./codexQuestions";
 import {
@@ -163,13 +164,14 @@ export function handleNotification(
     live.onEvent(event);
   }
   // A resumed thread can replay an earlier turn's reading; count only this turn's.
+  // Accumulate every request here and emit one `turn.metrics` when the turn ends
+  // so session totals do not double-count multi-request turns.
   const usageTurnId = stringField(rec, "turnId");
   if (
     method === "thread/tokenUsage/updated" &&
     (!usageTurnId || usageTurnId === live.activeTurnId)
   ) {
-    const metrics = addCodexTurnUsage(live.turnUsage, params);
-    if (metrics) live.onEvent({ type: "turn.metrics", ...metrics });
+    addCodexTurnUsage(live.turnUsage, params);
   }
   if (method === "item/completed") showCodexAsyncQuestion(live, rec);
   // Metadata and steps can arrive before the spawn. Create its row first.
@@ -207,6 +209,7 @@ export function handleNotification(
         });
       }
       live.usageLimited = false;
+      flushCodexTurnUsage(live);
       live.onTurnResult?.(mapped.turnCompleted);
       finishActiveTurn(live);
     }
@@ -538,10 +541,18 @@ function publishCodexText(
   live.onEvent({ type: "reasoning.delta", text: emit });
 }
 
+function flushCodexTurnUsage(live: Live): void {
+  const metrics = takeCodexTurnUsage(live.turnUsage);
+  if (!live.muteUpdates && metrics) {
+    live.onEvent({ type: "turn.metrics", ...metrics, final: true });
+  }
+}
+
 export function finishActiveTurn(
   live: Live,
   extraEvents: HarnessEvent[] = [],
 ): void {
+  flushCodexTurnUsage(live);
   rememberCompleted(live, live.activeTurnId);
   clearServerRequests(live);
   closeOpenAgentRows(live);

@@ -1302,7 +1302,7 @@ describe("applyHarnessEvent turn metrics", () => {
     });
   });
 
-  it("adds to the session totals only for events with a cost", () => {
+  it("adds to the session totals for every turn with tokens and tracks costTurns", () => {
     let session = appendUser(newSession("claude", "/repo"), "First");
     session = applyHarnessEvent(session, {
       type: "turn.metrics",
@@ -1314,6 +1314,7 @@ describe("applyHarnessEvent turn metrics", () => {
     });
     expect(session.usageTotals).toEqual({
       turns: 1,
+      costTurns: 1,
       inputTokens: 100,
       outputTokens: 50,
       cacheReadTokens: 900,
@@ -1321,16 +1322,34 @@ describe("applyHarnessEvent turn metrics", () => {
       costUsd: 0.05,
     });
 
-    // A snapshot without cost (other providers send several per turn).
+    // A turn without cost (e.g. Codex or Cursor) still accumulates tokens.
+    session = appendUser(session, "Second");
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      inputTokens: 500,
+      outputTokens: 120,
+      cacheReadTokens: 200,
+      final: true,
+    });
+    expect(session.usageTotals).toEqual({
+      turns: 2,
+      costTurns: 1,
+      inputTokens: 600,
+      outputTokens: 170,
+      cacheReadTokens: 1_100,
+      cacheWriteTokens: 10,
+      costUsd: 0.05,
+    });
+
+    // An event with neither token counts nor a finite cost leaves totals alone.
     const before = session.usageTotals;
     session = applyHarnessEvent(session, {
       type: "turn.metrics",
-      inputTokens: 5_000,
-      outputTokens: 5_000,
+      cacheHitPercent: 50,
     });
     expect(session.usageTotals).toBe(before);
 
-    session = appendUser(session, "Second");
+    session = appendUser(session, "Third");
     session = applyHarnessEvent(session, {
       type: "turn.metrics",
       inputTokens: 20,
@@ -1338,13 +1357,42 @@ describe("applyHarnessEvent turn metrics", () => {
       costUsd: 0.01,
     });
     expect(session.usageTotals).toMatchObject({
-      turns: 2,
-      inputTokens: 120,
-      outputTokens: 55,
-      cacheReadTokens: 900,
+      turns: 3,
+      costTurns: 2,
+      inputTokens: 620,
+      outputTokens: 175,
+      cacheReadTokens: 1_100,
       cacheWriteTokens: 10,
     });
     expect(session.usageTotals?.costUsd).toBeCloseTo(0.06, 10);
+  });
+
+  it("accumulates token-only turns starting from an empty session", () => {
+    let session = appendUser(newSession("codex", "/repo"), "Inspect");
+    session = applyHarnessEvent(session, {
+      type: "turn.metrics",
+      inputTokens: 140,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+      final: true,
+    });
+    expect(session.usageTotals).toEqual({
+      turns: 1,
+      costTurns: 0,
+      inputTokens: 140,
+      outputTokens: 20,
+      cacheReadTokens: 40,
+      cacheWriteTokens: 10,
+      costUsd: 0,
+    });
+  });
+
+  it("ignores token-only snapshots that are not marked final", () => {
+    let session = appendUser(newSession("opencode", "/repo"), "Inspect");
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 140, outputTokens: 20 });
+    session = applyHarnessEvent(session, { type: "turn.metrics", inputTokens: 300, outputTokens: 40 });
+    expect(session.usageTotals).toBeUndefined();
   });
 
   it("counts a provider-started turn's cost even with no user block", () => {
@@ -1356,6 +1404,7 @@ describe("applyHarnessEvent turn metrics", () => {
     expect(session.blocks).toEqual([]);
     expect(session.usageTotals).toMatchObject({
       turns: 1,
+      costTurns: 1,
       outputTokens: 7,
       costUsd: 0.002,
     });

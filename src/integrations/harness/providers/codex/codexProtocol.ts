@@ -561,6 +561,28 @@ const CODEX_USAGE_KEYS = [
   "outputTokens",
 ] as const;
 
+function codexTurnMetrics(turn: Record<string, number>): TurnMetrics | null {
+  const inputTokens = numberField(turn, "inputTokens");
+  const cacheReadTokens = numberField(turn, "cachedInputTokens");
+  const cacheWriteTokens = numberField(turn, "cacheWriteInputTokens");
+  const outputTokens = numberField(turn, "outputTokens");
+  const cacheReported =
+    "cachedInputTokens" in turn || "cacheWriteInputTokens" in turn;
+  const metrics: TurnMetrics = {
+    ...(inputTokens ? { inputTokens } : {}),
+    ...(outputTokens ? { outputTokens } : {}),
+    ...(cacheReadTokens ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens ? { cacheWriteTokens } : {}),
+    ...(cacheReported && inputTokens > 0
+      ? {
+          cacheHitPercent:
+            (cacheReadTokens / (inputTokens + cacheWriteTokens)) * 100,
+        }
+      : {}),
+  };
+  return Object.keys(metrics).length > 0 ? metrics : null;
+}
+
 /**
  * `last` in `thread/tokenUsage/updated` covers a single model request, and a
  * turn with tool calls makes several. Codex also re-sends an unchanged reading
@@ -582,25 +604,14 @@ export function addCodexTurnUsage(
       spent.turn[key] = (spent.turn[key] ?? 0) + numberField(last, key);
     }
   }
-  const inputTokens = numberField(spent.turn, "inputTokens");
-  const cacheReadTokens = numberField(spent.turn, "cachedInputTokens");
-  const cacheWriteTokens = numberField(spent.turn, "cacheWriteInputTokens");
-  const outputTokens = numberField(spent.turn, "outputTokens");
-  const cacheReported =
-    "cachedInputTokens" in spent.turn || "cacheWriteInputTokens" in spent.turn;
-  const metrics: TurnMetrics = {
-    ...(inputTokens ? { inputTokens } : {}),
-    ...(outputTokens ? { outputTokens } : {}),
-    ...(cacheReadTokens ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens ? { cacheWriteTokens } : {}),
-    ...(cacheReported && inputTokens > 0
-      ? {
-          cacheHitPercent:
-            (cacheReadTokens / (inputTokens + cacheWriteTokens)) * 100,
-        }
-      : {}),
-  };
-  return Object.keys(metrics).length > 0 ? metrics : null;
+  return codexTurnMetrics(spent.turn);
+}
+
+/** Return the accumulated turn metrics and clear them so each turn emits once. */
+export function takeCodexTurnUsage(spent: CodexTurnUsage): TurnMetrics | null {
+  const metrics = codexTurnMetrics(spent.turn);
+  spent.turn = {};
+  return metrics;
 }
 
 function mapTurnTerminal(

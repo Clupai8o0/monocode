@@ -1514,7 +1514,7 @@ function sanitizeUsageTotals(value: unknown): SessionUsageTotals | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined;
   }
-  const totals = value as SessionUsageTotals;
+  const totals = value as Record<string, unknown>;
   const keys = [
     "turns",
     "inputTokens",
@@ -1524,23 +1524,34 @@ function sanitizeUsageTotals(value: unknown): SessionUsageTotals | undefined {
     "costUsd",
   ] as const;
   if (
-    !keys.every(
-      (key) =>
-        typeof totals[key] === "number" &&
-        Number.isFinite(totals[key]) &&
-        totals[key] >= 0,
-    ) ||
+    !keys.every((key) => {
+      const v = totals[key];
+      return typeof v === "number" && Number.isFinite(v) && v >= 0;
+    }) ||
     !Number.isInteger(totals.turns)
   ) {
     return undefined;
   }
+  const turns = totals.turns as number;
+  // Old saved totals predate `costTurns` and only recorded cost-known turns.
+  const rawCostTurns = totals.costTurns;
+  const costTurns = rawCostTurns === undefined ? turns : rawCostTurns;
+  if (
+    typeof costTurns !== "number" ||
+    !Number.isInteger(costTurns) ||
+    costTurns < 0 ||
+    costTurns > turns
+  ) {
+    return undefined;
+  }
   return {
-    turns: totals.turns,
-    inputTokens: totals.inputTokens,
-    outputTokens: totals.outputTokens,
-    cacheReadTokens: totals.cacheReadTokens,
-    cacheWriteTokens: totals.cacheWriteTokens,
-    costUsd: totals.costUsd,
+    turns,
+    costTurns,
+    inputTokens: totals.inputTokens as number,
+    outputTokens: totals.outputTokens as number,
+    cacheReadTokens: totals.cacheReadTokens as number,
+    cacheWriteTokens: totals.cacheWriteTokens as number,
+    costUsd: totals.costUsd as number,
   };
 }
 

@@ -159,7 +159,11 @@ export type HarnessEvent =
   | { type: "context"; used?: number; window?: number }
   | { type: "checklist.op"; op: ChecklistOp }
   /** Provider token accounting for the active user turn. */
-  | ({ type: "turn.metrics" } & TurnMetrics);
+  | ({
+      type: "turn.metrics";
+      /** The turn's one complete report (counts toward session totals). */
+      final?: boolean;
+    } & TurnMetrics);
 
 export type ApprovalDecision = "allow" | "deny";
 

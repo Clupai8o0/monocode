@@ -1,7 +1,10 @@
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
-import type { RuntimeMode } from "../../../../features/sessions/model/session";
+import type {
+  RuntimeMode,
+  TurnMetrics,
+} from "../../../../features/sessions/model/session";
 import { promptBlocks } from "../../../../features/sessions/model/attachments";
 import {
   isTaskListToolName,
@@ -98,6 +101,8 @@ type Live = {
   subagentTimer?: ReturnType<typeof setTimeout>;
   subagentRefresh?: Promise<void>;
   promptActive: boolean;
+  lastCostUsd: number;
+  turnCostUsd?: number;
   turns: Promise<void>;
 };
 
@@ -191,6 +196,7 @@ export async function cancelCursorTurn(sessionId: string): Promise<void> {
   live.cancelled = true;
   live.muteUpdates = true;
   live.promptActive = false;
+  live.turnCostUsd = undefined;
   retireCursorSubagentPolling(live);
   live.taskListTools.clear();
   live.agentTools.clear();
@@ -215,6 +221,7 @@ export async function stopCursorSession(sessionId: string): Promise<void> {
   if (live) {
     live.muteUpdates = true;
     live.promptActive = false;
+    live.turnCostUsd = undefined;
     retireCursorSubagentPolling(live);
     if (live.toolEnrichmentTimer) clearTimeout(live.toolEnrichmentTimer);
     live.pendingToolEnrichments.clear();
@@ -379,6 +386,7 @@ async function ensureLive(input: SendTurnInput): Promise<Live> {
       subagentGeneration: 0,
       subagentFinalPolls: 0,
       promptActive: false,
+      lastCostUsd: 0,
       turns: Promise.resolve(),
     };
     liveRef.current = live;
@@ -457,14 +465,17 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     live.subagentRevisions = {};
     live.backgroundAgentTools.clear();
     live.taskListTools.clear();
+    live.turnCostUsd = undefined;
     live.promptActive = true;
     const pending = live.acp.request("session/prompt", {
       sessionId: live.acpSessionId,
       prompt: blocks,
     });
     input.onAccepted?.();
-    await pending;
+    const result = await pending;
     live.promptActive = false;
+    const turnCostUsd = live.turnCostUsd;
+    live.turnCostUsd = undefined;
     if (live.cancelled) {
       live.backgroundAgentTools.clear();
       return;
@@ -472,6 +483,8 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     settleCursorBackgroundAgents(live, "completed");
     await refreshCursorSubagents(live);
     if (live.cancelled || live.muteUpdates) return;
+    const metrics = cursorTurnMetricsFromResult(result, turnCostUsd);
+    if (metrics) live.onEvent({ type: "turn.metrics", ...metrics, final: true });
     live.subagentFinalPolls = 3;
     scheduleCursorSubagents(live, 500);
     live.onEvent({ type: "message.completed" });
@@ -479,6 +492,7 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     wakeCursorToolEnrichment(live);
   } catch (error) {
     live.promptActive = false;
+    live.turnCostUsd = undefined;
     if (live.cancelled) return;
     settleCursorBackgroundAgents(live, "failed");
     live.onEvent({
@@ -802,6 +816,12 @@ function handleSessionUpdate(live: Live, params: unknown) {
       kind === "agent_thought" ? "\n" : "",
     );
     if (text) emit({ type: "reasoning.delta", text });
+    return;
+  }
+  if (kind === "usage_update") {
+    if (!live.subagents.isChild(params)) {
+      handleUsageUpdate(live, update, emit);
+    }
     return;
   }
   if (
@@ -1604,6 +1624,118 @@ function numberField(
   return typeof value === "number" && Number.isFinite(value)
     ? value
     : undefined;
+}
+
+function nonNegativeNumberField(
+  rec: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const value = numberField(rec, key);
+  return value != null && value >= 0 ? value : undefined;
+}
+
+function usdCostAmount(value: unknown): number | undefined {
+  const cost = asRecord(value);
+  if (!cost) return undefined;
+  const currency = stringField(cost, "currency");
+  if (currency?.trim().toUpperCase() !== "USD") return undefined;
+  return nonNegativeNumberField(cost, "amount");
+}
+
+function handleUsageUpdate(
+  live: Live,
+  update: Record<string, unknown>,
+  emit: (event: HarnessEvent) => void,
+): void {
+  const used = nonNegativeNumberField(update, "used");
+  const window =
+    nonNegativeNumberField(update, "size") ??
+    nonNegativeNumberField(update, "window") ??
+    nonNegativeNumberField(update, "contextWindow") ??
+    nonNegativeNumberField(update, "context_window");
+  if (used != null || window != null) {
+    emit({
+      type: "context",
+      ...(used != null ? { used } : {}),
+      ...(window != null ? { window } : {}),
+    });
+  }
+  const amountUsd = usdCostAmount(update.cost);
+  if (amountUsd != null) {
+    const delta = Math.max(0, amountUsd - live.lastCostUsd);
+    live.lastCostUsd = amountUsd;
+    if (live.promptActive) {
+      live.turnCostUsd = (live.turnCostUsd ?? 0) + delta;
+    } else if (delta > 0) {
+      emit({ type: "turn.metrics", costUsd: delta });
+    }
+  }
+}
+
+function cursorTurnMetricsFromResult(
+  result: unknown,
+  turnCostUsd: number | undefined,
+): TurnMetrics | null {
+  const rec = asRecord(result);
+  const usage =
+    asRecord(rec?.usage) ??
+    asRecord(rec?.tokenUsage) ??
+    asRecord(rec?.token_usage);
+  const inputTokens = usage
+    ? (nonNegativeNumberField(usage, "inputTokens") ??
+      nonNegativeNumberField(usage, "input_tokens"))
+    : undefined;
+  const rawOutputTokens = usage
+    ? (nonNegativeNumberField(usage, "outputTokens") ??
+      nonNegativeNumberField(usage, "output_tokens"))
+    : undefined;
+  const thoughtTokens = usage
+    ? (nonNegativeNumberField(usage, "thoughtTokens") ??
+      nonNegativeNumberField(usage, "thought_tokens"))
+    : undefined;
+  const outputTokens =
+    rawOutputTokens != null || thoughtTokens != null
+      ? (rawOutputTokens ?? 0) + (thoughtTokens ?? 0)
+      : undefined;
+  const cacheReadTokens = usage
+    ? (nonNegativeNumberField(usage, "cachedReadTokens") ??
+      nonNegativeNumberField(usage, "cacheReadTokens") ??
+      nonNegativeNumberField(usage, "cached_read_tokens") ??
+      nonNegativeNumberField(usage, "cache_read_input_tokens"))
+    : undefined;
+  const cacheWriteTokens = usage
+    ? (nonNegativeNumberField(usage, "cachedWriteTokens") ??
+      nonNegativeNumberField(usage, "cacheWriteTokens") ??
+      nonNegativeNumberField(usage, "cached_write_tokens") ??
+      nonNegativeNumberField(usage, "cache_creation_input_tokens"))
+    : undefined;
+  const totalTokens = usage
+    ? (nonNegativeNumberField(usage, "totalTokens") ??
+      nonNegativeNumberField(usage, "total_tokens"))
+    : undefined;
+  const hasTokenBreakdown =
+    inputTokens != null ||
+    outputTokens != null ||
+    cacheReadTokens != null ||
+    cacheWriteTokens != null;
+  const resolvedInput =
+    inputTokens ?? (!hasTokenBreakdown ? totalTokens : undefined);
+  const cacheReported = cacheReadTokens != null || cacheWriteTokens != null;
+  const cacheableInput =
+    (resolvedInput ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
+  const resultCostUsd =
+    turnCostUsd ?? usdCostAmount(usage?.cost) ?? usdCostAmount(rec?.cost);
+  const metrics: TurnMetrics = {
+    ...(resolvedInput != null ? { inputTokens: resolvedInput } : {}),
+    ...(outputTokens != null ? { outputTokens } : {}),
+    ...(cacheReadTokens != null ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens != null ? { cacheWriteTokens } : {}),
+    ...(cacheReported && cacheableInput > 0
+      ? { cacheHitPercent: ((cacheReadTokens ?? 0) / cacheableInput) * 100 }
+      : {}),
+    ...(resultCostUsd != null ? { costUsd: resultCostUsd } : {}),
+  };
+  return Object.keys(metrics).length > 0 ? metrics : null;
 }
 
 function textFromContent(content: unknown, separator = ""): string {
