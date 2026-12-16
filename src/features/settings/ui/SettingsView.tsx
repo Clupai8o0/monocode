@@ -485,6 +485,7 @@ type Props = {
    */
   headerHost?: HTMLElement | null;
   onClose: () => void;
+  onReload: () => void;
   /** Lets search jump to a setting that lives on another page. */
   onSelectSection?: (section: SettingsSectionId) => void;
   onOpenSession: (sessionId: string) => void;
@@ -512,6 +513,7 @@ export function SettingsView({
   besideRail = false,
   headerHost,
   onClose,
+  onReload,
   onSelectSection,
   onOpenSession,
   onArchiveSession,
@@ -657,7 +659,10 @@ export function SettingsView({
                 description={settingsSectionDescription(section)}
               />
               {section === "general" ? (
-                <GeneralPage onOpenWhatsNew={onOpenWhatsNew} />
+                <GeneralPage
+                  onOpenWhatsNew={onOpenWhatsNew}
+                  onReload={onReload}
+                />
               ) : null}
               {section === "features" ? <FeaturesSettings /> : null}
               {section === "connections" ? (
@@ -856,8 +861,10 @@ function SettingsSearch({
 
 function GeneralPage({
   onOpenWhatsNew,
+  onReload,
 }: {
   onOpenWhatsNew: (version: string) => void;
+  onReload: () => void;
 }) {
   const [soundsEnabled, setSoundsEnabled] = useState(loadSoundsEnabled);
   const [notificationsEnabled, setNotificationsEnabled] = useState(
@@ -1069,7 +1076,7 @@ function GeneralPage({
         title="Move in"
         description="Bring over projects, sessions, Monos and settings from the MonoCode you used before."
       >
-        <MoveInPanel />
+        <MoveInPanel onReload={onReload} />
       </Group>
 
       <Group title="About">

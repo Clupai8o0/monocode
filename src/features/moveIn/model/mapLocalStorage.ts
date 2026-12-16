@@ -28,7 +28,8 @@ export type LocalStorageMapResult = {
 const CREDENTIAL_KEY =
   /token|secret|password|cookie|api[-_]?key|credential/i;
 
-const MERGE_KEYS = new Set([
+// Collections have their own import counts. Other known keys count as settings.
+const COLLECTION_KEYS = new Set([
   "monocode.projectRailOrder",
   "monocode.projectRailPinned",
   "monocode.archivedProjects",
@@ -50,11 +51,11 @@ const PATH_ARRAY_MERGE_KEYS = new Set([
 ]);
 
 const OBJECT_MERGE_CURRENT_WINS = new Set([
-  "monocode.sessionFolders",
   "monocode.projectLocations",
   "monocode.projectSidebarTabs.v1",
-  "monocode.providerAccountSelections.v1",
   "monocode.projectGroupAssignments",
+  "monocode.remote-projects.v2",
+  "monocode.projectProviderSettings.v1",
 ]);
 
 export const PARKED_FEATURES: Record<string, string> = {
@@ -62,7 +63,6 @@ export const PARKED_FEATURES: Record<string, string> = {
   "monocode:fork-code-": "LeetCode",
   "monocode.fork.peer": "Peers",
   "monocode.fork.idleCompact.": "Idle compact",
-  "monocode.fork.taskPicks": "Task picks",
   "monocode.fork.sessionRefs": "Session refs",
   "monocode.notificationHistory.v1.": "Notification history",
   "monocode.fork.machine": "Machines",
@@ -159,32 +159,34 @@ function mergeRecentProjects(oldRaw: string, curRaw: string | undefined): string
   return JSON.stringify(merged);
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function mergeSelections(old: unknown, current: unknown): unknown {
+  return isRecord(old) && isRecord(current) ? { ...old, ...current } : current;
+}
+
 function mergeObjectCurrentWins(
   oldRaw: string,
   curRaw: string | undefined,
+  mergeEntry?: (old: unknown, current: unknown) => unknown,
 ): string {
   const oldParsed = tryParse(oldRaw);
   const curParsed = curRaw === undefined ? undefined : tryParse(curRaw);
-  if (oldParsed === undefined || curParsed === undefined) {
+  if (!isRecord(oldParsed) || !isRecord(curParsed)) {
     return curRaw ?? oldRaw;
   }
-  if (
-    !oldParsed ||
-    typeof oldParsed !== "object" ||
-    Array.isArray(oldParsed) ||
-    !curParsed ||
-    typeof curParsed !== "object" ||
-    Array.isArray(curParsed)
-  ) {
-    return curRaw ?? oldRaw;
-  }
-  const oldObj = oldParsed as Record<string, unknown>;
-  const curObj = curParsed as Record<string, unknown>;
-  const keys = new Set([...Object.keys(oldObj), ...Object.keys(curObj)]);
-  const out: Record<string, unknown> = {};
-  for (const key of keys) {
-    if (key in curObj) out[key] = curObj[key];
-    else out[key] = oldObj[key];
+  const out: Record<string, unknown> = Object.assign(
+    Object.create(null),
+    curParsed,
+  );
+  for (const [key, value] of Object.entries(oldParsed)) {
+    if (!(key in out)) {
+      out[key] = value;
+    } else if (mergeEntry) {
+      out[key] = mergeEntry(value, curParsed[key]);
+    }
   }
   return JSON.stringify(out);
 }
@@ -295,6 +297,15 @@ function mergeKeyValue(key: string, oldRaw: string, curRaw?: string): string {
   if (key === "monocode.recentProjects") {
     return mergeRecentProjects(oldRaw, curRaw);
   }
+  if (
+    key === "monocode.providerAccountSelections.v1" ||
+    key === "monocode.taskPicks"
+  ) {
+    return mergeObjectCurrentWins(oldRaw, curRaw, mergeSelections);
+  }
+  if (key === "monocode.sessionFolders") {
+    return mergeObjectCurrentWins(oldRaw, curRaw, mergeFolders);
+  }
   if (OBJECT_MERGE_CURRENT_WINS.has(key)) {
     return mergeObjectCurrentWins(oldRaw, curRaw);
   }
@@ -328,10 +339,31 @@ function oldRailOrder(raw: string | undefined): string[] {
   return [...new Set(parsed.filter((x): x is string => typeof x === "string"))];
 }
 
+function foldersById(folders: unknown): Map<string, unknown> {
+  const byId = new Map<string, unknown>();
+  if (!Array.isArray(folders)) return byId;
+  for (const folder of folders) {
+    if (isRecord(folder) && typeof folder.id === "string" && folder.id) {
+      byId.set(folder.id, folder);
+    }
+  }
+  return byId;
+}
+
+function mergeFolders(old: unknown, current: unknown): unknown[] {
+  const merged = foldersById(current);
+  for (const [id, folder] of foldersById(old)) {
+    if (!merged.has(id)) merged.set(id, folder);
+  }
+  return [...merged.values()];
+}
+
 function sessionFolderKeys(raw: string | undefined): string[] {
   const parsed = raw === undefined ? undefined : tryParse(raw);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-  return Object.keys(parsed as Record<string, unknown>);
+  if (!isRecord(parsed)) return [];
+  return Object.entries(parsed).flatMap(([project, folders]) =>
+    Array.from(foldersById(folders).keys(), (id) => JSON.stringify([project, id])),
+  );
 }
 
 function monoIds(raw: string | undefined): string[] {
@@ -446,6 +478,19 @@ export function mapLocalStorage(
     existing: 0,
   };
 
+  const legacyPicks = old["monocode.fork.taskPicks"];
+  if (legacyPicks !== undefined) {
+    old = {
+      ...old,
+      "monocode.taskPicks": mergeObjectCurrentWins(
+        legacyPicks,
+        old["monocode.taskPicks"],
+        mergeSelections,
+      ),
+    };
+    delete old["monocode.fork.taskPicks"];
+  }
+
   for (const key of Object.keys(old).sort()) {
     const value = old[key];
 
@@ -462,18 +507,18 @@ export function mapLocalStorage(
       continue;
     }
 
-    if (MERGE_KEYS.has(key)) {
+    if (COLLECTION_KEYS.has(key)) {
       applyMergeWrite(key, value, current, writes, counts);
       continue;
     }
 
     if (isRebuildStorageKey(key)) {
-      if (key in current) {
+      const merged = mergeKeyValue(key, value, current[key]);
+      counts.settings += 1;
+      if (merged === current[key]) {
         counts.existing += 1;
-        counts.settings += 1;
       } else {
-        writes[key] = value;
-        counts.settings += 1;
+        writes[key] = merged;
         counts.settingsNew += 1;
       }
       continue;

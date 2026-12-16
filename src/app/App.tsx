@@ -17305,6 +17305,7 @@ function Workspace({
                       besideRail
                       headerHost={insetLayout ? settingsHeaderHost : undefined}
                       onClose={onCloseSettings}
+                      onReload={onReload}
                       onSelectSection={onSelectSettingsSection}
                       onOpenSession={onOpenArchivedSession}
                       onArchiveSession={onArchiveHistorySession}
@@ -17462,7 +17463,7 @@ function Workspace({
             />
           ) : null}
           <ProjectHomeHost onOpenSession={onOpenApprovalSession} />
-          <MoveInOffer />
+          <MoveInOffer onReload={onReload} />
           {whatsNewVersion ? (
             <WhatsNewDialog
               version={whatsNewVersion}

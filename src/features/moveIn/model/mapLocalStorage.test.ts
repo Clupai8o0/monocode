@@ -76,23 +76,73 @@ describe("mapLocalStorage", () => {
     expect(result.counts.projects).toBe(2);
   });
 
-  it("merges sessionFolders with current winning per project key", () => {
+  it("keeps current account choices per provider within a project", () => {
+    const key = "monocode.providerAccountSelections.v1";
+    const old = { [key]: JSON.stringify({ "/p": { claude: "old", codex: "work" } }) };
+    const current = { [key]: JSON.stringify({ "/p": { claude: "new" } }) };
+    const { writes } = mapLocalStorage(old, current);
+    expect(JSON.parse(writes[key])).toEqual({ "/p": { claude: "new", codex: "work" } });
+    expect(mapLocalStorage(old, writes).writes).toEqual({});
+  });
+
+  it("adds remote machine details by remote path without replacing current links", () => {
+    const key = "monocode.remote-projects.v2";
+    const a = { key: "remote://one/a", environmentId: "one", projectId: "a", cwd: "/a" };
+    const b = { key: "remote://two/b", environmentId: "two", projectId: "b", cwd: "/b" };
+    const old = { [key]: JSON.stringify({ [a.key]: { ...a, projectId: "old" }, [b.key]: b }) };
+    const current = { [key]: JSON.stringify({ [a.key]: a }) };
+    const { writes } = mapLocalStorage(old, current);
+    expect(JSON.parse(writes[key])).toEqual({ [a.key]: a, [b.key]: b });
+    expect(mapLocalStorage(old, writes).writes).toEqual({});
+  });
+
+  it("merges and counts individual session folders by project and id", () => {
+    const key = "monocode.sessionFolders";
+    const folder = (id: string) => ({ id, name: id, sessionIds: [id], collapsed: false });
+    const here = { ...folder("1"), name: "Renamed", collapsed: true };
+    const old = { [key]: JSON.stringify({
+      "/shared": [folder("1"), folder("2"), folder("3")],
+      "/other": [folder("1")],
+      "/empty": [],
+    }) };
+    const current = { [key]: JSON.stringify({ "/shared": [here] }) };
+    const { writes, counts } = mapLocalStorage(old, current);
+    expect(counts).toMatchObject({ sessionFolders: 4, sessionFoldersNew: 3 });
+    expect(JSON.parse(writes[key])).toEqual({
+      "/shared": [here, folder("2"), folder("3")],
+      "/other": [folder("1")],
+      "/empty": [],
+    });
+    const repeat = mapLocalStorage(old, writes);
+    expect(repeat.counts.sessionFoldersNew).toBe(0);
+    expect(repeat.writes).toEqual({});
+  });
+
+  it("adds provider settings for missing projects and keeps existing overrides", () => {
+    const key = "monocode.projectProviderSettings.v1";
+    const imported = { defaultModel: "work", hidden: ["claude"] };
+    const local = { defaultModel: "local" };
+    const old = { [key]: JSON.stringify({ "/a": imported, "/b": imported }) };
+    const current = { [key]: JSON.stringify({ "/a": local }) };
+    const { writes } = mapLocalStorage(old, current);
+    expect(JSON.parse(writes[key])).toEqual({ "/a": local, "/b": imported });
+    expect(mapLocalStorage(old, writes).writes).toEqual({});
+  });
+
+  it("moves legacy task picks into the current store without losing newer choices", () => {
+    const key = "monocode.taskPicks";
     const old = {
-      "monocode.sessionFolders": JSON.stringify({
-        "/shared": [{ id: "1", name: "Old", sessionIds: [], collapsed: false }],
-        "/old-only": [],
+      "monocode.fork.taskPicks": JSON.stringify({
+        answer: { "0.0 Start": "ticked", "0.1 Finish": "off", "0.2 Review": "off" },
       }),
     };
-    const current = {
-      "monocode.sessionFolders": JSON.stringify({
-        "/shared": [{ id: "2", name: "New", sessionIds: [], collapsed: true }],
-      }),
-    };
-    const result = mapLocalStorage(old, current);
-    const merged = JSON.parse(result.writes["monocode.sessionFolders"]);
-    expect(merged["/shared"][0].name).toBe("New");
-    expect(merged["/old-only"]).toEqual([]);
-    expect(result.counts.sessionFolders).toBe(2);
+    const current = { [key]: JSON.stringify({ answer: { "0.2 Review": "ticked" } }) };
+    const { writes, parked } = mapLocalStorage(old, current);
+    expect(parked).toEqual({});
+    expect(JSON.parse(writes[key])).toEqual({
+      answer: { "0.0 Start": "ticked", "0.1 Finish": "off", "0.2 Review": "ticked" },
+    });
+    expect(mapLocalStorage(old, writes).writes).toEqual({});
   });
 
   it("copies known rebuild keys when missing from current", () => {

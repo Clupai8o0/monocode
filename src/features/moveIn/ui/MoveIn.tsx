@@ -109,7 +109,7 @@ function useMoveInStatus(): MoveInStatus | null {
 }
 
 /** Settings, General: preview then import, as often as wanted. */
-export function MoveInPanel() {
+export function MoveInPanel({ onReload }: { onReload: () => void }) {
   const status = useMoveInStatus();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
 
@@ -176,7 +176,7 @@ export function MoveInPanel() {
       ) : null}
       {phase.kind === "done" ? (
         <div className="flex justify-end">
-          <SecondaryButton onClick={() => window.location.reload()}>
+          <SecondaryButton onClick={onReload}>
             Reload to see it
           </SecondaryButton>
         </div>
@@ -186,7 +186,7 @@ export function MoveInPanel() {
 }
 
 /** First start: offers the import once when the new build is empty. */
-export function MoveInOffer() {
+export function MoveInOffer({ onReload }: { onReload: () => void }) {
   const status = useMoveInStatus();
   const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [open, setOpen] = useState<boolean | null>(null);
@@ -216,7 +216,7 @@ export function MoveInOffer() {
     <Modal
       onClose={
         phase.kind === "done"
-          ? () => window.location.reload()
+          ? onReload
           : phase.kind === "busy"
             ? () => {}
             : notNow
@@ -248,7 +248,7 @@ export function MoveInOffer() {
         {phase.kind === "done" ? <MoveInSummaryView summary={phase.summary} /> : null}
         <div className="flex justify-end gap-2">
           {phase.kind === "done" ? (
-            <SecondaryButton onClick={() => window.location.reload()}>
+            <SecondaryButton onClick={onReload}>
               Done
             </SecondaryButton>
           ) : (
