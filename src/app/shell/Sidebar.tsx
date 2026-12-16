@@ -1351,6 +1351,8 @@ function SidebarComponent({
   useEffect(() => {
     if (pending || status === "error") return;
     if (remoteProject && !remote.loaded) return;
+    // Wait for the local engine's sessions too, or folders holding them look empty.
+    if (!remoteProject && engine.pending) return;
     const known = new Set(projectSessions.map((session) => session.id));
     const completedFolderSessions = new Map<string, string>();
     for (const session of remoteProject ? [] : openSessions)
@@ -1404,6 +1406,7 @@ function SidebarComponent({
     projectSessions,
     remoteProject,
     remote.loaded,
+    engine.pending,
     sessionFolders,
     status,
   ]);

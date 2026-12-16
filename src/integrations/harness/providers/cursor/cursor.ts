@@ -1697,7 +1697,8 @@ function handleUsageUpdate(
     // An older, lower snapshot never lowers what was already credited.
     live.lastCostUsd = Math.max(live.lastCostUsd, amountUsd);
     if (live.promptActive) {
-      live.turnCostUsd = (live.turnCostUsd ?? 0) + delta;
+      // An unchanged snapshot is no report: the result's own cost still counts.
+      if (delta > 0) live.turnCostUsd = (live.turnCostUsd ?? 0) + delta;
     } else if (delta > 0) {
       emit({ type: "turn.metrics", costUsd: delta, lateCost: true });
     }

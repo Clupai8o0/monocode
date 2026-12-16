@@ -819,5 +819,15 @@ describe("cursor turn metrics and usage_update", () => {
       { type: "turn.metrics", final: true, inputTokens: 10, costUsd: 0.06 },
     ]);
   });
-});
 
+  it("keeps a result cost when the turn's usage updates did not change", async () => {
+    const { events, promptId, turn } = await startTurn("cursor-live");
+    usd(0);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    reply(promptId, { stopReason: "end_turn", usage: { inputTokens: 10, cost: { amount: 0.06, currency: "USD" } } });
+    await turn;
+    expect(events.filter((event) => event.type === "turn.metrics")).toEqual([
+      { type: "turn.metrics", final: true, inputTokens: 10, costUsd: 0.06 },
+    ]);
+  });
+});

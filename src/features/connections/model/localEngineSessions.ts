@@ -20,14 +20,16 @@ import { rememberRemoteProject } from "./remoteProjects";
 export function useLocalEngineSessions(
   folder: string,
   enabled: boolean,
-): RemoteProjectSessions & { key?: string } {
+): RemoteProjectSessions & { key?: string; pending: boolean } {
   const { machines } = useRemoteMachines(enabled);
   const machine = enabled
     ? machines.find((entry) => entry.id === LOCAL_ENGINE_MACHINE_ID)
     : undefined;
   const [key, setKey] = useState<string>();
+  const [looked, setLooked] = useState<string>();
   useEffect(() => {
     setKey(undefined);
+    setLooked(undefined);
     if (!machine?.environmentId) return;
     const environmentId = machine.environmentId;
     let disposed = false;
@@ -38,6 +40,7 @@ export function useLocalEngineSessions(
         const project = await engineProjectForFolder(folder, projects, canonicalFolder);
         if (disposed) return;
         setKey(project ? rememberRemoteProject(environmentId, project).key : undefined);
+        setLooked(folder);
       } catch (reason) {
         console.debug("[monocode] local engine projects", reason);
       }
@@ -58,5 +61,8 @@ export function useLocalEngineSessions(
     };
   }, [folder, machine?.id, machine?.environmentId]);
   const sessions = useRemoteProjectSessions(key ?? "", !!key);
-  return key ? { ...sessions, key } : { sessions: [], loaded: true };
+  // Until the engine's list for this folder is known, callers must not treat
+  // the folder's sessions as complete (say, to prune session folders).
+  const pending = !!machine && (looked !== folder || (!!key && !sessions.loaded));
+  return key ? { ...sessions, key, pending } : { sessions: [], loaded: true, pending };
 }
