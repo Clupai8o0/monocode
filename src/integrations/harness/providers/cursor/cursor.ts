@@ -496,11 +496,15 @@ async function prompt(live: Live, input: SendTurnInput): Promise<void> {
     }
     // Final metrics go out before the refresh, so a cost reported while it
     // runs lands as a late cost on a turn already counted.
-    const metrics = cursorTurnMetricsFromResult(result, turnCostUsd);
-    if (turnCostUsd == null && metrics?.costUsd != null && live.lastCostUsd != null) {
-      // A cost only in the result: move the cumulative baseline past it so the
-      // same total in a later usage_update is not counted again.
-      live.lastCostUsd += metrics.costUsd;
+    // The turn cost is the larger of the result's figure and the updates seen;
+    // the cumulative baseline moves past whatever the updates had not shown,
+    // so the same total in a later usage_update is not counted again.
+    const resultCostUsd = cursorTurnMetricsFromResult(result, undefined)?.costUsd;
+    const costUsd =
+      resultCostUsd != null && resultCostUsd > (turnCostUsd ?? 0) ? resultCostUsd : turnCostUsd;
+    const metrics = cursorTurnMetricsFromResult(result, costUsd);
+    if (costUsd != null && live.lastCostUsd != null) {
+      live.lastCostUsd += costUsd - (turnCostUsd ?? 0);
     }
     if (metrics && !live.muteUpdates) live.onEvent({ type: "turn.metrics", ...metrics, final: true });
     settleCursorBackgroundAgents(live, "completed");
