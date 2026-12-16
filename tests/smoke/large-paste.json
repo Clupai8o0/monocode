@@ -54,7 +54,7 @@
     },
     {
       "do": "waitFor",
-      "text": "pasted-error-at-line-12.txt",
+      "text": "pasted-text.txt",
       "timeout": 2000
     },
     {
