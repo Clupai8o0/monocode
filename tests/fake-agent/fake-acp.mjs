@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Fake ACP server and CLI for Antigravity (agy) and Grok Build (grok / xai-grok).
+// Fake ACP server and CLI for Antigravity (agy), Grok Build (grok), and Cursor.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,6 +29,18 @@ const GROK_DEFAULT_MODELS = [
   { id: "grok-4.7", name: "Grok 4.7" },
   { id: "grok-4.7-build-fast", name: "Grok 4.7 Build Fast" },
 ];
+
+const CURSOR_DEFAULT_MODELS = [
+  { id: "composer-2.5", name: "Composer 2.5" },
+  { id: "auto", name: "Auto" },
+  { id: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+];
+
+const DEFAULT_MODELS = {
+  agy: AGY_DEFAULT_MODELS,
+  grok: GROK_DEFAULT_MODELS,
+  cursor: CURSOR_DEFAULT_MODELS,
+};
 
 const EFFORT_OPTIONS = [
   { value: "low", name: "Low" },
@@ -60,13 +72,15 @@ function resolveFlavor() {
   if (env) {
     if (env === "agy" || env === "antigravity") return "agy";
     if (env === "grok") return "grok";
+    if (env === "cursor") return "cursor";
     throw new Error(`Unknown FAKE_ACP_FLAVOR: ${process.env.FAKE_ACP_FLAVOR}`);
   }
   const base = basename(process.argv[1] ?? "").toLowerCase();
   if (base.startsWith("agy") || base.includes("antigravity")) return "agy";
   if (base.startsWith("grok")) return "grok";
+  if (base.startsWith("cursor")) return "cursor";
   throw new Error(
-    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok`,
+    `Cannot determine ACP flavor from argv[1] (${process.argv[1]}); set FAKE_ACP_FLAVOR=agy|grok|cursor`,
   );
 }
 
@@ -91,14 +105,17 @@ function extraModels() {
 }
 
 function modelsForFlavor(flavor) {
-  const base = flavor === "agy" ? AGY_DEFAULT_MODELS : GROK_DEFAULT_MODELS;
-  const list = base.map((entry) => ({ ...entry }));
+  const list = [...DEFAULT_MODELS[flavor]];
   for (const extra of extraModels()) {
     if (!list.some((entry) => entry.id === extra)) {
       list.push({ id: extra, name: extra });
     }
   }
   return list;
+}
+
+function modelOptions(flavor) {
+  return modelsForFlavor(flavor).map(({ id, name }) => ({ value: id, name }));
 }
 
 function positionalArgs(args) {
@@ -230,6 +247,12 @@ function printGrokModels() {
   }
 }
 
+function printCursorListModels() {
+  for (const [index, model] of modelsForFlavor("cursor").entries()) {
+    writeLine(`${model.id} - ${model.name}${index === 0 ? " (default)" : ""}`);
+  }
+}
+
 let flavor;
 try {
   flavor = resolveFlavor();
@@ -250,6 +273,10 @@ if (promptFlag === undefined && (args.includes("--help") || args.includes("-h"))
     writeLine(
       "Grok Build fake CLI — Usage: grok agent stdio | grok models | grok usage --json",
     );
+  } else if (flavor === "cursor") {
+    writeLine(
+      "Cursor fake CLI — Usage: cursor-agent acp | cursor-agent --list-models",
+    );
   } else {
     writeLine(
       "Antigravity fake CLI — Usage: agy acp | agy models | agy -p /quota --output-format json",
@@ -265,9 +292,16 @@ if (flavor === "agy" && promptFlag?.trim() === "/quota") {
 
 const positionals = positionalArgs(args);
 
-if (positionals[0] === "models") {
+if (
+  positionals[0] === "models" ||
+  (flavor === "cursor" &&
+    promptFlag === undefined &&
+    args.includes("--list-models"))
+) {
   if (flavor === "agy") {
     printAgyModels();
+  } else if (flavor === "cursor") {
+    printCursorListModels();
   } else {
     printGrokModels();
   }
@@ -301,14 +335,13 @@ const startup =
     : Promise.resolve();
 
 function buildConfigOptions(session) {
-  const models = modelsForFlavor(flavor);
   return [
     {
       id: "model",
       name: "Model",
       category: "model",
       currentValue: session.model,
-      options: models.map((m) => ({ value: m.id, name: m.name })),
+      options: modelOptions(flavor),
     },
     {
       id: "thinking",
@@ -371,9 +404,8 @@ function openOrCreateSession(requestedId, cwd) {
 }
 
 const emit = createWire(async (frame) => {
-  if (frame.method !== "session/cancel") {
-    await startup;
-  }
+  // Keep a cancel in the same input batch behind the prompt it interrupts.
+  await startup;
   const params = frame.params ?? {};
   const respond = (result) => emit({ jsonrpc: "2.0", id: frame.id, result });
   const reject = (message, code = -32600) =>
@@ -393,16 +425,34 @@ const emit = createWire(async (frame) => {
   }
 
   if (frame.id === undefined) {
+    if (
+      flavor === "cursor" &&
+      (frame.method === "session/steer" || frame.method === "_session/steer")
+    ) {
+      const turn = sessions.get(params.sessionId)?.active;
+      const text = userText(params.prompt);
+      if (turn && !turn.deaf && !turn.controller.signal.aborted && text) {
+        notifyText(params.sessionId, `Steered message: ${text}\n`);
+      }
+    }
     return;
   }
 
   if (frame.method === "initialize") {
     respond({
       protocolVersion: 1,
-      authMethods: [],
+      authMethods:
+        flavor === "cursor"
+          ? [{ id: "cursor_login", name: "Cursor Login" }]
+          : [],
       agentCapabilities: { loadSession: true },
       agentInfo: { name: `fake-${flavor}`, version: "0.0.1" },
     });
+    return;
+  }
+
+  if (flavor === "cursor" && frame.method === "cursor/list_available_models") {
+    respond({ models: modelOptions(flavor) });
     return;
   }
 
@@ -513,6 +563,13 @@ function notifyUpdate(sessionId, update) {
   });
 }
 
+function notifyText(sessionId, text) {
+  notifyUpdate(sessionId, {
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text },
+  });
+}
+
 async function streamChunks(text, secs, signal, onChunk) {
   if (text === "") return;
   const pieces = text.match(/\S+\s*|\s+/g) ?? [text];
@@ -539,11 +596,7 @@ function resolveContextUsed(scenario) {
 async function runPrompt(session, turn) {
   const { signal } = turn.controller;
   const { scenario } = turn;
-  const sendChunk = (text) =>
-    notifyUpdate(session.id, {
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text },
-    });
+  const sendChunk = (text) => notifyText(session.id, text);
 
   let stopReason = "end_turn";
   try {

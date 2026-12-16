@@ -1,7 +1,8 @@
 # Fake coding agents
 
-Deterministic, offline stand-ins for MonoCode's Claude stream-JSON, Codex
-app-server, and Antigravity / Grok Build ACP protocols. Node 20+; no package dependencies; the only real shell commands are the `shell-write`/`shell-rm` scenarios.
+Deterministic, offline fakes for Claude stream-JSON, Codex app-server and
+the ACP protocols used by Antigravity, Grok Build and Cursor. They use Node 20+
+with no package dependencies.
 
 ## Use in MonoCode
 
@@ -62,9 +63,9 @@ Quoted options support `[ ]`, individual `]` characters, backticks and URLs;
 | `recall` | **Claude only**: reads the saved transcript and reports the previous user message, current model and effort. |
 | `late` | **Codex only**: emits `OLD TURN LATE TEXT` with the old turn id once the next turn starts (or 1 s after completion). |
 
-`edit` really writes the selected file, including an absolute path if supplied.
-`shell-write` and `shell-rm` also really change files, through a child shell. All other tools are scripted; their shell commands are displayed but never executed.
-The only other writes are transcripts and the optional wire log.
+`edit` writes the selected file, including an absolute path if supplied.
+`shell-write` and `shell-rm` change files through a child shell. `app` and
+`control` run the CLI named in the prompt. Other tool commands are simulated.
 
 ## Timing, persistence, and controls
 
@@ -111,11 +112,11 @@ empty full list, followed by a separate wake turn (`system/init`, `Job finished.
 turn. Results carry `queued_turn_count` for waiting user messages and `num_turns`.
 Jobs never hold the foreground turn open.
 
-## Antigravity (`agy`) and Grok Build (`grok`) ACP fakes
+## Antigravity, Grok Build and Cursor ACP fakes
 
-`tests/fake-agent/fake-acp.mjs` serves both ACP providers, wrapped by executable
-shims `tests/fake-agent/bin/agy` and `tests/fake-agent/bin/grok` (flavour comes
-from `FAKE_ACP_FLAVOR=agy|grok` or `argv[1]` basename).
+`bin/agy`, `bin/grok` and `bin/cursor-agent` (also linked as `bin/agent`) run
+`fake-acp.mjs`. The flavour comes from `FAKE_ACP_FLAVOR=agy|grok|cursor` or
+the executable name.
 
 - Non-ACP subcommands:
   - `agy -p /quota --output-format json`: emits the Antigravity usage JSON with
@@ -128,9 +129,13 @@ from `FAKE_ACP_FLAVOR=agy|grok` or `argv[1]` basename).
     stderr and exits `1`.
   - `grok models`: emits `Default model: grok-4.7` and `Available models:`
     (`grok-4.7`, `grok-4.7-build-fast`).
+  - `cursor-agent --list-models` lists Composer 2.5 (default), Auto and GPT-6.3 Astra.
   - `--version`: prints `fake-<flavor> 0.0.1`.
 - Extra model discovery: `FAKE_AGENT_NEW_MODEL` or `$FAKE_AGENT_HOME/new-model`
-  appends that model ID to both `models` stdout and ACP `session/new`.
+  appends that model ID to CLI and ACP model lists.
+- `cursor-agent acp` exposes the same models through `cursor/list_available_models`
+  and echoes steering messages in the active turn. The smoke usage bars come
+  from `monocode.smoke.cursorUsage`.
 - ACP stdio mode: handles `initialize` (no auth required), `session/new` /
   `session/resume` / `session/load` (`configOptions` + `models`),
   `session/set_config_option`, `session/set_model`, `session/set_mode`,

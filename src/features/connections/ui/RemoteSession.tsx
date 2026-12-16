@@ -23,6 +23,7 @@ import { useProjectBranchesState } from "../../source-control/hooks/useProjectBr
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
 import { holdMachineLink, machineLink, type LinkState } from "../model/machineLink";
 import { hostStopPhrase, movedMessage } from "../model/protocol";
+import { offlineNotice, restartNotice } from "../model/localEngine";
 import { RemoteAccountPicker } from "./RemoteAccountPicker";
 import {
   clearPendingRemoteCommand,
@@ -1247,17 +1248,17 @@ function ConnectedRemoteSession({
     // comes back once the machine does (seen in the s7 smoke run).
     : !online && link?.error !== undefined
       ? {
-          text: pending
-            ? `Waiting to send: ${machine.name} is offline. Your message will send when it’s back.`
-            : `${machine.name} is offline.`,
-          detail: link.error,
+          ...offlineNotice(machine.id, machine.name, !!pending, link.error),
           ...(pending && !sending ? { action: { label: "Cancel", run: cancelWaiting } } : {}),
         }
     : restart
     ? {
-        text: `${machine.name} host ${hostStopPhrase(restart.reason)}${
-          restart.at ? ` at ${new Date(restart.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""
-        }.`,
+        text: restartNotice(
+          machine.id,
+          machine.name,
+          hostStopPhrase(restart.reason),
+          restart.at ? ` at ${new Date(restart.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "",
+        ),
         detail: pending ? "Your message will be sent again; it reaches the agent once." : undefined,
         action: { label: "Dismiss", run: () => machineLink(machine.id).ackRestart() },
       }

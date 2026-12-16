@@ -1,11 +1,19 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  readlink,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveProvider } from "../../host/process";
 import {
   eventsFromAcpUpdate as antigravityEventsFromAcpUpdate,
   modelsFromSessionNew as antigravityModelsFromSessionNew,
@@ -18,11 +26,12 @@ import {
   modelsFromSessionNew as grokModelsFromSessionNew,
 } from "../../src/integrations/harness/providers/grok/grokProtocol";
 
-type Flavor = "agy" | "grok";
+type Flavor = "agy" | "grok" | "cursor";
 type Frame = Record<string, any>;
 
 const BIN_AGY = fileURLToPath(new URL("./bin/agy", import.meta.url));
 const BIN_GROK = fileURLToPath(new URL("./bin/grok", import.meta.url));
+const BIN_CURSOR = fileURLToPath(new URL("./bin/cursor-agent", import.meta.url));
 const FAKE_ACP = fileURLToPath(new URL("./fake-acp.mjs", import.meta.url));
 
 const children: ChildProcessWithoutNullStreams[] = [];
@@ -54,7 +63,7 @@ async function makeSandbox() {
 }
 
 function binaryFor(flavor: Flavor): string {
-  return flavor === "agy" ? BIN_AGY : BIN_GROK;
+  return { agy: BIN_AGY, grok: BIN_GROK, cursor: BIN_CURSOR }[flavor];
 }
 
 async function runCli(
@@ -93,8 +102,11 @@ async function launchAcp(
 ) {
   const box = await makeSandbox();
   const home = options.home ?? box.home;
-  const defaultArgs =
-    flavor === "grok" ? grokSpawnArgs({ model: "" }) : [];
+  const defaultArgs = {
+    agy: [],
+    grok: grokSpawnArgs({ model: "" }),
+    cursor: ["acp"],
+  }[flavor];
   const child = spawn(
     binaryFor(flavor),
     options.args ?? defaultArgs,
@@ -130,8 +142,12 @@ async function launchAcp(
   });
 
   let nextId = 0;
-  const send = (frame: Frame) =>
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
+  const send = (...messages: Frame[]) =>
+    child.stdin.write(
+      messages
+        .map((frame) => `${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`)
+        .join(""),
+    );
 
   async function wait<T>(
     get: () => T | undefined | false,
@@ -176,7 +192,7 @@ async function launchAcp(
 }
 
 describe("fake ACP CLI subcommands", () => {
-  it.each<Flavor>(["agy", "grok"])(
+  it.each<Flavor>(["agy", "grok", "cursor"])(
     "prints fake-%s version and records FAKE_AGENT_LOG",
     async (flavor) => {
       const res = await runCli(binaryFor(flavor), ["--version"]);
@@ -193,23 +209,30 @@ describe("fake ACP CLI subcommands", () => {
     },
   );
 
-  it("detects flavor from argv[1] basename when FAKE_ACP_FLAVOR is unset", async () => {
-    const box = await makeSandbox();
-    const agyLink = join(box.cwd, "agy");
-    const grokLink = join(box.cwd, "grok");
-    await symlink(FAKE_ACP, agyLink);
-    await symlink(FAKE_ACP, grokLink);
+  it.each<Flavor>(["agy", "grok", "cursor"])(
+    "detects %s from the executable name without FAKE_ACP_FLAVOR",
+    async (flavor) => {
+      const box = await makeSandbox();
+      const link = join(box.cwd, basename(binaryFor(flavor)));
+      await symlink(FAKE_ACP, link);
+      const res = await runCli(link, ["--version"], {
+        FAKE_ACP_FLAVOR: undefined,
+      });
+      expect(res.status).toBe(0);
+      expect(res.stdout.trim()).toBe(`fake-${flavor} 0.0.1`);
+    },
+  );
 
-    const agyRes = await runCli(agyLink, ["--version"], {
-      FAKE_ACP_FLAVOR: undefined,
-    });
-    const grokRes = await runCli(grokLink, ["--version"], {
-      FAKE_ACP_FLAVOR: undefined,
-    });
-    expect(agyRes.status).toBe(0);
-    expect(agyRes.stdout.trim()).toBe("fake-agy 0.0.1");
-    expect(grokRes.status).toBe(0);
-    expect(grokRes.stdout.trim()).toBe("fake-grok 0.0.1");
+  it("resolves Cursor inside the smoke bin directory and provides its agent alias", async () => {
+    const bin = fileURLToPath(new URL("./bin", import.meta.url));
+    vi.stubEnv("MONOCODE_SMOKE", "test");
+    vi.stubEnv("MONOCODE_FAKE_AGENTS", bin);
+    try {
+      expect(await resolveProvider("cursor")).toBe(BIN_CURSOR);
+      expect(await readlink(join(bin, "agent"))).toBe("cursor-agent");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("prints Antigravity /quota JSON shape with defaults and env overrides", async () => {
@@ -359,6 +382,19 @@ describe("fake ACP CLI subcommands", () => {
       "grok-9-fake",
     ]);
   });
+
+  it("prints Cursor --list-models lines for catalog CLI fallback", async () => {
+    const res = await runCli(BIN_CURSOR, ["--list-models"], {
+      FAKE_AGENT_NEW_MODEL: "composer-9-fake",
+    });
+    expect(res.status).toBe(0);
+    expect(res.stdout.trim().split("\n")).toEqual([
+      "composer-2.5 - Composer 2.5 (default)",
+      "auto - Auto",
+      "gpt-6.3-astra - GPT-6.3 Astra",
+      "composer-9-fake - composer-9-fake",
+    ]);
+  });
 });
 
 describe("fake ACP stdio protocol", () => {
@@ -420,6 +456,102 @@ describe("fake ACP stdio protocol", () => {
         (m) => m.nativeId,
       ),
     ).toContain("grok-9-fake");
+  });
+
+  it("lists Cursor models over ACP without requiring a login", async () => {
+    const c = await launchAcp("cursor");
+    const init = await c.rpc("initialize", {
+      protocolVersion: 1,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        _meta: { parameterizedModelPicker: true },
+      },
+    });
+    expect(init.error).toBeUndefined();
+    expect(init.result).toMatchObject({
+      protocolVersion: 1,
+      authMethods: [{ id: "cursor_login" }],
+      agentCapabilities: { loadSession: true },
+    });
+
+    const listed = await c.rpc("cursor/list_available_models", {});
+    expect(listed.error).toBeUndefined();
+    expect(listed.result).toEqual({
+      models: [
+        { value: "composer-2.5", name: "Composer 2.5" },
+        { value: "auto", name: "Auto" },
+        { value: "gpt-6.3-astra", name: "GPT-6.3 Astra" },
+      ],
+    });
+  });
+
+  it("streams Cursor text chunks for the new session before ending the turn", async () => {
+    const c = await launchAcp("cursor");
+    await c.rpc("initialize", { protocolVersion: 1 });
+    const auth = await c.rpc("authenticate", { methodId: "cursor_login" });
+    expect(auth.result).toEqual({});
+    const created = await c.rpc("session/new", { cwd: c.cwd, mcpServers: [] });
+    const { sessionId, models } = created.result;
+    expect(sessionId).toEqual(expect.any(String));
+    expect(models.currentModelId).toBe("composer-2.5");
+    const switched = await c.rpc("session/set_config_option", {
+      sessionId,
+      configId: "model",
+      value: "auto",
+    });
+    expect(switched.result.configOptions).toContainEqual(
+      expect.objectContaining({ id: "model", currentValue: "auto" }),
+    );
+
+    const done = await c.rpc("session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text: "[[fake:reply]]" }],
+    });
+    expect(done.result).toEqual({ stopReason: "end_turn" });
+    const updates = c.frames
+      .slice(0, c.frames.indexOf(done))
+      .filter(
+        (f) => f.method === "session/update" && f.params.sessionId === sessionId,
+      )
+      .map((f) => f.params.update);
+    const chunks = updates.filter(
+      (u) => u.sessionUpdate === "agent_message_chunk" && u.content.type === "text",
+    );
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.map((u) => u.content.text).join("")).toBe("Fake cursor reply.");
+    expect(updates).toContainEqual({
+      sessionUpdate: "usage_update",
+      used: 50000,
+      size: 200000,
+    });
+  });
+
+  it("accepts both Cursor steer notifications during a loaded session's long turn", async () => {
+    const c = await launchAcp("cursor");
+    await c.rpc("initialize", { protocolVersion: 1 });
+    const sessionId = "cursor-resumed";
+    const loaded = await c.rpc("session/load", {
+      sessionId,
+      cwd: c.cwd,
+      mcpServers: [],
+    });
+    expect(loaded.result.sessionId).toBe(sessionId);
+    const pending = c.rpc("session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text: "[[fake:long secs=1]]" }],
+    });
+    for (const method of ["session/steer", "_session/steer"]) {
+      c.notify(method, { sessionId, prompt: [{ type: "text", text: method }] });
+    }
+    expect((await pending).result).toEqual({ stopReason: "end_turn" });
+    const text = c.frames
+      .filter((f) => f.method === "session/update")
+      .map((f) => f.params.update.content?.text)
+      .join("");
+    expect(text).toContain("Streaming step 1.");
+    expect(text).toContain("Steered message: session/steer");
+    expect(text).toContain("Steered message: _session/steer");
   });
 
   it.each<Flavor>(["agy", "grok"])(
@@ -545,7 +677,32 @@ describe("fake ACP stdio protocol", () => {
     ).toBe("Exact ACP output");
   });
 
-  it.each<Flavor>(["agy", "grok"])(
+  it("cancels a Cursor prompt in the same write and accepts the next turn", async () => {
+    const c = await launchAcp("cursor");
+    await c.rpc("initialize", { protocolVersion: 1 });
+    const created = await c.rpc("session/new", { cwd: c.cwd, mcpServers: [] });
+    const { sessionId } = created.result;
+    c.send(
+      {
+        id: 77,
+        method: "session/prompt",
+        params: {
+          sessionId,
+          prompt: [{ type: "text", text: "[[fake:long secs=1]]" }],
+        },
+      },
+      { method: "session/cancel", params: { sessionId } },
+    );
+    const done = await c.wait(() => c.frames.find((f) => f.id === 77));
+    expect(done.result).toEqual({ stopReason: "cancelled" });
+    const next = await c.rpc("session/prompt", {
+      sessionId,
+      prompt: [{ type: "text", text: "[[fake:reply]]" }],
+    });
+    expect(next.result).toEqual({ stopReason: "end_turn" });
+  });
+
+  it.each<Flavor>(["agy", "grok", "cursor"])(
     "ends an active prompt with stopReason cancelled on session/cancel (%s)",
     async (flavor) => {
       const a = await launchAcp(flavor);

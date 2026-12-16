@@ -37,6 +37,8 @@ export const CODEX_USAGE = {
 
 const names = new Set([
   "reply",
+  // Codex only: the turn is refused before it starts.
+  "fail-start",
   "say",
   "long",
   "tool",

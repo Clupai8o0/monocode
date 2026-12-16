@@ -12,14 +12,39 @@
       "timeout": 15000
     },
     {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "quit-one",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "quit-two",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 1 earlier turns",
+      "timeout": 20000
+    },
+    {
       "do": "expect",
       "in": "[data-transcript-content]",
       "text": "quit-one"
     },
     {
-      "do": "expect",
+      "do": "expectNot",
       "in": "[data-transcript-content]",
-      "text": "quit-two"
+      "text": "effort=high",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 2 earlier turns",
+      "timeout": 3000
     },
     {
       "do": "wait",

@@ -2,32 +2,117 @@
   "name": "cli-live",
   "timeoutMs": 180000,
   "steps": [
-    { "do": "waitFor", "text": "New session", "timeout": 15000 },
-    { "do": "wait", "ms": 4000 },
-    { "do": "cli", "name": "cli.engine-up", "args": ["projects", "list", "--json"], "env": { "MONOCODE_CLI_NO_START": "1" }, "expect": "\"ok\":true" },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "cli",
+      "name": "cli.engine-up",
+      "args": [
+        "projects",
+        "list",
+        "--json"
+      ],
+      "env": {
+        "MONOCODE_CLI_NO_START": "1"
+      },
+      "expect": "\"ok\":true",
+      "until": 30000
+    },
     {
       "do": "measure",
       "name": "cli-project-to-rail",
-      "action": { "do": "cli", "name": "cli.projects-create", "args": ["projects", "create", "cli-demo", "--parent", "{{appData}}/cli-projects", "--json"], "expect": "\"ok\":true" },
+      "action": {
+        "do": "cli",
+        "name": "cli.projects-create",
+        "args": [
+          "projects",
+          "create",
+          "cli-demo",
+          "--parent",
+          "{{appData}}/cli-projects",
+          "--json"
+        ],
+        "expect": "\"ok\":true"
+      },
       "selector": "[data-project-path*=\"cli-demo\"]",
       "timeout": 5000
     },
-    { "do": "snapshot", "name": "01-project-on-rail" },
-    { "do": "click", "selector": "[data-project-path*=\"cli-demo\"]" },
-    { "do": "wait", "ms": 1000 },
+    {
+      "do": "snapshot",
+      "name": "01-project-on-rail"
+    },
+    {
+      "do": "click",
+      "selector": "[data-project-path*=\"cli-demo\"]"
+    },
+    {
+      "do": "wait",
+      "ms": 1000
+    },
     {
       "do": "measure",
       "name": "cli-session-to-list",
-      "action": { "do": "cli", "name": "cli.sessions-start", "args": ["sessions", "start", "--project", "cli-demo", "--harness", "codex", "--prompt", "hello from the cli", "--title", "CLI hello", "--json"], "expect": "\"ok\":true" },
+      "action": {
+        "do": "cli",
+        "name": "cli.sessions-start",
+        "args": [
+          "sessions",
+          "start",
+          "--project",
+          "cli-demo",
+          "--harness",
+          "codex",
+          "--prompt",
+          "hello from the cli",
+          "--title",
+          "CLI hello",
+          "--json"
+        ],
+        "expect": "\"ok\":true"
+      },
       "text": "CLI hello",
       "in": "[data-session-list]",
       "timeout": 5000
     },
-    { "do": "wait", "ms": 800 },
-    { "do": "snapshot", "name": "02-session-in-list" },
-    { "do": "cli", "name": "cli.projects-list", "args": ["projects", "list", "--json"], "expect": "cli-demo" },
-    { "do": "cli", "name": "cli.sessions-list", "args": ["sessions", "list", "--project", "cli-demo", "--json"], "expect": "CLI hello" },
-    { "do": "rss", "name": "after" },
-    { "do": "quit" }
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "snapshot",
+      "name": "02-session-in-list"
+    },
+    {
+      "do": "cli",
+      "name": "cli.projects-list",
+      "args": [
+        "projects",
+        "list",
+        "--json"
+      ],
+      "expect": "cli-demo"
+    },
+    {
+      "do": "cli",
+      "name": "cli.sessions-list",
+      "args": [
+        "sessions",
+        "list",
+        "--project",
+        "cli-demo",
+        "--json"
+      ],
+      "expect": "CLI hello"
+    },
+    {
+      "do": "rss",
+      "name": "after"
+    },
+    {
+      "do": "quit"
+    }
   ]
 }

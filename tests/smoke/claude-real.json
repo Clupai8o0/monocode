@@ -1,5 +1,6 @@
 {
   "name": "claude-real",
+  "realAgentsOnly": true,
   "timeoutMs": 600000,
   "seed": {
     "localStorage": {

@@ -540,6 +540,7 @@ import {
   type OpenFileFn,
 } from "../features/search/model/search";
 import {
+  keepModelSettings,
   mergeModelSettings,
   nativeModelId,
   preferredModelSettings,
@@ -2306,7 +2307,9 @@ function Workspace({
         prev.map((session) => {
           if (!isLiveHarness(session.harness)) return session;
           const resolved = resolveModel(session.harness, session.model);
-          const modelSettings = mergeModelSettings(
+          // Never fill in catalog defaults here: that changed a running
+          // agent's effort on its own after a reopen.
+          const modelSettings = keepModelSettings(
             resolved,
             session.modelSettings,
           );
