@@ -16,6 +16,7 @@ import {
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
 import { HostEngine } from "./engine";
+import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
 import { listAccounts } from "./accounts";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
@@ -90,7 +91,6 @@ const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
 // A 1 MiB text file can expand to 6 MiB when JSON escapes control characters.
 // Existing files.write sends both the original and replacement contents.
 const MAX_BODY = 16 * 1024 * 1024;
-const MAX_PUBLISH_BODY = 8 * 1024 * 1024;
 const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel[]>> = {
   codex: discoverCodexModels,
   claude: discoverClaudeModels,

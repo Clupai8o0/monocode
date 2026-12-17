@@ -40,13 +40,20 @@ function pathCheck() {
       home ??= invoke<string>("home_dir");
       path = (await home) + path.slice(1);
     }
-    return portablePath(await invoke<string>("operator_path_canonical", { path }));
+    // The native command echoes the input on failure. A successful macOS
+    // canonicalize always removes the trailing /. even for an unaliased path.
+    const directory = path + "/.";
+    const resolved = await invoke<string>("operator_path_canonical", { path: directory });
+    return resolved !== directory && portablePath(resolved);
   }
   function allowed(path: string) {
     if (!portablePath(path)) return false;
     let check = checks.get(path);
     if (!check) {
-      check = canonical(path);
+      check = canonical(path).catch(error => {
+        console.warn("[phoneHub] Could not verify a project directory, skipping its chats", error);
+        return false;
+      });
       checks.set(path, check);
     }
     return check;
@@ -58,6 +65,9 @@ function pathCheck() {
 /** An unchanged heartbeat must not restamp a transcript, even if the chat is open. */
 function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
   const saved = new Map<string, SessionSummary[]>();
+  // A history row may lack the worktree stored with its transcript. Keep
+  // just those paths so summary-only heartbeats can recheck both symlinks.
+  const savedPaths = new Map<string, Pick<Session, "cwd" | "worktreeCwd">>();
   const live = new Map<string, { session: Session; updatedAt: number }>();
   let allowed = pathCheck();
   // With no paths this returns the native device name without running Git.
@@ -115,18 +125,26 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
     }
     const eligible = pickSessions([...chats.values()], now);
     allowed = pathCheck();
-    const safe = await Promise.all(eligible.map(async ({ row, session }) =>
-      await allowed(row) && (!session || await allowed(session))));
+    const safe = await Promise.all(eligible.map(async ({ row, session }) => {
+      const source = session ?? savedPaths.get(row.id);
+      return await allowed(row) && (!source || await allowed(source));
+    }));
+    const selected = eligible.filter((_, index) => safe[index]);
+    const unloaded = new Set(selected.filter(chat => !chat.session).map(chat => chat.row.id));
+    for (const id of savedPaths.keys()) {
+      if (!unloaded.has(id)) savedPaths.delete(id);
+    }
     return {
       name: await device,
-      chats: eligible.filter((_, index) => safe[index]),
+      chats: selected,
     };
   }
 
   async function load(id: string) {
     const session = await peekSession(id);
-    if (!session || !shareable(session)) return null;
-    return await allowed(session) ? session : null;
+    if (!session || session.id !== id || !shareable(session) || !await allowed(session)) return null;
+    savedPaths.set(id, { cwd: session.cwd, worktreeCwd: session.worktreeCwd });
+    return session;
   }
 
   async function runtime(id: string, published: HostSessionSummary) {

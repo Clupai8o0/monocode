@@ -2,6 +2,7 @@ package com.clupai.monocode.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.tooling.preview.Preview
+import com.clupai.monocode.PairingConfirmation
 import com.clupai.monocode.core.Approval
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Decision
@@ -367,6 +368,7 @@ class FakePhoneModel(
     override val pairingBusy: StateFlow<Boolean> = _pairingBusy.asStateFlow()
 
     override val discardRecall = MutableStateFlow<((Boolean) -> Unit)?>(null)
+    override val pairingConfirmation = MutableStateFlow<PairingConfirmation?>(null)
     override val recall = MutableStateFlow(RecallState(
         queue = ReviewQueue(listOf(
             ReviewItem(

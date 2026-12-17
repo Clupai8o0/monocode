@@ -66,6 +66,19 @@ describe("Mac mirror", () => {
       .summary).toMatchObject({ harness: "cursor", status: "running" });
   });
 
+  it("keeps pending input before the latest 60 blocks without duplicating recent asks", () => {
+    const ask = { id: "ask", role: "approval" as const, text: "Allow?", approval: { requestId: 1 } };
+    const done = { ...ask, id: "done", approval: { requestId: 0, decided: "deny" as const } };
+    const recent = { ...ask, id: "new", approval: { requestId: 3 } };
+    const pendingQuestion = { requestId: 2, questions: [] };
+    const blocks = [done, ask, ...session.blocks, recent];
+    const entry = buildEntry({ row, session: { ...session, pendingQuestion, blocks } }, true);
+    expect(entry.content?.session.blocks.map(block => block.id))
+      .toEqual([ask, ...blocks.slice(-60)].map(block => block.id));
+    expect(entry.content?.session.pendingQuestion).toEqual(pendingQuestion);
+    expect(entry.summary.needsInput).toBe(true);
+  });
+
   it("includes content only for a new key, a changed key or a hub request", () => {
     const entry = buildEntry(chat, true);
     const keys = new Map([[row.id, entry.contentKey]]);
@@ -90,7 +103,7 @@ describe("phone commands", () => {
     expect(h.runtime.dispatch(command).accepted).toBe(false);
     expect(h.port.respondApproval).toHaveBeenCalledExactlyOnceWith(9, "allow");
   });
-  it("routes decisions and replies by request id, regardless of the run id", () => {
+  it("maps decisions and replies to runtime request ids", () => {
     for (const decision of ["allow", "deny"] as const) {
       expect(phoneCommand({ type: "approve", ...ids, decision })).toEqual({
         type: "approve", requestId: 9, decision,

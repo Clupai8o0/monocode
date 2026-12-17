@@ -32,8 +32,10 @@ function setup() {
     throw new Error(method);
   });
   const dispatch = vi.fn().mockReturnValue({ accepted: true, revision: 2 });
-  const runtime = vi.fn<(id: string) => { dispatch: typeof dispatch; snapshot: () => { turn: { seq: number } } } | undefined>(
-    () => ({ dispatch, snapshot: () => ({ turn: { seq: 2 } }) }),
+  const runtime = vi.fn<(id: string) => {
+    dispatch: typeof dispatch; snapshot: () => { phase: "running" | "idle"; turn: { seq: number } };
+  } | undefined>(
+    () => ({ dispatch, snapshot: () => ({ phase: "running", turn: { seq: 2 } }) }),
   );
   const status = vi.fn();
   const saving = vi.fn(() => false);
@@ -75,6 +77,172 @@ it("stops only the turn the phone actually saw", async () => {
     nodeId: "mac", commandId: "old", receipt: { accepted: false, error: "That turn has ended" },
   });
   hub.stop();
+});
+
+it("rejects a reused approval or question id from an earlier turn", async () => {
+  const { start, commands, dispatch, ack } = setup();
+  const request = { sessionId: "chat", requestId: 1, runId: "turn-1" };
+  commands.mockResolvedValueOnce({ commands: [
+    { ...request, type: "approve", commandId: "old", decision: "allow" },
+    { ...request, type: "answer", commandId: "stale", reply: { kind: "skipped" } },
+    { ...request, type: "answer", commandId: "now", runId: "turn-2", reply: { kind: "skipped" } },
+  ] });
+  const hub = start();
+  await tick();
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "answer", requestId: 1, reply: { kind: "skipped" } });
+  for (const commandId of ["old", "stale"]) {
+    expect(ack).toHaveBeenCalledWith({
+      nodeId: "mac", commandId, receipt: { accepted: false, error: "That request has ended" },
+    });
+  }
+  hub.stop();
+});
+
+it("refuses even a matching last turn when the runtime has gone idle", async () => {
+  const { start, runtime, dispatch, commands, ack } = setup();
+  runtime.mockReturnValue({ dispatch, snapshot: () => ({ phase: "idle", turn: { seq: 2 } }) });
+  commands.mockResolvedValueOnce({ commands: [{
+    type: "approve", commandId: "ended", sessionId: "chat", requestId: 1, runId: "turn-2", decision: "allow",
+  }] });
+  const hub = start();
+  await tick();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(ack).toHaveBeenCalledWith({
+    nodeId: "mac", commandId: "ended", receipt: { accepted: false, error: "That request has ended" },
+  });
+  hub.stop();
+});
+
+it("budgets the UTF-8 RPC envelope and all summaries, then prioritizes deferred content", async () => {
+  const { start, read, publish } = setup();
+  const chats = ["first", "second"].map(id => ({
+    row: { ...row, id },
+    session: { ...session, id, blocks: [
+      { id, role: "user" as const, text: "é".repeat(2 * 1024 * 1024 - 128) },
+    ] },
+  }));
+  read.mockResolvedValue({ name: "Mac", chats });
+  const hub = start();
+  await tick();
+  expect(publish.mock.calls[0][0].sessions.map(entry => entry.summary.id)).toEqual(["first", "second"]);
+  expect(publish.mock.calls[0][0].sessions.map(entry => !!entry.content)).toEqual([true, false]);
+  chats[0].row.updatedAt++;
+  hub.changed();
+  await tick(1000);
+  expect(publish.mock.calls[1][0].sessions.map(entry => !!entry.content)).toEqual([false, true]);
+  for (const [params] of publish.mock.calls) {
+    const rpc = { version: 1, environmentId: "a".repeat(36), method: "node.publish", params };
+    expect(new TextEncoder().encode(JSON.stringify(rpc)).length).toBeLessThan(8 * 1024 * 1024);
+  }
+  hub.stop();
+});
+
+it("keeps the summary of a chat whose only block cannot fit", async () => {
+  const { start, read, publish } = setup();
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session: { ...session, blocks: [
+    { id: "large", role: "user", text: "a".repeat(9 * 1024 * 1024) },
+  ] } }] });
+  const hub = start();
+  await tick();
+  expect(publish.mock.calls[0][0].sessions[0].summary.id).toBe(row.id);
+  expect(!!publish.mock.calls[0][0].sessions[0].content).toBe(false);
+  hub.stop();
+});
+
+it("prioritizes a pending question and approval over an oversized final block", async () => {
+  const { start, read, publish } = setup();
+  const ask = { id: "ask", role: "approval" as const, text: "Run?", approval: { requestId: 1 } };
+  const pendingQuestion = { requestId: 2, questions: [] };
+  read.mockResolvedValue({ name: "Mac", chats: [{ row, session: { ...session, pendingQuestion, blocks: [
+    ask, { id: "large", role: "assistant", text: "x".repeat(9 * 1024 * 1024) },
+  ] } }] });
+  const hub = start();
+  await tick();
+  expect(publish.mock.calls[0][0].sessions[0].content?.session).toMatchObject({ pendingQuestion, blocks: [ask] });
+  hub.stop();
+});
+
+it("drains overflow in order without continuously resending content the mirror cannot retain", async () => {
+  const { start, read, publish } = setup();
+  const text = "x".repeat(6 * 1024 * 1024);
+  const chats = ["a", "b", "c", "d", "e"].map(id => ({
+    row: { ...row, id },
+    session: { ...session, id, blocks: [{ id, role: "user" as const, text }] },
+  }));
+  read.mockResolvedValue({ name: "Mac", chats });
+  const kept = new Set<string>();
+  publish.mockImplementation(async ({ sessions }) => {
+    for (const entry of sessions) {
+      if (entry.content && kept.size < 2) kept.add(entry.summary.id);
+    }
+    return { need: chats.map(chat => chat.row.id).filter(id => !kept.has(id)) };
+  });
+  const hub = start();
+  await tick(10_000);
+  const delivered = publish.mock.calls.flatMap(([params]) =>
+    params.sessions.filter(entry => entry.content).map(entry => entry.summary.id));
+  expect(delivered).toEqual(["a", "b", "c", "d", "e"]);
+  // A new version of an evicted chat can overflow behind another edit.
+  // Its previous version's retry delay must not hold up the new one.
+  chats[0].row.updatedAt++;
+  chats[2].row.updatedAt++;
+  hub.changed();
+  await tick(1000);
+  expect(publish.mock.calls.at(-1)?.[0].sessions.filter(entry => entry.content).map(entry => entry.summary.id))
+    .toEqual(["c"]);
+  hub.stop();
+});
+
+it("checks a saved chat's actual worktree even when its content would be deferred", async () => {
+  const { start, read, publish } = setup();
+  const text = "x".repeat(5 * 1024 * 1024);
+  const live = ["a", "b"].map(id => ({
+    row: { ...row, id }, session: { ...session, id, blocks: [{ id, role: "user" as const, text }] },
+  }));
+  read.mockResolvedValue({ name: "Mac", chats: [...live, { row }] });
+  const hub = start(async () => ({ ...session, worktreeCwd: "/Users/me/Documents/projects/upwork/private" }));
+  await tick();
+  expect(publish.mock.calls[0][0].sessions.map(entry => entry.summary.id)).toEqual(["a", "b"]);
+  hub.stop();
+});
+
+it("continues to service commands even if the first publish fails", async () => {
+  const { start, publish, commands, dispatch } = setup();
+  publish.mockRejectedValueOnce(new Error("publish unavailable"));
+  commands.mockResolvedValueOnce({ commands: [send] });
+  const hub = start();
+  await tick();
+  expect(commands).toHaveBeenCalledTimes(2);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  hub.stop();
+});
+
+it("drops an expired receipt and continues through the batch and the next poll", async () => {
+  const { start, commands, ack, dispatch } = setup();
+  commands.mockResolvedValueOnce({ commands: [send, { ...send, commandId: "second" }] });
+  ack.mockRejectedValueOnce(new Error("Unknown node command"));
+  const hub = start();
+  await tick();
+  expect(commands).toHaveBeenCalledTimes(2);
+  expect(console.warn).toHaveBeenCalled();
+  await tick(30_000);
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(dispatch).toHaveBeenCalledTimes(2);
+  hub.stop();
+});
+
+it("deduplicates a delivery across sharing toggles while the first ack is in flight", async () => {
+  const { start, commands, dispatch, ack } = setup();
+  commands.mockResolvedValueOnce({ commands: [send] }).mockResolvedValueOnce({ commands: [send] });
+  ack.mockImplementationOnce(() => new Promise(() => undefined));
+  const old = start();
+  await tick();
+  old.stop();
+  const current = start();
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(ack).toHaveBeenCalledTimes(2);
+  current.stop();
 });
 
 it("includes a transcript update delivered synchronously after the runtime notification", async () => {
@@ -152,7 +320,7 @@ it("polls back to back, acknowledges every outcome and won't dispatch an unpubli
   const { start, commands, request, ack, dispatch, runtime } = setup();
   commands.mockResolvedValueOnce({ commands: [
     send,
-    { type: "approve", sessionId: "chat", runId: "old", requestId: 1, decision: "allow", commandId: "c2" },
+    { type: "approve", sessionId: "chat", runId: "turn-2", requestId: 1, decision: "allow", commandId: "c2" },
     { ...send, commandId: "c3", sessionId: "private" },
     { type: "compact", sessionId: "chat", commandId: "c4" },
   ] });

@@ -6,6 +6,7 @@ import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { sessionNeedsInput, type Session } from "../../sessions/model/session";
 import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase } from "../../sessions/runtime/runtimeTypes";
 import { portablePath } from "../../sync/model/projectKeys";
+import { pendingApproval, RECENT_BLOCKS } from "./limits";
 
 export type HubChat = {
   row: SessionSummary;
@@ -72,7 +73,9 @@ export function buildEntry(chat: HubChat, includeContent: boolean): HubEntry {
   };
   const entry: HubEntry = { summary, contentKey: contentKey(chat) };
   if (includeContent && session) {
-    entry.content = { ...meta, session: { ...session, blocks: session.blocks.slice(-60) } };
+    const start = Math.max(0, session.blocks.length - RECENT_BLOCKS);
+    const blocks = session.blocks.filter((block, index) => index >= start || pendingApproval(block));
+    entry.content = { ...meta, session: { ...session, blocks } };
   }
   return entry;
 }

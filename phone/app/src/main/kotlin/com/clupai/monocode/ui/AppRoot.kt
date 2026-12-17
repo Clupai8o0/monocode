@@ -36,6 +36,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
         val notice by model.notice.collectAsState()
         val newSession by model.newSession.collectAsState()
         val discardRecall by model.discardRecall.collectAsState()
+        val pairingConfirmation by model.pairingConfirmation.collectAsState()
         val snackbarHostState = remember { SnackbarHostState() }
 
         BackHandler {
@@ -68,6 +69,20 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
 
             if (newSession != null && screen is Screen.Sessions) {
                 NewSessionSheet(model = model, state = newSession!!)
+            }
+
+            pairingConfirmation?.let { prompt ->
+                AlertDialog(
+                    onDismissRequest = { prompt.respond(false) },
+                    title = { Text("Replace current pairing?") },
+                    text = { Text("This link will connect your phone to ${prompt.address}. Only continue if you trust this host.") },
+                    confirmButton = {
+                        TextButton(onClick = { prompt.respond(true) }) { Text("Replace pairing") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { prompt.respond(false) }) { Text("Keep pairing") }
+                    },
+                )
             }
 
             discardRecall?.let { respond ->
