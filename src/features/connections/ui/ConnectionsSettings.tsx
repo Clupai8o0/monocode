@@ -29,7 +29,23 @@ type MachineStatus = {
   needsUpdate?: boolean;
   // null means the host answered without a build. undefined means no reply yet.
   build?: HostDescriptor["build"] | null;
+  platform?: HostDescriptor["platform"];
 };
+
+// Compares dotted release numbers; a pre-release tag counts as the same release.
+function compareVersions(a: string, b: string) {
+  const parts = (value: string) =>
+    value.split(/[-+]/)[0].split(".").map((part) => Number(part) || 0);
+  const left = parts(a);
+  const right = parts(b);
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0);
+    if (diff) return Math.sign(diff);
+  }
+  return 0;
+}
+
+class JobStillRunning extends Error {}
 
 function readLastSeen(): Record<string, number> {
   try {
@@ -71,7 +87,10 @@ export function ConnectionsSettings() {
   const [answer, setAnswer] = useState("");
   const [answering, setAnswering] = useState(false);
   const [status, setStatus] = useState<Record<string, MachineStatus>>({});
-  const [bundleId, setBundleId] = useState<string | null>(null);
+  const [bundle, setBundle] = useState<{
+    version: string;
+    id: string | null;
+  } | null>(null);
   const [lastSeen, setLastSeen] = useState(readLastSeen);
   const [batchProgress, setBatchProgress] = useState("");
   const [batchErrors, setBatchErrors] = useState<string[]>([]);
@@ -97,8 +116,8 @@ export function ConnectionsSettings() {
   useEffect(() => {
     if (!hasNextSsh) return;
     void invoke<{ version: string; id: string | null }>("remote_host_build")
-      .then((build) => setBundleId(build.id))
-      .catch(() => setBundleId(null));
+      .then(setBundle)
+      .catch(() => setBundle(null));
   }, [hasNextSsh]);
   useEffect(() => {
     if (!Object.keys(lastSeen).length) return;
@@ -162,6 +181,7 @@ export function ConnectionsSettings() {
                   online: true,
                   needsUpdate: update,
                   build: host.build ?? null,
+                  platform: host.platform,
                 },
               }));
               if (machine.ssh) {
@@ -193,18 +213,27 @@ export function ConnectionsSettings() {
     const check = status[machine.id];
     const next = machine.ssh && !onOldEngine(machine);
     const build = check?.build;
-    const behind = !!bundleId && build !== undefined && build?.id !== bundleId;
+    // Windows hosts install a release download, not this app's bundled engine,
+    // so only Unix hosts can be compared by build ID.
+    const comparable =
+      !!bundle?.id && build !== undefined && check?.platform !== "win32";
+    const order = build && bundle ? compareVersions(build.version, bundle.version) : -1;
+    const behind = comparable && order <= 0 && build?.id !== bundle?.id;
     let engine = "Engine version unknown · update to see it";
     if (build) {
       engine = `Engine ${build.version}`;
-      if (bundleId) engine += behind ? " · update available" : " · up to date";
+      if (comparable) {
+        engine +=
+          order > 0
+            ? " · newer than this app"
+            : behind
+              ? " · update available"
+              : " · up to date";
+      }
     }
     return {
       machine,
-      engine:
-        next && (build !== undefined || check?.online === false)
-          ? engine
-          : undefined,
+      engine: next && build !== undefined ? engine : undefined,
       seen: next ? lastSeen[machine.id] : undefined,
       needsUpdate: check?.needsUpdate || behind,
       updateAll: next && behind && check?.online,
@@ -243,9 +272,14 @@ export function ConnectionsSettings() {
       return await waitForJob();
     } catch (reason) {
       // Cancellation sets a flag. The native slot stays busy until the job ends.
-      await invoke("remote_ssh_cancel", { jobId: id })
+      const ended = await invoke("remote_ssh_cancel", { jobId: id })
         .then(waitForJob)
-        .catch(() => {});
+        .then(
+          (job) => !!job,
+          () => false,
+        );
+      // Another update would fail while the native slot is still taken.
+      if (!ended && alive.current) throw new JobStillRunning(String(reason));
       throw reason;
     } finally {
       currentJob.current = undefined;
@@ -307,6 +341,10 @@ export function ConnectionsSettings() {
               `${machine.name}: ${String(reason)}`,
             ]);
           else setError(String(reason));
+          if (reason instanceof JobStillRunning) {
+            if (batch) setError("Stopped the updates: the last one may still be running.");
+            break;
+          }
         }
       }
     } finally {

@@ -138,6 +138,47 @@ it("compares runtime IDs even for the same version and offers updates to unknown
   expect(button("Update all (3)")).toBeTruthy();
 });
 
+it("never offers to downgrade a newer host or reinstall a Windows host", async () => {
+  machines = ["newer", "windows"].map((id) => ({ ...machine, id }));
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_host_build") return bundled;
+    if (command === "remote_request") {
+      const { machineId } = params as { machineId: string };
+      return {
+        environmentId: "env",
+        providers: ["codex"],
+        capabilities: ["workspace.run", "git.worktreeCreate"],
+        ...(machineId === "newer"
+          ? { build: { version: "0.17.0", id: "0.17.0-aaaaaaaaaaaa" } }
+          : { platform: "win32", build: { version: "0.16.0" } }),
+      };
+    }
+    return fallback(command, params);
+  });
+  await render();
+  expect(container.textContent).toContain("Engine 0.17.0 · newer than this app");
+  expect(container.textContent).not.toMatch(/update available|Update all|Update Host/);
+});
+
+it("stops the batch when a failed update cannot be confirmed ended", async () => {
+  machines = [machine, { ...machine, id: "pi", name: "Pi" }];
+  describeMachines({ machine: previous, pi: previous });
+  await render();
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_ssh_poll") throw new Error("Lost job status");
+    if (command === "remote_ssh_cancel") throw new Error("No such job");
+    return fallback(command, params);
+  });
+  await act(async () => button("Update all (2)").click());
+  await poll();
+  expect(
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "remote_ssh_reconnect"),
+  ).toHaveLength(1);
+  expect(container.textContent).toContain("Stopped the updates");
+});
+
 it("does not offer a build update when the app has no bundle", async () => {
   machines = [machine];
   describeMachines({ machine: previous }, null);
