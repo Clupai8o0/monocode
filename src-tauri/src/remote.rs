@@ -4,7 +4,7 @@ use crate::remote_ssh::{self, Job, JobView, SshTarget, Tunnel, Tunnels};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -360,6 +360,20 @@ pub(crate) fn store_path(app: &AppHandle) -> Result<std::path::PathBuf, String> 
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("remote-machines.json"))
+}
+
+#[tauri::command(async)]
+pub fn remote_host_build(
+    app: AppHandle,
+    platform: Option<String>,
+) -> Result<remote_ssh::HostBuild, String> {
+    if platform.as_deref().is_some_and(|name| name != "unix") {
+        return Err("Only Unix hosts use the bundled engine.".into());
+    }
+    static BUILD: OnceLock<remote_ssh::HostBuild> = OnceLock::new();
+    Ok(BUILD
+        .get_or_init(|| remote_ssh::unix_host_build(app.path().resource_dir().ok().as_deref()))
+        .clone())
 }
 
 #[tauri::command(async)]

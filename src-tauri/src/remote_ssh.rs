@@ -439,6 +439,27 @@ fn host_payload(script: &Path) -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
+fn unix_payload(resource_dir: Option<&Path>) -> Result<(Vec<u8>, String), String> {
+    let script = crate::local_engine::resolve_host_script(resource_dir, cfg!(debug_assertions))?;
+    let payload = host_payload(&script)?;
+    let hash = format!("{:x}", Sha256::digest(&payload));
+    Ok((payload, hash))
+}
+
+#[derive(Clone, Serialize)]
+pub struct HostBuild {
+    version: &'static str,
+    id: Option<String>,
+}
+
+pub fn unix_host_build(resource_dir: Option<&Path>) -> HostBuild {
+    let version = env!("CARGO_PKG_VERSION");
+    let id = unix_payload(resource_dir)
+        .ok()
+        .map(|(_, hash)| format!("{version}-{}", &hash[..12]));
+    HostBuild { version, id }
+}
+
 pub fn bootstrap_script(
     platform: HostPlatform,
     resource_dir: Option<&Path>,
@@ -461,10 +482,7 @@ fn bootstrap_script_from_template(
         .replace("@@DEFAULT_PORT@@", &DEFAULT_PORT.to_string());
     match platform {
         HostPlatform::Unix => {
-            let script =
-                crate::local_engine::resolve_host_script(resource_dir, cfg!(debug_assertions))?;
-            let payload = host_payload(&script)?;
-            let hash = format!("{:x}", Sha256::digest(&payload));
+            let (payload, hash) = unix_payload(resource_dir)?;
             let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
             // include_str! preserves checkout line endings, including Windows CRLF.
             Ok(template
@@ -872,6 +890,29 @@ mod tests {
         std::fs::write(host.join("monocode-host.mjs"), "desktop host").unwrap();
         std::fs::write(host.join("provider-guard.mjs"), "desktop guard").unwrap();
         resources
+    }
+
+    #[test]
+    fn remote_host_build_matches_the_unix_bootstrap_runtime() {
+        let resources = bundled_host();
+        let dir = Some(resources.path());
+        let build = unix_host_build(dir);
+        let id = build.id.unwrap();
+        assert!(regex::Regex::new(r"^\d+\.\d+\.\d+.*-[0-9a-f]{12}$")
+            .unwrap()
+            .is_match(&id));
+        let bootstrap = bootstrap_script(HostPlatform::Unix, dir).unwrap();
+        let hash = bootstrap
+            .lines()
+            .find_map(|line| line.strip_prefix("PAYLOAD_SHA256="))
+            .unwrap();
+        assert!(bootstrap.contains(&format!("VERSION='{}'", build.version)));
+        assert_eq!(id, format!("{}-{}", env!("CARGO_PKG_VERSION"), &hash[..12]));
+
+        std::fs::remove_file(resources.path().join("host/provider-guard.mjs")).unwrap();
+        let missing = serde_json::to_value(unix_host_build(dir)).unwrap();
+        assert_eq!(missing["version"], env!("CARGO_PKG_VERSION"));
+        assert!(missing.get("id").unwrap().is_null());
     }
 
     #[test]

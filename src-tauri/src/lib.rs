@@ -383,6 +383,7 @@ pub fn run() {
             mobile_access::mobile_reply,
             mobile_access::mobile_push,
             remote::remote_machines,
+            remote::remote_host_build,
             remote::remote_connect,
             remote::remote_disconnect,
             remote::remote_request,

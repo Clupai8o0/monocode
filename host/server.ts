@@ -7,10 +7,12 @@ import { hostname, homedir } from "node:os";
 import { execFile } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import { promisify } from "node:util";
+import { version } from "../package.json";
 import {
   HOST_PROTOCOL_VERSION,
   isRemoteProvider,
   SESSION_WATCH_MAX_MS,
+  type HostDescriptor,
   type HostModelCatalog,
   type RemoteProvider,
   type SessionWatchParams,
@@ -140,7 +142,11 @@ export function createHostServer(
   engine: HostEngine,
   providers: RemoteProvider[],
   lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
-  options: { prewarmModels?: boolean; unavailableProviders?: Partial<Record<RemoteProvider, string>> } = {},
+  options: {
+    prewarmModels?: boolean;
+    unavailableProviders?: Partial<Record<RemoteProvider, string>>;
+    build?: HostDescriptor["build"];
+  } = {},
 ) {
   const catalogs = new Map<
     string,
@@ -369,6 +375,7 @@ export function createHostServer(
               environmentId: engine.store.environmentId,
               name: hostname(),
               platform: process.platform,
+              build: options.build ?? { version },
               boot: engine.boot,
               // Older clients validate this list against Codex and Claude only.
               providers: providers.filter((provider) =>

@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -384,6 +384,12 @@ Connect another computer using an SSH forward to the loopback port.`);
     console.debug(`[monocode] control listening on ${controlServer.endpoint}`);
     const secret = randomBytes(32).toString("base64url");
     const identity = engineIdentity();
+    const runtime = installedBuild && basename(installedBuild);
+    const buildId =
+      runtime?.startsWith(`${build.version}-`) &&
+      /^[0-9a-f]{12}$/.test(runtime.slice(build.version.length + 1))
+        ? runtime
+        : undefined;
     // A separate local administrative credential cannot be used as a paired
     // client credential, and is never sent to the desktop.
     server = createHostServer(engine, available, (request, response) => {
@@ -423,7 +429,11 @@ Connect another computer using an SSH forward to the loopback port.`);
           response.writeHead(400).end();
         }
       });
-    }, { prewarmModels: true, unavailableProviders });
+    }, {
+      prewarmModels: true,
+      unavailableProviders,
+      build: { version: build.version, id: buildId },
+    });
     const listeningServer = server;
     await new Promise<void>((resolve, reject) => {
       listeningServer.once("error", reject);
