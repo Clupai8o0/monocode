@@ -1,69 +1,286 @@
 set -eu
 umask 077
-BASE="$HOME/.monocode-host"
+BASE="$HOME/@@HOST_DIR_NAME@@"
+ROOT="$BASE/runtime"
 ENTRY="$BASE/bin/monocode-host"
 VERSION=@@VERSION@@
-RELEASE=@@RELEASE@@
-EXISTED=0
-[ -x "$ENTRY" ] && EXISTED=1
+PAYLOAD_SHA256=@@PAYLOAD_SHA256@@
 FORCE_UPGRADE=${MONOCODE_HOST_FORCE_UPGRADE:-0}
-HOST_PORT=${MONOCODE_HOST_PORT:-3774}
+HOST_PORT=${MONOCODE_HOST_PORT:-@@DEFAULT_PORT@@}
+HEALTH_TIMEOUT=30
 
-if [ ! -x "$ENTRY" ] || [ "$FORCE_UPGRADE" = 1 ]; then
-  case "$(uname -s)" in Darwin) OS=darwin ;; Linux) OS=linux ;; *) echo 'MonoCode Host supports Linux and macOS.' >&2; exit 1 ;; esac
-  case "$(uname -m)" in arm64|aarch64) ARCH=arm64 ;; x86_64|amd64) ARCH=x64 ;; *) echo 'Unsupported host architecture.' >&2; exit 1 ;; esac
-  FILE="monocode-host-$OS-$ARCH.tar.gz"
-  mkdir -p "$BASE/runtime" "$BASE/bin"
-  TMP=$(mktemp -d "$BASE/runtime/.install.XXXXXXXX")
-  trap 'rm -rf "$TMP"' EXIT
-  trap 'exit 130' HUP INT TERM
-  download() {
-    if command -v curl >/dev/null 2>&1; then
-      curl --proto '=https' --proto-redir '=https' -fLsS --connect-timeout 15 --max-time 180 "$1" -o "$2"
-    elif command -v wget >/dev/null 2>&1; then
-      wget --https-only --timeout=180 -q -O "$2" "$1"
-    else
-      echo 'Install curl or wget on this host and reconnect.' >&2; exit 1
-    fi
-  }
-  if ! download "$RELEASE/$FILE" "$TMP/$FILE" || ! download "$RELEASE/$FILE.sha256" "$TMP/checksum"; then
-    echo "The MonoCode Host package for version $VERSION is unavailable. Install a MonoCode release that includes host packages." >&2; exit 1
-  fi
-  EXPECTED=$(awk 'NR == 1 {print $1}' "$TMP/checksum")
-  case "$EXPECTED" in *[!0-9a-f]*|'') echo 'Invalid host package checksum.' >&2; exit 1 ;; esac
-  [ "${#EXPECTED}" -eq 64 ] || exit 1
-  if command -v shasum >/dev/null 2>&1; then
-    ACTUAL=$(shasum -a 256 "$TMP/$FILE" | awk '{print $1}')
-  elif command -v sha256sum >/dev/null 2>&1; then
-    ACTUAL=$(sha256sum "$TMP/$FILE" | awk '{print $1}')
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Keep these pins in sync with host/package.mjs (checked by bootstrap.test.ts).
+NODE_VERSION=24.21.0
+case "$(uname -s)" in
+  Darwin) OS=darwin; DECODE=-D ;;
+  Linux) OS=linux; DECODE=-d ;;
+  *) fail 'MonoCode Host supports Linux and macOS.' ;;
+esac
+case "$(uname -m)" in
+  arm64|aarch64) ARCH=arm64 ;;
+  x86_64|amd64) ARCH=x64 ;;
+  *) fail 'Unsupported host architecture.' ;;
+esac
+TARGET="$OS-$ARCH"
+case "$TARGET" in
+  darwin-arm64) NODE_SHA256=bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057 ;;
+  darwin-x64) NODE_SHA256=1462cb3b3046b815cf8ea436d3da450ec1a9f11dac7e5a46b0ada5305d7e8097 ;;
+  linux-arm64) NODE_SHA256=724282c3b43aec998aa9527380465b45d229e021b58035f5f4f63095eabfe5d5 ;;
+  linux-x64) NODE_SHA256=6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff ;;
+  *) fail 'Unsupported Node runtime.' ;;
+esac
+
+verify() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum < "$1")
+  elif command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 < "$1")
   else
-    echo 'Install shasum or sha256sum on this host and reconnect.' >&2; exit 1
+    fail 'Install shasum or sha256sum on this host and reconnect.'
   fi
-  [ "$EXPECTED" = "$ACTUAL" ] || { echo 'MonoCode Host package checksum mismatch.' >&2; exit 1; }
-  mkdir "$TMP/unpacked"
-  tar -xzf "$TMP/$FILE" -C "$TMP/unpacked"
-  [ "$("$TMP/unpacked/monocode-host" --version)" = "$VERSION" ] || { echo 'MonoCode Host version mismatch.' >&2; exit 1; }
-  DEST="$BASE/runtime/$VERSION-$OS-$ARCH-$(basename "$TMP")"
-  # Concurrent installations never replace a directory used by a running host.
-  mv "$TMP/unpacked" "$DEST"
-  [ "$("$DEST/monocode-host" --version)" = "$VERSION" ] || exit 1
-  # Keep a real wrapper (rather than a symlink): it resolves the packaged Node
-  # relative to the versioned executable, not this bin directory.
-  printf '%s\n' "$DEST" > "$TMP/runtime-path"
-  mv "$TMP/runtime-path" "$BASE/runtime-path"
-  cat > "$TMP/launcher" <<'SH'
+  [ "${actual%% *}" = "$2" ] || fail "$3 checksum mismatch."
+}
+
+download() {
+  if command -v curl >/dev/null 2>&1; then
+    curl --proto '=https' --proto-redir '=https' -fLsS --connect-timeout 15 --max-time 180 "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then
+    wget --https-only --timeout=180 --tries=1 -q -O "$2" "$1"
+  else
+    fail 'Install curl or wget on this host and reconnect.'
+  fi
+}
+
+same_node() {
+  [ -x "$1" ] && [ "$("$1" --version 2>/dev/null)" = "v$NODE_VERSION" ]
+}
+
+install_node() {
+  for node in "$ROOT"/*/bin/node; do
+    if same_node "$node"; then
+      mkdir "$STAGE/bin"
+      cp "$node" "$STAGE/bin/node"
+      return
+    fi
+  done
+  stem="node-v$NODE_VERSION-$TARGET"
+  download "https://nodejs.org/dist/v$NODE_VERSION/$stem.tar.gz" "$TMP/node.tar.gz" ||
+    fail "Could not download Node.js $NODE_VERSION for $TARGET."
+  verify "$TMP/node.tar.gz" "$NODE_SHA256" 'Node.js'
+  tar -xzf "$TMP/node.tar.gz" -C "$STAGE" --strip-components=1 "$stem/bin/node"
+  same_node "$STAGE/bin/node" || fail 'Node.js version mismatch.'
+}
+
+verified_runtime() {
+  [ -x "$DEST/monocode-host" ] || return 1
+  for file in host.mjs provider-guard.mjs version.json monocode-host; do
+    cmp -s "$STAGE/$file" "$DEST/$file" || return 1
+  done
+  same_node "$DEST/bin/node"
+}
+
+# A stale development bundle can have the same version and own another service.
+# Check before publishing any files or taking over a manual installation.
+check_host() {
+  help_text=$("$1" --help) || fail 'Could not identify the host bundle.'
+  case "$help_text" in
+    *"~/@@HOST_DIR_NAME@@"*) ;;
+    *) fail 'This bundle is not a MonoCode Next host. Rebuild the desktop host.' ;;
+  esac
+  if [ -z "$PREVIOUS" ] && [ -f "$BASE/running.json" ] && "$1" connection-info >/dev/null 2>&1; then
+    fail 'A Next host is already running outside this installer. Stop it before installing the service.'
+  fi
+}
+
+point_at() {
+  printf '%s\n' "$1" > "$TMP/runtime-path" && mv -f "$TMP/runtime-path" "$BASE/runtime-path"
+}
+
+# Keep the active runtime, its rollback target, and the newest remaining folders.
+prune() {
+  keep=2
+  if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$DEST" ]; then keep=1; fi
+  # Only simple runtime names are eligible, never arbitrary paths from ls.
+  # shellcheck disable=SC2012
+  LC_ALL=C ls -1t "$ROOT" | while IFS= read -r name; do
+    case "$name" in ''|.*|*[!a-zA-Z0-9._+-]*) continue ;; esac
+    folder="$ROOT/$name"
+    [ -d "$folder" ] && [ "$folder" != "$DEST" ] && [ "$folder" != "$PREVIOUS" ] || continue
+    if [ "$keep" -gt 0 ]; then
+      keep=$((keep - 1))
+    else
+      rm -rf "$folder"
+    fi
+  done
+}
+
+# macOS lacks GNU timeout. Bound even a hung CLI, targeting only our own probe.
+probe() {
+  "$ENTRY" "$@" > "$TMP/probe" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      kill -KILL "$pid" 2>/dev/null || :
+      wait "$pid" 2>/dev/null || :
+      return 1
+    fi
+    sleep 0.1
+  done
+  wait "$pid"
+}
+
+healthy() {
+  probe connection-info --require-current &&
+    info=$(cat "$TMP/probe") && [ -n "$info" ] &&
+    probe --version && [ "$(cat "$TMP/probe")" = "$VERSION" ]
+}
+
+wait_for_host() {
+  deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    if healthy; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+# The service managers register absolute paths into the selected runtime.
+# After restoring the pointer, use the known-good CLI even if the new one broke.
+rollback() {
+  # There is no paired machine to request an upgrade after a failed first
+  # install. Allow Add Machine to retry with a corrected desktop build.
+  if [ -z "$PREVIOUS" ]; then
+    "$ENTRY" service uninstall --reason update >/dev/null || :
+    rm -f "$BASE/runtime-path" "$ENTRY"
+    if [ "$NEW_RUNTIME" = 1 ]; then rm -rf "$DEST"; fi
+    return
+  fi
+  if ! point_at "$PREVIOUS"; then
+    echo 'Update failed and the previous runtime could not be restored.' >&2
+    return
+  fi
+  "$ENTRY" service uninstall --reason update >/dev/null || :
+  if "$ENTRY" service install --port "$HOST_PORT" >/dev/null && "$ENTRY" connection-info --require-current >/dev/null; then
+    echo 'Update failed; the previous engine is running again.' >&2
+    if [ "$NEW_RUNTIME" = 1 ] && [ "$DEST" != "$PREVIOUS" ]; then rm -rf "$DEST"; fi
+  else
+    echo 'Update failed; the previous runtime was restored but did not start.' >&2
+  fi
+}
+
+cleanup() {
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [ "$ROLLBACK" = 1 ]; then rollback; fi
+  if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
+  if [ "$lock_type" = pid ]; then rm -f "$BASE/install.pid"; fi
+  if [ "$lock_type" = directory ]; then rmdir "$BASE/install.lock.d"; fi
+}
+
+# Serialize different desktops. Prefer locks that recover after a reboot.
+for path in "$BASE" "$BASE/bin" "$ROOT" "$BASE/runtime-path"; do
+  [ ! -L "$path" ] || fail 'The Next host installation must not be a symlink.'
+done
+mkdir -p "$BASE/bin" "$ROOT"
+busy='Another host installation is running. Try again shortly.'
+if command -v flock >/dev/null 2>&1; then
+  exec 9>> "$BASE/install.lock"
+  flock -n 9 || fail "$busy"
+  lock_type=fd
+elif command -v shlock >/dev/null 2>&1; then
+  shlock -p "$$" -f "$BASE/install.pid" || fail "$busy"
+  lock_type=pid
+else
+  mkdir "$BASE/install.lock.d" 2>/dev/null || fail "$busy"
+  lock_type=directory
+fi
+TMP=
+ROLLBACK=0
+NEW_RUNTIME=0
+trap cleanup EXIT
+trap 'exit 130' HUP INT TERM
+TMP=$(mktemp -d "$BASE/.install.XXXXXXXX")
+PREVIOUS=
+if [ -f "$BASE/runtime-path" ]; then
+  PREVIOUS=$(cat "$BASE/runtime-path")
+  [ "${PREVIOUS%/*}" = "$ROOT" ] || fail 'Invalid Next host runtime path.'
+fi
+DEST="$ROOT/$VERSION-$(printf '%.12s' "$PAYLOAD_SHA256")"
+if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$DEST" ]; then
+  check_host "$PREVIOUS/monocode-host"
+fi
+
+# A normal connection must never switch a working service to another build.
+if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$DEST" ] && [ "$FORCE_UPGRADE" != 1 ]; then
+  "$ENTRY" service install --port "$HOST_PORT" >/dev/null
+  "$ENTRY" connection-info
+  exit 0
+fi
+
+base64 "$DECODE" > "$TMP/host.tar.gz" <<'PAYLOAD'
+@@PAYLOAD@@
+PAYLOAD
+verify "$TMP/host.tar.gz" "$PAYLOAD_SHA256" 'MonoCode Host'
+STAGE="$TMP/unpacked"
+mkdir "$STAGE"
+tar -xzf "$TMP/host.tar.gz" -C "$STAGE"
+printf '{"version":"%s","nodeVersion":"%s","target":"%s"}' "$VERSION" "$NODE_VERSION" "$TARGET" > "$STAGE/version.json"
+cat > "$STAGE/monocode-host" <<'SH'
+#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$DIR/bin/node" "$DIR/host.mjs" "$@"
+SH
+chmod 755 "$STAGE/monocode-host"
+
+if verified_runtime; then
+  check_host "$DEST/monocode-host"
+  deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
+  if [ "$PREVIOUS" = "$DEST" ] && healthy; then
+    printf '%s\n' "$info"
+    exit 0
+  fi
+else
+  install_node
+  check_host "$STAGE/monocode-host"
+  # A damaged copy with this same digest must not become a nested directory.
+  if [ -e "$DEST" ]; then mv "$DEST" "$TMP/damaged"; fi
+  if ! mv "$STAGE" "$DEST"; then
+    if [ -d "$TMP/damaged" ]; then mv "$TMP/damaged" "$DEST"; fi
+    fail 'Could not publish the host runtime.'
+  fi
+  NEW_RUNTIME=1
+fi
+
+cat > "$TMP/launcher" <<'SH'
 #!/bin/sh
 set -eu
 BASE=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 RUNTIME=$(cat "$BASE/runtime-path")
 exec "$RUNTIME/monocode-host" "$@"
 SH
-  chmod 700 "$TMP/launcher"
-  mv "$TMP/launcher" "$ENTRY"
-fi
+chmod 700 "$TMP/launcher"
+mv -f "$TMP/launcher" "$ENTRY"
 
-if [ "$EXISTED" = 1 ] && [ "$FORCE_UPGRADE" = 1 ]; then
-  "$ENTRY" service uninstall --reason update >/dev/null
-fi
-"$ENTRY" service install --port "$HOST_PORT" >/dev/null
-"$ENTRY" connection-info
+# Parse the entire switch before changing anything: a truncated SSH stream
+# must not leave the machine halfway through a restart.
+activate() {
+  point_at "$DEST"
+  if [ -z "$PREVIOUS" ]; then
+    ROLLBACK=1
+  elif [ "$FORCE_UPGRADE" = 1 ]; then
+    ROLLBACK=1
+    "$ENTRY" service uninstall --reason update >/dev/null
+  fi
+  "$ENTRY" service install --port "$HOST_PORT" --no-wait >/dev/null
+  wait_for_host || fail 'The installed host did not report the expected version in time.'
+  ROLLBACK=0
+  prune || echo 'Could not prune older host runtimes.' >&2
+  printf '%s\n' "$info"
+}
+activate

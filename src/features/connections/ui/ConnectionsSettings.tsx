@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "../../../../host/identity";
 import { Internet, Loader, Plus, Trash2 } from "../../../shared/ui/icons";
 import {
   connectMachine,
@@ -38,7 +39,7 @@ export function ConnectionsSettings() {
   const [updatingMachine, setUpdatingMachine] = useState<string>();
   const [removing, setRemoving] = useState<string>();
   const [revoking, setRevoking] = useState(false);
-  const [url, setUrl] = useState("http://127.0.0.1:3774");
+  const [url, setUrl] = useState(`http://127.0.0.1:${DEFAULT_PORT}`);
   const [token, setToken] = useState("");
   const alive = useRef(true);
   const currentJob = useRef<string | undefined>(undefined);
@@ -293,7 +294,7 @@ export function ConnectionsSettings() {
                       <button
                         className={button}
                         disabled={busy}
-                        title="Downloads the matching host package and restarts the host; active agent turns will be interrupted"
+                        title="Installs the matching host and restarts it. Active agent turns will be interrupted."
                         onClick={() => void begin(machine, true)}
                       >
                         Update Host
@@ -343,11 +344,11 @@ export function ConnectionsSettings() {
                   <p>
                     To stop the host and turn off its background service, run{" "}
                     <code className="rounded bg-content/10 px-1">
-                      ~/.monocode-host/bin/monocode-host service uninstall
+                      ~/{HOST_DIR_NAME}/bin/monocode-host service uninstall
                     </code>{" "}
                     on that machine (
                     <code className="rounded bg-content/10 px-1">
-                      %USERPROFILE%\.monocode-host\bin\monocode-host.cmd service
+                      %USERPROFILE%\{HOST_DIR_NAME}\bin\monocode-host.cmd service
                       uninstall
                     </code>{" "}
                     on Windows). Its sessions and history are kept.

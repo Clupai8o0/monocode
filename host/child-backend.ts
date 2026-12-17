@@ -21,6 +21,7 @@ import { providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
 import { transferClaudeSession } from "./account-transfer";
 import { CONTROL_ENV } from "./control-grants";
+import { HOST_DIR_NAME } from "./identity";
 
 const exec = promisify(execFile);
 const ALLOWED_EXEC_ARGS: readonly (readonly string[])[] = [
@@ -79,7 +80,7 @@ async function devinAskEditsArgs(): Promise<string[]> {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const config = devinAskEditsConfig(user);
-  const dir = join(homedir(), ".monocode-host", "devin");
+  const dir = join(homedir(), HOST_DIR_NAME, "devin");
   const hash = createHash("sha256").update(config).digest("hex").slice(0, 16);
   const file = join(dir, `supervised-${hash}.json`);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -110,7 +111,7 @@ export class HostChildBackend implements ChildBackend {
 
   constructor(
     private readonly binaries: Partial<Record<RemoteProvider, string>> = {},
-    private readonly directory = join(homedir(), ".monocode-host"),
+    private readonly directory = join(homedir(), HOST_DIR_NAME),
     private readonly sessionEnv: (id: string) => NodeJS.ProcessEnv = () => ({}),
     private readonly openRouterKey?: string,
   ) {

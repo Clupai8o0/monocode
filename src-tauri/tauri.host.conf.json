@@ -1,0 +1,11 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && npm run host:build"
+  },
+  "bundle": {
+    "resources": {
+      "../build/host/monocode-host.mjs": "host/monocode-host.mjs",
+      "../build/host/provider-guard.mjs": "host/provider-guard.mjs"
+    }
+  }
+}

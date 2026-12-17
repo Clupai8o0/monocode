@@ -18,6 +18,7 @@ import {
   acquireHarnessBridge,
 } from "../src/integrations/harness/core/child";
 import { HostChildBackend } from "./child-backend";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 import { HostStore } from "./store";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
 import { acquireHostOwner } from "./owner";
@@ -52,12 +53,13 @@ const option = (name: string, fallback: string): string => {
   return args[i + 1];
 };
 const directory = resolve(
-  option("data-dir", join(homedir(), ".monocode-host")),
+  option("data-dir", join(homedir(), HOST_DIR_NAME)),
 );
-const port = Number(option("port", "3774"));
+const port = Number(option("port", String(DEFAULT_PORT)));
 const cliPath = option("cli-path", "");
 const operatorPolicyPath = option("operator-policy", "");
 const statePath = join(directory, "running.json");
+const build = { version, entry: fileURLToPath(import.meta.url) };
 type Running = { pid: number; port: number; secret: string; enginePublicKey?: string };
 const readRunning = (): Running | undefined => {
   if (!existsSync(statePath)) return;
@@ -69,12 +71,12 @@ async function main() {
     return;
   }
   if (command === "help" || command === "--help") {
-    console.log(`MonoCode Host (experimental; Node 24+; Windows/Linux/macOS)
+    console.log(`MonoCode Next Host (experimental; Node 24+; Windows/Linux/macOS)
   serve                 Run in foreground on 127.0.0.1
   start                 Run detached from this terminal
-  service install       Install/start the persistent user service
+  service install       Install/start the persistent user service (--no-wait skips readiness checks)
   service uninstall     Stop the host and remove its service; keeps data
-  connection-info       Print the running host's port (JSON)
+  connection-info       Print the running host's port (JSON, --require-current checks the build)
   status                Check the running host
   stop                  Stop the host and interrupt its running turns
   pair --name <device>  Issue a device credential (shown once)
@@ -83,7 +85,7 @@ async function main() {
   accounts list         Print named host accounts (JSON)
   accounts add <id> --provider claude|codex --home <dir> [--label <text>]
   accounts remove <id>  Remove a named account; keeps its home
-Options: --data-dir <directory> --port <port> (default 3774)
+Options: --data-dir <directory> (default ~/${HOST_DIR_NAME}) --port <port> (default ${DEFAULT_PORT})
 Background agents: --cli-path <app executable> --operator-policy <policy file>
 Stop/uninstall: --reason stopped|update (default stopped)
 Connect another computer using an SSH forward to the loopback port.`);
@@ -117,7 +119,8 @@ Connect another computer using an SSH forward to the loopback port.`);
     return;
   }
   if (command === "connection-info") {
-    console.log(JSON.stringify(await connectionInfo(directory)));
+    const expected = args.includes("--require-current") ? build : undefined;
+    console.log(JSON.stringify(await connectionInfo(directory, expected)));
     return;
   }
   if (command === "service" && args[1] === "uninstall") {
@@ -147,16 +150,11 @@ Connect another computer using an SSH forward to the loopback port.`);
   if (command === "service") {
     if (args[1] !== "install")
       throw new Error("Use: service install, or service uninstall");
-    console.log(
-      JSON.stringify(
-        await installService({
-          directory,
-          port,
-          executable: process.execPath,
-          entry: fileURLToPath(import.meta.url),
-        }),
-      ),
+    const info = await installService(
+      { directory, port, executable: process.execPath, entry: build.entry },
+      !args.includes("--no-wait"),
     );
+    if (info) console.log(JSON.stringify(info));
     return;
   }
   if (command === "status" || command === "stop") {
@@ -389,7 +387,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     writeFileSync(
       statePath,
-      JSON.stringify({ pid: process.pid, port, secret, enginePublicKey: identity.publicKey }),
+      JSON.stringify({ pid: process.pid, port, secret, enginePublicKey: identity.publicKey, ...build }),
       { mode: 0o600 },
     );
     ready = true;

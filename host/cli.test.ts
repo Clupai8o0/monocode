@@ -15,6 +15,23 @@ import { join, resolve } from "node:path";
 
 const exec = promisify(execFile);
 
+it("uses the Next data directory by default and advertises its port", async () => {
+  const home = mkdtempSync(join(tmpdir(), "monocode-cli-defaults-"));
+  const run = (...args: string[]) => exec(process.execPath,
+    [resolve("build/host/monocode-host.mjs"), ...args],
+    { env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 10_000 });
+  try {
+    const { stdout } = await run("--help");
+    expect(stdout).toContain(".monocode-next-host");
+    expect(stdout).toContain("3775");
+    await run("accounts", "list");
+    expect(existsSync(join(home, ".monocode-next-host"))).toBe(true);
+    expect(existsSync(join(home, ".monocode-host"))).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it("manages named accounts from the CLI", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-cli-accounts-"));
   const run = (...args: string[]) => exec(process.execPath,
@@ -62,6 +79,9 @@ it(
       expect((await run("status")).stdout).toContain("Host is running");
       await expect(run("serve")).rejects.toThrow("A host already owns");
       const before = JSON.parse((await run("connection-info")).stdout);
+      expect(
+        JSON.parse((await run("connection-info", "--require-current")).stdout),
+      ).toEqual(before);
       // Connecting to an existing host must not install a service or restart it.
       expect(JSON.parse((await run("service", "install")).stdout)).toEqual(
         before,

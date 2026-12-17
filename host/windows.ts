@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import aclScript from "./windows-acl.ps1?raw";
+import { WINDOWS_TASK_NAME } from "./identity";
 
 export const psQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
 export const powershellArgs = (script: string) => [
@@ -96,7 +97,7 @@ export function windowsTaskScript(
   return `
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $identity.User.Value
-$name = "MonoCode Host-$sid"
+$name = "${WINDOWS_TASK_NAME}-$sid"
 $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
 if ($null -eq $task) {
   [IO.File]::WriteAllText(${psQuote(runnerPath)}, ${psQuote(runner)}, [Text.UTF8Encoding]::new($false))
@@ -121,7 +122,7 @@ Start-ScheduledTask -TaskName $name
 export function windowsUninstallScript(): string {
   return `
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$name = "MonoCode Host-$sid"
+$name = "${WINDOWS_TASK_NAME}-$sid"
 if ($null -ne (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) {
   Unregister-ScheduledTask -TaskName $name -Confirm:$false
 }

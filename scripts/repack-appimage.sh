@@ -81,10 +81,22 @@ if [[ ! -x "$appdir/usr/bin/monocode" ]]; then
   exit 1
 fi
 
+# Tauri puts the SSH engine under usr/lib/<product name> with the libraries.
+hosts=("$appdir"/usr/lib/*/host)
+if (( ${#hosts[@]} != 1 )) || [[ ! -d "${hosts[0]}" ]]; then
+  echo "Unexpected AppImage layout: missing MonoCode Next host resources" >&2
+  exit 1
+fi
+host="${hosts[0]}"
+mkdir "$work/host"
+cp "$host/monocode-host.mjs" "$host/provider-guard.mjs" "$work/host/"
+
 # Drop every bundled library (WebKitGTK, its helper processes, GLib, GTK,
 # GStreamer, ...) and the linuxdeploy GTK hook, which forces GDK_BACKEND=x11
 # and points GStreamer/GTK/GIO module paths into the bundle.
 rm -rf "$appdir/usr/lib" "$appdir/apprun-hooks" "$appdir/AppRun.wrapped" "$appdir/AppRun"
+mkdir -p "$(dirname "$host")"
+mv "$work/host" "$host"
 
 cat > "$appdir/AppRun" <<'APPRUN'
 #!/bin/sh

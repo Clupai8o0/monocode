@@ -612,7 +612,11 @@ fn start_ssh_job(
                     let output = remote_ssh::run_script(
                         &target,
                         platform,
-                        remote_ssh::upgrade_script(platform, target.remote_port),
+                        remote_ssh::upgrade_script(
+                            platform,
+                            target.remote_port,
+                            app.path().resource_dir().ok().as_deref(),
+                        )?,
                         &job,
                         &askpass,
                     )?;
@@ -635,7 +639,10 @@ fn start_ssh_job(
                 let output = remote_ssh::run_script(
                     &target,
                     platform,
-                    remote_ssh::bootstrap_script(platform),
+                    remote_ssh::bootstrap_script(
+                        platform,
+                        app.path().resource_dir().ok().as_deref(),
+                    )?,
                     &job,
                     &askpass,
                 )?;
@@ -767,7 +774,7 @@ pub fn remote_ssh_begin(
         SshTarget {
             target,
             port,
-            remote_port: 3774,
+            remote_port: remote_ssh::DEFAULT_PORT,
         },
         name.trim().chars().take(100).collect(),
         None,

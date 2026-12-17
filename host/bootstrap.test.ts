@@ -1,125 +1,298 @@
 import { afterEach, expect, it } from "vitest";
 import {
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-  mkdirSync,
-  rmSync,
   existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
 } from "node:fs";
-import { spawn, execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { version } from "../package.json";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 
+const template = readFileSync(
+  "src-tauri/src/remote_bootstrap.sh",
+  "utf8",
+).replaceAll("\r\n", "\n");
+const nodeVersion = template.match(/^NODE_VERSION=([\d.]+)$/m)?.[1];
 const directories: string[] = [];
 afterEach(() => {
   for (const dir of directories.splice(0))
     rmSync(dir, { recursive: true, force: true });
 });
-const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
-function fixture(badChecksum = false) {
+
+it("pins the same Unix Node archives and wrapper as host/package.mjs", () => {
+  const packaging = readFileSync("host/package.mjs", "utf8");
+  expect(packaging).toContain(`const nodeVersion = "${nodeVersion}"`);
+  const pins = Array.from(
+    packaging.matchAll(/"((?:darwin|linux)-[\w]+)":\s*"([a-f0-9]{64})"/g),
+    ([, target, hash]) => [target, hash],
+  );
+  expect(pins).toHaveLength(4);
+  expect(
+    Array.from(
+      template.matchAll(/([\w-]+)\) NODE_SHA256=([a-f0-9]{64}) ;;/g),
+      ([, target, hash]) => [target, hash],
+    ).sort(),
+  ).toEqual(pins.sort());
+  const wrapper = packaging.match(/'(#!\/bin\/sh\\n[^']+)'/)![1];
+  expect(template).toContain(wrapper.replaceAll("\\n", "\n"));
+});
+
+const sha256 = (data: Buffer) =>
+  createHash("sha256").update(data).digest("hex");
+const unix = it.skipIf(process.platform === "win32");
+
+function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "monocode-bootstrap-"));
   directories.push(dir);
-  const base = join(dir, "host with spaces ' and $data");
+  const home = join(dir, "host with spaces ' and $data");
+  const base = join(home, HOST_DIR_NAME);
   const source = join(dir, "source");
-  const bin = join(dir, "tools");
+  const tools = join(dir, "tools");
+  const target = `${process.platform}-${process.arch}`;
+  const stem = `node-v${nodeVersion}-${target}`;
+  const archive = join(dir, "node.tar.gz");
+  const events = join(dir, "events");
   mkdirSync(source);
-  mkdirSync(bin);
+  mkdirSync(tools);
+  mkdirSync(home);
+  mkdirSync(join(dir, stem, "bin"), { recursive: true });
   writeFileSync(
-    join(source, "monocode-host"),
-    `#!/bin/sh\ncase "$1" in\n--version) printf '%s\\n' ${quote(version)} ;;\nservice) printf 'service %s\\n' "$2" >> "$MONOCODE_TEST_EVENTS" ;;\nconnection-info) printf '{"port":3774,"pid":123}\\n' ;;\n*) exit 1 ;;\nesac\n`,
+    join(dir, stem, "bin/node"),
+    `#!/bin/sh
+if [ "$1" = --version ]; then echo v${nodeVersion}; exit 0; fi
+exec sh "$@"
+`,
     { mode: 0o755 },
   );
-  const archive = join(dir, "host.tar.gz");
-  execFileSync("tar", ["-czf", archive, "-C", source, "."]);
-  const checksum = badChecksum
-    ? "0".repeat(64)
-    : createHash("sha256").update(readFileSync(archive)).digest("hex");
-  writeFileSync(join(dir, "checksum"), `${checksum}  package.tar.gz\n`);
-  // A local download fixture: run the real installer shell, without network or
-  // a user service. Never change the test runner's HOME or installed services.
+  execFileSync("tar", ["-czf", archive, "-C", dir, stem]);
+  const nodeHash = sha256(readFileSync(archive));
   writeFileSync(
-    join(bin, "curl"),
-    `#!/bin/sh\nfor arg do previous="$last"; last="$arg"; done\ncase "$previous" in -o) ;; *) exit 1 ;; esac\ncase "$last" in */checksum) cp "$MONOCODE_TEST_CHECKSUM" "$last" ;; *) cp "$MONOCODE_TEST_ARCHIVE" "$last" ;; esac\nprintf 'download\\n' >> "$MONOCODE_TEST_DOWNLOADS"\n`,
+    join(tools, "curl"),
+    `#!/bin/sh
+set -eu
+case "$*" in *"https://nodejs.org/dist/v${nodeVersion}/${stem}.tar.gz"*) ;; *) exit 1 ;; esac
+while [ "$1" != -o ]; do shift; done
+cp "$MONOCODE_TEST_ARCHIVE" "$2"
+echo download >> "$MONOCODE_TEST_EVENTS"
+`,
     { mode: 0o755 },
   );
-  const script = readFileSync("src-tauri/src/remote_bootstrap.sh", "utf8")
-    .replace('BASE="$HOME/.monocode-host"', `BASE=${quote(base)}`)
-    .replace("@@VERSION@@", quote(version))
-    .replace("@@RELEASE@@", "'https://example.invalid/releases'");
-  const run = (forceUpgrade = false) =>
-    new Promise<{ code: number | null; out: string; error: string }>(
-      (resolve, reject) => {
-        const child = spawn("sh", ["-s"], {
-          env: {
-            ...process.env,
-            PATH: `${bin}:/usr/bin:/bin`,
-            MONOCODE_TEST_ARCHIVE: archive,
-            MONOCODE_TEST_CHECKSUM: join(dir, "checksum"),
-            MONOCODE_TEST_EVENTS: join(dir, "events"),
-            MONOCODE_TEST_DOWNLOADS: join(dir, "downloads"),
-            MONOCODE_HOST_FORCE_UPGRADE: forceUpgrade ? "1" : "0",
-          },
-          signal: AbortSignal.timeout(10_000),
-        });
-        let out = "";
-        let error = "";
-        child.stdout.on("data", (data) => {
-          out += data;
-        });
-        child.stderr.on("data", (data) => {
-          error += data;
-        });
-        child.on("error", reject);
-        child.on("close", (code) => resolve({ code, out, error }));
-        child.stdin.end(script);
+
+  function payload(id: string) {
+    writeFileSync(join(source, "provider-guard.mjs"), "guard " + id);
+    writeFileSync(
+      join(source, "host.mjs"),
+      `#!/bin/sh
+id=${id}
+case "$1" in
+  --help) if [ "$id" = legacy ]; then echo legacy; else echo 'default ~/${HOST_DIR_NAME}'; fi ;;
+  --version) if [ "$id" = wrong ]; then echo wrong; else echo ${version}; fi ;;
+  service)
+    echo "$id $*" >> "$MONOCODE_TEST_EVENTS"
+    if [ "$id" = stuck ] && [ "$2" = install ]; then touch "$HOME/stuck"; fi
+    if [ "$id" = broken ] && [ "$2" = install ]; then exit 1; fi ;;
+  connection-info)
+    if [ "$id" = hung ]; then exec sleep 60; fi
+    if [ "$2" = --require-current ] && [ -f "$HOME/stuck" ]; then exit 1; fi
+    if [ "$id" = unhealthy ]; then exit 1; fi
+    echo '{"port":3775,"pid":123}' ;;
+  *) exit 1 ;;
+esac
+`,
+    );
+    return execFileSync("tar", [
+      "-czf",
+      "-",
+      "-C",
+      source,
+      "host.mjs",
+      "provider-guard.mjs",
+    ]);
+  }
+
+  function run(data: Buffer, upgrade = false, digest = sha256(data)) {
+    // Only this test's rendered copy accepts a different pin or shorter deadline.
+    const input = template
+      .replaceAll("@@HOST_DIR_NAME@@", HOST_DIR_NAME)
+      .replace("@@DEFAULT_PORT@@", String(DEFAULT_PORT))
+      .replace("@@VERSION@@", `'${version}'`)
+      .replace("@@PAYLOAD_SHA256@@", digest)
+      .replace("@@PAYLOAD@@", data.toString("base64"))
+      .replace(
+        /NODE_SHA256=[a-f0-9]{64}/g,
+        'NODE_SHA256="$MONOCODE_TEST_NODE_SHA256"',
+      )
+      .replace("HEALTH_TIMEOUT=30", "HEALTH_TIMEOUT=2");
+    return spawnSync("sh", ["-s"], {
+      input,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: {
+        HOME: home,
+        PATH: `${tools}:/usr/bin:/bin`,
+        MONOCODE_TEST_ARCHIVE: archive,
+        MONOCODE_TEST_EVENTS: events,
+        MONOCODE_TEST_NODE_SHA256: nodeHash,
+        MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
       },
-    );
-  return { dir, base, run };
+    });
+  }
+  const active = () => readFileSync(join(base, "runtime-path"), "utf8").trim();
+  const log = () => readFileSync(events, "utf8").trim().split("\n");
+  return { base, archive, active, payload, run, log };
 }
-it.skipIf(process.platform === "win32")(
-  "installs a verified package, handles unusual home paths, and reuses its host on reconnect",
-  async () => {
-    const { dir, base, run } = fixture();
-    const first = await run();
-    expect(first.error).toBe("");
-    expect(first.code).toBe(0);
-    expect(JSON.parse(first.out).port).toBe(3774);
-    expect(existsSync(join(base, "bin/monocode-host"))).toBe(true);
-    expect((await run()).code).toBe(0);
-    expect(
-      readFileSync(join(dir, "downloads"), "utf8").trim().split("\n"),
-    ).toHaveLength(2);
-  },
-);
-it.skipIf(process.platform === "win32")(
-  "updates an existing host only when requested, then restarts its service",
-  async () => {
-    const { dir, base, run } = fixture();
-    expect((await run()).code).toBe(0);
-    const oldRuntime = readFileSync(join(base, "runtime-path"), "utf8");
-    expect((await run(true)).code).toBe(0);
-    expect(readFileSync(join(base, "runtime-path"), "utf8")).not.toBe(
-      oldRuntime,
+
+unix(
+  "installs from stdin, reuses verified files and upgrades only on request",
+  () => {
+    const { base, active, payload, run, log } = fixture();
+    const first = payload("first");
+    const second = payload("second");
+    const result = run(first);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ port: 3775, pid: 123 });
+    const original = active();
+    expect(original).toBe(
+      join(base, "runtime", `${version}-${sha256(first).slice(0, 12)}`),
     );
+    expect(readdirSync(original).sort()).toEqual([
+      "bin",
+      "host.mjs",
+      "monocode-host",
+      "provider-guard.mjs",
+      "version.json",
+    ]);
     expect(
-      readFileSync(join(dir, "events"), "utf8").trim().split("\n"),
-    ).toEqual(["service install", "service uninstall", "service install"]);
-    expect(
-      readFileSync(join(dir, "downloads"), "utf8").trim().split("\n"),
-    ).toHaveLength(4);
+      JSON.parse(readFileSync(join(original, "version.json"), "utf8")),
+    ).toEqual({
+      version,
+      nodeVersion,
+      target: `${process.platform}-${process.arch}`,
+    });
+    const file = join(original, "host.mjs");
+    const inode = statSync(file).ino;
+    expect(run(first, true).status).toBe(0);
+    expect(statSync(file).ino).toBe(inode);
+    expect(run(second).status).toBe(0);
+    expect(active()).toBe(original);
+    expect(log().join("\n")).not.toContain("uninstall");
+    expect(run(second, true).status).toBe(0);
+    expect(active()).not.toBe(original);
+    expect(log().filter((line) => line === "download")).toHaveLength(1);
+    expect(log().slice(-2)).toEqual([
+      "second service uninstall --reason update",
+      "second service install --port 3775 --no-wait",
+    ]);
+    writeFileSync(join(active(), "provider-guard.mjs"), "damaged");
+    expect(run(second, true).status).toBe(0);
+    expect(readFileSync(join(active(), "provider-guard.mjs"), "utf8")).toBe(
+      "guard second",
+    );
   },
 );
-it.skipIf(process.platform === "win32")(
-  "rejects a corrupted package before executing or publishing it",
-  async () => {
-    const { dir, base, run } = fixture(true);
-    const result = await run();
-    expect(result.code).not.toBe(0);
-    expect(result.error).toContain("checksum mismatch");
-    expect(existsSync(join(base, "bin/monocode-host"))).toBe(false);
-    expect(existsSync(join(dir, "events"))).toBe(false);
+
+unix.each(["unhealthy", "wrong", "broken", "hung"])(
+  "restores the pointer and restarts the previous service after upgrade failure (%s)",
+  (id) => {
+    const { base, active, payload, run, log } = fixture();
+    expect(run(payload("good")).status).toBe(0);
+    const original = active();
+    const failed = run(payload(id), true);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain(
+      "Update failed; the previous engine is running again.",
+    );
+    expect(active()).toBe(original);
+    expect(readdirSync(join(base, "runtime"))).toEqual([basename(original)]);
+    expect(log().at(-1)).toBe("good service install --port 3775");
   },
 );
+
+unix(
+  "rejects a stale desktop build before switching or stopping a service",
+  () => {
+    const { active, payload, run, log } = fixture();
+    expect(run(payload("good")).status).toBe(0);
+    const previous = active();
+    const events = log();
+    const result = run(payload("legacy"), true);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("not a MonoCode Next host");
+    expect(active()).toBe(previous);
+    expect(log()).toEqual(events);
+  },
+);
+
+unix(
+  "does not claim a successful rollback if a different process still owns the port",
+  () => {
+    const { active, payload, run } = fixture();
+    expect(run(payload("good")).status).toBe(0);
+    const previous = active();
+    const result = run(payload("stuck"), true);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "previous runtime was restored but did not start",
+    );
+    expect(active()).toBe(previous);
+  },
+);
+
+unix("allows a new desktop build to retry a failed first install", () => {
+  const { base, active, payload, run } = fixture();
+  expect(run(payload("broken")).status).toBe(1);
+  expect(existsSync(join(base, "runtime-path"))).toBe(false);
+  const fixed = payload("fixed");
+  expect(run(fixed).status).toBe(0);
+  expect(active()).toContain(sha256(fixed).slice(0, 12));
+});
+
+unix("leaves an unmanaged running Next host and its launcher alone", () => {
+  const { base, payload, run, log } = fixture();
+  mkdirSync(join(base, "bin"), { recursive: true });
+  const launcher = join(base, "bin/monocode-host");
+  writeFileSync(launcher, "manual launcher");
+  writeFileSync(join(base, "running.json"), "{}");
+  const result = run(payload("good"));
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("already running");
+  expect(readFileSync(launcher, "utf8")).toBe("manual launcher");
+  expect(log()).toEqual(["download"]);
+});
+
+unix("keeps three runtimes including an older previous target", () => {
+  const { base, active, payload, run } = fixture();
+  for (const id of ["first", "second", "third", "fourth"]) {
+    expect(run(payload(id), true).status).toBe(0);
+  }
+  const root = join(base, "runtime");
+  expect(readdirSync(root)).toHaveLength(3);
+  const previous = active();
+  utimesSync(previous, 1, 1);
+  expect(run(payload("fifth"), true).status).toBe(0);
+  expect(readdirSync(root)).toHaveLength(3);
+  expect(readdirSync(root)).toEqual(
+    expect.arrayContaining([basename(previous), basename(active())]),
+  );
+});
+
+unix("rejects either checksum mismatch before publishing a runtime", () => {
+  const { base, archive, payload, run } = fixture();
+  const data = payload("good");
+  expect(run(data, false, "0".repeat(64)).stderr).toContain(
+    "checksum mismatch",
+  );
+  writeFileSync(archive, "damaged");
+  expect(run(data).stderr).toContain("checksum mismatch");
+  expect(existsSync(join(base, "runtime-path"))).toBe(false);
+  expect(existsSync(join(base, "bin/monocode-host"))).toBe(false);
+});
