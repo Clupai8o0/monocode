@@ -176,7 +176,7 @@ data class HostSession(
     val blocks: List<Block>,
     val projectId: String,
     val revision: Long,
-    val runId: String?,
+    val runId: String? = null,
     /** "idle" | "running" | "interrupted" */
     val status: String,
     val updatedAt: Long,

@@ -58,7 +58,10 @@ beforeEach(() => {
     if (cmd === "sync_project_origins") return ["Laptop", {}, {}];
     if (cmd === "operator_path_canonical") {
       const { path } = input as { path: string };
-      return aliases.has(path) ? "/Users/me/Documents/projects/upwork/client" : path;
+      const resolved = path.replace(/\/\.$/, "");
+      if (resolved === "/broken") return path; // Native fallback on canonicalize error.
+      if (resolved === "/unreadable") throw new Error("permission denied");
+      return aliases.has(resolved) ? "/Users/me/Documents/projects/upwork/client" : resolved;
     }
     if (cmd !== "remote_request") throw new Error(cmd);
     const { machineId, method, params } = input as { machineId: string; method: string; params: typeof publications[number] };
@@ -112,7 +115,7 @@ it("delivers a hidden window's approval without waiting for any polling timer", 
   await act(async () => {
     deliver({ commands: [{
       type: "approve", sessionId: chat.id, requestId: 11, decision: "allow",
-      runId: "from-earlier-poll", commandId: "allow",
+      runId: ask.summary.runId!, commandId: "allow",
     }] });
   });
   expect(allow).toHaveBeenCalledExactlyOnceWith(chat.id, 11, "allow");
@@ -180,4 +183,35 @@ it("rechecks a live path after a symlink is pointed at a client project", async 
     await vi.advanceTimersByTimeAsync(1000);
   });
   expect(JSON.stringify(publications[1])).not.toMatch(/live|private/);
+});
+
+it.each(["/broken", "/unreadable"])("isolates canonicalization failures at %s", async path => {
+  history.push({ ...row, id: "private", cwd: path }, { ...row, id: "tree", worktreeCwd: path });
+  vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: path });
+  await render();
+  await click();
+  expect(publications[0]?.sessions.map(entry => entry.summary.id)).toEqual(["live"]);
+});
+
+it("rechecks a live worktree absent from history after the chat unloads", async () => {
+  store.update([{ ...chat, worktreeCwd: "/tree" }]);
+  await render();
+  await click();
+  expect(publications[0].sessions.some(entry => entry.summary.id === "live")).toBe(true);
+  aliases.add("/tree");
+  await act(async () => {
+    store.update([]);
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(publications[1].sessions.map(entry => entry.summary.id)).toEqual(["saved"]);
+});
+
+it("revalidates a saved worktree absent from history on a summary-only heartbeat", async () => {
+  vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: "/tree" });
+  await render();
+  await click();
+  expect(publications[0].sessions.some(entry => entry.summary.id === "saved")).toBe(true);
+  aliases.add("/tree");
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(publications[1].sessions.map(entry => entry.summary.id)).toEqual(["live"]);
 });

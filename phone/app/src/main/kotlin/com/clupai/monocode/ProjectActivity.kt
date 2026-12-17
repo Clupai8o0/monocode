@@ -7,8 +7,31 @@ import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.WatchResult
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+internal suspend fun watchProjects(
+    failed: (HostError) -> Unit,
+    watch: suspend (onHealthy: () -> Unit) -> Unit,
+)
+{
+    var retryMs = 1_000L
+    while (currentCoroutineContext().isActive) {
+        try {
+            watch { retryMs = 1_000L }
+            return // A legacy host without a watch needs only the initial list.
+        } catch (error: HostError) {
+            failed(error)
+            if (error is HostError.Unauthorized) {
+                return
+            }
+            delay(retryMs)
+            retryMs = (retryMs * 2).coerceAtMost(30_000L)
+        }
+    }
+}
 
 /** Project ids include the node prefix. Machine heartbeats say nothing about recent work. */
 internal class ProjectActivity
@@ -29,7 +52,12 @@ internal class ProjectActivity
     }
 
     /** Only Projects needs its own watch. Sessions and Chat already watch the same list revision. */
-    suspend fun watch(client: HostClient, watchEmpty: Boolean, publish: suspend (List<HostProject>) -> Unit) =
+    suspend fun watch(
+        client: HostClient,
+        watchEmpty: Boolean,
+        onHealthy: () -> Unit,
+        publish: suspend (List<HostProject>) -> Unit,
+    ) =
         coroutineScope {
             var watch: WatchResult? = null
             var ranking: Job? = null
@@ -49,6 +77,7 @@ internal class ProjectActivity
                 }
                 // A quiet watch expires, so a Mac that simply lost power can still be marked offline.
                 watch = client.watch(emptyMap(), watch?.listRevision, watch?.bootId)
+                onHealthy()
             }
         }
 

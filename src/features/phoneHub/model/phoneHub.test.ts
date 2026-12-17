@@ -48,6 +48,22 @@ describe("Mac mirror", () => {
     ]);
   });
 
+  it("publishes the idle session fixture decoded by the phone, including explicit null run ids", async () => {
+    const idle: Session = {
+      ...session, blocks: [
+        { id: "prompt", role: "user", text: "Run tests" },
+        { id: "ask", role: "approval", text: "Allow?", approval: { requestId: 7, decided: "allow" } },
+        { id: "reply", role: "assistant", text: "Tests passed" },
+      ],
+    };
+    const entry = buildEntry({ row, session: idle }, true);
+    expect(entry.summary.runId).toBeNull();
+    expect(entry.content?.runId).toBeNull();
+    await expect(JSON.stringify(entry, null, 2) + "\n").toMatchFileSnapshot(
+      "../../../../phone/core/src/test/resources/mac-idle-session.json",
+    );
+  });
+
   it("sends a host snapshot of the tail with the live turn and pending input", () => {
     const live: HubChat = {
       ...chat, session: { ...session, pendingQuestion: { requestId: 1, questions: [] } },
@@ -66,14 +82,26 @@ describe("Mac mirror", () => {
       .summary).toMatchObject({ harness: "cursor", status: "running" });
   });
 
+  it("keeps pending input before the latest 60 blocks without duplicating recent asks", () => {
+    const ask = { id: "ask", role: "approval" as const, text: "Allow?", approval: { requestId: 1 } };
+    const done = { ...ask, id: "done", approval: { requestId: 0, decided: "deny" as const } };
+    const recent = { ...ask, id: "new", approval: { requestId: 3 } };
+    const pendingQuestion = { requestId: 2, questions: [] };
+    const blocks = [done, ask, ...session.blocks, recent];
+    const entry = buildEntry({ row, session: { ...session, pendingQuestion, blocks } }, true);
+    expect(entry.content?.session.blocks.map(block => block.id))
+      .toEqual([ask, ...blocks.slice(-60)].map(block => block.id));
+    expect(entry.content?.session.pendingQuestion).toEqual(pendingQuestion);
+    expect(entry.summary.needsInput).toBe(true);
+  });
+
   it("includes content only for a new key, a changed key or a hub request", () => {
     const entry = buildEntry(chat, true);
-    const keys = new Map([[row.id, entry.contentKey]]);
-    expect(needsContent(chat, new Map(), new Set())).toBe(true);
-    expect(needsContent(chat, keys, new Set())).toBe(false);
-    expect(needsContent(chat, keys, new Set(["chat"]))).toBe(true);
-    expect(needsContent({ ...chat, row: { ...row, updatedAt: now + 1 } }, keys, new Set())).toBe(true);
-    expect(needsContent({ ...chat, runtime: { phase: "idle", revision: 1 } }, keys, new Set())).toBe(true);
+    expect(needsContent(chat, undefined, new Set())).toBe(true);
+    expect(needsContent(chat, entry, new Set())).toBe(false);
+    expect(needsContent({ row }, entry, new Set(["chat"]))).toBe(true);
+    expect(needsContent({ ...chat, row: { ...row, updatedAt: now + 1 } }, entry, new Set())).toBe(true);
+    expect(needsContent({ ...chat, runtime: { phase: "idle", revision: 1 } }, entry, new Set())).toBe(true);
     expect(buildEntry(chat, false)).not.toHaveProperty("content");
   });
 });
@@ -90,7 +118,7 @@ describe("phone commands", () => {
     expect(h.runtime.dispatch(command).accepted).toBe(false);
     expect(h.port.respondApproval).toHaveBeenCalledExactlyOnceWith(9, "allow");
   });
-  it("routes decisions and replies by request id, regardless of the run id", () => {
+  it("maps decisions and replies to runtime request ids", () => {
     for (const decision of ["allow", "deny"] as const) {
       expect(phoneCommand({ type: "approve", ...ids, decision })).toEqual({
         type: "approve", requestId: 9, decision,

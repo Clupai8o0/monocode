@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HostEngine } from "./engine";
+import { NodeMirror } from "./node-mirror";
 import { createHostServer } from "./server";
 import { HostStore } from "./store";
 
@@ -81,6 +82,58 @@ function setup() {
 }
 
 describe("phone hub mirror", () => {
+  it("evicts the oldest content across publishes per node and globally, keeping summaries and revisions", () => {
+    const mirror = new NodeMirror(undefined, vi.fn(), () => { throw new Error("unexpected command"); });
+    const text = "é".repeat(3 * 1024 * 1024);
+    function fill(machine: string, count: number, time: number, include = count - 1) {
+      const sessions = Array.from({ length: count }, (_, i) => {
+        const id = String(i);
+        const row = { summary: { ...summary, id, updatedAt: time + i }, contentKey: "v1" };
+        if (i !== include) return row;
+        return { ...row, content: { ...content, session: {
+          ...content.session, id, blocks: [{ id, text, role: "user" }],
+        } } };
+      });
+      return mirror.publish({ ...publish, nodeId: machine, sessions });
+    }
+    try {
+      fill("a", 1, 0);
+      fill("a", 2, 0);
+      const old = mirror.revisionOf("node:a:0")!;
+      expect(fill("a", 3, 0)).toEqual({ need: ["0"] });
+      expect(mirror.revisionOf("node:a:0")).toBeGreaterThan(old);
+      expect(mirror.sync("node:a:0", old)).toMatchObject({ value: { session: { blocks: [] } } });
+      expect(mirror.summaries("node:a:p")).toHaveLength(3);
+      const missing = mirror.revisionOf("node:a:0");
+      // An immediately re-evicted snapshot must not wake a watcher again.
+      expect(fill("a", 3, 0, 0)).toEqual({ need: ["0"] });
+      expect(mirror.revisionOf("node:a:0")).toBe(missing);
+      const next = mirror.revisionOf("node:a:1")!;
+      for (const machine of ["b", "c", "d", "e"]) {
+        fill(machine, 1, 100);
+        fill(machine, 2, 100);
+      }
+      fill("f", 1, 200);
+      expect(mirror.revisionOf("node:a:1")).toBeGreaterThan(next);
+      expect(mirror.sync("node:a:1", next)).toMatchObject({ value: { session: { blocks: [] } } });
+      expect(fill("a", 3, 0)).toEqual({ need: ["0", "1"] });
+    } finally {
+      mirror.close();
+    }
+  });
+
+  it("accepts only unresolved approvals before the 60 latest blocks", async () => {
+    const { rpc } = setup();
+    const ask = { ...content.session.blocks[0], approval: { requestId: 42 } };
+    const tail = Array.from({ length: 60 }, (_, i) => ({ id: String(i), role: "assistant", text: "ok" }));
+    const withAsk = (first: unknown) => rpc("node.publish", { ...publish, sessions: [{
+      ...entry, content: { ...content, session: { ...content.session, blocks: [first, ...tail] } },
+    }] });
+    await expect(withAsk(ask)).resolves.toEqual({ need: [] });
+    expect((await rpc("sessions.sync", { sessionId })).value.session.blocks).toEqual([ask, ...tail]);
+    await expect(withAsk({ ...ask, approval: { requestId: 42, decided: "deny" } })).rejects.toThrow();
+  });
+
   it("wakes list and session watches, prefixes both IDs and uses hub revisions for snapshots", async () => {
     const { rpc, local, store, engine } = setup();
     const first = await rpc("sessions.watch", { known: {} });
@@ -188,15 +241,21 @@ describe("phone hub mirror", () => {
   });
 
   it("persists the last good set across restart and requires a fresh publish to go online", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 17, 9, 5));
     const { rpc, restart } = setup();
     await rpc("node.publish", publish);
+    const lastSeenAt = Date.now();
     const before = await rpc("sessions.sync", { sessionId });
     await restart();
     expect((await rpc("projects.list"))[1].machine.online).toBe(false);
     expect(await rpc("sessions.sync", { sessionId })).toEqual(before);
     await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/Mac is offline since \d\d:\d\d/);
+    await vi.advanceTimersByTimeAsync(60_000);
     await rpc("node.commands", { nodeId, timeoutMs: 0 });
-    expect((await rpc("projects.list"))[1].machine.online).toBe(false);
+    expect((await rpc("projects.list"))[1].machine).toMatchObject({ online: false, lastSeenAt });
+    await restart();
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow("Mac is offline since 09:05");
     const sessions = [{ summary, contentKey: entry.contentKey }];
     expect(await rpc("node.publish", { ...publish, sessions })).toEqual({ need: [] });
     expect((await rpc("projects.list"))[1].machine.online).toBe(true);
@@ -211,6 +270,7 @@ describe("phone hub mirror", () => {
       { projects: [{ ...project, cwd }] },
       { sessions: [{ ...entry, summary: { ...summary, cwd } }] },
       { sessions: [{ ...entry, content: { ...content, session: { ...content.session, cwd } } }] },
+      { sessions: [{ ...entry, content: { ...content, session: { ...content.session, worktreeCwd: cwd } } }] },
     ]) {
       await expect(rpc("node.publish", { ...publish, ...invalid })).rejects.toThrow(/client/i);
     }
@@ -228,7 +288,23 @@ describe("phone hub mirror", () => {
     expect(await rpc("sessions.list", { projectId })).toMatchObject([{ id: sessionId }]);
   });
 
-  it("routes a command once to the right waiting node and replays the receipt, including after a restart", async () => {
+  it("gives the newest waiting poll the command after sharing is toggled", async () => {
+    const { rpc } = setup();
+    await rpc("node.publish", publish);
+    const old = rpc("node.commands", { nodeId });
+    await setImmediate();
+    const current = rpc("node.commands", { nodeId });
+    await setImmediate();
+    const pending = rpc("commands.dispatch", approve);
+    await setImmediate();
+    const prior = await old;
+    await rpc("node.ack", ack);
+    await pending;
+    expect(prior).toEqual({ commands: [] });
+    expect(await current).toEqual({ commands: [{ ...approve, sessionId: summary.id }] });
+  });
+
+  it("redelivers an unacked command just once and replays the receipt, including after a restart", async () => {
     const { rpc, restart } = setup();
     await rpc("node.publish", publish);
     const waiting = rpc("node.commands", { nodeId });
@@ -236,10 +312,12 @@ describe("phone hub mirror", () => {
     const first = rpc("commands.dispatch", approve);
     const retry = rpc("commands.dispatch", approve);
     expect(await waiting).toEqual({ commands: [{ ...approve, sessionId: summary.id }] });
+    const redelivery = await rpc("node.commands", { nodeId, timeoutMs: 0 });
     expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
     await expect(rpc("node.ack", { ...ack, nodeId: "other" })).rejects.toThrow();
     expect(await rpc("node.ack", ack)).toEqual({ ok: true });
     const receipt = await first;
+    expect(redelivery).toEqual({ commands: [{ ...approve, sessionId: summary.id }] });
     expect(receipt).toMatchObject({ sessionId, commandId: approve.commandId, revision: expect.any(Number) });
     expect(await retry).toEqual(receipt);
     expect(await rpc("commands.dispatch", approve)).toEqual(receipt);

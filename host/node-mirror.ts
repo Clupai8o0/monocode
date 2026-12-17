@@ -12,12 +12,15 @@ import {
   type SessionSync,
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
+import { pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
 
 const ONLINE_MS = 45_000;
 const ACK_MS = 15_000;
 const RECEIPT_MS = 10 * 60_000;
 const NO_ANSWER = "The Mac didn't answer yet; it may still run it";
 const OPEN_ON_MAC = "Open it on the Mac";
+const NODE_CONTENT_BYTES = 16 * 1024 * 1024;
+const MIRROR_CONTENT_BYTES = 64 * 1024 * 1024;
 type Params = Record<string, unknown>;
 type Entry = { summary: HostSessionSummary; contentKey: string; content?: HostSession };
 type Row = Entry & { revision: number };
@@ -42,7 +45,8 @@ type SavedMirror = {
 };
 type Pending = {
   receipt: Receipt;
-  command?: HostCommand;
+  command: HostCommand;
+  deliveries: number;
   answer: Promise<CommandReceipt>;
   finish: (error?: string) => void;
 };
@@ -101,10 +105,12 @@ function checkEntry(entry: Entry, projects: Set<string>): void {
   if (summary.worktreeCwd !== undefined) checkPath(summary.worktreeCwd);
   if (content === undefined) return;
   if (content?.projectId !== summary.projectId || content.session?.id !== summary.id ||
-    !Array.isArray(content.session.blocks) || content.session.blocks.length > 60) {
-    throw new Error("Invalid session content or more than 60 blocks");
+    !Array.isArray(content.session.blocks) ||
+    !content.session.blocks.slice(0, -RECENT_BLOCKS).every(pendingApproval)) {
+    throw new Error("Invalid session content or too many history blocks");
   }
-  if (content.session.cwd !== undefined) checkPath(content.session.cwd);
+  checkPath(content.session.cwd);
+  if (content.session.worktreeCwd !== undefined) checkPath(content.session.worktreeCwd);
 }
 
 function offlineMessage(node: NodeState): string {
@@ -130,7 +136,8 @@ export class NodeMirror {
   private expiry = new Map<string, ReturnType<typeof setTimeout> | null>();
   private receipts = new Map<string, Receipt>();
   private pending = new Map<string, Pending>();
-  private polls = new Map<string, Set<Poll>>();
+  private polls = new Map<string, Poll>();
+  private contentSizes = new WeakMap<HostSession, number>();
   private closed = false;
 
   constructor(
@@ -159,6 +166,7 @@ export class NodeMirror {
       this.pruneReceipts();
       this.revision = saved.revision;
       this.nodes = nodes;
+      this.trimContent();
       // No live deadlines or queued commands survive a restart. A node must
       // publish again before a poll can keep its projects online.
     } catch (error) {
@@ -170,6 +178,53 @@ export class NodeMirror {
     for (const [id, receipt] of this.receipts) {
       if (receipt.expires <= Date.now() && !this.pending.has(id)) this.receipts.delete(id);
     }
+  }
+
+  // Content is immutable between publishes. Measure new snapshots only, then
+  // evict by session activity, first within each node and then across nodes.
+  private trimContent(publishing?: NodeState) {
+    type Snapshot = { node: NodeState; row: Row; size: number };
+    const retained: Snapshot[] = [];
+    const evicted: Snapshot[] = [];
+    const oldest = (a: Snapshot, b: Snapshot) => a.row.summary.updatedAt - b.row.summary.updatedAt;
+    let total = 0;
+    for (const node of this.nodes.values()) {
+      const local: Snapshot[] = [];
+      let bytes = 0;
+      for (const row of node.sessions.values()) {
+        if (!row.content) continue;
+        let size = this.contentSizes.get(row.content);
+        if (size === undefined) {
+          size = Buffer.byteLength(JSON.stringify(row.content));
+          this.contentSizes.set(row.content, size);
+        }
+        bytes += size;
+        local.push({ node, row, size });
+      }
+      if (bytes > NODE_CONTENT_BYTES) local.sort(oldest);
+      for (const item of local) {
+        if (bytes > NODE_CONTENT_BYTES) {
+          bytes -= item.size;
+          evicted.push(item);
+        } else {
+          retained.push(item);
+        }
+      }
+      total += bytes;
+    }
+    if (total > MIRROR_CONTENT_BYTES) {
+      for (const item of retained.sort(oldest)) {
+        if (total <= MIRROR_CONTENT_BYTES) break;
+        total -= item.size;
+        evicted.push(item);
+      }
+    }
+    for (const { node, row } of evicted) {
+      // The publishing node gets its final revisions after trimming.
+      const revision = node === publishing ? row.revision : ++this.revision;
+      node.sessions.set(row.summary.id, { ...row, content: undefined, revision });
+    }
+    return evicted;
   }
 
   private save(): void {
@@ -216,8 +271,6 @@ export class NodeMirror {
     }
     const previous = this.nodes.get(nodeId);
     const sessions = new Map<string, Row>();
-    const need: string[] = [];
-    let revision = this.revision;
     for (const entry of params.sessions as Entry[]) {
       checkEntry(entry, ids);
       const { summary, contentKey } = entry;
@@ -226,20 +279,17 @@ export class NodeMirror {
       const old = previous?.sessions.get(id);
       const matches = old?.contentKey === contentKey && old.summary.projectId === summary.projectId;
       const content = entry.content ?? (matches ? old.content : undefined);
-      if (!content) need.push(id);
-      const same = matches && isDeepStrictEqual(old.summary, summary) && isDeepStrictEqual(old.content, content);
-      sessions.set(id, same ? old : { summary, contentKey, content, revision: ++revision });
+      sessions.set(id, { summary, contentKey, content, revision: 0 });
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
-      !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size ||
-      revision !== this.revision;
+      !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
     const node = { nodeId, name, projects, sessions, lastSeenAt: Date.now() };
     // Only commands that haven't left the hub can be withdrawn. A cancel or
     // decision for an older run must never reach a replacement turn.
     const withdrawn: Pending[] = [];
     for (const pending of this.pending.values()) {
       const { command, receipt } = pending;
-      if (receipt.nodeId !== nodeId || !command || !("sessionId" in command)) continue;
+      if (receipt.nodeId !== nodeId || pending.deliveries || !("sessionId" in command)) continue;
       const error = staleTarget(command, sessions.get(command.sessionId));
       if (error) {
         receipt.error = error;
@@ -248,10 +298,19 @@ export class NodeMirror {
     }
     const oldRevision = this.revision;
     this.nodes.set(nodeId, node);
-    this.revision = revision;
+    let evicted: { node: NodeState; row: Row }[] = [];
     try {
+      evicted = this.trimContent(node);
+      for (const [id, row] of sessions) {
+        const old = previous?.sessions.get(id);
+        const same = old?.contentKey === row.contentKey && isDeepStrictEqual(old.summary, row.summary) &&
+          isDeepStrictEqual(old.content, row.content);
+        if (same) sessions.set(id, old);
+        else row.revision = ++this.revision;
+      }
       this.save();
     } catch (error) {
+      for (const { node, row } of evicted) node.sessions.set(row.summary.id, row);
       for (const pending of withdrawn) pending.receipt.error = NO_ANSWER;
       this.revision = oldRevision;
       if (previous) this.nodes.set(nodeId, previous);
@@ -260,7 +319,8 @@ export class NodeMirror {
     }
     for (const pending of withdrawn) pending.finish(pending.receipt.error);
     this.scheduleExpiry(node);
-    if (changed) this.changed();
+    if (changed || this.revision !== oldRevision) this.changed();
+    const need = [...sessions.values()].filter(row => !row.content).map(row => row.summary.id);
     return { need };
   }
 
@@ -315,14 +375,14 @@ export class NodeMirror {
     } };
   }
 
-  // Pending commands are kept in dispatch order. Clearing command on delivery
-  // leaves the promise for retries, but a second poll cannot run it again.
+  // A poll can finish after its publisher stopped. Allow one more delivery
+  // while the receipt is outstanding. The Mac deduplicates by command id.
   private takeCommands(nodeId: string): HostCommand[] {
     const commands: HostCommand[] = [];
     for (const pending of this.pending.values()) {
-      if (pending.receipt.nodeId === nodeId && pending.command) {
+      if (pending.receipt.nodeId === nodeId && pending.deliveries < 2) {
         commands.push(pending.command);
-        pending.command = undefined;
+        pending.deliveries++;
       }
     }
     return commands;
@@ -339,7 +399,8 @@ export class NodeMirror {
     const timeout = params.timeoutMs ?? SESSION_WATCH_MAX_MS;
     if (typeof timeout !== "number" || !Number.isFinite(timeout)) throw new Error("Invalid command timeout");
     const node = this.nodes.get(nodeId);
-    if (node) {
+    // Until the first publish this boot, keep the persisted offline time.
+    if (node && this.expiry.has(nodeId)) {
       const online = this.online(node);
       const lastSeenAt = node.lastSeenAt;
       node.lastSeenAt = Date.now();
@@ -349,18 +410,17 @@ export class NodeMirror {
         node.lastSeenAt = lastSeenAt;
         throw error;
       }
-      if (this.expiry.has(nodeId)) this.scheduleExpiry(node);
+      this.scheduleExpiry(node);
       if (online !== this.online(node)) this.changed();
     }
+    this.polls.get(nodeId)?.deliver([]);
     const commands = this.takeCommands(nodeId);
     if (commands.length || timeout <= 0) return { commands };
     return new Promise((resolve, reject) => {
-      const polls = this.polls.get(nodeId) ?? new Set<Poll>();
       const cleanup = () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", abort);
-        polls.delete(poll);
-        if (!polls.size) this.polls.delete(nodeId);
+        if (this.polls.get(nodeId) === poll) this.polls.delete(nodeId);
       };
       const abort = () => {
         cleanup();
@@ -378,8 +438,7 @@ export class NodeMirror {
         },
       };
       const timer = setTimeout(() => poll.deliver([]), Math.min(timeout, SESSION_WATCH_MAX_MS));
-      polls.add(poll);
-      this.polls.set(nodeId, polls);
+      this.polls.set(nodeId, poll);
       signal.addEventListener("abort", abort, { once: true });
     });
   }
@@ -433,16 +492,10 @@ export class NodeMirror {
         else resolve(receipt.result);
       };
     });
-    this.pending.set(commandId, { receipt, command, answer, finish });
-    for (const poll of this.polls.get(nodeId) ?? []) {
-      // A credential may have been revoked while the request was waiting.
-      if (!poll.authenticated()) {
-        poll.deliver([]);
-        continue;
-      }
-      poll.deliver(this.takeCommands(nodeId));
-      break;
-    }
+    this.pending.set(commandId, { receipt, command, deliveries: 0, answer, finish });
+    // A credential may have been revoked while the request was waiting.
+    const poll = this.polls.get(nodeId);
+    if (poll) poll.deliver(poll.authenticated() ? this.takeCommands(nodeId) : []);
     return answer;
   }
 
@@ -460,7 +513,7 @@ export class NodeMirror {
     if (!record || record.nodeId !== nodeId) throw new Error("Unknown node command");
     const pending = this.pending.get(commandId);
     if (pending) {
-      if (pending.command) throw new Error("Command has not been delivered");
+      if (!pending.deliveries) throw new Error("Command has not been delivered");
       const previous = { ...record };
       record.error = receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC);
       record.expires = Date.now() + RECEIPT_MS;
@@ -482,9 +535,7 @@ export class NodeMirror {
       if (timer) clearTimeout(timer);
     }
     this.expiry.clear();
-    for (const polls of this.polls.values()) {
-      for (const poll of polls) poll.stop();
-    }
+    for (const poll of this.polls.values()) poll.stop();
     for (const pending of this.pending.values()) pending.finish(NO_ANSWER);
   }
 }

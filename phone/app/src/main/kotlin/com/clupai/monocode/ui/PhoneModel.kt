@@ -1,5 +1,6 @@
 package com.clupai.monocode.ui
 
+import com.clupai.monocode.PairingConfirmation
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostProject
@@ -33,6 +34,7 @@ interface PhoneModel
 {
     val screen: StateFlow<Screen>
     val pairing: StateFlow<Pairing?>
+    val pairingConfirmation: StateFlow<PairingConfirmation?>
     val host: StateFlow<HostDescriptor?>
     /** The link for what is on screen now. */
     val link: StateFlow<Link>

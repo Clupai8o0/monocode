@@ -2,13 +2,14 @@ package com.clupai.monocode.core
 
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 
 /**
  * Last-known host data as JSON files under [dir], so screens draw before the network answers.
- * Files: `projects.json`, `catalog-<projectId>.json`, `last-pick.json`, `sessions-<projectId>.json`, `session-<sessionId>.json` (ids are sanitised to
- * `[A-Za-z0-9_-]`). Writes go to a temp file then rename, so a crash never leaves half a file.
+ * Project and session files use the SHA-256 of the full id. The dot in the new key
+ * keeps old, ambiguously sanitised ids out of this namespace. Writes use atomic rename.
  * Reads return null on a missing or unreadable file (and delete an unreadable one). Thread-safe.
  * [clear] removes everything (used on unpair).
  */
@@ -29,38 +30,38 @@ class DiskCache(private val dir: File)
     @Synchronized
     fun sessions(projectId: String): List<SessionSummary>?
     {
-        return read("sessions-${sanitize(projectId)}.json")
+        return read("sessions-${cacheKey(projectId)}.json")
     }
 
     @Synchronized
     fun putSessions(projectId: String, value: List<SessionSummary>): Unit
     {
-        write("sessions-${sanitize(projectId)}.json", HostJson.encodeToString(value))
+        write("sessions-${cacheKey(projectId)}.json", HostJson.encodeToString(value))
     }
 
     @Synchronized
     fun session(sessionId: String): HostSession?
     {
-        return read("session-${sanitize(sessionId)}.json")
+        return read("session-${cacheKey(sessionId)}.json")
     }
 
     @Synchronized
     fun putSession(value: HostSession): Unit
     {
-        write("session-${sanitize(value.meta.id)}.json", HostJson.encodeToString(value))
+        write("session-${cacheKey(value.meta.id)}.json", HostJson.encodeToString(value))
     }
 
     /** The project's last `models.list` answer, shown while a fresh one loads. Models depend on the project folder. */
     @Synchronized
     fun catalog(projectId: String): ModelCatalog?
     {
-        return read("catalog-${sanitize(projectId)}.json")
+        return read("catalog-${cacheKey(projectId)}.json")
     }
 
     @Synchronized
     fun putCatalog(projectId: String, value: ModelCatalog): Unit
     {
-        write("catalog-${sanitize(projectId)}.json", HostJson.encodeToString(value))
+        write("catalog-${cacheKey(projectId)}.json", HostJson.encodeToString(value))
     }
 
     /** The last pick a session was started with, so the sheet opens on it. */
@@ -81,9 +82,9 @@ class DiskCache(private val dir: File)
         dir.listFiles()?.forEach { it.deleteRecursively() }
     }
 
-    private fun sanitize(id: String): String
+    private fun cacheKey(id: String): String
     {
-        return id.filter { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' }
+        return "v2." + MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)).toHexString()
     }
 
     private inline fun <reified T> read(name: String): T?

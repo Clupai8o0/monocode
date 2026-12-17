@@ -87,6 +87,8 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var projectsJob: Job? = null
     private var projectActivity = ProjectActivity()
     private var pairJob: Job? = null
+    private val links = PairingLinks(::pair)
+    override val pairingConfirmation: StateFlow<PairingConfirmation?> = links.confirmation
     private var catalogJob: Job? = null
     private var startJob: Job? = null
     /**
@@ -174,11 +176,14 @@ class RealPhoneModel(context: Context) : PhoneModel
             notice.value = "That pairing link is missing the address or token."
             return
         }
-        pair(url, token, name ?: "Phone")
+        if (!links.receive(pairing.value, Pairing(url, token, name ?: "Phone"))) {
+            notice.value = "That pairing link has an invalid host address."
+        }
     }
 
     override fun pair(baseUrl: String, token: String, name: String)
     {
+        links.confirmation.value = null
         val url = baseUrl.trim().trimEnd('/')
         val candidate = Pairing(url, token.trim(), name.trim().ifEmpty { "Phone" })
         if (!Pairing.TOKEN.matches(candidate.token)) {
@@ -262,6 +267,7 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     override fun unpair()
     {
+        links.confirmation.value = null
         pairJob?.cancel()
         val attempt = ++pairAttempt
         pairingBusy.value = true
@@ -711,24 +717,23 @@ class RealPhoneModel(context: Context) : PhoneModel
                     saveQuietly(store) { it.putProjects(rows) }
                 }
             }
-            try {
-                if (onProjects) {
-                    val watchEmpty = host.value?.capabilities?.contains("sessions.watch") == true
-                    activity.watch(current, watchEmpty, ::publish)
-                } else {
+            if (onProjects) {
+                val watchEmpty = host.value?.capabilities?.contains("sessions.watch") == true
+                watchProjects(failed = { error ->
+                    if (isActive && client === current) {
+                        link.value = when (error) {
+                            is HostError.Unauthorized -> Link.Unauthorized
+                            else -> Link.Offline(error.message ?: "Can't reach the host")
+                        }
+                    }
+                }) { onHealthy ->
+                    activity.watch(current, watchEmpty, onHealthy, ::publish)
+                }
+            } else {
+                try {
                     publish(activity.sorted(current.projects()))
-                }
-            } catch (error: HostError) {
-                if (!isActive || client !== current) {
-                    return@launch
-                }
-                if (!onProjects) {
+                } catch (error: HostError) {
                     System.err.println("Could not refresh project machines: ${error.message}")
-                    return@launch
-                }
-                link.value = when (error) {
-                    is HostError.Unauthorized -> Link.Unauthorized
-                    else -> Link.Offline(error.message ?: "Can't reach the host")
                 }
             }
         }
