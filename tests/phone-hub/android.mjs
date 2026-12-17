@@ -46,5 +46,6 @@ const link = `monocode://pair?url=${encodeURIComponent(`http://127.0.0.1:${port}
 run("adb", ["shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", `'${link}'`, app]);
 const maestro = existsSync(join(homedir(), ".local/bin/maestro")) ? join(homedir(), ".local/bin/maestro") : "maestro";
 const started = Date.now();
-run(maestro, ["test", "--test-output-dir", join(resolve(out), "maestro"), flow], 240_000);
+const hubProject = process.env.PHONE_HUB_PROJECT || "hub-project";
+run(maestro, ["test", "-e", `HUB_PROJECT=${hubProject}`, "--test-output-dir", join(resolve(out), "maestro"), flow], 240_000);
 console.log(`approved on the phone in ${Date.now() - started} ms`);

@@ -5,7 +5,7 @@ appId: com.clupai.monocode
 - launchApp
 # One list: the hub's own project and the Mac's project, labelled by machine.
 - extendedWaitUntil:
-    visible: "hub-project"
+    visible: "${HUB_PROJECT}"
     timeout: 15000
 - extendedWaitUntil:
     visible: "Mac.*"
