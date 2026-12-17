@@ -1,0 +1,20 @@
+{
+  "kind": "snapshot",
+  "value": {
+    "projectId": "node:mac:p",
+    "revision": 9,
+    "runId": "run-2",
+    "status": "running",
+    "updatedAt": 123,
+    "session": {
+      "id": "node:mac:s",
+      "title": "Check 🧪",
+      "blocks": [
+        { "id": "a", "role": "tool", "approval": { "requestId": 1, "decided": "allow" } },
+        { "id": "b", "role": "approval", "approval": { "requestId": 2 } },
+        { "id": "c", "role": "tool", "approval": { "requestId": 3, "decided": "cancelled" } },
+        { "id": "d", "role": "tool", "approval": { "requestId": 0 } }
+      ]
+    }
+  }
+}
