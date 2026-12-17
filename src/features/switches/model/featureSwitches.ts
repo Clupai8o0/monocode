@@ -18,6 +18,7 @@ export type FeatureId =
   | "integration.azureDevops"
   | "reminders"
   | "automations"
+  | "learn"
   | "inbox"
   | "notes";
 
@@ -115,6 +116,14 @@ export const FEATURES: readonly FeatureDef[] = [
     id: "automations",
     label: "Automations",
     description: "Scheduled and inbox-triggered agent automations.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: true,
+  },
+  {
+    id: "learn",
+    label: "Learn & Play",
+    description: "Study packs, card reviews and Pattern Rush.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
