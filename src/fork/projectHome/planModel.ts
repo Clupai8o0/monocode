@@ -268,9 +268,11 @@ export function splitChecks(text: string): PlanCheck[] {
     .filter(Boolean)
     .map((part) => {
       const met = MET.test(part);
-      const text = part.replace(MET, "").replace(UNMET, "").replace(/[.;,]$/, "");
+      const text = part.replace(MET, "").replace(UNMET, "").replace(/[.;,]$/, "").trim();
       return { text: text.charAt(0).toUpperCase() + text.slice(1), met };
-    });
+    })
+    // A bare mark ("✓ Build passes, [ ]") is not a check of its own.
+    .filter((check) => check.text.length > 0);
 }
 
 /**

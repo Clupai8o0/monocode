@@ -492,6 +492,10 @@ describe("done-when boxes", () => {
     ]);
   });
 
+  it("a bare mark is not a check", () => {
+    expect(splitChecks("✓ Build passes, [ ]")).toEqual([{ text: "Build passes", met: true }]);
+  });
+
   it("a mark right after a semicolon starts a check", () => {
     expect(splitChecks("✓ Build passes;[ ] Tests pass").map((c) => c.met)).toEqual([true, false]);
   });
