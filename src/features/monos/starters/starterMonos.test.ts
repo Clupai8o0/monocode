@@ -6,8 +6,10 @@ import {
   listMonos,
   MONO_COLORS,
   removeMono,
+  ROSTER_KEY,
   updateMono,
 } from "../model/mono";
+import { mapLocalStorage } from "../../moveIn/model/mapLocalStorage";
 import { AUDITOR_MONO, AUDITOR_SOUL } from "./auditorMono";
 import { DOJO_FOLDER, DOJO_MONO, DOJO_SOUL } from "./dojoMono";
 import { GRAFT_MONO, GRAFT_SOUL } from "./graftMono";
@@ -39,6 +41,54 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("starter Monos", () => {
+  async function moveIn(old: Record<string, string>) {
+    const current: Record<string, string> = {};
+    for (const key of [ROSTER_KEY, ...STARTER_MONOS.flatMap((s) => [s.key, s.legacyKey!])]) {
+      const value = localStorage.getItem(key);
+      if (value !== null) current[key] = value;
+    }
+    const { writes } = mapLocalStorage(old, current);
+    for (const [key, value] of Object.entries(writes)) localStorage.setItem(key, value);
+    await seedStarterMonos();
+  }
+
+  it("replaces only untouched seeds on move-in and remembers old deletions", async () => {
+    await seedStarterMonos();
+    const old = {
+      [KICKOFF_MONO.legacyKey!]: '{"id":"old-kickoff"}',
+      [MONO_MAKER.legacyKey!]: '{"id":"old-maker"}',
+      [SWEEP_MONO.legacyKey!]: '{"id":"deleted"}',
+      [ROSTER_KEY]: JSON.stringify([
+        { id: "old-kickoff", name: "Kickoff", sessionId: "chat" },
+        { id: "old-maker", name: "Mono Maker" },
+      ]),
+    };
+    await moveIn(old);
+    await moveIn(old);
+    expect(listMonos().map((m) => m.name)).toEqual([
+      "Kickoff", "Mono Maker", "Dojo", "Graft", "Auditor",
+    ]);
+    expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
+    expect(starterMonoId(MONO_MAKER)).toBe("old-maker");
+    expect(starterMonoId(SWEEP_MONO)).toBeUndefined();
+  });
+
+  it("keeps edited and chatted-with starters when moving in", async () => {
+    await seedStarterMonos();
+    const kickoff = starterMonoId(KICKOFF_MONO)!;
+    const maker = starterMonoId(MONO_MAKER)!;
+    updateMono(kickoff, (mono) => ({ ...mono, sessionId: "mine" }));
+    updateMono(maker, (mono) => ({ ...mono, color: "#abcdef" }));
+    await moveIn({
+      [KICKOFF_MONO.legacyKey!]: '{"id":"old-kickoff"}',
+      [MONO_MAKER.legacyKey!]: '{"id":"deleted"}',
+      [ROSTER_KEY]: '[{"id":"old-kickoff","name":"Kickoff"}]',
+    });
+    expect(findMono(kickoff)?.sessionId).toBe("mine");
+    expect(findMono(maker)?.color).toBe("#abcdef");
+    expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
+  });
+
   it("seeds all six once in rail order, with their new keys, looks, souls and no projects", async () => {
     expect(DEFAULT_PROJECTS_PARENT).toBe("~/Documents/projects");
     expect(DOJO_FOLDER).toBe("~/Documents/projects/dojo");

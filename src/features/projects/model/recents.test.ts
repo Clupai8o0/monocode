@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   archiveProject,
+  collectRailProjects,
   forgetProject,
   loadArchivedProjects,
   loadPinnedProjects,
   loadProjectRailOrder,
   loadRecents,
   looksLikeProject,
+  placeNewRailProjects,
   projectRailItems,
   projectRailSections,
   rememberProject,
@@ -119,12 +121,49 @@ describe("projectRailSections", () => {
 });
 
 describe("projectRailItems", () => {
+  it("retains unseen order slots but uses the visible path spelling for dragging", () => {
+    mockLocalStorage();
+    saveProjectRailOrder(["C:/Work/Old", "C:/Work/Here"]);
+    expect(placeNewRailProjects(["c:/work/here", "C:/Work/New"])).toEqual([
+      "C:/Work/Old", "c:/work/here", "C:/Work/New",
+    ]);
+  });
+
   it("ignores home as a current folder", () => {
     expect(
       projectRailItems([{ path: "/tmp/app", openedAt: 1 }], "/Users/me").map(
         (item) => item.path,
       ),
     ).toEqual(["/tmp/app"]);
+  });
+});
+
+describe("pinned projects", () => {
+  beforeEach(mockLocalStorage);
+  afterEach(mockLocalStorage);
+
+  it("keeps pins past twenty recents without keeping other old projects", () => {
+    rememberProject("C:/Code/Pinned");
+    rememberProject("/tmp/old");
+    savePinnedProjects(["c:/code/pinned"]);
+    saveProjectRailOrder(["C:/Code/Pinned", "/tmp/old"]);
+    for (let i = 0; i < 25; i++) rememberProject(`/tmp/p${i}`);
+
+    const recents = loadRecents();
+    expect(recents.map((p) => p.path)).toContain("C:/Code/Pinned");
+    expect(recents).toHaveLength(21);
+    expect(projectRailItems(recents, "~")[0].path).toBe("C:/Code/Pinned");
+    expect(loadPinnedProjects()).toEqual(["c:/code/pinned"]);
+    expect(loadProjectRailOrder()).toEqual(["C:/Code/Pinned"]);
+  });
+
+  it("shows an imported pin even when it is missing from recents", () => {
+    savePinnedProjects(["/tmp/old"]);
+    expect(collectRailProjects([], "~").has("/tmp/old")).toBe(true);
+    expect(projectRailItems([], "~").map((p) => p.path)).toEqual(["/tmp/old"]);
+    expect(projectRailSections([], "~", [], ["/tmp/other"]).pinned).toEqual([
+      { path: "/tmp/other", openedAt: 0 },
+    ]);
   });
 });
 

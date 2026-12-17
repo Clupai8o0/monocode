@@ -168,10 +168,9 @@ import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
 import { normalizeHex } from "../../shared/lib/colorUtils";
 import {
   collectRailProjects,
-  loadProjectRailOrder,
+  placeNewRailProjects,
   looksLikeProject,
   projectRailItems,
-  saveProjectRailOrder,
   isRemoteProjectPath,
   sameProjectPath,
   type RecentProject,
@@ -2248,11 +2247,7 @@ function SidebarComponent({
   // layout to save its order, so the spaces pin down whatever they show.
   useEffect(() => {
     if (!inset || !spaceProjects.length) return;
-    const stored = loadProjectRailOrder();
-    const unplaced = spaceProjects.some(
-      (path) => !stored.some((saved) => sameProjectPath(saved, path)),
-    );
-    if (unplaced) saveProjectRailOrder(spaceProjects);
+    placeNewRailProjects(spaceProjects);
   }, [inset, spaceProjects]);
   const slideRefs = useRef<(HTMLElement | null)[]>([]);
   const previousSpace = useRef(cwd);

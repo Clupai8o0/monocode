@@ -2243,8 +2243,10 @@ function Workspace({
   useEffect(() => {
     if (resumed?.sessions.length) bindResumedSessions(resumed.sessions);
     const stopBridge = startHarnessBridge();
+    let reaping = false;
     const reap = () => {
-      if (isAppQuitting()) return;
+      if (reaping || isAppQuitting()) return;
+      reaping = true;
       void persistQuitState(
         sessionsRef.current,
         tabsRef.current,
@@ -5048,15 +5050,15 @@ function Workspace({
     );
     if (!tab) return false;
     loadedSessionCache.current.delete(sessionId);
-    setActiveTabId(tab.id);
-    setTabs((prev) =>
-      prev.map((entry) =>
-        entry.id === tab.id ? { ...entry, focusedId: sessionId } : entry,
-      ),
-    );
-    setComposerFocused(true);
+    setSearchViewOpen(false);
+    setSettingsOpen(false);
+    setInboxViewOpen(false);
+    setNotesViewOpen(false);
+    setAutomationsViewOpen(false);
+    setProjectTerminalFocused(false);
+    activateTab(tab.id, sessionId);
     return true;
-  }, []);
+  }, [activateTab]);
 
   const replaceBlankPaneWithSession = useCallback((session: Session) => {
     const tab =

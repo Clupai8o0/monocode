@@ -5,7 +5,6 @@ import {
   forgetHarnessSession,
   isLiveHarness,
 } from "../../integrations/harness/core/registry";
-import { killAllChildren } from "../../integrations/harness/core/child";
 import {
   hasInFlightSessions,
   inFlightRefs,
@@ -23,7 +22,7 @@ import {
   type DockSide,
   type ProjectTerminalDock,
 } from "../../features/projects/model/projectTerminal";
-import { sessionWorkCwd, type Session } from "../../features/sessions/model/session";
+import { canReplaceSessionTitle, sessionWorkCwd, type Session } from "../../features/sessions/model/session";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import {
   getSession,
@@ -303,6 +302,23 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   let workspace = snapshot
     ? hydrateWorkspaceSnapshot(snapshot, loaded, interrupted)
     : null;
+  // The move-in dialog can autosave the first launch's empty home tab.
+  // Let the imported recents supply both the initial tab and its history.
+  if (
+    workspace?.projectCwd === "~" && lastProjectPath() &&
+    !refs.length && !loaded.size && !workspace.projectTerminals?.length &&
+    workspace.tabs.length === 1 && workspace.sessions.length === 1
+  ) {
+    const [tab] = workspace.tabs;
+    const [session] = workspace.sessions;
+    if (
+      tab.layout.type === "leaf" && tab.layout.id === session.id &&
+      !tab.editorPanes.length && !tab.terminalPanes.length &&
+      !session.providerSessionId && !session.providerAccountId &&
+      !session.worktreeCwd && !session.worktreeRemoved && !session.branch &&
+      canReplaceSessionTitle(session.title, session.harness, "")
+    ) workspace = null;
+  }
   if (!workspace && refs.length > 0) {
     const sessions: Session[] = [];
     for (const ref of refs) {
@@ -484,7 +500,7 @@ async function confirmAndCloseWindow(
         projectTerminals,
         lastDockSide,
       );
-      await reapWindowRuntime(sessions, tabs, projectTerminals, false);
+      await reapWindowRuntime(sessions, tabs, projectTerminals);
       await closeCurrentWindow();
     } catch {
       quitting = false;
@@ -494,11 +510,11 @@ async function confirmAndCloseWindow(
   }
 }
 
+/** App-wide children belong to the native quit handler, never a window unload. */
 export async function reapWindowRuntime(
   sessions: Session[],
   tabs: WorkspaceTab[],
   projectTerminals: ProjectTerminalDock[] = [],
-  includeAllChildren = true,
 ): Promise<void> {
   await Promise.all(
     sessions.map((session) =>
@@ -514,9 +530,6 @@ export async function reapWindowRuntime(
       (id) => killPty(id),
     ),
   );
-  // Catalog probes, title generators, and usage scrapers are not session
-  // children. Drop them so an unused Pi/Codex probe cannot outlive the window.
-  if (includeAllChildren) await killAllChildren().catch(() => undefined);
 }
 
 function terminalFileIds(tabs: WorkspaceTab[]): string[] {

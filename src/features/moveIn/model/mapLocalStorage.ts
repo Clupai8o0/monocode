@@ -6,6 +6,7 @@ import {
   PROJECT_AGENT_PROFILES_KEY,
   ROSTER_KEY,
 } from "../../monos/model/mono";
+import { STARTER_MONOS } from "../../monos/starters/allStarterMonos";
 import { isRebuildStorageKey } from "./rebuildKeys";
 
 export type MoveInSkip = { item: string; reason: string };
@@ -256,6 +257,47 @@ function mergeMonoRoster(oldRaw: string, curRaw: string | undefined): string {
     return curRaw ?? oldRaw;
   }
   return mergeArrayById(oldParsed, curParsed);
+}
+
+// Launch seeds the roster before move-in. A legacy marker without a roster
+// entry means the user deleted that starter, so retire its fresh copy too.
+function reconcileStarterMonos(
+  old: Record<string, string>,
+  current: Record<string, string>,
+  writes: Record<string, string>,
+): void {
+  const roster = tryParse(writes[ROSTER_KEY] ?? current[ROSTER_KEY] ?? "[]");
+  const source = tryParse(old[ROSTER_KEY] ?? "[]");
+  if (!Array.isArray(roster) || !roster.length || !Array.isArray(source)) return;
+  const backgrounds = tryParse(current["monocode:project-chat-backgrounds"] ?? "{}");
+  const past = tryParse(
+    current["monocode:mono-past-chats"] ?? current["monocode.fork.monoPastConversations"] ?? "{}",
+  );
+  const before = roster.length;
+  for (const spec of STARTER_MONOS) {
+    if (!spec.legacyKey || !old[spec.legacyKey]) continue;
+    const marker = tryParse(current[spec.legacyKey] ?? old[spec.legacyKey]);
+    const seed = tryParse(current[spec.key] ?? "");
+    if (!isRecord(marker) || typeof marker.id !== "string" || !marker.id) continue;
+    if (!isRecord(seed) || typeof seed.id !== "string" || seed.id === marker.id) continue;
+    const id = seed.id;
+    if (source.some((m) => m?.id === id)) continue;
+    if (isRecord(backgrounds) && `mono:${id}` in backgrounds) continue;
+    if (isRecord(past) && id in past) continue;
+    const index = roster.findIndex((m) => m?.id === id);
+    const mono = roster[index];
+    // Only the six fields written by ensureStarterMono. A session, settings,
+    // or instructions already moved to SOUL.md all mean it is no longer fresh.
+    if (
+      !mono || Object.keys(mono).length !== 6 ||
+      mono.name !== spec.name || mono.mascot !== spec.mascot ||
+      mono.color !== spec.color || mono.instructions !== spec.soul ||
+      !Array.isArray(mono.projects) || mono.projects.length !== 0
+    ) continue;
+    roster.splice(index, 1);
+    writes[spec.key] = JSON.stringify({ id: marker.id });
+  }
+  if (roster.length !== before) writes[ROSTER_KEY] = JSON.stringify(roster);
 }
 
 // A project had one Mono. Keep its ID stable across preview, import and retries,
@@ -649,5 +691,6 @@ export function mapLocalStorage(
     counts.skipped += 1;
   }
 
+  reconcileStarterMonos(old, current, writes);
   return { writes, parked, skipped, counts };
 }

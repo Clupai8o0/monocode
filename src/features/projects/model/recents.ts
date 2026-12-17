@@ -67,11 +67,19 @@ export function rememberProject(path: string): RecentProject[] {
   if (normalized === "~") return loadRecents();
   dropArchived(normalized);
   const prev = loadRecents().filter((p) => !sameProjectPath(p.path, normalized));
-  const next = [{ path: normalized, openedAt: Date.now() }, ...prev].slice(
-    0,
-    MAX,
+  const pinned = new Set(loadPinnedProjects().map(pathKey));
+  const recent = [{ path: normalized, openedAt: Date.now() }, ...prev];
+  const next = recent.filter(
+    (item, index) => index < MAX || pinned.has(pathKey(item.path)),
   );
   save(next);
+  if (next.length < recent.length) {
+    const evicted = new Set(recent.slice(MAX).map((item) => pathKey(item.path)));
+    for (const item of next) evicted.delete(pathKey(item.path));
+    saveProjectRailOrder(
+      loadProjectRailOrder().filter((path) => !evicted.has(pathKey(path))),
+    );
+  }
   return next;
 }
 
@@ -273,6 +281,22 @@ export function saveProjectRailOrder(order: string[]) {
   savePathList(RAIL_ORDER_KEY, order.map(normalize));
 }
 
+/** A mounted rail can still have pre-import recents. Only place new paths here.
+ * Archive and Delete remove their own order entries and pins. */
+export function placeNewRailProjects(paths: string[]): string[] {
+  const stored = loadProjectRailOrder();
+  const visible = new Map(paths.map((path) => [pathKey(path), path]));
+  const next = stored.map((path) => {
+    const key = pathKey(path);
+    const current = visible.get(key);
+    visible.delete(key);
+    return current ?? path;
+  });
+  next.push(...visible.values());
+  if (next.join("\0") !== stored.join("\0")) saveProjectRailOrder(next);
+  return next;
+}
+
 export function loadPinnedProjects(): string[] {
   return readPathList(RAIL_PINNED_KEY);
 }
@@ -314,6 +338,7 @@ export function knownProjectPaths(): string[] {
 export function collectRailProjects(
   recents: RecentProject[],
   currentCwd: string,
+  pinnedPaths: string[] = loadPinnedProjects(),
 ): Map<string, RecentProject> {
   const map = new Map<string, RecentProject>();
   for (const item of recents) {
@@ -326,6 +351,13 @@ export function collectRailProjects(
     const key = pathKey(path);
     if (!map.has(key)) {
       map.set(key, { path, openedAt: Date.now() });
+    }
+  }
+  // Older profiles may already have trimmed a pin out of recents.
+  for (const path of pinnedPaths) {
+    const key = pathKey(path);
+    if (!map.has(key) && looksLikeProject(path)) {
+      map.set(key, { path: normalize(path), openedAt: 0 });
     }
   }
   return map;
@@ -358,7 +390,7 @@ export function projectRailSections(
   order: string[],
   pinnedPaths: string[],
 ): ProjectRailSections {
-  const projects = collectRailProjects(recents, currentCwd);
+  const projects = collectRailProjects(recents, currentCwd, pinnedPaths);
   const syncedOrder = syncProjectRailOrder(order, projects);
   const pinnedSet = new Set(pinnedPaths.map(pathKey));
   const pinned: RecentProject[] = [];
