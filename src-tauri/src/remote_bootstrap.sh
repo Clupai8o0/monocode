@@ -149,10 +149,54 @@ wait_for_host() {
   return 1
 }
 
+# Puts a database copy back while holding the engine's data-folder lock
+# (owner.db), so it never replaces files under a running engine. The copy is
+# staged first; on any failure the original files are moved back.
+RESTORE_JS='
+const fs = require("node:fs");
+const path = require("node:path");
+const { DatabaseSync } = require("node:sqlite");
+const [base, copy, stamp] = process.argv.slice(1);
+const owner = new DatabaseSync(path.join(base, "owner.db"));
+try {
+  owner.exec("BEGIN EXCLUSIVE");
+} catch {
+  console.error("An engine still owns the data folder.");
+  process.exit(3);
+}
+const backups = path.join(base, "backups");
+const staged = path.join(base, ".host.db.restoring");
+fs.rmSync(staged, { force: true });
+fs.copyFileSync(path.join(backups, copy), staged);
+const fd = fs.openSync(staged, "r+");
+fs.fsyncSync(fd);
+fs.closeSync(fd);
+const moved = [];
+try {
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const from = path.join(base, "host.db" + suffix);
+    if (!fs.existsSync(from)) continue;
+    const to = path.join(backups, "failed-update-" + stamp + ".db" + suffix);
+    fs.renameSync(from, to);
+    moved.push([from, to]);
+  }
+  fs.renameSync(staged, path.join(base, "host.db"));
+} catch (error) {
+  for (const [from, to] of moved.reverse()) {
+    try { fs.renameSync(to, from); } catch {}
+  }
+  fs.rmSync(staged, { force: true });
+  throw error;
+}
+owner.exec("ROLLBACK");
+owner.close();
+'
+
 # The new engine copies the database to backups/host-v<from>-<time>.db before
 # its first migration. If it then failed, the previous engine would refuse the
 # migrated database, so put the copy back. Only a copy made during this attempt
 # counts; the database the failed engine left is kept beside the copies.
+# Returns non-zero if a copy needed restoring and could not be.
 restore_database() {
   copy=
   # Names hold a fixed-width timestamp, so name order is creation order.
@@ -162,18 +206,9 @@ restore_database() {
     if ! grep -qxF "$name" "$TMP/backups-before"; then copy=$name; break; fi
   done
   [ -n "$copy" ] || return 0
-  # Never swap the file under a running engine.
-  if "$ENTRY" connection-info >/dev/null 2>&1; then
-    echo "The engine database was upgraded and the engine is still running, so it was not restored. A copy from before the update is in backups/$copy." >&2
-    return 0
+  if ! "$PREVIOUS/bin/node" --no-warnings -e "$RESTORE_JS" "$BASE" "$copy" "$(date +%Y%m%dT%H%M%S)"; then
+    return 1
   fi
-  stamp=$(date +%Y%m%dT%H%M%S)
-  for suffix in '' -wal -shm; do
-    if [ -e "$BASE/host.db$suffix" ]; then
-      mv "$BASE/host.db$suffix" "$BASE/backups/failed-update-$stamp.db$suffix"
-    fi
-  done
-  cp "$BASE/backups/$copy" "$BASE/host.db"
   echo "Restored the engine database from before the update ($copy)." >&2
 }
 
@@ -193,7 +228,10 @@ rollback() {
     return
   fi
   "$ENTRY" service uninstall --reason update >/dev/null || :
-  restore_database || echo 'Could not restore the engine database from before the update.' >&2
+  if ! restore_database; then
+    echo "Update failed, and the engine database could not be put back as it was before the update, so the previous engine was not started. The copy from before the update is in $BASE/backups." >&2
+    return
+  fi
   if "$ENTRY" service install --port "$HOST_PORT" >/dev/null && "$ENTRY" connection-info --require-current >/dev/null; then
     echo 'Update failed; the previous engine is running again.' >&2
     if [ "$NEW_RUNTIME" = 1 ] && [ "$DEST" != "$PREVIOUS" ]; then rm -rf "$DEST"; fi

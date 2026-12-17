@@ -69,6 +69,8 @@ function fixture() {
     join(dir, stem, "bin/node"),
     `#!/bin/sh
 if [ "$1" = --version ]; then echo v${nodeVersion}; exit 0; fi
+# The installer's own scripts (database restore) need the real runtime.
+if [ "$1" = --no-warnings ]; then exec "$MONOCODE_TEST_REAL_NODE" "$@"; fi
 exec sh "$@"
 `,
     { mode: 0o755 },
@@ -98,12 +100,19 @@ case "$1" in
   --version) if [ "$id" = wrong ]; then echo wrong; else echo ${version}; fi ;;
   service)
     echo "$id $*" >> "$MONOCODE_TEST_EVENTS"
+    B="$HOME/${HOST_DIR_NAME}"
+    if [ "$2" = install ] && [ -f "$B/host.db" ]; then cat "$B/host.db" >> "$HOME/started-on"; fi
+    if [ "$id" = migrates ] && [ "$2" = install ]; then
+      cp "$B/host.db" "$B/backups/host-v1-2026-12-17T00-00-00.000Z.db"
+      echo 'v2 data' > "$B/host.db"
+      echo 'v2 wal' > "$B/host.db-wal"
+    fi
     if [ "$id" = stuck ] && [ "$2" = install ]; then touch "$HOME/stuck"; fi
     if [ "$id" = broken ] && [ "$2" = install ]; then exit 1; fi ;;
   connection-info)
     if [ "$id" = hung ]; then exec sleep 60; fi
     if [ "$2" = --require-current ] && [ -f "$HOME/stuck" ]; then exit 1; fi
-    if [ "$id" = unhealthy ]; then exit 1; fi
+    if [ "$id" = unhealthy ] || [ "$id" = migrates ]; then exit 1; fi
     echo '{"port":3775,"pid":123}' ;;
   *) exit 1 ;;
 esac
@@ -146,13 +155,14 @@ esac
         MONOCODE_TEST_ARCHIVE: archive,
         MONOCODE_TEST_EVENTS: events,
         MONOCODE_TEST_NODE_SHA256: nodeHash,
+        MONOCODE_TEST_REAL_NODE: process.execPath,
         MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
       },
     });
   }
   const active = () => readFileSync(join(base, "runtime-path"), "utf8").trim();
   const log = () => readFileSync(events, "utf8").trim().split("\n");
-  return { base, archive, active, payload, run, log };
+  return { home, base, archive, active, payload, run, log };
 }
 
 unix(
@@ -218,6 +228,105 @@ unix.each(["unhealthy", "wrong", "broken", "hung"])(
     expect(active()).toBe(original);
     expect(readdirSync(join(base, "runtime"))).toEqual([basename(original)]);
     expect(log().at(-1)).toBe("good service install --port 3775");
+  },
+);
+
+function migratedFixture() {
+  const setup = fixture();
+  expect(setup.run(setup.payload("good")).status).toBe(0);
+  writeFileSync(join(setup.base, "host.db"), "v1 data\n");
+  mkdirSync(join(setup.base, "backups"));
+  const ancient = join(
+    setup.base,
+    "backups/host-v0-2026-01-01T00-00-00.000Z.db",
+  );
+  writeFileSync(ancient, "v0 data\n");
+  return { ...setup, ancient, original: setup.active() };
+}
+
+unix(
+  "puts the database copy back before restarting the previous engine",
+  () => {
+    const { home, base, ancient, original, active, payload, run, log } =
+      migratedFixture();
+    const failed = run(payload("migrates"), true);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain(
+      "Restored the engine database from before the update (host-v1-2026-12-17T00-00-00.000Z.db).",
+    );
+    expect(failed.stderr).toContain(
+      "Update failed; the previous engine is running again.",
+    );
+    expect(active()).toBe(original);
+    expect(readFileSync(join(base, "host.db"), "utf8")).toBe("v1 data\n");
+    expect(existsSync(join(base, "host.db-wal"))).toBe(false);
+    expect(existsSync(join(base, ".host.db.restoring"))).toBe(false);
+    expect(readFileSync(ancient, "utf8")).toBe("v0 data\n");
+    const kept = readdirSync(join(base, "backups"))
+      .filter((name) => name.startsWith("failed-update-"))
+      .sort();
+    expect(kept).toHaveLength(2);
+    expect(kept[1]).toMatch(/\.db-wal$/);
+    expect(readFileSync(join(base, "backups", kept[0]), "utf8")).toBe(
+      "v2 data\n",
+    );
+    // The previous engine started again on the restored database.
+    expect(log().at(-1)).toBe("good service install --port 3775");
+    expect(
+      readFileSync(join(home, "started-on"), "utf8").trim().split("\n").at(-1),
+    ).toBe("v1 data");
+  },
+);
+
+unix(
+  "leaves the database alone and does not restart while an engine still owns the folder",
+  () => {
+    const { base, original, active, payload, run, log } = migratedFixture();
+    // Stands in for a failed engine that survived its service being removed.
+    const holder = spawnSync(
+      "sh",
+      [
+        "-c",
+        `"${process.execPath}" --no-warnings -e '
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("BEGIN EXCLUSIVE");
+console.log("locked");
+setTimeout(() => {}, 300000);
+' "$1" >/dev/null 2>&1 & echo $!`,
+        "sh",
+        join(base, "owner.db"),
+      ],
+      { encoding: "utf8" },
+    );
+    const pid = Number(holder.stdout.trim().split("\n")[0]);
+    try {
+      let held = false;
+      for (let i = 0; i < 200 && !held; i++) {
+        const probe = spawnSync(process.execPath, [
+          "--no-warnings",
+          "-e",
+          'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN EXCLUSIVE"); db.exec("ROLLBACK");',
+          join(base, "owner.db"),
+        ]);
+        held = probe.status !== 0;
+        if (!held) spawnSync("sleep", ["0.1"]);
+      }
+      expect(held).toBe(true);
+      const failed = run(payload("migrates"), true);
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain("An engine still owns the data folder.");
+      expect(failed.stderr).toContain("the previous engine was not started");
+      expect(readFileSync(join(base, "host.db"), "utf8")).toBe("v2 data\n");
+      expect(active()).toBe(original);
+      expect(log().at(-1)).toBe("good service uninstall --reason update");
+    } finally {
+      try {
+        process.kill(pid);
+      } catch {
+        // Already gone.
+      }
+    }
   },
 );
 

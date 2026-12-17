@@ -211,7 +211,18 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     throw new Error(`Host did not start. See ${join(directory, "host.log")}`);
   }
-  const store = new HostStore(join(directory, "host.db"));
+  // A serving engine owns the data folder before it opens (and may migrate) the
+  // database. A failed update's rollback (remote_bootstrap.sh) puts the old
+  // database back only while it can take this same lock.
+  const ownsDirectory =
+    command === "serve" ? await acquireHostOwner(directory) : undefined;
+  let store: HostStore;
+  try {
+    store = new HostStore(join(directory, "host.db"));
+  } catch (error) {
+    ownsDirectory?.();
+    throw error;
+  }
   if (command === "pair") {
     const device = store.issueDevice(option("name", "Desktop"));
     console.log(
@@ -250,7 +261,7 @@ Connect another computer using an SSH forward to the loopback port.`);
   }
   const openRouterKey = openRouterStdin ? readFileSync(0, "utf8") : process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
-  const releaseOwner = await acquireHostOwner(directory);
+  const releaseOwner = ownsDirectory!;
   const backend = new HostChildBackend({}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey);
   let cleaned = false;
   let stopping = false;

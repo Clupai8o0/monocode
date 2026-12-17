@@ -201,6 +201,24 @@ it("offers to move a machine saved before Next had its own engine", async () => 
   });
 });
 
+it("removes an old-engine connection without revoking or showing Next's uninstall steps", async () => {
+  machines = [{ ...machine, ssh: { target: "me@home", remotePort: 3774 } }];
+  await render();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove Home Mac"]')!
+      .click(),
+  );
+  expect(container.textContent).toContain("points at the old engine");
+  expect(container.textContent).not.toContain("service uninstall");
+  expect(button("Revoke access and remove")).toBeUndefined();
+  await act(async () => button("Remove from this desktop only").click());
+  expect(invoke).not.toHaveBeenCalledWith(
+    "remote_request",
+    expect.objectContaining({ method: "devices.revokeSelf" }),
+  );
+});
+
 it("advertises every supported provider when checking a host", async () => {
   machines = [machine];
   await render();

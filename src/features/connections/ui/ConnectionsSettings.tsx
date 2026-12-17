@@ -362,31 +362,45 @@ export function ConnectionsSettings() {
                     does not stop the host, and its sessions keep running and
                     stay on that machine. You can add it again later.
                   </p>
-                  <p>
-                    Removing alone leaves this desktop’s credential valid on the
-                    host. Revoke access to invalidate it first; the machine must
-                    be reachable.
-                  </p>
-                  <p>
-                    To stop the host and turn off its background service, run{" "}
-                    <code className="rounded bg-content/10 px-1">
-                      ~/{HOST_DIR_NAME}/bin/monocode-host service uninstall
-                    </code>{" "}
-                    on that machine (
-                    <code className="rounded bg-content/10 px-1">
-                      %USERPROFILE%\{HOST_DIR_NAME}\bin\monocode-host.cmd service
-                      uninstall
-                    </code>{" "}
-                    on Windows). Its sessions and history are kept.
-                  </p>
+                  {onOldEngine(machine) ? (
+                    <p>
+                      This connection points at the old engine, which this app
+                      does not manage. Removing it leaves the old engine, its
+                      sessions and this desktop’s credential there as they are.
+                      Manage the old engine from the old MonoCode app.
+                    </p>
+                  ) : (
+                    <>
+                      <p>
+                        Removing alone leaves this desktop’s credential valid on
+                        the host. Revoke access to invalidate it first; the
+                        machine must be reachable.
+                      </p>
+                      <p>
+                        To stop the host and turn off its background service,
+                        run{" "}
+                        <code className="rounded bg-content/10 px-1">
+                          ~/{HOST_DIR_NAME}/bin/monocode-host service uninstall
+                        </code>{" "}
+                        on that machine (
+                        <code className="rounded bg-content/10 px-1">
+                          %USERPROFILE%\{HOST_DIR_NAME}\bin\monocode-host.cmd
+                          service uninstall
+                        </code>{" "}
+                        on Windows). Its sessions and history are kept.
+                      </p>
+                    </>
+                  )}
                   <div className="flex flex-wrap gap-2">
-                    <button
-                      className={button}
-                      disabled={revoking}
-                      onClick={() => void remove(machine, true)}
-                    >
-                      Revoke access and remove
-                    </button>
+                    {onOldEngine(machine) ? null : (
+                      <button
+                        className={button}
+                        disabled={revoking}
+                        onClick={() => void remove(machine, true)}
+                      >
+                        Revoke access and remove
+                      </button>
+                    )}
                     <button
                       className={button}
                       disabled={revoking}
