@@ -212,13 +212,14 @@ export function listMonos(): Mono[] {
   return parsed.flatMap((entry) => parseMono(entry) ?? []);
 }
 
-function saveRoster(roster: readonly Mono[]): void {
+export function saveRoster(roster: readonly Mono[]): boolean {
   try {
     localStorage.setItem(ROSTER_KEY, JSON.stringify(roster));
   } catch {
-    return;
+    return false;
   }
   window.dispatchEvent(new CustomEvent(MONOS_CHANGED));
+  return true;
 }
 
 export function findMono(id: string): Mono | undefined {

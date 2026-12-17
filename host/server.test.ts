@@ -118,7 +118,64 @@ async function setup(providers: RemoteProvider[] = ["codex"], cliPath?: string, 
   };
 }
 
+function syncFixture() {
+  const store = new HostStore(":memory:");
+  const engine = new HostEngine(store, {});
+  const server = createHostServer(engine, []);
+  cleanups.push(async () => {
+    await engine.close();
+    store.close();
+  });
+  const first = store.issueDevice("Laptop");
+  const second = store.issueDevice("Desktop");
+  const call = (method: string, params: unknown, token = first.token) =>
+    new Promise<{ status: number; value: any }>((resolve) => {
+      const request = JSON.stringify({ version: 1, environmentId: store.environmentId, method, params });
+      const input = Object.assign(Readable.from([Buffer.from(request)]), {
+        method: "POST", url: "/rpc", headers: { authorization: `Bearer ${token}` },
+      });
+      server.emit("request", input, {
+        status: 200,
+        setHeader() {},
+        writeHead(status: number) { this.status = status; return this; },
+        end(body: string) { resolve({ status: this.status, value: JSON.parse(body) }); },
+      });
+    });
+  return { call, second };
+}
+
 describe("remote host API", () => {
+  it("shares versioned sync documents only with authenticated devices", async () => {
+    const { call, second } = syncFixture();
+    const name = "profile";
+    const body = '{"schema":1}';
+    const put = { name, body, baseRev: 0 };
+    expect((await call("sync.get", { name }, "invalid")).status).toBe(401);
+    expect((await call("sync.put", put, "invalid")).status).toBe(401);
+    expect((await call("sync.get", { name })).value.result).toEqual({ body: null, rev: 0 });
+    expect((await call("sync.put", put)).value.result).toEqual({ ok: true, rev: 1 });
+    expect((await call("sync.put", { ...put, body: "{}" }, second.token)).value.result)
+      .toEqual({ ok: false, conflict: true, body, rev: 1 });
+    expect((await call("sync.get", { name }, second.token)).value.result).toEqual({ body, rev: 1 });
+    expect((await call("sync.put", { ...put, body: "[]", baseRev: 1 })).value.result)
+      .toEqual({ ok: true, rev: 2 });
+    expect((await call("sync.get", { name })).value.result).toEqual({ body: "[]", rev: 2 });
+  });
+
+  it("rejects invalid document names, revisions, malformed JSON and over 2 MiB of UTF-8", async () => {
+    const { call } = syncFixture();
+    const put = { name: "profile", baseRev: 0, body: "{}" };
+    for (const name of ["", "UPPER", "a/b", "a".repeat(41), 1]) {
+      expect((await call("sync.get", { name })).status).toBe(400);
+      expect((await call("sync.put", { ...put, name })).status).toBe(400);
+    }
+    const body = JSON.stringify("é".repeat(1024 * 1024 - 1));
+    for (const invalid of [{ baseRev: -1 }, { baseRev: "0" }, { body: {} }, { body: "{" }, { body: body + " " }]) {
+      expect((await call("sync.put", { ...put, ...invalid })).status).toBe(400);
+    }
+    expect((await call("sync.put", { ...put, body })).value.result).toEqual({ ok: true, rev: 1 });
+  });
+
   it("refuses a new chat on a harness the host did not find at startup", async () => {
     // The engine has a codex provider, but discovery only found claude.
     const s = await setup(["claude"]);

@@ -10,6 +10,7 @@ import {
 import { recoverMobileUsage } from "../features/mobile/model/mobileUsageLimit";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
+import { useSettingsSync } from "../features/sync/model/scheduler";
 import { hasMobileAttachments, mobileAttachments } from "../features/mobile/model/mobileAttachments";
 import {
   applyMobileChoice,
@@ -1633,6 +1634,7 @@ function Workspace({
   );
   const [collapsedProjectRailMode, setCollapsedProjectRailMode] =
     useState<CollapsedProjectRailMode>(loadCollapsedProjectRailMode);
+  useSettingsSync(setRecents, setCollapsedProjectRailMode);
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,

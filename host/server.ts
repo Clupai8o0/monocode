@@ -339,6 +339,30 @@ export function createHostServer(
             : {};
         let result: unknown;
         switch (input.method) {
+          case "sync.get":
+          case "sync.put": {
+            const { name, body, baseRev } = params;
+            if (typeof name !== "string" || !/^[a-z0-9-]{1,40}$/.test(name)) {
+              throw new Error("Invalid sync document name");
+            }
+            if (input.method === "sync.get") {
+              result = engine.store.syncGet(name);
+              break;
+            }
+            if (typeof baseRev !== "number" || !Number.isSafeInteger(baseRev) || baseRev < 0) {
+              throw new Error("Invalid sync revision");
+            }
+            if (typeof body !== "string" || Buffer.byteLength(body) > 2 * 1024 * 1024) {
+              throw new Error("Sync document must be JSON text up to 2 MB");
+            }
+            try {
+              JSON.parse(body);
+            } catch {
+              throw new Error("Invalid sync document JSON");
+            }
+            result = engine.store.syncPut(name, body, baseRev, token);
+            break;
+          }
           case "environment.describe":
             result = {
               protocolVersion: HOST_PROTOCOL_VERSION,

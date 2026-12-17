@@ -16,7 +16,7 @@ export type ProjectGroup = {
   mascot?: string;
 };
 
-function normalizeGroup(value: unknown): ProjectGroup | null {
+export function normalizeGroup(value: unknown): ProjectGroup | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Partial<ProjectGroup>;
   if (typeof candidate.id !== "string" || !candidate.id.trim()) return null;

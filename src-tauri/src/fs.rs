@@ -837,6 +837,26 @@ pub struct GitDiffStats {
     pub deletions: i64,
 }
 
+/// Missing map entries stay local. Check resolved paths too so a symlink
+/// outside the client tree cannot turn client work into a shareable key.
+#[tauri::command(async)]
+pub fn sync_project_origins(paths: Vec<String>) -> (String, HashMap<String, Option<String>>) {
+    let client = expand_home("~/Documents/projects/upwork");
+    let client = client.canonicalize().unwrap_or(client);
+    let mut origins = HashMap::new();
+    for path in paths {
+        let Ok(root) = expand_home(&path).canonicalize() else {
+            continue;
+        };
+        if root.starts_with(&client) || !root.is_dir() {
+            continue;
+        }
+        let origin = git_stdout(&root, &["remote", "get-url", "origin"]);
+        origins.insert(path, origin);
+    }
+    (crate::remote_ssh::device_name(), origins)
+}
+
 /// Uncommitted line counts for the opened folder: staged + unstaged vs HEAD,
 /// plus untracked (gitignore-aware) files counted as additions.
 #[tauri::command]

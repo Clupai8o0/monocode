@@ -623,6 +623,7 @@ describe("settings navigation", () => {
       "general",
       "features",
       "connections",
+      "sync",
       "appearance",
       "keybindings",
       "chat",

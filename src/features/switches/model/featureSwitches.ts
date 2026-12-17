@@ -163,7 +163,7 @@ function isKnownFeatureId(value: string): value is FeatureId {
   return Object.prototype.hasOwnProperty.call(FEATURE_BY_ID, value);
 }
 
-function readStoredOverrides(): Partial<Record<FeatureId, boolean>> {
+export function readStoredOverrides(): Partial<Record<FeatureId, boolean>> {
   if (typeof localStorage === "undefined") return {};
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -291,6 +291,11 @@ export function pendingFeatureOn(id: FeatureId): boolean {
 
 export function setFeatureOn(id: FeatureId, on: boolean): void {
   saveOverrides({ ...overrides(), [id]: on });
+  notify();
+}
+
+export function replaceFeatureOverrides(next: Partial<Record<FeatureId, boolean>>) {
+  saveOverrides(next);
   notify();
 }
 

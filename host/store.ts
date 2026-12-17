@@ -41,6 +41,7 @@ export class HostStore {
     this.db
       .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
       CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS sync_docs (name TEXT PRIMARY KEY, body TEXT NOT NULL, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, device TEXT);
       CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, cwd TEXT NOT NULL UNIQUE, name TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), snapshot TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, signature TEXT NOT NULL, receipt TEXT NOT NULL);
@@ -84,6 +85,25 @@ export class HostStore {
       }
       throw error;
     }
+  }
+
+  syncGet(name: string): { body: string | null; rev: number } {
+    const row = this.db.prepare("SELECT body, rev FROM sync_docs WHERE name=?").get(name);
+    return row ? { body: String(row.body), rev: Number(row.rev) } : { body: null, rev: 0 };
+  }
+
+  syncPut(name: string, body: string, baseRev: number, token: string) {
+    return this.transaction(() => {
+      const current = this.syncGet(name);
+      if (baseRev !== current.rev) {
+        return { ok: false, conflict: true, ...current };
+      }
+      const rev = current.rev + 1;
+      this.db.prepare(`INSERT OR REPLACE INTO sync_docs (name, body, rev, updated_at, device)
+        VALUES (?, ?, ?, ?, (SELECT id FROM devices WHERE hash=?))`)
+        .run(name, body, rev, Date.now(), this.hash(token));
+      return { ok: true, rev };
+    });
   }
 
   project(id: string): HostProject {

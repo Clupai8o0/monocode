@@ -1,3 +1,17 @@
+// The browser only sends storage events to other windows.
+const listeners = new Set<(key: string) => void>();
+
+export function subscribePreferenceWrites(listener: (key: string) => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function writePreference(key: string, value: string | null) {
+  if (value === null) localStorage.removeItem(key);
+  else localStorage.setItem(key, value);
+  for (const listener of listeners) listener(key);
+}
+
 export function readFlag(key: string): boolean | null {
   try {
     const raw = localStorage.getItem(key);
@@ -10,7 +24,7 @@ export function readFlag(key: string): boolean | null {
 
 export function writeFlag(key: string, value: boolean) {
   try {
-    localStorage.setItem(key, value ? "1" : "0");
+    writePreference(key, value ? "1" : "0");
   } catch {
     // private mode / quota
   }

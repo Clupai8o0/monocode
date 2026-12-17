@@ -13,7 +13,7 @@ import {
   shortcutFromKeyEvent,
   shortcutTokens,
 } from "../../quick-composer/model/quickComposerShortcut";
-import { readFlag, writeFlag } from "./storageFlags";
+import { readFlag, writeFlag, writePreference } from "./storageFlags";
 import {
   FEATURES,
   isFeatureOn,
@@ -38,6 +38,7 @@ export type SettingsSectionId =
   | "general"
   | "features"
   | "connections"
+  | "sync"
   | "appearance"
   | "keybindings"
   | "chat"
@@ -95,6 +96,14 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       "Run agents on your other machines, and pair your phone with this desktop.",
     keywords:
       "ssh remote host machine server environment always on mobile phone iphone qr pair router",
+  },
+  {
+    id: "sync",
+    group: "app",
+    label: "Sync",
+    description:
+      "Share your Monos, their instructions, project pins, groups, and preferences across desktops.",
+    keywords: "hub machines devices profile",
   },
   {
     id: "appearance",
@@ -243,6 +252,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     section: "connections",
     label: "Your machines",
     keywords: "ssh remote connect host server environment",
+  },
+  {
+    id: "profile-sync",
+    section: "sync",
+    label: "Sync now",
+    keywords: "paired hub last synced devices",
   },
   {
     id: "mcp-access",
@@ -769,7 +784,7 @@ export function loadSavedFollowUpBehavior(): FollowUpBehavior | undefined {
 
 export function saveFollowUpBehavior(value: FollowUpBehavior) {
   try {
-    localStorage.setItem(FOLLOW_UP_BEHAVIOR_KEY, value);
+    writePreference(FOLLOW_UP_BEHAVIOR_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -791,7 +806,7 @@ export function loadFileTabMode(): FileTabMode {
 
 export function saveFileTabMode(value: FileTabMode) {
   try {
-    localStorage.setItem(FILE_TAB_MODE_KEY, value);
+    writePreference(FILE_TAB_MODE_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -828,7 +843,7 @@ export function loadCollapsedProjectRailMode(): CollapsedProjectRailMode {
 
 export function saveCollapsedProjectRailMode(value: CollapsedProjectRailMode) {
   try {
-    localStorage.setItem(COLLAPSED_PROJECT_RAIL_MODE_KEY, value);
+    writePreference(COLLAPSED_PROJECT_RAIL_MODE_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -878,7 +893,7 @@ export function loadModelControls(): ModelControls {
 
 export function saveModelControls(value: ModelControls) {
   try {
-    localStorage.setItem(MODEL_CONTROLS_KEY, value);
+    writePreference(MODEL_CONTROLS_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -1123,7 +1138,7 @@ export function loadDiffViewer(): DiffViewer {
 export function saveDiffViewer(value: DiffViewer) {
   const next = isDiffViewer(value) ? value : DIFF_VIEWER_DEFAULT;
   try {
-    localStorage.setItem(DIFF_VIEWER_KEY, next);
+    writePreference(DIFF_VIEWER_KEY, next);
   } catch {
     // private mode / quota
   }

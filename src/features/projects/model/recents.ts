@@ -222,6 +222,24 @@ function saveArchived(next: ArchivedProject[]) {
   }
 }
 
+/** Keep the rail and archive consistent when another desktop archived or restored a project. */
+export function replaceArchivedProjects(next: ArchivedProject[]) {
+  const archived = new Set(next.map(item => pathKey(item.path)));
+  const recents = loadRecents().filter(item => !archived.has(pathKey(item.path)));
+  const known = new Set(recents.map(item => pathKey(item.path)));
+  for (const { path, archivedAt } of loadArchivedProjects()) {
+    if (!archived.has(pathKey(path)) && !known.has(pathKey(path))) {
+      recents.push({ path, openedAt: archivedAt });
+    }
+  }
+  save(recents);
+  if (JSON.stringify(loadRecents()) !== JSON.stringify(recents)) {
+    throw new Error("Could not save recent projects");
+  }
+  saveArchived(next);
+  notifyProjectPathsChanged();
+}
+
 function dropArchived(path: string) {
   const normalized = normalize(path);
   const prev = loadArchivedProjects();
@@ -279,6 +297,7 @@ export function loadProjectRailOrder(): string[] {
 
 export function saveProjectRailOrder(order: string[]) {
   savePathList(RAIL_ORDER_KEY, order.map(normalize));
+  notifyProjectPathsChanged();
 }
 
 /** A mounted rail can still have pre-import recents. Only place new paths here.

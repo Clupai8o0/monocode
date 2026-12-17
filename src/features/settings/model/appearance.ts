@@ -1,7 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { hslToRgb, isHexColor, type Rgb } from "../../../shared/lib/colorUtils";
 import { IS_LINUX, IS_MAC } from "../../../platform/tauri/platform";
-import { readFlag, writeFlag } from "./storageFlags";
+import { readFlag, writeFlag, writePreference } from "./storageFlags";
 import { applyUiScale, loadUiScale } from "./uiScale";
 import {
   WORKSPACE_THEME_DEFAULT,
@@ -203,7 +203,7 @@ function readNumber(key: string): number | null {
 
 function writeNumber(key: string, value: number) {
   try {
-    localStorage.setItem(key, String(value));
+    writePreference(key, String(value));
   } catch {
     // private mode / quota
   }
@@ -238,8 +238,7 @@ export function loadAccentColor(): string | null {
 export function saveAccentColor(value: string | null) {
   try {
     const next = normalizeAccentColor(value);
-    if (next == null) localStorage.removeItem(ACCENT_COLOR_KEY);
-    else localStorage.setItem(ACCENT_COLOR_KEY, next);
+    writePreference(ACCENT_COLOR_KEY, next);
   } catch {
     // private mode / quota
   }
@@ -364,9 +363,7 @@ export function loadWorkspaceTheme(): WorkspaceThemeId {
 
 export function saveWorkspaceTheme(value: WorkspaceThemeId) {
   try {
-    if (value === WORKSPACE_THEME_DEFAULT)
-      localStorage.removeItem(WORKSPACE_THEME_KEY);
-    else localStorage.setItem(WORKSPACE_THEME_KEY, value);
+    writePreference(WORKSPACE_THEME_KEY, value === WORKSPACE_THEME_DEFAULT ? null : value);
   } catch {
     // private mode / quota
   }
@@ -411,7 +408,7 @@ const THEME_KEYS = new Set([
   SCHEME_KEY,
 ]);
 
-function applyStoredTheme() {
+export function applyStoredTheme() {
   applyAccentColor(loadAccentColor());
   applyThemeTint(loadThemeHue(), loadThemeSaturation());
   applyThemeDarkLightness(loadThemeDarkLightness());
@@ -455,7 +452,7 @@ export function loadThemePreference(): ThemePreference {
 
 export function saveThemePreference(value: ThemePreference) {
   try {
-    localStorage.setItem(SCHEME_KEY, value);
+    writePreference(SCHEME_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -786,7 +783,7 @@ export function saveNewThreadBackgroundEffect(
   effect: NewThreadBackgroundEffect,
 ) {
   try {
-    localStorage.setItem(NEW_THREAD_BACKGROUND_EFFECT_KEY, effect);
+    writePreference(NEW_THREAD_BACKGROUND_EFFECT_KEY, effect);
   } catch {
     // private mode / quota
   }
@@ -916,7 +913,7 @@ export function loadChatBackgroundScope(): ChatBackgroundScope {
 
 export function saveChatBackgroundScope(value: ChatBackgroundScope) {
   try {
-    localStorage.setItem(CHAT_BACKGROUND_SCOPE_KEY, value);
+    writePreference(CHAT_BACKGROUND_SCOPE_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -947,7 +944,7 @@ export function loadDiffPalette(): DiffPalette {
 
 export function saveDiffPalette(value: DiffPalette) {
   try {
-    localStorage.setItem(DIFF_PALETTE_KEY, value);
+    writePreference(DIFF_PALETTE_KEY, value);
   } catch {
     // private mode / quota
   }
@@ -1125,7 +1122,7 @@ export function loadTranscriptLayout(): TranscriptLayout {
 export function saveTranscriptLayout(value: TranscriptLayout) {
   const next = isTranscriptLayout(value) ? value : TRANSCRIPT_LAYOUT_DEFAULT;
   try {
-    localStorage.setItem(TRANSCRIPT_LAYOUT_KEY, next);
+    writePreference(TRANSCRIPT_LAYOUT_KEY, next);
   } catch {
     // private mode / quota
   }

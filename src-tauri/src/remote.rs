@@ -548,6 +548,8 @@ fn supported_remote_method(method: &str) -> bool {
             | "sessions.list"
             | "sessions.update"
             | "sessions.delete"
+            | "sync.get"
+            | "sync.put"
             | "sessions.sync"
             | "sessions.syncChunk"
             | "sessions.watch"
@@ -966,6 +968,8 @@ mod tests {
     #[test]
     fn desktop_forwards_supported_host_operations() {
         for method in [
+            "sync.get",
+            "sync.put",
             "git.branches",
             "git.switch",
             "git.createBranch",

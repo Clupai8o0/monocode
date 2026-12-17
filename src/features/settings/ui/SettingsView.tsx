@@ -7,6 +7,8 @@ import {
 import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
+import { SyncSettings } from "../../sync/ui/SyncSettings";
+import { PREFERENCES_APPLIED } from "../../sync/model/settings";
 import { MobileSettings } from "../../mobile/ui/MobileSettings";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
@@ -671,6 +673,12 @@ export function SettingsView({
                   <MobileSettings />
                 </div>
               ) : null}
+              {section === "sync" ? (
+                <Group id="profile-sync" title="Desktop profile"
+                  description="Accounts, chats, memory, habits, and client projects stay on this device.">
+                  <SyncSettings Row={Row} Toggle={Toggle} Select={Select} />
+                </Group>
+              ) : null}
               {section === "appearance" ? (
                 <AppearancePage appearance={appearance} />
               ) : null}
@@ -859,6 +867,13 @@ function SettingsSearch({
   );
 }
 
+function useSyncedPreferences(reload: () => void) {
+  useEffect(() => {
+    window.addEventListener(PREFERENCES_APPLIED, reload);
+    return () => window.removeEventListener(PREFERENCES_APPLIED, reload);
+  }, [reload]);
+}
+
 function GeneralPage({
   onOpenWhatsNew,
   onReload,
@@ -881,6 +896,13 @@ function GeneralPage({
     loadTabAnimationsEnabled,
   );
   const [closeToTray, setCloseToTray] = useState(loadCloseToTray);
+  useSyncedPreferences(() => {
+    setSoundsEnabled(loadSoundsEnabled());
+    setNotesEnabled(loadNotesEnabled());
+    setLiveAgentsEnabled(loadLiveAgentsEnabled());
+    setFileTabMode(loadFileTabMode());
+    setTabAnimationsEnabled(loadTabAnimationsEnabled());
+  });
   const [quickComposerEnabled, setQuickComposerEnabled] = useState(
     loadQuickComposerEnabled,
   );
@@ -1103,6 +1125,15 @@ function ChatPage() {
   const [gridArcadeEnabled, setGridArcadeEnabled] = useState(
     loadGridArcadeEnabled,
   );
+  useSyncedPreferences(() => {
+    setTranscriptLayout(loadTranscriptLayout());
+    setFollowUpBehavior(loadFollowUpBehavior());
+    setModelControls(loadModelControls());
+    setDiffViewer(loadDiffViewer());
+    setFormatOnSave(loadFormatOnSave());
+    setComposerRunner(loadComposerRunner());
+    setGridArcadeEnabled(loadGridArcadeEnabled());
+  });
 
   useEffect(() => {
     const onAnchor = (event: Event) => {
@@ -2046,6 +2077,25 @@ function useAppearanceSettings(
     controlledCollapsedProjectRailMode ?? storedCollapsedProjectRailMode;
 
   useEffect(() => subscribeUiScale(() => setUiScale(loadUiScale())), []);
+  useSyncedPreferences(() => {
+    setThemePreference(loadThemePreference());
+    setWorkspaceTheme(loadWorkspaceTheme());
+    setAccentColor(loadAccentColor());
+    setOpacity(loadSidebarOpacity());
+    setBlur(loadSidebarBlur());
+    setThemeHue(loadThemeHue());
+    setThemeSaturation(loadThemeSaturation());
+    setThemeDarkLightness(loadThemeDarkLightness());
+    setBodyGlass(loadBodyGlass());
+    setInsetGlass(loadInsetGlass());
+    setShowExcludedFiles(loadShowExcludedFiles());
+    setChatBackgroundEmptyOpacity(loadChatBackgroundEmptyOpacity());
+    setChatBackgroundSessionOpacity(loadChatBackgroundSessionOpacity());
+    setChatBackgroundScope(loadChatBackgroundScope());
+    setDiffPalette(loadDiffPalette());
+    setBackgroundEffect(loadNewThreadBackgroundEffect());
+    setStoredCollapsedProjectRailMode(loadCollapsedProjectRailMode());
+  });
 
   const onThemePreference = useCallback((next: ThemePreference) => {
     applyThemePreference(next);

@@ -1,4 +1,5 @@
 import { play, setEnabled, setVolume, type SoundName } from "cuelume";
+import { writePreference } from "./storageFlags";
 import type { LinkedWorkItemUpdateCard } from "../../inbox/model/linkedWorkItemActivity";
 import {
   allowsProjectNotification,
@@ -48,7 +49,7 @@ export function loadSoundsEnabled(): boolean {
 export function saveSoundsEnabled(value: boolean) {
   const resuming = value && !loadSoundsEnabled();
   try {
-    localStorage.setItem(KEY, value ? "1" : "0");
+    writePreference(KEY, value ? "1" : "0");
     if (resuming) localStorage.setItem(ENABLED_AT_KEY, String(Date.now()));
   } catch {
     // private mode / quota

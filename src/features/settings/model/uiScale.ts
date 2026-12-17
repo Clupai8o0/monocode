@@ -1,4 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { writePreference } from "./storageFlags";
 
 const UI_SCALE_KEY = "monocode.uiScale";
 
@@ -43,7 +44,7 @@ export function loadUiScale(): number {
 export function saveUiScale(value: number) {
   const next = normalizeUiScale(value);
   try {
-    localStorage.setItem(UI_SCALE_KEY, String(next));
+    writePreference(UI_SCALE_KEY, String(next));
   } catch {
     // private mode / quota
   }

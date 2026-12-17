@@ -49,6 +49,7 @@ export const MEMORY_MAX_LINES = 200;
 export const MEMORY_MAX_BYTES = 24 * 1024;
 
 const FILES_CHANGED = "monocode:mono-files-changed";
+export const SOUL_CHANGED = "monocode:mono-soul-changed";
 
 const NO_INSTRUCTIONS = "- (Add anything it should always keep in mind.)";
 
@@ -104,6 +105,7 @@ async function readMonoFiles(monoId: string): Promise<MonoFiles> {
       expectedHash: loaded.soulHash,
     });
     updateMono(monoId, (mono) => ({ ...mono, instructions: "" }));
+    window.dispatchEvent(new Event(SOUL_CHANGED));
     return { ...loaded, soul, soulHash };
   } catch (error) {
     if (error !== "conflict") throw error;
@@ -170,6 +172,7 @@ export async function writeAgentFile(
       expectedHash: expectedHash ?? null,
     });
     window.dispatchEvent(new CustomEvent(FILES_CHANGED));
+    if (path === "SOUL.md") window.dispatchEvent(new Event(SOUL_CHANGED));
     return hash;
   } catch (error) {
     if (error === "conflict") throw new MonoFileConflict();

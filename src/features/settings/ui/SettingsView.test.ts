@@ -127,6 +127,26 @@ afterEach(async () => {
 });
 
 describe("settings pages", () => {
+  it("keeps sync off until a paired hub is selected and enabled", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) =>
+      command === "remote_machines" ? [{ id: "book", name: "Vivobook" }] : undefined);
+    await render("sync");
+    const toggle = container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Sync"]')!;
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!.click());
+    const hub = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'))
+      .find(node => node.textContent?.includes("Vivobook"))!;
+    await act(async () => hub.click());
+    expect(toggle.disabled).toBe(false);
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(container.textContent).toContain("Sync now");
+    expect(container.textContent).toContain("Last synced");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("routes the post-import reload through the app's unsaved-file guard", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
       if (command === "move_in_read_local_storage") return [];
