@@ -72,10 +72,10 @@ const real = (path: string) => {
     return undefined;
   }
 };
-// Resolved from the path alone, before any lock wait: a rollback deletes the
-// failed build's folder. Node already resolved links in the entry path.
+// Resolved before any lock wait, and from the path alone if the folder is
+// already gone: a rollback deletes the failed build's folder.
 const installedBuild = (() => {
-  const own = dirname(build.entry);
+  const own = real(dirname(build.entry)) ?? dirname(build.entry);
   const runtimes = join(directory, "runtime");
   return dirname(own) === runtimes || dirname(own) === real(runtimes)
     ? own
