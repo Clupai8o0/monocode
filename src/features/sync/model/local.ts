@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { pathKey, projectName } from "../../../shared/lib/paths";
+import { batchStorageWrites } from "../../../shared/lib/storageBatch";
 import { listMonos, saveRoster, ROSTER_KEY, type Mono } from "../../monos/model/mono";
 import { defaultSoul, readAgentFile, saveMonoFile } from "../../monos/model/monoFiles";
 import { STARTER_MONOS } from "../../monos/starters/allStarterMonos";
@@ -12,7 +13,7 @@ import {
   loadProjectGroups, loadProjectGroupAssignments, saveProjectGroups, saveProjectGroupAssignments,
   type ProjectGroup,
 } from "../../projects/model/projectGroups";
-import { applySettings, readSettings, settingKeys } from "./settings";
+import { applySettings, changedSettings, readSettings, restoreSettings, settingKeys } from "./settings";
 import { isClientPath, portablePath, projectIndex, type ProjectIndex } from "./projectKeys";
 import type { Sections, PortableMono } from "./profile";
 
@@ -28,11 +29,11 @@ export function storageSnapshot() {
 }
 
 function projectPaths() {
-  const paths = [
-    ...knownProjectPaths(), ...listMonos().flatMap(mono => mono.projects),
+  return [...new Set([
+    ...knownProjectPaths(), ...listMonos().flatMap(mono =>
+      mono.legacyProject ? [...mono.projects, mono.legacyProject] : mono.projects),
     ...Object.keys(loadProjectGroupAssignments()),
-  ];
-  return [...new Set(paths.filter(portablePath))];
+  ])];
 }
 
 function mapPaths(index: ProjectIndex, paths: string[]) {
@@ -41,10 +42,17 @@ function mapPaths(index: ProjectIndex, paths: string[]) {
 
 // A mixed group or Mono can mention a private folder in its free text even
 // after the corresponding path was removed. Never send such a profile.
-function checkClientNames(paths: string[], text: string) {
-  for (const path of paths.filter(isClientPath)) {
+export function checkClientNames(local: Local, sections: Sections) {
+  const text = [
+    local.device, ...Object.values(sections.souls),
+    ...Object.entries(sections.monos).flatMap(([id, mono]) =>
+      [id, mono.name, mono.color, mono.mascot, ...mono.projects]),
+    ...Object.entries(sections.projects).flatMap(([key, entry]) =>
+      [key, entry.groupId, entry.group?.name, entry.group?.mascot]),
+  ].join("\n");
+  for (const path of local.clients) {
     const name = projectName(path).replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
-    if (new RegExp("(?:^|\\W)" + name + "(?:$|\\W)", "i").test(text)) {
+    if (new RegExp("(?:^|[\\W_])" + name + "(?:$|[\\W_])", "i").test(text)) {
       throw new Error("Unsafe sync profile");
     }
   }
@@ -56,11 +64,7 @@ function visibleGroups(index: ProjectIndex) {
   for (const [path, id] of assignments) {
     if (index.keys.has(pathKey(path))) localOnly.delete(id);
   }
-  const groups = loadProjectGroups().filter(group => !localOnly.has(group.id));
-  for (const group of groups) {
-    checkClientNames(assignments.filter(([, id]) => id === group.id).map(([path]) => path), group.name);
-  }
-  return groups;
+  return loadProjectGroups().filter(group => !localOnly.has(group.id));
 }
 
 function projects(index: ProjectIndex): Sections["projects"] {
@@ -105,7 +109,7 @@ function portableMonos(index: ProjectIndex, ids: Ids): Sections["monos"] {
   for (const mono of listMonos()) {
     const projects = mapPaths(index, mono.projects);
     if (mono.projects.length && !projects.length) continue;
-    if (mono.legacyProject && isClientPath(mono.legacyProject)) continue;
+    if (mono.legacyProject && index.client(mono.legacyProject)) continue;
     const { name, mascot, color, showStartedSessionsInSidebar, useSidebarFolders } = mono;
     entries.push([ids.profile(mono.id), { name, mascot, color, projects, showStartedSessionsInSidebar, useSidebarFolders }]);
   }
@@ -119,28 +123,34 @@ function projectSections(index: ProjectIndex, ids: Ids, souls: Sections["souls"]
 type SoulFile = Awaited<ReturnType<typeof readAgentFile>>;
 
 export async function readLocal() {
-  const paths = projectPaths();
+  const allPaths = projectPaths();
+  const paths = allPaths.filter(portablePath);
   const snapshot = storageSnapshot();
-  const [device, origins] = await invoke<[string, Record<string, string | null>]>(
+  const [device, origins, aliases] = await invoke<[string, Record<string, string | null>, Record<string, string>]>(
     "sync_project_origins", { paths },
   );
   // Rust serializes a HashMap. Preserve local ordering across repeated reads
   // when several checkouts share an origin.
   const index = projectIndex(Object.fromEntries(paths
     .filter(path => Object.prototype.hasOwnProperty.call(origins, path))
-    .map(path => [path, origins[path]])));
+    .map(path => [path, origins[path]])), aliases);
+  const clients = [...allPaths.filter(isClientPath), ...Object.keys(aliases), ...Object.values(aliases)];
   const ids = monoIds();
   const sections = projectSections(index, ids, {});
-  const roster = new Map(listMonos().map(m => [ids.profile(m.id), m]));
-  const localOnly = new Set([...roster.keys()].filter(id => !sections.monos[id]));
+  const localOnly = new Map<string, "client" | "unavailable">();
+  for (const mono of listMonos()) {
+    const id = ids.profile(mono.id);
+    if (sections.monos[id]) continue;
+    const privateLinks = mono.projects.length && mono.projects.every(index.client);
+    localOnly.set(id, privateLinks ? "client" : "unavailable");
+  }
   const files = new Map<string, SoulFile>();
   for (const id of Object.keys(sections.monos)) {
     const file = await readAgentFile(ids.local(id), "SOUL.md");
     files.set(id, file);
-    checkClientNames(roster.get(id)!.projects, [sections.monos[id].name, file.text].join("\n"));
     if (file.text != null) sections.souls[id] = file.text;
   }
-  return { device, sections, index, files, snapshot, ids, localOnly };
+  return { device, sections, index, files, snapshot, ids, localOnly, clients };
 }
 
 type Local = Awaited<ReturnType<typeof readLocal>>;
@@ -238,10 +248,13 @@ export async function applyLocal(next: Sections, local: Local, check: () => void
   const souls: Sections["souls"] = {};
   const undo: (() => Promise<unknown>)[] = [];
   try {
-    for (const [key, text] of Object.entries(next.souls)) {
-      if (!next.monos[key] || local.localOnly.has(key)) continue;
+    for (const key of Object.keys(next.monos)) {
+      if (local.localOnly.has(key)) continue;
       const id = local.ids.local(key);
       const file = local.files.get(key) ?? await readAgentFile(id, "SOUL.md");
+      // An omitted SOUL does not remove a retained Mono's file.
+      const text = next.souls[key] ?? file.text;
+      if (text == null) continue;
       if (file.text !== text) {
         check();
         const hash = await saveMonoFile(id, "soul", text, file.hash);
@@ -252,19 +265,24 @@ export async function applyLocal(next: Sections, local: Local, check: () => void
     check();
     // Synchronous store writes can fail partway (for example, storage quota).
     // Restore just these keys, and never roll a SOUL over a newer edit.
-    const keys = [...watchedKeys, "monocode.recentProjects"];
+    const keys = [...watchedKeys, "monocode.recentProjects", "monocode.soundsEnabledAt"];
     const before = keys.map(key => [key, localStorage.getItem(key)] as const);
+    const changed = changedSettings(local.sections.settings, next.settings);
     try {
-      applyProjects(next.projects, local);
-      applySettings(next.settings);
-      applyMonos(next.monos, local);
-      return projectSections(local.index, local.ids, souls);
+      return batchStorageWrites(() => {
+        applyProjects(next.projects, local);
+        applySettings(next.settings, changed);
+        applyMonos(next.monos, local);
+        return projectSections(local.index, local.ids, souls);
+      });
     } catch (error) {
-      for (const [key, value] of before) {
-        if (localStorage.getItem(key) === value) continue;
-        if (value == null) localStorage.removeItem(key);
-        else localStorage.setItem(key, value);
+      // Free space consumed by the pull before restoring larger old values.
+      const writes = before.filter(([key, value]) => localStorage.getItem(key) !== value);
+      for (const [key] of writes) localStorage.removeItem(key);
+      for (const [key, value] of writes) {
+        if (value != null) localStorage.setItem(key, value);
       }
+      restoreSettings(changed);
       notifyProjectPathsChanged();
       throw error;
     }

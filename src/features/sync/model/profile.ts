@@ -26,6 +26,7 @@ export type Checkpoint = Record<keyof Sections, {
   hub: string;
   entries: Record<string, string>;
   unmapped?: Record<string, string[]>;
+  mapped?: Record<string, string[]>;
 }>;
 
 async function hash(value: unknown): Promise<string> {
@@ -36,11 +37,17 @@ async function hash(value: unknown): Promise<string> {
 
 // The local projection can lack projects and links that are still on the hub.
 // Keep separate hashes so opening this desktop doesn't count as deleting them.
-export async function checkpoint(local: Sections, hub: Sections): Promise<Checkpoint> {
+export async function checkpoint(local: Sections, hub: Sections, previous?: Checkpoint): Promise<Checkpoint> {
   const unmapped: Record<string, string[]> = {};
+  const mapped: Record<string, string[]> = {};
   for (const [id, mono] of Object.entries(hub.monos)) {
-    const missing = mono.projects.filter(key => !local.monos[id]?.projects.includes(key));
-    if (missing.length) unmapped[id] = missing;
+    // Keep the last known links through an unavailable checkout. A later
+    // unlink must not remove a new link added on a different desktop.
+    const known = local.monos[id]?.projects ?? previous?.monos.mapped?.[id];
+    for (const key of mono.projects) {
+      const links = known?.includes(key) ? mapped : unmapped;
+      (links[id] ??= []).push(key);
+    }
   }
   const sections = Object.keys(local) as (keyof Sections)[];
   return Object.fromEntries(await Promise.all(sections.map(async (key) => {
@@ -50,7 +57,7 @@ export async function checkpoint(local: Sections, hub: Sections): Promise<Checkp
       local: await hash(local[key]),
       hub: await hash(hub[key]),
       entries: Object.fromEntries(entries),
-      ...(key === "monos" ? { unmapped } : {}),
+      ...(key === "monos" ? { mapped, unmapped } : {}),
     }];
   }))) as Checkpoint;
 }
@@ -61,7 +68,9 @@ async function merge<T>(
   base?: Checkpoint[keyof Sections],
 ): Promise<Record<string, T>> {
   if (base && await hash(local) === base.local) return { ...hub };
-  if (base && await hash(hub) === base.hub) return { ...local };
+  // If the last projections differed, copying the whole local section could
+  // republish an unchanged SOUL when another Mono's file was edited.
+  if (base && base.local === base.hub && await hash(hub) === base.hub) return { ...local };
   // First sync is a union. Thereafter use local edits (including removals)
   // on top of the hub, leaving unrelated edits from another device intact.
   const result = new Map(Object.entries(hub));
@@ -79,25 +88,41 @@ export async function mergeSections(
   hub: Sections,
   base?: Checkpoint,
   matches?: Set<string>,
-  localOnly = new Set<string>(),
+  localOnly = new Map<string, "client" | "unavailable">(),
 ): Promise<Sections> {
   const monos = await merge(local.monos, hub.monos, base?.monos);
   const projects = await merge(local.projects, hub.projects, base?.projects);
   const souls = await merge(local.souls, hub.souls, base?.souls);
-  for (const id of localOnly) {
-    if (hub.monos[id]) monos[id] = hub.monos[id];
-    if (hub.souls[id] != null) souls[id] = hub.souls[id];
+  for (const [id, reason] of localOnly) {
+    const mono = hub.monos[id];
+    if (!mono) continue;
+    // Propagate the last unlink using only the previously shared metadata.
+    // Don't publish private edits or unlink checkouts this desktop never had.
+    if (reason === "client" && base) {
+      const known = base.monos.mapped?.[id];
+      const projects = mono.projects.filter(key => base.monos.mapped
+        ? !known?.includes(key)
+        : !base.monos.entries[id] || base.monos.unmapped?.[id]?.includes(key));
+      monos[id] = { ...mono, projects };
+    } else {
+      monos[id] = mono;
+    }
+  }
+  // A missing file alone isn't a deletion. Only deleting its Mono removes it.
+  for (const [id, text] of Object.entries(hub.souls)) {
+    if (monos[id]) souls[id] ??= text;
+  }
+  for (const id of Object.keys(souls)) {
+    if (!monos[id]) delete souls[id];
   }
   if (matches) {
     for (const [key, entry] of Object.entries(hub.projects)) {
       // A new checkout can have an automatic order slot before its first
       // pull. It hasn't explicitly removed a pin, archive or group.
       if (!key.startsWith("group:") && (!matches.has(key) || !base?.projects.entries[key])) {
-        projects[key] = { ...entry, ...projects[key] };
-        if (projects[key].archivedAt != null) {
-          delete projects[key].order;
-          delete projects[key].pinned;
-        }
+        const here = local.projects[key];
+        if (here && (here.order == null || Object.keys(here).length !== 1)) continue;
+        projects[key] = here && entry.archivedAt == null ? { ...entry, ...here } : entry;
         const groupKey = "group:" + entry.groupId;
         if (entry.groupId && hub.projects[groupKey]) projects[groupKey] ??= hub.projects[groupKey];
       }

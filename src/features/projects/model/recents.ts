@@ -1,4 +1,5 @@
 import { pathKey, prettyCwd, slash } from "../../../shared/lib/paths";
+import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
 
 const KEY = "monocode.recentProjects";
@@ -135,7 +136,7 @@ export function replaceProjectPath(from: string, to: string): RecentProject[] {
 /** Rail projects, pins, groups, or their appearance changed in storage. */
 export function notifyProjectPathsChanged(): void {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(PROJECT_PATHS_CHANGED));
+    dispatchStoreEvent(new Event(PROJECT_PATHS_CHANGED));
   }
 }
 
@@ -218,7 +219,7 @@ function saveArchived(next: ArchivedProject[]) {
     // private mode / quota
   }
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event(ARCHIVED_CHANGED));
+    dispatchStoreEvent(new Event(ARCHIVED_CHANGED));
   }
 }
 

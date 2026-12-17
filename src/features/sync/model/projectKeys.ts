@@ -42,17 +42,19 @@ export function projectKey(path: string, origin: string | null): string {
   }
 }
 
-export function projectIndex(origins: Record<string, string | null>) {
+export function projectIndex(origins: Record<string, string | null>, clients: Record<string, string> = {}) {
   const keys = new Map<string, string>();
   const paths = new Map<string, string[]>();
+  const aliases = new Set(Object.keys(clients).map(pathKey));
+  const client = (path: string) => isClientPath(path) || aliases.has(pathKey(path));
   for (const [path, origin] of Object.entries(origins)) {
-    if (!portablePath(path) || keys.has(pathKey(path))) continue;
+    if (!isLocalProject(path) || client(path) || keys.has(pathKey(path))) continue;
     const key = projectKey(path, origin);
     if (!validProjectKey(key)) continue;
     keys.set(pathKey(path), key);
     paths.set(key, [...(paths.get(key) ?? []), path]);
   }
-  return { keys, paths };
+  return { keys, paths, client };
 }
 
 export type ProjectIndex = ReturnType<typeof projectIndex>;

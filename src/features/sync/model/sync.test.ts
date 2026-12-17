@@ -3,11 +3,17 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { listMonos, ROSTER_KEY } from "../../monos/model/mono";
 import { loadPinnedProjects, loadRecents } from "../../projects/model/recents";
+import { loadMaskEmails, saveMaskEmails } from "../../settings/model/displayPrefs";
+import { clearFeatureSwitchTestOverride, pendingFeatureOn, subscribeFeatures } from "../../switches/model/featureSwitches";
 import { syncOnce } from "./sync";
 import { seedStarterMonos } from "../../monos/starters/starterMono";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+vi.mock("../../../platform/tauri/platform", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../platform/tauri/platform")>(), IS_MAC: true,
+}));
 const client = "/Users/me/Documents/projects/upwork/Private";
+const alias = "/Users/me/Shortcut";
 const repo = "/Users/me/one";
 const other = "/Users/me/two";
 const mono = { id: "abc", name: "Scout", mascot: "ghost", color: "blue" };
@@ -23,8 +29,11 @@ beforeEach(() => {
   vi.mocked(invoke).mockImplementation(async (cmd, input: any) => {
     if (cmd === "sync_project_origins") {
       expect(input.paths).not.toContain(client);
-      return ["Desktop", Object.fromEntries(input.paths.map((path: string) => [path, "git@Host:o/r.git"]))];
+      const publicPaths = input.paths.filter((path: string) => path !== alias);
+      return ["Desktop", Object.fromEntries(publicPaths.map((path: string) => [path, "git@Host:o/r.git"])),
+        input.paths.includes(alias) ? { [alias]: client } : {}];
     }
+    if (cmd === "autosave_set_enabled") return;
     if (cmd === "mono_read" || cmd === "mono_save") {
       expect(input.path).toBe("SOUL.md");
       const hash = files[input.mono] ?? "missing";
@@ -146,16 +155,164 @@ it("does not upload client folder names from mixed groups or Mono instructions",
   expect(doc.body).toBeNull();
 });
 
-it("keeps the hub Mono and soul when its checkout becomes unavailable", async () => {
+it("protects the alias and resolved client name in mixed Monos, souls and groups", async () => {
+  data(ROSTER_KEY, [{ ...mono, projects: [alias, repo], name: "Private helper" }]);
+  await expect(syncOnce("hub")).rejects.toThrow("Unsafe sync");
+  data(ROSTER_KEY, [{ ...mono, projects: [alias, repo] }]);
+  files.abc = "Help with Shortcut";
+  await expect(syncOnce("hub")).rejects.toThrow("Unsafe sync");
+  files.abc = "Help with Private";
+  await expect(syncOnce("hub")).rejects.toThrow("Unsafe sync");
+  files.abc = "Shortcut_notes for Private_work";
+  await expect(syncOnce("hub")).rejects.toThrow("Unsafe sync");
+  files.abc = "Be clear";
+  data("monocode.projectGroups", [{ id: "mixed", name: "Private" }]);
+  data("monocode.projectGroupAssignments", { [repo]: "mixed", [alias]: "mixed" });
+  await expect(syncOnce("hub")).rejects.toThrow("Unsafe sync");
+  expect(doc.body).toBeNull();
+  data("monocode.projectGroups", [{ id: "mixed", name: "Public" }]);
+  data(ROSTER_KEY, [
+    { ...mono, projects: [alias, repo] },
+    { ...mono, id: "legacy", legacyProject: alias, projects: [repo] },
+  ]);
+  await syncOnce("hub");
+  expect(doc.body).not.toMatch(/Private|Shortcut|legacy|Users/);
+  expect(JSON.parse(doc.body!).sections.monos.abc.projects).toEqual(["host/o/r"]);
+});
+
+it.each([client, alias])("syncs the last unlink while keeping %s local", async path => {
+  data(ROSTER_KEY, [{ ...mono, projects: [repo, path] }]);
+  files.abc = "Be brief";
+  const base = await syncOnce("hub");
+  data(ROSTER_KEY, [{ ...mono, projects: [path] }]);
+  const saved = await syncOnce("hub", base);
+  expect(JSON.parse(doc.body!).sections.monos.abc.projects).toEqual([]);
+  expect(doc.body).not.toMatch(/Private|Shortcut|Users/);
+  expect(listMonos()[0].projects).toEqual([path]);
+  data(ROSTER_KEY, [{ ...mono, name: "Client draft", projects: [path] }]);
+  files.abc = "Confidential edits";
+  await syncOnce("hub", saved);
+  expect(doc.rev).toBe(2);
+  expect(files.abc).toBe("Confidential edits");
+  expect(JSON.parse(doc.body!).sections.souls.abc).toBe("Be brief");
+});
+
+it("restores a missing local SOUL from the hub while its Mono exists", async () => {
+  data(ROSTER_KEY, [{ ...mono, projects: [] }]);
+  files.abc = "Keep me";
+  const base = await syncOnce("hub");
+  delete files.abc;
+  await syncOnce("hub", base);
+  expect(files.abc).toBe("Keep me");
+  expect(doc.rev).toBe(1);
+});
+
+it("checkpoints the actual SOUL until the Mono is removed", async () => {
+  data(ROSTER_KEY, [{ ...mono, projects: [] }]);
+  files.abc = "Keep me";
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.souls = {};
+  doc = { rev: 2, body: JSON.stringify(next) };
+  const saved = await syncOnce("hub", base);
+  expect(files.abc).toBe("Keep me");
+  expect(saved.souls.entries).toEqual(base.souls.entries);
+  await syncOnce("hub", saved);
+  expect(doc.rev).toBe(2);
+  next.sections.monos = {};
+  doc = { rev: 3, body: JSON.stringify(next) };
+  expect((await syncOnce("hub", saved)).souls.entries).toEqual({});
+});
+
+it("keeps hub keys, pins, Mono and soul when origin lookup fails", async () => {
   data(ROSTER_KEY, [{ ...mono, projects: [repo] }]);
+  data("monocode.projectRailPinned", [repo]);
   files.abc = "Be clear";
   const base = await syncOnce("hub");
   const request = vi.mocked(invoke).getMockImplementation()!;
   vi.mocked(invoke).mockImplementation(async (cmd, input) =>
-    cmd === "sync_project_origins" ? ["Desktop", {}] : request(cmd, input));
+    cmd === "sync_project_origins" ? ["Desktop", {}, {}] : request(cmd, input));
   await syncOnce("hub", base);
   expect(doc.rev).toBe(1);
+  expect(JSON.parse(doc.body!).sections.projects).toEqual({ "host/o/r": { pinned: true } });
+  expect(loadPinnedProjects()).toEqual([repo]);
   expect(listMonos()[0].projects).toEqual([repo]);
+});
+
+it("unlinks only the previously shared key after a temporary lookup failure", async () => {
+  data(ROSTER_KEY, [{ ...mono, projects: [repo, client] }]);
+  const base = await syncOnce("hub");
+  const request = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, input) =>
+    cmd === "sync_project_origins" ? ["Desktop", {}, {}] : request(cmd, input));
+  const offline = await syncOnce("hub", base);
+  expect(doc.rev).toBe(1);
+  const next = JSON.parse(doc.body!);
+  next.sections.monos.abc.projects.push("host/o/elsewhere");
+  doc = { rev: 2, body: JSON.stringify(next) };
+  data(ROSTER_KEY, [{ ...mono, projects: [client] }]);
+  await syncOnce("hub", offline);
+  expect(JSON.parse(doc.body!).sections.monos.abc.projects).toEqual(["host/o/elsewhere"]);
+});
+
+it("rejects a failed display preference write even when the getter can cache it", async () => {
+  saveMaskEmails(false);
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.settings["monocode.maskEmails"] = true;
+  doc = { rev: 2, body: JSON.stringify(next) };
+  const set = localStorage.setItem.bind(localStorage);
+  const write = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key !== "monocode.maskEmails") set(key, value);
+  });
+  try {
+    await expect(syncOnce("hub", base)).rejects.toThrow("Could not save");
+    expect(localStorage.getItem("monocode.maskEmails")).toBe("0");
+    expect(loadMaskEmails()).toBe(false);
+  } finally {
+    write.mockRestore();
+    saveMaskEmails(false);
+  }
+});
+
+it("never applies incoming preferences or switches before the roster saves", async () => {
+  clearFeatureSwitchTestOverride();
+  localStorage.setItem("monocode.bodyGlass", "0");
+  document.documentElement.classList.remove("glass-body");
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.monos.abc = { mascot: "ghost", color: "blue", projects: [] };
+  next.sections.settings = {
+    "monocode.bodyGlass": true, "monocode.autosave": true, "monocode.uiScale": 1.3,
+    "monocode.features": { notes: false },
+  };
+  doc = { rev: 2, body: JSON.stringify(next) };
+  const observed: boolean[] = [];
+  const stop = subscribeFeatures(() => observed.push(pendingFeatureOn("notes")));
+  const set = localStorage.setItem.bind(localStorage);
+  const write = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === ROSTER_KEY) throw new Error("quota");
+    set(key, value);
+  });
+  try {
+    await expect(syncOnce("hub", base)).rejects.toThrow("roster");
+    expect(observed).not.toContain(false);
+    expect(pendingFeatureOn("notes")).toBe(true);
+    expect(document.documentElement.classList.contains("glass-body")).toBe(false);
+    expect(document.documentElement.style.getPropertyValue("zoom")).not.toBe("1.3");
+    expect(invoke).not.toHaveBeenCalledWith("autosave_set_enabled", { enabled: true });
+    write.mockRestore();
+    await syncOnce("hub", base);
+    expect(pendingFeatureOn("notes")).toBe(false);
+    expect(document.documentElement.classList.contains("glass-body")).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("autosave_set_enabled", { enabled: true });
+  } finally {
+    write.mockRestore();
+    stop();
+    clearFeatureSwitchTestOverride();
+    document.documentElement.classList.remove("glass-body");
+    document.documentElement.style.removeProperty("zoom");
+  }
 });
 
 it("preserves pins and the roster when an incoming setting cannot be saved", async () => {
@@ -176,6 +333,29 @@ it("preserves pins and the roster when an incoming setting cannot be saved", asy
     await expect(syncOnce("hub", base)).rejects.toThrow();
     expect(loadPinnedProjects()).toEqual([repo]);
     expect(listMonos()[0].id).toBe("abc");
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it("frees space taken by the failed pull before restoring larger old values", async () => {
+  const order = "monocode.projectRailOrder";
+  const pins = "monocode.projectRailPinned";
+  data(order, [repo]);
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.projects = { "host/o/r": { pinned: true } };
+  next.sections.monos.abc = { mascot: "ghost", color: "blue", projects: [] };
+  doc = { rev: 2, body: JSON.stringify(next) };
+  const set = localStorage.setItem.bind(localStorage);
+  const write = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === ROSTER_KEY || (key === order && localStorage.getItem(pins))) throw new Error("quota");
+    set(key, value);
+  });
+  try {
+    await expect(syncOnce("hub", base)).rejects.toThrow("roster");
+    expect(localStorage.getItem(order)).toBe(JSON.stringify([repo]));
+    expect(localStorage.getItem(pins)).toBeNull();
   } finally {
     write.mockRestore();
   }

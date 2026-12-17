@@ -1,3 +1,4 @@
+import { afterStorageWrite, dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { hslToRgb, isHexColor, type Rgb } from "../../../shared/lib/colorUtils";
 import { IS_LINUX, IS_MAC } from "../../../platform/tauri/platform";
@@ -692,7 +693,7 @@ export function loadInsetLayout(): boolean {
 export function saveInsetLayout(value: boolean) {
   writeFlag(INSET_LAYOUT_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(INSET_LAYOUT_CHANGE_EVENT, { detail: value }),
   );
 }
@@ -815,8 +816,10 @@ export function setNewThreadBackgroundEffect(
   effect: NewThreadBackgroundEffect,
 ) {
   saveNewThreadBackgroundEffect(effect);
-  applyNewThreadBackgroundEffect(effect);
-  window.dispatchEvent(new Event(CHAT_BACKGROUND_PATH_CHANGE_EVENT));
+  afterStorageWrite(() => {
+    applyNewThreadBackgroundEffect(effect);
+    window.dispatchEvent(new Event(CHAT_BACKGROUND_PATH_CHANGE_EVENT));
+  });
 }
 
 export function loadChatBackgroundOpacity(): number {
@@ -1127,7 +1130,7 @@ export function saveTranscriptLayout(value: TranscriptLayout) {
     // private mode / quota
   }
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<TranscriptLayout>(TRANSCRIPT_LAYOUT_CHANGE_EVENT, {
       detail: next,
     }),
@@ -1162,7 +1165,7 @@ export function loadTranscriptAnchor(): boolean {
 export function saveTranscriptAnchor(value: boolean) {
   writeFlag(TRANSCRIPT_ANCHOR_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(TRANSCRIPT_ANCHOR_CHANGE_EVENT, {
       detail: value,
     }),
@@ -1176,7 +1179,7 @@ export function loadShowExcludedFiles(): boolean {
 export function saveShowExcludedFiles(value: boolean) {
   writeFlag(SHOW_EXCLUDED_FILES_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(SHOW_EXCLUDED_FILES_CHANGE_EVENT, {
       detail: value,
     }),

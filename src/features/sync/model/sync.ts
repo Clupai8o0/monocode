@@ -1,6 +1,6 @@
 import { remoteRequest } from "../../connections/model/connections";
 import { normalizeGroup } from "../../projects/model/projectGroups";
-import { applyLocal, firstSync, readLocal, storageSnapshot } from "./local";
+import { applyLocal, checkClientNames, firstSync, readLocal, storageSnapshot } from "./local";
 import { checkpoint, mergeSections, type Checkpoint, type Sections } from "./profile";
 import { validProjectKey } from "./projectKeys";
 import { validSettings } from "./settings";
@@ -86,6 +86,7 @@ export async function syncOnce(
       : local.sections;
     check();
     if (!hub || JSON.stringify(hub) !== JSON.stringify(sections)) {
+      checkClientNames(local, sections);
       const body = JSON.stringify({ schema: 1, updatedAt: Date.now(), device: local.device, sections });
       if (!validSections(sections) || /documents[\\/]+projects[\\/]+upwork(?:[\\/]|")/i.test(body)) {
         throw new Error("Unsafe sync profile");
@@ -100,7 +101,7 @@ export async function syncOnce(
     check();
     const applied = await applyLocal(sections, local, check);
     onApplied?.();
-    return checkpoint(applied, sections);
+    return checkpoint(applied, sections, base);
   }
   throw new Error("Sync conflict");
 }

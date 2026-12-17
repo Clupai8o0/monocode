@@ -1,14 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 import { IS_MAC } from "../../../platform/tauri/platform";
+import { afterStorageWrite, batchStorageWrites } from "../../../shared/lib/storageBatch";
 import * as a from "../../settings/model/appearance";
 import * as display from "../../settings/model/displayPrefs";
 import * as settings from "../../settings/model/settings";
 import { readFlag } from "../../settings/model/storageFlags";
-import { loadSoundsEnabled, saveSoundsEnabled } from "../../settings/model/sounds";
+import { initSounds, loadSoundsEnabled, saveSoundsEnabled } from "../../settings/model/sounds";
 import { applyUiScale, loadUiScale, saveUiScale } from "../../settings/model/uiScale";
-import { isWorkspaceThemeId } from "../../settings/model/workspaceThemes";
+import { isWorkspaceThemeId, WORKSPACE_THEME_DEFAULT } from "../../settings/model/workspaceThemes";
 import {
-  FEATURES, readStoredOverrides, replaceFeatureOverrides,
+  FEATURES, readStoredOverrides, refreshFeatureOverrides, replaceFeatureOverrides,
 } from "../../switches/model/featureSwitches";
 
 type Preference = boolean | number | string | null | ReturnType<typeof readStoredOverrides>;
@@ -17,6 +18,7 @@ type Store = {
   load: () => Preference;
   valid: (value: unknown) => boolean;
   save: (value: Preference) => void;
+  apply: () => void;
 };
 
 function store<T extends Preference>(
@@ -25,11 +27,14 @@ function store<T extends Preference>(
   valid: Store["valid"],
   apply?: (value: T) => void,
 ): Store {
-  return { load, valid, save(value) {
-    if (!valid(value)) throw new Error("Invalid preference");
-    save(value as T);
-    apply?.(value as T);
-  } };
+  return {
+    load, valid,
+    save(value) {
+      if (!valid(value)) throw new Error("Invalid preference");
+      save(value as T);
+    },
+    apply: () => apply?.(load()),
+  };
 }
 
 const flag = (load: () => boolean, save: (v: boolean) => void, apply?: (v: boolean) => void) =>
@@ -95,7 +100,11 @@ export const settingKeys = Object.keys(stores);
 
 export function readSettings(): Preferences {
   return Object.fromEntries(settingKeys.filter(key => localStorage.getItem(key) != null)
-    .map(key => [key, stores[key].load()]));
+    .map(key => {
+      const value = stores[key].load();
+      // Display switches may hold a failed, window-only edit in memory.
+      return [key, typeof value === "boolean" ? readFlag(key) : value];
+    }));
 }
 
 export function validSettings(value: Record<string, unknown>): boolean {
@@ -105,28 +114,55 @@ export function validSettings(value: Record<string, unknown>): boolean {
 
 export const PREFERENCES_APPLIED = "monocode:synced-preferences";
 
-export function applySettings(next: Preferences) {
-  const current = readSettings();
-  const changed = settingKeys.filter(key => JSON.stringify(current[key]) !== JSON.stringify(next[key]));
-  for (const key of changed) {
-    const { load, save } = stores[key];
-    if (next[key] !== undefined) {
-      save(next[key]);
-      // Most setters intentionally tolerate a full or read-only store.
-      // A sync must not acknowledge a change that didn't persist.
-      if (JSON.stringify(load()) !== JSON.stringify(next[key])) {
-        throw new Error("Could not save a preference");
-      }
-    } else {
-      // A reset is represented by absence. Apply the store's own default and
-      // remove the override again so the next sync doesn't resurrect it.
-      localStorage.removeItem(key);
-      save(load());
-      localStorage.removeItem(key);
-    }
-  }
+export function changedSettings(current: Preferences, next: Preferences) {
+  return settingKeys.filter(key => JSON.stringify(current[key]) !== JSON.stringify(next[key]));
+}
+
+function applyStoredSettings(changed: string[]) {
+  for (const key of changed) stores[key].apply();
   if (changed.some(key => /^monocode\.(colorScheme|accentColor|theme|workspaceTheme|insetGlass)/.test(key))) {
     a.applyStoredTheme();
   }
-  if (changed.length) window.dispatchEvent(new Event(PREFERENCES_APPLIED));
+}
+
+export function restoreSettings(changed: string[]) {
+  if (changed.includes("monocode.features")) refreshFeatureOverrides();
+  if (changed.includes("monocode.sounds")) initSounds();
+  if (changed.includes("monocode.newThreadBackgroundEffect")) {
+    a.applyNewThreadBackgroundEffect(a.loadNewThreadBackgroundEffect());
+  }
+  applyStoredSettings(changed);
+}
+
+function storedValue(key: string, value: Preference | undefined): string | null {
+  if (value == null) return null;
+  if (key === "monocode.workspaceTheme" && value === WORKSPACE_THEME_DEFAULT) return null;
+  if (typeof value === "boolean") return value ? "1" : "0";
+  return typeof value === "object" ? JSON.stringify(value) : String(value);
+}
+
+export function applySettings(next: Preferences, changed = changedSettings(readSettings(), next)) {
+  if (!changed.length) return;
+  batchStorageWrites(() => {
+    for (const key of changed) {
+      const { load, save } = stores[key];
+      const value = next[key];
+      if (value === undefined) {
+        // A reset is represented by absence. Notify with the store's default.
+        localStorage.removeItem(key);
+        save(load());
+        localStorage.removeItem(key);
+      } else {
+        save(value);
+      }
+      // Setters can swallow quota errors and getters can echo unsaved values.
+      if (localStorage.getItem(key) !== storedValue(key, value)) {
+        throw new Error("Could not save a preference");
+      }
+    }
+    afterStorageWrite(() => {
+      applyStoredSettings(changed);
+      window.dispatchEvent(new Event(PREFERENCES_APPLIED));
+    });
+  });
 }

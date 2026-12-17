@@ -1,4 +1,5 @@
 import { projectKey, projectName } from "../../../shared/lib/paths";
+import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import {
   loadTabGroupColors,
   loadTabGroupCustomColors,
@@ -218,7 +219,7 @@ export function saveRoster(roster: readonly Mono[]): boolean {
   } catch {
     return false;
   }
-  window.dispatchEvent(new CustomEvent(MONOS_CHANGED));
+  dispatchStoreEvent(new CustomEvent(MONOS_CHANGED));
   return true;
 }
 

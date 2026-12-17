@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { afterStorageWrite } from "../../../shared/lib/storageBatch";
 import type { HarnessId } from "../../sessions/model/session";
 import type { InboxProvider } from "../../inbox/model/githubTasks";
 
@@ -304,7 +305,12 @@ export function setFeatureOn(id: FeatureId, on: boolean): void {
 }
 
 export function replaceFeatureOverrides(next: Partial<Record<FeatureId, boolean>>) {
-  saveOverrides(next);
+  writeStoredOverrides(next);
+  afterStorageWrite(refreshFeatureOverrides);
+}
+
+export function refreshFeatureOverrides() {
+  cachedOverrides = null;
   notify();
 }
 

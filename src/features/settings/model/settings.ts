@@ -1,3 +1,4 @@
+import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import {
   ALT,
   IS_MAC,
@@ -860,7 +861,7 @@ export function saveCollapsedProjectRailMode(value: CollapsedProjectRailMode) {
     // private mode / quota
   }
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<CollapsedProjectRailMode>(
       COLLAPSED_PROJECT_RAIL_MODE_CHANGE_EVENT,
       { detail: value },
@@ -910,7 +911,7 @@ export function saveModelControls(value: ModelControls) {
     // private mode / quota
   }
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<ModelControls>(MODEL_CONTROLS_CHANGE_EVENT, {
       detail: value,
     }),
@@ -936,7 +937,7 @@ export function loadComposerRunner(): boolean {
 export function saveComposerRunner(value: boolean) {
   writeFlag(COMPOSER_RUNNER_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(COMPOSER_RUNNER_CHANGE_EVENT, { detail: value }),
   );
 }
@@ -956,7 +957,7 @@ export function loadNotesEnabled(): boolean {
 export function saveNotesEnabled(value: boolean) {
   writeFlag(NOTES_ENABLED_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(NOTES_ENABLED_CHANGE_EVENT, { detail: value }),
   );
 }
@@ -983,7 +984,7 @@ export function loadMonosEnabled(): boolean {
 export function saveMonosEnabled(value: boolean) {
   writeFlag(MONOS_ENABLED_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(MONOS_ENABLED_CHANGE_EVENT, { detail: value }),
   );
 }
@@ -1068,7 +1069,7 @@ export function loadLiveAgentsEnabled(): boolean {
 export function saveLiveAgentsEnabled(value: boolean) {
   writeFlag(LIVE_AGENTS_ENABLED_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(LIVE_AGENTS_ENABLED_CHANGE_EVENT, {
       detail: value,
     }),
@@ -1111,7 +1112,7 @@ export function loadGridArcadeEnabled(): boolean {
 export function saveGridArcadeEnabled(value: boolean) {
   writeFlag(GRID_ARCADE_ENABLED_KEY, value);
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<boolean>(GRID_ARCADE_ENABLED_CHANGE_EVENT, {
       detail: value,
     }),
@@ -1155,7 +1156,7 @@ export function saveDiffViewer(value: DiffViewer) {
     // private mode / quota
   }
   if (typeof window === "undefined") return;
-  window.dispatchEvent(
+  dispatchStoreEvent(
     new CustomEvent<DiffViewer>(DIFF_VIEWER_CHANGE_EVENT, { detail: next }),
   );
 }
@@ -1192,7 +1193,7 @@ export function saveAutosave(value: boolean): boolean {
   writeFlag(AUTOSAVE_KEY, value);
   const saved = loadAutosave();
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(AUTOSAVE_CHANGE_EVENT));
+    dispatchStoreEvent(new CustomEvent(AUTOSAVE_CHANGE_EVENT));
   }
   return saved;
 }

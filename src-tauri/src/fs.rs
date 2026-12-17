@@ -837,24 +837,47 @@ pub struct GitDiffStats {
     pub deletions: i64,
 }
 
-/// Missing map entries stay local. Check resolved paths too so a symlink
-/// outside the client tree cannot turn client work into a shareable key.
+type SyncOrigins = (
+    String,
+    HashMap<String, Option<String>>,
+    HashMap<String, String>,
+);
+
 #[tauri::command(async)]
-pub fn sync_project_origins(paths: Vec<String>) -> (String, HashMap<String, Option<String>>) {
+pub fn sync_project_origins(paths: Vec<String>) -> SyncOrigins {
     let client = expand_home("~/Documents/projects/upwork");
-    let client = client.canonicalize().unwrap_or(client);
+    sync_origins_for(paths, &client.canonicalize().unwrap_or(client))
+}
+
+fn sync_origins_for(paths: Vec<String>, client: &Path) -> SyncOrigins {
     let mut origins = HashMap::new();
+    let mut clients = HashMap::new();
     for path in paths {
         let Ok(root) = expand_home(&path).canonicalize() else {
             continue;
         };
-        if root.starts_with(&client) || !root.is_dir() {
+        if root.starts_with(client) {
+            // The renderer must also exclude both names from free text.
+            clients.insert(path, path_to_js(&root));
+            continue;
+        }
+        if !root.is_dir() {
             continue;
         }
         let origin = git_stdout(&root, &["remote", "get-url", "origin"]);
+        // Only a successful listing without origin authorizes a name key.
+        // A failed lookup is temporary and must leave the hub key untouched.
+        if origin.is_none() {
+            let Some(remotes) = git_run(&root, &["remote"]) else {
+                continue;
+            };
+            if remotes.lines().any(|name| name == "origin") {
+                continue;
+            }
+        }
         origins.insert(path, origin);
     }
-    (crate::remote_ssh::device_name(), origins)
+    (crate::remote_ssh::device_name(), origins, clients)
 }
 
 /// Uncommitted line counts for the opened folder: staged + unstaged vs HEAD,
@@ -7894,6 +7917,36 @@ mod tests {
             && git(dir, &["config", "user.email", "monocode@test"])
             && git(dir, &["config", "commit.gpgsign", "false"])
             && git(dir, &["config", "core.autocrlf", "false"])
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn sync_origins_reports_client_symlinks_without_an_origin() {
+        let dir = tmp("sync-client");
+        let client = dir.0.join("upwork");
+        let target = client.join("private");
+        std::fs::create_dir_all(&target).unwrap();
+        let alias = dir.0.join("public");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let path = path_to_js(&alias);
+        let (_, origins, clients) =
+            sync_origins_for(vec![path.clone()], &client.canonicalize().unwrap());
+        assert!(origins.is_empty());
+        assert_eq!(clients[&path], path_to_js(&target.canonicalize().unwrap()));
+    }
+
+    #[test]
+    fn sync_origins_only_fall_back_when_git_confirms_no_origin() {
+        let dir = tmp("sync-origins");
+        assert!(init_git(&dir.0, "main", None));
+        let path = path_to_js(&dir.0);
+        let origins = || sync_project_origins(vec![path.clone()]).1;
+        assert_eq!(origins().get(&path), Some(&None));
+        let url = "https://example.org/repo.git";
+        assert!(git(&dir.0, &["remote", "add", "origin", url]));
+        assert_eq!(origins()[&path].as_deref(), Some(url));
+        std::fs::write(dir.0.join(".git/config"), "[broken").unwrap();
+        assert!(!origins().contains_key(&path));
     }
 
     #[test]

@@ -1,4 +1,5 @@
 import { play, setEnabled, setVolume, type SoundName } from "cuelume";
+import { afterStorageWrite } from "../../../shared/lib/storageBatch";
 import { writePreference } from "./storageFlags";
 import type { LinkedWorkItemUpdateCard } from "../../inbox/model/linkedWorkItemActivity";
 import {
@@ -54,11 +55,13 @@ export function saveSoundsEnabled(value: boolean) {
   } catch {
     // private mode / quota
   }
-  applySoundEngine();
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(
-    new CustomEvent<boolean>(SOUNDS_CHANGE_EVENT, { detail: value }),
-  );
+  afterStorageWrite(() => {
+    applySoundEngine();
+    if (typeof window === "undefined") return;
+    window.dispatchEvent(
+      new CustomEvent<boolean>(SOUNDS_CHANGE_EVENT, { detail: value }),
+    );
+  });
 }
 
 function applySoundEngine() {

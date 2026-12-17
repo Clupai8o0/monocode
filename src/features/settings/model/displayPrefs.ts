@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { afterStorageWrite } from "../../../shared/lib/storageBatch";
 import { readFlag, writeFlag } from "./storageFlags";
 
 const SHOW_REMAINING_USAGE_KEY = "monocode.showRemainingUsage";
@@ -30,9 +31,12 @@ function flagStore(key: string, fallback: boolean, event: string) {
   const load = () => unsaved ?? readFlag(key) ?? fallback;
   const save = (value: boolean) => {
     writeFlag(key, value);
-    unsaved = readFlag(key) === value ? null : value;
-    if (typeof window === "undefined") return;
-    window.dispatchEvent(new CustomEvent<boolean>(event, { detail: value }));
+    const fallbackValue = readFlag(key) === value ? null : value;
+    afterStorageWrite(() => {
+      unsaved = fallbackValue;
+      if (typeof window === "undefined") return;
+      window.dispatchEvent(new CustomEvent<boolean>(event, { detail: value }));
+    });
   };
   const subscribe = (onStoreChange: () => void) => {
     if (typeof window === "undefined") return () => {};

@@ -69,8 +69,24 @@ describe("section sync", () => {
     const local = { ...original, monos: {}, settings: {} };
     const hub = { ...original, souls: { a: "updated" }, projects: {} };
     expect(await mergeSections(local, hub, base)).toEqual({
-      monos: {}, souls: hub.souls, projects: {}, settings: {},
+      monos: {}, souls: {}, projects: {}, settings: {},
     });
+  });
+
+  it("only fills automatic order slots on first sync or a newly matched key", async () => {
+    const empty = { ...original, projects: {} };
+    const matches = new Set(["name:repo"]);
+    for (const base of [undefined, await checkpoint(empty, empty)]) {
+      const hub = { ...original, projects: { "name:repo": { archivedAt: 123 } } };
+      for (const entry of [{ pinned: true, order: 1 }, { groupId: "mine" }]) {
+        const local = { ...original, projects: { "name:repo": entry } };
+        expect((await mergeSections(local, hub, base, matches)).projects).toEqual(local.projects);
+      }
+      const slot = { ...original, projects: { "name:repo": { order: 1 } } };
+      expect((await mergeSections(slot, hub, base, matches)).projects).toEqual(hub.projects);
+      expect((await mergeSections(slot, original, base, matches)).projects)
+        .toEqual({ "name:repo": { order: 1, pinned: true } });
+    }
   });
 
   it("retains independent edits and prefers local changes on the same id or key", async () => {
@@ -89,6 +105,14 @@ describe("section sync", () => {
       projects: { ...local.projects, "name:other": { order: 2 } },
       settings: { ...local.settings, "monocode.uiScale": 1.2 },
     });
+  });
+
+  it("does not re-upload an omitted SOUL when a different file changes", async () => {
+    const here = { ...original, monos: { a: mono, b: mono }, souls: { a: "old", b: "old" } };
+    const hub = { ...here, souls: { b: "old" } };
+    const base = await checkpoint(here, hub);
+    const local = { ...here, souls: { ...here.souls, b: "edited" } };
+    expect((await mergeSections(local, hub, base)).souls).toEqual({ b: "edited" });
   });
 
   it("keeps unmatched hub projects and Mono links through local edits", async () => {
