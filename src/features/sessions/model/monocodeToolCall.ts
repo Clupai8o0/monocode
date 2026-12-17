@@ -8,6 +8,8 @@ export type MonoCodeToolCall = {
 
 const ACTION_LABELS: Record<string, string> = {
   "models.list": "List models",
+  "monos.list": "List project Monos",
+  "monos.configure": "Configure a Mono",
   "sessions.list": "List sessions",
   "sessions.read": "Read a session",
   "sessions.send": "Continue a session",

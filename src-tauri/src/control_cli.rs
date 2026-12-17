@@ -82,8 +82,10 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 39] = [
+const APP_ACTIONS: [&str; 41] = [
     "models.list",
+    "monos.list",
+    "monos.configure",
     "monos.all",
     "monos.make",
     "projects.look",
@@ -140,6 +142,27 @@ one. It may be left out when the Mono has a single project.
 
 Actions:
   models.list    {}  Available providers, configured accounts, models, settings and permission modes.
+  monos.list     {}  List Monos assigned exclusively to this local project,
+                  including id, name, instructions, soulHash and habits.
+                  Returns enabled:false and an empty list when Monos are off.
+  monos.configure {"name":"Project review","habit":{"name":"Daily review",
+                   "instructions":"Review changes and report blockers.",
+                   "schedule":{"kind":"daily","time":"09:00"},"enabled":true}}
+                  Create or edit only when asked. Suggestions alone do not
+                  authorize scheduling work. Both actions require an ordinary
+                  project chat. No project override, shared or starter Monos,
+                  or deletion. Client work stays on Claude or Codex.
+                  Enable Monos in Settings first. Pass name to create or reuse
+                  a same-name Mono, or id from monos.list to edit or rename.
+                  New chats inherit your provider, model and permission mode.
+                  Optional instructions set SOUL.md and require Full access.
+                  To replace it, pass soulHash from monos.list as expectedSoulHash.
+                  On conflict, list again and preserve intervening edits.
+                  Optional habit updates by id or name. Omitted fields stay.
+                  New habits need name, instructions and schedule (see habits.add)
+                  and start paused unless enabled:true. Use enabled:false to pause.
+                  Habits cannot exceed your permissions or loosen a saved limit.
+                  Scheduled work uses provider allowance while MonoCode is open.
   monos.all      {}  The Mono Maker's chat only. Every Mono (name, mascot,
                   color, projects, habit count) and choices: mascots, colors
                   and the projects on the rail. {"id":"..."} returns one Mono
@@ -720,6 +743,8 @@ mod tests {
             "projects.look",
             "projects.look.set",
             "projects.create",
+            "monos.list",
+            "monos.configure",
             "monos.all",
             "monos.make",
             "artifacts.list",

@@ -480,6 +480,15 @@ export const RUNTIME_MODES: RuntimeMode[] = [
 
 export const DEFAULT_RUNTIME_MODE: RuntimeMode = "supervised";
 
+export function restoreHabitDelegation(value: unknown): Session["habitDelegation"] {
+  if (!value || typeof value !== "object") return undefined;
+  const { runtimeMode, clientOnly } = value as NonNullable<Session["habitDelegation"]>;
+  return {
+    runtimeMode: RUNTIME_MODES.includes(runtimeMode) ? runtimeMode : "supervised",
+    ...(clientOnly === true ? { clientOnly } : {}),
+  };
+}
+
 export const RUNTIME_MODE_LABEL: Record<RuntimeMode, string> = {
   supervised: "Supervised",
   "auto-accept-edits": "Auto-accept edits",
@@ -578,6 +587,10 @@ export type Session = {
   handoffDismissedAt?: number;
   /** Slot 6b: the session that started this one with `sessions.start`. */
   startedBy?: string;
+  /** Delegation limits survive the hidden habit run and later changes to this chat's mode. */
+  habitDelegation?: { runtimeMode: RuntimeMode; clientOnly?: boolean };
+  /** A sessions.send relay is restricted only for the submitted turn. */
+  habitTurn?: Session["habitDelegation"];
   /** Slot 13: steps the agent set for the user, shown in a pane beside the chat. */
   checklist?: import("../../checklist/model/types").Checklist;
   /** Slot 6b: the brief this session was started with. */

@@ -48,6 +48,8 @@ import {
 import {
   handleAgentApp,
   canAccessAgentAppProject,
+  habitTargetDenial,
+  requireDelegationMode,
   type AppSessionListing,
   type AppSessionPlacement,
 } from "../features/agent-app/model/agentApp";
@@ -726,6 +728,7 @@ import {
   discardDraftSessionRecord,
   deleteSession,
   getSession,
+  peekSession,
   readSession,
   repairSession,
   applySessionRepair,
@@ -847,6 +850,7 @@ import {
 import {
   detachMonoTabs,
   ensureMonoSession,
+  ensurePersistedMonoSession,
   resetMonoSession,
 } from "../features/monos/model/monoWorkspace";
 import {
@@ -1100,6 +1104,7 @@ type SubmitOptions = ComposerTurnOptions & {
   managed?: boolean;
   orchestrationRetry?: OrchestrationProposal;
   appRequestId?: string;
+  habitTurn?: Session["habitTurn"];
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
@@ -7824,6 +7829,9 @@ function Workspace({
       let current = options?.buildTarget
         ? withPlanBuildTarget(draftCleared, options.buildTarget)
         : draftCleared;
+      // Check the actual launch or relay again on the retry after project sync.
+      const delegation = options?.habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
+      if (delegation && habitTargetDenial(delegation, current)) return false;
       const editedResend = options?.resendEdited
         ? createEditedResendAttempt(current, options.onResendRejected)
         : undefined;
@@ -8052,6 +8060,8 @@ function Workspace({
         !options?.queuedMessageId &&
         (current.busy || current.queuedMessages?.length)
       ) {
+        // The Mono queue cannot retain a delegated turn's limits.
+        if (options?.habitTurn) return false;
         const next = sessionsRef.current.map((session) =>
           session.id === sessionId
             ? enqueueMonoMessage(
@@ -8463,6 +8473,7 @@ function Workspace({
             const titled = isFirstTurn ? titleSeed : selected.title;
             let next: Session = {
               ...selected,
+              habitTurn: options?.habitTurn,
               providerAccountId,
               ...(autoPick
                 ? { accountPick: { chip: autoPick.chip, reason: autoPick.reason } }
@@ -8839,6 +8850,7 @@ function Workspace({
           }
           let agentText = "";
           if (
+            (!delegation?.clientOnly || CLIENT_HARNESSES.includes(pendingSwitch.from)) &&
             shouldAskOutgoingAgent(current) &&
             isLiveHarness(pendingSwitch.from)
           ) {
@@ -9228,7 +9240,7 @@ function Workspace({
             appContext.push(
               operatorNote({
                 cli,
-                reason: handAgent ? "mono" : "command",
+                reason: handAgent || isHabitRun(sessionId) ? "mono" : "command",
                 client: operatorClient,
               }),
             );
@@ -14100,6 +14112,11 @@ function Workspace({
                 throw new Error(
                   "Session already has a draft; send or remove it first",
                 );
+              const habitTurn = requireDelegationMode(
+                source,
+                target,
+                isHabitRun(source.id),
+              );
               const onSettled = notifyMonoId
                 ? monitorCompletion(
                     notifyMonoId,
@@ -14114,6 +14131,7 @@ function Workspace({
                     submit: (onSettled) =>
                       submitSessionRef.current(id, prompt, [], {
                         appRequestId: requestId,
+                        habitTurn,
                         onSettled,
                       }),
                     onSettled,
@@ -14122,6 +14140,7 @@ function Workspace({
                   })
                 : await submitSessionRef.current(id, prompt, [], {
                     appRequestId: requestId,
+                    habitTurn,
                   });
               if (!accepted) {
                 onSettled?.discard();
@@ -14250,6 +14269,32 @@ function Workspace({
             },
             isMono: (id) => isMonoSession(id),
             isHabitRun: (id) => isHabitRun(id),
+            monos: {
+              enabled: loadMonosEnabled,
+              prepare: (monoId) =>
+                ensurePersistedMonoSession(monoId, {
+                  home: homeDir,
+                  load: async (id) =>
+                    sessionsRef.current.find((entry) => entry.id === id) ??
+                    peekSession(id),
+                  saved: peekSession,
+                  persist: (session) =>
+                    upsertSession(session, { allowEmptyMono: true }),
+                  create: (cwd) =>
+                    newSession(
+                      source.harness,
+                      cwd,
+                      source.model,
+                      source.runtimeMode,
+                      source.modelSettings,
+                    ),
+                  runtimeMode: source.runtimeMode,
+                  add: (created) => {
+                    sessionsRef.current = [...sessionsRef.current, created];
+                    setSessions(sessionsRef.current);
+                  },
+                }),
+            },
             monoOf: (id) => {
               const mono =
                 monoForSession(id) ?? findMono(habitRunMono(id) ?? "");

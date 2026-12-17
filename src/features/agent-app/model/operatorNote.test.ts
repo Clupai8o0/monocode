@@ -4,6 +4,15 @@ import { operatorNote } from "./operatorNote";
 describe("operatorNote", () => {
   const cli = "'/Applications/MonoCode.app/Contents/MacOS/monocode' app";
 
+  it("advertises project Mono setup only in ordinary sessions", () => {
+    for (const reason of ["default", "command"] as const) {
+      const note = operatorNote({ cli, reason });
+      expect(note).toContain("monos.list");
+      expect(note).toContain("monos.configure");
+    }
+    expect(operatorNote({ cli, reason: "mono" })).not.toContain("monos.configure");
+  });
+
   it("tells a default session it needs no command and can reach other projects", () => {
     const note = operatorNote({ cli, reason: "default" });
     expect(note).toMatch(/^<monocode_app>\nApp access is on in this thread\./);

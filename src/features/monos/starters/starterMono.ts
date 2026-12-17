@@ -23,10 +23,27 @@ export type StarterMono = {
 
 let lockTail: Promise<unknown> = Promise.resolve();
 
-/** Serializes starter seeding and Mono setup calls in order. */
+/** Share the roster lock across windows. Ordinary chats require that guarantee. */
 export function withMonoConfigurationLock<T>(
   work: () => T | PromiseLike<T>,
+  { requireShared = false } = {},
 ): Promise<T> {
+  const unavailable = new Error(
+    "This window cannot coordinate Mono setup with other windows. Use Mono settings instead.",
+  );
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    let entered = false;
+    return navigator.locks
+      .request("monocode:mono-configuration", async () => {
+        entered = true;
+        return await work();
+      })
+      .catch((error) => {
+        throw entered ? error : unavailable;
+      });
+  }
+  if (requireShared) return Promise.reject(unavailable);
+  // Retain the in-window queue for starter seeding on older webviews.
   const run = lockTail.then<T, T>(work, work);
   lockTail = run.then(
     () => undefined,

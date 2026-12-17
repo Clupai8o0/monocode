@@ -60,6 +60,7 @@ import type { SplitDir } from "../../workspace/model/layout";
 import { consumeOperatorCommand } from "../../sessions/model/operatorCommand";
 import { sessionConversationPage, type SessionReadOptions } from "./sessionConversation";
 import {
+  CLIENT_HARNESSES,
   pickForRole,
   skippedText,
   WORKER_ROLES,
@@ -77,7 +78,6 @@ import {
   checkHabitsNow,
   habitRunningSince,
   habitSchedule,
-  habitScheduleLabel,
   newHabit,
   nextHabitRunAt,
   type Habit,
@@ -113,6 +113,11 @@ import {
 import type { ReadyItem } from "../../projectHome/model/types";
 import type { Checklist, ChecklistOp } from "../../checklist/model/types";
 import { sanitizeChecklistOp } from "../../checklist/model/checklist";
+import {
+  handleAgentMonos,
+  habitRuntimeMode,
+  habitSummary,
+} from "./agentAppMonos";
 import {
   handleAgentAppStarters,
   isStarterAppAction,
@@ -208,6 +213,11 @@ export type AgentAppHost = {
   } | undefined;
   /** A hidden run of one of a Mono's habits: it may remember, not schedule. */
   isHabitRun?(sessionId: string): boolean;
+  monos?: {
+    enabled(): boolean;
+    /** Save a quiet conversation without submitting a turn or opening a tab. */
+    prepare(monoId: string): Promise<Pick<Session, "harness">>;
+  };
   /** Puts a card in the Mono's chat, or holds it for a habit run's report. */
   postCard?(sourceSessionId: string, card: MonoCard): void;
   habits?: {
@@ -302,11 +312,13 @@ function readyItemFor(
   };
 }
 
-/** The only harnesses a client project may start sessions on. */
-const CLIENT_HARNESSES: readonly HarnessId[] = ["claude", "codex"];
-
 const FIELDS = new Map<string, readonly string[]>([
   ["models.list", []],
+  ["monos.list", []],
+  [
+    "monos.configure",
+    ["id", "name", "instructions", "expectedSoulHash", "habit"],
+  ],
   ["monos.all", ["id"]],
   [
     "monos.make",
@@ -420,6 +432,46 @@ function agentPrompt(value: unknown): string {
   if (consumeOperatorCommand(prompt).matched)
     throw new Error("App calls cannot enable /operator in another session");
   return prompt;
+}
+
+function habitDelegation(source: Session, habitRun: boolean): Session["habitDelegation"] {
+  const inherited = source.habitDelegation ?? (habitRun ? { runtimeMode: source.runtimeMode } : undefined);
+  const turn = source.habitTurn;
+  if (!turn) return inherited;
+  if (!inherited) return turn;
+  return {
+    runtimeMode: RUNTIME_MODES.indexOf(turn.runtimeMode) < RUNTIME_MODES.indexOf(inherited.runtimeMode)
+      ? turn.runtimeMode
+      : inherited.runtimeMode,
+    clientOnly: turn.clientOnly || inherited.clientOnly,
+  };
+}
+
+/** The recipient can change while the app opens the chat or syncs its project. */
+export function habitTargetDenial(
+  limits: NonNullable<Session["habitDelegation"]>,
+  target: Pick<Session, "runtimeMode" | "harness">,
+): string | undefined {
+  if (limits.clientOnly && !CLIENT_HARNESSES.includes(target.harness))
+    return "This client habit can only delegate to Claude or Codex.";
+  if (!RUNTIME_MODES.includes(limits.runtimeMode) || !RUNTIME_MODES.includes(target.runtimeMode))
+    return "Habit delegation requires valid permission modes";
+  if (RUNTIME_MODES.indexOf(target.runtimeMode) > RUNTIME_MODES.indexOf(limits.runtimeMode))
+    return `That session runs at ${target.runtimeMode}, above this habit's ${limits.runtimeMode} permissions`;
+}
+
+/** A habit and its descendants must not hand off work above the original ceiling. */
+export function requireDelegationMode(
+  source: Session,
+  target: Pick<Session, "runtimeMode" | "harness">,
+  habitRun: boolean,
+): Session["habitDelegation"] {
+  mcpCeiling(source, target.runtimeMode);
+  const limits = habitDelegation(source, habitRun);
+  if (!limits) return;
+  const denial = habitTargetDenial(limits, target);
+  if (denial) throw new Error(denial);
+  return limits;
 }
 
 function completionRecipient(
@@ -905,6 +957,11 @@ async function startLaunch(
   const runtimeMode = input.runtimeMode ?? source.runtimeMode;
   if (!RUNTIME_MODES.includes(runtimeMode as Session["runtimeMode"]))
     throw new Error(`runtimeMode must be one of: ${RUNTIME_MODES.join(", ")}`);
+  const limits = requireDelegationMode(
+    source,
+    { runtimeMode: runtimeMode as Session["runtimeMode"], harness: chosenHarness },
+    !!host.isHabitRun?.(source.id),
+  );
   const requestedAccount = optionalString(input.account, "account", 128);
   // The account side only knows lead and worker; a builder role is a worker.
   const accountRole: AccountRole | undefined =
@@ -952,6 +1009,7 @@ async function startLaunch(
         }
       : {}),
     ...(startedBy ? { startedBy } : {}),
+    ...(limits ? { habitDelegation: limits } : {}),
     ...(title ? { title } : {}),
     ...(brief ? { brief } : {}),
     ...(requestedRole === "lead" ? { lead: { since: Date.now() } } : {}),
@@ -1186,11 +1244,7 @@ async function handleMemory(
 
 export function habitView(habit: Habit) {
   return {
-    id: habit.id,
-    name: habit.name,
-    instructions: habit.instructions,
-    schedule: habitScheduleLabel(habit.schedule),
-    enabled: habit.enabled,
+    ...habitSummary(habit),
     nextRun: habit.enabled ? new Date(habit.nextRunAt).toLocaleString() : null,
     ...(habitRunningSince(habit.id) != null ? { running: true } : {}),
     ...(habit.lastRunAt
@@ -1233,10 +1287,10 @@ async function handleHabits(
       const habit = await habits.update(monoId, (list) => {
         if (list.length >= HABITS_MAX)
           throw new Error(`A Mono can have at most ${HABITS_MAX} habits`);
-        const created = newHabit(
-          { name, instructions, schedule },
-          now.getTime(),
-        );
+        const created = {
+          ...newHabit({ name, instructions, schedule }, now.getTime()),
+          runtimeMode: habitRuntimeMode(source.runtimeMode),
+        };
         return { habits: [...list, created], result: created };
       });
       return { habit: habitView(habit) };
@@ -1266,6 +1320,7 @@ async function handleHabits(
         const next: Habit = {
           ...current,
           ...patch,
+          runtimeMode: habitRuntimeMode(source.runtimeMode, current),
           ...(input.enabled === undefined
             ? {}
             : { enabled: input.enabled as boolean }),
@@ -1287,7 +1342,12 @@ async function handleHabits(
           `That habit is already running (started ${new Date(running).toLocaleTimeString()}); its result will be posted here when it ends`,
         );
       const habit = await habits.update(monoId, (list) => {
-        const next = { ...find(list), runRequested: true };
+        const current = find(list);
+        const next = {
+          ...current,
+          runtimeMode: habitRuntimeMode(source.runtimeMode, current),
+          runRequested: true,
+        };
         return {
           habits: list.map((entry) => (entry.id === next.id ? next : entry)),
           result: next,
@@ -1439,6 +1499,20 @@ export async function handleAgentApp(
   fields(action, input);
   const host = withRequestPolicy(appHost);
   await requireOperatorOn(source, host);
+  if (action === "monos.list" || action === "monos.configure") {
+    if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {
+      throw new Error(`${action} is only for ordinary project sessions`);
+    }
+    const client =
+      action === "monos.configure" &&
+      (await clientProject(
+        host,
+        await operatorPolicy(host),
+        source.cwd,
+        source.worktreeCwd,
+      ));
+    return handleAgentMonos(source, action, input, host, client);
+  }
   if (isStarterAppAction(action))
     return handleAgentAppStarters(source, action, input, host);
   if (action.startsWith("artifacts."))
@@ -1465,9 +1539,13 @@ export async function handleAgentApp(
     };
   }
   switch (action) {
-    case "models.list":
+    case "models.list": {
+      const limits = habitDelegation(source, !!host.isHabitRun?.(source.id));
+      const modes = limits
+        ? RUNTIME_MODES.slice(0, RUNTIME_MODES.indexOf(limits.runtimeMode) + 1)
+        : RUNTIME_MODES;
       return {
-        runtimeModes: RUNTIME_MODES.map((id) => ({
+        runtimeModes: modes.map((id) => ({
           id,
           label: RUNTIME_MODE_LABEL[id],
           description: RUNTIME_MODE_HINT[id],
@@ -1499,6 +1577,7 @@ export async function handleAgentApp(
           })),
         })),
       };
+    }
     case "sessions.list": {
       const cwd = await requireProject(source, input, host);
       const listed = (await host.sessions(cwd)).map((session) =>
@@ -1545,7 +1624,13 @@ export async function handleAgentApp(
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
         throw new Error("Invalid request ID");
       const sendTarget = await projectSession(source, id, input, host);
-      mcpCeiling(source, sendTarget.runtimeMode);
+      const limits = requireDelegationMode(
+        source,
+        sendTarget,
+        !!host.isHabitRun?.(source.id),
+      );
+      if (limits && host.isMono(id) && sendTarget.queuedMessages?.length)
+        throw new Error("Wait for the Mono's queue to clear before delegating a habit turn");
       const result = await host.send(
         id,
         prompt,
@@ -1607,7 +1692,6 @@ export async function handleAgentApp(
           "request ID must use letters, digits, underscores or hyphens",
         );
       const launch = await startLaunch(source, input, host);
-      mcpCeiling(source, launch.runtimeMode ?? source.runtimeMode);
       const notifyMonoId = completionRecipient(source, input, host, true);
       if (input.worktreeCwd !== undefined) {
         const chosen = (await host.worktrees(launch.cwd)).worktrees.find(
@@ -1722,7 +1806,6 @@ export async function handleAgentApp(
           "request ID must use letters, digits, underscores or hyphens",
         );
       const launch = await startLaunch(source, input, host);
-      mcpCeiling(source, launch.runtimeMode ?? source.runtimeMode);
       const item = readyItemFor(
         source,
         requestId,
