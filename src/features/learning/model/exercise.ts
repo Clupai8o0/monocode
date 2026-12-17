@@ -17,7 +17,8 @@ function exerciseArgs(pack: LoadedPack, step: PackStep)
   if (!exerciseRunnable(step.exercise)) {
     throw new Error("This exercise has no local test command or starter folder.");
   }
-  return { packDir: pack.dir, pack: pack.pack.slug, step: step.id, dir: exercisePath(step.exercise?.dir) };
+  const file = step.exercise?.file === undefined ? undefined : exercisePath(step.exercise.file);
+  return { packDir: pack.dir, pack: pack.pack.slug, step: step.id, dir: exercisePath(step.exercise?.dir), file };
 }
 
 /**
@@ -29,11 +30,9 @@ export async function openExercise(
   step: PackStep,
 ): Promise<{ scratch: string; file: string; created: boolean }>
 {
-  const file = step.exercise?.file === undefined ? undefined : exercisePath(step.exercise.file);
-  const result = await invoke<{ scratch: string; created: boolean }>(
-    "learn_exercise_open", { ...exerciseArgs(pack, step), file },
-  );
-  return { ...result, file: file ? joinPath(result.scratch, file) : result.scratch };
+  const args = exerciseArgs(pack, step);
+  const result = await invoke<{ scratch: string; created: boolean }>("learn_exercise_open", args);
+  return { ...result, file: args.file ? joinPath(result.scratch, args.file) : result.scratch };
 }
 
 /**

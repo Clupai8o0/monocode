@@ -33,6 +33,36 @@ it("retains runnable exercise fields, drops unknown fields and accepts the limit
   expect(parsePack(input)).toEqual({ pack: withStep({ exercise }) });
 });
 
+it.each([
+  ["src/a.js", "src/a.js"], ["./src/a.js", "SRC//./A.js"], ["Src/x/../a.js", "src/a.js"],
+  ["src/a.js", "./src/b/c/../../A.js"],
+  ["café.js", "CAFE\u0301.js"],
+])("rejects an editable file %s refreshed as a test %s", (file, test) => {
+  const exercise = { title: "Try", dir: "start", file, test: "check", tests: ["other.js", test] };
+  expect(parsePack(withStep({ exercise }))).toEqual({ error: "Exercise tests overlap the editable file." });
+});
+
+it("uses runner ids for runnable steps and their packs only", () => {
+  const exercise = { title: "Try", dir: "start", test: "check" };
+  const valid = "9_Z-" + "x".repeat(124);
+  const input = { ...withStep({ id: valid, exercise }), slug: valid };
+  expect(parsePack(input)).toEqual({ pack: input });
+  expect(parsePack(withStep({ id: "link.only" }))).toHaveProperty("pack");
+});
+
+it.each(["_step", "-pack", "a/b", "x.y", "é", "a\n", "x".repeat(129)])(
+  "reports a pack problem for invalid runner id %j", async id => {
+    const exercise = { title: "Try", dir: "start", test: "check" };
+    const data = [withStep({ id, exercise }), { ...withStep({ exercise }), slug: id }];
+    const result = await loadPacks("/packs", {
+      listDir: async () => [entry("a"), entry("b")],
+      readText: async file => JSON.stringify(data[file === "/packs/a/pack.json" ? 0 : 1]),
+    });
+    expect(result.packs).toEqual([]);
+    expect(result.problems.map(problem => problem.message)).toEqual([expect.stringMatching(/step id/i), "Invalid pack slug."]);
+  },
+);
+
 it.each(["", "/abs", "../x", "x/../y", "a\\b", "C:/abs", ".git/config", "a".repeat(201), null])(
   "rejects invalid exercise paths %s", path => {
     for (const patch of [{ dir: path }, { file: path }, { tests: ["ok", path] }]) {

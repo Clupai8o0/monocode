@@ -8,11 +8,12 @@ import { Buddy } from "./buddy/Buddy";
 import { resolveHemisphere, seasonalHat } from "./buddy/seasons";
 import { ignoreStudyShortcut } from "./index";
 
-export function ReviewSession({ items, cards, active = true, compact = false, onClose }: {
+export function ReviewSession({ items, cards, active = true, compact = false, onFinish, onClose }: {
   items: readonly ReviewItem[];
   cards?: DerivedProgress["cards"];
   active?: boolean;
   compact?: boolean;
+  onFinish?: () => void;
   onClose: () => void;
 })
 {
@@ -32,6 +33,12 @@ export function ReviewSession({ items, cards, active = true, compact = false, on
   }
   const item = items[index];
   const revealed = !!item && shown === item;
+
+  useEffect(() => {
+    if (!item) {
+      onFinish?.();
+    }
+  }, [item, onFinish]);
 
   function answer(result: CardResult)
   {

@@ -50,7 +50,7 @@ function RushBoard({ active, compact, deck, loading, rushBest }: {
   // state updater, which Strict Mode can replay.
   const advance = useCallback((lane?: number) => {
     const current = live.current;
-    if (!current || current.over) {
+    if (!active || pausedAt.current != null || !current || current.over) {
       return;
     }
     const time = performance.now();
@@ -64,7 +64,7 @@ function RushBoard({ active, compact, deck, loading, rushBest }: {
     if (next.over) {
       recordRush(next.score, next.correct, next.misses.length);
     }
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     if (!playing || !active) {
@@ -136,6 +136,7 @@ function RushBoard({ active, compact, deck, loading, rushBest }: {
                     type="button"
                     key={name}
                     className="rush-lane"
+                    disabled={!active}
                     aria-keyshortcuts={String(i + 1)}
                     data-hit={round.last?.lane === i && now - round.last.at < 400
                       ? (round.last.right ? "right" : "wrong") : undefined}

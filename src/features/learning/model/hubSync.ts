@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { textVersion } from "../../../platform/tauri/fs";
 import { remoteRequest } from "../../connections/model/connections";
 import { loadLearnSettings, subscribeLearnSettings } from "./learnSettings";
 import { packsSnapshot } from "./packs";
@@ -119,21 +120,53 @@ function sameDeckValue(a: unknown, b: unknown): boolean
   return a === b;
 }
 
-/** Write the deck when its packs or newPerDay differ from the hub copy (updatedAt is ignored when comparing). */
-export async function pushDeck(request: HubRequest, deck: HubDeck): Promise<"unchanged" | "pushed">
+const published = jsonStore("monocode.learn.publishedDecks", value => isRecord(value) ? value : {});
+
+/** Remember this laptop's contribution separately from the hub's combined deck. */
+export async function pushDeck(
+  request: HubRequest,
+  deck: HubDeck,
+  machineId = loadLearnSettings().hub,
+): Promise<"unchanged" | "pushed">
 {
-  return updateDoc<"unchanged" | "pushed">(request, HUB_DECK_DOC, body => {
-    if (body !== null) {
-      const current: unknown = JSON.parse(body);
-      if (!isRecord(current) || current.schema !== 1) {
+  const hash = await textVersion(JSON.stringify([deck.newPerDay, deck.packs]));
+  const last = published.read()[machineId];
+  const previous = isRecord(last) && Array.isArray(last.slugs) ? last.slugs : [];
+  if (isRecord(last) && last.hash === hash) {
+    return "unchanged";
+  }
+  const slugs = deck.packs.map(pack => pack.slug);
+  const removed = previous.filter(slug => typeof slug === "string" && !slugs.includes(slug));
+  const result = await updateDoc<"unchanged" | "pushed">(request, HUB_DECK_DOC, body => {
+    if (body === null) {
+      return { result: "pushed", body: JSON.stringify(deck) };
+    }
+    const current: unknown = JSON.parse(body);
+    if (!isRecord(current) || current.schema !== 1 || !Array.isArray(current.packs)) {
+      throw new Error("Invalid Learn deck");
+    }
+    // Rebuild from the latest revision on conflict so concurrent additions survive.
+    const combined = new Map<string, unknown>();
+    for (const pack of current.packs) {
+      if (!isRecord(pack) || typeof pack.slug !== "string") {
         throw new Error("Invalid Learn deck");
       }
-      if (current.newPerDay === deck.newPerDay && sameDeckValue(current.packs, deck.packs)) {
-        return { result: "unchanged" };
-      }
+      combined.set(pack.slug, pack);
     }
-    return { result: "pushed", body: JSON.stringify(deck) };
+    for (const slug of removed) {
+      combined.delete(slug);
+    }
+    for (const pack of deck.packs) {
+      combined.set(pack.slug, pack);
+    }
+    const packs = [...combined.values()];
+    if (current.newPerDay === deck.newPerDay && sameDeckValue(current.packs, packs)) {
+      return { result: "unchanged" };
+    }
+    return { result: "pushed", body: JSON.stringify({ ...deck, packs }) };
   });
+  published.write({ ...published.read(), [machineId]: { hash, slugs } });
+  return result;
 }
 
 export const HUB_SYNC_CHANGE_EVENT = "monocode:learn-hub-change";
@@ -250,7 +283,7 @@ async function syncHub(machineId: string)
     // A loading or unavailable folder must not erase the phone's deck.
     const source = packsSnapshot();
     if (source.status === "ready" && !source.problems.length) {
-      await pushDeck(request, buildDeck(source.packs, loadLearnSettings().newPerDay, Date.now()));
+      await pushDeck(request, buildDeck(source.packs, loadLearnSettings().newPerDay, Date.now()), machineId);
     }
     if (active()) {
       saveStatus({ machineId, lastSynced: Date.now(), unsent: countUnsent(machineId) });

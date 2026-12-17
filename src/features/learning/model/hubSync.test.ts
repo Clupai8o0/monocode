@@ -7,12 +7,13 @@ import {
   subscribeHubSync, syncLearnHubNow, syncLog, type HubDoc, type HubRequest,
 } from "./hubSync";
 import { saveLearnSettings } from "./learnSettings";
+import { packsSnapshot } from "./packs";
 import { addEvents, loadEvents } from "./progress";
-import { HUB_DECK_DOC, HUB_LOG_DOC, type LearnEvent, type LoadedPack, type Pack } from "./types";
+import { HUB_DECK_DOC, HUB_LOG_DOC, type HubDeck, type LearnEvent, type LoadedPack, type Pack } from "./types";
 
 vi.mock("../../connections/model/connections", () => ({ remoteRequest: vi.fn() }));
 vi.mock("./packs", () => ({
-  packsSnapshot: () => ({ packs, status: "ready", problems: [] }),
+  packsSnapshot: vi.fn(() => ({ packs, status: "ready", problems: [] })),
 }));
 
 const remote = vi.mocked(remoteRequest);
@@ -60,10 +61,12 @@ function fakeHub()
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   remote.mockReset();
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -131,6 +134,81 @@ it("projects only recall fields and rewrites the deck only for substantive chang
   expect(await pushDeck(hub.request, buildDeck(packs, 6, 3))).toBe("pushed");
   expect(await pushDeck(hub.request, buildDeck([], 6, 4))).toBe("pushed");
   expect(hub.puts).toHaveLength(3);
+});
+
+it("merges two laptops' decks, publishing only local changes and removing only previously published slugs", async () => {
+  const hub = fakeHub();
+  hub.connect();
+  const laptop = localStorage;
+  const desktop = sessionStorage;
+  const readDeck = () => JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
+  const other = { ...packs[0], pack: { ...packs[0].pack, slug: "other" } };
+  async function sync(device: Storage, source: LoadedPack[], newPerDay: number)
+  {
+    vi.stubGlobal("localStorage", device);
+    saveLearnSettings({ hub: "shared", newPerDay });
+    vi.mocked(packsSnapshot).mockReturnValueOnce({
+      folder: "/packs", packs: source, status: "ready", problems: [], readAt: 1,
+    });
+    await syncLearnHubNow();
+    expect(hubSyncStatus().error).toBeUndefined();
+  }
+  await sync(laptop, packs, 5);
+  await sync(desktop, [other], 9);
+  expect(readDeck().packs.map(pack => pack.slug).sort()).toEqual(["demo", "other"]);
+  expect(readDeck().newPerDay).toBe(9);
+  await sync(laptop, packs, 5);
+  await sync(desktop, [other], 9);
+  expect(hub.puts).toEqual([HUB_DECK_DOC, HUB_DECK_DOC]);
+
+  const revised = { ...packs[0], pack: { ...packs[0].pack, title: "Revised" } };
+  await sync(laptop, [revised], 5);
+  expect(readDeck().packs).toHaveLength(2);
+  expect(readDeck().packs.find(pack => pack.slug === "demo")?.title).toBe("Revised");
+  expect(readDeck().newPerDay).toBe(5);
+  await sync(laptop, [], 5);
+  expect(readDeck().packs.map(pack => pack.slug)).toEqual(["other"]);
+  await sync(desktop, [other], 9);
+  expect(hub.puts).toHaveLength(4);
+});
+
+it("tracks each hub separately and retries a failed deck write", async () => {
+  const a = fakeHub();
+  const b = fakeHub();
+  saveLearnSettings({ hub: "a" });
+  a.connect();
+  await syncLearnHubNow();
+  saveLearnSettings({ hub: "b" });
+  b.connect();
+  remote.mockResolvedValueOnce({ rev: 0, body: null }).mockResolvedValueOnce({ rev: 0, body: null })
+    .mockRejectedValueOnce("Offline");
+  await syncLearnHubNow();
+  expect(hubSyncStatus().error).toMatch(/offline/i);
+  await syncLearnHubNow();
+  expect(b.puts).toEqual([HUB_DECK_DOC]);
+  saveLearnSettings({ hub: "a" });
+  a.connect();
+  remote.mockClear();
+  await syncLearnHubNow();
+  expect(remote.mock.calls.map(([, , params]) => params)).toEqual([{ name: HUB_LOG_DOC }]);
+  expect(a.puts).toEqual([HUB_DECK_DOC]);
+});
+
+it("keeps a pack added by another laptop during a conflicting deck write", async () => {
+  const hub = fakeHub();
+  const local = buildDeck(packs, 5, 1);
+  const concurrent = buildDeck(packs, 7, 2);
+  concurrent.packs[0].slug = "concurrent";
+  const racing: HubRequest = (method, params) => {
+    if (method === "sync.put" && !hub.docs.size) {
+      hub.docs.set(HUB_DECK_DOC, { rev: 1, body: JSON.stringify(concurrent) });
+    }
+    return hub.request(method, params);
+  };
+  expect(await pushDeck(racing, local)).toBe("pushed");
+  const doc = hub.docs.get(HUB_DECK_DOC)!;
+  expect(doc.rev).toBe(2);
+  expect(JSON.parse(doc.body!)).toEqual({ ...local, packs: [...concurrent.packs, ...local.packs] });
 });
 
 it("re-reads after a deck conflict and sees the same deck already written", async () => {

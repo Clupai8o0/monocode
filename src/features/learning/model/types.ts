@@ -37,7 +37,7 @@ export type PackExercise = {
    * With `test` set, the exercise runs on the laptop (phase 2).
    */
   dir?: string;
-  /** The file you edit, relative to `dir`. Opened first. */
+  /** The file you edit, relative to `dir`. Revealed when no editor is installed. */
   file?: string;
   /** Shell command run inside the scratch folder, e.g. "node --test". Exit 0 = pass. */
   test?: string;

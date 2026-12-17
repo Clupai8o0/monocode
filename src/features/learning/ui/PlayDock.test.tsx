@@ -9,6 +9,7 @@ import { newTab } from "../../workspace/model/layout";
 import demo from "../model/__fixtures__/demo-pack.json";
 import { startLearnHubSync } from "../model/hubSync";
 import { usePacks } from "../model/packs";
+import { recordExercise } from "../model/progress";
 import type { Pack } from "../model/types";
 import { startNotionSync } from "../notion/sync";
 import { PlayDock } from "./PlayDock";
@@ -23,6 +24,7 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");
   mockIPC(() => new Promise(() => {}), { shouldMockEvents: true });
@@ -97,6 +99,33 @@ it("opens from the busy title bar, switches to cards and gives Escape back to th
   expect(button("Play while agents work")).toBeUndefined();
   expect(stop).toHaveBeenCalledOnce();
 }, 30_000);
+
+it("starts a fresh Cards queue when a failed exercise brings back the last session's cards", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+  try {
+    act(() => root.render(<PlayDock busy={false} onClose={vi.fn()} />));
+    act(() => button("Cards").click());
+    for (let i = 0; i < 2; i++) {
+      act(() => button("Reveal").click());
+      act(() => button("Got it").click());
+    }
+    expect(button("Done")).toBeTruthy();
+    expect(container.textContent).toContain("+2 XP");
+    now.mockReturnValue(2000);
+    act(() => recordExercise("demo", "pairs", "failed"));
+    expect(container.textContent).toContain("1 of 2");
+    expect(button("Reveal")).toBeTruthy();
+    expect(button("Done")).toBeUndefined();
+    now.mockReturnValue(3000);
+    for (let i = 0; i < 2; i++) {
+      act(() => button("Reveal").click());
+      act(() => button("Missed").click());
+    }
+    expect(container.textContent).toContain("+0 XP");
+  } finally {
+    now.mockRestore();
+  }
+});
 
 it("announces completion only after agents have been busy while the dock is open", () => {
   const render = (busy: boolean) => act(() => root.render(<PlayDock busy={busy} onClose={vi.fn()} />));

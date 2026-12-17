@@ -79,6 +79,32 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each([
+  ["sync", () => addEvents([card, card])],
+  ["card", () => recordCard("demo", "twins", "had")],
+  ["exercise", () => recordExercise("demo", "pairs", "failed")],
+  ["step", () => recordStepDone("demo", "rows")],
+  ["undo", () => recordStepUndone("demo", "pairs")],
+  ["rush", () => recordRush(100, 1, 0)],
+] as const)("keeps a second window's event between the %s read and write", (_, write) => {
+  addEvents([step]);
+  const storage = localStorage;
+  const get = storage.getItem.bind(storage);
+  vi.stubGlobal("localStorage", {
+    getItem: vi.fn(get).mockImplementationOnce(key => {
+      const before = get(key);
+      storage.setItem(PROGRESS_KEY, JSON.stringify([rush, step]));
+      return before;
+    }),
+    setItem: storage.setItem.bind(storage),
+  });
+  write();
+  const stored = JSON.parse(get(PROGRESS_KEY)!) as LearnEvent[];
+  expect(stored).toHaveLength(3);
+  expect(stored).toEqual(expect.arrayContaining([rush, step]));
+  expect(stored).toEqual(mergeEvents(stored, []));
+});
+
 it("merges logs idempotently by id, sorting ties by id without mutating inputs", () => {
   const log = [step, rush, step];
   const merged = mergeEvents(log, [card, rush]);
@@ -126,7 +152,8 @@ it("records fresh events, persists them and only publishes real changes", () => 
   recordRush(200, 2, 1);
   expect(changed).toHaveBeenCalledTimes(2);
   const log = loadEvents();
-  expect(log.map(e => e.type)).toEqual(["step-done", "card", "rush"]);
+  expect(log.map(e => e.type).sort()).toEqual(["card", "rush", "step-done"]);
+  expect(log).toEqual(mergeEvents(log, []));
   expect(new Set(log.map(e => e.id)).size).toBe(3);
   expect(log.every(e => e.at === midnight)).toBe(true);
   expect(JSON.parse(localStorage.getItem(PROGRESS_KEY)!)).toEqual(log);
