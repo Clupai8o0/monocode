@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { version } from "../package.json";
+import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 
 const template = readFileSync(
@@ -101,11 +102,15 @@ case "$1" in
   service)
     echo "$id $*" >> "$MONOCODE_TEST_EVENTS"
     B="$HOME/${HOST_DIR_NAME}"
-    if [ "$2" = install ] && [ -f "$B/host.db" ]; then cat "$B/host.db" >> "$HOME/started-on"; fi
+    N="$MONOCODE_TEST_REAL_NODE"
+    if [ "$2" = install ] && [ -f "$B/host.db" ]; then
+      "$N" -e "$MONOCODE_TEST_DESCRIBE_DB" "$B/host.db" >> "$HOME/started-on"
+    fi
     if [ "$id" = migrates ] && [ "$2" = install ]; then
       cp "$B/host.db" "$B/backups/host-v1-2026-12-17T00-00-00.000Z.db"
-      echo 'v2 data' > "$B/host.db"
-      echo 'v2 wal' > "$B/host.db-wal"
+      # Migrates, pairs one device and revokes another, then dies without
+      # closing, leaving its changes in the write-ahead log.
+      "$N" -e "$MONOCODE_TEST_MIGRATE_DB" "$B/host.db"
     fi
     if [ "$id" = stuck ] && [ "$2" = install ]; then touch "$HOME/stuck"; fi
     if [ "$id" = broken ] && [ "$2" = install ]; then exit 1; fi ;;
@@ -156,6 +161,16 @@ esac
         MONOCODE_TEST_EVENTS: events,
         MONOCODE_TEST_NODE_SHA256: nodeHash,
         MONOCODE_TEST_REAL_NODE: process.execPath,
+        MONOCODE_TEST_DESCRIBE_DB: `console.log(${describeDb.toString()}(process.argv[1]))`,
+        MONOCODE_TEST_MIGRATE_DB: `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
+db.prepare("UPDATE data SET v = ?").run("v2");
+db.prepare("DELETE FROM devices WHERE id = ?").run("gone");
+db.prepare("INSERT INTO devices VALUES (?, ?, ?)").run("added", "Added", "h-added");
+process.exit(0);
+`,
         MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
       },
     });
@@ -231,10 +246,33 @@ unix.each(["unhealthy", "wrong", "broken", "hung"])(
   },
 );
 
+/** "<data version> <device ids>"; runs inside the fake engine too. */
+function describeDb(file: string): string {
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(file);
+  try {
+    const v = db.prepare("SELECT v FROM data").get().v;
+    const ids = db
+      .prepare("SELECT id FROM devices ORDER BY id")
+      .all()
+      .map((row: { id: string }) => row.id);
+    return `${v} ${ids.join(",")}`;
+  } finally {
+    db.close();
+  }
+}
+
 function migratedFixture() {
   const setup = fixture();
   expect(setup.run(setup.payload("good")).status).toBe(0);
-  writeFileSync(join(setup.base, "host.db"), "v1 data\n");
+  const db = new DatabaseSync(join(setup.base, "host.db"));
+  db.exec(`
+    CREATE TABLE data (v TEXT);
+    INSERT INTO data VALUES ('v1');
+    CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE);
+    INSERT INTO devices VALUES ('keep', 'Kept', 'h-keep'), ('gone', 'Revoked', 'h-gone');
+  `);
+  db.close();
   mkdirSync(join(setup.base, "backups"));
   const ancient = join(
     setup.base,
@@ -257,24 +295,22 @@ unix(
     expect(failed.stderr).toContain(
       "Update failed; the previous engine is running again.",
     );
+    expect(failed.stderr).not.toContain("could not be carried over");
     expect(active()).toBe(original);
-    expect(readFileSync(join(base, "host.db"), "utf8")).toBe("v1 data\n");
-    expect(existsSync(join(base, "host.db-wal"))).toBe(false);
+    // The old data, with the pairing and the revocation made meanwhile.
+    expect(describeDb(join(base, "host.db"))).toBe("v1 added,keep");
     expect(existsSync(join(base, ".host.db.restoring"))).toBe(false);
     expect(readFileSync(ancient, "utf8")).toBe("v0 data\n");
-    const kept = readdirSync(join(base, "backups"))
-      .filter((name) => name.startsWith("failed-update-"))
-      .sort();
-    expect(kept).toHaveLength(2);
-    expect(kept[1]).toMatch(/\.db-wal$/);
-    expect(readFileSync(join(base, "backups", kept[0]), "utf8")).toBe(
-      "v2 data\n",
+    const kept = readdirSync(join(base, "backups")).filter(
+      (name) => name.endsWith(".db") && name.startsWith("failed-update-"),
     );
+    expect(kept).toHaveLength(1);
+    expect(describeDb(join(base, "backups", kept[0]))).toBe("v2 added,keep");
     // The previous engine started again on the restored database.
     expect(log().at(-1)).toBe("good service install --port 3775");
     expect(
       readFileSync(join(home, "started-on"), "utf8").trim().split("\n").at(-1),
-    ).toBe("v1 data");
+    ).toBe("v1 added,keep");
   },
 );
 
@@ -317,7 +353,7 @@ setTimeout(() => {}, 300000);
       expect(failed.status).toBe(1);
       expect(failed.stderr).toContain("An engine still owns the data folder.");
       expect(failed.stderr).toContain("the previous engine was not started");
-      expect(readFileSync(join(base, "host.db"), "utf8")).toBe("v2 data\n");
+      expect(describeDb(join(base, "host.db"))).toBe("v2 added,keep");
       expect(active()).toBe(original);
       expect(log().at(-1)).toBe("good service uninstall --reason update");
     } finally {
@@ -327,6 +363,22 @@ setTimeout(() => {}, 300000);
         // Already gone.
       }
     }
+  },
+);
+
+unix(
+  "does not restore while an engine from before the folder lock is alive",
+  () => {
+    const { base, original, active, payload, run, log } = migratedFixture();
+    // Older engines only wrote their process id; this test process is alive.
+    writeFileSync(join(base, "owner.lock"), String(process.pid));
+    const failed = run(payload("migrates"), true);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("An engine still owns the data folder.");
+    expect(failed.stderr).toContain("the previous engine was not started");
+    expect(describeDb(join(base, "host.db"))).toBe("v2 added,keep");
+    expect(active()).toBe(original);
+    expect(log().at(-1)).toBe("good service uninstall --reason update");
   },
 );
 

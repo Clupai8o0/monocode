@@ -150,44 +150,102 @@ wait_for_host() {
 }
 
 # Puts a database copy back while holding the engine's data-folder lock
-# (owner.db), so it never replaces files under a running engine. The copy is
-# staged first; on any failure the original files are moved back.
+# (owner.db), so it never replaces files under a running engine, and the
+# maintenance lock that pairing and revoking take. Devices paired or revoked
+# during the failed update are carried into the copy. host.db is never missing:
+# the failed files are linked into backups first, and the copy replaces host.db
+# in one rename.
 RESTORE_JS='
 const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const [base, copy, stamp] = process.argv.slice(1);
+const refuse = (message) => {
+  console.error(message);
+  process.exit(3);
+};
+const owned = "An engine still owns the data folder.";
 const owner = new DatabaseSync(path.join(base, "owner.db"));
 try {
   owner.exec("BEGIN EXCLUSIVE");
 } catch {
-  console.error("An engine still owns the data folder.");
-  process.exit(3);
+  refuse(owned);
 }
+// Engines from before the owner.db lock only wrote their process id here.
+let lock = null;
+try {
+  lock = fs.readFileSync(path.join(base, "owner.lock"), "utf8");
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+if (lock !== null) {
+  let modern = false;
+  try {
+    modern = JSON.parse(lock)?.version === 2;
+  } catch {}
+  if (!modern) {
+    const pid = Number(lock);
+    let alive = true;
+    if (Number.isSafeInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+      } catch (error) {
+        alive = error.code !== "ESRCH";
+      }
+    }
+    if (alive) refuse(owned);
+  }
+}
+const maintenance = new DatabaseSync(path.join(base, "maintenance.db"), { timeout: 15000 });
+try {
+  maintenance.exec("BEGIN EXCLUSIVE");
+} catch {
+  refuse("A pairing change on this machine is still running.");
+}
+const db = path.join(base, "host.db");
 const backups = path.join(base, "backups");
 const staged = path.join(base, ".host.db.restoring");
-fs.rmSync(staged, { force: true });
+for (const suffix of ["", "-journal", "-wal", "-shm"]) fs.rmSync(staged + suffix, { force: true });
 fs.copyFileSync(path.join(backups, copy), staged);
+const restored = new DatabaseSync(staged);
+restored.exec("PRAGMA journal_mode=DELETE");
+try {
+  restored.prepare("ATTACH DATABASE ? AS failed").run(db);
+  restored.exec("BEGIN; DELETE FROM main.devices; INSERT INTO main.devices (id, name, hash) SELECT id, name, hash FROM failed.devices; COMMIT");
+} catch (error) {
+  try {
+    restored.exec("ROLLBACK");
+  } catch {}
+  console.error("Devices paired or revoked during the update could not be carried over (" + error.message + "). Check Settings > Connections on each desktop.");
+}
+restored.close();
 const fd = fs.openSync(staged, "r+");
 fs.fsyncSync(fd);
 fs.closeSync(fd);
-const moved = [];
-try {
-  for (const suffix of ["", "-wal", "-shm"]) {
-    const from = path.join(base, "host.db" + suffix);
-    if (!fs.existsSync(from)) continue;
-    const to = path.join(backups, "failed-update-" + stamp + ".db" + suffix);
-    fs.renameSync(from, to);
-    moved.push([from, to]);
+for (const suffix of ["", "-wal", "-shm"]) {
+  const from = db + suffix;
+  if (!fs.existsSync(from)) continue;
+  const to = path.join(backups, "failed-update-" + stamp + ".db" + suffix);
+  try {
+    fs.linkSync(from, to);
+  } catch {
+    fs.copyFileSync(from, to);
   }
-  fs.renameSync(staged, path.join(base, "host.db"));
-} catch (error) {
-  for (const [from, to] of moved.reverse()) {
-    try { fs.renameSync(to, from); } catch {}
-  }
-  fs.rmSync(staged, { force: true });
-  throw error;
 }
+// The journal belongs to the failed database; drop it before the swap.
+fs.rmSync(db + "-wal", { force: true });
+fs.rmSync(db + "-shm", { force: true });
+fs.renameSync(staged, db);
+try {
+  const dir = fs.openSync(base, "r");
+  try {
+    fs.fsyncSync(dir);
+  } finally {
+    fs.closeSync(dir);
+  }
+} catch {}
+maintenance.exec("ROLLBACK");
+maintenance.close();
 owner.exec("ROLLBACK");
 owner.close();
 '

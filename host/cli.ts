@@ -21,7 +21,7 @@ import { HostChildBackend } from "./child-backend";
 import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 import { HostStore } from "./store";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
-import { acquireHostOwner } from "./owner";
+import { acquireHostOwner, holdMaintenanceLock } from "./owner";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
 import { createHostServer } from "./server";
@@ -216,43 +216,48 @@ Connect another computer using an SSH forward to the loopback port.`);
   // database back only while it can take this same lock.
   const ownsDirectory =
     command === "serve" ? await acquireHostOwner(directory) : undefined;
+  // Command-line changes to the database wait out a failed update's restore.
+  const maintenance =
+    command === "pair" || command === "devices" || command === "revoke"
+      ? holdMaintenanceLock(directory)
+      : undefined;
   let store: HostStore;
   try {
     store = new HostStore(join(directory, "host.db"));
   } catch (error) {
     ownsDirectory?.();
+    maintenance?.();
     throw error;
   }
-  if (command === "pair") {
-    const device = store.issueDevice(option("name", "Desktop"));
-    console.log(
-      JSON.stringify(
-        { ...device, environmentId: store.environmentId },
-        null,
-        args.includes("--json") ? undefined : 2,
-      ),
-    );
-    store.close();
-    return;
-  }
-  if (command === "devices") {
-    console.log(
-      JSON.stringify(
-        store.db.prepare("SELECT id, name FROM devices").all(),
-        null,
-        2,
-      ),
-    );
-    store.close();
-    return;
-  }
-  if (command === "revoke") {
-    if (!args[1] || args[1].startsWith("--"))
-      throw new Error("Provide a device ID to revoke");
-    const revoked = store.revokeDevice(args[1]);
-    store.close();
-    if (!revoked) throw new Error("Device not found");
-    console.log("Device revoked");
+  if (maintenance) {
+    try {
+      if (command === "pair") {
+        const device = store.issueDevice(option("name", "Desktop"));
+        console.log(
+          JSON.stringify(
+            { ...device, environmentId: store.environmentId },
+            null,
+            args.includes("--json") ? undefined : 2,
+          ),
+        );
+      } else if (command === "devices") {
+        console.log(
+          JSON.stringify(
+            store.db.prepare("SELECT id, name FROM devices").all(),
+            null,
+            2,
+          ),
+        );
+      } else {
+        if (!args[1] || args[1].startsWith("--"))
+          throw new Error("Provide a device ID to revoke");
+        if (!store.revokeDevice(args[1])) throw new Error("Device not found");
+        console.log("Device revoked");
+      }
+    } finally {
+      store.close();
+      maintenance();
+    }
     return;
   }
   if (command !== "serve") {
