@@ -20,6 +20,7 @@ import {
 import { HostEngine } from "./engine";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
 import { listAccounts } from "./accounts";
+import { isSecretName, isSecretRef } from "./secrets";
 import { writeAttachmentChunk, readAttachmentChunk } from "./attachments";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
@@ -345,6 +346,25 @@ export function createHostServer(
             : {};
         let result: unknown;
         switch (input.method) {
+          case "secrets.list":
+            result = engine.store.listSecretRefs();
+            break;
+          case "secrets.set":
+          case "secrets.remove": {
+            if (!isSecretName(params.name)) throw new Error("Invalid or reserved secret name");
+            if (input.method === "secrets.set") {
+              if (!isSecretRef(params.ref)) throw new Error("Invalid 1Password reference");
+              engine.store.setSecretRef(params.name, params.ref);
+            } else {
+              engine.store.removeSecretRef(params.name);
+            }
+            engine.secrets.clear();
+            result = { ok: true };
+            break;
+          }
+          case "secrets.check":
+            result = await engine.secrets.check(engine.store.listSecretRefs());
+            break;
           case "sync.get":
           case "sync.put": {
             const { name, body, baseRev } = params;
@@ -386,6 +406,7 @@ export function createHostServer(
               capabilities: [
                 "sessions",
                 "accounts",
+                "secrets",
                 "sessions.watch",
                 "projects.browse",
                 "projects.origin",

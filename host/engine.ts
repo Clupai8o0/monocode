@@ -44,6 +44,7 @@ import {
 } from "../src/features/connections/model/protocol";
 import type { HostProvider } from "./providers";
 import { HostStore, summary } from "./store";
+import { SecretResolver } from "./secrets";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { accountEnv } from "./accounts";
@@ -314,6 +315,7 @@ function listKey(value: HostSession): string {
 
 export class HostEngine {
   readonly control: EngineControl;
+  readonly secrets = new SecretResolver();
   private switchingProjects = new Set<string>();
   private running = new Map<
     string,
@@ -1343,6 +1345,7 @@ export class HostEngine {
     this.closing = true;
     this.control.stopping = true;
     this.control.orchestrator.suspend();
+    this.secrets.clear();
     this.watches.close();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();

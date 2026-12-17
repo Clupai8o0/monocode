@@ -299,7 +299,10 @@ Connect another computer using an SSH forward to the loopback port.`);
   const openRouterKey = openRouterStdin ? readFileSync(0, "utf8") : process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
   const releaseOwner = ownsDirectory!;
-  const backend = new HostChildBackend({}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey);
+  const backend = new HostChildBackend(
+    {}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey,
+    async () => engine ? (await engine.secrets.resolve(store.listSecretRefs())).env : {},
+  );
   let cleaned = false;
   let stopping = false;
   let stopRequested = false;

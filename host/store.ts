@@ -66,6 +66,20 @@ export class HostStore {
     }
   }
 
+  listSecretRefs(): { name: string; ref: string }[] {
+    return this.db.prepare("SELECT name, ref FROM secret_refs ORDER BY name").all()
+      .map((row) => ({ name: String(row.name), ref: String(row.ref) }));
+  }
+
+  setSecretRef(name: string, ref: string): void {
+    this.db.prepare("INSERT INTO secret_refs (name, ref) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET ref=excluded.ref")
+      .run(name, ref);
+  }
+
+  removeSecretRef(name: string): void {
+    this.db.prepare("DELETE FROM secret_refs WHERE name=?").run(name);
+  }
+
   syncGet(name: string): { body: string | null; rev: number } {
     const row = this.db.prepare("SELECT body, rev FROM sync_docs WHERE name=?").get(name);
     return row ? { body: String(row.body), rev: Number(row.rev) } : { body: null, rev: 0 };

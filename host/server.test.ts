@@ -145,6 +145,76 @@ function syncFixture() {
 }
 
 describe("remote host API", () => {
+  it("authenticates all secrets methods and rejects unsafe names and references", async () => {
+    const { call } = syncFixture();
+    const ref = "op://Agents/deploy/token";
+    expect((await call("environment.describe", {})).value.result.capabilities).toContain("secrets");
+    for (const method of ["list", "set", "remove", "check"]) {
+      expect((await call(`secrets.${method}`, { name: "KEY", ref }, "invalid")).status).toBe(401);
+    }
+    for (const name of [
+      null, ["KEY"], "", "1KEY", "bad", "BAD-KEY", "X".repeat(65), "PATH", "HOME", "USER",
+      "SHELL", "PWD", "TMPDIR", "NODE_OPTIONS", "NODE_PATH", "NODE_DEBUG", "LD_PRELOAD", "LD_LIBRARY_PATH",
+      "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE", "NODE_REDIRECT_WARNINGS",
+      "DYLD_LIBRARY_PATH", "MONOCODE_HOST", "OP_SERVICE_ACCOUNT_TOKEN", "CLAUDE_CONFIG_DIR",
+      "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+      "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY",
+      "CODEX_ACCESS_TOKEN", "OPENROUTER_API_KEY",
+    ]) {
+      expect((await call("secrets.set", { name, ref })).status).toBe(400);
+    }
+    for (const invalid of [
+      [ref], "private-value", "op://Other/deploy/token", "op://agents/deploy/token", "op://Agents/foo",
+      "op://Agents//key", "op://Agents/a/b/c/d", "op://Agents/a/b c", "op://Agents/a/b\0c",
+    ]) {
+      const reply = await call("secrets.set", { name: "KEY", ref: invalid });
+      expect(reply.status).toBe(400);
+      expect(reply.value.error).not.toContain("private-value");
+    }
+    expect((await call("secrets.list", {})).value.result).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("checks local references without returning values or syncing them", async () => {
+    const { call } = syncFixture();
+    const directory = mkdtempSync(join(tmpdir(), "monocode-secret-rpc-"));
+    const token = join(directory, "token");
+    const binary = join(directory, "op");
+    writeFileSync(binary, `#!${process.execPath}
+      process.stdout.write("private-value");
+      if (process.argv[4].endsWith("/missing")) {
+        process.stderr.write("not found: " + process.env.OP_SERVICE_ACCOUNT_TOKEN);
+        process.exitCode = 1;
+      }
+    `, { mode: 0o700 });
+    vi.stubEnv("MONOCODE_OP_TOKEN_FILE", token);
+    vi.stubEnv("MONOCODE_OP_BIN", binary);
+    try {
+      const entry = { name: "_KEY_1", ref: "op://Agents/item/section/password" };
+      const missing = { name: "OTHER", ref: "op://Agents/item/missing" };
+      expect((await call("secrets.set", entry)).status).toBe(200);
+      expect((await call("secrets.check", {})).value.result).toEqual({
+        tokenPresent: false, results: { _KEY_1: expect.stringMatching(/token/i) },
+      });
+      writeFileSync(token, "private-token", { mode: 0o600 });
+      await call("secrets.set", missing);
+      expect((await call("secrets.check", {})).value.result).toEqual({
+        tokenPresent: true, results: { _KEY_1: "ok", OTHER: "not found" },
+      });
+      expect((await call("secrets.set", { ...missing, name: entry.name })).status).toBe(200);
+      expect((await call("secrets.remove", { name: missing.name })).status).toBe(200);
+      expect((await call("secrets.list", {})).value.result).toEqual([{ ...missing, name: entry.name }]);
+      expect((await call("sync.get", { name: "secrets" })).value.result).toEqual({ body: null, rev: 0 });
+      vi.stubEnv("MONOCODE_OP_BIN", join(directory, "absent"));
+      await call("secrets.set", entry);
+      expect((await call("secrets.check", {})).value.result).toEqual({
+        tokenPresent: true, results: { _KEY_1: "op is not installed" },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("shares versioned sync documents only with authenticated devices", async () => {
     const { call, second } = syncFixture();
     const name = "profile";
