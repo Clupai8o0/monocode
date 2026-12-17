@@ -5,7 +5,6 @@ import {
   forgetHarnessSession,
   isLiveHarness,
 } from "../../integrations/harness/core/registry";
-import { killAllChildren } from "../../integrations/harness/core/child";
 import {
   hasInFlightSessions,
   inFlightRefs,
@@ -484,7 +483,7 @@ async function confirmAndCloseWindow(
         projectTerminals,
         lastDockSide,
       );
-      await reapWindowRuntime(sessions, tabs, projectTerminals, false);
+      await reapWindowRuntime(sessions, tabs, projectTerminals);
       await closeCurrentWindow();
     } catch {
       quitting = false;
@@ -494,11 +493,11 @@ async function confirmAndCloseWindow(
   }
 }
 
+/** App-wide children belong to the native quit handler, never a window unload. */
 export async function reapWindowRuntime(
   sessions: Session[],
   tabs: WorkspaceTab[],
   projectTerminals: ProjectTerminalDock[] = [],
-  includeAllChildren = true,
 ): Promise<void> {
   await Promise.all(
     sessions.map((session) =>
@@ -514,9 +513,6 @@ export async function reapWindowRuntime(
       (id) => killPty(id),
     ),
   );
-  // Catalog probes, title generators, and usage scrapers are not session
-  // children. Drop them so an unused Pi/Codex probe cannot outlive the window.
-  if (includeAllChildren) await killAllChildren().catch(() => undefined);
 }
 
 function terminalFileIds(tabs: WorkspaceTab[]): string[] {

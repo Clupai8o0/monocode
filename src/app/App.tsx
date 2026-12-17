@@ -2243,8 +2243,10 @@ function Workspace({
   useEffect(() => {
     if (resumed?.sessions.length) bindResumedSessions(resumed.sessions);
     const stopBridge = startHarnessBridge();
+    let reaping = false;
     const reap = () => {
-      if (isAppQuitting()) return;
+      if (reaping || isAppQuitting()) return;
+      reaping = true;
       void persistQuitState(
         sessionsRef.current,
         tabsRef.current,

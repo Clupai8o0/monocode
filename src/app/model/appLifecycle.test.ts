@@ -4,16 +4,17 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { forgetHarnessSession } from "../../integrations/harness/core/registry";
 import { killAllChildren } from "../../integrations/harness/core/child";
 import { newSession } from "../../features/sessions/model/session";
-import { newTab } from "../../features/workspace/model/layout";
+import { newTab, newTerminalFile, newTerminalWorkspaceTab } from "../../features/workspace/model/layout";
 import {
   askQuitConfirmation,
   closeBusyWindow,
   commitQuit,
   confirmReload,
+  reapWindowRuntime,
   reportQuitPoll,
   setQuitWorkspace,
 } from "./appLifecycle";
-import type { DockSide } from "../../features/projects/model/projectTerminal";
+import { createProjectTerminal, type DockSide } from "../../features/projects/model/projectTerminal";
 import {
   collectWorkspaceSnapshot,
   hydrateWorkspaceSnapshot,
@@ -238,6 +239,21 @@ describe("closing a busy window", () => {
     );
     return { session, release };
   }
+
+  it("reaps only this window's sessions and terminals on unload", async () => {
+    const session = newSession("cursor", "/here");
+    const tab = newTerminalFile("/here");
+    const dock = newTerminalFile("/here");
+    await reapWindowRuntime(
+      [session],
+      [newTab(session.id), newTerminalWorkspaceTab(tab)],
+      [createProjectTerminal("/here", dock)],
+    );
+    expect(forgetHarnessSession).toHaveBeenCalledWith("cursor", session.id);
+    expect(invoke).toHaveBeenCalledWith("pty_kill", { id: tab.id });
+    expect(invoke).toHaveBeenCalledWith("pty_kill", { id: dock.id });
+    expect(killAllChildren).not.toHaveBeenCalled();
+  });
 
   it("stops only its sessions and destroys only its window", async () => {
     const { session, release } = workspace();
