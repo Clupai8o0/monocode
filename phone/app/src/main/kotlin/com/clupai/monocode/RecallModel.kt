@@ -35,9 +35,15 @@ internal class RecallModel(
 
     fun close() = scope.cancel()
 
+    suspend fun needsDiscardConfirmation(renew: Boolean): Boolean
+    {
+        // Even renewal closes this model. Wait behind accepted answers before deciding whether to ask.
+        val pending = hasPendingAnswers()
+        return pending && !renew
+    }
+
     suspend fun hasPendingAnswers(): Boolean = withContext(dispatcher) {
-        // Do not silently discard unreadable files either.
-        runCatching { store.snapshot().outbox.isNotEmpty() }.getOrDefault(true)
+        runCatching { store.hasAnswersToDiscard() }.getOrDefault(true)
     }
 
     /** Warm the cache from Projects and retry answers saved just before the app closed. */

@@ -97,9 +97,36 @@ class RecallModelTest
             model.open()
             runCurrent()
             model.answer(model.state.value.queue!!.items.first(), CardResult.Had)
-            assertTrue(model.hasPendingAnswers())
+            assertTrue(model.needsDiscardConfirmation(renew = false))
             model.close()
             assertEquals(1, LearnStore(folder.root).snapshot().outbox.size)
+        } finally {
+            model.close()
+        }
+    }
+
+    @Test fun renewalWaitsForQueuedAnswerButSkipsDiscardConfirmation() = runTest {
+        val store = store()
+        val model = RecallModel(StandardTestDispatcher(testScheduler), store, {}, { fail(it) })
+        try {
+            model.open()
+            runCurrent()
+            model.answer(model.state.value.queue!!.items.first(), CardResult.Had)
+            assertTrue(store.snapshot().outbox.isEmpty())
+            assertFalse(model.needsDiscardConfirmation(renew = true))
+        } finally {
+            model.close()
+        }
+        assertEquals(1, LearnStore(folder.root).snapshot().outbox.size)
+    }
+
+    @Test fun changingHostsStillWarnsAboutAnOutboxSetAsideBeforeRestart() = runTest {
+        File(folder.root, "learn-outbox.json").writeText("{broken")
+        assertTrue(store().snapshot().outbox.isEmpty())
+        val model = RecallModel(StandardTestDispatcher(testScheduler), LearnStore(folder.root), {}, { fail(it) })
+        try {
+            assertTrue(model.needsDiscardConfirmation(renew = false))
+            assertFalse(model.needsDiscardConfirmation(renew = true))
         } finally {
             model.close()
         }

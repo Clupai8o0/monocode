@@ -244,9 +244,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     private suspend fun canChangePairing(renew: Boolean): Boolean
     {
         val current = client ?: return true
-        // pairingBusy blocks new taps. Queue the check behind any answer already accepted, even on
-        // renewal, before useCache cancels the old controller's jobs.
-        if (!recallFor(current).hasPendingAnswers() || renew) {
+        if (!recallFor(current).needsDiscardConfirmation(renew)) {
             return true
         }
         val decision = CompletableDeferred<Boolean>()

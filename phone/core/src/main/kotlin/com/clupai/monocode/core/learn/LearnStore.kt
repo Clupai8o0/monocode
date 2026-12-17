@@ -44,16 +44,28 @@ internal class LearnLog(body: String?)
 class LearnStore(private val dir: File)
 {
     private var cached: LearnSnapshot? = null
+    private var retryOutbox = false
 
     @Synchronized
     fun snapshot(): LearnSnapshot
     {
-        cached?.let { return it }
-        // The outbox is the durable copy of unsent work. Never discard it on a read error.
-        val pending = LearnLog(read(OUTBOX)).events
+        if (!retryOutbox) {
+            cached?.let { return it }
+        }
+        val pending = readOutbox()
         val deck = recoverable { read(DECK)?.let { HostJson.decodeFromString<LearnDeck>(it) } }
         val events = recoverable { mergeEvents(LearnLog(read(LOG)).events, pending) } ?: pending
         return LearnSnapshot(deck, events, pending).also { cached = it }
+    }
+
+    @Synchronized
+    fun hasAnswersToDiscard(): Boolean
+    {
+        if (snapshot().outbox.isNotEmpty() || retryOutbox) {
+            return true
+        }
+        // Removing the pairing deletes backups too, even after a restart.
+        return dir.list()?.any { it.startsWith(BAD_OUTBOX) } ?: dir.exists()
     }
 
     @Synchronized
@@ -71,7 +83,7 @@ class LearnStore(private val dir: File)
         val pending = current.outbox + event
         val events = mergeEvents(current.events, listOf(event))
         // Write ahead of the log. A restart between renames replays the event exactly once.
-        writeCacheFile(dir, OUTBOX, LearnLog(null).encode(pending))
+        writeOutbox(pending)
         cached = current.copy(events = events, outbox = pending)
         try {
             writeCacheFile(dir, LOG, LearnLog(null).encode(events))
@@ -100,9 +112,39 @@ class LearnStore(private val dir: File)
         val events = mergeEvents(merged, pending)
         writeCacheFile(dir, LOG, LearnLog(null).encode(events))
         if (pending != current.outbox) {
-            writeCacheFile(dir, OUTBOX, LearnLog(null).encode(pending))
+            writeOutbox(pending)
         }
         cached = current.copy(events = events, outbox = pending)
+    }
+
+    private fun readOutbox(): List<JsonObject>
+    {
+        val body = try {
+            read(OUTBOX)
+        } catch (_: IOException) {
+            // A temporary read failure can hide valid answers. Try again on the next snapshot.
+            retryOutbox = true
+            return emptyList()
+        }
+        val pending = recoverable { LearnLog(body).events }
+        retryOutbox = pending == null && !backUpOutbox()
+        return pending.orEmpty()
+    }
+
+    private fun backUpOutbox(): Boolean
+    {
+        val backup = File(dir, "$BAD_OUTBOX${UUID.randomUUID()}.json")
+        return File(dir, OUTBOX).renameTo(backup)
+    }
+
+    private fun writeOutbox(pending: List<JsonObject>)
+    {
+        // Never overwrite bytes we couldn't read or move aside.
+        if (retryOutbox && !backUpOutbox()) {
+            throw IOException("Cannot preserve unreadable outbox")
+        }
+        retryOutbox = false
+        writeCacheFile(dir, OUTBOX, LearnLog(null).encode(pending))
     }
 
     private fun read(name: String): String? = File(dir, name).takeIf { it.exists() }?.readText()
@@ -125,5 +167,6 @@ class LearnStore(private val dir: File)
         const val DECK = "learn-deck.json"
         const val LOG = "learn-log.json"
         const val OUTBOX = "learn-outbox.json"
+        const val BAD_OUTBOX = "learn-outbox.bad-"
     }
 }

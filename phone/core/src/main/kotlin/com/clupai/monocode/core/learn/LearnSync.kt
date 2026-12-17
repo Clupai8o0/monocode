@@ -2,6 +2,7 @@ package com.clupai.monocode.core.learn
 
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.SyncDocument
+import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -13,7 +14,15 @@ class LearnSync(private val host: HostClient, private val store: LearnStore)
     suspend fun sync()
     {
         mutex.withLock {
-            host.syncGet("learn-deck").body?.let { store.saveDeck(it) }
+            host.syncGet("learn-deck").body?.let { body ->
+                try {
+                    store.saveDeck(body)
+                } catch (_: IllegalArgumentException) {
+                    // The phone can sync answers even if it can't decode the new deck.
+                } catch (_: IOException) {
+                    // The previous deck stays in place if the write fails.
+                }
+            }
             var remote = host.syncGet("learn-log")
             val pending = store.snapshot().outbox
             val sent = pending.mapTo(mutableSetOf()) { it.eventId }

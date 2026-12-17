@@ -45,9 +45,9 @@ class LearnSyncTest
         server.enqueue(MockResponse().setBody(result(value)))
     }
 
-    private fun reads(log: String? = null)
+    private fun reads(log: String? = null, deckBody: String = deck)
     {
-        enqueue("""{"rev":2,"body":${JsonPrimitive(deck)}}""")
+        enqueue("""{"rev":2,"body":${JsonPrimitive(deckBody)}}""")
         enqueue("""{"rev":${if (log == null) 0 else 7},"body":${JsonPrimitive(log)}}""")
     }
 
@@ -93,6 +93,38 @@ class LearnSyncTest
         sender.sync()
         assertEquals(9, server.requestCount)
         assertEquals(listOf(event), reopened.snapshot().events)
+    }
+
+    @Test fun badDeckKeepsTheCachedDeckAndStillUploadsAnswers() = runBlocking {
+        store.saveDeck(deck)
+        val cached = store.snapshot().deck!!
+        val unsupported = deck.replace("\"schema\":1", "\"schema\":2")
+        for (bad in listOf(unsupported, deck.dropLast(1), """{"schema":1}""")) {
+            store.answer("p", "a", CardResult.Had)
+            val event = store.snapshot().outbox.single()
+            reads("""{"schema":1,"events":[$other]}""", deckBody = bad)
+            enqueue("""{"ok":true,"rev":8}""")
+            sync.sync()
+            val saved = LearnStore(folder.root).snapshot()
+            assertEquals(cached, store.snapshot().deck)
+            assertEquals(cached, saved.deck)
+            assertEquals(listOf(json(other), event), saved.events)
+            assertTrue(saved.outbox.isEmpty())
+        }
+    }
+
+    @Test fun failedDeckWriteDoesNotBlockTheLog() = runBlocking {
+        folder.newFolder("learn-deck.json")
+        store.answer("p", "a", CardResult.Had)
+        val event = store.snapshot().outbox.single()
+        reads()
+        enqueue("""{"ok":true,"rev":1}""")
+        sync.sync()
+        repeat(3) { server.takeRequest() }
+        val put = request("sync.put")
+        assertEquals(JsonPrimitive("learn-log"), put["name"])
+        assertEquals(listOf(event), LearnLog(put.getValue("body").jsonPrimitive.content).events)
+        assertTrue(LearnStore(folder.root).snapshot().outbox.isEmpty())
     }
 
     @Test fun conflictMergesUnknownEventsAndUnknownFieldsIntoTheNewRevision() = runBlocking {
@@ -170,6 +202,42 @@ class LearnSyncTest
         assertTrue(store.snapshot().events.isEmpty())
         File(folder.root, "learn-log.json").writeText(bad)
         assertTrue(LearnStore(folder.root).snapshot().events.isEmpty())
+    }
+
+    @Test fun truncatedOutboxIsPreservedAndTheNextAnswerStartsAFreshOutbox()
+    {
+        store.saveDeck(deck)
+        store.answer("p", "a", CardResult.Had, 100)
+        val before = store.snapshot()
+        val outbox = File(folder.root, "learn-outbox.json")
+        val truncated = outbox.readBytes().dropLast(2).toByteArray()
+        outbox.writeBytes(truncated)
+
+        val reopened = LearnStore(folder.root)
+        assertEquals(before.copy(outbox = emptyList()), reopened.snapshot())
+        reopened.answer("p", "b", CardResult.Missed, 200)
+        val saved = LearnStore(folder.root).snapshot()
+        assertEquals(JsonPrimitive("b"), saved.outbox.single()["card"])
+        assertEquals(before.events + saved.outbox, saved.events)
+        val backup = folder.root.listFiles()!!.single { it.name.startsWith("learn-outbox.bad-") }
+        assertArrayEquals(truncated, backup.readBytes())
+    }
+
+    @Test fun outboxReadFailureIsRetriedWithoutLosingValidAnswers()
+    {
+        store.saveDeck(deck)
+        store.answer("p", "a", CardResult.Had)
+        val before = store.snapshot()
+        val outbox = File(folder.root, "learn-outbox.json")
+        val saved = File(folder.root, "saved")
+        assertTrue(outbox.renameTo(saved))
+        assertTrue(outbox.mkdir())
+
+        val reopened = LearnStore(folder.root)
+        assertEquals(before.copy(outbox = emptyList()), reopened.snapshot())
+        assertTrue(outbox.delete())
+        assertTrue(saved.renameTo(outbox))
+        assertEquals(before, reopened.snapshot())
     }
 
     @Test fun answerDuringUploadRemainsPendingAndAnInterruptedWriteReplaysOnce()

@@ -121,7 +121,10 @@ internal fun writeCacheFile(dir: File, name: String, text: String)
     }
     val temp = File.createTempFile("cache-", ".tmp", dir)
     try {
-        temp.writeText(text, Charsets.UTF_8)
+        temp.outputStream().use { output ->
+            output.write(text.toByteArray(Charsets.UTF_8))
+            output.fd.sync()
+        }
         if (!temp.renameTo(File(dir, name))) {
             throw IOException("Cannot replace cache file $name")
         }
