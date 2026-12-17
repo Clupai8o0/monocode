@@ -149,14 +149,63 @@ function findTable(lines: string[]): Table | null {
 const ID_CELL =
   /^(?:(?:phase|step|stage|milestone)\s+)?((?:[A-Za-z]{1,2})?\d+(?:\.\d+)*[a-z]?)[.:)]?(?:\s+[-–—·:]?\s*(.*))?$/i;
 
+const CHECK_SEPARATOR = /;\s+|,\s+(?:and\s+)?(?=\D)/g;
+// In a cell that ticks its checks, a comma starts a new check only before a
+// mark, and a mark after a space ("within 2 s ✓ next") always starts one.
+const MARKED_SEPARATOR = /;\s+(?:and\s+)?|,\s*(?:and\s+)?(?=✓|✔|✅|\[x\])|\s+(?=✓|✔|✅|\[x\])/gi;
+const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[x\])/gi;
+const CLOSER: Record<string, string> = { "(": ")", "[": "]" };
+
+/** Spans between matched (...) or [...] pairs; a stray bracket protects nothing. */
+function bracketSpans(body: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const open: number[] = [];
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (CLOSER[char]) {
+      open.push(i);
+    } else if (char === ")" || char === "]") {
+      let at = open.length - 1;
+      while (at >= 0 && CLOSER[body[open[at]]] !== char) {
+        at -= 1;
+      }
+      if (at >= 0) {
+        spans.push([open[at], i]);
+        open.length = at;
+      }
+    }
+  }
+  return spans;
+}
+
+/** Splits at check separators, but never inside a matched (...) or [...]. */
+function splitOutsideBrackets(body: string): string[] {
+  const spans = bracketSpans(body);
+  const inside = (at: number) => spans.some(([from, to]) => from < at && at < to);
+  // A mark inside brackets, "a tick (✓)", does not make the cell a ticked one.
+  const marked = [...body.matchAll(MARK)].some((match) => !inside(match.index ?? 0));
+  const separator = marked ? MARKED_SEPARATOR : CHECK_SEPARATOR;
+  const parts: string[] = [];
+  let start = 0;
+  for (const match of body.matchAll(separator)) {
+    const at = match.index ?? 0;
+    if (inside(at)) {
+      continue;
+    }
+    parts.push(body.slice(start, at));
+    start = at + match[0].length;
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
 /** Splits "Open fast, no lag at 10,000 words; Sam likes it" into checks. */
 function splitChecks(text: string): PlanCheck[] {
   const body = plain(text);
   if (!body) {
     return [];
   }
-  return body
-    .split(/;\s+|,\s+(?:and\s+)?(?=\D)/)
+  return splitOutsideBrackets(body)
     .map((part) => part.trim().replace(/^and\s+/i, ""))
     .filter(Boolean)
     .map((part) => {
