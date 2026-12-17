@@ -274,6 +274,8 @@ export type MonoSessionCompletion = {
 
 export type QueuedMessage = {
   id: string;
+  /** A continuation can wait in the outbox past the turn it resumes. */
+  habitTurn?: Session["habitTurn"];
   /** User bubble already shown optimistically in a Mono's conversation. */
   blockId?: string;
   text: string;
@@ -479,6 +481,33 @@ export const RUNTIME_MODES: RuntimeMode[] = [
 ];
 
 export const DEFAULT_RUNTIME_MODE: RuntimeMode = "supervised";
+
+/** A relayed turn can tighten, but never relax, a child's own limits. */
+export function habitDelegation(source: Session, habitRun = false): Session["habitDelegation"] {
+  const inherited = source.habitDelegation ?? (habitRun ? { runtimeMode: source.runtimeMode } : undefined);
+  const turn = source.habitTurn;
+  if (!turn) return inherited;
+  if (!inherited) return turn;
+  return {
+    runtimeMode: RUNTIME_MODES.indexOf(turn.runtimeMode) < RUNTIME_MODES.indexOf(inherited.runtimeMode)
+      ? turn.runtimeMode
+      : inherited.runtimeMode,
+    clientOnly: turn.clientOnly || inherited.clientOnly,
+  };
+}
+
+/** Only an explicit continuation inherits the previous turn, regardless of prompt text. */
+export function habitTurnForSubmit(
+  session: Session,
+  options?: { habitTurn?: Session["habitTurn"]; continuation?: boolean; queuedMessageId?: string },
+): Session["habitTurn"] {
+  if (options?.habitTurn) return options.habitTurn;
+  if (options?.continuation) return habitDelegation(session);
+  if (options?.queuedMessageId) {
+    const row = session.queuedMessages?.find((message) => message.id === options.queuedMessageId);
+    return row?.habitTurn ?? (row?.monoSessionCompletion ? habitDelegation(session) : undefined);
+  }
+}
 
 export function restoreHabitDelegation(value: unknown): Session["habitDelegation"] {
   if (!value || typeof value !== "object") return undefined;

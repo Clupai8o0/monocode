@@ -193,7 +193,7 @@ export function buildFreshHandoffBrief(input: {
  * brief. Left behind they would never send (the chat is at its limit) or
  * would run twice. Nothing moves while the user has the queue paused (a hold
  * the limit itself put on the queue does not count). These stay in the old
- * chat: rows held after a restart, Mono notifications, a row being sent or
+ * chat: rows held after a restart, habit turns, Mono notifications, a row being sent or
  * edited, rows with attachments (a brief is text only), plan or orchestrate requests
  * (the brief would run them as plain instructions, skipping their approval),
  * and slash commands, which only work typed on their own.
@@ -213,6 +213,7 @@ export function carriedFollowUps(
   return (session.queuedMessages ?? []).filter(
     (row) =>
       !holds?.some((hold) => hold.owner === "quit" && hold.ids.includes(row.id)) &&
+      !row.habitTurn &&
       !row.monoSessionCompletion &&
       (row.intent ?? "default") === "default" &&
       row.id !== session.sendingQueuedMessageId &&

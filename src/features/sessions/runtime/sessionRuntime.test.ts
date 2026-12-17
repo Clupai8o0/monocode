@@ -661,6 +661,18 @@ describe("SessionRuntime", () => {
     h.runtime.dispatch({ type: "queue.editing" });
     expect(h.turns[1].request.id).toBe("b");
   });
+  it("keeps a queued habit continuation in its own turn on Send now", async () => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    const habitTurn = { runtimeMode: "supervised", clientOnly: true } as const;
+    h.runtime.dispatch({ type: "send", message: { ...message("b"), habitTurn } });
+    h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+    expect(h.steers).toHaveLength(0);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns[1].request).toMatchObject({ id: "b", habitTurn });
+  });
   it.each(["running", "starting", "idle", "stopping"] as const)(
     "sendNow routes a queued message while %s",
     async (phase) => {

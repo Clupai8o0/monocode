@@ -2,7 +2,10 @@
 import { modelsFor } from "../../sessions/model/models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { recordToSession, sanitizeSessionForPersist } from "../../sessions/data/sessionStore";
+import { resumeMonoUsageLimit } from "../../monos/model/monoUsageLimit";
+import { CONTINUE_PROMPT } from "../../sessions/model/inFlight";
 import {
+  habitTurnForSubmit,
   newSession,
   RUNTIME_MODES,
   type Session,
@@ -21,7 +24,7 @@ import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { saveProviderAccount, selectProviderAccount } from "../../providers/model/providerAccounts";
 import { SMOKE_ACCOUNTS_KEY, setAutoAccount } from "../../providers/model/autoAccount";
-import { handleAgentApp, notePreview, canAccessAgentAppProject, requireDelegationMode, type AgentAppHost } from "./agentApp";
+import { handleAgentApp, notePreview, canAccessAgentAppProject, habitHandoffPatch, habitTargetDenial, requireDelegationMode, type AgentAppHost } from "./agentApp";
 
 const availableHarnesses = vi.hoisted(() => new Set(["codex"]));
 vi.mock("../../../integrations/harness/core/availability", () => ({
@@ -2505,17 +2508,87 @@ describe("slot 6b: sessions a session starts", () => {
     expect(host.send).not.toHaveBeenCalled();
   });
 
-  it("limits an existing session while it relays a habit turn", async () => {
+  it("keeps a resumed relay within the habit limits until an independent typed turn", async () => {
     const { source, host } = fixture();
     availableHarnesses.add("claude");
+    availableHarnesses.add("grok");
+    source.habitDelegation = { runtimeMode: "supervised", clientOnly: true };
     const relay = newSession("claude", source.cwd);
     relay.habitTurn = requireDelegationMode(source, relay, true);
+    relay.blocks.push({ id: "u1", role: "user", text: "Review this" });
     const input = { prompt: "Continue", runtimeMode: "full-access" };
     await expect(handleAgentApp(relay, "relay", "sessions.start", input, host))
       .rejects.toThrow("above");
-    relay.habitTurn = undefined;
-    await handleAgentApp(relay, "ordinary", "sessions.start", input, host);
+    const restored = recordToSession({
+      ...sanitizeSessionForPersist(relay), createdAt: 1, updatedAt: 2,
+    });
+    expect(restored.habitTurn).toEqual(source.habitDelegation);
+    restored.habitTurn = habitTurnForSubmit(restored, { continuation: true });
+    await expect(handleAgentApp(restored, "resume", "sessions.start", input, host))
+      .rejects.toThrow("above");
+    await expect(handleAgentApp(restored, "outside", "sessions.start", {
+      prompt: "Review this", harness: "grok",
+    }, host)).rejects.toThrow("Claude or Codex");
+    // Even identical text typed into the composer starts an independent turn.
+    restored.habitTurn = habitTurnForSubmit(restored);
+    restored.blocks.push({ id: "u2", role: "user", text: CONTINUE_PROMPT });
+    await handleAgentApp(restored, "ordinary", "sessions.start", {
+      ...input, harness: "grok",
+    }, host);
     expect(host.start).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a Mono's generated quota continuation restricted through the outbox", () => {
+    const { source } = fixture();
+    source.habitTurn = { runtimeMode: "supervised", clientOnly: true };
+    source.usageLimit = {};
+    const resumed = resumeMonoUsageLimit(source);
+    const restored = recordToSession({
+      ...sanitizeSessionForPersist(resumed), createdAt: 1, updatedAt: 2,
+    });
+    const [head] = restored.queuedMessages!;
+    expect(head.text).toBe(CONTINUE_PROMPT);
+    expect(head.habitTurn).toEqual(source.habitTurn);
+    const limits = habitTurnForSubmit(restored, { queuedMessageId: head.id });
+    expect(limits).toEqual(source.habitTurn);
+    expect(habitTargetDenial(limits!, { harness: "grok", runtimeMode: "supervised" })).toMatch(/Claude or Codex/);
+    expect(habitTargetDenial(limits!, { harness: "codex", runtimeMode: "full-access" })).toMatch(/above/);
+  });
+
+  it("distinguishes an app notification from a typed message in a resumed Mono outbox", () => {
+    const { source } = fixture();
+    source.habitTurn = { runtimeMode: "supervised", clientOnly: true };
+    source.usageLimit = {};
+    source.queuedMessages = [
+      { id: "report", text: "Worker done", attachments: [],
+        monoSessionCompletion: { sessionId: "worker", title: "Review", status: "completed" } },
+      { id: "typed", text: CONTINUE_PROMPT, attachments: [] },
+    ];
+    const resumed = resumeMonoUsageLimit(source);
+    expect(habitTurnForSubmit(resumed, { queuedMessageId: "report" })).toEqual(source.habitTurn);
+    expect(habitTurnForSubmit(resumed, { queuedMessageId: "typed" })).toBeUndefined();
+  });
+
+  it("checks a fresh handoff and carries the strictest habit limits into the replacement", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("claude");
+    availableHarnesses.add("grok");
+    source.habitDelegation = { runtimeMode: "supervised" };
+    source.habitTurn = { runtimeMode: "auto", clientOnly: true };
+    expect(() => habitHandoffPatch(source, "grok")).toThrow("Claude or Codex");
+    expect(() => habitHandoffPatch({ ...source, runtimeMode: "full-access" }, "claude")).toThrow("above");
+    const replacement = {
+      ...newSession("claude", source.cwd, undefined, source.runtimeMode),
+      ...habitHandoffPatch(source, "claude"),
+    };
+    expect(replacement.habitDelegation).toEqual({ runtimeMode: "supervised", clientOnly: true });
+    await expect(handleAgentApp(replacement, "raise", "sessions.start", {
+      prompt: "Continue", runtimeMode: "full-access",
+    }, host)).rejects.toThrow("above");
+    await expect(handleAgentApp(replacement, "outside", "sessions.start", {
+      prompt: "Continue", harness: "grok",
+    }, host)).rejects.toThrow("Claude or Codex");
+    expect(host.start).not.toHaveBeenCalled();
   });
 
   it("keeps restricted turns out of a Mono queue that cannot carry their limits", async () => {

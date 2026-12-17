@@ -442,6 +442,16 @@ describe("queued follow-ups move with the handoff", () => {
     ).toEqual(["g"]);
   });
 
+  it("keeps restricted work out of an unrestricted handoff brief", () => {
+    const session = make({
+      queuedMessages: [
+        row("h", "private task", { habitTurn: { runtimeMode: "supervised", clientOnly: true } }),
+        row("n", "then add tests"),
+      ],
+    });
+    expect(carriedFollowUps(session).map((r) => r.id)).toEqual(["n"]);
+  });
+
   it("leaves plan and orchestrate requests in the old chat", () => {
     const session = make({
       queuedMessages: [

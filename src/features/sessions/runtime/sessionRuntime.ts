@@ -583,7 +583,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
   function send(message: QueuedMessage, mode = "queue"): void {
     const owned = immutable(message);
     if (active) {
-      if (mode === "steer" && !active.stopping) {
+      // A restricted message needs its own checked turn, even on Send now.
+      if (mode === "steer" && !active.stopping && !owned.habitTurn) {
         const rank = ++order;
         if (
           state.phase === "starting" ||
