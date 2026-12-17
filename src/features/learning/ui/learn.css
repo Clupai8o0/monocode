@@ -54,7 +54,7 @@
   border: 1.5px solid var(--color-selection-emphasis);
 }
 
-.learn-unit[data-status="done"] .learn-ring {
+:is(.learn-unit, .learn-week-step)[data-status="done"] .learn-ring {
   border: none;
   background: var(--color-diff-add-bg);
   color: var(--color-diff-add-fg);
@@ -129,12 +129,23 @@
 }
 .rush-lane[data-hit="wrong"] { color: var(--color-diff-del-fg); }
 
+.play-dock { isolation: isolate; }
+.play-dock .rush-drop { width: 90%; }
+.play-dock .rush-board { min-height: clamp(400px, 65vh, 560px); }
+.play-dock .rush-lane { padding: 4px 8px; font-size: 12px; }
+.play-dock button:focus-visible { outline: 2px solid var(--color-accent); }
+
 @keyframes learn-ring {
   from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 50%, transparent); }
   70%, to { box-shadow: 0 0 0 7px transparent; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .play-dock {
+    transition: transform 220ms cubic-bezier(.32,.72,0,1);
+    @starting-style { transform: translateX(100%); }
+  }
+  .play-dock header button:active { transform: scale(.97); }
   .learn-column header, .learn-task, .learn-unit, .learn-panel {
     animation: zen-step-in 420ms cubic-bezier(.2,.7,.2,1) backwards;
   }

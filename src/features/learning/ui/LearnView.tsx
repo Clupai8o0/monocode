@@ -1,16 +1,18 @@
-import { useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { OverlayNav } from "../../../app/shell/TitleBar";
 import { WindowControls } from "../../../app/shell/WindowControls";
 import { IS_MAC } from "../../../platform/tauri/platform";
 import { Check, Gamepad, GraduationCap } from "../../../shared/ui/icons";
 import { saveLearnSettings } from "../model/learnSettings";
 import { packPath, packPercent } from "../model/plan";
-import type { ReviewItem } from "../model/types";
+import type { DerivedProgress, NotionCache, ReviewItem } from "../model/types";
+import { thisWeekSteps, useNotionCache } from "../notion/sync";
 import { CompanionPeek } from "./buddy/Buddy";
 import { useChooseCoursesFolder, useLearnPlan } from "./index";
 import { LearnRoom } from "./LearnRoom";
 import { ReviewSession } from "./ReviewSession";
 import { StepPanel } from "./StepPanel";
+import { matchesDatabase, timeAgo } from "./syncStatus";
 import "./learn.css";
 
 export type LearnViewProps = {
@@ -52,6 +54,47 @@ export function LearnShell({
 
 type Selection = { pack: string; unit: string; step?: string };
 
+function ThisWeek({ cache, steps, progress, select }: {
+  cache: NotionCache;
+  steps: ReturnType<typeof thisWeekSteps>;
+  progress: DerivedProgress;
+  select: (selection: Selection) => void;
+})
+{
+  return (
+    <section aria-label="This week">
+      <h3 className="px-4 font-semibold">This week</h3>
+      <p className="mt-1 mb-2 px-4 text-xs break-words text-content/55">
+        {cache.error || (cache.readAt ? `From Notion · ${timeAgo(cache.readAt)}` : "From Notion")}
+      </p>
+      {steps.map(({ pack, unit, step, row }) => {
+        const done = progress.stepsDone.has(row.key);
+        const last = progress.exerciseLast?.get(row.key);
+        const mark = last ? (last === "passed" ? "Passed" : "Failed") : row.exercise;
+        return (
+          <button
+            key={row.pageId}
+            className="learn-week-step flex w-full items-center gap-3.5 rounded-lg px-4 py-2 text-left hover:bg-selection"
+            data-status={done ? "done" : undefined}
+            onClick={() => select({ pack: pack.pack.slug, unit: unit.id, step: step.id })}
+          >
+            <span className="grid w-10 shrink-0 place-items-center">
+              <span className="learn-ring">{done && <Check aria-label="Done" className="size-3.5" />}</span>
+            </span>
+            <span className="min-w-0 flex-1 break-words">
+              {step.title}
+              <span className="block text-xs text-content/55">{pack.pack.title}</span>
+            </span>
+            {mark && (
+              <span className={`text-xs ${mark === "Passed" ? "text-diff-add-fg" : "text-diff-del-fg"}`}>{mark}</span>
+            )}
+          </button>
+        );
+      })}
+    </section>
+  );
+}
+
 export function LearnView(props: LearnViewProps)
 {
   const data = useLearnPlan();
@@ -66,6 +109,13 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
   ReturnType<typeof useLearnPlan> & { active?: boolean })
 {
   const { packs, problems, status } = snapshot;
+  const cache = useNotionCache();
+  // The shell re-renders during streaming. Recheck the week on the progress clock.
+  const minute = Math.floor(Date.now() / 60_000);
+  const week = useMemo(
+    () => matchesDatabase(cache, settings.notionDatabase) ? thisWeekSteps(cache.rows, packs, Date.now()) : [],
+    [cache, settings.notionDatabase, packs, minute],
+  );
   const { choose, error } = useChooseCoursesFolder();
   const [selected, setSelected] = useState<Selection>();
   const [review, setReview] = useState<ReviewItem[]>();
@@ -80,7 +130,7 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
   const estimate = minutes === 1 ? "1 minute" : `${minutes} minutes`;
 
   if (review) {
-    return <ReviewSession items={review} active={active} onClose={() => setReview(undefined)} />;
+    return <ReviewSession items={review} cards={progress.cards} active={active} onClose={() => setReview(undefined)} />;
   }
 
   return (
@@ -139,6 +189,9 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
               </div>
             ) : (
               <>
+                {week.length > 0 && (
+                  <ThisWeek cache={cache} steps={week} progress={progress} select={setSelected} />
+                )}
                 <div className="space-y-2">
                   <div className="learn-task">
                     <span className="learn-icon">{count || <Check className="size-5" />}</span>
@@ -150,7 +203,7 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
                       <button className="learn-primary" onClick={() => setReview(plan.review)}>Start review</button>
                     )}
                   </div>
-                  {next && (
+                  {!week.length && next && (
                     <div className="learn-task">
                       <span className="learn-icon"><GraduationCap className="size-5 text-accent" /></span>
                       <div className="min-w-0 flex-1 break-words">
@@ -211,6 +264,7 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
           selected={selected?.step}
           onSelect={(step) => setSelected({ pack: panel.pack.slug, unit: unit.id, step })}
           done={progress.stepsDone}
+          exercisesPassed={progress.exercisesPassed}
           onClose={() => setSelected(undefined)}
         />
       )}

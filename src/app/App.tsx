@@ -156,6 +156,8 @@ import { useDragResize } from "../shared/hooks/useDragResize";
 import { beginLayoutTransition } from "../shared/lib/layoutTransition";
 import { noteProjectStep, Sidebar } from "./shell/Sidebar";
 import { useLearnDue } from "../features/learning/ui";
+import { startLearnHubSync } from "../features/learning/model/hubSync";
+import { startNotionSync } from "../features/learning/notion/sync";
 import {
   chatProjectFor,
   LEARN_CHAT_EVENT,
@@ -1110,6 +1112,10 @@ const PlayView = lazySurface(
   },
   { suspense: false },
 );
+const PlayDock = lazySurface(async () => {
+  const module = await import("../features/learning/ui/PlayDock");
+  return { default: module.PlayDock };
+});
 
 // Keep the pack subscription out of App and off entirely when disabled.
 function LearnSidebar(props: ComponentProps<typeof Sidebar>) {
@@ -1617,6 +1623,9 @@ function Workspace({
   const [automationsViewOpen, setAutomationsViewOpen] = useState(false);
   const [learnViewOpen, setLearnViewOpen] = useState(false);
   const [playViewOpen, setPlayViewOpen] = useState(false);
+  const [playDockOpen, setPlayDockOpen] = useState(false);
+  const togglePlayDock = useCallback(() => setPlayDockOpen(open => !open), []);
+  const closePlayDock = useCallback(() => setPlayDockOpen(false), []);
   const [openAppViews, setOpenAppViews] = useState<AppView[]>([]);
   // Monos open as title tabs in the inset layout, by Mono id.
   const [openMonoTabs, setOpenMonoTabs] = useState<string[]>([]);
@@ -2088,7 +2097,23 @@ function Workspace({
     if (!learnFeatureOn) {
       setLearnViewOpen(false);
       setPlayViewOpen(false);
+      setPlayDockOpen(false);
+      return;
     }
+    // Each service can be unavailable independently. Learn still works offline.
+    const stops: (() => void)[] = [];
+    for (const start of [startLearnHubSync, startNotionSync]) {
+      try {
+        stops.push(start());
+      } catch {
+        // Keep the other timer running.
+      }
+    }
+    return () => {
+      for (const stop of stops) {
+        stop();
+      }
+    };
   }, [learnFeatureOn]);
 
   useEffect(
@@ -12789,6 +12814,7 @@ function Workspace({
   );
 
   useEffect(() => {
+    if (playDockOpen) return;
     const onEscape = (event: KeyboardEvent) => {
       const focusedBusySessionId = () => {
         if (learnViewOpenRef.current || playViewOpenRef.current) return;
@@ -12836,7 +12862,7 @@ function Workspace({
     };
     window.addEventListener("keydown", onEscape);
     return () => window.removeEventListener("keydown", onEscape);
-  }, [onStop]);
+  }, [onStop, playDockOpen]);
 
   // A picked harness must still be allowed when the work actually moves.
   // Check client restrictions on both the project and its working copy.
@@ -16842,6 +16868,9 @@ function Workspace({
   const workspaceTitleBar = (
     <TitleBar
       needsCount={needs.count}
+      onTogglePlayDock={learnFeatureOn ? togglePlayDock : undefined}
+      playDockOpen={playDockOpen}
+      agentsBusy={learnFeatureOn && busySessionIds.size > 0}
       // A Mono in full view stands apart from the project's tabs, except
       // in the inset layout, where it is one of them.
       tabs={monoCovers && !insetLayout ? NO_TITLE_TABS : titleTabs}
@@ -17601,7 +17630,7 @@ function Workspace({
                     <AppViewSurface active={learnViewOpen}>
                       <LearnView
                         tabbed={insetLayout}
-                        active={learnViewOpen}
+                        active={learnViewOpen && !playDockOpen}
                         besideRail={
                           insetLayout || projectRailOpen || compactProjectRail
                         }
@@ -17617,7 +17646,7 @@ function Workspace({
                     <AppViewSurface active={playViewOpen}>
                       <PlayView
                         tabbed={insetLayout}
-                        active={playViewOpen}
+                        active={playViewOpen && !playDockOpen}
                         besideRail={
                           insetLayout || projectRailOpen || compactProjectRail
                         }
@@ -17707,6 +17736,13 @@ function Workspace({
             </div>
           </div>
 
+          {learnFeatureOn && playDockOpen && (
+            <PlayDock
+              busy={busySessionIds.size > 0}
+              belowMenu={!IS_MAC && titleBarInBody && !chromeSurfaceOpen}
+              onClose={closePlayDock}
+            />
+          )}
           {filePickerOpen ? (
             <FilePicker
               key={filePickerResetToken}

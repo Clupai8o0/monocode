@@ -27,6 +27,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 import { basename } from "../../platform/tauri/fs";
 import { looksLikeProject } from "../../features/projects/model/recents";
@@ -154,6 +155,9 @@ type Props = {
   onToggleRightPanel?: () => void;
   /** The working tree has changes; dots the right panel toggle. */
   rightPanelDot?: boolean;
+  onTogglePlayDock?: () => void;
+  playDockOpen?: boolean;
+  agentsBusy?: boolean;
   /** An app view (Search, Inbox, Notes, Automations) is shown, which has no
    * project files beside it. */
   rightPanelUnavailable?: boolean;
@@ -535,6 +539,7 @@ function TabStripChevron({
 }
 
 export function IconButton({
+  ref,
   label,
   active,
   accent,
@@ -543,6 +548,7 @@ export function IconButton({
   onOpenContextMenu,
   children,
 }: {
+  ref?: Ref<HTMLButtonElement>;
   label: string;
   active?: boolean;
   accent?: boolean;
@@ -553,6 +559,7 @@ export function IconButton({
 }) {
   return (
     <button
+      ref={ref}
       type="button"
       title={label}
       aria-label={label}
@@ -776,6 +783,9 @@ function TitleBarComponent({
   rightPanelOpen = false,
   onToggleRightPanel,
   rightPanelDot = false,
+  onTogglePlayDock,
+  playDockOpen = false,
+  agentsBusy = false,
   rightPanelUnavailable = false,
   canGoBack = false,
   canGoForward = false,
@@ -801,6 +811,14 @@ function TitleBarComponent({
   onSelectProject,
 }: Props) {
   const trafficLightsVisible = useTrafficLightsVisible();
+  const playTrigger = useRef<HTMLButtonElement>(null);
+  const wasPlaying = useRef(false);
+  useLayoutEffect(() => {
+    if (wasPlaying.current && !playDockOpen) {
+      playTrigger.current?.focus();
+    }
+    wasPlaying.current = playDockOpen;
+  }, [playDockOpen]);
   const tabIds = tabs.map((tab) => tab.id);
   const { displayed, tabNodeRef, finishMotion } = useTabCloseMotion(tabs);
   const tabStripRef = useRef<HTMLDivElement | null>(null);
@@ -1072,11 +1090,29 @@ function TitleBarComponent({
   const rightPanelOff = !!mono || rightPanelUnavailable;
   const changesDot = rightPanelDot && !rightPanelOff;
   const trailingControls =
+    onTogglePlayDock ||
     showTrailingActions ||
     showRightPanelToggle ||
     (mono && (onToggleMonoOverview || onOpenMonoSettings)) ||
     (!IS_MAC && !hideWindowControls) ? (
       <div className="flex h-full shrink-0 items-stretch">
+        {onTogglePlayDock && (
+          <div className={`flex items-center ${showRightPanelToggle ? "pl-1.5" : "px-2"}`}>
+            <IconButton
+              ref={playTrigger}
+              label={agentsBusy ? "Play while agents work" : "Play panel"}
+              active={playDockOpen}
+              onClick={onTogglePlayDock}
+            >
+              <span className="relative grid">
+                <Gamepad className="size-3.5" strokeWidth={1.75} />
+                {agentsBusy && (
+                  <span aria-hidden className="absolute -top-[2px] -right-[2px] size-1.5 rounded-full bg-accent motion-safe:animate-pulse" />
+                )}
+              </span>
+            </IconButton>
+          </div>
+        )}
         {showRightPanelToggle ? (
           // Clear of the window's right edge, like the traffic lights' inset
           // on the left.

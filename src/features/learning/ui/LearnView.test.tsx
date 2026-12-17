@@ -4,12 +4,20 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { openPathWithDefaultApp, pickFolders, readTextFile } from "../../../platform/tauri/fs";
+import { useRemoteMachines } from "../../connections/model/connections";
+import { syncStatus } from "../../sync/model/scheduler";
+import { cancelExercise, openExercise, runExercise } from "../model/exercise";
+import { syncLearnHubNow, useHubSync } from "../model/hubSync";
 import { saveLearnSettings, useLearnSettings } from "../model/learnSettings";
 import { usePacks } from "../model/packs";
 import { packPath, todayPlan } from "../model/plan";
-import { recordCard, recordRush, recordStepDone, useProgress } from "../model/progress";
+import { recordCard, recordRush, recordStepDone, recordStepUndone, useProgress } from "../model/progress";
 import { requestLearnChat } from "../model/tutor";
 import { LEARN_SETTINGS_DEFAULT, type LoadedPack, type PackStep, type PacksSnapshot } from "../model/types";
+import { parseNotionId } from "../notion/api";
+import { notionClearToken, notionSetToken, notionStatus, tauriNotionTransport } from "../notion/client";
+import { seedSteps, setupProgressDatabase } from "../notion/setup";
+import { thisWeekSteps, useNotionCache } from "../notion/sync";
 import { useLearnDue } from "./index";
 import { LearnView } from "./LearnView";
 import { PlayView } from "./PlayView";
@@ -18,7 +26,24 @@ vi.mock("../model/learnSettings", () => ({ useLearnSettings: vi.fn(), saveLearnS
 vi.mock("../model/packs", () => ({ usePacks: vi.fn(), resolveNotePath: () => "/demo/test.md" }));
 vi.mock("../model/plan", () => ({ todayPlan: vi.fn(), packPath: vi.fn(), packPercent: () => 50 }));
 vi.mock("../model/progress", () => ({
-  useProgress: vi.fn(), recordCard: vi.fn(), recordStepDone: vi.fn(), recordRush: vi.fn(),
+  useProgress: vi.fn(), recordCard: vi.fn(), recordStepDone: vi.fn(), recordStepUndone: vi.fn(), recordRush: vi.fn(),
+}));
+vi.mock("../model/exercise", () => ({
+  exerciseRunnable: (exercise?: PackStep["exercise"]) => !!exercise?.test,
+  openExercise: vi.fn(), runExercise: vi.fn(), cancelExercise: vi.fn(),
+}));
+vi.mock("../model/hubSync", () => ({ useHubSync: vi.fn(), syncLearnHubNow: vi.fn() }));
+vi.mock("../notion/sync", () => ({ useNotionCache: vi.fn(), thisWeekSteps: vi.fn() }));
+vi.mock("../notion/client", () => ({
+  notionStatus: vi.fn(), notionSetToken: vi.fn(), notionClearToken: vi.fn(), tauriNotionTransport: vi.fn(),
+}));
+vi.mock("../notion/api", () => ({ parseNotionId: vi.fn() }));
+vi.mock("../notion/setup", () => ({ setupProgressDatabase: vi.fn(), seedSteps: vi.fn() }));
+vi.mock("../../connections/model/connections", async importOriginal => ({
+  ...await importOriginal<typeof import("../../connections/model/connections")>(), useRemoteMachines: vi.fn(),
+}));
+vi.mock("../../sync/model/scheduler", async importOriginal => ({
+  ...await importOriginal<typeof import("../../sync/model/scheduler")>(), syncStatus: vi.fn(),
 }));
 vi.mock("../model/tutor", () => ({ teachPrompt: () => "Demo prompt", requestLearnChat: vi.fn() }));
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -42,6 +67,7 @@ const steps: PackStep[] = ["Red", "Blue"].map((answer, i) => ({
 steps[0].note = "test.md";
 steps[0].video = { url: "https://example.com/demo" };
 steps[0].exercise = { title: "Try", url: "https://example.com/try" };
+steps[1].exercise = { title: "Try locally", dir: "starter", test: "node --test", xp: 12 };
 const unit = { id: "u", title: "Unit", steps };
 const pack: LoadedPack = {
   dir: "/demo", pack: { slug: "demo", title: "Demo", schema: 1, units: [unit] },
@@ -61,6 +87,13 @@ beforeEach(() => {
   vi.mocked(useLearnSettings).mockReturnValue(settings);
   vi.mocked(usePacks).mockReturnValue(snapshot);
   vi.mocked(useProgress).mockReturnValue(progress);
+  vi.mocked(useNotionCache).mockReturnValue({ databaseId: "", readAt: 0, rows: [] });
+  vi.mocked(thisWeekSteps).mockReturnValue([]);
+  vi.mocked(notionStatus).mockResolvedValue({ connected: false });
+  vi.mocked(useRemoteMachines).mockReturnValue({ machines: [], loaded: true });
+  vi.mocked(useHubSync).mockReturnValue({ machineId: "", unsent: 0, lastSynced: 0 });
+  vi.mocked(syncStatus).mockReturnValue({ machineId: "", enabled: false });
+  vi.mocked(cancelExercise).mockResolvedValue(undefined);
   vi.mocked(todayPlan).mockReturnValue({ review, next: { pack, unit, step: steps[0] } });
   vi.mocked(packPath).mockReturnValue([{ unit, done: 1, total: 2, status: "now" }]);
 });
@@ -152,13 +185,94 @@ it("opens a step, reads the note and starts a tutor draft without sending it", a
   expect(recordStepDone).toHaveBeenCalledWith("demo", "s0");
   vi.mocked(useProgress).mockReturnValue({ ...progress, stepsDone: new Set(["demo/s0"]) });
   render();
-  expect(button("Done")?.disabled).toBe(true);
+  await click("Mark not done");
+  expect(recordStepUndone).toHaveBeenCalledWith("demo", "s0");
   await click("Step 1");
   expect(button("Read note")).toBeUndefined();
   expect(button("Watch")).toBeUndefined();
   expect(container.querySelector("article")).toBeNull();
   await click("Open");
   expect(button("Watch")).toBeTruthy();
+});
+
+it("opens cached steps immediately, shows local progress and falls back when the week is empty or off", () => {
+  const row = { key: "demo/s1", pageId: "page", title: "Step 1", status: "To do" as const, editedAt: 0 };
+  const cache = { databaseId: "db", rows: [row], readAt: Date.now() - 120_000 };
+  vi.mocked(useLearnSettings).mockReturnValue({ ...settings, notionDatabase: "db" });
+  vi.mocked(useNotionCache).mockReturnValue(cache);
+  vi.mocked(thisWeekSteps).mockReturnValue([{ pack, unit, step: steps[1], row }]);
+  vi.mocked(useProgress).mockReturnValue({
+    ...progress, stepsDone: new Set([row.key]), exerciseLast: new Map([[row.key, "passed"]]),
+  });
+  render();
+  expect(thisWeekSteps).toHaveBeenCalledWith(cache.rows, snapshot.packs, expect.any(Number));
+  expect(container.textContent).toContain("From Notion · 2 min ago");
+  expect(container.textContent).not.toContain("Today:");
+  const weekly = container.querySelector<HTMLButtonElement>('[aria-label="This week"] button')!;
+  expect(weekly.dataset.status).toBe("done");
+  expect(weekly.textContent).toBe("Step 1DemoPassed");
+  act(() => weekly.click());
+  expect(button("Run tests")).toBeTruthy();
+  expect(button("Mark not done")).toBeTruthy();
+  vi.mocked(useNotionCache).mockReturnValue({ ...cache, error: "Check your connection" });
+  render();
+  expect(container.textContent).toContain("Check your connection");
+  vi.mocked(useNotionCache).mockReturnValue({ ...cache, rows: [] });
+  vi.mocked(thisWeekSteps).mockReturnValue([]);
+  render();
+  expect(container.textContent).toContain("Today: Step 0");
+  vi.mocked(thisWeekSteps).mockClear();
+  for (const notionDatabase of ["", "other"]) {
+    vi.mocked(useLearnSettings).mockReturnValue({ ...settings, notionDatabase });
+    render();
+    expect(button("Open")).toBeTruthy();
+  }
+  expect(thisWeekSteps).not.toHaveBeenCalled();
+});
+
+const pass = { passed: true, output: "OK", exitCode: 0, timedOut: false, ms: 5 };
+
+it("opens the scratch file, shows only first-pass XP and keeps the last 40 output lines", async () => {
+  vi.mocked(openExercise).mockResolvedValue({ file: "/scratch/a.ts", scratch: "/scratch", created: true });
+  vi.mocked(runExercise).mockResolvedValue(pass);
+  render();
+  await click("Open");
+  await click("Step 1");
+  await click("Open files");
+  expect(openExercise).toHaveBeenCalledWith(pack, steps[1]);
+  expect(openPathWithDefaultApp).toHaveBeenCalledWith("/scratch/a.ts");
+  await click("Run tests");
+  expect(runExercise).toHaveBeenCalledWith(pack, steps[1], expect.any(String));
+  vi.mocked(useProgress).mockReturnValue({ ...progress, exercisesPassed: new Set(["demo/s1"]) });
+  render();
+  expect(container.textContent).toContain("Passed · +12 XP");
+  await click("Run tests");
+  expect(container.textContent).toContain("Passed");
+  expect(container.textContent).not.toContain("+12 XP");
+  const lines = Array.from({ length: 45 }, (_, index) => "Line " + index);
+  vi.mocked(runExercise).mockResolvedValue({ ...pass, passed: false, exitCode: 1, output: lines.join("\n") + "\n" });
+  await click("Run tests");
+  expect(container.textContent).toContain("Failed · These cards come back on your phone");
+  expect(container.querySelector("details")?.open).toBe(false);
+  expect(container.querySelector("details pre")?.textContent).toBe(lines.slice(5).join("\n"));
+});
+
+it("cancels by run id and ignores a cancelled result arriving during a retry", async () => {
+  let finish!: (result: typeof pass) => void;
+  vi.mocked(runExercise).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(pass);
+  render();
+  await click("Open");
+  await click("Step 1");
+  await click("Run tests");
+  const id = vi.mocked(runExercise).mock.calls[0][2];
+  await click("Cancel");
+  expect(cancelExercise).toHaveBeenCalledWith(id);
+  await click("Run tests");
+  expect(vi.mocked(runExercise).mock.calls[1][2]).not.toBe(id);
+  await act(async () => finish({ ...pass, passed: false }));
+  expect(container.textContent).toContain("Passed");
+  expect(container.textContent).not.toContain("Failed");
 });
 
 it("uses the same count for the sidebar and a stable review queue after grading", async () => {
@@ -199,6 +313,21 @@ it("ignores shortcuts in a hidden review and closes an active one with Escape", 
   render();
   key("Escape");
   expect(button("Start review")).toBeTruthy();
+});
+
+it("skips a revealed card graded in the dock while the Learn review was paused", async () => {
+  render();
+  await click("Start review");
+  await click("Reveal");
+  render(<LearnView tabbed active={false} onClose={vi.fn()} />);
+  vi.mocked(useProgress).mockReturnValue({
+    ...progress, cards: new Map([["demo/c0", { stage: 1, due: Date.now() + 60_000, seen: 1 }]]),
+  });
+  render();
+  expect(container.textContent).toContain("2 of 2");
+  expect(button("Reveal")).toBeTruthy();
+  key("2");
+  expect(recordCard).not.toHaveBeenCalled();
 });
 
 it("shows the Play empty state with no pattern cards", () => {
@@ -246,32 +375,134 @@ it("records each miss and the final score once, and pauses when hidden", async (
   expect(container.querySelectorAll(".rush-lane")).toHaveLength(2);
 });
 
-it("saves the companion, room, daily limit and folder from the real settings rows", async () => {
+async function renderSettings()
+{
   const { SettingsView } = await import("../../settings/ui/SettingsView");
-  vi.mocked(pickFolders).mockResolvedValue(["/other"]);
-  render(
+  await act(async () => root.render(
     <SettingsView
       section="learn" cwd="/demo" sessions={[]} headerHost={null}
       onOpenSession={vi.fn()} onArchiveSession={vi.fn()} onDeleteSession={vi.fn()}
       onOpenWhatsNew={vi.fn()} onClose={vi.fn()} onReload={vi.fn()}
     />,
-  );
+  ));
+}
+
+function enter(label: string, value: string)
+{
+  const input = container.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  act(() => {
+    setValue.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("saves the companion, room, daily limit and folder from the real settings rows", async () => {
+  vi.mocked(pickFolders).mockResolvedValue(["/other"]);
+  await renderSettings();
   await click("Show companion");
   await click("Pixel");
   await click("Seasonal looks");
   await click("Quiet");
   await click("Room behind Learn");
   await click("Choose");
-  const input = container.querySelector<HTMLInputElement>('[aria-label="New cards a day"]')!;
-  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
   for (const value of ["-1", "65"]) {
-    act(() => {
-      setValue.call(input, value);
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
+    enter("New cards a day", value);
   }
   expect(vi.mocked(saveLearnSettings).mock.calls.map(([patch]) => patch)).toEqual([
     { companion: false }, { companionStyle: "pixel" }, { seasonal: false },
     { talk: "quiet" }, { room: false }, { folder: "/other" }, { newPerDay: 0 }, { newPerDay: 50 },
   ]);
 }, 30_000);
+
+it("suggests the Settings hub, picks another machine, reports waiting answers and syncs", async () => {
+  const machines = ["Desk", "Laptop"].map(name => ({ name, id: name, environmentId: name, endpoint: "" }));
+  vi.mocked(useRemoteMachines).mockReturnValue({ machines, loaded: true });
+  vi.mocked(syncStatus).mockReturnValue({ machineId: "Desk", enabled: true });
+  await renderSettings();
+  await click("Use Desk");
+  expect(saveLearnSettings).toHaveBeenCalledWith({ hub: "Desk" });
+  const select = container.querySelector<HTMLSelectElement>('[aria-label="Phone hub"]')!;
+  act(() => {
+    select.value = "Laptop";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(saveLearnSettings).toHaveBeenCalledWith({ hub: "Laptop" });
+  vi.mocked(useLearnSettings).mockReturnValue({ ...settings, hub: "Laptop" });
+  vi.mocked(useHubSync).mockReturnValue({ machineId: "Laptop", unsent: 3, lastSynced: 0 });
+  await renderSettings();
+  expect(container.textContent).toContain("3 answers waiting");
+  await click("Sync now");
+  expect(syncLearnHubNow).toHaveBeenCalledOnce();
+  vi.mocked(useHubSync).mockReturnValue({ machineId: "Laptop", unsent: 0, lastSynced: Date.now() - 120_000 });
+  await renderSettings();
+  expect(container.textContent).toContain("Synced 2 min ago");
+});
+
+it("connects after a token error, rejects a bad link, saves a parsed database and disconnects", async () => {
+  vi.mocked(notionSetToken).mockRejectedValueOnce(new Error("Invalid token")).mockResolvedValue({ connected: true });
+  vi.mocked(notionClearToken).mockResolvedValue({ connected: false });
+  vi.mocked(parseNotionId).mockImplementation(value => value === "bad" ? null : "db");
+  await renderSettings();
+  expect(container.querySelector<HTMLInputElement>('[aria-label="Notion token"]')?.type).toBe("password");
+  enter("Notion token", " demo ");
+  await click("Connect");
+  expect(notionSetToken).toHaveBeenCalledWith("demo");
+  expect(container.textContent).toContain("Invalid token");
+  await click("Connect");
+  expect(container.textContent).toContain("Connected");
+  expect(container.querySelector('[aria-label="Notion token"]')).toBeNull();
+  enter("Progress database", "bad");
+  expect(container.textContent).toContain("Not a Notion link");
+  expect(button("Save")?.disabled).toBe(true);
+  enter("Progress database", "https://example.org/demo");
+  await click("Save");
+  expect(saveLearnSettings).toHaveBeenCalledWith({ notionDatabase: "db" });
+  await click("Disconnect");
+  expect(notionClearToken).toHaveBeenCalledOnce();
+  expect(button("Connect")).toBeTruthy();
+});
+
+it("creates and seeds a database, keeping it when Notion refuses a view", async () => {
+  vi.mocked(notionStatus).mockResolvedValue({ connected: true });
+  vi.mocked(parseNotionId).mockReturnValue("page");
+  const ids = { databaseId: "db", dataSourceId: "source", created: ["database", "view:Board"], viewErrors: ["Table unavailable"] };
+  vi.mocked(setupProgressDatabase).mockResolvedValue(ids);
+  vi.mocked(seedSteps).mockResolvedValue({ created: 2, scheduled: 0 });
+  await renderSettings();
+  enter("Notion page link", "https://example.org/page");
+  await click("Create");
+  expect(setupProgressDatabase).toHaveBeenCalledWith(tauriNotionTransport, { parentPageId: "page" });
+  expect(seedSteps).toHaveBeenCalledWith(tauriNotionTransport, ids, [pack.pack]);
+  expect(saveLearnSettings).toHaveBeenCalledWith({ notionDatabase: "db" });
+  expect(container.textContent).toContain("Created Learn progress, 1 view, 2 steps · Table unavailable");
+});
+
+it("waits for current packs and does not overwrite newer settings when seeding finishes", async () => {
+  vi.mocked(notionStatus).mockResolvedValue({ connected: true });
+  vi.mocked(parseNotionId).mockImplementation(value => value);
+  vi.mocked(usePacks).mockReturnValue({ ...snapshot, status: "cached" });
+  vi.mocked(setupProgressDatabase).mockResolvedValue({
+    databaseId: "old", dataSourceId: "source", created: [], viewErrors: [],
+  });
+  let finish!: () => void;
+  vi.mocked(seedSteps).mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ created: 2, scheduled: 0 });
+  }));
+  await renderSettings();
+  enter("Notion page link", "page");
+  expect(button("Create")?.disabled).toBe(true);
+  vi.mocked(usePacks).mockReturnValue(snapshot);
+  await renderSettings();
+  await click("Create");
+  expect(seedSteps).toHaveBeenCalledOnce();
+  vi.mocked(useLearnSettings).mockReturnValue({ ...settings, notionDatabase: "new" });
+  vi.mocked(useNotionCache).mockReturnValue({ databaseId: "old", readAt: 1, rows: [], error: "Old error" });
+  await renderSettings();
+  expect(container.textContent).not.toContain("Old error");
+  vi.mocked(useNotionCache).mockReturnValue({ databaseId: "", readAt: 0, rows: [], error: "Share this database" });
+  await renderSettings();
+  await act(async () => finish());
+  expect(container.textContent).toContain("Share this database");
+  expect(saveLearnSettings).not.toHaveBeenCalled();
+});
