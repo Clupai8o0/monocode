@@ -140,7 +140,6 @@ function rowPatch(
   const marker = parseMarker(row?.synced);
   const marked = marker && marker.status === row?.status;
   let next = marker;
-  let absorbed = false;
   if (step && (!row || step.at > (marked ? marker.at : row.editedAt))) {
     patch.status = step.type === "step-done" ? "Done" : "To do";
     patch.doneOn = patch.status === "Done" ? step.at : null;
@@ -152,7 +151,6 @@ function rowPatch(
       return;
     }
     next = { ...marker, status: row.status, at: row.editedAt };
-    absorbed = true;
     if (step.id === notionEventId(row.pageId, row.editedAt) && (row.status === "Done") !== !!row.doneOn) {
       patch.doneOn = row.status === "Done" ? row.editedAt : null;
     }
@@ -163,13 +161,10 @@ function rowPatch(
   }
   const repair = marked && !!next?.exercise && next.exercise.result !== row?.exercise;
   if (next && (next !== marker || repair)) {
-    // Write the values the marker describes along with it, so the row never
-    // contradicts its marker, even if another laptop wrote since our read.
-    // An absorbed Status is the person's; leave it, so a second edit shows.
+    // The result goes with its marker, so a run written by another laptop since
+    // our read can't leave the row contradicting it. Status is written only when
+    // it changes: a person's edit since our read then still shows as an edit.
     patch.synced = markerText(next);
-    if (!absorbed) {
-      patch.status = next.status;
-    }
     if (next.exercise) {
       patch.exercise = next.exercise.result;
     }

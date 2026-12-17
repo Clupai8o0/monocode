@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { textVersion } from "../../../platform/tauri/fs";
 import { remoteRequest } from "../../connections/model/connections";
 import demo from "./__fixtures__/demo-pack.json";
 import {
@@ -271,19 +270,31 @@ it("removes a pack only while the hub still holds this laptop's copy", async () 
   expect(readDeck().packs.map(pack => [pack.slug, pack.title])).toEqual([["demo", "Revised"]]);
 });
 
-it("carries on from a deck published by an earlier build", async () => {
+it("carries on from a deck published by an earlier build without touching other laptops' packs", async () => {
   const hub = fakeHub();
   const readDeck = () => JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
-  const deck = buildDeck(packs, 5, 1);
-  const gone = { ...deck.packs[0], slug: "gone" };
+  const deck = buildDeck(packs, 6, 1);
+  const kept = { ...deck.packs[0], slug: "kept" };
   const revised = { ...deck.packs[0], title: "Revised" };
-  hub.docs.set(HUB_DECK_DOC, { rev: 1, body: JSON.stringify({ ...deck, newPerDay: 9, packs: [revised, gone] }) });
-  const hash = await textVersion(JSON.stringify([deck.newPerDay, deck.packs]));
-  localStorage.setItem("monocode.learn.publishedDecks", JSON.stringify({ hub: { hash, slugs: ["demo", "gone"] } }));
+  hub.docs.set(HUB_DECK_DOC, { rev: 1, body: JSON.stringify({ ...deck, newPerDay: 9, packs: [kept] }) });
+  localStorage.setItem("monocode.learn.publishedDecks", JSON.stringify({ hub: { hash: "old", slugs: ["demo", "kept"] } }));
+  // The hub lost demo, so it goes back; kept was removed here but its owner is unknown, so it stays.
   expect(await pushDeck(hub.request, deck, "hub")).toBe("pushed");
-  expect(readDeck().packs.map(pack => pack.title)).toEqual(["Revised"]);
+  expect(readDeck().packs.map(pack => pack.slug)).toEqual(["kept", "demo"]);
   expect(readDeck().newPerDay).toBe(9);
+  hub.docs.set(HUB_DECK_DOC, { rev: 3, body: JSON.stringify({ ...deck, newPerDay: 9, packs: [revised] }) });
   expect(await pushDeck(hub.request, deck, "hub")).toBe("unchanged");
+  expect(readDeck().packs[0].title).toBe("Revised");
+});
+
+it("removes this laptop's pack even when the hub wrote its fields in another order", async () => {
+  const hub = fakeHub();
+  const deck = buildDeck(packs, 5, 1);
+  expect(await pushDeck(hub.request, deck, "hub")).toBe("pushed");
+  const { units, title, slug } = deck.packs[0];
+  hub.docs.set(HUB_DECK_DOC, { rev: 2, body: JSON.stringify({ ...deck, packs: [{ units, title, slug }] }) });
+  expect(await pushDeck(hub.request, buildDeck([], 5, 2), "hub")).toBe("pushed");
+  expect((JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck).packs).toEqual([]);
 });
 
 it("ignores object key order when comparing a deck from another client", async () => {

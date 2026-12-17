@@ -123,9 +123,26 @@ function sameDeckValue(a: unknown, b: unknown): boolean
 const published = jsonStore("monocode.learn.publishedDecks", value => isRecord(value) ? value : {});
 
 /** What changed here since this laptop last published to the hub. A removed pack maps to its published hash. */
-type DeckChanges = { changed: Set<string>; removed: Map<string, string | undefined>; newPerDayChanged: boolean };
+type DeckChanges = { changed: Set<string>; removed: Map<string, string>; newPerDayChanged: boolean };
 
-async function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string, string>): Promise<DeckChanges>
+// Sorted keys, so a client that writes fields in another order hashes the same.
+function canonical(value: unknown): unknown
+{
+  if (Array.isArray(value)) {
+    return value.map(canonical);
+  }
+  if (isRecord(value)) {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
+  }
+  return value;
+}
+
+function packHash(pack: unknown): Promise<string>
+{
+  return textVersion(JSON.stringify(canonical(pack)));
+}
+
+function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string, string>): DeckChanges
 {
   const last = published.read()[machineId];
   const slugs = [...hashes.keys()];
@@ -133,14 +150,9 @@ async function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string,
     return { changed: new Set(slugs), removed: new Map(), newPerDayChanged: true };
   }
   if (!isRecord(last.packs)) {
-    // An earlier build kept one hash for the whole deck and the list of slugs.
-    const old = Array.isArray(last.slugs) ? last.slugs.filter((slug): slug is string => typeof slug === "string") : [];
-    const same = last.hash === await textVersion(JSON.stringify([deck.newPerDay, deck.packs]));
-    return {
-      changed: new Set(same ? [] : slugs),
-      removed: new Map(old.filter(slug => !hashes.has(slug)).map(slug => [slug, undefined])),
-      newPerDayChanged: !same,
-    };
+    // Development builds kept one hash for the whole deck, which can't tell whose
+    // copy the hub holds. Keep the hub's packs and setting; only fill in gaps.
+    return { changed: new Set(), removed: new Map(), newPerDayChanged: false };
   }
   const before = new Map(Object.entries(last.packs).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
   return {
@@ -164,9 +176,9 @@ export async function pushDeck(
 {
   const hashes = new Map<string, string>();
   for (const pack of deck.packs) {
-    hashes.set(pack.slug, await textVersion(JSON.stringify(pack)));
+    hashes.set(pack.slug, await packHash(pack));
   }
-  const { changed, removed, newPerDayChanged } = await deckChanges(machineId, deck, hashes);
+  const { changed, removed, newPerDayChanged } = deckChanges(machineId, deck, hashes);
   const result = await updateDoc<"unchanged" | "pushed">(request, HUB_DECK_DOC, async body => {
     if (body === null) {
       return { result: "pushed", body: JSON.stringify(deck) };
@@ -186,7 +198,7 @@ export async function pushDeck(
     for (const [slug, hash] of removed) {
       // Another laptop may have published its own copy since; that one stays.
       const pack = combined.get(slug);
-      if (pack !== undefined && (hash === undefined || await textVersion(JSON.stringify(pack)) === hash)) {
+      if (pack !== undefined && await packHash(pack) === hash) {
         combined.delete(slug);
       }
     }

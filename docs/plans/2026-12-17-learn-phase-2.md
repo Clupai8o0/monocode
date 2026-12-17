@@ -44,7 +44,7 @@ Through `sync.get {name}` -> `{rev, body}` and `sync.put {name, body, baseRev}` 
 | Name | Body | Written by |
 |---|---|---|
 | `learn-log` | `{schema: 1, events}` | Laptops and phones: read, union with local events, write with the read rev; on conflict union again (3 tries) |
-| `learn-deck` | `{schema: 1, updatedAt, newPerDay, packs}`: cards and step titles only | Laptops. Each keeps a hash per pack it published (`monocode.learn.publishedDecks`); it replaces a pack only when its own copy changed, deletes a pack it removed only while the hub still holds its copy, puts back its packs the hub lacks, and sets newPerDay only when it changed locally |
+| `learn-deck` | `{schema: 1, updatedAt, newPerDay, packs}`: cards and step titles only | Laptops. Each keeps a hash per pack it published (`monocode.learn.publishedDecks`, keys sorted before hashing); it replaces a pack only when its own copy changed, deletes a pack it removed only while the hub still holds its copy, puts back its packs the hub lacks, and sets newPerDay only when it changed locally |
 
 Laptop timing: at start, 3 s after a local event, every 60 s while focused. A failed sync never blocks the app
 and never drops local events. Open risk: the log grows ~110 bytes per answer, about a year to 2 MB at 50 a day;
@@ -83,10 +83,10 @@ Known limits, accepted for now:
 - A row with no Synced value counts as a person's edit. Every database the app makes has the column, so this only
   matters if someone clears it by hand.
 - An imported edit is dated at the row's last edited time, so a later Week or Name edit can date it a little late.
-- Before each write the app reads the row again and plans the change against it, and every marker it writes goes
-  with the Status and Exercise it describes, so a row never contradicts its marker. If another laptop writes in
-  the moment between that read and the write, the older value can win in Notion until the next sync puts the
-  log's latest back.
+- Before each write the app reads the row again and plans the change against it. An exercise result always goes
+  with its marker; Status is written only when it changes, so a person's edit made between that read and the
+  write still shows as an edit. If another laptop writes in that moment instead, the next sync imports its Status
+  as an edit dated at our write, a few milliseconds late.
 - Setup reads a row again before giving it a Week, and leaves alone a row whose Status a person changed but no
   laptop has read yet; a later run fills it.
 
