@@ -72,7 +72,7 @@ pub(super) fn parse_node_version(raw: &str) -> Result<(u32, u32, u32), String> {
     Ok((major, minor, patch))
 }
 
-pub(super) fn resolve_host_script(
+pub(crate) fn resolve_host_script(
     resource_dir: Option<&Path>,
     debug_build: bool,
 ) -> Result<PathBuf, String> {

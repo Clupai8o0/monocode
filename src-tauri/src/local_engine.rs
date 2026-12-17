@@ -13,9 +13,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::remote::{self, RemoteConnections, StoredMachine};
 use boot::{boot_or_reuse, pair_once, stop_engine, EnginePaths};
 use ops::{EngineOps, SystemEngineOps};
+pub(crate) use state::resolve_host_script;
 use state::{
-    is_disabled_by_env, read_json, resolve_host_script, running_path, sha256_file,
-    upsert_local_engine_machine, HostRunning,
+    is_disabled_by_env, read_json, running_path, sha256_file, upsert_local_engine_machine, HostRunning,
 };
 
 mod boot;

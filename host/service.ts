@@ -4,6 +4,7 @@ import { appendFileSync, closeSync, existsSync, openSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
+import { LAUNCHD_LABEL, SYSTEMD_UNIT } from "./identity";
 import {
   runPowerShell,
   windowsTaskScript,
@@ -11,7 +12,6 @@ import {
 } from "./windows";
 
 const exec = promisify(execFile);
-const LABEL = "com.monocode.host";
 type ServiceOptions = {
   directory: string;
   port: number;
@@ -21,6 +21,7 @@ type ServiceOptions = {
 
 export async function connectionInfo(
   directory: string,
+  expected?: { version: string; entry: string },
 ): Promise<{ port: number; pid: number }> {
   const state = JSON.parse(
     await readFile(join(directory, "running.json"), "utf8"),
@@ -33,6 +34,14 @@ export async function connectionInfo(
     !/^[\w-]{43}$/.test(state.secret)
   ) {
     throw new Error("Invalid host state");
+  }
+  // A healthy process from another runtime can still own this port after a
+  // failed restart, even if both desktop builds have the same version.
+  if (
+    expected &&
+    (state.version !== expected.version || state.entry !== expected.entry)
+  ) {
+    throw new Error("The running host is a different build");
   }
   const response = await fetch(`http://127.0.0.1:${state.port}/lifecycle`, {
     method: "POST",
@@ -70,7 +79,7 @@ export function launchAgent(options: ServiceOptions, path: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>Label</key><string>${LABEL}</string>
+<key>Label</key><string>${LAUNCHD_LABEL}</string>
 <key>ProgramArguments</key><array>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>
 <key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
 <key>ThrottleInterval</key><integer>10</integer>
@@ -85,7 +94,7 @@ const unitQuote = (value: string) =>
   `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%").replaceAll("\n", "\\n")}"`;
 export function systemdUnit(options: ServiceOptions, path: string): string {
   return `[Unit]
-Description=MonoCode Host
+Description=MonoCode Next Host
 After=network.target
 
 [Service]
@@ -192,9 +201,9 @@ export async function uninstallService(
   if (platform === "darwin") {
     await run("launchctl", [
       "bootout",
-      `gui/${process.getuid!()}/${LABEL}`,
+      `gui/${process.getuid!()}/${LAUNCHD_LABEL}`,
     ]).catch(ignore);
-    await rm(join(home, "Library/LaunchAgents", `${LABEL}.plist`), {
+    await rm(join(home, "Library/LaunchAgents", `${LAUNCHD_LABEL}.plist`), {
       force: true,
     });
     return [];
@@ -206,10 +215,10 @@ export async function uninstallService(
     const env = systemdEnvironment(user.uid);
     await run(
       "systemctl",
-      ["--user", "disable", "--now", "monocode-host.service"],
+      ["--user", "disable", "--now", SYSTEMD_UNIT],
       env,
     ).catch(ignore);
-    await rm(join(home, ".config/systemd/user/monocode-host.service"), {
+    await rm(join(home, ".config/systemd/user", SYSTEMD_UNIT), {
       force: true,
     });
     await run("systemctl", ["--user", "daemon-reload"], env).catch(ignore);
@@ -226,7 +235,8 @@ export async function uninstallService(
 
 export async function installService(
   options: ServiceOptions,
-): Promise<{ port: number; pid: number }> {
+  waitForReady = true,
+): Promise<{ port: number; pid: number } | undefined> {
   // Never replace a running host: connecting must not interrupt agent turns.
   try {
     return await connectionInfo(options.directory);
@@ -255,11 +265,11 @@ export async function installService(
       );
     }
     const folder = join(homedir(), "Library/LaunchAgents");
-    const file = join(folder, `${LABEL}.plist`);
+    const file = join(folder, `${LAUNCHD_LABEL}.plist`);
     await mkdir(folder, { recursive: true });
     let loaded = false;
     try {
-      await run("launchctl", ["print", `${domain}/${LABEL}`]);
+      await run("launchctl", ["print", `${domain}/${LAUNCHD_LABEL}`]);
       loaded = true;
     } catch {
       /* first install */
@@ -267,7 +277,7 @@ export async function installService(
     if (loaded) {
       // A loaded service already has an owner and executable. Start it without
       // rewriting its configuration or sending a kill/restart command.
-      await run("launchctl", ["kickstart", `${domain}/${LABEL}`]);
+      await run("launchctl", ["kickstart", `${domain}/${LAUNCHD_LABEL}`]);
     } else {
       await writeFile(file, launchAgent(options, path), { mode: 0o600 });
       await run("launchctl", ["bootstrap", domain, file]);
@@ -296,23 +306,21 @@ export async function installService(
     }
     const folder = join(homedir(), ".config/systemd/user");
     await mkdir(folder, { recursive: true });
-    const file = join(folder, "monocode-host.service");
+    const file = join(folder, SYSTEMD_UNIT);
     try {
       await readFile(file);
     } catch {
       await writeFile(file, systemdUnit(options, path), { mode: 0o600 });
     }
     await run("systemctl", ["--user", "daemon-reload"], env);
-    await run(
-      "systemctl",
-      ["--user", "enable", "--now", "monocode-host.service"],
-      env,
-    );
+    await run("systemctl", ["--user", "enable", "--now", SYSTEMD_UNIT], env);
   } else if (process.platform === "win32") {
     await runPowerShell(windowsTaskScript(options, process.env.PATH ?? ""));
   } else {
     throw new Error("MonoCode Host supports Windows, Linux and macOS");
   }
+  // SSH setup has its own deadline and checks which build is running.
+  if (!waitForReady) return;
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
       return await connectionInfo(options.directory);

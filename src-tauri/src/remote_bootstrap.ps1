@@ -1,10 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.monocode-host'
+$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '@@HOST_DIR_NAME@@'
 $version = @@VERSION@@
 $release = @@RELEASE@@
 $forceUpgrade = $env:MONOCODE_HOST_FORCE_UPGRADE -eq '1'
-$hostPort = if ($env:MONOCODE_HOST_PORT) { [int] $env:MONOCODE_HOST_PORT } else { 3774 }
+$hostPort = if ($env:MONOCODE_HOST_PORT) { [int] $env:MONOCODE_HOST_PORT } else { @@DEFAULT_PORT@@ }
 @@ACL@@
 
 function Download-MonoCode([string] $Url, [string] $Destination) {
@@ -75,6 +75,11 @@ try {
     Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
     $actual = & (Join-Path $unpacked 'node.exe') (Join-Path $unpacked 'host.mjs') --version
     if ($LASTEXITCODE -ne 0 -or $actual -ne $version) { throw 'MonoCode Host version mismatch.' }
+    # An upstream package with the same version may own a different scheduled task.
+    $helpText = & (Join-Path $unpacked 'node.exe') (Join-Path $unpacked 'host.mjs') --help
+    if ($LASTEXITCODE -ne 0 -or -not ($helpText -join "`n").Contains('~/@@HOST_DIR_NAME@@')) {
+      throw 'This Windows package is not a MonoCode Next host.'
+    }
     $runtime = Join-Path $runtimeRoot ("$version-$target-" + [Guid]::NewGuid().ToString('N'))
     Move-Item -LiteralPath $unpacked -Destination $runtime
     $bin = Join-Path $base 'bin'
@@ -98,7 +103,7 @@ try {
   $node = Join-Path $runtime 'node.exe'
   $entry = Join-Path $runtime 'host.mjs'
   if ($existed -and $forceUpgrade) {
-    & $node $entry service uninstall | Out-Null
+    & $node $entry service uninstall --reason update | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not stop the old host service.' }
   }
   & $node $entry service install --port $hostPort | Out-Null

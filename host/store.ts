@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type {
@@ -11,6 +11,7 @@ import type {
 } from "../src/features/connections/model/protocol";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
+import { openHostDatabase } from "./migrations";
 
 const CACHED_SESSIONS = 32;
 
@@ -37,29 +38,7 @@ export class HostStore {
   constructor(path: string) {
     this.directory = dirname(path);
     this.attachmentDir = join(dirname(path), "attachments");
-    this.db = new DatabaseSync(path);
-    this.db
-      .exec(`PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
-      CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS sync_docs (name TEXT PRIMARY KEY, body TEXT NOT NULL, rev INTEGER NOT NULL, updated_at INTEGER NOT NULL, device TEXT);
-      CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, cwd TEXT NOT NULL UNIQUE, name TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), snapshot TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, signature TEXT NOT NULL, receipt TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS events (session_id TEXT NOT NULL REFERENCES sessions(id), revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(session_id, revision));
-      CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, name TEXT NOT NULL, hash TEXT NOT NULL UNIQUE);`);
-    const columns = this.db.prepare("PRAGMA table_info(sessions)").all();
-    if (!columns.some((column) => column.name === "summary"))
-      this.db.exec("ALTER TABLE sessions ADD COLUMN summary TEXT");
-    if (!columns.some((column) => column.name === "provider_account")) {
-      this.db.exec("ALTER TABLE sessions ADD COLUMN provider_account TEXT");
-    }
-    const projectColumns = this.db.prepare("PRAGMA table_info(projects)").all();
-    if (!projectColumns.some((column) => column.name === "origin")) {
-      this.db.exec("ALTER TABLE projects ADD COLUMN origin TEXT");
-    }
-    if (!projectColumns.some((column) => column.name === "created_at")) {
-      this.db.exec("ALTER TABLE projects ADD COLUMN created_at INTEGER");
-    }
+    this.db = openHostDatabase(path);
     this.db
       .prepare("INSERT OR IGNORE INTO metadata VALUES ('environmentId', ?)")
       .run(randomUUID());

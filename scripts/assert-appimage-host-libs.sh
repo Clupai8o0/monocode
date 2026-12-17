@@ -35,6 +35,12 @@ chmod +x "$appimage"
 (cd "$work" && APPIMAGE_EXTRACT_AND_RUN=1 "$appimage" --appimage-extract >/dev/null)
 root="$work/squashfs-root"
 
+hosts=("$root"/usr/lib/*/host)
+if (( ${#hosts[@]} != 1 )) || [[ ! -s "${hosts[0]}/monocode-host.mjs" || ! -s "${hosts[0]}/provider-guard.mjs" ]]; then
+  echo "AppImage is missing the MonoCode Next host or provider guard" >&2
+  exit 1
+fi
+
 webkit="$(find "$root" -name 'libwebkit2gtk-4.1.so.0' -print -quit)"
 if [[ -n "$webkit" ]]; then
   echo "AppImage still contains libwebkit2gtk-4.1.so.0" >&2

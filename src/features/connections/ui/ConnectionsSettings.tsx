@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "../../../../host/identity";
 import { Internet, Loader, Plus, Trash2 } from "../../../shared/ui/icons";
 import {
   connectMachine,
@@ -10,6 +11,7 @@ import {
 } from "../model/connections";
 import {
   REMOTE_PROVIDERS,
+  onOldEngine,
   type HostDescriptor,
   type RemoteMachine,
   type SshSetup,
@@ -38,7 +40,7 @@ export function ConnectionsSettings() {
   const [updatingMachine, setUpdatingMachine] = useState<string>();
   const [removing, setRemoving] = useState<string>();
   const [revoking, setRevoking] = useState(false);
-  const [url, setUrl] = useState("http://127.0.0.1:3774");
+  const [url, setUrl] = useState(`http://127.0.0.1:${DEFAULT_PORT}`);
   const [token, setToken] = useState("");
   const alive = useRef(true);
   const currentJob = useRef<string | undefined>(undefined);
@@ -123,6 +125,16 @@ export function ConnectionsSettings() {
       if (!busy)
         await Promise.all(
           machines.map(async (machine) => {
+            // Never send requests to the old engine; offer the move instead.
+            if (onOldEngine(machine)) {
+              if (!disposed)
+                setStatus((current) => ({
+                  ...current,
+                  [machine.id]:
+                    "Added by an older MonoCode · move it to the new engine to use it",
+                }));
+              return;
+            }
             let label = "Connected";
             try {
               const host = await remoteRequest<HostDescriptor>(
@@ -280,20 +292,35 @@ export function ConnectionsSettings() {
                   <div className="mt-1 text-[12px] text-content/50">
                     {status[machine.id] ?? "Checking connection…"}
                   </div>
-                  {machine.ssh && needsUpdate[machine.id] ? (
+                  {onOldEngine(machine) ? (
+                    <div className="mt-1 text-[11px] text-content/45">
+                      Moving installs the new engine beside the old one and
+                      pairs this desktop again. The old engine keeps running.
+                    </div>
+                  ) : machine.ssh && needsUpdate[machine.id] ? (
                     <div className="mt-1 text-[11px] text-content/45">
                       Updating restarts the host and interrupts active agent
                       turns.
                     </div>
                   ) : null}
                 </div>
-                {machine.ssh && (
+                {machine.ssh && onOldEngine(machine) ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      className={button}
+                      disabled={busy}
+                      onClick={() => void begin(machine, true)}
+                    >
+                      Move to new engine
+                    </button>
+                  </div>
+                ) : machine.ssh ? (
                   <div className="flex shrink-0 items-center gap-2">
                     {needsUpdate[machine.id] ? (
                       <button
                         className={button}
                         disabled={busy}
-                        title="Downloads the matching host package and restarts the host; active agent turns will be interrupted"
+                        title="Installs the matching host and restarts it. Active agent turns will be interrupted."
                         onClick={() => void begin(machine, true)}
                       >
                         Update Host
@@ -307,7 +334,7 @@ export function ConnectionsSettings() {
                       Reconnect
                     </button>
                   </div>
-                )}
+                ) : null}
                 <button
                   disabled={busy || revoking}
                   className="rounded p-2 text-content/40 hover:bg-selection hover:text-content disabled:opacity-40"
@@ -335,31 +362,45 @@ export function ConnectionsSettings() {
                     does not stop the host, and its sessions keep running and
                     stay on that machine. You can add it again later.
                   </p>
-                  <p>
-                    Removing alone leaves this desktop’s credential valid on the
-                    host. Revoke access to invalidate it first; the machine must
-                    be reachable.
-                  </p>
-                  <p>
-                    To stop the host and turn off its background service, run{" "}
-                    <code className="rounded bg-content/10 px-1">
-                      ~/.monocode-host/bin/monocode-host service uninstall
-                    </code>{" "}
-                    on that machine (
-                    <code className="rounded bg-content/10 px-1">
-                      %USERPROFILE%\.monocode-host\bin\monocode-host.cmd service
-                      uninstall
-                    </code>{" "}
-                    on Windows). Its sessions and history are kept.
-                  </p>
+                  {onOldEngine(machine) ? (
+                    <p>
+                      This connection points at the old engine, which this app
+                      does not manage. Removing it leaves the old engine, its
+                      sessions and this desktop’s credential there as they are.
+                      Manage the old engine from the old MonoCode app.
+                    </p>
+                  ) : (
+                    <>
+                      <p>
+                        Removing alone leaves this desktop’s credential valid on
+                        the host. Revoke access to invalidate it first; the
+                        machine must be reachable.
+                      </p>
+                      <p>
+                        To stop the host and turn off its background service,
+                        run{" "}
+                        <code className="rounded bg-content/10 px-1">
+                          ~/{HOST_DIR_NAME}/bin/monocode-host service uninstall
+                        </code>{" "}
+                        on that machine (
+                        <code className="rounded bg-content/10 px-1">
+                          %USERPROFILE%\{HOST_DIR_NAME}\bin\monocode-host.cmd
+                          service uninstall
+                        </code>{" "}
+                        on Windows). Its sessions and history are kept.
+                      </p>
+                    </>
+                  )}
                   <div className="flex flex-wrap gap-2">
-                    <button
-                      className={button}
-                      disabled={revoking}
-                      onClick={() => void remove(machine, true)}
-                    >
-                      Revoke access and remove
-                    </button>
+                    {onOldEngine(machine) ? null : (
+                      <button
+                        className={button}
+                        disabled={revoking}
+                        onClick={() => void remove(machine, true)}
+                      >
+                        Revoke access and remove
+                      </button>
+                    )}
                     <button
                       className={button}
                       disabled={revoking}
