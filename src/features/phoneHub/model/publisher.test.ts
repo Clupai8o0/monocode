@@ -273,6 +273,54 @@ it("keeps live chats and commands working when an old transcript can't be loaded
   hub.stop();
 });
 
+it("keeps an unloaded chat's pending turn on heartbeats until the transcript changes", async () => {
+  const { start, read, publish } = setup();
+  const pending = { ...session, pendingQuestion: { requestId: 9, questions: [] } };
+  const load = vi.fn(async () => session);
+  const runtime = { revision: 4, phase: "running" as const, turn: { seq: 2 } };
+  read.mockResolvedValueOnce({ name: "Mac", chats: [{ row, session: pending, runtime }] });
+  // The sidebar can lag behind the live timestamp on unload, then catch up.
+  read.mockResolvedValueOnce({ name: "Mac", chats: [{ row: { ...row, updatedAt: 1 } }] });
+  read.mockResolvedValue({ name: "Mac", chats: [{ row }] });
+  const hub = start(load);
+  await tick(30_000);
+  expect(load).not.toHaveBeenCalled();
+  expect(publish).toHaveBeenCalledTimes(3);
+  expect(publish.mock.calls[0][0].sessions[0].content?.session).toEqual(pending);
+  for (const [params] of publish.mock.calls.slice(1)) {
+    expect(params.sessions[0]).not.toHaveProperty("content");
+    expect(params.sessions[0].contentKey).toBe(publish.mock.calls[0][0].sessions[0].contentKey);
+    expect(params.sessions[0].summary).toMatchObject({
+      needsInput: true, status: "running", runId: "turn-2", updatedAt: row.updatedAt, revision: row.updatedAt,
+    });
+  }
+  read.mockResolvedValue({ name: "Mac", chats: [{ row: { ...row, updatedAt: 3 } }] });
+  hub.changed();
+  await tick(1000);
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[3][0].sessions[0].summary).toMatchObject({ needsInput: false, status: "idle", runId: null });
+  hub.stop();
+});
+
+it("keeps the last accepted saved chat summary when a later publish fails", async () => {
+  const { start, read, publish } = setup();
+  const load = vi.fn(async () => ({
+    ...session, busy: true, pendingQuestion: { requestId: 1, questions: [] },
+  }));
+  read.mockResolvedValue({ name: "Mac", chats: [{ row }] });
+  const hub = start(load);
+  await tick();
+  read.mockResolvedValueOnce({ name: "Mac", chats: [{ row: { ...row, updatedAt: 3 }, session }] });
+  publish.mockRejectedValueOnce(new Error("offline"));
+  hub.changed();
+  await tick(2000);
+  expect(load).toHaveBeenCalledTimes(1);
+  const retry = publish.mock.calls[2][0].sessions[0];
+  expect(retry).not.toHaveProperty("content");
+  expect(retry.summary).toMatchObject({ needsInput: true, status: "running", runId: null });
+  hub.stop();
+});
+
 it("coalesces edits, honors power changes, sends requested content and heartbeats", async () => {
   const { start, request, publish, saving, status } = setup();
   publish.mockResolvedValueOnce({ need: ["chat"] });

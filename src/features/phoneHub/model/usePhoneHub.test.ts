@@ -193,6 +193,19 @@ it.each(["/broken", "/unreadable"])("isolates canonicalization failures at %s", 
   expect(publications[0]?.sessions.map(entry => entry.summary.id)).toEqual(["live"]);
 });
 
+it("rechecks a live worktree absent from history after the chat unloads", async () => {
+  store.update([{ ...chat, worktreeCwd: "/tree" }]);
+  await render();
+  await click();
+  expect(publications[0].sessions.some(entry => entry.summary.id === "live")).toBe(true);
+  aliases.add("/tree");
+  await act(async () => {
+    store.update([]);
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(publications[1].sessions.map(entry => entry.summary.id)).toEqual(["saved"]);
+});
+
 it("revalidates a saved worktree absent from history on a summary-only heartbeat", async () => {
   vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: "/tree" });
   await render();

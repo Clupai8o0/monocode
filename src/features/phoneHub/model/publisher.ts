@@ -4,7 +4,7 @@ import { BUSY_PHASES, type RuntimeCommand, type RuntimePhase, type RuntimeReceip
 import { MAX_PUBLISH_BODY, pendingApproval } from "./limits";
 import {
   buildEntry, needsContent, phoneCommand, projectsFor, shareable,
-  type HubChat, type HubEntry,
+  type HubChat, type HubEntry, type PublishedEntry,
 } from "./phoneHub";
 
 export type HubStatus = { lastSent?: number; count?: number; error?: string };
@@ -57,8 +57,10 @@ export function startPublisher(options: Options) {
   const { machineId, nodeId, request } = options;
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  let sent = new Map<string, string>();
-  let published = new Map<string, HostSessionSummary>();
+  let sent = new Map<string, PublishedEntry>();
+  // Commands can arrive before the publish receipt. Only a successful receipt
+  // advances the summaries and content keys used by the next heartbeat.
+  let commandTargets = sent;
   let need = new Set<string>();
   let waiting = new Map<string, number>();
   const retryContentAt = new Map<string, number>();
@@ -82,10 +84,10 @@ export function startPublisher(options: Options) {
     if (!mapped || !("sessionId" in command)) {
       return { accepted: false, error: "Open it on the Mac" };
     }
-    const summary = published.get(command.sessionId);
+    const summary = commandTargets.get(command.sessionId)?.summary;
     const runtime = summary && await options.runtime(command.sessionId, summary);
     if (signal.aborted) return;
-    if (!runtime || !published.has(command.sessionId)) {
+    if (!runtime || !commandTargets.has(command.sessionId)) {
       return { accepted: false, error: "Open it on the Mac to answer this chat" };
     }
     // Request ids may start at 1 again after a provider restart.
@@ -220,7 +222,8 @@ export function startPublisher(options: Options) {
       for (const chat of ordered) {
         if (signal.aborted) return;
         const { id } = chat.row;
-        const include = needsContent(chat, sent, ready);
+        const previous = sent.get(id);
+        const include = needsContent(chat, previous, ready);
         let source = chat;
         if (include && !chat.session) {
           try {
@@ -235,7 +238,7 @@ export function startPublisher(options: Options) {
         }
         // Even a deferred summary must pass the saved session's path checks.
         if (include && proposed >= MAX_PUBLISH_BODY) deferred.add(id);
-        const entry = buildEntry(source, include && !deferred.has(id));
+        const entry = buildEntry(source, include && !deferred.has(id), previous);
         entries.set(id, entry);
         if (entry.content) {
           const size = fitSnapshot(entry.content, MAX_PUBLISH_BODY);
@@ -266,13 +269,13 @@ export function startPublisher(options: Options) {
           remaining -= size;
         }
       }
-      published = new Map(sessions.map(entry => [entry.summary.id, entry.summary]));
+      commandTargets = new Map(sessions.map(({ summary, contentKey }) => [summary.id, { summary, contentKey }]));
       if (!polling) void poll();
       lastAttempt = Date.now();
       const result = await request(machineId, "node.publish", params) as { need: string[] };
       if (signal.aborted) return;
       if (!Array.isArray(result.need)) throw new Error("Invalid publish receipt");
-      sent = new Map(sessions.map(entry => [entry.summary.id, entry.contentKey]));
+      sent = commandTargets;
       waiting = new Map(ordered.filter(chat => deferred.has(chat.row.id)).map((chat, i) => [chat.row.id, i]));
       const requested = result.need.filter(id => sent.has(id));
       // A full hub may immediately evict a requested snapshot. Let other

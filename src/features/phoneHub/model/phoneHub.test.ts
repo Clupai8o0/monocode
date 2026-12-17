@@ -48,6 +48,22 @@ describe("Mac mirror", () => {
     ]);
   });
 
+  it("publishes the idle session fixture decoded by the phone, including explicit null run ids", async () => {
+    const idle: Session = {
+      ...session, blocks: [
+        { id: "prompt", role: "user", text: "Run tests" },
+        { id: "ask", role: "approval", text: "Allow?", approval: { requestId: 7, decided: "allow" } },
+        { id: "reply", role: "assistant", text: "Tests passed" },
+      ],
+    };
+    const entry = buildEntry({ row, session: idle }, true);
+    expect(entry.summary.runId).toBeNull();
+    expect(entry.content?.runId).toBeNull();
+    await expect(JSON.stringify(entry, null, 2) + "\n").toMatchFileSnapshot(
+      "../../../../phone/core/src/test/resources/mac-idle-session.json",
+    );
+  });
+
   it("sends a host snapshot of the tail with the live turn and pending input", () => {
     const live: HubChat = {
       ...chat, session: { ...session, pendingQuestion: { requestId: 1, questions: [] } },
@@ -81,12 +97,11 @@ describe("Mac mirror", () => {
 
   it("includes content only for a new key, a changed key or a hub request", () => {
     const entry = buildEntry(chat, true);
-    const keys = new Map([[row.id, entry.contentKey]]);
-    expect(needsContent(chat, new Map(), new Set())).toBe(true);
-    expect(needsContent(chat, keys, new Set())).toBe(false);
-    expect(needsContent(chat, keys, new Set(["chat"]))).toBe(true);
-    expect(needsContent({ ...chat, row: { ...row, updatedAt: now + 1 } }, keys, new Set())).toBe(true);
-    expect(needsContent({ ...chat, runtime: { phase: "idle", revision: 1 } }, keys, new Set())).toBe(true);
+    expect(needsContent(chat, undefined, new Set())).toBe(true);
+    expect(needsContent(chat, entry, new Set())).toBe(false);
+    expect(needsContent({ row }, entry, new Set(["chat"]))).toBe(true);
+    expect(needsContent({ ...chat, row: { ...row, updatedAt: now + 1 } }, entry, new Set())).toBe(true);
+    expect(needsContent({ ...chat, runtime: { phase: "idle", revision: 1 } }, entry, new Set())).toBe(true);
     expect(buildEntry(chat, false)).not.toHaveProperty("content");
   });
 });

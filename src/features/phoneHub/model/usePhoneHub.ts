@@ -86,7 +86,9 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
     // The sidebar owns visited projects. Only read the missing lists, once.
     for (const [id, previous] of live) {
       if (!store.session(id)) {
-        saved.delete(previous.session.cwd);
+        const { cwd, worktreeCwd } = previous.session;
+        savedPaths.set(id, { cwd, worktreeCwd });
+        saved.delete(cwd);
         live.delete(id);
       }
     }

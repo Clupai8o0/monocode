@@ -399,7 +399,8 @@ export class NodeMirror {
     const timeout = params.timeoutMs ?? SESSION_WATCH_MAX_MS;
     if (typeof timeout !== "number" || !Number.isFinite(timeout)) throw new Error("Invalid command timeout");
     const node = this.nodes.get(nodeId);
-    if (node) {
+    // Until the first publish this boot, keep the persisted offline time.
+    if (node && this.expiry.has(nodeId)) {
       const online = this.online(node);
       const lastSeenAt = node.lastSeenAt;
       node.lastSeenAt = Date.now();
@@ -409,7 +410,7 @@ export class NodeMirror {
         node.lastSeenAt = lastSeenAt;
         throw error;
       }
-      if (this.expiry.has(nodeId)) this.scheduleExpiry(node);
+      this.scheduleExpiry(node);
       if (online !== this.online(node)) this.changed();
     }
     this.polls.get(nodeId)?.deliver([]);

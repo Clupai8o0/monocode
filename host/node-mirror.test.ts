@@ -241,15 +241,21 @@ describe("phone hub mirror", () => {
   });
 
   it("persists the last good set across restart and requires a fresh publish to go online", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 17, 9, 5));
     const { rpc, restart } = setup();
     await rpc("node.publish", publish);
+    const lastSeenAt = Date.now();
     const before = await rpc("sessions.sync", { sessionId });
     await restart();
     expect((await rpc("projects.list"))[1].machine.online).toBe(false);
     expect(await rpc("sessions.sync", { sessionId })).toEqual(before);
     await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/Mac is offline since \d\d:\d\d/);
+    await vi.advanceTimersByTimeAsync(60_000);
     await rpc("node.commands", { nodeId, timeoutMs: 0 });
-    expect((await rpc("projects.list"))[1].machine.online).toBe(false);
+    expect((await rpc("projects.list"))[1].machine).toMatchObject({ online: false, lastSeenAt });
+    await restart();
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow("Mac is offline since 09:05");
     const sessions = [{ summary, contentKey: entry.contentKey }];
     expect(await rpc("node.publish", { ...publish, sessions })).toEqual({ need: [] });
     expect((await rpc("projects.list"))[1].machine.online).toBe(true);

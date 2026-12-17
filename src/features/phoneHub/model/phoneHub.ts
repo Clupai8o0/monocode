@@ -20,6 +20,8 @@ export type HubEntry = {
   content?: HostSession;
 };
 
+export type PublishedEntry = Pick<HubEntry, "summary" | "contentKey">;
+
 export function shareable(chat: Pick<Session, "cwd" | "worktreeCwd">) {
   return portablePath(chat.cwd) && (!chat.worktreeCwd || portablePath(chat.worktreeCwd));
 }
@@ -38,21 +40,33 @@ function contentKey({ row, runtime }: HubChat): string {
   return `${row.updatedAt}:${runtime?.revision ?? 0}`;
 }
 
-export function needsContent(chat: HubChat, sent: ReadonlyMap<string, string>, need: ReadonlySet<string>) {
-  return sent.get(chat.row.id) !== contentKey(chat) || need.has(chat.row.id);
+export function needsContent(chat: HubChat, previous: PublishedEntry | undefined, need: ReadonlySet<string>) {
+  const { row, session, runtime } = chat;
+  if (!previous || need.has(row.id)) return true;
+  // History can lag a live chat and has no runtime revision. Only a newer
+  // row or a project change should replace the hub's copy on unload.
+  if (!session && !runtime) {
+    return row.updatedAt > previous.summary.updatedAt || row.cwd !== previous.summary.cwd;
+  }
+  return previous.contentKey !== contentKey(chat);
 }
 
-export function buildEntry(chat: HubChat, includeContent: boolean): HubEntry {
+export function buildEntry(chat: HubChat, includeContent: boolean, previous?: PublishedEntry): HubEntry {
   const { row, session, runtime } = chat;
   const source = session ?? row;
+  // A history row alone says nothing about the turn in the hub's cached blocks.
+  const retained = session ? undefined : previous;
+  const updatedAt = retained?.summary.updatedAt ?? row.updatedAt;
   const running = runtime ? BUSY_PHASES.has(runtime.phase) : !!session?.busy;
+  const status = running ? "running" : runtime?.phase === "interrupted" ? "interrupted" : "idle";
+  const runId = running && runtime?.turn ? `turn-${runtime.turn.seq}` : null;
   const meta: Omit<HostSession, "session"> = {
     projectId: encodeURIComponent(projectKey(source.cwd)),
-    revision: row.updatedAt,
-    status: running ? "running" : runtime?.phase === "interrupted" ? "interrupted" : "idle",
-    runId: running && runtime?.turn ? `turn-${runtime.turn.seq}` : undefined,
+    revision: updatedAt,
+    status: retained?.summary.status ?? status,
+    runId: retained ? retained.summary.runId ?? null : runId,
     createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
+    updatedAt,
     pinned: row.pinned,
     archived: row.archived,
   };
@@ -68,10 +82,10 @@ export function buildEntry(chat: HubChat, includeContent: boolean): HubEntry {
     branch: source.branch,
     worktreeCwd: source.worktreeCwd,
     linkedWorkItem: source.linkedWorkItem,
-    needsInput: session ? sessionNeedsInput(session) : false,
+    needsInput: session ? sessionNeedsInput(session) : retained?.summary.needsInput ?? false,
     draft: row.draft,
   };
-  const entry: HubEntry = { summary, contentKey: contentKey(chat) };
+  const entry: HubEntry = { summary, contentKey: retained?.contentKey ?? contentKey(chat) };
   if (includeContent && session) {
     const start = Math.max(0, session.blocks.length - RECENT_BLOCKS);
     const blocks = session.blocks.filter((block, index) => index >= start || pendingApproval(block));
