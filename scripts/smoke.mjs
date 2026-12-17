@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  expandHub,
   expandTemplate,
   serveHostSteps,
   setupProject,
@@ -74,9 +75,8 @@ async function loadScript(scriptPath) {
   if (!first.project) {
     return { script: parseScript(expandTemplate(raw, { appData: smokeDataPaths()[0] })), project: null };
   }
-  const project = first.project.from
-    ? await reusedProject(first.project.from)
-    : setupProject(first.project);
+  const spec = expandHub(first.project);
+  const project = spec.from ? await reusedProject(spec.from) : setupProject(spec);
   if (/["\\]/.test(project)) {
     throw new Error(`project path cannot hold quotes or backslashes: ${project}`);
   }
@@ -133,7 +133,9 @@ async function main() {
     console.log(`${loadedScript.name}: SKIP (needs --real-agents)`);
     process.exit(0);
   }
-  const { realAgentsOnly: _realOnly, ...script } = loadedScript;
+  const { realAgentsOnly: _realOnly, ...input } = loadedScript;
+  const routed = routeMcpSteps(input);
+  const { script } = routed;
   const outDir = resolve(
     outOverride ?? defaultOutDir(script.name),
   );
@@ -146,8 +148,7 @@ async function main() {
   }
   // The app reads the script itself, so it gets the copy with {{repo}} filled in.
   const appScript = join(outDir, "script.json");
-  const routed = routeMcpSteps(script);
-  await writeFile(appScript, JSON.stringify(routed.script, null, 2));
+  await writeFile(appScript, JSON.stringify(script, null, 2));
 
   if (!noBuild && realAgents) {
     // Own target dir: never rebuild the binary a parallel smoke run is using.

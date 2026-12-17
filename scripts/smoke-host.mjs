@@ -3,7 +3,7 @@
 //
 // The app writes `host-<i>.req.json` into the proof directory and polls for
 // `host-<i>.res.json`; scripts/smoke.mjs runs serveHostSteps() beside the app.
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -17,30 +17,85 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { runClient, redactToken } from "./mcp-client.mjs";
 
 const DEFAULT_TIMEOUT_MS = 5000;
 const POLL_MS = 50;
 const GLOB_CHARS = /[*?]/;
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const execute = promisify(execFile);
 
-/** A `cli` step becomes a write step the page already sends here; Node runs it. */
-function routeCliStep(step, key, cliSteps) {
-  if (!Array.isArray(step.args) || step.args.some((arg) => typeof arg !== "string")) {
-    throw new Error("cli steps need args, an array of strings");
+function smokeHub() {
+  if (!process.env.SMOKE_HUB_JSON) return null;
+  const hub = JSON.parse(process.env.SMOKE_HUB_JSON);
+  if (!hub || typeof hub !== "object" || Array.isArray(hub)) {
+    throw new Error("SMOKE_HUB_JSON must be an object");
   }
-  const path = `monocode-cli-step:${key}`;
-  cliSteps.set(path, step);
-  return { do: "write", path, delete: true };
+  return hub;
 }
 
-/** The page already supports file host steps; keep MCP and CLI routing in Node. */
-export function routeMcpSteps(script) {
+/** Expand string values, including nested settings and seed data, before routing. */
+export function expandHub(value) {
+  const hub = smokeHub();
+  if (!hub) return value;
+  return JSON.parse(JSON.stringify(value), (_key, entry) => {
+    if (typeof entry !== "string") return entry;
+    return entry.replace(/\{\{hub\.(url|phoneToken|macToken|environmentId)\}\}/g, (_, field) => {
+      if (typeof hub[field] !== "string") throw new Error(`SMOKE_HUB_JSON lacks ${field}`);
+      return hub[field];
+    });
+  });
+}
+
+function validateNodeStep(step) {
+  if (typeof step.name !== "string" || !step.name.trim()) {
+    throw new Error("node steps need a timing name");
+  }
+  if (typeof step.script !== "string" || !step.script.trim() || isAbsolute(step.script) ||
+      !resolve(repoRoot, step.script).startsWith(repoRoot + sep)) {
+    throw new Error("node steps need a repo-relative script path");
+  }
+  if (step.args !== undefined && (!Array.isArray(step.args) || step.args.some((arg) => typeof arg !== "string"))) {
+    throw new Error("node args must be an array of strings");
+  }
+  if (step.env !== undefined && (!step.env || typeof step.env !== "object" || Array.isArray(step.env))) {
+    throw new Error("node env must be an object");
+  }
+  if (step.expect !== undefined && typeof step.expect !== "string") {
+    throw new Error("node expect must be a string");
+  }
+  for (const key of ["timeout", "until"]) {
+    if (step[key] !== undefined && (!Number.isFinite(step[key]) || step[key] < 0)) {
+      throw new Error(`node ${key} must be a non-negative number`);
+    }
+  }
+}
+
+/** The page forwards a write step. Keep the command arguments in the runner. */
+function routeCommand(step, key, commands, scriptTimeout) {
+  const node = step.do === "node";
+  if (node) {
+    validateNodeStep(step);
+  } else if (!Array.isArray(step.args) || step.args.some((arg) => typeof arg !== "string")) {
+    throw new Error("cli steps need args, an array of strings");
+  }
+  const path = `monocode-${step.do}-step:${key}`;
+  commands.set(path, step);
+  const write = { do: "write", path, delete: true };
+  if (node) write.timeout = step.until || (step.timeout ?? 60_000) || scriptTimeout || 120_000;
+  return write;
+}
+
+/** The page already supports file host steps; keep command routing in Node. */
+export function routeMcpSteps(input) {
+  const script = expandHub(input);
   const mcpSteps = new Map();
   const steps = script.steps.map((step, index) => {
-    if (step.do === "cli") {
-      return routeCliStep(step, index, mcpSteps);
+    if (step.do === "cli" || step.do === "node") {
+      return routeCommand(step, index, mcpSteps, script.timeoutMs);
     }
     if (step.do === "killEngine") {
       // Node kills the smoke app's background engine (chaos smokes).
@@ -48,8 +103,8 @@ export function routeMcpSteps(script) {
       mcpSteps.set(path, step);
       return { do: "write", path, delete: true };
     }
-    if (step.do === "measure" && step.action?.do === "cli") {
-      return { ...step, action: routeCliStep(step.action, `${index}.action`, mcpSteps) };
+    if (step.do === "measure" && ["cli", "node"].includes(step.action?.do)) {
+      return { ...step, action: routeCommand(step.action, `${index}.action`, mcpSteps, script.timeoutMs) };
     }
     if (step.do !== "mcp") {
       return step;
@@ -70,22 +125,56 @@ export function routeMcpSteps(script) {
  * e.g. to wait for the engine instead of sleeping a fixed time.
  */
 export async function runCliStep(step, context) {
+  return runCommand(step, (left) => runCliOnce(step, context, left));
+}
+
+async function runCommand(step, runOnce, signal) {
   const until = Number(step.until) > 0 ? Date.now() + Number(step.until) : 0;
   const started = Date.now();
   for (;;) {
     // Each try only gets the time left before the deadline.
     const left = until ? Math.max(1, until - Date.now()) : undefined;
-    const result = runCliOnce(step, context, left);
-    if (result.ok || !until || Date.now() >= until) {
+    const result = await runOnce(left);
+    if (result.ok || !until || signal?.aborted || Date.now() >= until) {
       if (until && step.name) result.marks = { [step.name]: Date.now() - started };
       return result;
     }
     // Never sleep past the deadline, nor start a try after it.
     await sleep(Math.min(250, Math.max(0, until - Date.now())));
-    if (Date.now() >= until) {
+    if (signal?.aborted || Date.now() >= until) {
       if (step.name) result.marks = { [step.name]: Date.now() - started };
       return result;
     }
+  }
+}
+
+/** Leave the app watchdog free to stop this child even with timeout: 0. */
+async function runNodeOnce(step, left, signal) {
+  const started = Date.now();
+  const marks = () => ({ [step.name]: Date.now() - started });
+  const failure = (reason, output) => {
+    const hub = smokeHub();
+    const detail = `node ${step.name}: ${reason}: ${output}`;
+    const error = redactToken(redactToken(detail, hub?.phoneToken), hub?.macToken);
+    return { ok: false, marks: marks(), error: error.slice(0, 500) };
+  };
+  try {
+    const script = realpathSync(resolve(repoRoot, step.script));
+    if (!script.startsWith(repoRoot + sep)) return failure("script outside repo", step.script);
+    const { stdout } = await execute(process.execPath, [script, ...(step.args ?? [])], {
+      cwd: repoRoot,
+      env: { ...process.env, ...step.env },
+      timeout: cliTimeout(step.timeout, left),
+      killSignal: "SIGKILL",
+      signal,
+    });
+    if (step.expect !== undefined && !stdout.includes(step.expect)) {
+      return failure(`stdout lacks ${JSON.stringify(step.expect)}`, stdout);
+    }
+    return { ok: true, marks: marks() };
+  } catch (error) {
+    const reason = signal?.aborted ? "aborted" : error.killed ? "timed out" : `exit ${error.code ?? error.signal}`;
+    return failure(reason, `${error.stderr ?? ""}${error.stdout ?? step.script}`);
   }
 }
 
@@ -156,6 +245,7 @@ export function mergeMcpResults(result, mcpSteps, marks) {
     steps: result.steps?.map((step) => mcpSteps.has(`monocode-mcp-step:${step.i}`)
       ? { ...step, do: "mcp" }
       : mcpSteps.has(`monocode-cli-step:${step.i}`) ? { ...step, do: "cli" }
+      : mcpSteps.has(`monocode-node-step:${step.i}`) ? { ...step, do: "node" }
       : mcpSteps.has(`monocode-kill-engine:${step.i}`) ? { ...step, do: "killEngine" } : step),
   };
 }
@@ -413,11 +503,21 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 /** Polls the check until it passes or the timeout runs out. */
 export async function runHostStep(step, context) {
   const { project, mcpSteps } = context;
+  if (step.do === "node" && mcpSteps) {
+    return { ok: false, error: "refusing an unrouted node command" };
+  }
   if ((step.do === "file" || step.do === "write") && mcpSteps?.has(step.path)) {
     step = mcpSteps.get(step.path);
   }
   if (step.do === "cli") {
     return runCliStep(step, context);
+  }
+  if (step.do === "node") {
+    if (!mcpSteps) {
+      step = expandHub(step);
+      validateNodeStep(step);
+    }
+    return runCommand(step, (left) => runNodeOnce(step, left, context.signal), context.signal);
   }
   if (step.do === "killEngine") {
     return killEngineStep(context);
@@ -461,6 +561,8 @@ function writeAtomic(path, text) {
 
 /** Answers `host-<i>.req.json` files in outDir until stop() is called. */
 export function serveHostSteps(outDir, context) {
+  const controller = new AbortController();
+  const host = { ...context, mcpSteps: context.mcpSteps ?? new Map(), signal: controller.signal };
   const handled = new Set();
   const marks = {};
   let busy = false;
@@ -485,7 +587,8 @@ export function serveHostSteps(outDir, context) {
           continue; // still being written; try again next tick
         }
         handled.add(name);
-        const result = await runHostStep(step, context);
+        const result = await runHostStep(step, host);
+        if (stopped) return;
         Object.assign(marks, result.marks);
         writeAtomic(join(outDir, `host-${match[1]}.res.json`), JSON.stringify(result));
       }
@@ -500,6 +603,7 @@ export function serveHostSteps(outDir, context) {
     marks,
     stop() {
       stopped = true;
+      controller.abort();
       clearInterval(timer);
     },
   };

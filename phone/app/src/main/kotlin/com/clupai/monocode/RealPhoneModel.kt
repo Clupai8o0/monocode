@@ -71,6 +71,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     {
         recallModel?.close()
         recallModel = null
+        projectActivity = ProjectActivity()
         cacheId = id
         cache = DiskCache(File(cacheRoot, id))
     }
@@ -84,6 +85,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     private var liveChat: LiveSession? = null
     private var mirror: Job? = null
     private var projectsJob: Job? = null
+    private var projectActivity = ProjectActivity()
     private var pairJob: Job? = null
     private var catalogJob: Job? = null
     private var startJob: Job? = null
@@ -150,6 +152,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     fun resume()
     {
         foreground = true
+        projectActivity = ProjectActivity()
         if (screen.value != Screen.Recall) {
             client?.let { recallFor(it).resume() }
         }
@@ -376,7 +379,10 @@ class RealPhoneModel(context: Context) : PhoneModel
     override fun refresh()
     {
         when (screen.value) {
-            is Screen.Projects -> loadProjects()
+            is Screen.Projects -> {
+                projectActivity = ProjectActivity()
+                loadProjects()
+            }
             Screen.Recall -> recallModel?.refresh()
             is Screen.Chat -> liveChat?.refresh()
             is Screen.Sessions -> {
@@ -654,6 +660,9 @@ class RealPhoneModel(context: Context) : PhoneModel
                     link.value = Link.Unauthorized
                 }
                 notice.value = "$failure: ${error.message}"
+                if (error is HostError.Remote && screen.value is Screen.Chat) {
+                    refreshMachines()
+                }
             }
         }
     }
@@ -669,24 +678,52 @@ class RealPhoneModel(context: Context) : PhoneModel
         }
     }
 
+    /** Reuse the open screen's watch. Only the live session owns the link and command errors here. */
+    private fun refreshMachines()
+    {
+        if (!foreground || projectsJob?.isActive == true || projects.value.orEmpty().none { it.machine != null }) {
+            return
+        }
+        loadProjects()
+    }
+
     private fun loadProjects()
     {
         val current = client ?: return
         val store = cache
+        val activity = projectActivity
+        val onProjects = screen.value == Screen.Projects
         projectsJob?.cancel()
         projectsJob = scope.launch {
-            link.value = Link.Connecting
+            if (onProjects) {
+                link.value = Link.Connecting
+            }
+            suspend fun publish(rows: List<HostProject>)
+            {
+                if (!isActive || client !== current) {
+                    return
+                }
+                if (onProjects) {
+                    link.value = Link.Online
+                }
+                if (projects.value != rows) {
+                    projects.value = rows
+                    saveQuietly(store) { it.putProjects(rows) }
+                }
+            }
             try {
-                val list = current.projects()
-                // A newer pairing or another screen may own the state by now.
-                if (!isActive || client !== current || screen.value != Screen.Projects) {
+                if (onProjects) {
+                    val watchEmpty = host.value?.capabilities?.contains("sessions.watch") == true
+                    activity.watch(current, watchEmpty, ::publish)
+                } else {
+                    publish(activity.sorted(current.projects()))
+                }
+            } catch (error: HostError) {
+                if (!isActive || client !== current) {
                     return@launch
                 }
-                projects.value = list
-                link.value = Link.Online
-                saveQuietly(store) { it.putProjects(list) }
-            } catch (error: HostError) {
-                if (!isActive || client !== current || screen.value != Screen.Projects) {
+                if (!onProjects) {
+                    System.err.println("Could not refresh project machines: ${error.message}")
                     return@launch
                 }
                 link.value = when (error) {
@@ -709,12 +746,19 @@ class RealPhoneModel(context: Context) : PhoneModel
             Screen.Projects -> loadProjects()
             Screen.Recall -> recallFor(current).open()
             is Screen.Sessions -> {
-                val live = LiveSessionList(current, now.project.id, scope)
+                val live = LiveSessionList(current, now.project.id, scope, ::refreshMachines)
                 liveList = live
                 live.start(sessions.value)
                 mirror = scope.launch {
                     launch { live.link.collect { link.value = it } }
-                    launch { live.state.collect { sessions.value = it } }
+                    launch {
+                        live.state.collect { rows ->
+                            sessions.value = rows
+                            if (rows != null) {
+                                projectActivity.record(now.project.id, rows)
+                            }
+                        }
+                    }
                     launch {
                         live.state.filterNotNull().debounce(500).collect {
                             saveQuietly(store) { disk -> disk.putSessions(now.project.id, it) }
@@ -723,7 +767,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 }
             }
             is Screen.Chat -> {
-                val live = LiveSession(current, now.sessionId, scope)
+                val live = LiveSession(current, now.sessionId, scope, ::refreshMachines)
                 liveChat = live
                 live.start(session.value)
                 mirror = scope.launch {

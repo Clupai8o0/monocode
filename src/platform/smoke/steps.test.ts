@@ -1,10 +1,16 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ensureSmokeMessageListener,
   resetSmokeMessageLog,
   runSmokeStep,
 } from "./steps";
+
+vi.mock("@tauri-apps/api/window", () => {
+  const main = { hide: vi.fn(), show: vi.fn() };
+  return { getCurrentWindow: () => main };
+});
 
 function stepCtx(overrides: {
   now?: () => number;
@@ -31,6 +37,25 @@ function mockVisibleLayout() {
     height: 20,
   } as DOMRect);
 }
+
+describe("window visibility", () => {
+  it("hides and shows the current window without quitting or reloading", async () => {
+    const ctx = stepCtx();
+    const main = getCurrentWindow();
+    expect(await runSmokeStep({ do: "windowHide" }, ctx)).toEqual({ ok: true, ms: 0 });
+    expect(main.hide).toHaveBeenCalledOnce();
+    expect(main.show).not.toHaveBeenCalled();
+    expect(await runSmokeStep({ do: "windowShow" }, ctx)).toEqual({ ok: true, ms: 0 });
+    expect(main.show).toHaveBeenCalledOnce();
+  });
+
+  it("reports a failed window operation", async () => {
+    vi.mocked(getCurrentWindow().show).mockRejectedValueOnce(new Error("show denied"));
+    expect(await runSmokeStep({ do: "windowShow" }, stepCtx())).toMatchObject({
+      ok: false, error: "show denied",
+    });
+  });
+});
 
 describe("paste", () => {
   afterEach(() => {

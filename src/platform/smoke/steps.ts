@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   clickTarget,
   findBySelector,
@@ -307,6 +308,12 @@ export async function runSmokeStep(
         await ctx.invoke("smoke_set_low_power_mode", { on: step.on });
         return { ok: true, ms: ctx.now() - started };
       }
+      case "windowHide":
+        await getCurrentWindow().hide();
+        return { ok: true, ms: ctx.now() - started };
+      case "windowShow":
+        await getCurrentWindow().show();
+        return { ok: true, ms: ctx.now() - started };
       case "snapshot": {
         const path = await ctx.invoke("smoke_snapshot", { name: step.name });
         if (typeof path !== "string" || path.length === 0) {

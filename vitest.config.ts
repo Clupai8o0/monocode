@@ -11,7 +11,7 @@ const execArgv = process.allowedNodeEnvironmentFlags.has(noWebStorage)
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["src/**/*.test.{ts,tsx}", "tests/fake-agent/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "tests/fake-agent/**/*.test.ts", "tests/phone-hub/**/*.test.mjs"],
     setupFiles: ["src/vitest.setup.ts"],
     poolOptions: { forks: { execArgv } },
   },

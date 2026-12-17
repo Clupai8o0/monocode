@@ -18,7 +18,8 @@ export async function runHostStep(
   timeoutMs: number,
 ): Promise<StepOutcome> {
   const started = ctx.now();
-  const id = `${started}-${Math.floor(Math.random() * 1e6)}`;
+  // The runner matches digits and hyphens only. Keep sub-ms precision for timings.
+  const id = `${Math.floor(started)}-${Math.floor(Math.random() * 1e6)}`;
   const base = `host-${id}`;
   try {
     await ctx.invoke("smoke_write", {

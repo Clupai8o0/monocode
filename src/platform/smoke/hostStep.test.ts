@@ -79,6 +79,19 @@ describe("runHostStep", () => {
     expect(writes).toHaveLength(1);
   });
 
+  it("uses a runner-compatible request id even with a sub-ms clock", async () => {
+    const { ctx, writes } = makeCtx([JSON.stringify({ ok: true })]);
+    ctx.now = () => 100.125;
+    await runHostStep(step, ctx, 1000);
+    expect(writes[0]).toMatchObject({ name: expect.stringMatching(/^host-\d+-\d+\.req\.json$/) });
+  });
+
+  it("preserves the host deadline on a routed write action", () => {
+    const action = { do: "write", path: "monocode-node-step:0.action", delete: true, timeout: 20_000 };
+    const parsed = script({ do: "measure", action, name: "answer", text: "done" })();
+    expect(parsed.steps[0]).toMatchObject({ action });
+  });
+
   it("surfaces a failure message", async () => {
     const { ctx } = makeCtx([JSON.stringify({ ok: false, error: "no such file" })]);
     expect(await runHostStep(step, ctx, 1000)).toMatchObject({

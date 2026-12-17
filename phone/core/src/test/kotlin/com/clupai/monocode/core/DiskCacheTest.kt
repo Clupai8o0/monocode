@@ -63,7 +63,10 @@ class DiskCacheTest
     {
         val dir = File(folder.root, "cache")
         val cache = DiskCache(dir)
-        val projects = listOf(HostProject("p", "/p", "Project"))
+        val projects = listOf(
+            HostProject("p", "/p", "Project"),
+            HostProject("node:m:p", "/p", "Project", ProjectMachine("m", "Mac", online = false, lastSeenAt = 1797508000000L)),
+        )
         val summaries = listOf(SessionSummary("s", "p", pinned = true, needsInput = true, revision = 9))
         val value = session().copy(meta = SessionMeta("s", pendingQuestion = QuestionPrompt(1, questions = listOf(Question("q", prompt = "Color?")))))
         assertNull(cache.projects())

@@ -43,6 +43,14 @@ describe("parseSmokeScript", () => {
     ).toThrow(/to must be top or bottom/);
   });
 
+  it.each(["windowHide", "windowShow"])("accepts %s alone and inside measure", (kind) => {
+    const steps = [
+      { do: kind },
+      { do: "measure", name: "visibility", message: "changed", action: { do: kind } },
+    ];
+    expect(parseSmokeScript({ name: "window", steps }).steps).toEqual(steps);
+  });
+
   it("accepts lowPower as a step and as a measure action", () => {
     const script = parseSmokeScript({
       name: "power",

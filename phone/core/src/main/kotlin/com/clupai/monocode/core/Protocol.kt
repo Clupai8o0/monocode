@@ -38,7 +38,21 @@ data class HostDescriptor(
 )
 
 @Serializable
-data class HostProject(val id: String, val cwd: String, val name: String)
+data class ProjectMachine(
+    val id: String,
+    val name: String,
+    val online: Boolean = true,
+    val lastSeenAt: Long = 0,
+)
+
+@Serializable
+data class HostProject(
+    val id: String,
+    val cwd: String,
+    val name: String,
+    /** Hosts predating the hub omit this for their own projects. */
+    val machine: ProjectMachine? = null,
+)
 
 @Serializable
 data class SyncDocument(val rev: Long, val body: String?)

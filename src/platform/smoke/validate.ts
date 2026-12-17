@@ -16,6 +16,8 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
   "paste",
   "press",
   "lowPower",
+  "windowHide",
+  "windowShow",
   "file",
   "git",
   "write",
@@ -37,6 +39,8 @@ const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
   "paste",
   "press",
   "lowPower",
+  "windowHide",
+  "windowShow",
   "write",
 ]);
 
@@ -203,6 +207,7 @@ function parseWriteStep(
     text,
     repeat: record.repeat as number | undefined,
     delete: remove,
+    timeout: optionalTimeout(record.timeout, index),
   };
 }
 
@@ -242,7 +247,7 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
     throw new Error(`step ${index}: measure action cannot be ${kind}`);
   }
   if (!MEASURE_ACTION_KINDS.has(kind as MeasureActionStep["do"])) {
-    throw new Error(`step ${index}: measure action must be click, type, paste, press, lowPower, or write`);
+    throw new Error(`step ${index}: measure action must be one of ${[...MEASURE_ACTION_KINDS].join(", ")}`);
   }
 
   switch (kind) {
@@ -270,10 +275,13 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
       };
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "windowHide":
+    case "windowShow":
+      return { do: kind };
     case "write":
       return parseWriteStep(record, index);
     default:
-      throw new Error(`step ${index}: measure action must be click, type, paste, press, lowPower, or write`);
+      return fail(index, "unsupported measure action");
   }
 }
 
@@ -324,6 +332,9 @@ function parseStep(raw: unknown, index: number): SmokeStep {
       };
     case "lowPower":
       return parseLowPowerStep(record, index);
+    case "windowHide":
+    case "windowShow":
+      return { do: kind };
     case "write":
       return parseWriteStep(record, index);
     case "file": {

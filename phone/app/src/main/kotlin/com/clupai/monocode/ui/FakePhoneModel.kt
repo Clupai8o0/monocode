@@ -15,6 +15,7 @@ import com.clupai.monocode.core.ModelProvider
 import com.clupai.monocode.core.ModelSetting
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.ProjectMachine
 import com.clupai.monocode.core.SettingChoice
 import com.clupai.monocode.core.Question
 import com.clupai.monocode.core.QuestionOption
@@ -40,13 +41,20 @@ class FakePhoneModel(
     private val sampleProjects = listOf(
         HostProject(
             id = "proj-monocode",
-            cwd = "/Users/clupa/Documents/projects/monocode",
+            cwd = "/home/sam/projects/monocode",
             name = "monocode",
         ),
         HostProject(
-            id = "proj-curio",
+            id = "node:mac:proj-curio",
             cwd = "/Users/clupa/Documents/projects/curio",
             name = "curio",
+            machine = ProjectMachine("mac", "Mac", lastSeenAt = now),
+        ),
+        HostProject(
+            id = "node:mac-old:proj-tempo",
+            cwd = "/Users/clupa/Documents/projects/tempo",
+            name = "tempo",
+            machine = ProjectMachine("mac-old", "Mac", online = false, lastSeenAt = now - 15 * 60_000L),
         ),
     )
 
@@ -408,11 +416,21 @@ class FakePhoneModel(
 
     override fun openProject(project: HostProject)
     {
+        if (_sessions.value?.firstOrNull()?.projectId != project.id) {
+            val prefix = project.machine?.let { "node:${it.id}:" }.orEmpty()
+            _sessions.value = sampleSessions.map { it.copy(id = prefix + it.id, projectId = project.id) }
+        }
         _screen.value = Screen.Sessions(project)
     }
 
     override fun openSession(summary: SessionSummary)
     {
+        if (_session.value?.meta?.id != summary.id || _session.value?.projectId != summary.projectId) {
+            _session.value = sampleSession.copy(
+                projectId = summary.projectId,
+                meta = sampleSession.meta.copy(id = summary.id, title = summary.title),
+            )
+        }
         _screen.value = Screen.Chat(
             projectId = summary.projectId,
             sessionId = summary.id,

@@ -163,6 +163,7 @@ fun ChatScreen(model: PhoneModel, screen: Screen.Chat)
             link = link,
             onUnpair = { model.unpair() },
         )
+        OfflineMachineBanner(model, screen.projectId)
 
         Box(
             modifier = Modifier

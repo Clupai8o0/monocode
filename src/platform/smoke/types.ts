@@ -18,6 +18,8 @@ export type MeasureActionStep =
   | { do: "press"; key: string; selector?: string }
   /** Fakes macOS Low Power Mode turning on or off (smoke builds only). */
   | { do: "lowPower"; on: boolean }
+  | { do: "windowHide" }
+  | { do: "windowShow" }
   /** Writes or deletes a file from outside the app, like a terminal or agent. */
   | WriteFileStep;
 
@@ -29,6 +31,8 @@ export type WriteFileStep = {
   /** Write `text` this many times (big files without a big script). */
   repeat?: number;
   delete?: boolean;
+  /** Time allowed for a host command routed through this step. */
+  timeout?: number;
 };
 
 export type PasteStep = {
@@ -64,6 +68,8 @@ export type SmokeStep =
   | PasteStep
   | { do: "press"; key: string; selector?: string }
   | { do: "lowPower"; on: boolean }
+  | { do: "windowHide" }
+  | { do: "windowShow" }
   /** Checks a file (or glob) on disk; the Node runner does the work. */
   | { do: "file"; path: string; equals?: string; missing?: boolean; timeout?: number }
   | WriteFileStep

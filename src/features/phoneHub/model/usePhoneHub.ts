@@ -1,0 +1,189 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useRef } from "react";
+import { IS_MAC } from "../../../platform/tauri/platform";
+import { remoteRequest, useRemoteMachines } from "../../connections/model/connections";
+import type { HostSessionSummary } from "../../connections/model/protocol";
+import { powerSaving, subscribePower } from "../../power/model/powerMode";
+import { loadPinnedProjects, type RecentProject } from "../../projects/model/recents";
+import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
+import { sessionNeedsInput, type Session } from "../../sessions/model/session";
+import type { SessionStateStore } from "../../sessions/model/sessionStateStore";
+import {
+  listRuntimes, runtimeFor, subscribeRuntimeRegistry, usesSessionRuntime,
+} from "../../sessions/runtime/appRuntimes";
+import { portablePath } from "../../sync/model/projectKeys";
+import { pickSessions, shareable, type HubChat } from "./phoneHub";
+import { startPublisher } from "./publisher";
+import { updateHubStatus, usePhoneHubConfig } from "./settings";
+
+type Workspace = {
+  history: SessionSummary[];
+  recents: RecentProject[];
+  loadedProjects: ReadonlySet<string>;
+};
+
+function lastMessageAt(session: Session) {
+  for (let i = session.blocks.length - 1; i >= 0; i--) {
+    const block = session.blocks[i];
+    if (block.sentAt || block.startedAt) return block.sentAt ?? block.startedAt;
+  }
+}
+
+// Deduplicate within one publication only. A symlink can be repointed while
+// the app stays open. Check the current destination again before dispatch.
+function pathCheck() {
+  const checks = new Map<string, Promise<boolean>>();
+  let home: Promise<string> | undefined;
+  async function canonical(path: string) {
+    // operator_path_canonical expects an OS path and doesn't expand a tilde.
+    if (path.startsWith("~/")) {
+      home ??= invoke<string>("home_dir");
+      path = (await home) + path.slice(1);
+    }
+    return portablePath(await invoke<string>("operator_path_canonical", { path }));
+  }
+  function allowed(path: string) {
+    if (!portablePath(path)) return false;
+    let check = checks.get(path);
+    if (!check) {
+      check = canonical(path);
+      checks.set(path, check);
+    }
+    return check;
+  }
+  return async ({ cwd, worktreeCwd }: Pick<Session, "cwd" | "worktreeCwd">) =>
+    await allowed(cwd) && (!worktreeCwd || await allowed(worktreeCwd));
+}
+
+/** An unchanged heartbeat must not restamp a transcript, even if the chat is open. */
+function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
+  const saved = new Map<string, SessionSummary[]>();
+  const live = new Map<string, { session: Session; updatedAt: number }>();
+  let allowed = pathCheck();
+  // With no paths this returns the native device name without running Git.
+  const device = invoke<[string, unknown, unknown]>("sync_project_origins", { paths: [] })
+    .then(([computer]) => computer ? "Mac · " + computer : "Mac")
+    .catch(error => {
+      console.warn("[phoneHub] Could not read the computer name", error);
+      return "Mac";
+    });
+
+  async function read() {
+    const { history, recents, loadedProjects } = workspace();
+    const paths = new Set([
+      ...recents.map(project => project.path), ...loadPinnedProjects(), ...store.snapshot().map(s => s.cwd),
+    ].filter(portablePath));
+    // The sidebar owns visited projects. Only read the missing lists, once.
+    for (const [id, previous] of live) {
+      if (!store.session(id)) {
+        saved.delete(previous.session.cwd);
+        live.delete(id);
+      }
+    }
+    for (const path of saved.keys()) {
+      if (loadedProjects.has(path) || !paths.has(path)) saved.delete(path);
+    }
+    await Promise.all([...paths].map(async path => {
+      if (!loadedProjects.has(path) && !saved.has(path)) {
+        saved.set(path, await listSessionsByProject(path));
+      }
+    }));
+    const chats = new Map<string, HubChat>();
+    for (const row of [...saved.values()].flat().concat(history)) {
+      chats.set(row.id, { row });
+    }
+    const now = Date.now();
+    for (const session of store.snapshot()) {
+      const { id, cwd, harness, model, runtimeMode, title } = session;
+      const stored = chats.get(id)?.row;
+      if (!stored && !session.busy && !sessionNeedsInput(session) &&
+        !session.blocks.some(block => block.role === "user")) continue;
+      const previous = live.get(id);
+      const timestamp = stored?.updatedAt ?? lastMessageAt(session) ?? now;
+      // Text-only batches bypass the React shell and can precede disk writes.
+      const updatedAt = previous?.session === session
+        ? Math.max(previous.updatedAt, stored?.updatedAt ?? 0)
+        : previous || session.busy || sessionNeedsInput(session)
+          ? Math.max(now, (previous?.updatedAt ?? 0) + 1)
+          : timestamp;
+      live.set(id, { session, updatedAt });
+      const row = stored ?? { id, cwd, harness, model, runtimeMode, title, createdAt: timestamp, updatedAt };
+      chats.set(id, {
+        row: { ...row, updatedAt }, session,
+        runtime: usesSessionRuntime(session, false) ? runtimeFor(id)?.snapshot() : undefined,
+      });
+    }
+    const eligible = pickSessions([...chats.values()], now);
+    allowed = pathCheck();
+    const safe = await Promise.all(eligible.map(async ({ row, session }) =>
+      await allowed(row) && (!session || await allowed(session))));
+    return {
+      name: await device,
+      chats: eligible.filter((_, index) => safe[index]),
+    };
+  }
+
+  async function load(id: string) {
+    const session = await peekSession(id);
+    if (!session || !shareable(session)) return null;
+    return await allowed(session) ? session : null;
+  }
+
+  async function runtime(id: string, published: HostSessionSummary) {
+    const current = store.session(id);
+    if (!current || !await pathCheck()(current)) return undefined;
+    const session = store.session(id);
+    if (!session || !usesSessionRuntime(session, false) || session.ephemeral || session.inboxAsk ||
+      session.cwd !== current.cwd || session.worktreeCwd !== current.worktreeCwd ||
+      session.cwd !== published.cwd || session.worktreeCwd !== published.worktreeCwd ||
+      workspace().history.some(row => row.id === id && row.archived)) return undefined;
+    return runtimeFor(id);
+  }
+  return { read, load, runtime };
+}
+
+export function usePhoneHub(
+  store: SessionStateStore,
+  history: SessionSummary[],
+  recents: RecentProject[],
+  loadedProjects: ReadonlySet<string>,
+  mainWindow: boolean,
+) {
+  const config = usePhoneHubConfig();
+  const enabled = mainWindow && IS_MAC && config.enabled;
+  const { machines, loaded } = useRemoteMachines(enabled);
+  const paired = loaded && machines.some(machine => machine.id === config.machineId);
+  const workspace = useRef({ history, recents, loadedProjects });
+  const publisher = useRef<ReturnType<typeof startPublisher> | undefined>(undefined);
+  useEffect(() => {
+    workspace.current = { history, recents, loadedProjects };
+    publisher.current?.changed();
+  }, [history, recents, loadedProjects]);
+
+  useEffect(() => {
+    if (!enabled || !paired) return;
+    const hub = startPublisher({
+      machineId: config.machineId, nodeId: config.nodeId, request: remoteRequest,
+      ...workspaceSource(store, () => workspace.current),
+      saving: powerSaving, status: updateHubStatus,
+    });
+    publisher.current = hub;
+    const stopSessions = store.observe(hub.changed);
+    const stopPower = subscribePower(hub.changed);
+    const watchRuntimes = () => [...listRuntimes().values()].map(runtime => runtime.subscribe(hub.changed));
+    let watches = watchRuntimes();
+    const stopRegistry = subscribeRuntimeRegistry(() => {
+      for (const stop of watches) stop();
+      watches = watchRuntimes();
+      hub.changed();
+    });
+    return () => {
+      publisher.current = undefined;
+      hub.stop();
+      stopSessions();
+      stopPower();
+      stopRegistry();
+      for (const stop of watches) stop();
+    };
+  }, [store, enabled, paired, config.machineId, config.nodeId]);
+}
