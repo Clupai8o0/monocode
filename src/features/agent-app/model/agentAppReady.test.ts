@@ -141,6 +141,17 @@ describe("slot 13: the 5th sessions.start in one turn", () => {
     expect(ready).toHaveLength(0);
   });
 
+  it("refuses the fifth start when there is no Ready list (background engine)", async () => {
+    const { source, host } = fixture();
+    delete (host as { suggest?: unknown }).suggest;
+    for (let n = 1; n <= STARTS_PER_TURN; n++)
+      await handleAgentApp(source, `e${n}`, "sessions.start", { prompt: "x", notifyOnComplete: false }, host);
+    await expect(
+      handleAgentApp(source, "e5", "sessions.start", { prompt: "x", notifyOnComplete: false }, host),
+    ).rejects.toThrow(/per turn/);
+    expect(host.start).toHaveBeenCalledTimes(STARTS_PER_TURN);
+  });
+
   it("does not count a retry twice and re-answers a parked retry", async () => {
     const { source, host, ready } = fixture();
     for (const id of ["a", "a", "b", "c", "d", "e", "e"])

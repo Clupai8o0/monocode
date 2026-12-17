@@ -1636,8 +1636,7 @@ export async function handleAgentApp(
             source.id);
       const id = `app-${source.id}-${requestId}`;
       // Callers with no turns (external MCP clients) have no turn to cap.
-      const capped =
-        !launch.draft && !!host.suggest && turnNumber(source) > 0;
+      const capped = !launch.draft && turnNumber(source) > 0;
       const turnCap = capped ? turnEntry(source) : undefined;
       if (turnCap) {
         const turn = turnCap;
@@ -1648,6 +1647,12 @@ export async function handleAgentApp(
           !turn.started.has(requestId) &&
           turn.started.size >= STARTS_PER_TURN
         ) {
+          // Without a Ready list (the background engine) the extra start is
+          // refused rather than run, so one turn never launches more than the cap.
+          if (!host.suggest)
+            throw new Error(
+              `Only ${STARTS_PER_TURN} sessions start per turn; start the rest in a later turn.`,
+            );
           const item = readyItemFor(
             source,
             requestId,
