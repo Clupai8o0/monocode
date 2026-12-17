@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostCommand } from "../../connections/model/protocol";
 import type { Session } from "../../sessions/model/session";
@@ -13,15 +14,17 @@ const send: HostCommand = { type: "send", text: "Hello", sessionId: "chat", comm
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(() => {
+  localStorage.clear();
   vi.useFakeTimers();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
-function setup() {
+function setup(publisher = startPublisher) {
   const publish = vi.fn(async (_params: { sessions: HubEntry[] }) => ({ need: [] as string[] }));
   const commands = vi.fn(() => new Promise<{ commands: HostCommand[] }>(() => undefined));
   const ack = vi.fn(async (_params: unknown) => ({ ok: true }));
@@ -40,7 +43,7 @@ function setup() {
   const status = vi.fn();
   const saving = vi.fn(() => false);
   const read = vi.fn(async (): Promise<{ name: string; chats: HubChat[] }> => ({ name: "Mac", chats: [{ row, session }] }));
-  const start = (load: () => Promise<Session> = async () => session) => startPublisher({
+  const start = (load: () => Promise<Session> = async () => session) => publisher({
     machineId: "hub", nodeId: "mac", request, runtime, status, saving, read, load,
   });
   return { publish, commands, ack, request, runtime, dispatch, status, saving, read, start };
@@ -217,6 +220,33 @@ it("continues to service commands even if the first publish fails", async () => 
   hub.stop();
 });
 
+it("keeps commands routed to the last published chat during backoff until removal succeeds", async () => {
+  const { start, read, publish, commands, ack, dispatch } = setup();
+  let deliver!: (batch: { commands: HostCommand[] }) => void;
+  commands.mockImplementation(() => new Promise(resolve => { deliver = resolve; }));
+  const hub = start();
+  await tick();
+  read.mockResolvedValue({ name: "Mac", chats: [] });
+  publish.mockRejectedValueOnce(new Error("offline"));
+  hub.changed();
+  await tick(1000);
+  expect(publish.mock.calls[1][0].sessions).toEqual([]);
+  deliver({ commands: [send] });
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(ack).toHaveBeenCalledWith({ nodeId: "mac", commandId: "c1", receipt: { accepted: true } });
+
+  await tick(1000);
+  expect(publish.mock.calls[2][0].sessions).toEqual([]);
+  deliver({ commands: [{ ...send, commandId: "removed" }] });
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect(ack).toHaveBeenLastCalledWith({
+    nodeId: "mac", commandId: "removed", receipt: { accepted: false, error: "Open it on the Mac to answer this chat" },
+  });
+  hub.stop();
+});
+
 it("drops an expired receipt and continues through the batch and the next poll", async () => {
   const { start, commands, ack, dispatch } = setup();
   commands.mockResolvedValueOnce({ commands: [send, { ...send, commandId: "second" }] });
@@ -243,6 +273,91 @@ it("deduplicates a delivery across sharing toggles while the first ack is in fli
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(ack).toHaveBeenCalledTimes(2);
   current.stop();
+});
+
+it("records a send before dispatch and acknowledges redelivery after a window reload", async () => {
+  const first = setup();
+  first.commands.mockResolvedValueOnce({ commands: [send] });
+  first.ack.mockImplementationOnce(() => new Promise(() => undefined));
+  let storedAtDispatch: string | null = null;
+  first.dispatch.mockImplementation(() => {
+    storedAtDispatch = localStorage.getItem(localStorage.key(0)!);
+    return { accepted: true, revision: 2 };
+  });
+  const old = first.start();
+  await tick();
+  expect(first.dispatch).toHaveBeenCalledTimes(1);
+  expect(first.ack).toHaveBeenCalledTimes(1);
+  old.stop();
+
+  vi.resetModules();
+  const reloaded = setup((await import("./publisher")).startPublisher);
+  reloaded.commands.mockResolvedValueOnce({ commands: [send] });
+  const current = reloaded.start();
+  await tick();
+  expect(reloaded.dispatch).not.toHaveBeenCalled();
+  expect(reloaded.ack).toHaveBeenCalledExactlyOnceWith({
+    nodeId: "mac", commandId: send.commandId, receipt: { accepted: true },
+  });
+  expect(storedAtDispatch).toContain(send.commandId);
+  expect(storedAtDispatch).not.toContain(send.text);
+  current.stop();
+});
+
+it("won't run a command when its id cannot be persisted", async () => {
+  const { start, commands, dispatch, ack } = setup();
+  const setItem = vi.fn(() => { throw new Error("Storage full"); });
+  vi.stubGlobal("localStorage", { getItem: () => null, setItem });
+  commands.mockResolvedValueOnce({ commands: [send] });
+  const hub = start();
+  await tick();
+  expect(setItem).toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(ack).toHaveBeenCalledWith({
+    nodeId: "mac", commandId: send.commandId, receipt: { accepted: false, error: expect.any(String) },
+  });
+  expect(console.warn).toHaveBeenCalled();
+  hub.stop();
+});
+
+it("keeps the rejection if dispatch throws before a reload", async () => {
+  const first = setup();
+  first.commands.mockResolvedValueOnce({ commands: [send] });
+  first.dispatch.mockImplementation(() => { throw new Error("Runtime stopped"); });
+  first.ack.mockImplementationOnce(() => new Promise(() => undefined));
+  const old = first.start();
+  await tick();
+  old.stop();
+  expect(first.ack).toHaveBeenCalledWith(expect.objectContaining({
+    receipt: { accepted: false, error: expect.any(String) },
+  }));
+
+  const reloaded = setup();
+  reloaded.commands.mockResolvedValueOnce({ commands: [send] });
+  const current = reloaded.start();
+  await tick();
+  expect(reloaded.dispatch).not.toHaveBeenCalled();
+  expect(reloaded.ack).toHaveBeenCalledExactlyOnceWith(first.ack.mock.calls[0][0]);
+  current.stop();
+});
+
+it("remembers only the latest 500 commands for ten minutes", async () => {
+  const { start, commands, dispatch } = setup();
+  const batch = Array.from({ length: 501 }, (_, i) => ({ ...send, commandId: String(i) }));
+  commands.mockResolvedValueOnce({ commands: batch })
+    .mockResolvedValueOnce({ commands: [batch[500], batch[0]] });
+  const first = start();
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(502);
+  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.objectContaining({ id: "phone-0" }) }));
+  first.stop();
+
+  vi.setSystemTime(Date.now() + 10 * 60_000 + 1);
+  commands.mockResolvedValueOnce({ commands: [batch[500]] });
+  const later = start();
+  await tick();
+  expect(dispatch).toHaveBeenCalledTimes(503);
+  later.stop();
 });
 
 it("includes a transcript update delivered synchronously after the runtime notification", async () => {
@@ -397,6 +512,20 @@ it("retries a failed acknowledgement without repeating the send, including on re
   expect(ack).toHaveBeenCalledTimes(1);
   await tick(1);
   expect(ack).toHaveBeenCalledTimes(3);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  hub.stop();
+});
+
+it("retries only the ack even after the persisted receipt expires", async () => {
+  const { start, commands, ack, dispatch } = setup();
+  commands.mockResolvedValueOnce({ commands: [send] });
+  ack.mockRejectedValueOnce(new Error("offline"));
+  const hub = start();
+  await tick();
+  vi.setSystemTime(Date.now() + 11 * 60_000);
+  await tick(1000);
+  expect(ack).toHaveBeenCalledTimes(2);
+  expect(ack.mock.calls[1]).toEqual(ack.mock.calls[0]);
   expect(dispatch).toHaveBeenCalledTimes(1);
   hub.stop();
 });

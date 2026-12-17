@@ -13,7 +13,7 @@ import {
 } from "../../sessions/runtime/appRuntimes";
 import { portablePath } from "../../sync/model/projectKeys";
 import { pickSessions, shareable, type HubChat } from "./phoneHub";
-import { startPublisher } from "./publisher";
+import { startPublisher, type PublishedChat } from "./publisher";
 import { updateHubStatus, usePhoneHubConfig } from "./settings";
 
 type Workspace = {
@@ -65,9 +65,10 @@ function pathCheck() {
 /** An unchanged heartbeat must not restamp a transcript, even if the chat is open. */
 function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
   const saved = new Map<string, SessionSummary[]>();
-  // A history row may lack the worktree stored with its transcript. Keep
-  // just those paths so summary-only heartbeats can recheck both symlinks.
+  // A chat can move to a new worktree and unload before the hub accepts
+  // that change. Recheck both the last observed and the published paths.
   const savedPaths = new Map<string, Pick<Session, "cwd" | "worktreeCwd">>();
+  let published: ReadonlyMap<string, PublishedChat> = new Map();
   const live = new Map<string, { session: Session; updatedAt: number }>();
   let allowed = pathCheck();
   // With no paths this returns the native device name without running Git.
@@ -77,6 +78,13 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
       console.warn("[phoneHub] Could not read the computer name", error);
       return "Mac";
     });
+
+  function onPublished(chats: ReadonlyMap<string, PublishedChat>) {
+    published = chats;
+    for (const id of savedPaths.keys()) {
+      if (!published.has(id)) savedPaths.delete(id);
+    }
+  }
 
   async function read() {
     const { history, recents, loadedProjects } = workspace();
@@ -129,24 +137,20 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
     allowed = pathCheck();
     const safe = await Promise.all(eligible.map(async ({ row, session }) => {
       const source = session ?? savedPaths.get(row.id);
-      return await allowed(row) && (!source || await allowed(source));
+      const previous = published.get(row.id)?.paths;
+      return await allowed(row) && (!source || await allowed(source)) && (!previous || await allowed(previous));
     }));
-    const selected = eligible.filter((_, index) => safe[index]);
-    const unloaded = new Set(selected.filter(chat => !chat.session).map(chat => chat.row.id));
-    for (const id of savedPaths.keys()) {
-      if (!unloaded.has(id)) savedPaths.delete(id);
-    }
     return {
       name: await device,
-      chats: selected,
+      chats: eligible.filter((_, index) => safe[index]),
     };
   }
 
   async function load(id: string) {
     const session = await peekSession(id);
-    if (!session || session.id !== id || !shareable(session) || !await allowed(session)) return null;
+    if (!session || session.id !== id) return null;
     savedPaths.set(id, { cwd: session.cwd, worktreeCwd: session.worktreeCwd });
-    return session;
+    return shareable(session) && await allowed(session) ? session : null;
   }
 
   async function runtime(id: string, published: HostSessionSummary) {
@@ -159,7 +163,7 @@ function workspaceSource(store: SessionStateStore, workspace: () => Workspace) {
       workspace().history.some(row => row.id === id && row.archived)) return undefined;
     return runtimeFor(id);
   }
-  return { read, load, runtime };
+  return { read, load, runtime, onPublished };
 }
 
 export function usePhoneHub(

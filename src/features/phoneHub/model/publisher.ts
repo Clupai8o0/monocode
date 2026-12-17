@@ -8,6 +8,7 @@ import {
 } from "./phoneHub";
 
 export type HubStatus = { lastSent?: number; count?: number; error?: string };
+export type PublishedChat = PublishedEntry & { paths: Pick<Session, "cwd" | "worktreeCwd"> };
 type Receipt = { accepted: boolean; error?: string };
 type Runtime = {
   dispatch(command: RuntimeCommand): RuntimeReceipt;
@@ -18,6 +19,7 @@ type Options = {
   nodeId: string;
   request: (machineId: string, method: string, params: unknown) => Promise<unknown>;
   read: () => Promise<{ name: string; chats: HubChat[] }>;
+  onPublished?: (chats: ReadonlyMap<string, PublishedChat>) => void;
   load: (id: string) => Promise<Session | null>;
   runtime: (id: string, published: HostSessionSummary) => Runtime | undefined | Promise<Runtime | undefined>;
   saving: () => boolean;
@@ -34,8 +36,22 @@ const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const RPC_OVERHEAD = 1024;
 const CONTENT_FIELD = ',"content":'.length;
 
-// A switch toggle replaces the publisher, but keeps the same RPC transport.
-const receiptCaches = new WeakMap<Options["request"], Map<string, Receipt>>();
+const RECEIPTS_KEY = "monocode.phoneHub.receipts.v1";
+const MAX_RECEIPTS = 500;
+const RECEIPT_MS = 10 * 60_000;
+type StoredReceipt = { key: string; expires: number; receipt: Receipt };
+
+function recentReceipts(): StoredReceipt[] {
+  const stored: StoredReceipt[] = JSON.parse(localStorage.getItem(RECEIPTS_KEY) ?? "[]");
+  const now = Date.now();
+  return stored.filter(item => item.expires > now);
+}
+
+function recordReceipt(key: string, receipt: Receipt) {
+  const recent = recentReceipts().filter(item => item.key !== key);
+  recent.push({ key, expires: Date.now() + RECEIPT_MS, receipt });
+  localStorage.setItem(RECEIPTS_KEY, JSON.stringify(recent.slice(-MAX_RECEIPTS)));
+}
 
 /** Only shorten a tail if it can't fit in a request all by itself. The
  * blocks array is the publisher's slice, never the workspace's array. */
@@ -57,10 +73,8 @@ export function startPublisher(options: Options) {
   const { machineId, nodeId, request } = options;
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  let sent = new Map<string, PublishedEntry>();
-  // Commands can arrive before the publish receipt. Only a successful receipt
-  // advances the summaries and content keys used by the next heartbeat.
-  let commandTargets = sent;
+  let sent = new Map<string, PublishedChat>();
+  let commandTargets: ReadonlyMap<string, PublishedChat> | undefined;
   let need = new Set<string>();
   let waiting = new Map<string, number>();
   const retryContentAt = new Map<string, number>();
@@ -77,17 +91,15 @@ export function startPublisher(options: Options) {
     options.status({ ...lastSuccess, error: messages[messages.length - 1] });
   }
 
-  const receipts = receiptCaches.get(request) ?? new Map<string, Receipt>();
-  receiptCaches.set(request, receipts);
-  async function dispatch(command: HostCommand): Promise<Receipt | undefined> {
+  async function dispatch(command: HostCommand, key: string): Promise<Receipt | undefined> {
     const mapped = phoneCommand(command);
     if (!mapped || !("sessionId" in command)) {
       return { accepted: false, error: "Open it on the Mac" };
     }
-    const summary = commandTargets.get(command.sessionId)?.summary;
+    const summary = commandTargets?.get(command.sessionId)?.summary;
     const runtime = summary && await options.runtime(command.sessionId, summary);
     if (signal.aborted) return;
-    if (!runtime || !commandTargets.has(command.sessionId)) {
+    if (!runtime || !commandTargets?.has(command.sessionId)) {
       return { accepted: false, error: "Open it on the Mac to answer this chat" };
     }
     // Request ids may start at 1 again after a provider restart.
@@ -97,26 +109,32 @@ export function startPublisher(options: Options) {
         return { accepted: false, error: command.type === "cancel" ? "That turn has ended" : "That request has ended" };
       }
     }
-    const result = runtime.dispatch(mapped);
-    return result.accepted ? { accepted: true } : { accepted: false, error: result.reason };
+    // The window may die after the runtime acts but before node.ack. Reserve
+    // the id synchronously first. A failed write must prevent dispatch.
+    recordReceipt(key, { accepted: true });
+    try {
+      const result = runtime.dispatch(mapped);
+      return result.accepted ? { accepted: true } : { accepted: false, error: result.reason };
+    } catch (error) {
+      console.warn("[phoneHub] Runtime failed to handle phone command", error);
+      return { accepted: false, error: "Could not run this command on the Mac" };
+    }
   }
 
   async function receiptFor(command: HostCommand): Promise<Receipt | undefined> {
     const key = JSON.stringify([machineId, nodeId, command.commandId]);
-    const cached = receipts.get(key);
-    if (cached) return cached;
-    let receipt: Receipt | undefined;
     try {
-      receipt = await dispatch(command);
+      // A redelivered approval can arrive after its turn or runtime is gone.
+      const cached = recentReceipts().find(item => item.key === key);
+      if (cached) return cached.receipt;
+      const receipt = await dispatch(command, key);
+      if (receipt && !receipt.accepted) recordReceipt(key, receipt);
+      return receipt;
     } catch (error) {
       if (signal.aborted) return;
       console.warn("[phoneHub] Could not dispatch phone command", error);
-      receipt = { accepted: false, error: "Could not run this command on the Mac" };
+      return { accepted: false, error: "Could not run this command on the Mac" };
     }
-    if (!receipt) return;
-    receipts.set(key, receipt);
-    if (receipts.size > 500) receipts.delete(receipts.keys().next().value!);
-    return receipt;
   }
 
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -127,6 +145,7 @@ export function startPublisher(options: Options) {
     polling = true;
     let delay = 0;
     let pending: HostCommand[] = [];
+    let pendingReceipt: Receipt | undefined;
     while (!signal.aborted) {
       let method = "node.commands";
       try {
@@ -141,11 +160,12 @@ export function startPublisher(options: Options) {
         method = "node.ack";
         while (pending.length && !signal.aborted) {
           const command = pending[0];
-          const receipt = await receiptFor(command);
-          if (signal.aborted || !receipt) return;
+          // A transport outage can outlast the local receipt retention window.
+          pendingReceipt ??= await receiptFor(command);
+          if (signal.aborted || !pendingReceipt) return;
           try {
             const ack = await request(machineId, method, {
-              nodeId, commandId: command.commandId, receipt,
+              nodeId, commandId: command.commandId, receipt: pendingReceipt,
             }) as { ok: boolean };
             if (!ack.ok) throw new Error("The hub refused the command receipt");
           } catch (error) {
@@ -153,6 +173,7 @@ export function startPublisher(options: Options) {
             console.warn("[phoneHub] Dropping expired command receipt", command.commandId, error);
           }
           pending.shift();
+          pendingReceipt = undefined;
           delay = 0;
         }
         if (signal.aborted) return;
@@ -204,6 +225,7 @@ export function startPublisher(options: Options) {
     try {
       const { name, chats } = await options.read();
       const entries = new Map<string, HubEntry>();
+      const next = new Map<string, PublishedChat>();
       const candidates: { entry: HubEntry; content: HostSession; size: number }[] = [];
       const ready = new Set([...need].filter(id => (retryContentAt.get(id) ?? 0) <= Date.now()));
       const oversized = new Set<string>();
@@ -240,6 +262,10 @@ export function startPublisher(options: Options) {
         if (include && proposed >= MAX_PUBLISH_BODY) deferred.add(id);
         const entry = buildEntry(source, include && !deferred.has(id), previous);
         entries.set(id, entry);
+        // A history row can lack the transcript's worktree. Keep its paths
+        // with the accepted content key, including on summary-only heartbeats.
+        const { cwd, worktreeCwd } = (!include && previous ? previous.paths : source.session) ?? chat.row;
+        next.set(id, { summary: entry.summary, contentKey: entry.contentKey, paths: { cwd, worktreeCwd } });
         if (entry.content) {
           const size = fitSnapshot(entry.content, MAX_PUBLISH_BODY);
           if (size > MAX_PUBLISH_BODY) {
@@ -269,13 +295,17 @@ export function startPublisher(options: Options) {
           remaining -= size;
         }
       }
-      commandTargets = new Map(sessions.map(({ summary, contentKey }) => [summary.id, { summary, contentKey }]));
+      // A restarted Mac can receive commands for chats already on the hub
+      // before its first receipt. After that only accepted publishes change targets.
+      commandTargets ??= next;
       if (!polling) void poll();
       lastAttempt = Date.now();
       const result = await request(machineId, "node.publish", params) as { need: string[] };
       if (signal.aborted) return;
       if (!Array.isArray(result.need)) throw new Error("Invalid publish receipt");
-      sent = commandTargets;
+      sent = next;
+      commandTargets = sent;
+      options.onPublished?.(sent);
       waiting = new Map(ordered.filter(chat => deferred.has(chat.row.id)).map((chat, i) => [chat.row.id, i]));
       const requested = result.need.filter(id => sent.has(id));
       // A full hub may immediately evict a requested snapshot. Let other

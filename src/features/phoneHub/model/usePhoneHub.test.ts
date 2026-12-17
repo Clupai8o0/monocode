@@ -34,6 +34,7 @@ let container: HTMLDivElement;
 let history: SessionSummary[];
 let machines: RemoteMachine[];
 let publications: { nodeId: string; sessions: HubEntry[] }[];
+let failNextPublish: boolean;
 let aliases: Set<string>;
 let deliver: (result: { commands: HostCommand[] }) => void;
 function Workspace() {
@@ -50,6 +51,7 @@ beforeEach(() => {
   machines = [local, hub];
   history = [row];
   publications = [];
+  failNextPublish = false;
   aliases = new Set(["/alias"]);
   store = new SessionStateStore([chat]);
   vi.mocked(invoke).mockImplementation(async (cmd, input) => {
@@ -68,6 +70,10 @@ beforeEach(() => {
     if (machineId !== hub.id) throw new Error("Unexpected machine");
     if (method === "node.publish") {
       publications.push(params);
+      if (failNextPublish) {
+        failNextPublish = false;
+        throw new Error("Hub unavailable");
+      }
       return { need: [] };
     }
     if (method === "node.commands") return new Promise(resolve => { deliver = resolve; });
@@ -206,6 +212,22 @@ it("rechecks a live worktree absent from history after the chat unloads", async 
   expect(publications[1].sessions.map(entry => entry.summary.id)).toEqual(["saved"]);
 });
 
+it("remembers a newly private live worktree if the removal fails and the chat unloads", async () => {
+  await render();
+  await click();
+  failNextPublish = true;
+  await act(async () => {
+    store.update([{ ...chat, worktreeCwd: "/alias" }]);
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(publications[1].sessions.map(entry => entry.summary.id)).toEqual(["saved"]);
+  await act(async () => {
+    store.update([]);
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(publications[2].sessions.map(entry => entry.summary.id)).toEqual(["saved"]);
+});
+
 it("revalidates a saved worktree absent from history on a summary-only heartbeat", async () => {
   vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: "/tree" });
   await render();
@@ -214,4 +236,33 @@ it("revalidates a saved worktree absent from history on a summary-only heartbeat
   aliases.add("/tree");
   await act(async () => vi.advanceTimersByTimeAsync(15_000));
   expect(publications[1].sessions.map(entry => entry.summary.id)).toEqual(["live"]);
+});
+
+it("keeps a transcript-only client worktree out of retries until the hub accepts its removal", async () => {
+  vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: "/tree" });
+  await render();
+  await click();
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  const first = publications[0].sessions.find(entry => entry.summary.id === saved.id)!;
+  expect(first.content?.session.worktreeCwd).toBe("/tree");
+  expect(publications[1].sessions.find(entry => entry.summary.id === saved.id)?.contentKey).toBe(first.contentKey);
+  expect(peekSession).toHaveBeenCalledTimes(1);
+
+  aliases.add("/tree");
+  failNextPublish = true;
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(container.textContent).toContain("Hub unavailable");
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  expect(publications).toHaveLength(4);
+  for (const attempt of publications.slice(2)) {
+    expect(attempt.sessions.map(entry => entry.summary.id)).toEqual(["live"]);
+    expect(JSON.stringify(attempt)).not.toContain(saved.cwd);
+  }
+  expect(container.textContent).toContain("1 chat");
+
+  // Once the removal succeeds, a new, safe transcript can replace the old path.
+  vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved, worktreeCwd: "/new" });
+  await act(async () => vi.advanceTimersByTimeAsync(15_000));
+  expect(publications[4].sessions.find(entry => entry.summary.id === saved.id)?.content?.session.worktreeCwd)
+    .toBe("/new");
 });
