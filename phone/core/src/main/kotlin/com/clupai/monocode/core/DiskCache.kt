@@ -110,17 +110,22 @@ class DiskCache(private val dir: File)
 
     private fun write(name: String, text: String)
     {
-        if (!dir.isDirectory && !dir.mkdirs()) {
-            throw IOException("Cannot create cache directory $dir")
+        writeCacheFile(dir, name, text)
+    }
+}
+
+internal fun writeCacheFile(dir: File, name: String, text: String)
+{
+    if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+        throw IOException("Cannot create cache directory $dir")
+    }
+    val temp = File.createTempFile("cache-", ".tmp", dir)
+    try {
+        temp.writeText(text, Charsets.UTF_8)
+        if (!temp.renameTo(File(dir, name))) {
+            throw IOException("Cannot replace cache file $name")
         }
-        val temp = File.createTempFile("cache-", ".tmp", dir)
-        try {
-            temp.writeText(text, Charsets.UTF_8)
-            if (!temp.renameTo(File(dir, name))) {
-                throw IOException("Cannot replace cache file $name")
-            }
-        } finally {
-            temp.delete()
-        }
+    } finally {
+        temp.delete()
     }
 }

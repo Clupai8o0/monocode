@@ -12,38 +12,46 @@ import com.clupai.monocode.ui.FakePhoneModel
 class MainActivity : ComponentActivity()
 {
     private val model get() = (application as MonoApp).model
+    private var demo = false
 
     override fun onCreate(savedInstanceState: Bundle?)
     {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) {
-            handle(intent)
-        }
         // Debug builds only: `adb shell am start -n com.clupai.monocode/.MainActivity --ez demo true`
         // shows sample data, for screenshots without a host.
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
-        val demo = debuggable && intent?.getBooleanExtra("demo", false) == true
+        demo = debuggable && intent?.getBooleanExtra("demo", false) == true
+        if (!demo && savedInstanceState == null) {
+            handle(intent)
+        }
+        val phone = if (demo) FakePhoneModel() else model
         setContent {
-            AppRoot(if (demo) FakePhoneModel() else model, onExit = { finish() })
+            AppRoot(phone, onExit = { finish() })
         }
     }
 
     override fun onNewIntent(intent: Intent)
     {
         super.onNewIntent(intent)
-        handle(intent)
+        if (!demo) {
+            handle(intent)
+        }
     }
 
     override fun onStart()
     {
         super.onStart()
-        model.resume()
+        if (!demo) {
+            model.resume()
+        }
     }
 
     override fun onStop()
     {
-        model.pause()
+        if (!demo) {
+            model.pause()
+        }
         super.onStop()
     }
 

@@ -9,13 +9,17 @@ import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.ReviewItem
+import com.clupai.monocode.core.learn.ReviewQueue
 import kotlinx.coroutines.flow.StateFlow
 
-/** Where the app is. Back goes Chat -> Sessions -> Projects; Pair has no back. */
+/** Back goes Chat -> Sessions -> Projects or Recall -> Projects. Pair has no back. */
 sealed interface Screen
 {
     data object Pair : Screen
     data object Projects : Screen
+    data object Recall : Screen
     data class Sessions(val project: HostProject) : Screen
     data class Chat(val projectId: String, val sessionId: String, val title: String) : Screen
 }
@@ -49,6 +53,13 @@ interface PhoneModel
     /** Returns false when there is nowhere to go back to (the activity then finishes). */
     fun back(): Boolean
     fun refresh()
+
+    val recall: StateFlow<RecallState>
+    /** Non-null while a change of pairing would discard answers that only exist on this phone. */
+    val discardRecall: StateFlow<((Boolean) -> Unit)?>
+    fun openRecall()
+    /** Carry the displayed card so a stale tap cannot mark the next card. */
+    fun answerRecall(item: ReviewItem, result: CardResult)
 
     /**
      * The composer text per session, kept while the user moves around so nothing typed is lost. Messages the host
@@ -110,3 +121,10 @@ data class NewSessionState(
 
 /** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */
 data class Unsent(val text: String, val serial: Long)
+
+data class RecallState(
+    val queue: ReviewQueue? = null,
+    val pending: Int = 0,
+    val offline: Boolean = false,
+    val refreshing: Boolean = false,
+)

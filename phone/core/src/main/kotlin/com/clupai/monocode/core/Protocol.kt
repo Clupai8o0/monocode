@@ -40,6 +40,12 @@ data class HostDescriptor(
 @Serializable
 data class HostProject(val id: String, val cwd: String, val name: String)
 
+@Serializable
+data class SyncDocument(val rev: Long, val body: String?)
+
+@Serializable
+data class SyncWrite(val ok: Boolean, val rev: Long, val conflict: Boolean = false, val body: String? = null)
+
 /** One row of `sessions.list`. */
 @Serializable
 data class SessionSummary(

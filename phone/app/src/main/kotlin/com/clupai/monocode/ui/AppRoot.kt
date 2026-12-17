@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -32,6 +35,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
         val screen by model.screen.collectAsState()
         val notice by model.notice.collectAsState()
         val newSession by model.newSession.collectAsState()
+        val discardRecall by model.discardRecall.collectAsState()
         val snackbarHostState = remember { SnackbarHostState() }
 
         BackHandler {
@@ -57,12 +61,27 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
             when (val current = screen) {
                 Screen.Pair -> PairScreen(model = model)
                 Screen.Projects -> ProjectsScreen(model = model)
+                Screen.Recall -> RecallScreen(model = model)
                 is Screen.Sessions -> SessionsScreen(model = model, project = current.project)
                 is Screen.Chat -> ChatScreen(model = model, screen = current)
             }
 
             if (newSession != null && screen is Screen.Sessions) {
                 NewSessionSheet(model = model, state = newSession!!)
+            }
+
+            discardRecall?.let { respond ->
+                AlertDialog(
+                    onDismissRequest = { respond(false) },
+                    title = { Text("Discard unsynced answers?") },
+                    text = { Text("Removing this pairing will delete Recall answers saved only on this phone.") },
+                    confirmButton = {
+                        TextButton(onClick = { respond(true) }) { Text("Discard answers", color = Mono.Error) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { respond(false) }) { Text("Keep pairing") }
+                    },
+                )
             }
 
             SnackbarHost(

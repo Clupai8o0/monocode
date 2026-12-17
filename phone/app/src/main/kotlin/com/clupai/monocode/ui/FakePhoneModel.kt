@@ -22,6 +22,10 @@ import com.clupai.monocode.core.QuestionPrompt
 import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
+import com.clupai.monocode.core.learn.Card
+import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.ReviewItem
+import com.clupai.monocode.core.learn.ReviewQueue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -354,6 +358,42 @@ class FakePhoneModel(
     override val notice: StateFlow<String?> = _notice.asStateFlow()
     override val pairingBusy: StateFlow<Boolean> = _pairingBusy.asStateFlow()
 
+    override val discardRecall = MutableStateFlow<((Boolean) -> Unit)?>(null)
+    override val recall = MutableStateFlow(RecallState(
+        queue = ReviewQueue(listOf(
+            ReviewItem(
+                "arrays",
+                Card("window", "pattern", "Find the largest sum of three adjacent numbers.",
+                    "Sliding window", "[2, 3, 5, 1]  →  10", "Add the next number and subtract the one leaving the window."),
+                "Working with arrays", true,
+            ),
+            ReviewItem(
+                "arrays",
+                Card("sum", "watch", "How does the running sum change?", "Read 3\nAdd 5 to reach 8", "[3, 5]"),
+                "Running totals", false, "Sum a list",
+            ),
+        )),
+        offline = initialLink is Link.Offline,
+    ))
+
+    override fun openRecall()
+    {
+        _screen.value = Screen.Recall
+    }
+
+    override fun answerRecall(item: ReviewItem, result: CardResult)
+    {
+        val state = recall.value
+        val queue = state.queue ?: return
+        if (queue.items.firstOrNull() == item) {
+            val due = now + if (result == CardResult.Had) 3 * 86_400_000L else 86_400_000L
+            recall.value = state.copy(
+                queue = ReviewQueue(queue.items.drop(1), minOf(queue.nextDue ?: due, due)),
+                pending = if (state.offline) state.pending + 1 else 0,
+            )
+        }
+    }
+
     override fun pair(baseUrl: String, token: String, name: String)
     {
         _pairing.value = Pairing(baseUrl = baseUrl, token = token, name = name)
@@ -389,7 +429,7 @@ class FakePhoneModel(
                 true
             }
 
-            is Screen.Sessions -> {
+            is Screen.Sessions, Screen.Recall -> {
                 _screen.value = Screen.Projects
                 true
             }
@@ -400,6 +440,10 @@ class FakePhoneModel(
 
     override fun refresh()
     {
+        if (_screen.value == Screen.Recall) {
+            recall.value = recall.value.copy(offline = false, pending = 0)
+            return
+        }
         _notice.value = "Refreshed"
     }
 
@@ -560,6 +604,15 @@ private fun PairScreenPreview()
 {
     MonoTheme {
         PairScreen(model = FakePhoneModel(initialScreen = Screen.Pair))
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun RecallScreenPreview()
+{
+    MonoTheme {
+        RecallScreen(model = FakePhoneModel(initialScreen = Screen.Recall))
     }
 }
 

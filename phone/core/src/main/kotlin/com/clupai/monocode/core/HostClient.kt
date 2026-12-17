@@ -56,6 +56,31 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
         return decoding { HostJson.decodeFromJsonElement(rpc("projects.list", buildJsonObject {})) }
     }
 
+    suspend fun syncGet(name: String): SyncDocument
+    {
+        return decoding {
+            val result = rpc("sync.get", buildJsonObject { put("name", name) })
+            HostJson.decodeFromJsonElement<SyncDocument>(result).also {
+                require(it.body != null || it.rev == 0L)
+            }
+        }
+    }
+
+    suspend fun syncPut(name: String, body: String, baseRev: Long): SyncWrite
+    {
+        return decoding {
+            require(body.toByteArray(Charsets.UTF_8).size <= 2 * 1024 * 1024) { "Sync document too large" }
+            val result = rpc("sync.put", buildJsonObject {
+                put("name", name)
+                put("body", body)
+                put("baseRev", baseRev)
+            })
+            HostJson.decodeFromJsonElement<SyncWrite>(result).also {
+                require(it.ok != it.conflict && (it.ok || it.body != null || it.rev == 0L))
+            }
+        }
+    }
+
     /** `sessions.list {projectId}` */
     suspend fun sessions(projectId: String): List<SessionSummary>
     {

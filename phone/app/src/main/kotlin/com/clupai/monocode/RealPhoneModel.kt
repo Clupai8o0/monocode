@@ -17,10 +17,16 @@ import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.NewSessionPicker
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.LearnStore
+import com.clupai.monocode.core.learn.LearnSync
+import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.ui.NewSessionState
 import com.clupai.monocode.ui.PhoneModel
+import com.clupai.monocode.ui.RecallState
 import com.clupai.monocode.ui.Screen
 import com.clupai.monocode.ui.Unsent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -63,11 +69,17 @@ class RealPhoneModel(context: Context) : PhoneModel
     /** Swaps to a cache folder; call on the main thread. Old loops' writes are dropped from then on. */
     private fun useCache(id: String)
     {
+        recallModel?.close()
+        recallModel = null
         cacheId = id
         cache = DiskCache(File(cacheRoot, id))
     }
 
     private var client: HostClient? = null
+    private var recallModel: RecallModel? = null
+    private val emptyRecall = MutableStateFlow(RecallState())
+    override val recall: StateFlow<RecallState> get() = recallModel?.state ?: emptyRecall
+    override val discardRecall = MutableStateFlow<((Boolean) -> Unit)?>(null)
     private var liveList: LiveSessionList? = null
     private var liveChat: LiveSession? = null
     private var mirror: Job? = null
@@ -138,6 +150,9 @@ class RealPhoneModel(context: Context) : PhoneModel
     fun resume()
     {
         foreground = true
+        if (screen.value != Screen.Recall) {
+            client?.let { recallFor(it).resume() }
+        }
         startLoops()
     }
 
@@ -145,6 +160,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     fun pause()
     {
         foreground = false
+        recallModel?.pause()
         stopLoops()
     }
 
@@ -180,12 +196,16 @@ class RealPhoneModel(context: Context) : PhoneModel
                 if (attempt != pairAttempt) {
                     return@launch
                 }
+                val renew = sameRecallHost(pairing.value, host.value, candidate, described)
+                if (!canChangePairing(renew)) {
+                    return@launch
+                }
                 // Nothing from here on suspends, so no other attempt or navigation can slip in between stopping
                 // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
                 stopLoops()
                 dropNewSession()
                 unanswered.clear()
-                val newCacheId = UUID.randomUUID().toString()
+                val newCacheId = if (renew) cacheId else UUID.randomUUID().toString()
                 useCache(newCacheId)
                 unsent.value = emptyMap()
                 drafts.clear()
@@ -199,6 +219,9 @@ class RealPhoneModel(context: Context) : PhoneModel
                 host.value = described
                 projects.value = null
                 screen.value = Screen.Projects
+                if (foreground && renew) {
+                    recallFor(next).resume()
+                }
                 startLoops()
                 pruneCaches()
             } catch (error: HostError) {
@@ -218,13 +241,46 @@ class RealPhoneModel(context: Context) : PhoneModel
         }
     }
 
+    private suspend fun canChangePairing(renew: Boolean): Boolean
+    {
+        val current = client ?: return true
+        // pairingBusy blocks new taps. Queue the check behind any answer already accepted, even on
+        // renewal, before useCache cancels the old controller's jobs.
+        if (!recallFor(current).hasPendingAnswers() || renew) {
+            return true
+        }
+        val decision = CompletableDeferred<Boolean>()
+        val respond: (Boolean) -> Unit = { decision.complete(it) }
+        discardRecall.value = respond
+        return try {
+            decision.await()
+        } finally {
+            discardRecall.compareAndSet(respond, null)
+        }
+    }
+
     override fun unpair()
+    {
+        pairJob?.cancel()
+        val attempt = ++pairAttempt
+        pairingBusy.value = true
+        pairJob = scope.launch {
+            try {
+                if (canChangePairing(renew = false)) {
+                    clearPairing()
+                }
+            } finally {
+                if (attempt == pairAttempt) {
+                    pairingBusy.value = false
+                }
+            }
+        }
+    }
+
+    private fun clearPairing()
     {
         dropNewSession()
         unanswered.clear()
-        pairJob?.cancel()
-        pairAttempt++
-        pairingBusy.value = false
         stopLoops()
         unsent.value = emptyMap()
         drafts.clear()
@@ -238,6 +294,37 @@ class RealPhoneModel(context: Context) : PhoneModel
         sessions.value = null
         session.value = null
         screen.value = Screen.Pair
+    }
+
+    private fun recallFor(current: HostClient): RecallModel
+    {
+        recallModel?.let { return it }
+        val store = LearnStore(File(cacheRoot, cacheId))
+        val sync = LearnSync(current, store)
+        return RecallModel(cacheThread, store, sync::sync) { message ->
+            scope.launch {
+                if (client === current) {
+                    notice.value = message
+                }
+            }
+        }.also { recallModel = it }
+    }
+
+    override fun openRecall()
+    {
+        if (screen.value != Screen.Projects || client == null) {
+            return
+        }
+        stopLoops()
+        screen.value = Screen.Recall
+        startLoops()
+    }
+
+    override fun answerRecall(item: ReviewItem, result: CardResult)
+    {
+        if (screen.value == Screen.Recall && !pairingBusy.value) {
+            recallModel?.answer(item, result)
+        }
     }
 
     override fun openProject(project: HostProject)
@@ -277,7 +364,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 session.value = null
                 return true
             }
-            is Screen.Sessions -> {
+            is Screen.Sessions, Screen.Recall -> {
                 stopLoops()
                 sessions.value = null
                 screen.value = Screen.Projects
@@ -292,6 +379,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     {
         when (screen.value) {
             is Screen.Projects -> loadProjects()
+            Screen.Recall -> recallModel?.refresh()
             is Screen.Chat -> liveChat?.refresh()
             is Screen.Sessions -> {
                 stopLoops()
@@ -621,6 +709,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         when (val now = screen.value) {
             Screen.Pair -> Unit
             Screen.Projects -> loadProjects()
+            Screen.Recall -> recallFor(current).open()
             is Screen.Sessions -> {
                 val live = LiveSessionList(current, now.project.id, scope)
                 liveList = live
@@ -654,6 +743,9 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     private fun stopLoops()
     {
+        if (screen.value == Screen.Recall) {
+            recallModel?.hide()
+        }
         projectsJob?.cancel()
         projectsJob = null
         mirror?.cancel()
