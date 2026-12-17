@@ -53,6 +53,19 @@ function recordReceipt(key: string, receipt: Receipt) {
   localStorage.setItem(RECEIPTS_KEY, JSON.stringify(recent.slice(-MAX_RECEIPTS)));
 }
 
+/** Replace the success reservation made before dispatch. If storage is too
+ * full for the rejection, drop the reservation so a redelivery never reads as
+ * a success: the runtime rejected it, so running it again is safe. */
+function keepRejection(key: string, receipt: Receipt) {
+  try {
+    recordReceipt(key, receipt);
+  } catch (error) {
+    console.warn("[phoneHub] Could not store a rejected command; dropping its reservation", error);
+    const rest = recentReceipts().filter(item => item.key !== key);
+    localStorage.setItem(RECEIPTS_KEY, JSON.stringify(rest));
+  }
+}
+
 /** Only shorten a tail if it can't fit in a request all by itself. The
  * blocks array is the publisher's slice, never the workspace's array. */
 function fitSnapshot(content: HostSession, budget: number, size = CONTENT_FIELD + bytes(content)) {
@@ -128,7 +141,7 @@ export function startPublisher(options: Options) {
       const cached = recentReceipts().find(item => item.key === key);
       if (cached) return cached.receipt;
       const receipt = await dispatch(command, key);
-      if (receipt && !receipt.accepted) recordReceipt(key, receipt);
+      if (receipt && !receipt.accepted) keepRejection(key, receipt);
       return receipt;
     } catch (error) {
       if (signal.aborted) return;

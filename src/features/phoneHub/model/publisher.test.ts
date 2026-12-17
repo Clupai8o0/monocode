@@ -341,6 +341,37 @@ it("keeps the rejection if dispatch throws before a reload", async () => {
   current.stop();
 });
 
+it("drops the success reservation when storage can't hold the rejection", async () => {
+  const first = setup();
+  const store = new Map<string, string>();
+  let writes = 0;
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      writes++;
+      if (writes === 2) throw new Error("Storage full");
+      store.set(key, value);
+    },
+  });
+  first.commands.mockResolvedValueOnce({ commands: [send] });
+  first.dispatch.mockReturnValue({ accepted: false, reason: "Busy" });
+  const old = first.start();
+  await tick();
+  old.stop();
+  expect(first.ack).toHaveBeenCalledWith(expect.objectContaining({
+    receipt: { accepted: false, error: "Busy" },
+  }));
+  expect(store.get("monocode.phoneHub.receipts.v1") ?? "[]").not.toContain(send.commandId);
+
+  const reloaded = setup();
+  reloaded.commands.mockResolvedValueOnce({ commands: [send] });
+  reloaded.dispatch.mockReturnValue({ accepted: false, reason: "Busy" });
+  const current = reloaded.start();
+  await tick();
+  expect(reloaded.ack).not.toHaveBeenCalledWith(expect.objectContaining({ receipt: { accepted: true } }));
+  current.stop();
+});
+
 it("remembers only the latest 500 commands for ten minutes", async () => {
   const { start, commands, dispatch } = setup();
   const batch = Array.from({ length: 501 }, (_, i) => ({ ...send, commandId: String(i) }));
