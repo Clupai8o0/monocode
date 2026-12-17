@@ -73,6 +73,7 @@ import {
   PHASE_STATUS_LABEL,
   PHASE_STATUSES,
   shortDate,
+  shownChecks,
   startPhasePrompt,
   type PhaseStatus,
   type PlanPhase,
@@ -593,12 +594,13 @@ function ChatRow({
 }
 
 function Checks({ phase }: { phase: PlanPhase }) {
-  if (!phase.checks.length) {
+  const checks = shownChecks(phase);
+  if (!checks.length) {
     return <p className="text-[12.5px] text-content/45">No done-when checks in the plan.</p>;
   }
   return (
     <ul className="flex flex-col gap-2">
-      {phase.checks.map((check, index) => (
+      {checks.map((check, index) => (
         <li
           key={`${index}:${check.text}`}
           className="flex items-start gap-2 text-[12.5px] leading-4 text-content/82"
@@ -1185,7 +1187,7 @@ function PhaseCard({
     chats.find((chat) => chat.state === "working" && chat.activity) ??
     chats.find((chat) => chat.state === "waiting") ??
     chats.find((chat) => chat.last);
-  const met = phase.checks.filter((check) => check.met).length;
+  const met = shownChecks(phase).filter((check) => check.met).length;
   const looksDone =
     phase.status !== "done" && phase.checks.length > 0 && met === phase.checks.length;
   const bodyId = `fork-phase-${phase.id}`;

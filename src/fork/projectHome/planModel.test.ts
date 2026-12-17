@@ -7,6 +7,7 @@ import {
   parseStatus,
   phaseForTitle,
   setPhaseStatus,
+  shownChecks,
   splitChecks,
   startPhasePrompt,
 } from "./planModel";
@@ -417,5 +418,68 @@ describe("helpers", () => {
     expect(prompt).toContain("Phase 1 · Daily writer");
     expect(prompt).toContain("- Sam can journal offline");
     expect(prompt).toContain("Built (Phase 1 chat, 8 Nov)");
+  });
+});
+
+describe("done-when checks", () => {
+  const ROW = `| Phase | What | Done when | Status |
+|---|---|---|---|
+| 11b Meters and limits | Meters | ✓ Codex context meter shows the token report (smoke codex-context); ✓ All panel lists every account, meter-only \`codex-3\` as usage only (smoke all-usage; opened in 228 ms on 10 Dec, now 12-16 ms, within its 100 ms budget); ✓ continue in another harness at a limit, by button in 44 ms and automatically in 310 ms (smokes continue-elsewhere, continue-elsewhere-auto); status line uses the account folder | STATUS |
+`;
+
+  it("keeps commas inside brackets and after a ✓ in one check", () => {
+    const checks = parsePlan(ROW.replace("STATUS", "In progress"))?.phases[0].checks;
+    expect(checks?.map((check) => check.met)).toEqual([true, true, true, false]);
+    expect(checks?.map((check) => check.text)).toEqual([
+      "Codex context meter shows the token report (smoke codex-context)",
+      "All panel lists every account, meter-only codex-3 as usage only (smoke all-usage; opened in 228 ms on 10 Dec, now 12-16 ms, within its 100 ms budget)",
+      "Continue in another harness at a limit, by button in 44 ms and automatically in 310 ms (smokes continue-elsewhere, continue-elsewhere-auto)",
+      "Status line uses the account folder",
+    ]);
+  });
+
+  it("still splits unmarked checks on commas, but not numbers", () => {
+    const checks = splitChecks("Open fast, no lag at 10,000 words; Sam likes it (a, b)");
+    expect(checks.map((check) => check.text)).toEqual([
+      "Open fast",
+      "No lag at 10,000 words",
+      "Sam likes it (a, b)",
+    ]);
+  });
+
+  it("a stray bracket does not swallow the rest of the cell", () => {
+    expect(splitChecks("✓ a) first; second")).toHaveLength(2);
+  });
+
+  it("ticks every check of a Done phase, not of others", () => {
+    for (const [status, ticked] of [
+      ["Built (Phase 11b, 10 Dec)", false],
+      ["Done (merged, 12 Dec)", true],
+      ["In progress", false],
+    ] as const) {
+      const phase = parsePlan(ROW.replace("STATUS", status))!.phases[0];
+      expect(shownChecks(phase).every((check) => check.met)).toBe(ticked);
+      // The parsed checks keep the marks as written.
+      expect(phase.checks[3].met).toBe(false);
+    }
+  });
+});
+
+describe("done-when marks", () => {
+  it("a mark after a space starts a check; a bracketed mark does not", () => {
+    expect(splitChecks("✓ Stop is idle within 2 s ✓ quit keeps it").map((c) => c.text)).toEqual([
+      "Stop is idle within 2 s",
+      "Quit keeps it",
+    ]);
+    expect(splitChecks("Shows a tick (✓), then fades").map((c) => c.text)).toEqual([
+      "Shows a tick (✓)",
+      "Then fades",
+    ]);
+  });
+
+  it("reads every row of the real roadmap shape without splitting inside brackets", () => {
+    const checks = splitChecks("✓ one (a, b; c); ✓ two, with detail; and ✓ three");
+    expect(checks.map((c) => c.text)).toEqual(["One (a, b; c)", "Two, with detail", "Three"]);
+    expect(checks.every((c) => c.met)).toBe(true);
   });
 });
