@@ -152,8 +152,11 @@ const ID_CELL =
 const CHECK_SEPARATOR = /;\s+|,\s+(?:and\s+)?(?=\D)/g;
 // In a cell that ticks its checks, a comma starts a new check only before a
 // mark, and a mark after a space ("within 2 s ✓ next") always starts one.
-const MARKED_SEPARATOR = /;\s+(?:and\s+)?|,\s*(?:and\s+)?(?=✓|✔|✅|\[x\])|\s+(?=✓|✔|✅|\[x\])/gi;
-const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[x\])/gi;
+// "[ ]" counts as a mark too: it starts an unticked check.
+const MARKED_SEPARATOR =
+  /;\s+(?:and\s+)?|;(?=✓|✔|✅|\[[x ]\])|,\s+and\s+|,\s*(?:and\s+)?(?=✓|✔|✅|\[[x ]\])|\s+(?:and\s+)?(?=✓|✔|✅|\[[x ]\])/gi;
+const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[[x ]\])/gi;
+const UNMET = /^\[ \]\s*/;
 const CLOSER: Record<string, string> = { "(": ")", "[": "]" };
 
 /** Spans between matched (...) or [...] pairs; a stray bracket protects nothing. */
@@ -180,8 +183,16 @@ function bracketSpans(body: string): Array<[number, number]> {
 
 /** Splits at check separators, but never inside a matched (...) or [...]. */
 function splitOutsideBrackets(body: string): string[] {
-  const spans = bracketSpans(body);
-  const inside = (at: number) => spans.some(([from, to]) => from < at && at < to);
+  // depth[i] counts the bracket pairs around position i, in one pass.
+  const depth = new Array<number>(body.length + 1).fill(0);
+  for (const [from, to] of bracketSpans(body)) {
+    depth[from + 1] += 1;
+    depth[to] -= 1;
+  }
+  for (let i = 1; i < depth.length; i += 1) {
+    depth[i] += depth[i - 1];
+  }
+  const inside = (at: number) => depth[at] > 0;
   // A mark inside brackets, "a tick (✓)", does not make the cell a ticked one.
   const marked = [...body.matchAll(MARK)].some((match) => !inside(match.index ?? 0));
   const separator = marked ? MARKED_SEPARATOR : CHECK_SEPARATOR;
@@ -210,12 +221,13 @@ function splitChecks(text: string): PlanCheck[] {
     .filter(Boolean)
     .map((part) => {
       const met = MET.test(part);
-      const checkText = part.replace(MET, "").replace(/[.;,]$/, "");
+      const checkText = part.replace(MET, "").replace(UNMET, "").replace(/[.;,]$/, "");
       return {
         text: checkText.charAt(0).toUpperCase() + checkText.slice(1),
         met,
       };
-    });
+    })
+    .filter((check) => check.text.trim() !== "");
 }
 
 function parseStatus(cell: string): {

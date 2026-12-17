@@ -153,6 +153,28 @@ describe("parsePlan", () => {
     ]);
   });
 
+  it("reads [ ] as an unticked mark and splits ticked cells on ', and'", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 1 Boxes | Boxes | [x] Build passes, [ ] Tests pass |
+| 2 Tight | Tight | ✓ Build passes;[ ] Tests pass |
+| 3 And | And | ✓ A works, and B works |
+| 4 Empty | Empty | [x] Build passes, [ ] Tests pass, [ ] |
+`;
+    const [boxes, tight, and, empty] = parsePlan(body)?.phases ?? [];
+    expect(empty.checks).toEqual(boxes.checks);
+    const expected = [
+      { text: "Build passes", met: true },
+      { text: "Tests pass", met: false },
+    ];
+    expect(boxes.checks).toEqual(expected);
+    expect(tight.checks).toEqual(expected);
+    expect(and.checks).toEqual([
+      { text: "A works", met: true },
+      { text: "B works", met: false },
+    ]);
+  });
+
   it("splits a Step cell with a colon into name and what", () => {
     const plan = parsePlan(GLOW);
     expect(plan?.phases[0]).toMatchObject({
