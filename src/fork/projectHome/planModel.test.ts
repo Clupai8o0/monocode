@@ -451,9 +451,9 @@ describe("done-when checks", () => {
     expect(splitChecks("✓ a) first; second")).toHaveLength(2);
   });
 
-  it("ticks every check of a Done phase, not of others", () => {
+  it("ticks every check of a Built or Done phase, not of others", () => {
     for (const [status, ticked] of [
-      ["Built (Phase 11b, 10 Dec)", false],
+      ["Built (Phase 11b, 10 Dec)", true],
       ["Done (merged, 12 Dec)", true],
       ["In progress", false],
     ] as const) {

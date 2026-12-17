@@ -1188,8 +1188,12 @@ function PhaseCard({
     chats.find((chat) => chat.state === "waiting") ??
     chats.find((chat) => chat.last);
   const met = shownChecks(phase).filter((check) => check.met).length;
+  // Judged on the ✓ marks as written, so a Built phase isn't offered Done
+  // just because its list ticks itself.
   const looksDone =
-    phase.status !== "done" && phase.checks.length > 0 && met === phase.checks.length;
+    phase.status !== "done" &&
+    phase.checks.length > 0 &&
+    phase.checks.every((check) => check.met);
   const bodyId = `fork-phase-${phase.id}`;
   return (
     <div className={CARD} data-phase={phase.id}>

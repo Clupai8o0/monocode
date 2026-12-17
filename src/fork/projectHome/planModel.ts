@@ -276,13 +276,12 @@ export function splitChecks(text: string): PlanCheck[] {
 }
 
 /**
- * Checks as project home shows them: a Done phase counts every check as met,
- * so its list ticks itself once the phase is marked done. Built phases keep
- * their marks as written, so a check still open there stays visible. The plan
- * file and chat prompts always keep the ✓ marks as written.
+ * Checks as project home shows them: a Built or Done phase counts every check
+ * as met, so its list ticks itself once the work is in (owner's call, 18 Dec
+ * 2026). The plan file and chat prompts always keep the ✓ marks as written.
  */
 export function shownChecks(phase: PlanPhase): PlanCheck[] {
-  if (phase.status !== "done") {
+  if (phase.status !== "built" && phase.status !== "done") {
     return phase.checks;
   }
   return phase.checks.map((check) => (check.met ? check : { ...check, met: true }));
