@@ -248,8 +248,8 @@ export function ProjectRail({
   }, [visible]);
   const notificationPreferences = useProjectNotificationPreferences();
   const allProjects = useMemo(
-    () => collectRailProjects(recents, cwd),
-    [cwd, recents],
+    () => collectRailProjects(recents, cwd, pinnedPaths),
+    [cwd, recents, pinnedPaths],
   );
   const notificationProjects = useNotificationProjects([...allProjects.keys()]);
   const menuTrigger = useRef<HTMLElement | null>(null);
