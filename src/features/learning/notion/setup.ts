@@ -379,6 +379,13 @@ export function seedSteps(
   return withNotionLock(() => seedMissingSteps(transport, ids, packs, start, perWeek));
 }
 
+/** True when the Synced marker still describes the row's Status, i.e. the app set it last. */
+function appStatus(page: NotionPage): boolean
+{
+  const status = page.properties[PROP.status]?.select?.name;
+  return !!status && plainText(page.properties[PROP.sync]?.rich_text).startsWith(`${status}@`);
+}
+
 async function seedMissingSteps(
   transport: NotionTransport, ids: ProgressIds, packs: readonly Pack[], start?: string, perWeek?: number,
 )
@@ -394,6 +401,11 @@ async function seedMissingSteps(
     }
     seen.add(item.key);
     const page = existing.get(item.key);
+    if (page && !appStatus(page)) {
+      // Writing Week moves the page clock, which then dates a person's Status
+      // edit the app hasn't read yet. Leave the row for a later run.
+      continue;
+    }
     const properties: Record<string, unknown> = page ? {} : stepProperties(item);
     if (date && perWeek && !page?.properties[PROP.week]?.date?.start) {
       const week = monday(date, Math.floor((item.order - 1) / perWeek));

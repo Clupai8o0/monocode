@@ -80,9 +80,11 @@ it("only creates done steps, counts misses on their own cards, and skips equal v
   expect(notionPatches([completed], packs, events)).toEqual([
     { key, pageId: "row", exercise: "Failed", misses: 2, synced: "Done@100 Failed@120" },
   ]);
+  // Equal values still get the run's time in the marker, once.
   const equal = { ...completed, exercise: "Failed" as const, misses: 2 };
-  expect(notionPatches([equal], packs, events)).toEqual([]);
-  expect(notionPatches([{ ...equal, editedAt: done.at }], packs, events)).toEqual([]);
+  expect(notionPatches([equal], packs, events)).toEqual([{ key, pageId: "row", synced: "Done@100 Failed@120" }]);
+  expect(notionPatches([{ ...equal, synced: "Done@100 Failed@120" }], packs, events)).toEqual([]);
+  expect(notionPatches([{ ...equal, synced: "Done@100 Failed@120", editedAt: done.at }], packs, events)).toEqual([]);
   expect(notionPatches([completed], packs, [undo])).toEqual([
     { key, pageId: "row", status: "To do", doneOn: null, synced: "To do@200" },
   ]);
@@ -122,7 +124,7 @@ it("advances an exercise time even if a newer run has the same result", () => {
   const current = { ...row, synced: "Done@100 Failed@110", exercise: "Failed" as const };
   const passed: LearnEvent = { ...failed, result: "passed", id: "pass", at: 115 };
   expect(notionPatches([current], packs, [failed, passed])).toEqual([
-    { key, pageId: "row", exercise: "Failed", synced: "Done@100 Failed@120" },
+    { key, pageId: "row", synced: "Done@100 Failed@120" },
   ]);
 });
 
@@ -233,21 +235,44 @@ it("skips a queued Status write when a person edits the page after the query", a
   expect(page.properties.Synced.rich_text?.[0].plain_text).toBe("Doing@300");
 });
 
-it("skips the whole queued patch if only the marker changed", async () => {
+it("plans a queued patch again when another laptop writes a newer marker first", async () => {
   const fake = await database();
   const [page] = fake.pages.values();
   fake.afterQuery = () => fake.editRow(page.id, { Synced: { rich_text: [{ text: { content: "To do@300" } }] } }, 400);
-  expect(await pass(fake, [done, missed])).toEqual([]);
+  const writes = await pass(fake, [done, missed]);
+  expect(writes).toHaveLength(1);
+  expect(Object.keys((writes[0].body as { properties: object }).properties)).toEqual(["Misses"]);
   expect(page.properties.Status.select).toEqual({ name: "To do" });
+  expect(page.properties.Synced.rich_text?.[0].plain_text).toBe("To do@300");
 });
 
-it("only raises Misses and does not re-fetch pages for counts", async () => {
+it("never writes a stale marker over another laptop's newer status", async () => {
+  const fake = await database();
+  const [page] = fake.pages.values();
+  await pass(fake, [done]);
+  fake.afterQuery = () => fake.editRow(page.id, {
+    Status: { select: { name: "To do" } }, Synced: { rich_text: [{ text: { content: "To do@200" } }] },
+  }, 400);
+  await pass(fake, [done, failed]);
+  expect(page.properties.Status.select).toEqual({ name: "To do" });
+  expect(page.properties.Synced.rich_text?.[0].plain_text).toBe("To do@200 Failed@120");
+  expect(await pass(fake, [done, failed])).toEqual([]);
+});
+
+it("never lowers Misses written by another laptop after the query", async () => {
+  const fake = await database();
+  const [page] = fake.pages.values();
+  fake.afterQuery = () => fake.editRow(page.id, { Misses: { number: 5 } }, 400);
+  expect(await pass(fake, [missed, { ...missed, id: "2" }])).toEqual([]);
+  expect(page.properties.Misses.number).toBe(5);
+});
+
+it("only raises Misses", async () => {
   const fake = await database();
   const [page] = fake.pages.values();
   const a = [missed, { ...missed, id: "2" }];
   const b = [missed];
   expect(await pass(fake, a)).toHaveLength(1);
-  expect(fake.calls.some(call => call.path.includes("/v1/pages/") && call.method === "GET")).toBe(false);
   expect(await pass(fake, b)).toEqual([]);
   expect(await pass(fake, a)).toEqual([]);
   expect(await pass(fake, [])).toEqual([]);
@@ -273,7 +298,6 @@ it("orders exercise results independently and preserves both times across partia
   const b = [passed];
   expect(await pass(fake, a)).toHaveLength(1);
   expect(await pass(fake, b)).toHaveLength(1);
-  expect(fake.calls.some(call => call.path.includes("/v1/pages/") && call.method === "GET")).toBe(false);
   expect(page.properties.Synced.rich_text?.[0].plain_text).toBe("Done@100 Passed@180");
   expect(await pass(fake, a)).toEqual([]);
   expect(await pass(fake, b)).toEqual([]);

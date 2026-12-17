@@ -172,12 +172,13 @@ function rowPatch(
       patch.doneOn = row.status === "Done" ? row.editedAt : null;
     }
   }
-  if (run && next) {
+  if (run && next && (!next.exercise || run.at > next.exercise.at)) {
+    // Record the run's time even when Notion already shows its result, so an older run elsewhere can't replace it.
     const result = run.result === "passed" ? "Passed" : "Failed";
-    if (next.exercise ? run.at > next.exercise.at : result !== row?.exercise) {
+    if (result !== row?.exercise) {
       patch.exercise = result;
-      next = { ...next, exercise: { result, at: run.at } };
     }
+    next = { ...next, exercise: { result, at: run.at } };
   }
   if (next && next !== marker) {
     patch.synced = markerText(next);
@@ -190,12 +191,10 @@ function rowPatch(
   }
 }
 
-/** Plan writes after importing edits. Only a completed step in a loaded pack can create a row. */
-export function notionPatches(
-  rows: readonly SyncRow[],
-  packs: readonly LoadedPack[],
-  events: readonly LearnEvent[],
-): NotionPatch[]
+type Planner = { keys: string[]; plan: (key: string, row: SyncRow | undefined) => NotionPatch | undefined };
+
+/** What this laptop's log says about each step, so a patch can be planned again against a fresh row. */
+function patchPlanner(packs: readonly LoadedPack[], events: readonly LearnEvent[]): Planner
 {
   const steps = latestSteps(events);
   const runs = new Map<string, ExerciseEvent>();
@@ -208,16 +207,29 @@ export function notionPatches(
       missed.set(card, (missed.get(card) ?? 0) + 1);
     }
   }
-
-  const byKey = new Map(rows.map(row => [row.key, row]));
   const misses = new Map<string, number>();
   for (const { key, pack, step } of orderedSteps(packs)) {
     misses.set(key, step.cards.reduce((n, card) => n + (missed.get(`${pack.pack.slug}/${card.id}`) ?? 0), 0));
   }
+  return {
+    keys: [...misses.keys()],
+    plan: (key, row) => rowPatch(key, row, steps.get(key), runs.get(key), misses.get(key) ?? 0),
+  };
+}
+
+/** Plan writes after importing edits. Only a completed step in a loaded pack can create a row. */
+export function notionPatches(
+  rows: readonly SyncRow[],
+  packs: readonly LoadedPack[],
+  events: readonly LearnEvent[],
+): NotionPatch[]
+{
+  const { keys, plan } = patchPlanner(packs, events);
+  const byKey = new Map(rows.map(row => [row.key, row]));
   // A laptop can absorb a Notion edit even if the pack isn't installed here.
   const patches: NotionPatch[] = [];
-  for (const key of new Set([...byKey.keys(), ...misses.keys()])) {
-    const patch = rowPatch(key, byKey.get(key), steps.get(key), runs.get(key), misses.get(key) ?? 0);
+  for (const key of new Set([...byKey.keys(), ...keys])) {
+    const patch = plan(key, byKey.get(key));
     if (patch) {
       patches.push(patch);
     }
@@ -322,48 +334,55 @@ function patchProperties(patch: NotionPatch)
   return properties;
 }
 
-let nextWrite = 0;
+// Notion allows about 3 requests a second on average.
+const REQUEST_GAP = 334;
+let nextRequest = 0;
 
 async function writePatches(
-  data: ProgressIds & { rows: SyncRow[] }, packs: LoadedPack[], patches: NotionPatch[], current: () => boolean,
+  data: ProgressIds & { rows: SyncRow[] }, packs: LoadedPack[], events: LearnEvent[], current: () => boolean,
 ): Promise<NotionStepRow[]>
 {
-  if (!patches.length) {
+  const planned = notionPatches(data.rows, packs, events);
+  if (!planned.length) {
     return data.rows;
   }
+  const { plan } = patchPlanner(packs, events);
   const steps = new Map(Array.from(orderedSteps(packs), item => [item.key, item]));
   const rows = new Map(data.rows.map(row => [row.pageId, row]));
-  for (const patch of patches) {
-    const delay = Math.min(334, nextWrite - Date.now());
+  for (const first of planned) {
+    const delay = Math.min(2 * REQUEST_GAP, nextRequest - Date.now());
     if (delay > 0) {
       await wait(delay);
     }
     if (!current()) {
       break;
     }
-    if (patch.pageId && patch.status) {
-      // Recheck after the pacing delay, as close as possible to the write.
-      const before = rows.get(patch.pageId);
+    let patch: NotionPatch | undefined = first;
+    let requests = 0;
+    if (first.pageId) {
+      requests++;
+      nextRequest = Date.now() + REQUEST_GAP;
+      // Another laptop or a person may have written since the query. Plan again
+      // against the row as it is now, as close as possible to the write.
       const fresh = parseRow(await notionCall<NotionPage>(tauriNotionTransport, {
-        method: "GET", path: `/v1/pages/${patch.pageId}`,
+        method: "GET", path: `/v1/pages/${first.pageId}`,
       }));
       if (!current()) {
         break;
       }
-      if (!fresh || fresh.key !== patch.key) {
-        rows.delete(patch.pageId);
+      if (!fresh || fresh.key !== first.key) {
+        rows.delete(first.pageId);
         continue;
       }
-      rows.set(patch.pageId, fresh);
-      if (fresh.status !== before?.status || fresh.synced !== before.synced) {
-        continue;
-      }
-      if (patch.misses !== undefined && patch.misses <= (fresh.misses ?? 0)) {
-        delete patch.misses;
-      }
+      rows.set(first.pageId, fresh);
+      patch = plan(first.key, fresh);
+    }
+    if (!patch) {
+      continue;
     }
     const base = patch.pageId ? {} : stepProperties(steps.get(patch.key)!);
-    nextWrite = Date.now() + 334;
+    // The write follows its read at once; the next pair waits for both.
+    nextRequest = Date.now() + REQUEST_GAP * (requests + 1);
     const page = await writePage(tauriNotionTransport, data, { ...base, ...patchProperties(patch) }, patch.pageId);
     const row = parseRow(page);
     if (!row) {
@@ -399,8 +418,7 @@ async function syncPass(): Promise<void>
     if (edits.length) {
       addEvents(edits);
     }
-    const patches = notionPatches(data.rows, packs, loadEvents());
-    const rows = await writePatches(data, packs, patches, current);
+    const rows = await writePatches(data, packs, loadEvents(), current);
     if (current()) {
       publish({ databaseId, rows, readAt: Date.now() });
     }

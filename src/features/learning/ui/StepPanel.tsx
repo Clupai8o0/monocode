@@ -82,10 +82,11 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
   const video = step.video?.url;
   const exercise = step.exercise?.url;
   const runnable = step.exercise && exerciseRunnable(step.exercise);
-  // A refresh can change a command while the previous confirmation is visible.
-  const commands = useMemo(() => JSON.stringify([pack.pack.slug, ...pack.pack.units.flatMap(unit =>
+  // Trust covers this folder and these commands. A refresh can change a command
+  // while the previous confirmation is visible.
+  const commands = useMemo(() => JSON.stringify([pack.dir, pack.pack.slug, ...pack.pack.units.flatMap(unit =>
     unit.steps.filter(item => item.exercise?.test).map(item => [item.id, item.exercise?.test]),
-  )]), [pack.pack]);
+  )]), [pack.dir, pack.pack]);
   async function run(action: () => Promise<void>)
   {
     setError("");

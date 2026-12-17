@@ -169,3 +169,15 @@ it("makes the views without the hidden column when Notion refuses the column lis
   expect(again.created).toEqual([]);
   expect(fake.views).toHaveLength(3);
 });
+
+it("leaves a row with an unread Status edit unscheduled", async () => {
+  const fake = new FakeNotion();
+  const ids = await setupProgressDatabase(fake.transport, { parentPageId });
+  await seedSteps(fake.transport, ids, [pack]);
+  const [first, second] = fake.pages.values();
+  fake.editRow(first.id, { Status: { select: { name: "Done" } } }, 500);
+  const result = await seedSteps(fake.transport, ids, [pack], { start: "2026-12-14", perWeek: 2 });
+  expect(first.properties.Week?.date?.start).toBeFalsy();
+  expect(second.properties.Week?.date?.start).toBe("2026-12-14");
+  expect(result.scheduled).toBe(fake.pages.size - 1);
+});

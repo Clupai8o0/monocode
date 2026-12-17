@@ -165,11 +165,14 @@ it("merges two laptops' decks, publishing only local changes and removing only p
   await sync(laptop, [revised], 5);
   expect(readDeck().packs).toHaveLength(2);
   expect(readDeck().packs.find(pack => pack.slug === "demo")?.title).toBe("Revised");
-  expect(readDeck().newPerDay).toBe(5);
-  await sync(laptop, [], 5);
+  // The laptop's newPerDay did not change, so the desktop's later setting stays.
+  expect(readDeck().newPerDay).toBe(9);
+  await sync(laptop, [revised], 6);
+  expect(readDeck().newPerDay).toBe(6);
+  await sync(laptop, [], 6);
   expect(readDeck().packs.map(pack => pack.slug)).toEqual(["other"]);
   await sync(desktop, [other], 9);
-  expect(hub.puts).toHaveLength(4);
+  expect(hub.puts).toHaveLength(5);
 });
 
 it("tracks each hub separately and retries a failed deck write", async () => {
@@ -190,7 +193,7 @@ it("tracks each hub separately and retries a failed deck write", async () => {
   a.connect();
   remote.mockClear();
   await syncLearnHubNow();
-  expect(remote.mock.calls.map(([, , params]) => params)).toEqual([{ name: HUB_LOG_DOC }]);
+  expect(remote.mock.calls.map(([, , params]) => params)).toEqual([{ name: HUB_LOG_DOC }, { name: HUB_DECK_DOC }]);
   expect(a.puts).toEqual([HUB_DECK_DOC]);
 });
 
@@ -226,6 +229,31 @@ it("re-reads after a deck conflict and sees the same deck already written", asyn
   expect(await pushDeck(racing, deck)).toBe("unchanged");
   expect(reads).toBe(2);
   expect(hub.docs.get(HUB_DECK_DOC)?.rev).toBe(1);
+});
+
+it("puts back a pack the hub lost even when this laptop's copy did not change", async () => {
+  const hub = fakeHub();
+  const deck = buildDeck(packs, 5, 1);
+  expect(await pushDeck(hub.request, deck, "hub")).toBe("pushed");
+  hub.docs.set(HUB_DECK_DOC, { rev: 2, body: JSON.stringify({ ...deck, packs: [] }) });
+  expect(await pushDeck(hub.request, buildDeck(packs, 5, 2), "hub")).toBe("pushed");
+  expect((JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck).packs.map(pack => pack.slug)).toEqual(["demo"]);
+});
+
+it("keeps another laptop's newer copy of a shared pack until this laptop's copy changes", async () => {
+  const hub = fakeHub();
+  const readDeck = () => JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
+  const revised = [{ ...packs[0], pack: { ...packs[0].pack, title: "Revised" } }];
+  expect(await pushDeck(hub.request, buildDeck(packs, 5, 1), "hub")).toBe("pushed");
+  vi.stubGlobal("localStorage", sessionStorage);
+  expect(await pushDeck(hub.request, buildDeck(revised, 5, 2), "hub")).toBe("pushed");
+  vi.unstubAllGlobals();
+  expect(await pushDeck(hub.request, buildDeck(packs, 5, 3), "hub")).toBe("unchanged");
+  expect(readDeck().packs[0].title).toBe("Revised");
+  const edited = [{ ...packs[0], pack: { ...packs[0].pack, title: "Edited here" } }];
+  expect(await pushDeck(hub.request, buildDeck(edited, 5, 4), "hub")).toBe("pushed");
+  expect(readDeck().packs[0].title).toBe("Edited here");
+  expect(hub.puts).toHaveLength(3);
 });
 
 it("ignores object key order when comparing a deck from another client", async () => {
