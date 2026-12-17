@@ -106,18 +106,18 @@ case "$1" in
     if [ "$2" = install ] && [ -f "$B/host.db" ]; then
       "$N" -e "$MONOCODE_TEST_DESCRIBE_DB" "$B/host.db" >> "$HOME/started-on"
     fi
-    if [ "$id" = migrates ] && [ "$2" = install ]; then
+    if { [ "$id" = migrates ] || [ "$id" = drops ]; } && [ "$2" = install ]; then
       cp "$B/host.db" "$B/backups/host-v1-2026-12-17T00-00-00.000Z.db"
       # Migrates, pairs one device and revokes another, then dies without
       # closing, leaving its changes in the write-ahead log.
-      "$N" -e "$MONOCODE_TEST_MIGRATE_DB" "$B/host.db"
+      "$N" -e "$MONOCODE_TEST_MIGRATE_DB" "$B/host.db" "$id"
     fi
     if [ "$id" = stuck ] && [ "$2" = install ]; then touch "$HOME/stuck"; fi
     if [ "$id" = broken ] && [ "$2" = install ]; then exit 1; fi ;;
   connection-info)
     if [ "$id" = hung ]; then exec sleep 60; fi
     if [ "$2" = --require-current ] && [ -f "$HOME/stuck" ]; then exit 1; fi
-    if [ "$id" = unhealthy ] || [ "$id" = migrates ]; then exit 1; fi
+    case "$id" in unhealthy|migrates|drops) exit 1 ;; esac
     echo '{"port":3775,"pid":123}' ;;
   *) exit 1 ;;
 esac
@@ -169,6 +169,7 @@ db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
 db.prepare("UPDATE data SET v = ?").run("v2");
 db.prepare("DELETE FROM devices WHERE id = ?").run("gone");
 db.prepare("INSERT INTO devices VALUES (?, ?, ?)").run("added", "Added", "h-added");
+if (process.argv[2] === "drops") db.exec("DROP TABLE devices");
 process.exit(0);
 `,
         MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
@@ -319,39 +320,37 @@ unix(
   () => {
     const { base, original, active, payload, run, log } = migratedFixture();
     // Stands in for a failed engine that survived its service being removed.
+    const ready = join(base, "..", "holder-ready");
     const holder = spawnSync(
       "sh",
       [
         "-c",
         `"${process.execPath}" --no-warnings -e '
+const { writeFileSync } = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
-const db = new DatabaseSync(process.argv[1]);
+const db = new DatabaseSync(process.argv[1], { timeout: 20000 });
 db.exec("BEGIN EXCLUSIVE");
-console.log("locked");
+writeFileSync(process.argv[2], "locked");
 setTimeout(() => {}, 300000);
-' "$1" >/dev/null 2>&1 & echo $!`,
+' "$1" "$2" >/dev/null 2>&1 & echo $!`,
         "sh",
         join(base, "owner.db"),
+        ready,
       ],
       { encoding: "utf8" },
     );
     const pid = Number(holder.stdout.trim().split("\n")[0]);
     try {
-      let held = false;
-      for (let i = 0; i < 200 && !held; i++) {
-        const probe = spawnSync(process.execPath, [
-          "--no-warnings",
-          "-e",
-          'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN EXCLUSIVE"); db.exec("ROLLBACK");',
-          join(base, "owner.db"),
-        ]);
-        held = probe.status !== 0;
-        if (!held) spawnSync("sleep", ["0.1"]);
+      // Wait for the holder to say it has the lock; probing for it could race.
+      for (let i = 0; i < 200 && !existsSync(ready); i++) {
+        spawnSync("sleep", ["0.1"]);
       }
-      expect(held).toBe(true);
+      expect(existsSync(ready)).toBe(true);
       const failed = run(payload("migrates"), true);
       expect(failed.status).toBe(1);
-      expect(failed.stderr).toContain("An engine still owns the data folder.");
+      expect(failed.stderr, failed.stderr).toContain(
+        "An engine still owns the data folder.",
+      );
       expect(failed.stderr).toContain("the previous engine was not started");
       expect(describeDb(join(base, "host.db"))).toBe("v2 added,keep");
       expect(active()).toBe(original);
@@ -377,6 +376,23 @@ unix(
     expect(failed.stderr).toContain("An engine still owns the data folder.");
     expect(failed.stderr).toContain("the previous engine was not started");
     expect(describeDb(join(base, "host.db"))).toBe("v2 added,keep");
+    expect(active()).toBe(original);
+    expect(log().at(-1)).toBe("good service uninstall --reason update");
+  },
+);
+
+unix(
+  "does not put the copy back when device changes cannot be carried over",
+  () => {
+    const { base, original, active, payload, run, log } = migratedFixture();
+    const failed = run(payload("drops"), true);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain("could not be carried over");
+    expect(failed.stderr).toContain("the previous engine was not started");
+    const db = new DatabaseSync(join(base, "host.db"));
+    expect(db.prepare("SELECT v FROM data").get()).toEqual({ v: "v2" });
+    db.close();
+    expect(existsSync(join(base, ".host.db.restoring"))).toBe(false);
     expect(active()).toBe(original);
     expect(log().at(-1)).toBe("good service uninstall --reason update");
   },

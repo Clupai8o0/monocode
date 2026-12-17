@@ -3,6 +3,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, type AddressInfo } from "node:net";
 import {
+  copyFileSync,
+  mkdirSync,
   mkdtempSync,
   existsSync,
   readFileSync,
@@ -144,3 +146,35 @@ it(
   },
   process.platform === "win32" ? 60_000 : 20_000,
 );
+
+it("refuses to pair from a build that is no longer the active one", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-cli-stale-"));
+  try {
+    const old = join(directory, "runtime", "old");
+    mkdirSync(old, { recursive: true });
+    mkdirSync(join(directory, "runtime", "new"));
+    for (const file of ["monocode-host.mjs", "provider-guard.mjs"]) {
+      copyFileSync(
+        resolve("build/host", file),
+        join(old, file === "monocode-host.mjs" ? "host.mjs" : file),
+      );
+    }
+    const pair = () =>
+      exec(
+        process.execPath,
+        [join(old, "host.mjs"), "pair", "--json", "--data-dir", directory],
+        { timeout: 10_000 },
+      );
+    // An update was rolled back while this command waited for the lock.
+    writeFileSync(
+      join(directory, "runtime-path"),
+      join(directory, "runtime", "new"),
+    );
+    await expect(pair()).rejects.toThrow(/stopped being the active one/);
+    expect(existsSync(join(directory, "host.db"))).toBe(false);
+    writeFileSync(join(directory, "runtime-path"), old + "\n");
+    expect(JSON.parse((await pair()).stdout).token).toBeTruthy();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

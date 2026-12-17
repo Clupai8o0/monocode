@@ -152,7 +152,8 @@ wait_for_host() {
 # Puts a database copy back while holding the engine's data-folder lock
 # (owner.db), so it never replaces files under a running engine, and the
 # maintenance lock that pairing and revoking take. Devices paired or revoked
-# during the failed update are carried into the copy. host.db is never missing:
+# during the failed update are carried into the copy; if they cannot be, the
+# copy is not put back. host.db is never missing:
 # the failed files are linked into backups first, and the copy replaces host.db
 # in one rename.
 RESTORE_JS='
@@ -213,10 +214,11 @@ try {
   restored.prepare("ATTACH DATABASE ? AS failed").run(db);
   restored.exec("BEGIN; DELETE FROM main.devices; INSERT INTO main.devices (id, name, hash) SELECT id, name, hash FROM failed.devices; COMMIT");
 } catch (error) {
-  try {
-    restored.exec("ROLLBACK");
-  } catch {}
-  console.error("Devices paired or revoked during the update could not be carried over (" + error.message + "). Check Settings > Connections on each desktop.");
+  // Restoring without them could bring back a revoked desktop.
+  restored.close();
+  fs.rmSync(staged, { force: true });
+  console.error("Devices paired or revoked during the update could not be carried over (" + error.message + "), so the copy was not put back.");
+  process.exit(4);
 }
 restored.close();
 const fd = fs.openSync(staged, "r+");
