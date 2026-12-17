@@ -1,0 +1,13 @@
+{
+  "build": {
+    "beforeBuildCommand": "npm run build && npm run host:build"
+  },
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "macos/Assets.car": "Assets.car",
+      "../build/host/monocode-host.mjs": "host/monocode-host.mjs",
+      "../build/host/provider-guard.mjs": "host/provider-guard.mjs"
+    }
+  }
+}
