@@ -1,0 +1,270 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { remoteRequest } from "../../connections/model/connections";
+import demo from "./__fixtures__/demo-pack.json";
+import {
+  buildDeck, encodeHubLog, HUB_SYNC_CHANGE_EVENT, hubSyncStatus, parseHubLog, pushDeck, startLearnHubSync,
+  subscribeHubSync, syncLearnHubNow, syncLog, type HubDoc, type HubRequest,
+} from "./hubSync";
+import { saveLearnSettings } from "./learnSettings";
+import { addEvents, loadEvents } from "./progress";
+import { HUB_DECK_DOC, HUB_LOG_DOC, type LearnEvent, type LoadedPack, type Pack } from "./types";
+
+vi.mock("../../connections/model/connections", () => ({ remoteRequest: vi.fn() }));
+vi.mock("./packs", () => ({
+  packsSnapshot: () => ({ packs, status: "ready", problems: [] }),
+}));
+
+const remote = vi.mocked(remoteRequest);
+const packs: LoadedPack[] = [{ dir: "/private", pack: demo as Pack }];
+const first: LearnEvent = { id: "a", at: 1, type: "step-done", pack: "demo", step: "pairs" };
+const second: LearnEvent = { ...first, id: "b", at: 2, type: "step-undone" };
+const third: LearnEvent = { ...first, id: "c", at: 3, type: "exercise", result: "failed" };
+
+function fakeHub()
+{
+  const docs = new Map<string, HubDoc>();
+  const puts: string[] = [];
+  const request: HubRequest = async <T>(method: string, params: Record<string, unknown>) => {
+    const { name, body, baseRev } = params;
+    if (typeof name !== "string") {
+      throw new Error("Missing name");
+    }
+    const doc = docs.get(name) ?? { rev: 0, body: null };
+    if (method === "sync.get") {
+      return doc as T;
+    }
+    if (typeof body !== "string" || Buffer.byteLength(body) > 2 * 1024 * 1024) {
+      throw new Error("Sync document must be JSON text up to 2 MB");
+    }
+    JSON.parse(body);
+    puts.push(name);
+    if (doc.rev !== baseRev) {
+      return { ok: false, conflict: true, ...doc } as T;
+    }
+    const rev = doc.rev + 1;
+    docs.set(name, { rev, body });
+    return { ok: true, rev } as T;
+  };
+  function connect()
+  {
+    remote.mockImplementation((_, method, params) => {
+      if (method !== "sync.get" && method !== "sync.put") {
+        throw new Error(`Unexpected method ${method}`);
+      }
+      return request(method, params as Record<string, unknown>);
+    });
+  }
+  return { docs, puts, request, connect };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  remote.mockReset();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it("checks the log envelope, filters invalid events and encodes a sorted union", () => {
+  expect(parseHubLog(null)).toEqual([]);
+  for (const body of ["{", "null", '{"schema":2,"events":[]}', '{"schema":1,"events":{}}']) {
+    expect(() => parseHubLog(body)).toThrow();
+  }
+  expect(parseHubLog(JSON.stringify({ schema: 1, events: [null, second, third, {}] }))).toEqual([second, third]);
+  expect(JSON.parse(encodeHubLog([third, first, third]))).toEqual({ schema: 1, events: [first, third] });
+});
+
+it("converges after two offline devices sync overlapping logs without duplicate writes", async () => {
+  const hub = fakeHub();
+  const laptop = await syncLog(hub.request, [second, first, first]);
+  expect(laptop.pushed).toBe(2);
+  const phone = await syncLog(hub.request, [third, second]);
+  expect(phone).toEqual({ events: [first, second, third], pushed: 1 });
+  expect(await syncLog(hub.request, laptop.events)).toEqual({ events: phone.events, pushed: 0 });
+  expect(hub.puts).toEqual([HUB_LOG_DOC, HUB_LOG_DOC]);
+});
+
+it("merges a racing writer and retries against the newer revision", async () => {
+  const hub = fakeHub();
+  const racing: HubRequest = async (method, params) => {
+    if (method === "sync.put" && !hub.docs.size) {
+      await syncLog(hub.request, [first, second]);
+    }
+    return hub.request(method, params);
+  };
+  expect(await syncLog(racing, [second, third])).toEqual({ events: [first, second, third], pushed: 1 });
+  expect(hub.docs.get(HUB_LOG_DOC)).toEqual({ rev: 2, body: encodeHubLog([first, second, third]) });
+});
+
+it("stops after three conflicting puts and leaves a too-large log intact", async () => {
+  const hub = fakeHub();
+  const racing: HubRequest = (method, params) => {
+    if (method === "sync.put") {
+      hub.docs.set(HUB_LOG_DOC, { rev: hub.puts.length + 1, body: encodeHubLog([first]) });
+    }
+    return hub.request(method, params);
+  };
+  await expect(syncLog(racing, [third])).rejects.toThrow();
+  expect(hub.puts).toHaveLength(3);
+  const large = [{ ...first, id: "π".repeat(1024 * 1024) }];
+  await expect(syncLog(hub.request, large)).rejects.toThrow(/2 MB/);
+  expect(large).toHaveLength(1);
+  expect(hub.docs.get(HUB_LOG_DOC)?.body).toBe(encodeHubLog([first]));
+});
+
+it("projects only recall fields and rewrites the deck only for substantive changes", async () => {
+  const hub = fakeHub();
+  const source = structuredClone(packs);
+  source[0].pack.tutor = "private";
+  const step = source[0].pack.units[0].steps[0];
+  Object.assign(step.exercise!, { dir: "src", file: "x", test: "cmd", tests: ["a"], xp: 4 });
+  const deck = buildDeck(source, 5, 1);
+  expect(deck.packs[0].units[0].steps[0]).toStrictEqual({
+    id: step.id, title: step.title, cards: step.cards, exercise: { title: step.exercise!.title },
+  });
+  expect(JSON.stringify(deck)).not.toMatch(/"(dir|file|test|tests|xp|url|note|video|tutor|minutes)":/);
+  expect(await pushDeck(hub.request, deck)).toBe("pushed");
+  expect(await pushDeck(hub.request, buildDeck(packs, 5, 2))).toBe("unchanged");
+  expect(await pushDeck(hub.request, buildDeck(packs, 6, 3))).toBe("pushed");
+  expect(await pushDeck(hub.request, buildDeck([], 6, 4))).toBe("pushed");
+  expect(hub.puts).toHaveLength(3);
+});
+
+it("re-reads after a deck conflict and sees the same deck already written", async () => {
+  const hub = fakeHub();
+  const deck = buildDeck(packs, 5, 1);
+  let reads = 0;
+  const racing: HubRequest = async (method, params) => {
+    if (method === "sync.get") {
+      reads++;
+    } else if (!hub.docs.size) {
+      await pushDeck(hub.request, deck);
+    }
+    return hub.request(method, params);
+  };
+  expect(await pushDeck(racing, deck)).toBe("unchanged");
+  expect(reads).toBe(2);
+  expect(hub.docs.get(HUB_DECK_DOC)?.rev).toBe(1);
+});
+
+it("ignores object key order when comparing a deck from another client", async () => {
+  const hub = fakeHub();
+  const deck = buildDeck(packs, 5, 1);
+  const { title, slug, units } = deck.packs[0];
+  const body = JSON.stringify({ ...deck, packs: [{ title, slug, units }] });
+  hub.docs.set(HUB_DECK_DOC, { body, rev: 1 });
+  expect(await pushDeck(hub.request, deck)).toBe("unchanged");
+  expect(hub.puts).toHaveLength(0);
+});
+
+it("waits for the old request when switching hubs and ignores its late response", async () => {
+  const hub = fakeHub();
+  let finish!: (doc: HubDoc) => void;
+  remote.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  hub.connect();
+  saveLearnSettings({ hub: "old" });
+  const old = syncLearnHubNow();
+  saveLearnSettings({ hub: "new" });
+  addEvents([second]);
+  const next = syncLearnHubNow();
+  expect(remote).toHaveBeenCalledOnce();
+  finish({ rev: 1, body: encodeHubLog([first]) });
+  await Promise.all([old, next]);
+  expect(loadEvents()).toEqual([second]);
+  expect(hub.docs.get(HUB_LOG_DOC)?.body).toBe(encodeHubLog([second]));
+  expect(hubSyncStatus()).toMatchObject({ machineId: "new", unsent: 0 });
+});
+
+it("merges with edits made during a push and counts those edits as unsent", async () => {
+  const hub = fakeHub();
+  await syncLog(hub.request, [first]);
+  hub.connect();
+  remote.mockResolvedValueOnce(hub.docs.get(HUB_LOG_DOC)).mockImplementationOnce((_, method, params) => {
+    expect(method).toBe("sync.put");
+    addEvents([third]);
+    return hub.request("sync.put", params as Record<string, unknown>);
+  });
+  saveLearnSettings({ hub: "desk" });
+  addEvents([second]);
+  await syncLearnHubNow();
+  expect(loadEvents()).toEqual([first, second, third]);
+  expect(hubSyncStatus().unsent).toBe(1);
+  await syncLearnHubNow();
+  expect(hubSyncStatus().unsent).toBe(0);
+});
+
+it("keeps local answers after a failed put and reports only unsent ids until retry", async () => {
+  const hub = fakeHub();
+  await syncLog(hub.request, [first]);
+  hub.connect();
+  await syncLearnHubNow();
+  expect(remote).not.toHaveBeenCalled();
+  saveLearnSettings({ hub: "desk" });
+  const changed = vi.fn();
+  const stop = subscribeHubSync(changed);
+  try {
+    await syncLearnHubNow();
+    expect(loadEvents()).toEqual([first]);
+    expect(hubSyncStatus()).toBe(hubSyncStatus());
+    expect(hubSyncStatus()).toMatchObject({ machineId: "desk", unsent: 0 });
+    const lastSynced = hubSyncStatus().lastSynced;
+    expect(lastSynced).toBeGreaterThan(0);
+    addEvents([second]);
+    expect(hubSyncStatus().unsent).toBe(1);
+    remote.mockResolvedValueOnce(hub.docs.get(HUB_LOG_DOC)).mockRejectedValueOnce("Offline");
+    await syncLearnHubNow();
+    expect(loadEvents()).toEqual([first, second]);
+    expect(hubSyncStatus()).toMatchObject({ lastSynced, unsent: 1, error: "Hub offline. Answers will sync later." });
+    remote.mockRejectedValueOnce(new Error("Unsupported host method"));
+    await syncLearnHubNow();
+    expect(hubSyncStatus().error).toBe("Update MonoCode on the hub to sync Learn.");
+    await syncLearnHubNow();
+    expect(hubSyncStatus().error).toBeUndefined();
+    expect(hubSyncStatus().unsent).toBe(0);
+    expect(changed).toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem("monocode.learn.hubStatus")!)).toEqual(hubSyncStatus());
+    saveLearnSettings({ hub: "other" });
+    expect(hubSyncStatus()).toMatchObject({ machineId: "other", unsent: 2, lastSynced: 0 });
+  } finally {
+    stop();
+  }
+});
+
+it("debounces edits, shares in-flight syncs, polls only in focus and stops cleanly", async () => {
+  vi.useFakeTimers();
+  const hub = fakeHub();
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  hub.connect();
+  saveLearnSettings({ hub: "desk" });
+  const reads = () => remote.mock.calls.filter(([, method, params]) =>
+    method === "sync.get" && (params as { name: string }).name === HUB_LOG_DOC).length;
+  const stop = startLearnHubSync();
+  try {
+    await Promise.all([syncLearnHubNow(), syncLearnHubNow()]);
+    expect(reads()).toBe(1);
+    const changed = vi.fn();
+    window.addEventListener(HUB_SYNC_CHANGE_EVENT, changed, { once: true });
+    addEvents([first]);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(JSON.parse(localStorage.getItem("monocode.learn.hubStatus")!).unsent).toBe(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    addEvents([second]);
+    await vi.advanceTimersByTimeAsync(2999);
+    expect(reads()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads()).toBe(2);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(reads()).toBe(2);
+    focus.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(3);
+  } finally {
+    stop();
+  }
+  addEvents([third]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(reads()).toBe(3);
+});

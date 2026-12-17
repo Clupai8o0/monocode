@@ -1,13 +1,23 @@
-// Phase 2 contract (stub). Laptop exercises run their tests in a scratch
-// folder outside every project. See docs/plans/2026-12-17-learn-phase-2.md,
-// "Exercises".
-
+import { invoke } from "@tauri-apps/api/core";
+import { joinPath } from "../../../shared/lib/paths";
+import { exercisePath } from "./packParser";
+import { recordExercise } from "./progress";
 import type { ExerciseRun, LoadedPack, PackExercise, PackStep } from "./types";
+
+const running = new Map<string, { cancelled: boolean }>();
 
 /** True when the exercise has a folder and a test command, so it can run here. */
 export function exerciseRunnable(exercise?: PackExercise): boolean
 {
-  throw new Error(`not built: exerciseRunnable ${exercise?.title}`);
+  return !!(exercise?.dir?.trim() && exercise.test?.trim());
+}
+
+function exerciseArgs(pack: LoadedPack, step: PackStep)
+{
+  if (!exerciseRunnable(step.exercise)) {
+    throw new Error("This exercise has no local test command or starter folder.");
+  }
+  return { packDir: pack.dir, pack: pack.pack.slug, step: step.id, dir: exercisePath(step.exercise?.dir) };
 }
 
 /**
@@ -19,7 +29,11 @@ export async function openExercise(
   step: PackStep,
 ): Promise<{ scratch: string; file: string; created: boolean }>
 {
-  throw new Error(`not built: openExercise ${pack.pack.slug} ${step.id}`);
+  const file = step.exercise?.file === undefined ? undefined : exercisePath(step.exercise.file);
+  const result = await invoke<{ scratch: string; created: boolean }>(
+    "learn_exercise_open", { ...exerciseArgs(pack, step), file },
+  );
+  return { ...result, file: file ? joinPath(result.scratch, file) : result.scratch };
 }
 
 /**
@@ -33,10 +47,31 @@ export async function runExercise(
   runId: string,
 ): Promise<ExerciseRun & { passed: boolean }>
 {
-  throw new Error(`not built: runExercise ${pack.pack.slug} ${step.id} ${runId}`);
+  const args = exerciseArgs(pack, step);
+  if (running.has(runId)) {
+    throw new Error("This exercise is already running.");
+  }
+  const run = { cancelled: false };
+  running.set(runId, run);
+  try {
+    const result = await invoke<ExerciseRun>("learn_exercise_run", {
+      ...args, test: step.exercise?.test, tests: step.exercise?.tests ?? [], runId,
+    });
+    const passed = !run.cancelled && result.exitCode === 0 && !result.timedOut;
+    if (!run.cancelled) {
+      recordExercise(args.pack, args.step, passed ? "passed" : "failed");
+    }
+    return { ...result, passed };
+  } finally {
+    running.delete(runId);
+  }
 }
 
 export async function cancelExercise(runId: string): Promise<void>
 {
-  throw new Error(`not built: cancelExercise ${runId}`);
+  const run = running.get(runId);
+  if (run) {
+    run.cancelled = true;
+  }
+  await invoke<void>("learn_exercise_cancel", { runId });
 }

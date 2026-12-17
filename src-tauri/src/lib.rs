@@ -27,6 +27,7 @@ mod harness_updates;
 mod inbox_media;
 mod jira;
 mod jsonc;
+mod learn_exercise;
 mod linear;
 mod link_preview;
 mod local_engine;
@@ -318,6 +319,7 @@ pub fn run() {
         .manage(remote::RemoteConnections::default())
         .manage(local_engine::LocalEngineHost::from_env())
         .manage(operator_policy::VerifyRuns::default())
+        .manage(learn_exercise::LearnRuns::default())
         .manage(window_transfer::WindowTransferState::new())
         .manage(smoke)
         .setup(|app| {
@@ -407,6 +409,9 @@ pub fn run() {
             operator_policy::operator_path_canonical,
             operator_policy::operator_verify_run,
             operator_policy::operator_verify_cancel,
+            learn_exercise::learn_exercise_open,
+            learn_exercise::learn_exercise_run,
+            learn_exercise::learn_exercise_cancel,
             control::control_scopes,
             control::control_write_path,
             control::control_attach_worker,

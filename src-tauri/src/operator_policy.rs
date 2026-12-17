@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_POLICY_BYTES: usize = 256 * 1024;
 mod verify;
+pub(crate) use verify::run_command;
 pub use verify::{VerifyOutcome, VerifyRuns};
 
 #[tauri::command]

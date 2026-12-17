@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { DAY_MS, nextCardState } from "./schedule";
 import { isRecord, jsonStore } from "./storage";
+import { EXERCISE_XP } from "./types";
 import type {
   CardResult,
   DerivedProgress,
+  ExerciseResult,
   LearnEvent,
   LoadedPack,
+  PackStep,
 } from "./types";
 
 /** localStorage key holding LearnEvent[] as JSON. */
 export const PROGRESS_KEY = "monocode.learn.progress";
 
-function validEvent(event: unknown): event is LearnEvent {
+export function validEvent(event: unknown): event is LearnEvent
+{
   if (!isRecord(event) || typeof event.id !== "string" || !event.id ||
       typeof event.at !== "number" || !Number.isFinite(new Date(event.at).getTime())) {
     return false;
@@ -24,8 +28,9 @@ function validEvent(event: unknown): event is LearnEvent {
   if (typeof event.pack !== "string" || !event.pack) {
     return false;
   }
-  if (event.type === "step-done") {
-    return typeof event.step === "string" && !!event.step;
+  if (event.type === "step-done" || event.type === "step-undone" || event.type === "exercise") {
+    return typeof event.step === "string" && !!event.step &&
+      (event.type !== "exercise" || event.result === "passed" || event.result === "failed");
   }
   return event.type === "card" && typeof event.card === "string" && !!event.card &&
     (event.result === "had" || event.result === "missed");
@@ -60,13 +65,50 @@ export function recordCard(pack: string, card: string, result: CardResult): void
   log.write([...loadEvents(), { ...stamp(), type: "card", pack, card, result }]);
 }
 
-/** No-op when the step is already done. */
-export function recordStepDone(pack: string, step: string): void {
+function setStepDone(pack: string, step: string, done: boolean): void
+{
   const events = loadEvents();
-  if (events.some(e => e.type === "step-done" && e.pack === pack && e.step === step)) {
+  const changes = events.filter(e => (e.type === "step-done" || e.type === "step-undone") &&
+    e.pack === pack && e.step === step);
+  const sorted = mergeEvents(changes, []);
+  const last = sorted[sorted.length - 1];
+  if ((last?.type === "step-done") === done) {
     return;
   }
-  log.write([...events, { ...stamp(), type: "step-done", pack, step }]);
+  // Two local clicks in the same millisecond must keep their order across devices.
+  const event = stamp();
+  if (last && last.at >= event.at) {
+    event.at = last.at + 1;
+  }
+  log.write([...events, { ...event, type: done ? "step-done" : "step-undone", pack, step }]);
+}
+
+/** No-op when the step is already done. */
+export function recordStepDone(pack: string, step: string): void
+{
+  setStepDone(pack, step, true);
+}
+
+export function recordStepUndone(pack: string, step: string): void
+{
+  setStepDone(pack, step, false);
+}
+
+export function recordExercise(pack: string, step: string, result: "passed" | "failed"): void
+{
+  log.write([...loadEvents(), { ...stamp(), type: "exercise", pack, step, result }]);
+}
+
+/** Merge hub or Notion events without notifying listeners on an unchanged log. */
+export function addEvents(events: readonly LearnEvent[]): number
+{
+  const local = loadEvents();
+  const merged = mergeEvents(local, events.filter(validEvent));
+  const added = merged.length - new Set(local.map(event => event.id)).size;
+  if (added > 0) {
+    log.write(merged);
+  }
+  return added;
 }
 
 export function recordRush(score: number, correct: number, missed: number): void {
@@ -93,17 +135,26 @@ function streakLength(days: Set<number>, today: number): number {
 }
 
 /**
- * Fold the log. XP: a step's xp once per step (first step-done wins, and only
- * for steps that still exist in `packs`), +1 per "had" card event, +1 per 100
- * rush points. Card states come from schedule.nextCardState in event order.
- * Streak counts local calendar days.
+ * Step XP follows current status. Exercise XP survives failures and undo.
+ * Both require a step still in the pack. Streak counts local calendar days.
  */
 export function deriveProgress(
   events: readonly LearnEvent[],
   packs: readonly LoadedPack[],
   now: number,
-): DerivedProgress {
+): DerivedProgress
+{
   const stepsDone = new Set<string>();
+  const exercisesPassed = new Set<string>();
+  const exerciseLast = new Map<string, ExerciseResult>();
+  const steps = new Map<string, PackStep>();
+  for (const { pack } of packs) {
+    for (const unit of pack.units) {
+      for (const step of unit.steps) {
+        steps.set(`${pack.slug}/${step.id}`, step);
+      }
+    }
+  }
   const cards: DerivedProgress["cards"] = new Map();
   const days = new Set<number>();
   const today = localDay(now);
@@ -117,6 +168,22 @@ export function deriveProgress(
       case "step-done":
         stepsDone.add(`${event.pack}/${event.step}`);
         break;
+      case "step-undone":
+        stepsDone.delete(`${event.pack}/${event.step}`);
+        break;
+      case "exercise": {
+        const key = `${event.pack}/${event.step}`;
+        exerciseLast.set(key, event.result);
+        if (event.result === "passed") {
+          exercisesPassed.add(key);
+        } else {
+          for (const card of steps.get(key)?.cards ?? []) {
+            const id = `${event.pack}/${card.id}`;
+            cards.set(id, { stage: 0, due: event.at, seen: cards.get(id)?.seen ?? 0 });
+          }
+        }
+        break;
+      }
       case "card": {
         const key = `${event.pack}/${event.card}`;
         const before = cards.get(key);
@@ -135,16 +202,18 @@ export function deriveProgress(
         break;
     }
   }
-  for (const { pack } of packs) {
-    for (const unit of pack.units) {
-      for (const step of unit.steps) {
-        if (stepsDone.has(`${pack.slug}/${step.id}`)) {
-          xp += step.xp;
-        }
-      }
+  for (const [key, step] of steps) {
+    if (stepsDone.has(key)) {
+      xp += step.xp;
+    }
+    if (exercisesPassed.has(key)) {
+      xp += step.exercise?.xp ?? EXERCISE_XP;
     }
   }
-  return { stepsDone, cards, newToday, xp, streak: streakLength(days, today), rushBest };
+  return {
+    stepsDone, exercisesPassed, exerciseLast, cards, newToday, xp,
+    streak: streakLength(days, today), rushBest,
+  };
 }
 
 /** React hook: deriveProgress over the stored log, re-run on change and once a minute. */
@@ -156,23 +225,4 @@ export function useProgress(packs: readonly LoadedPack[]): DerivedProgress {
     return () => clearInterval(timer);
   }, []);
   return useMemo(() => deriveProgress(events, packs, Date.now()), [events, packs, minute]);
-}
-
-// Phase 2 contract (stubs). See docs/plans/2026-12-17-learn-phase-2.md.
-
-/** No-op when the step is not done now (by the last step-done / step-undone event). */
-export function recordStepUndone(pack: string, step: string): void
-{
-  throw new Error(`not built: recordStepUndone ${pack} ${step}`);
-}
-
-export function recordExercise(pack: string, step: string, result: "passed" | "failed"): void
-{
-  throw new Error(`not built: recordExercise ${pack} ${step} ${result}`);
-}
-
-/** Merge events from the hub or Notion into the stored log (mergeEvents). Writes only when something is new. */
-export function addEvents(events: readonly LearnEvent[]): number
-{
-  throw new Error(`not built: addEvents ${events.length}`);
 }

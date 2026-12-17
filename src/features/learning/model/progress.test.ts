@@ -3,9 +3,11 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import demo from "./__fixtures__/demo-pack.json";
+import vectors from "./__fixtures__/learn-vectors.json";
+import { reviewQueue } from "./plan";
 import {
-  deriveProgress, loadEvents, mergeEvents, PROGRESS_KEY, recordCard, recordRush,
-  recordStepDone, subscribeProgress, useProgress,
+  addEvents, deriveProgress, loadEvents, mergeEvents, PROGRESS_KEY, recordCard, recordExercise, recordRush,
+  recordStepDone, recordStepUndone, subscribeProgress, useProgress,
 } from "./progress";
 import { DAY_MS } from "./schedule";
 import type { LearnEvent, LoadedPack, Pack } from "./types";
@@ -17,6 +19,59 @@ const card: LearnEvent = {
 };
 const step: LearnEvent = { id: "b", at: midnight, type: "step-done", pack: "demo", step: "pairs" };
 const rush: LearnEvent = { id: "c", at: midnight - 1, type: "rush", score: 275, correct: 2, missed: 1 };
+
+it.each(vectors)("$name", ({ packs, events, now, newPerDay, expect: expected }) => {
+  const loaded = packs.map(pack => ({ pack: pack as Pack, dir: "/demo" }));
+  const progress = deriveProgress(events as LearnEvent[], loaded, now);
+  const queue = reviewQueue(loaded, progress, now, newPerDay);
+  expect({
+    stepsDone: [...progress.stepsDone],
+    exercisesPassed: [...(progress.exercisesPassed ?? [])],
+    xp: progress.xp,
+    newToday: progress.newToday,
+    cards: Object.fromEntries([...progress.cards].map(([key, state]) => [
+      key, { ...state, due: state.due === Infinity ? "learned" : state.due },
+    ])),
+    queue: queue.map(item => `${item.pack}/${item.card.id}`),
+  }).toEqual(expected);
+});
+
+it("only writes new valid events and supports doing a step again after undo", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(midnight);
+  const changed = vi.fn();
+  const stop = subscribeProgress(changed);
+  try {
+    recordStepUndone("demo", "pairs");
+    expect(addEvents([step, step, { ...card, result: "bad" } as unknown as LearnEvent])).toBe(1);
+    expect(addEvents([step])).toBe(0);
+    recordStepDone("demo", "pairs");
+    recordStepUndone("demo", "pairs");
+    recordStepUndone("demo", "pairs");
+    expect(deriveProgress(loadEvents(), packs, midnight).stepsDone.size).toBe(0);
+    recordStepDone("demo", "pairs");
+    expect(deriveProgress(loadEvents(), packs, midnight).stepsDone.has("demo/pairs")).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(3);
+  } finally {
+    stop();
+  }
+});
+
+it("keeps a pass after a later failure, skips XP for removed steps and reloads the new events", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(midnight);
+  recordExercise("demo", "pairs", "passed");
+  vi.advanceTimersByTime(1);
+  recordExercise("demo", "pairs", "failed");
+  recordExercise("demo", "removed", "passed");
+  const undone = { ...step, type: "step-undone" };
+  localStorage.setItem(PROGRESS_KEY, JSON.stringify([...loadEvents(), undone, { ...undone, type: "exercise" }]));
+  expect(loadEvents()).toHaveLength(4);
+  const result = deriveProgress(loadEvents(), packs, midnight);
+  expect(result.exerciseLast?.get("demo/pairs")).toBe("failed");
+  expect(result.exercisesPassed?.has("demo/pairs")).toBe(true);
+  expect(result.xp).toBe(10);
+});
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {

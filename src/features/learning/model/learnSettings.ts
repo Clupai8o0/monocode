@@ -12,7 +12,7 @@ function settings(value: unknown): LearnSettings {
   if (!isRecord(value)) {
     return result;
   }
-  for (const key of ["folder", "currentPack"] as const) {
+  for (const key of ["folder", "currentPack", "hub", "notionDatabase"] as const) {
     if (typeof value[key] === "string") {
       result[key] = value[key];
     }

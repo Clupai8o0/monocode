@@ -24,6 +24,30 @@ function withStep(patch: object)
   return { ...demo, units: [{ ...unit, steps: [{ ...first, ...patch }, second] }] };
 }
 
+it("retains runnable exercise fields, drops unknown fields and accepts the limits", () => {
+  const exercise = {
+    title: "Try", dir: "x".repeat(200), file: "src/a.js", test: "x".repeat(500),
+    tests: ["test/a.js", "./b.js"], xp: 0,
+  };
+  const input = withStep({ exercise: { ...exercise, private: true } });
+  expect(parsePack(input)).toEqual({ pack: withStep({ exercise }) });
+});
+
+it.each(["", "/abs", "../x", "x/../y", "a\\b", "C:/abs", ".git/config", "a".repeat(201), null])(
+  "rejects invalid exercise paths %s", path => {
+    for (const patch of [{ dir: path }, { file: path }, { tests: ["ok", path] }]) {
+      expect(parsePack(withStep({ exercise: { title: "Try", ...patch } }))).toHaveProperty("error");
+    }
+  },
+);
+
+it.each([
+  { test: " " }, { test: 3 }, { test: "a".repeat(501) }, { tests: "test.js" },
+  { xp: -1 }, { xp: 1.5 }, { xp: "2" }, { xp: Number.MAX_SAFE_INTEGER + 1 },
+])("rejects invalid exercise options %j", patch => {
+  expect(parsePack(withStep({ exercise: { title: "Try", ...patch } }))).toHaveProperty("error");
+});
+
 it("keeps the demo schema, discarding unknown fields at every depth", () => {
   const input = structuredClone(demo);
   for (const item of [input, input.units[0], input.units[0].steps[0], input.units[0].steps[0].cards[0]]) {

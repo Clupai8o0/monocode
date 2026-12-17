@@ -8,6 +8,13 @@ import { LEARN_SETTINGS_DEFAULT } from "./types";
 
 beforeEach(() => localStorage.clear());
 
+it("persists both sync choices and defaults non-string values to off", () => {
+  localStorage.setItem(LEARN_SETTINGS_KEY, JSON.stringify({ hub: 1, notionDatabase: [] }));
+  expect(loadLearnSettings()).toMatchObject({ hub: "", notionDatabase: "" });
+  saveLearnSettings({ hub: "office", notionDatabase: "abc" });
+  expect(loadLearnSettings()).toMatchObject({ hub: "office", notionDatabase: "abc" });
+});
+
 it("defaults missing, malformed and invalid fields while keeping valid ones", () => {
   expect(loadLearnSettings()).toEqual(LEARN_SETTINGS_DEFAULT);
   localStorage.setItem(LEARN_SETTINGS_KEY, "{");

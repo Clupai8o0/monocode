@@ -1,0 +1,534 @@
+[
+  {
+    "name": "Missed comes back tomorrow",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "missed" }
+    ],
+    "now": 3600000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 0,
+      "newToday": 1,
+      "cards": {
+        "p/a": { "stage": 0, "due": 90000000, "seen": 1 }
+      },
+      "queue": []
+    }
+  },
+  {
+    "name": "Had comes back in three days",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "b", "at": 90000000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "missed" }
+    ],
+    "now": 90000000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 1,
+      "newToday": 0,
+      "cards": {
+        "p/a": { "stage": 1, "due": 349200000, "seen": 2 }
+      },
+      "queue": []
+    }
+  },
+  {
+    "name": "Had again comes back in seven days",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "c", "at": 349200000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "b", "at": 90000000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "missed" }
+    ],
+    "now": 349200000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 2,
+      "newToday": 0,
+      "cards": {
+        "p/a": { "stage": 2, "due": 954000000, "seen": 3 }
+      },
+      "queue": []
+    }
+  },
+  {
+    "name": "Third had is learned",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "d", "at": 954000000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "c", "at": 349200000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "b", "at": 90000000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "missed" }
+    ],
+    "now": 954000000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 3,
+      "newToday": 0,
+      "cards": {
+        "p/a": { "stage": 3, "due": "learned", "seen": 4 }
+      },
+      "queue": []
+    }
+  },
+  {
+    "name": "Undo after done removes step XP, breaking a tie by id",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "b", "at": 3600000, "type": "step-undone", "pack": "p", "step": "s" },
+      { "id": "a", "at": 3600000, "type": "step-done", "pack": "p", "step": "s" }
+    ],
+    "now": 3600000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 0,
+      "newToday": 0,
+      "cards": {},
+      "queue": [
+        "p/a"
+      ]
+    }
+  },
+  {
+    "name": "Two laptops import the same Notion edit twice",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "notion:page:3600000", "at": 3600000, "type": "step-done", "pack": "p", "step": "s" },
+      { "id": "notion:page:3600000", "at": 3600000, "type": "step-done", "pack": "p", "step": "s" },
+      { "id": "y", "at": 3599999, "type": "step-undone", "pack": "p", "step": "s" },
+      { "id": "notion:page:3600000", "at": 3600000, "type": "step-done", "pack": "p", "step": "s" }
+    ],
+    "now": 3600000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [
+        "p/s"
+      ],
+      "exercisesPassed": [],
+      "xp": 5,
+      "newToday": 0,
+      "cards": {},
+      "queue": [
+        "p/a"
+      ]
+    }
+  },
+  {
+    "name": "Failure resets a learned card and makes unseen cards due without taking a new slot",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" },
+                  { "id": "b", "kind": "trace", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "missed" },
+      { "id": "b", "at": 90000000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "c", "at": 349200000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "d", "at": 954000000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "e", "at": 1040400000, "type": "exercise", "pack": "p", "step": "s", "result": "failed" },
+      { "id": "f", "at": 1040400001, "type": "card", "pack": "p", "card": "a", "result": "had" }
+    ],
+    "now": 1040400001,
+    "newPerDay": 0,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 4,
+      "newToday": 0,
+      "cards": {
+        "p/a": { "stage": 1, "due": 1299600001, "seen": 5 },
+        "p/b": { "stage": 0, "due": 1040400000, "seen": 0 }
+      },
+      "queue": [
+        "p/b"
+      ]
+    }
+  },
+  {
+    "name": "Oldest failure first even on a later step, then new",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              },
+              {
+                "id": "next",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "b", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              },
+              {
+                "id": "later",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "c", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "a", "at": 3599999, "type": "exercise", "pack": "p", "step": "later", "result": "failed" },
+      { "id": "b", "at": 3600000, "type": "exercise", "pack": "p", "step": "s", "result": "failed" },
+      { "id": "c", "at": 3600000, "type": "step-done", "pack": "p", "step": "s" }
+    ],
+    "now": 3600000,
+    "newPerDay": 1,
+    "expect": {
+      "stepsDone": [
+        "p/s"
+      ],
+      "exercisesPassed": [],
+      "xp": 5,
+      "newToday": 0,
+      "cards": {
+        "p/a": { "stage": 0, "due": 3600000, "seen": 0 },
+        "p/c": { "stage": 0, "due": 3599999, "seen": 0 }
+      },
+      "queue": [
+        "p/c",
+        "p/a",
+        "p/b"
+      ]
+    }
+  },
+  {
+    "name": "Two passes earn custom XP once even after a failure",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort", "xp": 7 }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "x", "at": 3599998, "type": "exercise", "pack": "p", "step": "s", "result": "passed" },
+      { "id": "y", "at": 3599999, "type": "exercise", "pack": "p", "step": "s", "result": "passed" },
+      { "id": "z", "at": 3600000, "type": "exercise", "pack": "p", "step": "s", "result": "failed" }
+    ],
+    "now": 3600000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [
+        "p/s"
+      ],
+      "xp": 7,
+      "newToday": 0,
+      "cards": {
+        "p/a": { "stage": 0, "due": 3600000, "seen": 0 }
+      },
+      "queue": [
+        "p/a"
+      ]
+    }
+  },
+  {
+    "name": "Default exercise XP and explicit zero",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              },
+              {
+                "id": "next",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [],
+                "exercise": { "title": "Sort", "xp": 0 }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "x", "at": 3600000, "type": "exercise", "pack": "p", "step": "s", "result": "passed" },
+      { "id": "y", "at": 3600000, "type": "exercise", "pack": "p", "step": "next", "result": "passed" }
+    ],
+    "now": 3600000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [
+        "p/s",
+        "p/next"
+      ],
+      "xp": 10,
+      "newToday": 0,
+      "cards": {},
+      "queue": [
+        "p/a"
+      ]
+    }
+  },
+  {
+    "name": "Duplicate answer uses only one slot of today's cap",
+    "packs": [
+      {
+        "schema": 1,
+        "slug": "p",
+        "title": "Paint",
+        "units": [
+          {
+            "id": "u",
+            "title": "Colors",
+            "steps": [
+              {
+                "id": "s",
+                "title": "Tiles",
+                "xp": 5,
+                "cards": [
+                  { "id": "a", "kind": "pattern", "prompt": "Which tile?", "answer": "Red" },
+                  { "id": "b", "kind": "plan", "prompt": "Which tile?", "answer": "Red" },
+                  { "id": "c", "kind": "watch", "prompt": "Which tile?", "answer": "Red" }
+                ],
+                "exercise": { "title": "Sort" }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "had" },
+      { "id": "a", "at": 3600000, "type": "card", "pack": "p", "card": "a", "result": "had" }
+    ],
+    "now": 3600000,
+    "newPerDay": 2,
+    "expect": {
+      "stepsDone": [],
+      "exercisesPassed": [],
+      "xp": 1,
+      "newToday": 1,
+      "cards": {
+        "p/a": { "stage": 1, "due": 262800000, "seen": 1 }
+      },
+      "queue": [
+        "p/b"
+      ]
+    }
+  }
+]

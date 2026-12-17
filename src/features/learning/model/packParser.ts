@@ -1,6 +1,6 @@
 import { isRecord } from "./storage";
 import {
-  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackStep, type PackUnit,
+  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackStep, type PackUnit,
 } from "./types";
 
 function record(value: unknown, name: string)
@@ -66,6 +66,47 @@ export function relativeNote(value: unknown): string
     throw new Error("Missing note file name.");
   }
   return parts.join("/");
+}
+
+export function exercisePath(value: unknown): string
+{
+  const path = text(value, "exercise path");
+  if (path.length > 200 || /^\/|[\\:\0]/.test(path) ||
+      path.split("/").some(part => part === ".." || part.toLowerCase() === ".git")) {
+    throw new Error("Use a relative exercise path of at most 200 characters without .., .git or backslashes.");
+  }
+  return path;
+}
+
+function readExercise(raw: unknown): PackExercise
+{
+  const item = record(raw, "exercise");
+  const exercise: PackExercise = { title: text(item.title, "exercise title") };
+  if (item.url !== undefined) {
+    exercise.url = webUrl(item.url, "exercise URL");
+  }
+  if (item.dir !== undefined) {
+    exercise.dir = exercisePath(item.dir);
+  }
+  if (item.file !== undefined) {
+    exercise.file = exercisePath(item.file);
+  }
+  if (item.tests !== undefined) {
+    exercise.tests = list(item.tests, "exercise test files").map(exercisePath);
+  }
+  if (item.test !== undefined) {
+    exercise.test = text(item.test, "exercise test command");
+    if (exercise.test.length > 500 || exercise.test.includes("\0")) {
+      throw new Error("Use a valid test command of at most 500 characters.");
+    }
+  }
+  if (item.xp !== undefined) {
+    if (typeof item.xp !== "number" || !Number.isSafeInteger(item.xp) || item.xp < 0) {
+      throw new Error("Use a whole number of 0 or more for exercise XP.");
+    }
+    exercise.xp = item.xp;
+  }
+  return exercise;
 }
 
 export function checkedPack(raw: unknown): Pack
@@ -136,11 +177,7 @@ export function checkedPack(raw: unknown): Pack
       }
     }
     if (item.exercise !== undefined) {
-      const exercise = record(item.exercise, "exercise");
-      step.exercise = { title: text(exercise.title, "exercise title") };
-      if (exercise.url !== undefined) {
-        step.exercise.url = webUrl(exercise.url, "exercise URL");
-      }
+      step.exercise = readExercise(item.exercise);
     }
     return step;
   }
