@@ -20,6 +20,9 @@ it("finds JSON-escaped values and leaves short ones and protocol words alone", (
   expect(JSON.parse(redact('{"type":"text_delta","status":"ok","value":"secret-\\u0061bc"}'))).toEqual({
     type: "text_delta", status: "ok", value: "[redacted]",
   });
+  expect(JSON.parse(secretRedactor(["assistant"])('{"type":"assistant","text":"assistant"}'))).toEqual({
+    type: "assistant", text: "[redacted]",
+  });
   const plain = '{"type":"text","status":"ok"}';
   expect(redact(plain)).toBe(plain);
 });

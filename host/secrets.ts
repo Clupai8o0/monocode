@@ -31,6 +31,13 @@ export function isSecretRef(ref: unknown): ref is string {
 // words ("ok", "text") and corrupt provider messages.
 export const REDACT_MIN_LENGTH = 8;
 
+// Provider protocols route messages on these fields; masking them would make
+// the harness drop or misread a frame.
+const PROTOCOL_KEYS = new Set([
+  "type", "subtype", "role", "id", "uuid", "method", "event", "kind", "status",
+  "jsonrpc", "model", "session_id", "sessionId", "tool_use_id", "parent_tool_use_id",
+]);
+
 // Providers sometimes echo credentials in diagnostics or JSON errors. Mask
 // them before the harness can log the line or turn it into a session event.
 // Best effort only: an agent holds the value and can always print it in a
@@ -61,7 +68,8 @@ export function secretRedactor(values: string[]): (line: string) => string {
           return value;
         });
         return found
-          ? JSON.stringify(parsed, (_, value) => typeof value === "string" ? mask(value) : value)
+          ? JSON.stringify(parsed, (key, value) =>
+            typeof value === "string" && !PROTOCOL_KEYS.has(key) ? mask(value) : value)
           : line;
       } catch {
         // Non-JSON diagnostics can also start with a bracket.
