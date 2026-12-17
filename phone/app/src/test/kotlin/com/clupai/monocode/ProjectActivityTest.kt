@@ -1,0 +1,47 @@
+package com.clupai.monocode
+
+import com.clupai.monocode.core.HostProject
+import com.clupai.monocode.core.ProjectMachine
+import com.clupai.monocode.core.SessionSummary
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+
+class ProjectActivityTest
+{
+    @Test fun ranksAcrossMachinesByVisibleSessionTimeAndKeepsTiesStable() = runTest {
+        val local = HostProject("p", "/p", "Project", ProjectMachine("v", "vivobook", lastSeenAt = 999))
+        val remote = HostProject("node:m:p", "/p", "Project", ProjectMachine("m", "Mac", online = false))
+        val empty = local.copy(id = "q")
+        val projects = listOf(empty, local, remote)
+        val activity = ProjectActivity()
+        val loaded = mutableListOf<String>()
+        activity.fillMissing(projects) { id ->
+            loaded.add(id)
+            when (id) {
+                local.id -> listOf(
+                    SessionSummary("s", id, updatedAt = 100),
+                    SessionSummary("a", id, updatedAt = 300, archived = true),
+                )
+                remote.id -> listOf(
+                    SessionSummary("node:m:s1", id, updatedAt = 50, pinned = true),
+                    SessionSummary("node:m:s2", id, updatedAt = 200),
+                )
+                else -> emptyList()
+            }
+        }
+        assertEquals(listOf(remote, local, empty), activity.sorted(projects))
+        activity.record(local.id, listOf(SessionSummary("s", local.id, updatedAt = 200)))
+        activity.fillMissing(projects) { error("A watch refresh must not reload known summaries") }
+        assertEquals(projects.map { it.id }, loaded)
+        assertEquals(listOf(local, remote, empty), activity.sorted(projects))
+    }
+
+    @Test fun legacyHostKeepsItsOrderWithoutExtraRequests() = runTest {
+        val projects = listOf(HostProject("b", "/b", "B"), HostProject("a", "/a", "A"))
+        val activity = ProjectActivity()
+        activity.record("a", listOf(SessionSummary("s", "a", updatedAt = 200)))
+        activity.fillMissing(projects) { error("Legacy hosts do not need a merged list") }
+        assertEquals(projects, activity.sorted(projects))
+    }
+}

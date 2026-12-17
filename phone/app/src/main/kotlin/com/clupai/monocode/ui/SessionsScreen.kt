@@ -115,6 +115,8 @@ fun SessionsScreen(model: PhoneModel, project: HostProject)
             }
         }
 
+        OfflineMachineBanner(model, project.id)
+
         val currentSessions = sessions
         when {
             currentSessions == null -> {

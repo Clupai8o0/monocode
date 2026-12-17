@@ -37,7 +37,12 @@ sealed interface Link
  *   stop. Success: Online.
  * - [stop] cancels the loop. [refresh] wakes the loop for an immediate sync (after a command).
  */
-class LiveSession(private val client: HostClient, val sessionId: String, private val scope: CoroutineScope)
+class LiveSession(
+    private val client: HostClient,
+    val sessionId: String,
+    private val scope: CoroutineScope,
+    private val refreshMachines: () -> Unit = {},
+)
 {
     private val current = MutableStateFlow<HostSession?>(null)
     private val connection = MutableStateFlow<Link>(Link.Connecting)
@@ -95,6 +100,9 @@ class LiveSession(private val client: HostClient, val sessionId: String, private
                         return@launch
                     }
                     needsSync = change != null || bootId != null && bootId != result.bootId
+                    if (result.listRevision != listRevision || result.bootId != bootId || result.timedOut) {
+                        refreshMachines()
+                    }
                     listRevision = result.listRevision
                     bootId = result.bootId
                 } catch (error: HostError) {
@@ -142,7 +150,12 @@ class LiveSession(private val client: HostClient, val sessionId: String, private
  * whenever listRevision or bootId changes or any known session changed. Same retry and [link] rules as
  * [LiveSession]. Archived sessions are dropped; order is pinned first, then `updatedAt` newest first.
  */
-class LiveSessionList(private val client: HostClient, val projectId: String, private val scope: CoroutineScope)
+class LiveSessionList(
+    private val client: HostClient,
+    val projectId: String,
+    private val scope: CoroutineScope,
+    private val refreshMachines: () -> Unit = {},
+)
 {
     private val current = MutableStateFlow<List<SessionSummary>?>(null)
     private val connection = MutableStateFlow<Link>(Link.Connecting)
@@ -177,6 +190,9 @@ class LiveSessionList(private val client: HostClient, val projectId: String, pri
                     val result = watchSessionList(client, known, listRevision, bootId)
                     needsList = result.listRevision != listRevision || result.bootId != bootId ||
                         result.changed.any { it.id in known } || known.size > 500 && result.timedOut
+                    if (result.listRevision != listRevision || result.bootId != bootId || result.timedOut) {
+                        refreshMachines()
+                    }
                     listRevision = result.listRevision
                     bootId = result.bootId
                     connection.value = Link.Online

@@ -177,6 +177,7 @@ fun ProjectsScreen(model: PhoneModel)
                     items(items = currentProjects, key = { it.id }) { project ->
                         ProjectRow(
                             project = project,
+                            hostName = hostTitle,
                             onClick = { model.openProject(project) },
                         )
                     }
@@ -187,7 +188,7 @@ fun ProjectsScreen(model: PhoneModel)
 }
 
 @Composable
-private fun ProjectRow(project: HostProject, onClick: () -> Unit)
+private fun ProjectRow(project: HostProject, hostName: String, onClick: () -> Unit)
 {
     Column(
         modifier = Modifier
@@ -204,13 +205,26 @@ private fun ProjectRow(project: HostProject, onClick: () -> Unit)
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = project.cwd,
-            style = MaterialTheme.typography.bodySmall,
-            color = Mono.TextFaint,
-            maxLines = 1,
-            overflow = TextOverflow.StartEllipsis,
+        Row(
             modifier = Modifier.padding(top = 2.dp),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = project.machineLabel(hostName),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (project.machine?.online == false) Mono.TextMuted else Mono.Accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = project.cwd,
+                style = MaterialTheme.typography.bodySmall,
+                color = Mono.TextFaint,
+                maxLines = 1,
+                overflow = TextOverflow.StartEllipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
