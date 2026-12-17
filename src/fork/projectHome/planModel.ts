@@ -201,7 +201,7 @@ const CHECK_SEPARATOR = /;\s+|,\s+(?:and\s+)?(?=\D)/g;
 // always starts one.
 // An unticked box, "[ ]", is a mark too and starts an unmet check.
 const MARKED_SEPARATOR =
-  /;\s+(?:and\s+)?|,\s+and\s+|,\s*(?:and\s+)?(?=✓|✔|✅|\[[x ]\])|\s+(?:and\s+)?(?=✓|✔|✅|\[[x ]\])/gi;
+  /;\s+(?:and\s+)?|;(?=✓|✔|✅|\[[x ]\])|,\s+and\s+|,\s*(?:and\s+)?(?=✓|✔|✅|\[[x ]\])|\s+(?:and\s+)?(?=✓|✔|✅|\[[x ]\])/gi;
 const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[[x ]\])/gi;
 const UNMET = /^\[ \]\s*/;
 const CLOSER: Record<string, string> = { "(": ")", "[": "]" };

@@ -492,6 +492,10 @@ describe("done-when boxes", () => {
     ]);
   });
 
+  it("a mark right after a semicolon starts a check", () => {
+    expect(splitChecks("✓ Build passes;[ ] Tests pass").map((c) => c.met)).toEqual([true, false]);
+  });
+
   it("drops the 'and' before a mark after a space", () => {
     expect(splitChecks("✓ Build passes and ✓ Tests pass").map((c) => c.text)).toEqual([
       "Build passes",
