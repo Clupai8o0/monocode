@@ -137,6 +137,12 @@ it("waits for provider discovery when starting three restored Claude suggestions
 it("still rejects a provider missing after discovery", async () => {
   available.mockReturnValue(false);
   await expect(checkedReadyLaunch(item, "/link")).rejects.toThrow(/unavailable/);
+  expect(probe).toHaveBeenCalled();
+});
+
+it("does not re-probe every CLI when the provider is already known", async () => {
+  await checkedReadyLaunch(item, "/link");
+  expect(probe).not.toHaveBeenCalled();
 });
 
 it("checks both the client status and current repository of a parked checkout", async () => {

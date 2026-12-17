@@ -43,8 +43,12 @@ export async function checkedReadyLaunch(
     throw new Error("The original project or session is no longer available.");
   }
   // A restored list can be clicked while the first probe still shows every
-  // provider as absent. Join that probe before rechecking the launch.
-  await probeHarnessAvailability();
+  // provider as absent. Join that probe before rechecking the launch. Skip it
+  // when the provider is already known: a stale probe re-checks every CLI and
+  // added up to 2 s to each Start.
+  if (!isHarnessAvailable(harness)) {
+    await probeHarnessAvailability();
+  }
   const access = await loadProjectAccess(cwd, sourceCwd, worktreeCwd);
   if (access.denial) throw new Error(access.denial.message);
   if (!access.operator) throw new Error("Operator is off in this project.");
