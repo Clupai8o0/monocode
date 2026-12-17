@@ -56,6 +56,10 @@ So secrets land on a machine we don't own. Rules I'd apply:
 | Hetzner | Build first: create → connect → delete from Settings | `cloud-machines-spec.md` |
 | Fly.io | Not cheaper when idle (~US$7-9/mo vs Hetzner ~€1-2 with delete + snapshot); faster start and a Sydney region | `cloud-fly-research.md` |
 | Home lab | Free; already works as SSH machines. Settings now offers your `~/.ssh/config` hosts (vivobook, lenovo, pi) as one-click picks | Needs Tailscale on |
+| RunPod (17 Dec) | Skip. CPU pods ~US$0.03-0.04 per vCPU-hour: ~US$13-16/mo at 2.5 h/day with a 4 vCPU pod and a 20 GB disk kept while stopped ($0.20/GB/mo), ~10x Hetzner. Containers (no systemd, no cloud-init), SSH keys only from the account's key list. Its edge is GPUs, which a Claude box doesn't need | runpod.io/pricing, docs.runpod.io/api-reference-v2/pods/create-a-pod |
+| Oracle Always Free (17 Dec) | Only US$0 cloud box: Arm, 2 OCPU / 12 GB since a 2026 cut (secondary sources). Idle boxes are reclaimed after 7 days below 20% use, unless the account is upgraded to pay-as-you-go (unverified). Not built; would need its own adapter | oracle.com/cloud/free |
+
+Owner prefers the cheapest option (17 Dec 2026). Order: home lab ($0) → Hetzner delete-when-idle (~€1-1.50/mo) → Oracle free if a $0 always-there box is wanted.
 
 ## Open questions
 
