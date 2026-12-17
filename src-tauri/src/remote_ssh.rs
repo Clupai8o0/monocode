@@ -239,6 +239,23 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
     command
 }
 
+fn op_install_command(replace: bool) -> String {
+    let script = r#"umask 077; mkdir -p "$HOME/.config/op" && chmod 700 "$HOME/.config/op" && { [ "$1" = replace ] || [ ! -e "$HOME/.config/op/agents.token" ] || exit 17; } && cat > "$HOME/.config/op/agents.token.new" && mv -f "$HOME/.config/op/agents.token.new" "$HOME/.config/op/agents.token""#;
+    let mode = if replace { "replace" } else { "keep" };
+    format!("sh -c {} sh {mode}", shell_quote(script))
+}
+
+pub fn op_install(target: &SshTarget, replace: bool) -> Command {
+    let mut ssh = command(target, false);
+    // Only stdin carries the token. Never forward output from the remote shell.
+    ssh.args(["-o", "StdinNull=no", "--", &target.target])
+        .arg(op_install_command(replace))
+        .env_remove("OP_SERVICE_ACCOUNT_TOKEN")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    ssh
+}
+
 fn capture(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut output = Vec::new();
@@ -752,6 +769,68 @@ pub fn device_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn op_install_uses_a_noninteractive_stdin_pipe_even_for_ssh_aliases() {
+        let target = SshTarget {
+            target: "pi".into(),
+            port: Some(2222),
+            remote_port: DEFAULT_PORT,
+            engine: Some(NEXT_ENGINE.into()),
+        };
+        let ssh = op_install(&target, false);
+        let args: Vec<_> = ssh.get_args().collect();
+        assert!(args.iter().any(|arg| *arg == "BatchMode=yes"));
+        assert!(args.iter().any(|arg| *arg == "StdinNull=no"));
+        assert_eq!(args[args.len() - 2], "pi");
+        assert_eq!(
+            args.last().unwrap().to_str(),
+            Some(op_install_command(false).as_str())
+        );
+    }
+
+    #[test]
+    fn op_install_passes_replace_as_a_positional_parameter() {
+        let keep = op_install_command(false);
+        assert!(keep.starts_with("sh -c 'umask 077; "));
+        assert!(keep.contains(
+            r#"[ "$1" = replace ] || [ ! -e "$HOME/.config/op/agents.token" ] || exit 17"#
+        ));
+        assert!(keep.ends_with(r#""$HOME/.config/op/agents.token"' sh keep"#));
+        assert_eq!(
+            op_install_command(true),
+            keep.replace("sh keep", "sh replace")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn op_install_script_keeps_existing_files_until_explicit_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".config/op");
+        let file = dir.join("agents.token");
+        let run = |replace: bool, marker: &[u8]| {
+            let mut child = Command::new("sh")
+                .env("HOME", home.path())
+                .arg("-c")
+                .arg(op_install_command(replace))
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let _ = child.stdin.take().unwrap().write_all(marker);
+            child.wait().unwrap().code()
+        };
+        assert_eq!(run(false, b"first"), Some(0));
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(run(false, b"second"), Some(17));
+        assert_eq!(std::fs::read(&file).unwrap(), b"first");
+        assert_eq!(run(true, b"second"), Some(0));
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+        assert!(!dir.join("agents.token.new").exists());
+    }
 
     #[test]
     fn stale_requests_cannot_invalidate_a_newer_tunnel() {

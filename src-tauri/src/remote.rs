@@ -4,6 +4,7 @@ use crate::remote_ssh::{self, Job, JobView, SshTarget, Tunnel, Tunnels};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
@@ -14,10 +15,37 @@ use tauri::{AppHandle, Manager, State};
 pub struct RemoteConnections {
     pub(crate) store: Mutex<()>,
     tunnels: Tunnels,
+    ssh_setup: Mutex<()>,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
 }
 
 impl RemoteConnections {
+    fn machine(&self, app: &AppHandle, id: &str) -> Result<StoredMachine, String> {
+        let _guard = self
+            .store
+            .lock()
+            .map_err(|_| "Connection store is locked")?;
+        read(&store_path(app)?)?
+            .into_iter()
+            .find(|m| m.id == id)
+            .ok_or_else(|| "Machine is no longer connected".into())
+    }
+
+    // A grant holds the slot through Touch ID and SSH, even if Settings closes.
+    // A background setup hands the slot to its job before dropping this guard.
+    fn setup_slot(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let busy = "Another SSH connection is being set up. Finish or cancel it first.";
+        let slot = self.ssh_setup.try_lock().map_err(|_| busy)?;
+        let jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| "Connection setup is unavailable")?;
+        if jobs.values().any(|job| !job.view().done) {
+            return Err(busy.into());
+        }
+        Ok(slot)
+    }
+
     pub fn shutdown(&self) {
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
@@ -165,11 +193,11 @@ pub(crate) fn rpc_status(
 /// can pass the remote-machine cap. This bounds memory without cutting them.
 pub(crate) const LOCAL_MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Most calls answer fast. Model discovery can run a cold or remote harness
-/// CLI (Pi has taken 45 s), so it gets longer than the 30 s default.
+/// Model discovery can run a cold harness CLI (Pi has taken 45 s).
+/// Secrets checks may need several batches of 15-second 1Password reads.
 pub(crate) fn rpc_timeout(method: &str) -> std::time::Duration {
     match method {
-        "models.list" => std::time::Duration::from_secs(120),
+        "models.list" | "secrets.check" => std::time::Duration::from_secs(120),
         _ => std::time::Duration::from_secs(30),
     }
 }
@@ -482,16 +510,7 @@ pub fn remote_request(
     if !supported_remote_method(&method) {
         return Err("Unsupported remote operation".into());
     }
-    let machine = {
-        let _guard = state
-            .store
-            .lock()
-            .map_err(|_| "Connection store is locked")?;
-        read(&store_path(&app)?)?
-            .into_iter()
-            .find(|m| m.id == machine_id)
-            .ok_or("Machine is no longer connected")?
-    };
+    let machine = state.machine(&app, &machine_id)?;
     let tunnel_lease = if let Some(target) = &machine.ssh {
         if predates_own_identity(target) {
             return Err(remote_ssh::MOVE_TO_NEXT_ENGINE.into());
@@ -558,6 +577,10 @@ fn supported_remote_method(method: &str) -> bool {
     matches!(
         method,
         "environment.describe"
+            | "secrets.list"
+            | "secrets.check"
+            | "secrets.set"
+            | "secrets.remove"
             | "projects.list"
             | "projects.browse"
             | "projects.open"
@@ -598,6 +621,120 @@ fn supported_remote_method(method: &str) -> bool {
 /// Connections saved before Next had its own folder and port point at the old engine.
 fn predates_own_identity(target: &SshTarget) -> bool {
     !target.uses_next_engine()
+}
+
+fn op_grant_target(ssh: Option<&SshTarget>, days: u8) -> Result<&SshTarget, String> {
+    if !matches!(days, 1 | 7 | 30) {
+        return Err("Choose 1, 7 or 30 days for 1Password access.".into());
+    }
+    let target = ssh.ok_or("This connection does not use SSH")?;
+    if predates_own_identity(target) || target.remote_port == 3774 {
+        return Err(remote_ssh::MOVE_TO_NEXT_ENGINE.into());
+    }
+    remote_ssh::validate_target(&target.target, target.port)?;
+    Ok(target)
+}
+
+fn op_account_name(machine: &str, date: time::Date) -> String {
+    let mut slug = machine
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    slug.truncate(40);
+    if slug.is_empty() {
+        slug.push_str("machine");
+    }
+    let date = date.to_string().replace('-', "");
+    format!("monocode-{}-{date}", slug.trim_end_matches('-'))
+}
+
+fn op_token<'a>(success: bool, stdout: &'a [u8], stderr: &[u8]) -> Result<&'a str, String> {
+    if !success {
+        let error = String::from_utf8_lossy(stderr);
+        let line = error.lines().next().unwrap_or_default();
+        // Even an unexpected diagnostic echoing a token must be safe for the UI.
+        let message = line.split_once("ops_").map_or(line, |(prefix, _)| prefix);
+        return Err(format!(
+            "1Password: {}",
+            message.chars().take(200).collect::<String>()
+        ));
+    }
+    std::str::from_utf8(stdout)
+        .ok()
+        .map(str::trim)
+        .filter(|token| {
+            token.starts_with("ops_")
+                && !token.contains('\0')
+                && !token.contains(char::is_whitespace)
+        })
+        .ok_or_else(|| "1Password did not return a service account token".into())
+}
+
+fn install_op_token(mut op: Command, mut ssh: Command) -> Result<(), String> {
+    let mut output = op
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Could not start the 1Password CLI: {e}"))?;
+    let transfer =
+        op_token(output.status.success(), &output.stdout, &output.stderr).and_then(|token| {
+            let mut child = ssh
+                .spawn()
+                .map_err(|e| format!("Could not start OpenSSH: {e}"))?;
+            // Drop the pipe before waiting. An early exit (17) can break the write.
+            let written = child.stdin.take().unwrap().write_all(token.as_bytes());
+            Ok((child, written))
+        });
+    // The token was borrowed directly from stdout. Wipe it on every result path.
+    output.stdout.fill(0);
+    output.stderr.fill(0);
+    std::hint::black_box(&output);
+    let (mut child, written) = transfer?;
+    match child.wait().ok().and_then(|status| status.code()) {
+        Some(0) if written.is_ok() => Ok(()),
+        Some(17) => {
+            Err("This machine already has a 1Password token. Choose Replace to swap it.".into())
+        }
+        _ => Err(
+            "Could not install 1Password access over SSH. Check the connection and try again."
+                .into(),
+        ),
+    }
+}
+
+#[tauri::command(async)]
+pub fn remote_op_grant(
+    app: AppHandle,
+    state: State<'_, RemoteConnections>,
+    machine_id: String,
+    days: u8,
+    replace: bool,
+) -> Result<Value, String> {
+    let _slot = state.setup_slot()?;
+    let machine = state.machine(&app, &machine_id)?;
+    let target = op_grant_target(machine.ssh.as_ref(), days)?;
+    let name = op_account_name(&machine.name, time::OffsetDateTime::now_utc().date());
+    let binary = if cfg!(debug_assertions) {
+        std::env::var_os("MONOCODE_OP_BIN").map(std::path::PathBuf::from)
+    } else {
+        None
+    }
+    .or_else(|| crate::harness::resolve_gui_binary("op"))
+    .unwrap_or_else(|| "op".into());
+    let mut op = Command::new(binary);
+    op.env_remove("OP_SERVICE_ACCOUNT_TOKEN").args([
+        "service-account",
+        "create",
+        &name,
+        "--expires-in",
+        &format!("{days}d"),
+        "--vault",
+        "Agents:read_items",
+        "--raw",
+    ]);
+    install_op_token(op, remote_ssh::op_install(target, replace))?;
+    Ok(json!({ "name": name, "expiresInDays": days }))
 }
 
 fn reported_port(output: &str, what: &str) -> Result<u16, String> {
@@ -686,15 +823,11 @@ fn start_ssh_job(
     let id = job.view().id;
     {
         let state = app.state::<RemoteConnections>();
+        let _slot = state.setup_slot()?;
         let mut jobs = state
             .jobs
             .lock()
             .map_err(|_| "Connection setup is unavailable")?;
-        if jobs.values().any(|job| !job.view().done) {
-            return Err(
-                "Another SSH connection is being set up. Finish or cancel it first.".into(),
-            );
-        }
         jobs.retain(|_, job| !job.view().done);
         jobs.insert(id.clone(), job.clone());
     }
@@ -855,16 +988,7 @@ pub fn remote_ssh_reconnect(
     machine_id: String,
     upgrade: Option<bool>,
 ) -> Result<String, String> {
-    let machine = {
-        let _guard = state
-            .store
-            .lock()
-            .map_err(|_| "Connection store is locked")?;
-        read(&store_path(&app)?)?
-            .into_iter()
-            .find(|m| m.id == machine_id)
-            .ok_or("Machine is no longer connected")?
-    };
+    let machine = state.machine(&app, &machine_id)?;
     let target = machine
         .ssh
         .clone()
@@ -1108,6 +1232,90 @@ mod tests {
 
     use super::*;
     #[test]
+    fn op_grants_require_next_ssh_and_a_supported_expiry() {
+        let mut target = SshTarget {
+            target: "pi".into(),
+            port: None,
+            remote_port: 3775,
+            engine: Some("next".into()),
+        };
+        for days in [1, 7, 30] {
+            assert!(op_grant_target(Some(&target), days).is_ok());
+        }
+        for days in [0, 2, 31] {
+            assert!(op_grant_target(Some(&target), days).is_err());
+        }
+        assert!(op_grant_target(None, 7).is_err());
+        target.remote_port = 3774;
+        assert!(op_grant_target(Some(&target), 7).is_err());
+        target.remote_port = 3775;
+        target.engine = None;
+        assert!(op_grant_target(Some(&target), 7).is_err());
+    }
+
+    #[test]
+    fn op_account_names_use_a_bounded_slug_and_date() {
+        let date = time::Date::from_calendar_date(2026, time::Month::March, 2).unwrap();
+        assert_eq!(
+            op_account_name("  Home Mac / PI-1 ", date),
+            "monocode-home-mac-pi-1-20260302"
+        );
+        assert_eq!(op_account_name("🎛", date), "monocode-machine-20260302");
+        assert_eq!(
+            op_account_name(&"A".repeat(45), date),
+            format!("monocode-{}-20260302", "a".repeat(40))
+        );
+    }
+
+    #[test]
+    fn op_only_accepts_one_token_and_never_reports_stdout() {
+        assert_eq!(
+            op_token(true, b"  ops_example\r\n", b"").unwrap(),
+            "ops_example"
+        );
+        for invalid in ["", "oops_example", "ops_a b", "ops_a\nops_b", "ops_a\0b"] {
+            assert_eq!(
+                op_token(true, invalid.as_bytes(), b"").unwrap_err(),
+                "1Password did not return a service account token"
+            );
+        }
+        assert_eq!(
+            op_token(false, b"ops_private", b"cancelled\r\nmore").unwrap_err(),
+            "1Password: cancelled"
+        );
+        assert!(!op_token(false, b"ops_private", b"failed: ops_private")
+            .unwrap_err()
+            .contains("ops_private"));
+        assert_eq!(
+            op_token(false, b"", "é".repeat(210).as_bytes()).unwrap_err(),
+            format!("1Password: {}", "é".repeat(200))
+        );
+    }
+
+    #[test]
+    fn op_checks_have_time_for_multiple_batches_of_reads() {
+        assert!(rpc_timeout("secrets.check") > std::time::Duration::from_secs(30));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn op_transfer_closes_stdin_and_preserves_the_conflict_error() {
+        let transfer = |script: &str| {
+            let mut op = Command::new("sh");
+            op.args(["-c", r#"printf "  ops_%s\n" sample"#]);
+            let mut ssh = Command::new("sh");
+            ssh.args(["-c", script]).stdin(Stdio::piped());
+            install_op_token(op, ssh)
+        };
+        transfer(r#"test "$(cat)" = "ops_"sample"#).unwrap();
+        assert_eq!(
+            transfer("exit 17").unwrap_err(),
+            "This machine already has a 1Password token. Choose Replace to swap it."
+        );
+        assert!(transfer("exit 1").is_err());
+    }
+
+    #[test]
     fn a_slow_host_does_not_look_like_a_dead_tunnel() {
         use std::{net::TcpListener, thread, time::Duration};
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1137,6 +1345,10 @@ mod tests {
     #[test]
     fn desktop_forwards_supported_host_operations() {
         for method in [
+            "secrets.list",
+            "secrets.check",
+            "secrets.set",
+            "secrets.remove",
             "sync.get",
             "sync.put",
             "git.branches",
@@ -1150,6 +1362,7 @@ mod tests {
             assert!(supported_remote_method(method), "{method}");
         }
         assert!(!supported_remote_method("git.arbitrary"));
+        assert!(!supported_remote_method("secrets.read"));
     }
     #[test]
     fn endpoints_require_an_encrypted_route_and_no_embedded_secrets() {

@@ -116,6 +116,197 @@ function describeMachines(
   });
 }
 
+function mockSecrets(tokenPresent = false) {
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  const refs = new Map([["API_KEY", "op://Agents/app/key"]]);
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "remote_op_grant") {
+      tokenPresent = true;
+      return { name: "monocode-home-mac-20261218", expiresInDays: 7 };
+    }
+    if (command !== "remote_request") return fallback(command, args);
+    const { method, params } = args as {
+      method: string;
+      params: { name: string; ref: string };
+    };
+    switch (method) {
+      case "environment.describe":
+        return {
+          environmentId: "env",
+          providers: ["codex"],
+          capabilities: ["workspace.run", "git.worktreeCreate", "secrets"],
+          build: bundled,
+        };
+      case "secrets.list":
+        return Array.from(refs, ([name, ref]) => ({ name, ref }));
+      case "secrets.check":
+        return {
+          tokenPresent,
+          results: { API_KEY: "ok", SERVICE_KEY: "not found" },
+        };
+      case "secrets.set":
+        refs.set(params.name, params.ref);
+        return { ok: true };
+      case "secrets.remove":
+        refs.delete(params.name);
+        return { ok: true };
+      default:
+        throw new Error(`Unexpected method ${method}`);
+    }
+  });
+}
+
+async function openSecrets(tokenPresent = false) {
+  machines = [machine];
+  mockSecrets(tokenPresent);
+  await render();
+  expect(requested("secrets.list")).toBe(false);
+  expect(requested("secrets.check")).toBe(false);
+  await act(async () => button("Secrets").click());
+}
+
+it("hides Secrets without the capability or a Next SSH connection", async () => {
+  machines = [machine];
+  describeMachines({ machine: bundled });
+  await render();
+  expect(button("Secrets")).toBeUndefined();
+  act(() => root.unmount());
+  root = createRoot(container);
+  machines = [
+    { ...machine, id: "url", ssh: null },
+    { ...machine, id: "old", ssh: { target: "legacy", remotePort: 3774 } },
+  ];
+  mockSecrets();
+  await render();
+  expect(button("Secrets")).toBeUndefined();
+  expect(requested("secrets.check")).toBe(false);
+});
+
+const nameInput = 'input[placeholder="API_KEY"]';
+const refInput = 'input[placeholder="op://Agents/item/field"]';
+
+it("lists, adds and removes references and checks them after each change", async () => {
+  await openSecrets(true);
+  expect(container.textContent).toContain("1Password: connected");
+  expect(container.textContent).toContain("API_KEY → op://Agents/app/key");
+  expect(container.textContent).toContain("ok");
+  await fill(nameInput, "SERVICE_KEY");
+  await fill(refInput, "op://Agents/service/auth/key");
+  await act(async () => button("Add").click());
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: machine.id,
+    method: "secrets.set",
+    params: { name: "SERVICE_KEY", ref: "op://Agents/service/auth/key" },
+  });
+  expect(container.textContent).toContain(
+    "SERVICE_KEY → op://Agents/service/auth/key",
+  );
+  expect(container.textContent).toContain("not found");
+  await act(async () => button("Remove").click());
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: machine.id,
+    method: "secrets.remove",
+    params: { name: "API_KEY" },
+  });
+  expect(container.textContent).not.toContain("op://Agents/app/key");
+  for (const method of ["secrets.list", "secrets.check"]) {
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(
+          ([, args]) => (args as { method?: string })?.method === method,
+        ),
+    ).toHaveLength(3);
+  }
+  await act(async () => button("Secrets").click());
+  expect(container.textContent).not.toContain("SERVICE_KEY");
+});
+
+it("rejects invalid names and references before contacting the host", async () => {
+  await openSecrets();
+  for (const [name, ref] of [
+    ["bad-name", "op://Agents/app/key"],
+    ["PATH", "op://Agents/app/key"],
+    ["OP_TOKEN", "op://Agents/app/key"],
+    ["A".repeat(65), "op://Agents/app/key"],
+    ["VALID", "op://Other/app/key"],
+    ["VALID", "op://Agents/missing"],
+    ["VALID", "op://Agents/app/two words"],
+  ]) {
+    await fill(nameInput, name);
+    await fill(refInput, ref);
+    vi.mocked(invoke).mockClear();
+    await act(async () => button("Add").click());
+    expect(invoke).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+  }
+});
+
+it("grants seven days by default and only retries a conflict after Replace", async () => {
+  await openSecrets();
+  expect(container.textContent).toContain("1Password: not set up");
+  vi.mocked(invoke).mockRejectedValueOnce(
+    "This machine already has a 1Password token. Choose Replace to swap it.",
+  );
+  await act(async () => button("Give 1Password access").click());
+  const grants = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "remote_op_grant");
+  expect(grants()).toEqual([
+    ["remote_op_grant", { machineId: machine.id, days: 7, replace: false }],
+  ]);
+  await act(async () => button("Replace").click());
+  expect(grants()[1]).toEqual([
+    "remote_op_grant",
+    { machineId: machine.id, days: 7, replace: true },
+  ]);
+  expect(container.textContent).toContain("1Password: connected");
+  expect(button("Replace")).toBeUndefined();
+});
+
+it("uses the selected expiry for a deliberate replacement and respects SSH setup", async () => {
+  await openSecrets(true);
+  const select = container.querySelector("select")!;
+  expect(Array.from(select.options, (option) => option.value)).toEqual([
+    "1",
+    "7",
+    "30",
+  ]);
+  await act(async () => {
+    select.value = "30";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.textContent).toContain("expires after 30 days");
+  await act(async () => button("Replace 1Password access").click());
+  expect(invoke).toHaveBeenCalledWith("remote_op_grant", {
+    machineId: machine.id,
+    days: 30,
+    replace: true,
+  });
+  await act(async () => button("Reconnect").click());
+  expect(button("Replace 1Password access").disabled).toBe(true);
+});
+
+it("holds the SSH slot during a grant and releases it after a failed Touch ID prompt", async () => {
+  await openSecrets();
+  let deny!: (error: Error) => void;
+  vi.mocked(invoke).mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        deny = reject;
+      }),
+  );
+  await act(async () => button("Give 1Password access").click());
+  expect(button("Reconnect").disabled).toBe(true);
+  expect(container.textContent).toContain("Waiting for 1Password");
+  await act(async () => deny(new Error("1Password: cancelled")));
+  expect(button("Reconnect").disabled).toBe(false);
+  expect(button("Give 1Password access").disabled).toBe(false);
+  expect(button("Replace")).toBeUndefined();
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "1Password: cancelled",
+  );
+});
+
 it("compares runtime IDs even for the same version and offers updates to unknown builds", async () => {
   machines = ["current", "behind", "unknown", "unpackaged"].map((id) => ({
     ...machine,

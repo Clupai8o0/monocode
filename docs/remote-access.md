@@ -25,6 +25,12 @@ The forward binds to a temporary port on the laptop's loopback interface. Quitti
 
 **Remove** in Settings asks for confirmation and offers two choices. **Remove from this desktop only** deletes the saved connection and closes its forward. The host keeps running, and this desktop's device credential stays valid on it. **Revoke access and remove** first asks the host to revoke the credential this desktop is using, then removes the connection. It needs the machine to be reachable, and if revocation fails the connection is kept. Neither option stops the host, affects other desktops' credentials, or deletes sessions. Adding the same machine again reconnects its projects, tabs, and history.
 
+## Secrets from 1Password
+
+In **Settings → Connections**, open **Secrets** under a Next SSH machine. Add an environment variable name and a reference such as `op://Agents/app/key`. Enter only the reference. Each machine reads 1Password with its own local token and passes the value only in the agent’s environment.
+
+For a Hetzner server, choose **Give 1Password access** and approve Touch ID on the Mac. The Mac creates a read-only service account for that server’s access to the Agents vault and sends its token directly over SSH. Access expires after 1, 7 or 30 days. Lab machines keep their existing shared token unless you deliberately choose **Replace**.
+
 ## Start a session
 
 1. In the project rail, click **+** next to Projects and choose **Open folder on a machine…**.

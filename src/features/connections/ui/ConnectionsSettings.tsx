@@ -1,12 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_PORT, HOST_DIR_NAME } from "../../../../host/identity";
-import { Internet, Loader, Plus, Trash2 } from "../../../shared/ui/icons";
+import {
+  ChevronRight,
+  Internet,
+  Loader,
+  Plus,
+  Trash2,
+} from "../../../shared/ui/icons";
 import {
   connectMachine,
   disconnectMachine,
   refreshRemoteMachines,
   remoteRequest,
+  secretReferenceError,
   useRemoteMachines,
 } from "../model/connections";
 import {
@@ -17,8 +24,9 @@ import {
   type SshSetup,
 } from "../model/protocol";
 
-const input =
-  "w-full rounded-lg border border-content/15 bg-content/3 px-3 py-2 text-[13px] outline-none focus:border-content/35";
+const field =
+  "rounded-lg border border-content/15 bg-content/3 px-3 py-2 text-[13px] outline-none focus:border-content/35";
+const input = `w-full ${field}`;
 const button =
   "rounded-lg bg-selection px-3 py-2 text-[13px] font-medium hover:bg-selection-hover disabled:opacity-40";
 
@@ -27,6 +35,7 @@ type MachineStatus = {
   label: string;
   online: boolean;
   needsUpdate?: boolean;
+  secrets?: boolean;
   // null means the host answered without a build. undefined means no reply yet.
   build?: HostDescriptor["build"] | null;
   platform?: HostDescriptor["platform"];
@@ -68,6 +77,202 @@ function lastSeenAgo(at: number) {
         ? [Math.floor(minutes / 60), "hour"]
         : [Math.floor(minutes / 1_440), "day"];
   return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+}
+
+type SecretCheck = { tokenPresent: boolean; results: Record<string, string> };
+type SecretRef = { name: string; ref: string };
+
+function MachineSecrets({
+  machineId,
+  busy,
+  grant,
+}: {
+  machineId: string;
+  busy: boolean;
+  grant: (days: number, replace: boolean) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState("");
+  const [days, setDays] = useState(7);
+  const [check, setCheck] = useState<SecretCheck>();
+  const [refs, setRefs] = useState<SecretRef[]>([]);
+  const [name, setName] = useState("");
+  const [ref, setRef] = useState("");
+  const [error, setError] = useState("");
+  const disabled = busy || !!pending;
+  const conflict =
+    error ===
+    "This machine already has a 1Password token. Choose Replace to swap it.";
+
+  // Fetch only on open and after changes. The ten-second machine poll never reads secrets.
+  const refresh = async (change?: () => Promise<void>, message = "Saving…") => {
+    if (disabled) return;
+    setError("");
+    try {
+      if (change) {
+        setPending(message);
+        await change();
+      }
+      setPending("Checking 1Password…");
+      setCheck(undefined);
+      setRefs(await remoteRequest<SecretRef[]>(machineId, "secrets.list"));
+      setCheck(await remoteRequest<SecretCheck>(machineId, "secrets.check"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPending("");
+    }
+  };
+
+  return (
+    <div className="px-4 pb-4 pl-12 text-[12px]">
+      <button
+        type="button"
+        className="flex items-center gap-1 py-1 font-medium text-content/70 hover:text-content disabled:opacity-40"
+        aria-expanded={open}
+        disabled={!open && disabled}
+        onClick={() => {
+          setOpen(!open);
+          if (!open) void refresh();
+        }}
+      >
+        <ChevronRight className={`size-3.5 ${open ? "rotate-90" : ""}`} />
+        Secrets
+      </button>
+      {open && (
+        <div className="mt-2 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto text-content/70" role="status">
+              {pending ||
+                (check
+                  ? check.tokenPresent
+                    ? "1Password: connected"
+                    : "1Password: not set up"
+                  : "1Password: check failed")}
+            </span>
+            <select
+              aria-label="Access duration"
+              className={field}
+              value={days}
+              disabled={disabled}
+              onChange={(event) => setDays(Number(event.target.value))}
+            >
+              <option value="1">1 day</option>
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+            </select>
+            <button
+              type="button"
+              className={button}
+              disabled={disabled || !check}
+              onClick={() =>
+                void refresh(
+                  () => grant(days, conflict || !!check?.tokenPresent),
+                  "Waiting for 1Password…",
+                )
+              }
+            >
+              {conflict
+                ? "Replace"
+                : check?.tokenPresent
+                  ? "Replace 1Password access"
+                  : "Give 1Password access"}
+            </button>
+          </div>
+          <p className="leading-relaxed text-content/60">
+            Creates a 1Password service account that can only read the Agents
+            vault and expires after {days} {days === 1 ? "day" : "days"}. Touch
+            ID will ask.
+          </p>
+          {refs.map(({ name, ref }) => {
+            const result = check?.results[name];
+            return (
+              <div key={name} className="flex items-center gap-3">
+                <div className="min-w-0 flex-1 break-words">
+                  <code>
+                    {name} → {ref}
+                  </code>
+                  {result && (
+                    <span
+                      className={`ml-2 ${result === "ok" ? "text-content/60" : "text-red-400"}`}
+                    >
+                      {result}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Remove ${name}`}
+                  className="shrink-0 py-1 text-content/60 hover:text-content disabled:opacity-40"
+                  disabled={disabled}
+                  onClick={() =>
+                    void refresh(() =>
+                      remoteRequest(machineId, "secrets.remove", { name }),
+                    )
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            );
+          })}
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (disabled) return;
+              const problem = secretReferenceError(name, ref);
+              if (problem) {
+                setError(problem);
+                return;
+              }
+              void refresh(async () => {
+                await remoteRequest(machineId, "secrets.set", { name, ref });
+                setName("");
+                setRef("");
+              });
+            }}
+          >
+            <label className="flex min-w-0 flex-[1_1_8rem] flex-col gap-1.5 text-content/70">
+              Name
+              <input
+                className={input}
+                disabled={disabled}
+                value={name}
+                placeholder="API_KEY"
+                onChange={(event) => setName(event.target.value)}
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex min-w-0 flex-[2_1_14rem] flex-col gap-1.5 text-content/70">
+              1Password reference
+              <input
+                className={input}
+                disabled={disabled}
+                value={ref}
+                placeholder="op://Agents/item/field"
+                onChange={(event) => setRef(event.target.value)}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+              />
+            </label>
+            <button className={button} disabled={disabled}>
+              Add
+            </button>
+          </form>
+          {error && (
+            <p role="alert" className="break-words text-red-400">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ConnectionsSettings() {
@@ -179,6 +384,7 @@ export function ConnectionsSettings() {
                 [machine.id]: {
                   label,
                   online: true,
+                  secrets: host.capabilities?.includes("secrets"),
                   needsUpdate: update,
                   build: host.build ?? null,
                   platform: host.platform,
@@ -236,6 +442,11 @@ export function ConnectionsSettings() {
       engine: next && build !== undefined ? engine : undefined,
       seen: next ? lastSeen[machine.id] : undefined,
       needsUpdate: check?.needsUpdate || behind,
+      secrets:
+        next &&
+        machine.ssh?.remotePort !== 3774 &&
+        check?.online &&
+        check.secrets,
       updateAll: next && behind && check?.online,
     };
   });
@@ -446,7 +657,7 @@ export function ConnectionsSettings() {
       )}
       {machines.length > 0 ? (
         <div className="divide-y divide-stroke overflow-hidden rounded-xl border border-stroke">
-          {rows.map(({ machine, engine, seen, needsUpdate }) => (
+          {rows.map(({ machine, engine, seen, needsUpdate, secrets }) => (
             <div key={machine.id}>
               <div className="flex items-center gap-3 px-4 py-4">
                 <Internet className="size-5 shrink-0 text-content/45" />
@@ -529,6 +740,24 @@ export function ConnectionsSettings() {
                   <Trash2 className="size-4" />
                 </button>
               </div>
+              {secrets && (
+                <MachineSecrets
+                  machineId={machine.id}
+                  busy={busy || revoking}
+                  grant={async (days, replace) => {
+                    setBusy(true);
+                    try {
+                      await invoke("remote_op_grant", {
+                        machineId: machine.id,
+                        days,
+                        replace,
+                      });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
+              )}
               {removing === machine.id && (
                 <div
                   role="group"
