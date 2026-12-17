@@ -502,7 +502,7 @@ export function habitTurnForSubmit(
   options?: { habitTurn?: Session["habitTurn"]; continuation?: boolean; queuedMessageId?: string },
 ): Session["habitTurn"] {
   if (options?.habitTurn) return options.habitTurn;
-  if (options?.continuation) return habitDelegation(session);
+  if (options?.continuation) return session.habitTurn ? habitDelegation(session) : undefined;
   if (options?.queuedMessageId) {
     const row = session.queuedMessages?.find((message) => message.id === options.queuedMessageId);
     return row?.habitTurn ?? (row?.monoSessionCompletion ? habitDelegation(session) : undefined);

@@ -2538,6 +2538,19 @@ describe("slot 6b: sessions a session starts", () => {
     expect(host.start).toHaveBeenCalledOnce();
   });
 
+  it("does not revive a child's relay limits when continuing a typed turn", () => {
+    const child = newSession("codex", "/tmp/project");
+    child.habitDelegation = { runtimeMode: "supervised" };
+    child.habitTurn = { runtimeMode: "auto", clientOnly: true };
+    expect(habitTurnForSubmit(child, { continuation: true })).toEqual({
+      runtimeMode: "supervised", clientOnly: true,
+    });
+
+    child.runtimeMode = "auto";
+    child.habitTurn = habitTurnForSubmit(child);
+    expect(habitTurnForSubmit(child, { continuation: true })).toBeUndefined();
+  });
+
   it("keeps a Mono's generated quota continuation restricted through the outbox", () => {
     const { source } = fixture();
     source.habitTurn = { runtimeMode: "supervised", clientOnly: true };

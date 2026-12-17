@@ -25,6 +25,7 @@ import {
   RUNTIME_LOG_LIMIT,
   STOP_KILL_AFTER_MS,
   TurnNotReadyError,
+  type FollowUpMode,
   type PendingRequest,
   type PersistedRuntime,
   type PortTurnResult,
@@ -580,11 +581,11 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
     );
   }
 
-  function send(message: QueuedMessage, mode = "queue"): void {
+  function send(message: QueuedMessage, mode: FollowUpMode | "sendNow" = "queue"): void {
     const owned = immutable(message);
     if (active) {
       // A restricted message needs its own checked turn, even on Send now.
-      if (mode === "steer" && !active.stopping && !owned.habitTurn) {
+      if (mode !== "queue" && !active.stopping && !owned.habitTurn) {
         const rank = ++order;
         if (
           state.phase === "starting" ||
@@ -598,6 +599,16 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
           );
           if (active?.accepted) flushSteers(active);
         } else steer(active, owned, rank);
+      } else if (mode === "sendNow") {
+        // Keep the selected row first even when settlement sorts missed steers.
+        frontOrder.set(owned.id, 0);
+        change(
+          {
+            queue: [owned, ...state.queue],
+            holds: holding(state.holds, { type: "added", id: owned.id }),
+          },
+          "queued to send next",
+        );
       } else change(enqueue(owned), "message queued");
     } else if (
       steering.size ||
@@ -860,7 +871,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
               : "queue send now",
           );
           if (command.type === "queue.sendNow") {
-            if (active) send(message, "steer");
+            if (active) send(message, "sendNow");
             else begin(message, "queue send now");
           }
         }
