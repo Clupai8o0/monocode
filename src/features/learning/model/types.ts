@@ -32,7 +32,23 @@ export type PackExercise = {
   title: string;
   /** Where the problem lives, e.g. a NeetCode or LeetCode page. */
   url?: string;
+  /**
+   * Folder with the starter files and tests, relative to the pack folder.
+   * With `test` set, the exercise runs on the laptop (phase 2).
+   */
+  dir?: string;
+  /** The file you edit, relative to `dir`. Opened first. */
+  file?: string;
+  /** Shell command run inside the scratch folder, e.g. "node --test". Exit 0 = pass. */
+  test?: string;
+  /** Files relative to `dir` copied fresh from the pack before every run, so editing them never passes a test. */
+  tests?: string[];
+  /** XP for the first pass. Given once per step. Default EXERCISE_XP. */
+  xp?: number;
 };
+
+/** XP for a step's first passed exercise when the pack sets none. */
+export const EXERCISE_XP = 10;
 
 export type PackStep = {
   /** Unique within the pack. Progress is keyed by `<pack slug>/<step id>`. */
@@ -115,12 +131,40 @@ export type LearnEvent =
   | {
       id: string;
       at: number;
+      /** A step marked not done, e.g. its Status changed back in Notion. */
+      type: "step-undone";
+      pack: string;
+      step: string;
+    }
+  | {
+      id: string;
+      at: number;
+      /** A laptop exercise run. A fail sends the step's cards to the phone. */
+      type: "exercise";
+      pack: string;
+      step: string;
+      result: ExerciseResult;
+    }
+  | {
+      id: string;
+      at: number;
       type: "rush";
       /** Pattern Rush round score. */
       score: number;
       correct: number;
       missed: number;
     };
+
+export type ExerciseResult = "passed" | "failed";
+
+/**
+ * Events made from a Notion edit use this id, so two laptops reading the same
+ * edit add one event, not two: `notion:<page id>:<last_edited_time ms>`.
+ */
+export function notionEventId(pageId: string, editedAt: number): string
+{
+  return `notion:${pageId}:${editedAt}`;
+}
 
 /** Days until a card comes back: after a miss 1, then 3, then 7, then done. */
 export const REVIEW_DAYS = [1, 3, 7] as const;
@@ -138,8 +182,12 @@ export type CardState = {
 };
 
 export type DerivedProgress = {
-  /** Keys `<pack>/<step>`. */
+  /** Keys `<pack>/<step>`. The last step-done or step-undone event per step wins. */
   stepsDone: Set<string>;
+  /** Keys `<pack>/<step>` with at least one passed exercise. Exercise XP is given once per key. */
+  exercisesPassed?: Set<string>;
+  /** Keys `<pack>/<step>` -> result of the latest exercise run. */
+  exerciseLast?: Map<string, ExerciseResult>;
   /** Keys `<pack>/<card>`. */
   cards: Map<string, CardState>;
   /** Distinct cards first answered today, counted against the daily limit. */
@@ -196,6 +244,10 @@ export type LearnSettings = {
   newPerDay: number;
   /** Slug of the pack shown first and used for "Today". "" = the first pack. */
   currentPack: string;
+  /** Paired machine id that holds progress for the phone. "" = off. */
+  hub: string;
+  /** Notion Progress database id (32 hex, dashes optional). "" = Notion off. */
+  notionDatabase: string;
 };
 
 export const LEARN_SETTINGS_DEFAULT: LearnSettings = {
@@ -208,12 +260,94 @@ export const LEARN_SETTINGS_DEFAULT: LearnSettings = {
   hemisphere: "auto",
   newPerDay: 10,
   currentPack: "",
+  hub: "",
+  notionDatabase: "",
 };
 
 // The companion.
 
 export type Hat = "santa" | "shades" | "leaf" | "beanie" | "flower" | "pumpkin";
 export type BuddyMood = "idle" | "happy" | "think" | "sad";
+
+// Phase 2: sync. See docs/plans/2026-12-17-learn-phase-2.md.
+
+/** Names of the two documents kept on the hub through `sync.get` / `sync.put`. */
+export const HUB_LOG_DOC = "learn-log";
+export const HUB_DECK_DOC = "learn-deck";
+
+/** Body of the `learn-log` hub document. Merged by event id, never replaced. */
+export type HubLog = {
+  schema: 1;
+  events: LearnEvent[];
+};
+
+/** What the phone needs of a pack: no notes, videos, tutor text or exercise files. */
+export type DeckStep = {
+  id: string;
+  title: string;
+  cards: PackCard[];
+  /** Only the title, so the phone can say which laptop problem came back. */
+  exercise?: { title: string };
+};
+
+export type DeckPack = {
+  slug: string;
+  title: string;
+  units: { id: string; title: string; steps: DeckStep[] }[];
+};
+
+/** Body of the `learn-deck` hub document. Written only by laptops. */
+export type HubDeck = {
+  schema: 1;
+  /** ms since epoch. */
+  updatedAt: number;
+  /** The laptop's LearnSettings.newPerDay, so the phone introduces as many new cards. */
+  newPerDay: number;
+  packs: DeckPack[];
+};
+
+export type HubSyncStatus = {
+  /** Paired machine id of the hub. "" = phone sync off. */
+  machineId: string;
+  /** ms since epoch of the last good sync, 0 = never. */
+  lastSynced: number;
+  /** Plain-words error from the last try, cleared on success. */
+  error?: string;
+  /** Local events not on the hub yet. */
+  unsent: number;
+};
+
+/** A row of the Notion Progress database, as cached by the app. */
+export type NotionStepRow = {
+  pageId: string;
+  /** `<pack slug>/<step id>`, the Key property. */
+  key: string;
+  title: string;
+  /** Local date "YYYY-MM-DD" of the Week property's start, if set. */
+  week?: string;
+  status: "To do" | "Doing" | "Done";
+  exercise?: "Passed" | "Failed";
+  /** ms since epoch, Notion's last_edited_time. */
+  editedAt: number;
+};
+
+export type NotionCache = {
+  /** The Progress database id the rows came from. */
+  databaseId: string;
+  rows: NotionStepRow[];
+  /** ms since epoch of the last good read, 0 = never. */
+  readAt: number;
+  /** Plain-words error from the last try, cleared on success. */
+  error?: string;
+};
+
+/** Outcome of one exercise test run (mirrors the Rust VerifyOutcome). */
+export type ExerciseRun = {
+  exitCode: number | null;
+  output: string;
+  timedOut: boolean;
+  ms: number;
+};
 
 /** Asks the app to open a tutor chat. Handled in App.tsx. */
 export type LearnChatRequest = {

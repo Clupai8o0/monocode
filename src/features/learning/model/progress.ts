@@ -157,3 +157,22 @@ export function useProgress(packs: readonly LoadedPack[]): DerivedProgress {
   }, []);
   return useMemo(() => deriveProgress(events, packs, Date.now()), [events, packs, minute]);
 }
+
+// Phase 2 contract (stubs). See docs/plans/2026-12-17-learn-phase-2.md.
+
+/** No-op when the step is not done now (by the last step-done / step-undone event). */
+export function recordStepUndone(pack: string, step: string): void
+{
+  throw new Error(`not built: recordStepUndone ${pack} ${step}`);
+}
+
+export function recordExercise(pack: string, step: string, result: "passed" | "failed"): void
+{
+  throw new Error(`not built: recordExercise ${pack} ${step} ${result}`);
+}
+
+/** Merge events from the hub or Notion into the stored log (mergeEvents). Writes only when something is new. */
+export function addEvents(events: readonly LearnEvent[]): number
+{
+  throw new Error(`not built: addEvents ${events.length}`);
+}
