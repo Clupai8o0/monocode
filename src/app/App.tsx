@@ -6136,6 +6136,7 @@ function Workspace({
       removingSessionIds.current.add(sessionId);
       let deleteWorktreePath: string | undefined;
       let discardWorktree = false;
+      let offerWorktreeCleanup = mode === "delete" && !skipDeleteConfirm;
       // Slot 3: never lose a chat's unmerged branch work silently.
       if (!skipDeleteConfirm && origin === "ui" && open && canMergeBack(open)) {
         const status = await worktreeMergeStatus(
@@ -6187,6 +6188,9 @@ function Workspace({
               return false;
             }
           }
+          if (choice === "keep" || choice === "discard") {
+            offerWorktreeCleanup = false;
+          }
           if (choice === "discard") {
             // The worktree and its uncommitted files go; the branch is kept.
             deleteWorktreePath = open.worktreeCwd;
@@ -6194,7 +6198,7 @@ function Workspace({
           }
         }
       }
-      if (mode === "delete" && !skipDeleteConfirm) {
+      if (offerWorktreeCleanup) {
         deleteConfirmationPending.current = true;
         let unusedWorktree: string | undefined;
         if (seed?.worktreeCwd) {
@@ -6592,9 +6596,34 @@ function Workspace({
     [onRemoveHistorySession],
   );
 
+  const confirmDeleteConversations = useCallback(async (target: string) => {
+    if (deleteConfirmationPending.current) return false;
+    deleteConfirmationPending.current = true;
+    try {
+      return await ask(`Delete ${target}? This can’t be undone.`, {
+        title: "MonoCode",
+        kind: "warning",
+      });
+    } finally {
+      deleteConfirmationPending.current = false;
+    }
+  }, []);
+
   const onDeleteHistorySession = useCallback(
-    (sessionId: string) => onRemoveHistorySession(sessionId, "delete"),
-    [onRemoveHistorySession],
+    async (sessionId: string) => {
+      const session =
+        sessionsRef.current.find((entry) => entry.id === sessionId) ??
+        history.find((entry) => entry.id === sessionId);
+      const title =
+        session?.title &&
+        !canReplaceSessionTitle(session.title, session.harness, "")
+          ? sessionDisplayTitle(session.title, session.harness).trim()
+          : "";
+      const target = title ? `"${title}"` : "this conversation";
+      if (!(await confirmDeleteConversations(target))) return false;
+      return onRemoveHistorySession(sessionId, "delete");
+    },
+    [confirmDeleteConversations, history, onRemoveHistorySession],
   );
 
   /** Deletes the Mono's conversation, then the Mono. Its files stay on disk. */
@@ -6634,17 +6663,13 @@ function Workspace({
   const onDeleteHistorySessions = useCallback(
     async (sessionIds: readonly string[]) => {
       if (sessionIds.length === 0) return;
-      if (
-        !window.confirm(
-          `Delete ${sessionIds.length} selected conversations? This can’t be undone.`,
-        )
-      )
-        return;
+      const target = `${sessionIds.length} selected conversations`;
+      if (!(await confirmDeleteConversations(target))) return;
       for (const sessionId of sessionIds) {
         if (!(await onRemoveHistorySession(sessionId, "delete", true))) break;
       }
     },
-    [onRemoveHistorySession],
+    [confirmDeleteConversations, onRemoveHistorySession],
   );
 
   const sessionIdsInTitleTab = useCallback((tabId: string): string[] => {
