@@ -661,6 +661,25 @@ describe("SessionRuntime", () => {
     h.runtime.dispatch({ type: "queue.editing" });
     expect(h.turns[1].request.id).toBe("b");
   });
+  it.each([false, true])("Send now runs the habit next (held: %s)", async (held) => {
+    const h = setup();
+    h.send("a");
+    h.turns[0].sink.accepted();
+    const habitTurn = { runtimeMode: "supervised", clientOnly: true } as const;
+    h.runtime.dispatch({ type: "send", message: { ...message("b"), habitTurn } });
+    h.send("later", "queue");
+    if (held) h.runtime.dispatch({ type: "queue.hold", owner: "continue", key: "c" });
+    h.runtime.dispatch({ type: "queue.sendNow", id: "b" });
+    expect(h.steers).toHaveLength(0);
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    if (held) {
+      expect(h.turns).toHaveLength(1);
+      h.runtime.dispatch({ type: "queue.release", owner: "continue", key: "c" });
+    }
+    expect(h.turns[1].request).toMatchObject({ id: "b", habitTurn });
+    expect(h.ids()).toEqual(["later"]);
+  });
   it.each(["running", "starting", "idle", "stopping"] as const)(
     "sendNow routes a queued message while %s",
     async (phase) => {
@@ -668,7 +687,10 @@ describe("SessionRuntime", () => {
       h.send("a");
       h.send("b", "queue");
       if (phase === "running") h.turns[0].sink.accepted();
-      if (phase === "stopping") h.runtime.dispatch({ type: "stop" });
+      if (phase === "stopping") {
+        h.runtime.dispatch({ type: "stop" });
+        h.send("later", "queue");
+      }
       if (phase === "idle") {
         h.runtime.dispatch({ type: "queue.pause" });
         h.turns[0].resolve({ status: "completed" });
@@ -679,7 +701,7 @@ describe("SessionRuntime", () => {
       if (phase === "starting")
         expect(h.runtime.snapshot().pendingSteers[0].id).toBe("b");
       if (phase === "idle") expect(h.turns[1].request.id).toBe("b");
-      if (phase === "stopping") expect(h.ids()).toEqual(["b"]);
+      if (phase === "stopping") expect(h.ids()).toEqual(["b", "later"]);
     },
   );
 

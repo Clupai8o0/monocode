@@ -25,6 +25,7 @@ import {
   resolveModel,
 } from "../../sessions/model/models";
 import {
+  habitDelegation,
   HARNESSES,
   RUNTIME_MODE_HINT,
   RUNTIME_MODE_LABEL,
@@ -78,6 +79,7 @@ import {
   checkHabitsNow,
   habitRunningSince,
   habitSchedule,
+  isHabitRun,
   newHabit,
   nextHabitRunAt,
   type Habit,
@@ -434,19 +436,6 @@ function agentPrompt(value: unknown): string {
   return prompt;
 }
 
-function habitDelegation(source: Session, habitRun: boolean): Session["habitDelegation"] {
-  const inherited = source.habitDelegation ?? (habitRun ? { runtimeMode: source.runtimeMode } : undefined);
-  const turn = source.habitTurn;
-  if (!turn) return inherited;
-  if (!inherited) return turn;
-  return {
-    runtimeMode: RUNTIME_MODES.indexOf(turn.runtimeMode) < RUNTIME_MODES.indexOf(inherited.runtimeMode)
-      ? turn.runtimeMode
-      : inherited.runtimeMode,
-    clientOnly: turn.clientOnly || inherited.clientOnly,
-  };
-}
-
 /** The recipient can change while the app opens the chat or syncs its project. */
 export function habitTargetDenial(
   limits: NonNullable<Session["habitDelegation"]>,
@@ -472,6 +461,12 @@ export function requireDelegationMode(
   const denial = habitTargetDenial(limits, target);
   if (denial) throw new Error(denial);
   return limits;
+}
+
+/** A fresh handoff starts a new child at the source's current permission level. */
+export function habitHandoffPatch(source: Session, harness: HarnessId): Pick<Session, "habitDelegation"> {
+  const limits = requireDelegationMode(source, { harness, runtimeMode: source.runtimeMode }, isHabitRun(source.id));
+  return limits ? { habitDelegation: limits } : {};
 }
 
 function completionRecipient(

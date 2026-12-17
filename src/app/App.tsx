@@ -48,6 +48,7 @@ import {
 import {
   handleAgentApp,
   canAccessAgentAppProject,
+  habitHandoffPatch,
   habitTargetDenial,
   requireDelegationMode,
   type AppSessionListing,
@@ -662,6 +663,7 @@ import {
   HARNESS_TITLE,
   canReplaceSessionTitle,
   formatSessionTitle,
+  habitTurnForSubmit,
   newDefaultSession,
   newSession,
   retargetSessionToProject,
@@ -1106,6 +1108,7 @@ type SubmitOptions = ComposerTurnOptions & {
   orchestrationRetry?: OrchestrationProposal;
   appRequestId?: string;
   habitTurn?: Session["habitTurn"];
+  continuation?: boolean;
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
@@ -7864,8 +7867,10 @@ function Workspace({
         ? withPlanBuildTarget(draftCleared, options.buildTarget)
         : draftCleared;
       // Check the actual launch or relay again on the retry after project sync.
-      const delegation = options?.habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
+      const habitTurn = habitTurnForSubmit(current, options);
+      const delegation = habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
       if (delegation && habitTargetDenial(delegation, current)) return false;
+      if (habitTurn && busyBefore) return false;
       const editedResend = options?.resendEdited
         ? createEditedResendAttempt(current, options.onResendRejected)
         : undefined;
@@ -7936,7 +7941,7 @@ function Workspace({
         runtimeSyncSendId.current = id;
         const receipt = runtime.dispatch({
           type: "send",
-          message: { id, text, attachments, noteCard, handoffCard, intent },
+          message: { id, text, attachments, noteCard, handoffCard, intent, habitTurn },
           // Queue by default (slot 1 spec); a saved Follow-ups choice wins.
           // Plans and orchestration always wait for their own turn.
           mode:
@@ -8094,8 +8099,8 @@ function Workspace({
         !options?.queuedMessageId &&
         (current.busy || current.queuedMessages?.length)
       ) {
-        // The Mono queue cannot retain a delegated turn's limits.
-        if (options?.habitTurn) return false;
+        // Never put a new relay behind a Mono's existing outbox.
+        if (habitTurn) return false;
         const next = sessionsRef.current.map((session) =>
           session.id === sessionId
             ? enqueueMonoMessage(
@@ -8353,7 +8358,7 @@ function Workspace({
               sessionId,
               text,
               attachments,
-              { ...options, projectLocationReady: true },
+              { ...options, habitTurn, projectLocationReady: true },
             );
             if (!accepted) {
               editedResend?.reject();
@@ -8507,7 +8512,7 @@ function Workspace({
             const titled = isFirstTurn ? titleSeed : selected.title;
             let next: Session = {
               ...selected,
-              habitTurn: options?.habitTurn,
+              habitTurn,
               providerAccountId,
               ...(autoPick
                 ? { accountPick: { chip: autoPick.chip, reason: autoPick.reason } }
@@ -9910,7 +9915,7 @@ function Workspace({
         reason: undefined,
       },
     }));
-    submitSessionRef.current(leadId, nudgeText(lines));
+    submitSessionRef.current(leadId, nudgeText(lines), [], { continuation: true });
   };
   const decideMonoBlock = (
     monoId: string,
@@ -11031,6 +11036,7 @@ function Workspace({
         ),
       );
       onSubmit(sessionId, CONTINUE_PROMPT, [], {
+        continuation: true,
         followUpBehavior: "steer",
       });
     },
@@ -11076,6 +11082,7 @@ function Workspace({
       onUsageLimitDismiss(sessionId);
       try {
         if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
+          continuation: true,
           intent: freshHandoffIntent(session),
         })) return true;
       } catch { /* The submission path reports its desktop error. */ }
@@ -11305,6 +11312,7 @@ function Workspace({
           !handoffStillValid(initial, current, offer)
         ) return;
         const harness = elsewhere ?? current.harness;
+        const habitPatch = habitHandoffPatch(current, harness);
         const pick = elsewhere
           ? supportsAccountProfiles(elsewhere)
             ? elsewherePick(elsewhere, current.cwd)
@@ -11372,6 +11380,7 @@ function Workspace({
                 !automationsViewOpenRef.current),
             sessionPatch: {
               title,
+              ...habitPatch,
               ...(current.worktreeCwd ? {} : { workspaceMode: "current" }),
               ...(providerAccountId ? { providerAccountId } : {}),
               ...(pick
@@ -12424,7 +12433,7 @@ function Workspace({
         ) {
           continue;
         }
-        onSubmit(id, CONTINUE_PROMPT);
+        onSubmit(id, CONTINUE_PROMPT, [], { continuation: true });
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -12622,7 +12631,7 @@ function Workspace({
         console.info(`[effort] ${sessionId}: remote session, not sending on`);
         return;
       }
-      onSubmit(sessionId, text, [], intent ? { intent } : undefined);
+      onSubmit(sessionId, text, [], { intent, continuation: true });
     },
   );
 
@@ -13080,6 +13089,7 @@ function Workspace({
           request.attachments,
           {
             ...original,
+            habitTurn: request.habitTurn ?? original.habitTurn,
             onResendRejected,
             followUpBehavior: undefined,
             queuedMessageId: undefined,
