@@ -43,10 +43,15 @@ export function useChooseCoursesFolder()
   return { choose, error };
 }
 
-export function ignoreStudyShortcut(event: KeyboardEvent)
+export function ignoreStudyShortcut(event: KeyboardEvent, compact = false)
 {
+  const target = event.target instanceof Element ? event.target : document.activeElement;
+  // After a grade the answer button disappears, leaving focus on the body.
+  if (compact && target && target !== document.body && !target.closest(".play-dock")) {
+    return true;
+  }
   return event.defaultPrevented || event.repeat || event.isComposing ||
     event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||
-    (event.target instanceof HTMLElement &&
-      !!event.target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]'));
+    (event.key === " " && !!target?.closest("button")) ||
+    !!target?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="menu"]');
 }
