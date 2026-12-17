@@ -46,6 +46,7 @@ import type { HostProvider } from "./providers";
 import { HostStore, summary } from "./store";
 import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
+import { NodeMirror } from "./node-mirror";
 import { accountEnv } from "./accounts";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
 import { runReviewText } from "./orchestration-review";
@@ -314,6 +315,7 @@ function listKey(value: HostSession): string {
 
 export class HostEngine {
   readonly control: EngineControl;
+  readonly mirror: NodeMirror;
   private switchingProjects = new Set<string>();
   private running = new Map<
     string,
@@ -341,6 +343,10 @@ export class HostEngine {
     readonly boot: HostBoot = { bootId: randomUUID(), startedAt: Date.now() },
     controlOptions: EngineControlOptions = {},
   ) {
+    this.mirror = new NodeMirror(store.db.location() ? store.directory : undefined, () => {
+      this.listRevision++;
+      this.watches.notify();
+    }, parseCommand);
     // Provider dispatch is not transactional with SQLite. Never replay a send
     // automatically after a crash; its external effects may already exist.
     const sessions = store.sessions();
@@ -496,7 +502,7 @@ export class HostEngine {
       bootId: this.boot.bootId,
       listRevision: this.listRevision,
       changed: Object.entries(params.known).flatMap(([id, known]) => {
-        const revision = this.revisions.get(id) ?? -1;
+        const revision = this.revisions.get(id) ?? this.mirror.revisionOf(id) ?? -1;
         return revision === known ? [] : [{ id, revision }];
       }),
       timedOut: false,
@@ -1344,6 +1350,7 @@ export class HostEngine {
     this.control.stopping = true;
     this.control.orchestrator.suspend();
     this.watches.close();
+    this.mirror.close();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     await Promise.all(

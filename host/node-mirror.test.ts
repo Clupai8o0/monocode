@@ -1,0 +1,387 @@
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, rmdirSync } from "node:fs";
+import { hostname, tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import { setImmediate } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostEngine } from "./engine";
+import { createHostServer } from "./server";
+import { HostStore } from "./store";
+
+const nodeId = "mac-1";
+const project = { id: "p", name: "App", cwd: "/Users/sam/app" };
+const summary = {
+  id: "chat:1", projectId: "p", title: "Fix", harness: "claude",
+  revision: 900, updatedAt: 1234, status: "running", runId: "run", needsInput: true,
+};
+const content = {
+  projectId: "p", revision: 901, updatedAt: 1234, status: "running", runId: "run",
+  session: {
+    id: summary.id, title: summary.title, harness: "claude", cwd: project.cwd,
+    model: "opus", modelSettings: {}, runtimeMode: "supervised",
+    blocks: [{ id: "ask", role: "tool", text: "Allow edit?" }],
+  },
+};
+const entry = { summary, contentKey: "v1", content };
+const publish = { nodeId, name: "Mac", projects: [project], sessions: [entry] };
+const projectId = "node:mac-1:p";
+const sessionId = "node:mac-1:chat:1";
+const approve = {
+  type: "approve", commandId: "approve-1", sessionId, runId: "run", requestId: 42, decision: "allow",
+};
+const ack = { nodeId, commandId: approve.commandId, receipt: { accepted: true } };
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.useRealTimers();
+});
+
+function setup() {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-mirror-"));
+  const store = new HostStore(join(directory, "host.db"));
+  const local = store.addProject(directory, "Host project", "cli");
+  const device = store.issueDevice("Paired");
+  let engine = new HostEngine(store, {});
+  let server = createHostServer(engine, []);
+  cleanups.push(async () => {
+    await engine.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const restart = async () => {
+    await engine.close();
+    engine = new HostEngine(store, {});
+    server = createHostServer(engine, []);
+  };
+  // Use the authenticated HTTP handler, including disconnects, without a port.
+  function request(method: string, params: unknown = {}, token = device.token) {
+    const input = Object.assign(Readable.from([Buffer.from(JSON.stringify({
+      version: 1, environmentId: store.environmentId, method, params,
+    }))]), { method: "POST", url: "/rpc", headers: { authorization: `Bearer ${token}` } });
+    const connection = new EventEmitter();
+    const result = new Promise<any>((resolve, reject) => {
+      const response = Object.assign(connection, {
+        destroyed: false,
+        setHeader() {},
+        writeHead() { return response; },
+        end(body: string) {
+          const reply = JSON.parse(body);
+          if (reply.error) reject(new Error(reply.error));
+          else resolve(reply.result);
+        },
+      });
+      server.emit("request", input, response);
+    });
+    return { result, connection };
+  }
+  const rpc = (method: string, params?: unknown, token?: string) => request(method, params, token).result;
+  return { rpc, request, restart, local, store, engine };
+}
+
+describe("phone hub mirror", () => {
+  it("wakes list and session watches, prefixes both IDs and uses hub revisions for snapshots", async () => {
+    const { rpc, local, store, engine } = setup();
+    const first = await rpc("sessions.watch", { known: {} });
+    const listing = rpc("sessions.watch", { known: {}, listRevision: first.listRevision });
+    await setImmediate();
+    expect(engine.pendingWatchCount).toBe(1);
+    expect(await rpc("node.publish", publish)).toEqual({ need: [] });
+    const listed = await listing;
+    expect(listed.listRevision).toBeGreaterThan(first.listRevision);
+    expect(await rpc("projects.list")).toEqual([
+      { ...local, machine: { id: store.environmentId, name: hostname(), online: true, lastSeenAt: expect.any(Number) } },
+      { ...project, id: projectId, machine: { id: nodeId, name: "Mac", online: true, lastSeenAt: expect.any(Number) } },
+    ]);
+    const rows = await rpc("sessions.list", { projectId });
+    const revision = rows[0].revision;
+    expect(revision).not.toBe(summary.revision);
+    expect(rows).toMatchObject([{ ...summary, id: sessionId, projectId, revision }]);
+    expect(await rpc("sessions.sync", { sessionId })).toEqual({
+      kind: "snapshot", value: { ...content, projectId, revision, session: { ...content.session, id: sessionId } },
+    });
+    expect(await rpc("sessions.sync", { sessionId, revision })).toEqual({ kind: "unchanged", revision });
+    const watching = rpc("sessions.watch", { known: { [sessionId]: revision }, listRevision: listed.listRevision });
+    await setImmediate();
+    await rpc("node.publish", publish);
+    expect(engine.pendingWatchCount).toBe(1);
+    const next = { ...entry, contentKey: "v2", summary: { ...summary, needsInput: false } };
+    const start = performance.now();
+    await rpc("node.publish", { ...publish, sessions: [next] });
+    const changed = await watching;
+    expect(performance.now() - start).toBeLessThan(1000);
+    const updated = await rpc("sessions.sync", { sessionId, revision });
+    expect(updated.kind).toBe("snapshot");
+    expect(updated.value.revision).toBeGreaterThan(revision);
+    expect(changed.listRevision).toBeGreaterThan(listed.listRevision);
+    expect(changed.changed).toEqual([{ id: sessionId, revision: updated.value.revision }]);
+    await rpc("node.publish", { ...publish, projects: [], sessions: [] });
+    expect(await rpc("sessions.watch", { known: { [sessionId]: revision }, listRevision: changed.listRevision }))
+      .toMatchObject({ changed: [{ id: sessionId, revision: -1 }] });
+    expect(await rpc("projects.list")).toHaveLength(1);
+    await expect(rpc("sessions.sync", { sessionId })).rejects.toThrow("Session not found on this machine");
+    await rpc("node.publish", publish);
+    expect((await rpc("sessions.sync", { sessionId })).value.revision).toBeGreaterThan(updated.value.revision);
+  });
+
+  it("asks repeatedly for missing content and only reuses content with the same key", async () => {
+    const { rpc } = setup();
+    const without = (contentKey: string) => rpc("node.publish", { ...publish, sessions: [{ summary, contentKey }] });
+    expect(await without("v1")).toEqual({ need: [summary.id] });
+    expect(await without("v1")).toEqual({ need: [summary.id] });
+    const [missing] = await rpc("sessions.list", { projectId });
+    await rpc("node.publish", publish);
+    expect(await without("v1")).toEqual({ need: [] });
+    const synced = await rpc("sessions.sync", { sessionId, revision: missing.revision });
+    expect(synced.value.session.blocks).toEqual(content.session.blocks);
+    expect(await without("v2")).toEqual({ need: [summary.id] });
+    const interim = await rpc("sessions.sync", { sessionId, revision: synced.value.revision });
+    expect(interim).toMatchObject({ kind: "snapshot", value: { session: { id: sessionId, blocks: [] } } });
+    expect(await without("v2")).toEqual({ need: [summary.id] });
+    await rpc("node.publish", { ...publish, sessions: [{ ...entry, contentKey: "v2" }] });
+    expect(await without("v2")).toEqual({ need: [] });
+    const filled = await rpc("sessions.sync", { sessionId, revision: interim.value.revision });
+    expect(filled.value.session.blocks).toEqual(content.session.blocks);
+  });
+
+  it("accepts 200 rows and 60 blocks, and watches prefixed IDs longer than 128 characters", async () => {
+    const { rpc } = setup();
+    const id = "s".repeat(128);
+    const blocks = Array.from({ length: 60 }, (_, index) => ({ id: String(index), role: "user", text: "hi" }));
+    const sessions = Array.from({ length: 199 }, (_, index) => ({
+      summary: { ...summary, id: `chat-${index}` }, contentKey: "v1",
+    }));
+    const last = {
+      ...entry, summary: { ...summary, id },
+      content: { ...content, session: { ...content.session, id, blocks } },
+    };
+    expect(await rpc("node.publish", { ...publish, sessions: [...sessions, last] }))
+      .toEqual({ need: sessions.map((entry) => entry.summary.id) });
+    const longId = `node:${nodeId}:${id}`;
+    const { value } = await rpc("sessions.sync", { sessionId: longId });
+    expect(value.session.blocks).toHaveLength(60);
+    expect((await rpc("sessions.watch", { known: { [longId]: 0 } })).changed)
+      .toEqual([{ id: longId, revision: value.revision }]);
+  });
+
+  it("keeps equal local IDs separate across nodes, including waiting command polls", async () => {
+    const { rpc } = setup();
+    await rpc("node.publish", publish);
+    const other = { ...publish, nodeId: "other", name: "Studio" };
+    await rpc("node.publish", other);
+    const otherId = "node:other:chat:1";
+    const first = rpc("node.commands", { nodeId });
+    const second = rpc("node.commands", { nodeId: "other" });
+    await setImmediate();
+    const one = rpc("commands.dispatch", approve);
+    const two = rpc("commands.dispatch", { ...approve, commandId: "two", sessionId: otherId });
+    expect(await first).toEqual({ commands: [{ ...approve, sessionId: summary.id }] });
+    expect(await second).toEqual({ commands: [{ ...approve, sessionId: summary.id, commandId: "two" }] });
+    await rpc("node.ack", { ...ack, nodeId: "other", commandId: "two" });
+    await rpc("node.ack", ack);
+    expect((await one).sessionId).toBe(sessionId);
+    expect((await two).sessionId).toBe(otherId);
+    await rpc("node.publish", { ...other, sessions: [] });
+    expect(await rpc("sessions.list", { projectId: "node:other:p" })).toEqual([]);
+    expect(await rpc("sessions.list", { projectId })).toMatchObject([{ id: sessionId }]);
+  });
+
+  it("persists the last good set across restart and requires a fresh publish to go online", async () => {
+    const { rpc, restart } = setup();
+    await rpc("node.publish", publish);
+    const before = await rpc("sessions.sync", { sessionId });
+    await restart();
+    expect((await rpc("projects.list"))[1].machine.online).toBe(false);
+    expect(await rpc("sessions.sync", { sessionId })).toEqual(before);
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/Mac is offline since \d\d:\d\d/);
+    await rpc("node.commands", { nodeId, timeoutMs: 0 });
+    expect((await rpc("projects.list"))[1].machine.online).toBe(false);
+    const sessions = [{ summary, contentKey: entry.contentKey }];
+    expect(await rpc("node.publish", { ...publish, sessions })).toEqual({ need: [] });
+    expect((await rpc("projects.list"))[1].machine.online).toBe(true);
+  });
+
+  it("validates the whole publish before replacing rows, including client paths, identity and size", async () => {
+    const { rpc } = setup();
+    await expect(rpc("node.publish", publish, "invalid")).rejects.toThrow(/credential/);
+    await rpc("node.publish", publish);
+    const cwd = "/Users/sam/Documents/Projects/demo/../Upwork/private";
+    for (const invalid of [
+      { projects: [{ ...project, cwd }] },
+      { sessions: [{ ...entry, summary: { ...summary, cwd } }] },
+      { sessions: [{ ...entry, content: { ...content, session: { ...content.session, cwd } } }] },
+    ]) {
+      await expect(rpc("node.publish", { ...publish, ...invalid })).rejects.toThrow(/client/i);
+    }
+    for (const invalid of [
+      { nodeId: "bad:id" }, { projects: [] }, { sessions: [entry, entry] },
+      { sessions: [{ ...entry, summary: { ...summary, id: "other" } }] },
+      { sessions: Array.from({ length: 201 }, (_, index) => ({
+        summary: { ...summary, id: `id-${index}` }, contentKey: "v1",
+      })) },
+      { sessions: [{ ...entry, content: { ...content, session: { ...content.session, blocks: Array(61).fill({}) } } }] },
+    ]) {
+      await expect(rpc("node.publish", { ...publish, ...invalid })).rejects.toThrow();
+    }
+    await expect(rpc("node.publish", { ...publish, padding: "é".repeat(4 * 1024 * 1024) })).rejects.toThrow(/large|8 MB/);
+    expect(await rpc("sessions.list", { projectId })).toMatchObject([{ id: sessionId }]);
+  });
+
+  it("routes a command once to the right waiting node and replays the receipt, including after a restart", async () => {
+    const { rpc, restart } = setup();
+    await rpc("node.publish", publish);
+    const waiting = rpc("node.commands", { nodeId });
+    await setImmediate();
+    const first = rpc("commands.dispatch", approve);
+    const retry = rpc("commands.dispatch", approve);
+    expect(await waiting).toEqual({ commands: [{ ...approve, sessionId: summary.id }] });
+    expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
+    await expect(rpc("node.ack", { ...ack, nodeId: "other" })).rejects.toThrow();
+    expect(await rpc("node.ack", ack)).toEqual({ ok: true });
+    const receipt = await first;
+    expect(receipt).toMatchObject({ sessionId, commandId: approve.commandId, revision: expect.any(Number) });
+    expect(await retry).toEqual(receipt);
+    expect(await rpc("commands.dispatch", approve)).toEqual(receipt);
+    await expect(rpc("commands.dispatch", { ...approve, decision: "deny" })).rejects.toThrow(/command ID/i);
+    await restart();
+    expect(await rpc("commands.dispatch", approve)).toEqual(receipt);
+  });
+
+  it.each([
+    { type: "send", text: "go" }, { type: "cancel", runId: "run" },
+    { type: "answer", runId: "run", requestId: 42, reply: { kind: "skipped" } },
+  ])("queues $type and passes the node's refusal back to the phone", async (fields) => {
+    const { rpc } = setup();
+    await rpc("node.publish", publish);
+    const command = { ...fields, sessionId, commandId: "cmd" };
+    const refused = expect(rpc("commands.dispatch", command)).rejects.toThrow("Read only");
+    await setImmediate();
+    expect(await rpc("node.commands", { nodeId: "other", timeoutMs: 0 })).toEqual({ commands: [] });
+    expect(await rpc("node.commands", { nodeId })).toEqual({ commands: [{ ...command, sessionId: summary.id }] });
+    await rpc("node.ack", { nodeId, commandId: "cmd", receipt: { accepted: false, error: "Read only" } });
+    await refused;
+    await expect(rpc("commands.dispatch", command)).rejects.toThrow("Read only");
+  });
+
+  it("refuses unsupported commands, including create on a mirrored project", async () => {
+    const { rpc } = setup();
+    await rpc("node.publish", publish);
+    for (const command of [{ type: "compact", sessionId }, { type: "create", projectId }]) {
+      await expect(rpc("commands.dispatch", { ...command, commandId: "other" })).rejects.toThrow("Open it on the Mac");
+    }
+    expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
+  });
+
+  it("withdraws queued commands when a session vanishes or its turn changes", async () => {
+    const { rpc } = setup();
+    await rpc("node.publish", publish);
+    const cancel = { type: "cancel", sessionId, commandId: "stop", runId: "run" };
+    const stale = expect(rpc("commands.dispatch", cancel)).rejects.toThrow(/replaced turn/);
+    await setImmediate();
+    const next = { summary: { ...summary, runId: "next" }, contentKey: "next" };
+    await rpc("node.publish", { ...publish, sessions: [next] });
+    expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
+    await stale;
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/replaced turn/);
+    const send = { type: "send", sessionId, commandId: "send", text: "go" };
+    const removed = expect(rpc("commands.dispatch", send)).rejects.toThrow(/Session not found/);
+    await setImmediate();
+    await rpc("node.publish", { ...publish, sessions: [] });
+    expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
+    await removed;
+  });
+
+  it("keeps commands for a valid poll when an earlier poll's token is revoked", async () => {
+    const { store, rpc } = setup();
+    await rpc("node.publish", publish);
+    const device = store.issueDevice("Temporary");
+    const revoked = rpc("node.commands", { nodeId }, device.token);
+    await setImmediate();
+    store.revokeToken(device.token);
+    const pending = rpc("commands.dispatch", approve);
+    await setImmediate();
+    expect(await revoked).toEqual({ commands: [] });
+    expect((await rpc("node.commands", { nodeId, timeoutMs: 0 })).commands).toHaveLength(1);
+    await rpc("node.ack", ack);
+    await pending;
+  });
+
+  it("only accepts an ack after delivery and keeps it retryable if writing fails", async () => {
+    const { rpc, store, restart } = setup();
+    await rpc("node.publish", publish);
+    const pending = rpc("commands.dispatch", approve);
+    await setImmediate();
+    await expect(rpc("node.ack", ack)).rejects.toThrow(/delivered/);
+    expect((await rpc("node.commands", { nodeId, timeoutMs: 0 })).commands).toHaveLength(1);
+    const file = join(store.directory, "node-mirror.json");
+    renameSync(file, file + ".backup");
+    mkdirSync(file);
+    await expect(rpc("node.ack", ack)).rejects.toThrow();
+    expect(await Promise.race([pending, Promise.resolve("waiting")])).toBe("waiting");
+    rmdirSync(file);
+    renameSync(file + ".backup", file);
+    expect(await rpc("node.ack", ack)).toEqual({ ok: true });
+    const receipt = await pending;
+    await restart();
+    expect(await rpc("commands.dispatch", approve)).toEqual(receipt);
+  });
+
+  it("expires an unanswered command after 15 s without sending it again on retry", async () => {
+    vi.useFakeTimers();
+    const { rpc } = setup();
+    await rpc("node.publish", publish);
+    const message = "The Mac didn't answer yet; it may still run it";
+    const result = rpc("commands.dispatch", approve);
+    const refused = expect(result).rejects.toThrow(message);
+    await setImmediate();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(await Promise.race([result, Promise.resolve("waiting")])).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(1);
+    await refused;
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow(message);
+    expect(await rpc("node.commands", { nodeId, timeoutMs: 0 })).toEqual({ commands: [] });
+    await vi.advanceTimersByTimeAsync(600_001);
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow(/offline/);
+  });
+
+  it("limits command polls to 25 s, refreshes last seen and wakes watches on expiry", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 17, 9, 4, 40));
+    const { rpc } = setup();
+    await rpc("node.publish", { ...publish, name: "Studio" });
+    await vi.advanceTimersByTimeAsync(22_000);
+    const poll = rpc("node.commands", { nodeId, timeoutMs: 90_000 });
+    await setImmediate();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await poll).toEqual({ commands: [] });
+    expect((await rpc("projects.list"))[1].machine.online).toBe(true);
+    const { listRevision } = await rpc("sessions.watch", { known: {} });
+    const offline = rpc("sessions.watch", { known: {}, listRevision });
+    await setImmediate();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect((await offline).listRevision).toBeGreaterThan(listRevision);
+    expect((await rpc("projects.list"))[1].machine.online).toBe(false);
+    await expect(rpc("commands.dispatch", approve)).rejects.toThrow("Studio is offline since 09:05");
+    await rpc("node.commands", { nodeId, timeoutMs: 0 });
+    expect((await rpc("projects.list"))[1].machine.online).toBe(true);
+  });
+
+  it("drops disconnected command waiters and ends outstanding polls on shutdown", async () => {
+    const { rpc, request, engine } = setup();
+    await rpc("node.publish", publish);
+    const abandoned = request("node.commands", { nodeId });
+    await setImmediate();
+    abandoned.connection.emit("close");
+    await expect(abandoned.result).rejects.toThrow(/aborted/);
+    const pending = rpc("commands.dispatch", approve);
+    await setImmediate();
+    expect((await rpc("node.commands", { nodeId, timeoutMs: 0 })).commands).toHaveLength(1);
+    await rpc("node.ack", ack);
+    await pending;
+    const stopped = expect(rpc("node.commands", { nodeId })).rejects.toThrow("Host is stopping");
+    await setImmediate();
+    await engine.close();
+    await stopped;
+  });
+});

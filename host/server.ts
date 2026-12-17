@@ -90,6 +90,7 @@ const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
 // A 1 MiB text file can expand to 6 MiB when JSON escapes control characters.
 // Existing files.write sends both the original and replacement contents.
 const MAX_BODY = 16 * 1024 * 1024;
+const MAX_PUBLISH_BODY = 8 * 1024 * 1024;
 const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel[]>> = {
   codex: discoverCodexModels,
   claude: discoverClaudeModels,
@@ -117,7 +118,11 @@ async function body(
   const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid request");
-  return value as Record<string, unknown>;
+  const input = value as Record<string, unknown>;
+  if (input.method === "node.publish" && size > MAX_PUBLISH_BODY) {
+    throw new Error("Node publish is too large (8 MB maximum)");
+  }
+  return input;
 }
 
 /** Identifies each installed provider CLI. An update changes its real path or
@@ -423,9 +428,23 @@ export function createHostServer(
             }
             break;
           }
-          case "projects.list":
-            result = engine.store.projects();
+          // Pairings store a name and token hash, with no trusted device role.
+          case "node.publish":
+            result = engine.mirror.publish(params);
             break;
+          case "node.ack":
+            result = engine.mirror.ack(params);
+            break;
+          case "projects.list": {
+            const machine = {
+              id: engine.store.environmentId, name: hostname(), online: true, lastSeenAt: Date.now(),
+            };
+            result = [
+              ...engine.store.projects().map((project) => ({ ...project, machine })),
+              ...engine.mirror.projects(),
+            ];
+            break;
+          }
           case "projects.browse":
             result = await browseHostDirectories(params.path);
             break;
@@ -462,6 +481,10 @@ export function createHostServer(
             break;
           case "sessions.list": {
             const projectId = String(params.projectId ?? "");
+            if (projectId.startsWith("node:")) {
+              result = engine.mirror.summaries(projectId);
+              break;
+            }
             const project = engine.store.project(projectId);
             const summaries = engine.store.summaries(projectId);
             const paths = [...new Set(summaries.map((session) => session.cwd ?? project.cwd))];
@@ -528,17 +551,16 @@ export function createHostServer(
           }
           case "sessions.sync": {
             const sessionId = String(params.sessionId ?? "");
+            const revision = Number.isSafeInteger(params.revision) ? Number(params.revision) : undefined;
             result = transfers.respond(
               sessionId,
-              engine.store.sync(
-                sessionId,
-                Number.isSafeInteger(params.revision)
-                  ? Number(params.revision)
-                  : undefined,
-              ),
+              sessionId.startsWith("node:")
+                ? engine.mirror.sync(sessionId, revision)
+                : engine.store.sync(sessionId, revision),
             );
             break;
           }
+          case "node.commands":
           case "sessions.watch": {
             const controller = new AbortController();
             const disconnected = () => controller.abort();
@@ -549,7 +571,9 @@ export function createHostServer(
               if (response.destroyed) {
                 controller.abort();
               }
-              result = await engine.watch(params as SessionWatchParams, controller.signal);
+              result = input.method === "node.commands"
+                ? await engine.mirror.commands(params, controller.signal, () => engine.store.authenticated(token))
+                : await engine.watch(params as SessionWatchParams, controller.signal);
             } finally {
               response.off("close", disconnected);
             }
@@ -577,6 +601,11 @@ export function createHostServer(
             break;
           }
           case "commands.dispatch":
+            if ((typeof params.sessionId === "string" && params.sessionId.startsWith("node:")) ||
+              (params.type === "create" && typeof params.projectId === "string" && params.projectId.startsWith("node:"))) {
+              result = await engine.mirror.dispatch(params);
+              break;
+            }
             // A new chat may only use a harness this host found at startup;
             // others would start and fail at once (seen in the s7 smoke run).
             if (

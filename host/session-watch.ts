@@ -10,7 +10,9 @@ function validate(params: SessionWatchParams): number {
     throw new Error("Invalid known session revisions");
   }
   const entries = Object.entries(params.known);
-  if (entries.length > 500 || entries.some(([id, revision]) => id.length > 128 || !Number.isSafeInteger(revision))) {
+  // A mirrored id contains both a node id and the original session id.
+  if (entries.length > 500 || entries.some(([id, revision]) =>
+    id.length > (id.startsWith("node:") ? 128 + 128 + 6 : 128) || !Number.isSafeInteger(revision))) {
     throw new Error("Invalid known session revisions");
   }
   if (params.listRevision !== undefined && !Number.isSafeInteger(params.listRevision)) {
