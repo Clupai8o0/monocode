@@ -578,6 +578,71 @@ fn supported_remote_method(method: &str) -> bool {
     )
 }
 
+/// Connections saved before Next had its own folder and port point at the old engine's port.
+fn predates_own_identity(target: &SshTarget) -> bool {
+    target.remote_port != remote_ssh::DEFAULT_PORT
+}
+
+fn reported_port(output: &str, what: &str) -> Result<u16, String> {
+    let info: Value = serde_json::from_str(output.lines().last().unwrap_or(""))
+        .map_err(|_| format!("{what} returned an invalid response"))?;
+    info.get("port")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|p| *p > 0)
+        .ok_or_else(|| "Host did not report a valid port".to_string())
+}
+
+fn paired_credentials(output: &str) -> Result<(String, String), String> {
+    let pair: Value = serde_json::from_str(output.lines().last().unwrap_or(""))
+        .map_err(|_| "Host pairing returned an invalid response")?;
+    let token = pair
+        .get("token")
+        .and_then(Value::as_str)
+        .filter(|s| {
+            s.len() == 43
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .ok_or("Host returned an invalid device credential")?
+        .to_string();
+    let environment_id = pair
+        .get("environmentId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or("Host identity is missing")?
+        .to_string();
+    Ok((environment_id, token))
+}
+
+/// Installs (or starts) the Next engine on the machine, then pairs this desktop with it.
+/// Returns the host's environment id and this desktop's new credential.
+fn install_and_pair(
+    app: &AppHandle,
+    target: &mut SshTarget,
+    platform: remote_ssh::HostPlatform,
+    job: &Arc<Job>,
+    askpass: &crate::ssh_askpass::Askpass,
+) -> Result<(String, String), String> {
+    let output = remote_ssh::run_script(
+        target,
+        platform,
+        remote_ssh::bootstrap_script(platform, app.path().resource_dir().ok().as_deref())?,
+        job,
+        askpass,
+    )?;
+    target.remote_port = reported_port(&output, "Host setup")?;
+    job.message("Pairing this desktop with the host…");
+    let pair = remote_ssh::run_script(
+        target,
+        platform,
+        remote_ssh::pairing_script(platform, &remote_ssh::device_name()),
+        job,
+        askpass,
+    )?;
+    paired_credentials(&pair)
+}
+
 fn start_ssh_job(
     app: AppHandle,
     target: SshTarget,
@@ -606,7 +671,19 @@ fn start_ssh_job(
             let askpass = job.askpass()?;
             let mut target = target;
             let mut machine = if let Some(mut existing) = existing {
-                if upgrade {
+                if upgrade && predates_own_identity(&target) {
+                    // Saved before Next had its own folder and port: the host on the old port
+                    // belongs to the old engine, and this credential is from its database.
+                    // Install Next beside it and pair again instead of upgrading in place.
+                    let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
+                    job.message("Installing the new MonoCode engine beside the old one…");
+                    target.remote_port = remote_ssh::DEFAULT_PORT;
+                    let (environment_id, token) =
+                        install_and_pair(&app, &mut target, platform, &job, &askpass)?;
+                    existing.environment_id = environment_id;
+                    existing.token = token;
+                    existing.ssh = Some(target.clone());
+                } else if upgrade {
                     let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
                     job.message("Updating MonoCode Host on the machine…");
                     let output = remote_ssh::run_script(
@@ -620,14 +697,7 @@ fn start_ssh_job(
                         &job,
                         &askpass,
                     )?;
-                    let info: Value = serde_json::from_str(output.lines().last().unwrap_or(""))
-                        .map_err(|_| "Host update returned an invalid response")?;
-                    target.remote_port = info
-                        .get("port")
-                        .and_then(Value::as_u64)
-                        .and_then(|v| u16::try_from(v).ok())
-                        .filter(|p| *p > 0)
-                        .ok_or("Host did not report a valid port")?;
+                    target.remote_port = reported_port(&output, "Host update")?;
                     existing.ssh = Some(target.clone());
                 } else {
                     job.message("Reconnecting to the machine…");
@@ -636,50 +706,8 @@ fn start_ssh_job(
             } else {
                 let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
                 job.message("Installing or starting MonoCode Host…");
-                let output = remote_ssh::run_script(
-                    &target,
-                    platform,
-                    remote_ssh::bootstrap_script(
-                        platform,
-                        app.path().resource_dir().ok().as_deref(),
-                    )?,
-                    &job,
-                    &askpass,
-                )?;
-                let info: Value = serde_json::from_str(output.lines().last().unwrap_or(""))
-                    .map_err(|_| "Host setup returned an invalid response")?;
-                target.remote_port = info
-                    .get("port")
-                    .and_then(Value::as_u64)
-                    .and_then(|v| u16::try_from(v).ok())
-                    .filter(|p| *p > 0)
-                    .ok_or("Host did not report a valid port")?;
-                job.message("Pairing this desktop with the host…");
-                let pair = remote_ssh::run_script(
-                    &target,
-                    platform,
-                    remote_ssh::pairing_script(platform, &remote_ssh::device_name()),
-                    &job,
-                    &askpass,
-                )?;
-                let pair: Value = serde_json::from_str(pair.lines().last().unwrap_or(""))
-                    .map_err(|_| "Host pairing returned an invalid response")?;
-                let token = pair
-                    .get("token")
-                    .and_then(Value::as_str)
-                    .filter(|s| {
-                        s.len() == 43
-                            && s.bytes()
-                                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                    })
-                    .ok_or("Host returned an invalid device credential")?
-                    .to_string();
-                let environment_id = pair
-                    .get("environmentId")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or("Host identity is missing")?
-                    .to_string();
+                let (environment_id, token) =
+                    install_and_pair(&app, &mut target, platform, &job, &askpass)?;
                 StoredMachine {
                     id: uuid::Uuid::new_v4().to_string(),
                     name,
@@ -841,6 +869,55 @@ pub fn remote_ssh_cancel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_ssh_machines_on_the_old_engine_port_are_paired_again() {
+        let target = |remote_port| super::SshTarget {
+            target: "pi".into(),
+            port: None,
+            remote_port,
+        };
+        assert!(super::predates_own_identity(&target(3774)));
+        assert!(!super::predates_own_identity(&target(
+            crate::remote_ssh::DEFAULT_PORT
+        )));
+    }
+
+    #[test]
+    fn host_setup_output_must_end_with_a_usable_port() {
+        assert_eq!(
+            super::reported_port("log line\n{\"port\":3775,\"pid\":9}", "Host setup"),
+            Ok(3775)
+        );
+        assert_eq!(
+            super::reported_port("{\"port\":0}", "Host setup"),
+            Err("Host did not report a valid port".into())
+        );
+        assert_eq!(
+            super::reported_port("not json", "Host update"),
+            Err("Host update returned an invalid response".into())
+        );
+    }
+
+    #[test]
+    fn pairing_output_must_carry_a_well_formed_credential_and_identity() {
+        let token = "a".repeat(43);
+        let ok = format!("{{\"token\":\"{token}\",\"environmentId\":\"env-1\"}}");
+        assert_eq!(
+            super::paired_credentials(&ok),
+            Ok(("env-1".to_string(), token.clone()))
+        );
+        let short = "{\"token\":\"abc\",\"environmentId\":\"env-1\"}";
+        assert_eq!(
+            super::paired_credentials(short),
+            Err("Host returned an invalid device credential".into())
+        );
+        let no_id = format!("{{\"token\":\"{token}\",\"environmentId\":\"\"}}");
+        assert_eq!(
+            super::paired_credentials(&no_id),
+            Err("Host identity is missing".into())
+        );
+    }
+
     #[test]
     fn local_engine_rejects_an_unrelated_listener_before_authorization() {
         let endpoint = "http://127.0.0.1:3210";
