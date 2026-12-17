@@ -100,8 +100,11 @@ it("keeps provider, account and session settings ahead of conflicting secrets", 
   addAccount(directory, { id: "work", provider: "codex", home: directory });
   const backend = new HostChildBackend({}, directory, () => ({ SESSION_KEY: "session" }), "provider",
     async () => ({
-      CODEX_HOME: "ignored", OPENAI_API_KEY: "ignored", OPENROUTER_API_KEY: "ignored",
-      SESSION_KEY: "ignored", DEPLOY_KEY: "resolved",
+      env: {
+        CODEX_HOME: "ignored", OPENAI_API_KEY: "ignored", OPENROUTER_API_KEY: "ignored",
+        SESSION_KEY: "ignored", DEPLOY_KEY: "resolved",
+      },
+      errors: {},
     }));
   const lines: string[] = [];
   await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));

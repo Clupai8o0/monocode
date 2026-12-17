@@ -9,10 +9,22 @@ const entry = { name: "DEPLOY_KEY", ref: "op://Agents/deploy/key" };
 const missing = { name: "OTHER", ref: "op://Agents/missing/key" };
 
 it("masks echoed secrets without breaking numeric JSON protocol fields", () => {
-  const redact = secretRedactor(["1234"]);
-  expect(JSON.parse(redact('{"id":1234,"message":"token 1234"}'))).toEqual({
-    id: 1234, message: "token [redacted]",
+  const redact = secretRedactor(["12345678"]);
+  expect(JSON.parse(redact('{"id":12345678,"message":"token 12345678"}'))).toEqual({
+    id: 12345678, message: "token [redacted]",
   });
+});
+
+it("finds JSON-escaped values and leaves short ones and protocol words alone", () => {
+  const redact = secretRedactor(["secret-abc", "ok", "text"]);
+  expect(JSON.parse(redact('{"type":"text_delta","status":"ok","value":"secret-\\u0061bc"}'))).toEqual({
+    type: "text_delta", status: "ok", value: "[redacted]",
+  });
+  expect(JSON.parse(secretRedactor(["assistant"])('{"type":"assistant","text":"assistant"}'))).toEqual({
+    type: "assistant", text: "[redacted]",
+  });
+  const plain = '{"type":"text","status":"ok"}';
+  expect(redact(plain)).toBe(plain);
 });
 
 describe.skipIf(process.platform === "win32")("machine secrets", () => {
@@ -128,7 +140,7 @@ describe.skipIf(process.platform === "win32")("machine secrets", () => {
   });
 
   it("never starts a cancelled child when its lookup finishes", async () => {
-    const lookup = Promise.withResolvers<Record<string, string>>();
+    const lookup = Promise.withResolvers<{ env: Record<string, string>; errors: Record<string, string> }>();
     const resolve = vi.fn(() => lookup.promise);
     const backend = new HostChildBackend({}, directory, undefined, undefined, resolve);
     try {
@@ -137,7 +149,7 @@ describe.skipIf(process.platform === "win32")("machine secrets", () => {
       });
       await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
       await backend.invoke("harness_kill", { sessionId: "pending" });
-      lookup.resolve({ DEPLOY_KEY: "resolved-value" });
+      lookup.resolve({ env: { DEPLOY_KEY: "resolved-value" }, errors: {} });
       await expect(start).rejects.toThrow(/cancelled/);
     } finally {
       await backend.close();
@@ -148,7 +160,7 @@ describe.skipIf(process.platform === "win32")("machine secrets", () => {
     const file = join(directory, "opencode.cjs");
     writeFileSync(file, "process.stdin.resume();");
     const backend = new HostChildBackend({}, directory, undefined, undefined,
-      async () => ({ DEPLOY_KEY: "private-key" }));
+      async () => ({ env: { DEPLOY_KEY: "private-key" }, errors: {} }));
     const events: string[] = [];
     await backend.listen<{ data: string }>("harness-sse", ({ payload }) => events.push(payload.data));
     const url = "http://127.0.0.1:47600";
@@ -179,7 +191,9 @@ describe.skipIf(process.platform === "win32")("machine secrets", () => {
       process.stderr.write("bad credential: " + process.env.DEPLOY_KEY.trimEnd());
     `);
     const backend = new HostChildBackend({}, directory, undefined, undefined,
-      async () => (await secrets.resolve([entry, missing])).env);
+      () => secrets.resolve([entry, missing]));
+    // The engine's own copy of a configured name must not reach the agent when the lookup fails.
+    vi.stubEnv("OTHER", "inherited-value");
     const lines: string[] = [];
     const diagnostics: string[] = [];
     await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
@@ -195,6 +209,7 @@ describe.skipIf(process.platform === "win32")("machine secrets", () => {
       expect(secrets.lastErrors).toEqual({ OTHER: "not found" });
       expect(process.env.DEPLOY_KEY).toBeUndefined();
     } finally {
+      vi.unstubAllEnvs();
       await backend.close();
     }
   });
