@@ -3,6 +3,7 @@
 #   ./dev.sh host     start the host on 127.0.0.1:3790 (data in /tmp/phone-host), pair a device, open a project
 #   ./dev.sh install  build the debug app, install it, adb reverse the port, pair through the deep link
 #   ./dev.sh stop     stop the host started by `host`
+#   ./dev.sh vivobook install the app on the USB phone and pair it with the Vivobook's Next engine (Tailscale)
 set -eu
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
@@ -49,11 +50,23 @@ install)
         -d "'monocode://pair?url=http://127.0.0.1:$PORT&token=$T&name=dev'" com.clupai.monocode > /dev/null
     echo "installed and paired with 127.0.0.1:$PORT"
     ;;
+vivobook)
+    # The engine listens on 127.0.0.1:3775; Tailscale Serve fronts it, tailnet only.
+    URL=${VIVOBOOK_URL:-https://clupai-vivobook.tail4b2925.ts.net:8775}
+    ./gradlew -q :app:assembleDebug
+    adb install -r app/build/outputs/apk/debug/app-debug.apk
+    adb shell cmd package compile -m speed -f com.clupai.monocode > /dev/null
+    T=$(ssh vivobook '~/.monocode-next-host/bin/monocode-host pair --name phone --json' \
+        | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).token))')
+    adb shell am start -a android.intent.action.VIEW \
+        -d "'monocode://pair?url=$URL&token=$T&name=vivobook'" com.clupai.monocode > /dev/null
+    echo "installed and paired with $URL"
+    ;;
 stop)
     [ -f "$D/pid" ] && kill "$(cat "$D/pid")" 2>/dev/null && rm -f "$D/pid" && echo stopped || echo "not running"
     ;;
 *)
-    sed -n '2,6p' "$0"
+    sed -n '2,7p' "$0"
     exit 1
     ;;
 esac
