@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  connectionInfo,
   launchAgent,
   startDetached,
   systemdBooted,
@@ -17,14 +18,57 @@ import {
   uninstallService,
 } from "./service";
 
+it("checks the running build as well as the CLI during an upgrade", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-health-"));
+  const current = { entry: "/runtime/new/host.mjs", version: "1.0.0" };
+  const fetch = vi.fn().mockResolvedValue({ ok: true });
+  vi.stubGlobal("fetch", fetch);
+  try {
+    const write = (build: Partial<typeof current>) =>
+      writeFileSync(
+        join(directory, "running.json"),
+        JSON.stringify({
+          port: 3775,
+          pid: 123,
+          secret: "x".repeat(43),
+          ...build,
+        }),
+      );
+    for (const build of [
+      {},
+      { ...current, version: "0.9.0" },
+      { ...current, entry: "/runtime/old/host.mjs" },
+    ]) {
+      write(build);
+      await expect(connectionInfo(directory, current)).rejects.toThrow(
+        "different build",
+      );
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    await expect(connectionInfo(directory)).resolves.toEqual({
+      port: 3775,
+      pid: 123,
+    });
+    write(current);
+    await expect(connectionInfo(directory, current)).resolves.toEqual({
+      port: 3775,
+      pid: 123,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("keeps paths and environment content from injecting service configuration", () => {
   const options = {
     directory: "/Users/a & b/%folder",
-    port: 3774,
+    port: 3775,
     executable: '/runtime/a"b/node',
     entry: "/runtime/$name/host.mjs",
   };
   const plist = launchAgent(options, "/bin:<test>&other");
+  expect(plist).toContain("<string>com.monocode.next.host</string>");
   expect(plist).toContain("a&quot;b/node");
   expect(plist).toContain("/bin:&lt;test&gt;&amp;other");
   expect(plist).not.toContain("<test>");
@@ -42,10 +86,11 @@ it.skipIf(process.platform === "win32").each(["darwin", "linux"] as const)(
     try {
       const service =
         platform === "darwin"
-          ? join(home, "Library/LaunchAgents/com.monocode.host.plist")
-          : join(home, ".config/systemd/user/monocode-host.service");
-      const data = join(home, ".monocode-host/host.db");
-      for (const file of [service, data]) {
+          ? join(home, "Library/LaunchAgents/com.monocode.next.host.plist")
+          : join(home, ".config/systemd/user/monocode-next-host.service");
+      const legacy = service.replace(".next.", ".").replace("-next-", "-");
+      const data = join(home, ".monocode-next-host/host.db");
+      for (const file of [service, legacy, data]) {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, "existing");
       }
@@ -62,16 +107,21 @@ it.skipIf(process.platform === "win32").each(["darwin", "linux"] as const)(
         },
       });
       expect(existsSync(service)).toBe(false);
+      expect(readFileSync(legacy, "utf8")).toBe("existing");
       expect(readFileSync(data, "utf8")).toBe("existing");
       if (platform === "darwin")
-        expect(calls[0].slice(0, 2)).toEqual(["launchctl", "bootout"]);
+        expect(calls[0]).toEqual([
+          "launchctl",
+          "bootout",
+          `gui/${process.getuid!()}/com.monocode.next.host`,
+        ]);
       else {
         expect(calls).toContainEqual([
           "systemctl",
           "--user",
           "disable",
           "--now",
-          "monocode-host.service",
+          "monocode-next-host.service",
         ]);
         expect(notes.join("\n")).toContain("loginctl disable-linger");
       }
@@ -189,7 +239,7 @@ it("unregisters only this user's Windows task", async () => {
     platform: "win32",
     powershell: async (script) => scripts.push(script),
   });
-  expect(scripts[0]).toContain('"MonoCode Host-$sid"');
+  expect(scripts[0]).toContain('"MonoCode Host Next-$sid"');
   expect(scripts[0]).toContain("Unregister-ScheduledTask");
   expect(scripts[0]).not.toMatch(/Remove-Item|\.monocode-host/);
 });

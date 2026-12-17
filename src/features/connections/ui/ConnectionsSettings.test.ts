@@ -20,7 +20,7 @@ const machine: RemoteMachine = {
   name: "Home Mac",
   environmentId: "env",
   endpoint: "ssh://me@home",
-  ssh: { target: "me@home", remotePort: 3774 },
+  ssh: { target: "me@home", remotePort: 3775, engine: "next" },
 };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -184,6 +184,41 @@ it("offers an explicit host update for an SSH machine missing workspace methods"
   });
 });
 
+// The native layer refuses requests to such a machine (MOVE_TO_NEXT_ENGINE in remote_ssh.rs).
+it("offers to move a machine saved before Next had its own engine", async () => {
+  machines = [{ ...machine, ssh: { target: "me@home", remotePort: 3774 } }];
+  await render();
+  expect(container.textContent).toContain(
+    "Added by an older MonoCode · move it to the new engine to use it",
+  );
+  expect(container.textContent).toContain("The old engine keeps running");
+  expect(button("Reconnect")).toBeUndefined();
+  expect(button("Update Host")).toBeUndefined();
+  await act(async () => button("Move to new engine").click());
+  expect(invoke).toHaveBeenCalledWith("remote_ssh_reconnect", {
+    machineId: machine.id,
+    upgrade: true,
+  });
+});
+
+it("removes an old-engine connection without revoking or showing Next's uninstall steps", async () => {
+  machines = [{ ...machine, ssh: { target: "me@home", remotePort: 3774 } }];
+  await render();
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>('[aria-label="Remove Home Mac"]')!
+      .click(),
+  );
+  expect(container.textContent).toContain("points at the old engine");
+  expect(container.textContent).not.toContain("service uninstall");
+  expect(button("Revoke access and remove")).toBeUndefined();
+  await act(async () => button("Remove from this desktop only").click());
+  expect(invoke).not.toHaveBeenCalledWith(
+    "remote_request",
+    expect.objectContaining({ method: "devices.revokeSelf" }),
+  );
+});
+
 it("advertises every supported provider when checking a host", async () => {
   machines = [machine];
   await render();
@@ -212,7 +247,10 @@ it("explains removal and removes the saved connection without stopping or revoki
     "leaves this desktop’s credential valid",
   );
   expect(container.textContent).toContain(
-    "~/.monocode-host/bin/monocode-host service uninstall",
+    "~/.monocode-next-host/bin/monocode-host service uninstall",
+  );
+  expect(container.textContent).toContain(
+    "%USERPROFILE%\\.monocode-next-host\\bin\\monocode-host.cmd service uninstall",
   );
   await act(async () => button("Remove from this desktop only").click());
   expect(invoke).toHaveBeenCalledWith("remote_disconnect", {

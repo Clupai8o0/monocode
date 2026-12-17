@@ -20,6 +20,7 @@ import {
   psQuote,
 } from "./windows";
 import { version } from "../package.json";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 
 const exec = promisify(execFile);
 const windows = process.platform === "win32";
@@ -45,8 +46,9 @@ beforeAll(async () => {
     `import { appendFileSync } from 'node:fs';
 const action = process.argv[2];
 if (action === '--version') console.log(${JSON.stringify(version)});
+else if (action === '--help') console.log(process.env.MONOCODE_TEST_LEGACY ? 'legacy' : 'default ~/${HOST_DIR_NAME}');
 else if (action === 'service') appendFileSync(process.env.MONOCODE_TEST_EVENTS, 'service ' + process.argv[3] + '\\n');
-else if (action === 'connection-info') console.log(JSON.stringify({ port: 3774, pid: 123 }));
+else if (action === 'connection-info') console.log(JSON.stringify({ port: ${DEFAULT_PORT}, pid: 123 }));
 else process.exit(1);
 `,
   );
@@ -93,9 +95,11 @@ function Expand-Archive([string] $LiteralPath, [string] $DestinationPath) {
 `;
   const script = readFileSync("src-tauri/src/remote_bootstrap.ps1", "utf8")
     .replace(
-      "$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.monocode-host'",
+      "$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '@@HOST_DIR_NAME@@'",
       `$base = ${psQuote(base)}`,
     )
+    .replaceAll("@@HOST_DIR_NAME@@", HOST_DIR_NAME)
+    .replace("@@DEFAULT_PORT@@", String(DEFAULT_PORT))
     .replace("@@VERSION@@", psQuote(version))
     .replace("@@RELEASE@@", "'https://example.invalid'")
     .replace("@@ACL@@", readFileSync("host/windows-acl.ps1", "utf8"))
@@ -111,10 +115,11 @@ function Expand-Archive([string] $LiteralPath, [string] $DestinationPath) {
     base,
     downloads,
     events,
-    run: (forceUpgrade = false) =>
+    run: (forceUpgrade = false, legacy = false) =>
       run(launch, {
         PROCESSOR_ARCHITECTURE: "AMD64",
         MONOCODE_TEST_EVENTS: events,
+        MONOCODE_TEST_LEGACY: legacy ? "1" : "",
         MONOCODE_HOST_FORCE_UPGRADE: forceUpgrade ? "1" : "0",
       }),
   };
@@ -125,12 +130,12 @@ it.skipIf(!shell)(
   async () => {
     const fixture = await install(false);
     const result = await fixture.run();
-    expect(JSON.parse(result.stdout)).toEqual({ port: 3774, pid: 123 });
+    expect(JSON.parse(result.stdout)).toEqual({ port: 3775, pid: 123 });
     expect(existsSync(join(fixture.base, "bin", "monocode-host.cmd"))).toBe(
       true,
     );
     const pointer = readFileSync(join(fixture.base, "runtime-path"), "utf8");
-    expect(JSON.parse((await fixture.run()).stdout).port).toBe(3774);
+    expect(JSON.parse((await fixture.run()).stdout).port).toBe(3775);
     expect(readFileSync(join(fixture.base, "runtime-path"), "utf8")).toBe(
       pointer,
     );
@@ -166,6 +171,19 @@ it.skipIf(!shell)(
     expect(
       readFileSync(fixture.downloads, "utf8").trim().split(/\r?\n/),
     ).toHaveLength(4);
+  },
+  90_000,
+);
+
+it.skipIf(!shell)(
+  "rejects a Windows package with the wrong service identity before publishing it",
+  async () => {
+    const fixture = await install(false);
+    await expect(fixture.run(false, true)).rejects.toThrow(
+      "not a MonoCode Next host",
+    );
+    expect(existsSync(join(fixture.base, "runtime-path"))).toBe(false);
+    expect(existsSync(fixture.events)).toBe(false);
   },
   90_000,
 );

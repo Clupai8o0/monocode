@@ -149,24 +149,85 @@ function findTable(lines: string[]): Table | null {
 const ID_CELL =
   /^(?:(?:phase|step|stage|milestone)\s+)?((?:[A-Za-z]{1,2})?\d+(?:\.\d+)*[a-z]?)[.:)]?(?:\s+[-–—·:]?\s*(.*))?$/i;
 
+const CHECK_SEPARATOR = /;\s+|,\s+(?:and\s+)?(?=\D)/g;
+// In a cell that ticks its checks, a comma starts a new check only before a
+// mark, and a mark after a space ("within 2 s ✓ next") always starts one.
+// "[ ]" counts as a mark too: it starts an unticked check.
+const MARKED_SEPARATOR =
+  /;\s+(?:and\s+)?|;(?=✓|✔|✅|\[[x ]\])|,\s+and\s+|,\s*(?:and\s+)?(?=✓|✔|✅|\[[x ]\])|\s+(?:and\s+)?(?=✓|✔|✅|\[[x ]\])/gi;
+const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[[x ]\])/gi;
+const UNMET = /^\[ \]\s*/;
+const CLOSER: Record<string, string> = { "(": ")", "[": "]" };
+
+/** Spans between matched (...) or [...] pairs; a stray bracket protects nothing. */
+function bracketSpans(body: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  const open: number[] = [];
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (CLOSER[char]) {
+      open.push(i);
+    } else if (char === ")" || char === "]") {
+      let at = open.length - 1;
+      while (at >= 0 && CLOSER[body[open[at]]] !== char) {
+        at -= 1;
+      }
+      if (at >= 0) {
+        spans.push([open[at], i]);
+        open.length = at;
+      }
+    }
+  }
+  return spans;
+}
+
+/** Splits at check separators, but never inside a matched (...) or [...]. */
+function splitOutsideBrackets(body: string): string[] {
+  // depth[i] counts the bracket pairs around position i, in one pass.
+  const depth = new Array<number>(body.length + 1).fill(0);
+  for (const [from, to] of bracketSpans(body)) {
+    depth[from + 1] += 1;
+    depth[to] -= 1;
+  }
+  for (let i = 1; i < depth.length; i += 1) {
+    depth[i] += depth[i - 1];
+  }
+  const inside = (at: number) => depth[at] > 0;
+  // A mark inside brackets, "a tick (✓)", does not make the cell a ticked one.
+  const marked = [...body.matchAll(MARK)].some((match) => !inside(match.index ?? 0));
+  const separator = marked ? MARKED_SEPARATOR : CHECK_SEPARATOR;
+  const parts: string[] = [];
+  let start = 0;
+  for (const match of body.matchAll(separator)) {
+    const at = match.index ?? 0;
+    if (inside(at)) {
+      continue;
+    }
+    parts.push(body.slice(start, at));
+    start = at + match[0].length;
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
 /** Splits "Open fast, no lag at 10,000 words; Sam likes it" into checks. */
 function splitChecks(text: string): PlanCheck[] {
   const body = plain(text);
   if (!body) {
     return [];
   }
-  return body
-    .split(/;\s+|,\s+(?:and\s+)?(?=\D)/)
+  return splitOutsideBrackets(body)
     .map((part) => part.trim().replace(/^and\s+/i, ""))
     .filter(Boolean)
     .map((part) => {
       const met = MET.test(part);
-      const checkText = part.replace(MET, "").replace(/[.;,]$/, "");
+      const checkText = part.replace(MET, "").replace(UNMET, "").replace(/[.;,]$/, "");
       return {
         text: checkText.charAt(0).toUpperCase() + checkText.slice(1),
         met,
       };
-    });
+    })
+    .filter((check) => check.text.trim() !== "");
 }
 
 function parseStatus(cell: string): {

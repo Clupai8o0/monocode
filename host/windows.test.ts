@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { providerLaunch } from "./process";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 import {
   powershell,
   powershellArgs,
@@ -64,12 +65,13 @@ it("runs npm provider entry points directly with literal arguments and bundled N
 
 it("uses an unlimited, unelevated per-user task and preserves literal paths", () => {
   const options = {
-    directory: "C:\\Users\\Nick's $PC\\.monocode-host",
+    directory: "C:\\Users\\Nick's $PC\\.monocode-next-host",
     executable: "C:\\Runtime\\node.exe",
     entry: "C:\\Runtime\\host.mjs",
-    port: 3774,
+    port: 3775,
   };
   const script = windowsTaskScript(options, "C:\\bin;C:\\User's tools");
+  expect(script).toContain('"MonoCode Host Next-$sid"');
   expect(script).toContain("-LogonType Interactive -RunLevel Limited");
   expect(script).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero)");
   expect(script).toContain("-MultipleInstances IgnoreNew");
@@ -115,7 +117,7 @@ $file = Get-Acl -LiteralPath ${psQuote(join(directory, "credential.json"))}
     // developer's account. Capture the resulting definition for assertions.
     const options = {
       directory,
-      port: 3774,
+      port: 3775,
       executable: process.execPath,
       entry: join(directory, "host.mjs"),
     };
@@ -164,6 +166,8 @@ it.skipIf(process.platform !== "win32")(
   "parses the Windows bootstrap with Windows PowerShell",
   () => {
     const script = readFileSync("src-tauri/src/remote_bootstrap.ps1", "utf8")
+      .replaceAll("@@HOST_DIR_NAME@@", HOST_DIR_NAME)
+      .replace("@@DEFAULT_PORT@@", String(DEFAULT_PORT))
       .replace("@@VERSION@@", "'test'")
       .replace("@@RELEASE@@", "'https://example.invalid'")
       .replace("@@ACL@@", readFileSync("host/windows-acl.ps1", "utf8"));

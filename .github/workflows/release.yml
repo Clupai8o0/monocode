@@ -522,7 +522,7 @@ jobs:
       - name: Build Linux packages
         run: |
           set -euo pipefail
-          npx tauri build --bundles deb,appimage --config "$RUNNER_TEMP/tauri.release.conf.json"
+          npx tauri build --bundles deb,appimage --config src-tauri/tauri.host.conf.json --config "$RUNNER_TEMP/tauri.release.conf.json"
           bash scripts/repack-appimage.sh
 
       - name: Assert AppImage uses host libraries
@@ -684,7 +684,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $env:RUSTUP_TOOLCHAIN = "stable-x86_64-pc-windows-msvc"
-          npx tauri build --bundles nsis --config "$env:RUNNER_TEMP\tauri.release.conf.json"
+          npx tauri build --bundles nsis --config src-tauri/tauri.host.conf.json --config "$env:RUNNER_TEMP\tauri.release.conf.json"
 
       - name: Stage Windows packages
         run: |

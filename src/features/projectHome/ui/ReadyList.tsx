@@ -1,4 +1,17 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+} from "react";
+import {
+  providerAccountLabel,
+  supportsProviderAccounts,
+} from "../../providers/model/providerAccounts";
+import { sameProjectPath } from "../../projects/model/recents";
+import { isEffortSettingId } from "../../sessions/model/models";
 import { Check } from "../../../shared/ui/icons";
 import { clearReadyItems } from "../model/readyList";
 import { startReadyItems } from "../model/readyStart";
@@ -11,10 +24,55 @@ const REASON_LABEL: Record<ReadyReason, string> = {
 
 type Props = {
   items: readonly ReadyItem[];
+  homeProject?: string;
   onOpenSession?: (sessionId: string) => void;
 };
 
-export function ReadyList({ items, onOpenSession }: Props) {
+function lastFolderName(path: string): string {
+  const trimmed = path.replace(/\/+$/, "");
+  const slash = trimmed.lastIndexOf("/");
+  return slash === -1 ? trimmed : trimmed.slice(slash + 1);
+}
+
+function effortFromModelSettings(
+  modelSettings?: Record<string, string>,
+): string | undefined {
+  if (!modelSettings) return undefined;
+  for (const [key, value] of Object.entries(modelSettings)) {
+    if (isEffortSettingId(key) && typeof value === "string" && value.trim()) {
+      return `${value} effort`;
+    }
+  }
+  return undefined;
+}
+
+function isMetaPartVisible(
+  part: ReactNode | false | null | undefined,
+): part is ReactNode {
+  if (part === false || part === null || part === undefined) return false;
+  if (typeof part === "string") return part.length > 0;
+  return true;
+}
+
+function MetaLine({
+  parts,
+}: {
+  parts: readonly (ReactNode | false | null | undefined)[];
+}) {
+  const visible = parts.filter(isMetaPartVisible);
+  return (
+    <>
+      {visible.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 ? " · " : null}
+          {part}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+export function ReadyList({ items, homeProject, onOpenSession }: Props) {
   const unstarted = useMemo(
     () => items.filter((item) => !item.startedAt),
     [items],
@@ -103,6 +161,7 @@ export function ReadyList({ items, onOpenSession }: Props) {
         <ReadyRow
           key={item.id}
           item={item}
+          homeProject={homeProject}
           started={false}
           checked={picked.has(item.id)}
           isNew={newIds.has(item.id)}
@@ -146,6 +205,7 @@ export function ReadyList({ items, onOpenSession }: Props) {
 
 function ReadyRow({
   item,
+  homeProject,
   started,
   checked,
   onToggleCheck,
@@ -154,6 +214,7 @@ function ReadyRow({
   isNew,
 }: {
   item: ReadyItem;
+  homeProject?: string;
   started: boolean;
   checked?: boolean;
   isNew?: boolean;
@@ -161,10 +222,23 @@ function ReadyRow({
   onOpenSession?: (sessionId: string) => void;
   error?: string;
 }) {
+  const [briefOpen, setBriefOpen] = useState(false);
   const launchMeta = [
     item.launch.harness,
     item.launch.model?.trim() || "default",
   ].join(" · ");
+  const prompt = item.launch.prompt;
+  const hasBrief = prompt.trim().length > 0;
+  const destination =
+    homeProject && !sameProjectPath(item.project, homeProject) ? (
+      <span title={item.project}>→ {lastFolderName(item.project)}</span>
+    ) : null;
+  const effort = effortFromModelSettings(item.launch.modelSettings);
+  const accountId = item.launch.sessionPatch?.providerAccountId;
+  const account =
+    accountId && supportsProviderAccounts(item.launch.harness)
+      ? providerAccountLabel(item.launch.harness, accountId)
+      : undefined;
 
   return (
     <div
@@ -216,8 +290,33 @@ function ReadyRow({
               ) : null}
             </p>
             <p className="mt-0.5 text-[11.5px] leading-snug text-content/50">
-              {REASON_LABEL[item.reason]} · {launchMeta}
+              <MetaLine
+                parts={[
+                  REASON_LABEL[item.reason],
+                  destination,
+                  launchMeta,
+                  effort,
+                  account,
+                ]}
+              />
             </p>
+            {hasBrief ? (
+              <>
+                <button
+                  type="button"
+                  aria-expanded={briefOpen}
+                  onClick={() => setBriefOpen((open) => !open)}
+                  className="-ml-1.5 mt-1 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/55 hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
+                >
+                  {briefOpen ? "Hide brief" : "Show brief"}
+                </button>
+                {briefOpen ? (
+                  <p className="mt-1 max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded bg-content/[0.04] px-2 py-1.5 text-[11.5px] text-content/70">
+                    {prompt}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
             {error ? (
               <p className="mt-1 text-[11.5px] text-amber-400/90">{error}</p>
             ) : null}

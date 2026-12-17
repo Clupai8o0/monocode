@@ -324,8 +324,18 @@ export type RemoteMachine = {
   name: string;
   endpoint: string;
   environmentId: string;
-  ssh?: { target: string; port?: number | null; remotePort: number } | null;
+  ssh?: {
+    target: string;
+    port?: number | null;
+    remotePort: number;
+    /** "next" once paired with this app's engine; missing on connections saved before it had one. */
+    engine?: string | null;
+  } | null;
 };
+
+/** Saved before Next had its own engine: it still points at the old one until moved. */
+export const onOldEngine = (machine: RemoteMachine) =>
+  !!machine.ssh && machine.ssh.engine !== "next";
 
 export type SshSetup = {
   id: string;

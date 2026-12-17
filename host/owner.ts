@@ -74,3 +74,25 @@ export async function acquireHostOwner(directory: string): Promise<() => void> {
     }
   };
 }
+
+/** Pairing, listing and revoking from the command line hold this lock, so a
+ * failed update's database restore (remote_bootstrap.sh) never swaps the file
+ * out from under them, and carries their changes over instead. */
+export function holdMaintenanceLock(directory: string): () => void {
+  const db = new DatabaseSync(join(directory, "maintenance.db"), {
+    timeout: 15_000,
+  });
+  try {
+    db.exec("BEGIN EXCLUSIVE");
+  } catch {
+    db.close();
+    throw new Error("The engine database is being restored; try again shortly");
+  }
+  return () => {
+    try {
+      db.exec("ROLLBACK");
+    } finally {
+      db.close();
+    }
+  };
+}

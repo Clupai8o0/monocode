@@ -5,6 +5,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,9 +19,10 @@ import {
   acquireHarnessBridge,
 } from "../src/integrations/harness/core/child";
 import { HostChildBackend } from "./child-backend";
+import { DEFAULT_PORT, HOST_DIR_NAME } from "./identity";
 import { HostStore } from "./store";
 import { addAccount, listAccounts, removeAccount } from "./accounts";
-import { acquireHostOwner } from "./owner";
+import { acquireHostOwner, holdMaintenanceLock } from "./owner";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
 import { createHostServer } from "./server";
@@ -52,13 +54,46 @@ const option = (name: string, fallback: string): string => {
   return args[i + 1];
 };
 const directory = resolve(
-  option("data-dir", join(homedir(), ".monocode-host")),
+  option("data-dir", join(homedir(), HOST_DIR_NAME)),
 );
-const port = Number(option("port", "3774"));
+const port = Number(option("port", String(DEFAULT_PORT)));
 const cliPath = option("cli-path", "");
 const operatorPolicyPath = option("operator-policy", "");
 const statePath = join(directory, "running.json");
+const build = { version, entry: fileURLToPath(import.meta.url) };
 type Running = { pid: number; port: number; secret: string; enginePublicKey?: string };
+/** Installed engines run from <data>/runtime/<build>. A command or engine
+ * from a build that stopped being the active one while it waited for a lock (a
+ * rolled-back update) must not open, and so migrate, the restored database. */
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+};
+// Resolved before any lock wait, and from the path alone if the folder is
+// already gone: a rollback deletes the failed build's folder.
+const installedBuild = (() => {
+  const own = real(dirname(build.entry)) ?? dirname(build.entry);
+  const runtimes = join(directory, "runtime");
+  return dirname(own) === runtimes || dirname(own) === real(runtimes)
+    ? own
+    : undefined;
+})();
+const assertActiveBuild = () => {
+  if (!installedBuild) return;
+  let pointer = "";
+  try {
+    pointer = readFileSync(join(directory, "runtime-path"), "utf8").trim();
+  } catch {
+    /* no active build */
+  }
+  if (!pointer || real(pointer) !== installedBuild || !existsSync(installedBuild))
+    throw new Error(
+      "This engine build stopped being the active one while the command waited; run it again",
+    );
+};
 const readRunning = (): Running | undefined => {
   if (!existsSync(statePath)) return;
   return JSON.parse(readFileSync(statePath, "utf8")) as Running;
@@ -69,12 +104,12 @@ async function main() {
     return;
   }
   if (command === "help" || command === "--help") {
-    console.log(`MonoCode Host (experimental; Node 24+; Windows/Linux/macOS)
+    console.log(`MonoCode Next Host (experimental; Node 24+; Windows/Linux/macOS)
   serve                 Run in foreground on 127.0.0.1
   start                 Run detached from this terminal
-  service install       Install/start the persistent user service
+  service install       Install/start the persistent user service (--no-wait skips readiness checks)
   service uninstall     Stop the host and remove its service; keeps data
-  connection-info       Print the running host's port (JSON)
+  connection-info       Print the running host's port (JSON, --require-current checks the build)
   status                Check the running host
   stop                  Stop the host and interrupt its running turns
   pair --name <device>  Issue a device credential (shown once)
@@ -83,7 +118,7 @@ async function main() {
   accounts list         Print named host accounts (JSON)
   accounts add <id> --provider claude|codex --home <dir> [--label <text>]
   accounts remove <id>  Remove a named account; keeps its home
-Options: --data-dir <directory> --port <port> (default 3774)
+Options: --data-dir <directory> (default ~/${HOST_DIR_NAME}) --port <port> (default ${DEFAULT_PORT})
 Background agents: --cli-path <app executable> --operator-policy <policy file>
 Stop/uninstall: --reason stopped|update (default stopped)
 Connect another computer using an SSH forward to the loopback port.`);
@@ -117,7 +152,8 @@ Connect another computer using an SSH forward to the loopback port.`);
     return;
   }
   if (command === "connection-info") {
-    console.log(JSON.stringify(await connectionInfo(directory)));
+    const expected = args.includes("--require-current") ? build : undefined;
+    console.log(JSON.stringify(await connectionInfo(directory, expected)));
     return;
   }
   if (command === "service" && args[1] === "uninstall") {
@@ -147,16 +183,11 @@ Connect another computer using an SSH forward to the loopback port.`);
   if (command === "service") {
     if (args[1] !== "install")
       throw new Error("Use: service install, or service uninstall");
-    console.log(
-      JSON.stringify(
-        await installService({
-          directory,
-          port,
-          executable: process.execPath,
-          entry: fileURLToPath(import.meta.url),
-        }),
-      ),
+    const info = await installService(
+      { directory, port, executable: process.execPath, entry: build.entry },
+      !args.includes("--no-wait"),
     );
+    if (info) console.log(JSON.stringify(info));
     return;
   }
   if (command === "status" || command === "stop") {
@@ -213,46 +244,61 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     throw new Error(`Host did not start. See ${join(directory, "host.log")}`);
   }
-  const store = new HostStore(join(directory, "host.db"));
-  if (command === "pair") {
-    const device = store.issueDevice(option("name", "Desktop"));
-    console.log(
-      JSON.stringify(
-        { ...device, environmentId: store.environmentId },
-        null,
-        args.includes("--json") ? undefined : 2,
-      ),
-    );
-    store.close();
-    return;
-  }
-  if (command === "devices") {
-    console.log(
-      JSON.stringify(
-        store.db.prepare("SELECT id, name FROM devices").all(),
-        null,
-        2,
-      ),
-    );
-    store.close();
-    return;
-  }
-  if (command === "revoke") {
-    if (!args[1] || args[1].startsWith("--"))
-      throw new Error("Provide a device ID to revoke");
-    const revoked = store.revokeDevice(args[1]);
-    store.close();
-    if (!revoked) throw new Error("Device not found");
-    console.log("Device revoked");
-    return;
-  }
-  if (command !== "serve") {
-    store.close();
+  // A serving engine owns the data folder before it opens (and may migrate) the
+  // database. A failed update's rollback (remote_bootstrap.sh) puts the old
+  // database back only while it can take this same lock.
+  if (!["serve", "pair", "devices", "revoke"].includes(command))
     throw new Error("Unknown command; run with --help");
+  const ownsDirectory =
+    command === "serve" ? await acquireHostOwner(directory) : undefined;
+  // Command-line changes to the database wait out a failed update's restore.
+  const maintenance =
+    command === "pair" || command === "devices" || command === "revoke"
+      ? holdMaintenanceLock(directory)
+      : undefined;
+  let store: HostStore;
+  try {
+    if (ownsDirectory || maintenance) assertActiveBuild();
+    store = new HostStore(join(directory, "host.db"));
+  } catch (error) {
+    ownsDirectory?.();
+    maintenance?.();
+    throw error;
+  }
+  if (maintenance) {
+    try {
+      if (command === "pair") {
+        const device = store.issueDevice(option("name", "Desktop"));
+        console.log(
+          JSON.stringify(
+            { ...device, environmentId: store.environmentId },
+            null,
+            args.includes("--json") ? undefined : 2,
+          ),
+        );
+      } else if (command === "devices") {
+        console.log(
+          JSON.stringify(
+            store.db.prepare("SELECT id, name FROM devices").all(),
+            null,
+            2,
+          ),
+        );
+      } else {
+        if (!args[1] || args[1].startsWith("--"))
+          throw new Error("Provide a device ID to revoke");
+        if (!store.revokeDevice(args[1])) throw new Error("Device not found");
+        console.log("Device revoked");
+      }
+    } finally {
+      store.close();
+      maintenance();
+    }
+    return;
   }
   const openRouterKey = openRouterStdin ? readFileSync(0, "utf8") : process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
-  const releaseOwner = await acquireHostOwner(directory);
+  const releaseOwner = ownsDirectory!;
   const backend = new HostChildBackend({}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey);
   let cleaned = false;
   let stopping = false;
@@ -389,7 +435,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     writeFileSync(
       statePath,
-      JSON.stringify({ pid: process.pid, port, secret, enginePublicKey: identity.publicKey }),
+      JSON.stringify({ pid: process.pid, port, secret, enginePublicKey: identity.publicKey, ...build }),
       { mode: 0o600 },
     );
     ready = true;

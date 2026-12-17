@@ -5,9 +5,11 @@ import { ProjectHomeDialog } from "./ProjectHomeDialog";
 export function ProjectHomeHost({
   onOpenModels,
   onOpenSession,
+  onNewChat,
 }: {
   onOpenModels?: (project: string) => void;
   onOpenSession: (sessionId: string) => void;
+  onNewChat?: (project: string, prompt: string) => void;
 }) {
   const project = useOpenProjectHome();
   if (!project) return null;
@@ -19,6 +21,14 @@ export function ProjectHomeHost({
       name={name}
       onClose={closeProjectHome}
       onOpenSession={onOpenSession}
+      onNewChat={
+        onNewChat
+          ? (prompt) => {
+              closeProjectHome();
+              onNewChat(project, prompt);
+            }
+          : undefined
+      }
       onOpenModels={
         onOpenModels
           ? () => {

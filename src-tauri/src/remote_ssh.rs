@@ -1,9 +1,12 @@
 use crate::ssh_askpass::Askpass;
 use base64::Engine as _;
+use flate2::{write::GzEncoder, Compression};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -11,12 +14,30 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+const HOST_DIR_NAME: &str = ".monocode-next-host";
+pub const DEFAULT_PORT: u16 = 3775;
+const MAX_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshTarget {
     pub target: String,
     pub port: Option<u16>,
     pub remote_port: u16,
+    /// The engine this desktop paired with. Connections saved before Next had its own folder and
+    /// port have none: they point at the old engine and must be moved before use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+pub const NEXT_ENGINE: &str = "next";
+
+pub const MOVE_TO_NEXT_ENGINE: &str = "This machine was added by an older version of MonoCode and still points at the old engine. In Settings › Connections, choose Move to new engine.";
+
+impl SshTarget {
+    pub fn uses_next_engine(&self) -> bool {
+        self.engine.as_deref() == Some(NEXT_ENGINE)
+    }
 }
 
 pub fn validate_target(target: &str, port: Option<u16>) -> Result<String, String> {
@@ -388,46 +409,101 @@ fn powershell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-pub fn bootstrap_script(platform: HostPlatform) -> String {
+fn host_payload(script: &Path) -> Result<Vec<u8>, String> {
+    // Use fixed metadata so rebuilding or copying identical files doesn't change
+    // the runtime directory, even when the desktop OS is different.
+    let mut archive = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::default()));
+    for (path, name) in [
+        (script.to_owned(), "host.mjs"),
+        (
+            script.with_file_name("provider-guard.mjs"),
+            "provider-guard.mjs",
+        ),
+    ] {
+        let data = std::fs::read(&path)
+            .map_err(|e| format!("Could not read bundled host file {}: {e}", path.display()))?;
+        let mut header = tar::Header::new_ustar();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o600);
+        archive
+            .append_data(&mut header, name, &data[..])
+            .map_err(|e| format!("Could not package {name}: {e}"))?;
+    }
+    let payload = archive
+        .into_inner()
+        .and_then(GzEncoder::finish)
+        .map_err(|e| format!("Could not compress the bundled host: {e}"))?;
+    if payload.len() > MAX_PAYLOAD_BYTES {
+        return Err("The compressed MonoCode Next host exceeds the 2 MB SSH payload limit.".into());
+    }
+    Ok(payload)
+}
+
+pub fn bootstrap_script(
+    platform: HostPlatform,
+    resource_dir: Option<&Path>,
+) -> Result<String, String> {
     let template = match platform {
         HostPlatform::Unix => include_str!("remote_bootstrap.sh"),
         HostPlatform::Windows => include_str!("remote_bootstrap.ps1"),
     };
-    bootstrap_script_from_template(platform, template)
+    bootstrap_script_from_template(platform, template, resource_dir)
 }
 
-fn bootstrap_script_from_template(platform: HostPlatform, template: &str) -> String {
+fn bootstrap_script_from_template(
+    platform: HostPlatform,
+    template: &str,
+    resource_dir: Option<&Path>,
+) -> Result<String, String> {
     let version = env!("CARGO_PKG_VERSION");
-    let url = format!("https://github.com/hardbeat920/monocode/releases/download/v{version}");
+    let template = template
+        .replace("@@HOST_DIR_NAME@@", HOST_DIR_NAME)
+        .replace("@@DEFAULT_PORT@@", &DEFAULT_PORT.to_string());
     match platform {
-        // include_str! preserves checkout line endings, including Windows CRLF.
-        HostPlatform::Unix => template
-            .replace("\r\n", "\n")
-            .replace("@@VERSION@@", &shell_quote(version))
-            .replace("@@RELEASE@@", &shell_quote(&url)),
-        HostPlatform::Windows => template
-            .replace("@@VERSION@@", &powershell_quote(version))
-            .replace("@@RELEASE@@", &powershell_quote(&url))
-            .replace("@@ACL@@", include_str!("../../host/windows-acl.ps1")),
+        HostPlatform::Unix => {
+            let script =
+                crate::local_engine::resolve_host_script(resource_dir, cfg!(debug_assertions))?;
+            let payload = host_payload(&script)?;
+            let hash = format!("{:x}", Sha256::digest(&payload));
+            let encoded = base64::engine::general_purpose::STANDARD.encode(payload);
+            // include_str! preserves checkout line endings, including Windows CRLF.
+            Ok(template
+                .replace("\r\n", "\n")
+                .replace("@@VERSION@@", &shell_quote(version))
+                .replace("@@PAYLOAD_SHA256@@", &hash)
+                .replace("@@PAYLOAD@@", &encoded))
+        }
+        HostPlatform::Windows => {
+            let url =
+                format!("https://github.com/hardbeat920/monocode/releases/download/v{version}");
+            Ok(template
+                .replace("@@VERSION@@", &powershell_quote(version))
+                .replace("@@RELEASE@@", &powershell_quote(&url))
+                .replace("@@ACL@@", include_str!("../../host/windows-acl.ps1")))
+        }
     }
 }
 
-pub fn upgrade_script(platform: HostPlatform, port: u16) -> String {
-    let script = bootstrap_script(platform);
-    match platform {
+pub fn upgrade_script(
+    platform: HostPlatform,
+    port: u16,
+    resource_dir: Option<&Path>,
+) -> Result<String, String> {
+    let script = bootstrap_script(platform, resource_dir)?;
+    Ok(match platform {
         HostPlatform::Unix => {
             format!("MONOCODE_HOST_FORCE_UPGRADE=1\nMONOCODE_HOST_PORT={port}\n{script}")
         }
         HostPlatform::Windows => format!(
             "$env:MONOCODE_HOST_FORCE_UPGRADE = '1'\n$env:MONOCODE_HOST_PORT = '{port}'\n{script}"
         ),
-    }
+    })
 }
 
 pub fn pairing_script(platform: HostPlatform, name: &str) -> String {
     match platform {
-        HostPlatform::Unix => format!("set -eu\n\"$HOME/.monocode-host/bin/monocode-host\" pair --name {} --json\n", shell_quote(name)),
-        HostPlatform::Windows => format!("$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '.monocode-host'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n& (Join-Path $runtime 'node.exe') (Join-Path $runtime 'host.mjs') pair --name {} --json\nif ($LASTEXITCODE -ne 0) {{ throw 'Host pairing failed.' }}\n", powershell_quote(name)),
+        HostPlatform::Unix => format!("set -eu\n\"$HOME/{HOST_DIR_NAME}/bin/monocode-host\" pair --name {} --json\n", shell_quote(name)),
+        HostPlatform::Windows => format!("$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '{HOST_DIR_NAME}'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n& (Join-Path $runtime 'node.exe') (Join-Path $runtime 'host.mjs') pair --name {} --json\nif ($LASTEXITCODE -ne 0) {{ throw 'Host pairing failed.' }}\n", powershell_quote(name)),
     }
 }
 
@@ -706,6 +782,7 @@ mod tests {
             target: required("MONOCODE_TEST_SSH_TARGET"),
             port: Some(required("MONOCODE_TEST_SSH_PORT").parse().unwrap()),
             remote_port: required("MONOCODE_TEST_HOST_PORT").parse().unwrap(),
+            engine: Some(NEXT_ENGINE.into()),
         };
         let make_command = || {
             let mut command = command(&target, false);
@@ -788,32 +865,280 @@ mod tests {
         assert!(validate_target("host", Some(0)).is_err());
         assert_eq!(shell_quote("a'b"), "'a'\\''b'");
     }
+    fn bundled_host() -> tempfile::TempDir {
+        let resources = tempfile::tempdir().unwrap();
+        let host = resources.path().join("host");
+        std::fs::create_dir(&host).unwrap();
+        std::fs::write(host.join("monocode-host.mjs"), "desktop host").unwrap();
+        std::fs::write(host.join("provider-guard.mjs"), "desktop guard").unwrap();
+        resources
+    }
+
     #[test]
     fn unix_bootstrap_accepts_windows_checkout_line_endings() {
+        let resources = bundled_host();
+        let dir = Some(resources.path());
         let lf_template = include_str!("remote_bootstrap.sh").replace("\r\n", "\n");
         let crlf_template = lf_template.replace('\n', "\r\n");
-        let script = bootstrap_script_from_template(HostPlatform::Unix, &crlf_template);
+        let script =
+            bootstrap_script_from_template(HostPlatform::Unix, &crlf_template, dir).unwrap();
         assert!(script.starts_with("set -eu\n"));
         assert!(!script.contains('\r'));
         assert_eq!(
             script,
-            bootstrap_script_from_template(HostPlatform::Unix, &lf_template)
+            bootstrap_script_from_template(HostPlatform::Unix, &lf_template, dir).unwrap()
         );
+    }
+
+    #[test]
+    fn unix_payload_is_stable_and_contains_only_the_two_desktop_files() {
+        let resources = bundled_host();
+        let script = resources.path().join("host/monocode-host.mjs");
+        let payload = host_payload(&script).unwrap();
+        let bootstrap = bootstrap_script(HostPlatform::Unix, Some(resources.path())).unwrap();
+        assert!(bootstrap.contains(&format!("{:x}", Sha256::digest(&payload))));
+        assert!(bootstrap.contains(&base64::engine::general_purpose::STANDARD.encode(&payload)));
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(&payload[..]));
+        let files: Vec<_> = archive
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let mut entry = entry.unwrap();
+                let path = entry.path().unwrap().display().to_string();
+                let mut data = String::new();
+                entry.read_to_string(&mut data).unwrap();
+                (path, data)
+            })
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("host.mjs".into(), "desktop host".into()),
+                ("provider-guard.mjs".into(), "desktop guard".into()),
+            ]
+        );
+        std::fs::remove_file(script.with_file_name("provider-guard.mjs")).unwrap();
+        assert!(host_payload(&script)
+            .unwrap_err()
+            .contains("provider-guard.mjs"));
+    }
+
+    #[test]
+    fn unix_payload_limit_applies_after_compression() {
+        use ring::rand::{SecureRandom, SystemRandom};
+        let resources = bundled_host();
+        let script = resources.path().join("host/monocode-host.mjs");
+        let mut data = vec![0; MAX_PAYLOAD_BYTES + 1024];
+        std::fs::write(&script, &data).unwrap();
+        assert!(host_payload(&script).is_ok());
+        SystemRandom::new().fill(&mut data).unwrap();
+        std::fs::write(&script, &data).unwrap();
+        assert!(host_payload(&script).unwrap_err().contains("2 MB"));
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn generated_unix_script_installs_over_stdin_with_a_cached_node() {
+        use ring::rand::{SecureRandom, SystemRandom};
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let resources = bundled_host();
+        let home = resources.path();
+        let base = home.join(HOST_DIR_NAME);
+        let bin = base.join("runtime/cache/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let node_version = include_str!("remote_bootstrap.sh")
+            .lines()
+            .find_map(|line| line.strip_prefix("NODE_VERSION="))
+            .unwrap();
+        // A fake cached Node runs the fixture host as shell. Block all downloads.
+        let node = bin.join("node");
+        fs::write(&node, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo v{node_version}; exit; fi\nexec sh \"$@\"\n")).unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/false", bin.join("curl")).unwrap();
+        fs::write(
+            home.join("host/monocode-host.mjs"),
+            r#"case "$1" in
+  --help) echo 'default ~/.monocode-next-host' ;;
+  --version) echo "$APP_VERSION" ;;
+  service) [ "$2" = install ] && [ "$4" = 3775 ] ;;
+  connection-info) echo '{"port":3775,"pid":123}' ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        // Exercise a payload larger than a pipe buffer or a shell argument.
+        let mut guard = vec![0; 256 * 1024];
+        SystemRandom::new().fill(&mut guard).unwrap();
+        fs::write(home.join("host/provider-guard.mjs"), &guard).unwrap();
+        let script = bootstrap_script(HostPlatform::Unix, Some(home)).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .arg("-s")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("APP_VERSION", env!("CARGO_PKG_VERSION"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_eq!(result.stdout, b"{\"port\":3775,\"pid\":123}\n");
+        let pointer = fs::read_to_string(base.join("runtime-path")).unwrap();
+        assert_eq!(
+            fs::read(Path::new(pointer.trim()).join("provider-guard.mjs")).unwrap(),
+            guard
+        );
+    }
+
+    /// Lays out a fake machine for the Unix installer: a cached Node that runs host
+    /// scripts as shell, no downloads, and the given payload as the new host.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn fake_unix_machine(new_host: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let resources = bundled_host();
+        let home = resources.path();
+        let bin = home.join(HOST_DIR_NAME).join("runtime/cache/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let node_version = include_str!("remote_bootstrap.sh")
+            .lines()
+            .find_map(|line| line.strip_prefix("NODE_VERSION="))
+            .unwrap();
+        let node = bin.join("node");
+        fs::write(&node, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo v{node_version}; exit; fi\nexec sh \"$@\"\n")).unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/false", bin.join("curl")).unwrap();
+        fs::write(home.join("host/monocode-host.mjs"), new_host).unwrap();
+        (resources, bin)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn run_unix_script(
+        home: &Path,
+        bin: &Path,
+        script: &str,
+        health_timeout: &str,
+    ) -> std::process::Output {
+        let mut child = Command::new("/bin/sh")
+            .arg("-s")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("APP_VERSION", env!("CARGO_PKG_VERSION"))
+            .env("MONOCODE_HOST_HEALTH_TIMEOUT", health_timeout)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    // The database restore after a failed update needs a real Node, so it is
+    // tested in host/bootstrap.test.ts.
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn forced_update_replaces_a_damaged_runtime() {
+        use std::fs;
+        let (resources, bin) = fake_unix_machine(
+            r#"case "$1" in
+  --help) echo 'default ~/.monocode-next-host' ;;
+  --version) echo "$APP_VERSION" ;;
+  service) [ "$2" = install ] && [ "$4" = 3775 ] ;;
+  connection-info) echo '{"port":3775,"pid":123}' ;;
+  *) exit 1 ;;
+esac
+"#,
+        );
+        let home = resources.path();
+        let base = home.join(HOST_DIR_NAME);
+        // Its launcher and Node are gone, so its CLI cannot run.
+        let damaged = base.join("runtime/0.15.0-bbbbbbbbbbbb");
+        fs::create_dir_all(&damaged).unwrap();
+        fs::write(
+            base.join("runtime-path"),
+            format!("{}\n", damaged.display()),
+        )
+        .unwrap();
+
+        // A normal connection still refuses to touch it.
+        let bootstrap = bootstrap_script(HostPlatform::Unix, Some(home)).unwrap();
+        let result = run_unix_script(home, &bin, &bootstrap, "30");
+        assert!(!result.status.success());
+
+        let script = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home)).unwrap();
+        let result = run_unix_script(home, &bin, &script, "30");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        assert!(stderr.contains("damaged"), "{stderr}");
+        assert_eq!(result.stdout, b"{\"port\":3775,\"pid\":123}\n");
+        let pointer = fs::read_to_string(base.join("runtime-path")).unwrap();
+        assert_ne!(pointer.trim(), damaged.display().to_string());
+        assert!(Path::new(pointer.trim()).join("monocode-host").exists());
+    }
+
+    #[test]
+    fn scripts_use_only_the_next_host_identity() {
+        let resources = bundled_host();
+        let dir = Some(resources.path());
+        let identity = include_str!("../../host/identity.ts");
+        assert!(identity.contains(&format!("HOST_DIR_NAME = \"{HOST_DIR_NAME}\"")));
+        assert!(identity.contains(&format!("DEFAULT_PORT = {DEFAULT_PORT};")));
+        for platform in [HostPlatform::Unix, HostPlatform::Windows] {
+            let bootstrap = bootstrap_script(platform, dir).unwrap();
+            let upgrade = upgrade_script(platform, DEFAULT_PORT, dir).unwrap();
+            let pairing = pairing_script(platform, "Test desktop");
+            for script in [&bootstrap, &upgrade, &pairing] {
+                assert!(script.contains(".monocode-next-host"));
+                assert!(!script.contains(".monocode-host"));
+                assert!(!script.contains("monocode-host.service"));
+                assert!(!script.contains("com.monocode.host\""));
+                assert!(!script.contains("@@"));
+            }
+            assert!(bootstrap.contains("3775"));
+            assert!(upgrade.contains("3775"));
+        }
     }
     #[test]
     fn bootstrap_is_versioned_and_only_explicit_upgrade_restarts_the_host() {
-        let script = bootstrap_script(HostPlatform::Unix);
+        let resources = bundled_host();
+        let dir = Some(resources.path());
+        let script = bootstrap_script(HostPlatform::Unix, dir).unwrap();
+        assert!(!script.contains("github.com"));
+        assert!(script.contains("https://nodejs.org/dist/"));
         assert!(!script.contains('\r'));
         assert!(!script.contains("@@"));
         assert!(script.contains("--proto '=https'"));
         assert!(script.contains("checksum mismatch"));
         assert!(script.contains("\"$FORCE_UPGRADE\" = 1"));
         assert!(script.contains("service uninstall"));
-        assert!(
-            upgrade_script(HostPlatform::Unix, 3774).starts_with("MONOCODE_HOST_FORCE_UPGRADE=1")
-        );
-        assert!(!upgrade_script(HostPlatform::Unix, 3774).contains('\r'));
-        assert!(upgrade_script(HostPlatform::Windows, 3774)
+        let upgrade = upgrade_script(HostPlatform::Unix, 4321, dir).unwrap();
+        assert!(upgrade.starts_with("MONOCODE_HOST_FORCE_UPGRADE=1\nMONOCODE_HOST_PORT=4321\n"));
+        assert!(!upgrade.contains('\r'));
+        assert!(upgrade_script(HostPlatform::Windows, DEFAULT_PORT, None)
+            .unwrap()
             .starts_with("$env:MONOCODE_HOST_FORCE_UPGRADE = '1'"));
     }
     #[test]
@@ -832,7 +1157,7 @@ mod tests {
         );
         assert!(parse_platform("unrecognized shell").is_err());
         assert!(powershell_reader().len() < 4096);
-        let script = bootstrap_script(HostPlatform::Windows);
+        let script = bootstrap_script(HostPlatform::Windows, None).unwrap();
         assert!(!script.contains("@@"));
         assert!(script.contains("checksum mismatch"));
         assert!(script.contains("Protect-MonoCodeDirectory"));

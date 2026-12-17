@@ -76,6 +76,105 @@ describe("parsePlan", () => {
     ]);
   });
 
+  it("keeps separators inside brackets in one check", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 4b Previews | PDF and HTML | ✓ A PDF opens page by page; ✓ an HTML file opens sandboxed (project files load; fetch, storage, network and outside files blocked); ✓ one preview at a time [hidden frame, unloads] |
+`;
+    expect(parsePlan(body)?.phases[0].checks).toEqual([
+      { text: "A PDF opens page by page", met: true },
+      {
+        text: "An HTML file opens sandboxed (project files load; fetch, storage, network and outside files blocked)",
+        met: true,
+      },
+      { text: "One preview at a time [hidden frame, unloads]", met: true },
+    ]);
+  });
+
+  it("a stray bracket does not swallow the next check", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 1 Keys | Keys | ✓ Press [ to go back; Escape closes the menu |
+`;
+    expect(parsePlan(body)?.phases[0].checks).toEqual([
+      { text: "Press [ to go back", met: true },
+      { text: "Escape closes the menu", met: false },
+    ]);
+  });
+
+  it("in a ticked cell, a comma starts a check only before a mark", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 11b Meters | Meters | ✓ A (smoke a); ✓ B, meter-only x (smoke b; 228 ms, within budget); ✓ C, by button in 44 ms (smokes c, d); status line uses folder |
+| 11c Real | Real row | ✓ Codex context meter shows the token report (smoke codex-context); ✓ Cursor bar with Auto and API pools (smoke cursor-usage); ✓ All panel lists every account, meter-only \`codex-3\` as usage only (smoke all-usage; opened in 228 ms on 10 Dec, now 12-16 ms in 8 runs on the stack 16-17 Dec, within its 100 ms budget); ✓ continue in another harness at a limit, by button in 44 ms and automatically in 310 ms (smokes continue-elsewhere, continue-elsewhere-auto); ✓ status line uses the session's account folder (Rust tests) |
+`;
+    const [mixed, real] = parsePlan(body)?.phases ?? [];
+    expect(mixed.checks.map((check) => check.met)).toEqual([true, true, true, false]);
+    expect(mixed.checks.map((check) => check.text)).toEqual([
+      "A (smoke a)",
+      "B, meter-only x (smoke b; 228 ms, within budget)",
+      "C, by button in 44 ms (smokes c, d)",
+      "Status line uses folder",
+    ]);
+    expect(real.checks).toHaveLength(5);
+    expect(real.checks.every((check) => check.met)).toBe(true);
+  });
+
+  it("a mark mid-sentence starts a new check", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 10 CLI | CLI | Changes show within 2 s ✓ \`monocode\` works with no window; ✓ app shows a project in 56 ms |
+`;
+    expect(parsePlan(body)?.phases[0].checks).toEqual([
+      { text: "Changes show within 2 s", met: false },
+      { text: "Monocode works with no window", met: true },
+      { text: "App shows a project in 56 ms", met: true },
+    ]);
+  });
+
+  it("a mark inside brackets keeps comma splitting; marks need no space after", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 1 Ticks | Ticks | Shows a tick (✓), saves changes |
+| 2 Tight | Tight | ✓Open ✓Save |
+| 3 And | And | ✓ Open; and ✓ Save |
+| 4 Comma | Comma | ✓Open,✓Save |
+`;
+    const [ticks, tight, and, comma] = parsePlan(body)?.phases ?? [];
+    expect(and.checks).toEqual(tight.checks);
+    expect(comma.checks).toEqual(tight.checks);
+    expect(ticks.checks.map((check) => check.text)).toEqual([
+      "Shows a tick (✓)",
+      "Saves changes",
+    ]);
+    expect(tight.checks).toEqual([
+      { text: "Open", met: true },
+      { text: "Save", met: true },
+    ]);
+  });
+
+  it("reads [ ] as an unticked mark and splits ticked cells on ', and'", () => {
+    const body = `| Phase | What | Done when |
+|---|---|---|
+| 1 Boxes | Boxes | [x] Build passes, [ ] Tests pass |
+| 2 Tight | Tight | ✓ Build passes;[ ] Tests pass |
+| 3 And | And | ✓ A works, and B works |
+| 4 Empty | Empty | [x] Build passes, [ ] Tests pass, [ ] |
+`;
+    const [boxes, tight, and, empty] = parsePlan(body)?.phases ?? [];
+    expect(empty.checks).toEqual(boxes.checks);
+    const expected = [
+      { text: "Build passes", met: true },
+      { text: "Tests pass", met: false },
+    ];
+    expect(boxes.checks).toEqual(expected);
+    expect(tight.checks).toEqual(expected);
+    expect(and.checks).toEqual([
+      { text: "A works", met: true },
+      { text: "B works", met: false },
+    ]);
+  });
+
   it("splits a Step cell with a colon into name and what", () => {
     const plan = parsePlan(GLOW);
     expect(plan?.phases[0]).toMatchObject({

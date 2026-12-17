@@ -3,6 +3,8 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer, type AddressInfo } from "node:net";
 import {
+  copyFileSync,
+  mkdirSync,
   mkdtempSync,
   existsSync,
   readFileSync,
@@ -14,6 +16,23 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const exec = promisify(execFile);
+
+it("uses the Next data directory by default and advertises its port", async () => {
+  const home = mkdtempSync(join(tmpdir(), "monocode-cli-defaults-"));
+  const run = (...args: string[]) => exec(process.execPath,
+    [resolve("build/host/monocode-host.mjs"), ...args],
+    { env: { ...process.env, HOME: home, USERPROFILE: home }, timeout: 10_000 });
+  try {
+    const { stdout } = await run("--help");
+    expect(stdout).toContain(".monocode-next-host");
+    expect(stdout).toContain("3775");
+    await run("accounts", "list");
+    expect(existsSync(join(home, ".monocode-next-host"))).toBe(true);
+    expect(existsSync(join(home, ".monocode-host"))).toBe(false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 it("manages named accounts from the CLI", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-cli-accounts-"));
@@ -62,6 +81,9 @@ it(
       expect((await run("status")).stdout).toContain("Host is running");
       await expect(run("serve")).rejects.toThrow("A host already owns");
       const before = JSON.parse((await run("connection-info")).stdout);
+      expect(
+        JSON.parse((await run("connection-info", "--require-current")).stdout),
+      ).toEqual(before);
       // Connecting to an existing host must not install a service or restart it.
       expect(JSON.parse((await run("service", "install")).stdout)).toEqual(
         before,
@@ -124,3 +146,45 @@ it(
   },
   process.platform === "win32" ? 60_000 : 20_000,
 );
+
+it("refuses to pair from a build that is no longer the active one", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-cli-stale-"));
+  try {
+    const old = join(directory, "runtime", "old");
+    mkdirSync(old, { recursive: true });
+    mkdirSync(join(directory, "runtime", "new"));
+    for (const file of ["monocode-host.mjs", "provider-guard.mjs"]) {
+      copyFileSync(
+        resolve("build/host", file),
+        join(old, file === "monocode-host.mjs" ? "host.mjs" : file),
+      );
+    }
+    const pair = () =>
+      exec(
+        process.execPath,
+        [join(old, "host.mjs"), "pair", "--json", "--data-dir", directory],
+        { timeout: 10_000 },
+      );
+    // An update was rolled back while this command waited for the lock.
+    writeFileSync(
+      join(directory, "runtime-path"),
+      join(directory, "runtime", "new"),
+    );
+    await expect(pair()).rejects.toThrow(/stopped being the active one/);
+    // An engine from that build does not open the database either.
+    await expect(
+      exec(
+        process.execPath,
+        [join(old, "host.mjs"), "serve", "--data-dir", directory, "--port", "39871"],
+        { timeout: 10_000 },
+      ),
+    ).rejects.toThrow(/stopped being the active one/);
+    expect(existsSync(join(directory, "host.db"))).toBe(false);
+    rmSync(join(directory, "runtime-path"));
+    await expect(pair()).rejects.toThrow(/stopped being the active one/);
+    writeFileSync(join(directory, "runtime-path"), old + "\n");
+    expect(JSON.parse((await pair()).stdout).token).toBeTruthy();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

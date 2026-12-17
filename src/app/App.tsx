@@ -3487,6 +3487,29 @@ function Workspace({
     return session.id;
   }, [appendTab, sessionDefaults?.runtimeMode, sidebarCwd]);
 
+  // Project home's empty states: a new chat in that project with a starter
+  // prompt in the composer, not sent, so the user can edit it first. It runs
+  // in the project folder itself, not a focused worktree, because project
+  // home reads the plan from there.
+  const onNewChatWithPrompt = useCallback(
+    (project: string, prompt: string) => {
+      setSearchViewOpen(false);
+      setInboxViewOpen(false);
+      setNotesViewOpen(false);
+      setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
+      if (monoViewIdRef.current) closeMonoView();
+      const session = { ...newDefaultSession(project), composerSeed: prompt };
+      const tab = newTab(session.id);
+      setSessions((prev) => [...prev, session]);
+      appendTab(tab, project);
+      setActiveTabId(tab.id);
+      setComposerFocused(true);
+    },
+    [appendTab, closeMonoView],
+  );
+
   const onSelectRemoteSession = useCallback(
     (project: string, remoteSessionId: string, worker?: Awaited<ReturnType<typeof loadRemoteWorker>>) => {
       setSearchViewOpen(false);
@@ -17843,7 +17866,10 @@ function Workspace({
               onHeightChange={setReminderNoticesHeight}
             />
           ) : null}
-          <ProjectHomeHost onOpenSession={onOpenApprovalSession} />
+          <ProjectHomeHost
+            onOpenSession={onOpenApprovalSession}
+            onNewChat={onNewChatWithPrompt}
+          />
           <MoveInOffer onReload={onReload} />
           {whatsNewVersion ? (
             <WhatsNewDialog
