@@ -230,8 +230,16 @@ function bracketSpans(body: string): Array<[number, number]> {
 
 /** Splits at check separators, but never inside a matched (...) or [...]. */
 function splitOutsideBrackets(body: string): string[] {
-  const spans = bracketSpans(body);
-  const inside = (at: number) => spans.some(([from, to]) => from < at && at < to);
+  // One pass marks every position inside a matched pair, so a long cell stays linear.
+  const depth = new Int32Array(body.length + 1);
+  for (const [from, to] of bracketSpans(body)) {
+    depth[from + 1] += 1;
+    depth[to] -= 1;
+  }
+  for (let i = 1; i < depth.length; i += 1) {
+    depth[i] += depth[i - 1];
+  }
+  const inside = (at: number) => depth[at] > 0;
   // A mark inside brackets, "a tick (✓)", does not make the cell a ticked one.
   const marked = [...body.matchAll(MARK)].some((match) => !inside(match.index ?? 0));
   const separator = marked ? MARKED_SEPARATOR : CHECK_SEPARATOR;
