@@ -17178,7 +17178,12 @@ function Workspace({
           }`}
         >
           {titleBarSpansWindow ? workspaceTitleBar : null}
-          <div className="flex min-h-0 min-w-0 flex-1">
+          {/* The Play dock pushes the app over, so the composer stays usable beside it. */}
+          <div
+            className={`flex min-h-0 min-w-0 flex-1 ${
+              learnFeatureOn && playDockOpen ? "min-[900px]:pr-[360px]" : ""
+            }`}
+          >
             {insetLayout ? (
               <div
                 ref={setInsetRailHost}
