@@ -112,7 +112,7 @@ export function expandRepo(raw, root) {
 
 /** Opt-in real-agent runs use the dev app's id, so they share the dev engine
  * and data folder with the `monocode` CLI and never touch smoke data. */
-export const REAL_BUNDLE_ID = "com.monocode.next";
+export const REAL_BUNDLE_ID = "com.monocode.next.dev";
 export const REAL_PRODUCT = "MonoCode Realtest";
 
 export function realTauriConfigOverride() {

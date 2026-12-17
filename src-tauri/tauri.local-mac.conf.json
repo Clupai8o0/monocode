@@ -1,4 +1,6 @@
 {
+  "productName": "MonoCode Next",
+  "identifier": "com.monocode.next",
   "build": {
     "beforeBuildCommand": "npm run build && npm run host:build"
   },

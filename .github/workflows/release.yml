@@ -92,6 +92,9 @@ jobs:
             process.env.RUNNER_TEMP + "/tauri.release.conf.json",
             JSON.stringify(
               {
+                // Release builds use the real identity; tauri.conf.json is the dev one.
+                productName: "MonoCode Next",
+                identifier: "com.monocode.next",
                 // The Mac background engine runs the host bundle with the
                 // user's Node; ship it beside the app (local_engine/state.rs).
                 build: { beforeBuildCommand: "npm run build && npm run host:build" },
@@ -507,7 +510,7 @@ jobs:
           writeFileSync(
             process.env.RUNNER_TEMP + "/tauri.release.conf.json",
             JSON.stringify(
-              { plugins: { updater: { pubkey, endpoints: [endpoint] } } },
+              { productName: "MonoCode Next", identifier: "com.monocode.next", plugins: { updater: { pubkey, endpoints: [endpoint] } } },
               null,
               2,
             ),
@@ -661,6 +664,8 @@ jobs:
             throw "TAURI_UPDATER_PUBKEY is required"
           }
           $config = @{
+            productName = "MonoCode Next"
+            identifier = "com.monocode.next"
             bundle = @{
               createUpdaterArtifacts = $true
             }

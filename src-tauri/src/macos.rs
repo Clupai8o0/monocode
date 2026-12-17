@@ -963,11 +963,11 @@ fn write_dev_bundle_icons(
 
 /// Must match `CFBundleIdentifier` in the generated dev bundle plist and tauri.conf.json.
 #[cfg(debug_assertions)]
-const DEV_BUNDLE_DEFAULT_NAME: &str = "MonoCode Next";
+const DEV_BUNDLE_DEFAULT_NAME: &str = "MonoCode Next Dev";
 #[cfg(debug_assertions)]
 const DEV_BUNDLE_NAME_ENV: &str = "MONOCODE_DEV_APP_NAME";
 #[cfg(debug_assertions)]
-const DEV_BUNDLE_ID: &str = "com.monocode.next";
+const DEV_BUNDLE_ID: &str = "com.monocode.next.dev";
 #[cfg(debug_assertions)]
 const DEV_ICNS: &[u8] = include_bytes!("../icons/icon.icns");
 #[cfg(debug_assertions)]
@@ -1185,8 +1185,8 @@ mod tests {
 
     #[test]
     fn dev_bundle_keeps_its_own_identity_apart_from_the_installed_app() {
-        let plist = String::from_utf8(dev_bundle_plist("MonoCode Next", "1.2.3", "1.2.3")).unwrap();
-        assert!(plist.contains("<string>com.monocode.next</string>"));
+        let plist = String::from_utf8(dev_bundle_plist("MonoCode Next Dev", "1.2.3", "1.2.3")).unwrap();
+        assert!(plist.contains("<string>com.monocode.next.dev</string>"));
         assert!(!plist.contains("com.monocode.desktop"));
         let config: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
