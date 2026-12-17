@@ -626,6 +626,7 @@ import {
   looksLikeProject,
   normalizeProjectPath,
   projectRailItems,
+  collectRailProjects,
   rememberProject,
   replaceProjectPath,
   sameProjectPath,
@@ -3535,9 +3536,10 @@ function Workspace({
       const detail = (event as CustomEvent<LearnChatRequest>).detail;
       if (!detail?.cwd || !detail.prompt) return;
       const { title, prompt } = detail;
+      const rail = collectRailProjects(recents, projectCwd);
       const cwd = chatProjectFor(
         detail.cwd,
-        recents.map((project) => project.path),
+        [...rail.values()].map((project) => project.path),
       );
       const session = {
         ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
@@ -3564,7 +3566,7 @@ function Workspace({
     };
     window.addEventListener(LEARN_CHAT_EVENT, openLearnChat);
     return () => window.removeEventListener(LEARN_CHAT_EVENT, openLearnChat);
-  }, [learnFeatureOn, appendTab, recents, sessionDefaults?.runtimeMode, setActiveTabId, setSidebarTab]);
+  }, [learnFeatureOn, appendTab, projectCwd, recents, sessionDefaults?.runtimeMode, setActiveTabId, setSidebarTab]);
 
   const onAddNoteToChat = useCallback(
     (card: NoteComposerCard) => {
