@@ -16,7 +16,7 @@ fake Notion.
 | How the phone gets cards and progress | Two documents on the hub through the existing `sync.get` / `sync.put`: `learn-log` and `learn-deck` |
 | Which machine is the hub | `LearnSettings.hub`, a paired machine id. The settings screen suggests the Settings-sync hub |
 | Never counted twice | Every event has an id; logs merge by union of ids. A Notion edit becomes an event with id `notion:<page>:<edited ms>` |
-| Who wins a step's status | The newest step event by time. A Notion edit after the app's last write is an event at its edit time |
+| Who wins a step's status | The newest step event by time. A person's status change in Notion counts at its edit time |
 | Where exercises run | A scratch folder per step, `<app data>/learn-scratch/<pack>/<step>`, its own git repo, outside every project |
 
 ## Event log (shared with the phone)
@@ -62,7 +62,7 @@ compaction is left for later.
   patches, cache, timers), `client.ts` (Tauri transport and token commands), `fakeNotion.ts` (tests).
 - Progress database "Learn progress", one row per step. Properties: Name (title), Key (`<pack>/<step>`), Pack
   (select), Unit (text), Order (number), Week (date), Status (select: To do, Doing, Done), Done on (date),
-  Exercise (select: Passed, Failed), XP (number), Misses (number).
+  Exercise (select: Passed, Failed), XP (number), Misses (number), Synced (rich text).
 - Views: "This week" (table, Week is this week, by Order), "Board" (board by Status), "By pack" (table grouped
   by Pack). If the views API refuses, setup reports it and the database still works.
 - Setup: `npm run learn:notion-setup -- --parent <page URL> [--pack <pack.json>]... [--start YYYY-MM-DD
@@ -72,6 +72,11 @@ compaction is left for later.
   `monocode.learn.notion`, turns status edits into events, writes back Status, Done on, Exercise and Misses.
   The Learn screen shows "This week" from the cache at once, then refreshes. No rows this week -> phase 1's
   next step.
+
+Synced records the status and optional exercise result with their event times in milliseconds, for example
+`Done@1765400000000 Passed@1765400100000`. New rows start at `To do@0`. When Status matches the marker,
+laptops wait for the event through the hub and ignore changes to Week or Name. A missing or mismatched marker
+means a person edited Status. The app records a newer edit in the log and updates Synced without rewriting Status.
 
 ## Exercises
 

@@ -5,17 +5,17 @@
 import { useSyncExternalStore } from "react";
 import { loadLearnSettings } from "../model/learnSettings";
 import { packsSnapshot } from "../model/packs";
-import { addEvents, deriveProgress, loadEvents, subscribeProgress } from "../model/progress";
+import { addEvents, loadEvents, subscribeProgress } from "../model/progress";
 import { isRecord, jsonStore } from "../model/storage";
 import { notionEventId } from "../model/types";
 import { NotionError, notionCall, parseNotionId, wait, type NotionTransport } from "./api";
 import { notionStatus, tauriNotionTransport } from "./client";
 import {
-  PROP, databaseIds, localDate, monday, orderedSteps, plainText, queryPages, stepProperties, writePage,
+  PROP, databaseIds, localDate, monday, orderedSteps, pageKey, plainText, queryPages, stepProperties,
+  text, withNotionLock, writePage,
   type NotionPage, type ProgressIds,
 } from "./setup";
 import type {
-  DerivedProgress,
   LearnEvent,
   LoadedPack,
   NotionCache,
@@ -27,15 +27,35 @@ import type {
 /** localStorage key of the NotionCache. */
 export const NOTION_CACHE_KEY = "monocode.learn.notion";
 export const NOTION_CHANGE_EVENT = "monocode:learn-notion-change";
-const PUSHED_KEY = "monocode.learn.notionPushed";
 
 // Extra comparison fields for a pass, outside the UI contract.
-type SyncRow = NotionStepRow & { misses?: number; doneOn?: string; setupAuthor?: string };
+type SyncRow = NotionStepRow & { misses?: number; doneOn?: string; synced?: string };
+
+type Marker = { status: string; at: number; exercise?: { result: string; at: number } };
+
+function parseMarker(value?: string): Marker | undefined
+{
+  const parts = value?.trim().match(/^(To do|Doing|Done)@(\d+)(?:\s+(Passed|Failed)@(\d+))?$/);
+  if (!parts) {
+    return;
+  }
+  const at = Number(parts[2]);
+  const exercise = parts[3] ? { result: parts[3], at: Number(parts[4]) } : undefined;
+  if (!Number.isSafeInteger(at) || (exercise && !Number.isSafeInteger(exercise.at))) {
+    return;
+  }
+  return { status: parts[1], at, exercise };
+}
+
+function markerText({ status, at, exercise }: Marker): string
+{
+  return `${status}@${at}` + (exercise ? ` ${exercise.result}@${exercise.at}` : "");
+}
 
 function parseRow(page: NotionPage): SyncRow | undefined
 {
   const props = page.properties;
-  const key = plainText(props[PROP.key]?.rich_text).trim();
+  const key = pageKey(page);
   if (!key) {
     return;
   }
@@ -49,66 +69,66 @@ function parseRow(page: NotionPage): SyncRow | undefined
     exercise: exercise === "Passed" || exercise === "Failed" ? exercise : undefined,
     misses: props[PROP.misses]?.number ?? 0,
     doneOn: props[PROP.doneOn]?.date?.start,
-    setupAuthor: status === "To do" && page.created_by?.id === page.last_edited_by?.id &&
-      props[PROP.order]?.number != null && props[PROP.xp]?.number != null ? page.created_by?.id : undefined,
+    synced: plainText(props[PROP.sync]?.rich_text),
     editedAt: Date.parse(page.last_edited_time),
   };
 }
 
-/** Every row of the database (all pages of the query), parsed. Rows without a Key are skipped. */
+/** One row per Key across all pages of the query. */
 export async function readNotionRows(
   transport: NotionTransport,
   databaseId: string,
-): Promise<ProgressIds & { rows: NotionStepRow[] }>
+): Promise<ProgressIds & { rows: SyncRow[] }>
 {
   const ids = await databaseIds(transport, databaseId);
   const pages = await queryPages(transport, ids);
-  return { ...ids, rows: pages.map(parseRow).filter((row): row is SyncRow => !!row) };
+  return { ...ids, rows: Array.from(pages.values(), parseRow).filter((row): row is SyncRow => !!row) };
+}
+
+type StepEvent = Extract<LearnEvent, { type: "step-done" | "step-undone" }>;
+type ExerciseEvent = Extract<LearnEvent, { type: "exercise" }>;
+
+function keepLatest<T extends StepEvent | ExerciseEvent>(latest: Map<string, T>, event: T)
+{
+  const key = `${event.pack}/${event.step}`;
+  const before = latest.get(key);
+  if (!before || event.at > before.at || (event.at === before.at && event.id > before.id)) {
+    latest.set(key, event);
+  }
 }
 
 function latestSteps(events: readonly LearnEvent[])
 {
-  const latest = new Map<string, LearnEvent>();
+  const latest = new Map<string, StepEvent>();
   for (const event of events) {
     if (event.type === "step-done" || event.type === "step-undone") {
-      const key = `${event.pack}/${event.step}`;
-      const before = latest.get(key);
-      if (!before || event.at > before.at || (event.at === before.at && event.id > before.id)) {
-        latest.set(key, event);
-      }
+      keepLatest(latest, event);
     }
   }
   return latest;
 }
 
-/**
- * Pure. Status edits made in Notion, as events. For each row whose done-ness
- * differs from `progress`, and whose editedAt is later than both
- * `pushedAt[key]` and the newest local step event for that key: one
- * step-done or step-undone event with id notionEventId(pageId, editedAt) and
- * at = editedAt. Ids already in `events` are skipped.
- */
+/** Import human edits even when an earlier, opposing event is still offline. */
 export function notionEvents(
-  rows: readonly NotionStepRow[],
+  rows: readonly SyncRow[],
   events: readonly LearnEvent[],
-  progress: DerivedProgress,
-  pushedAt: Readonly<Record<string, number>>,
 ): LearnEvent[]
 {
   const seen = new Set(events.map(event => event.id));
   const latest = latestSteps(events);
   const edits: LearnEvent[] = [];
-  for (const { key, status, pageId, editedAt } of rows) {
-    const done = status === "Done";
+  for (const { key, status, pageId, editedAt, synced } of rows) {
+    if (parseMarker(synced)?.status === status || !(editedAt > (latest.get(key)?.at ?? 0))) {
+      continue;
+    }
     const id = notionEventId(pageId, editedAt);
     const slash = key.indexOf("/");
-    if (slash < 1 || slash === key.length - 1 || seen.has(id) || done === progress.stepsDone.has(key) ||
-        !(editedAt > (pushedAt[key] ?? 0) && editedAt > (latest.get(key)?.at ?? 0))) {
+    if (slash < 1 || slash === key.length - 1 || seen.has(id)) {
       continue;
     }
     seen.add(id);
     edits.push({
-      id, at: editedAt, type: done ? "step-done" : "step-undone",
+      id, at: editedAt, type: status === "Done" ? "step-done" : "step-undone",
       pack: key.slice(0, slash), step: key.slice(slash + 1),
     });
   }
@@ -123,58 +143,82 @@ export type NotionPatch = {
   doneOn?: number | null;
   exercise?: "Passed" | "Failed";
   misses?: number;
+  synced?: string;
 };
 
-/**
- * Pure. What to write: Status and Done on when done-ness differs, Exercise
- * when the latest run differs, Misses (missed card answers on the step's
- * cards) when it differs. A done step with no row gets a create. Steps that
- * are not done and have no row are left alone.
- */
+function rowPatch(
+  key: string, row: SyncRow | undefined, step: StepEvent | undefined, run: ExerciseEvent | undefined, misses: number,
+): NotionPatch | undefined
+{
+  if (!row && step?.type !== "step-done") {
+    return;
+  }
+  const patch: NotionPatch = { key, pageId: row?.pageId };
+  const marker = parseMarker(row?.synced);
+  const marked = marker && marker.status === row?.status;
+  let next = marker;
+  if (step && (!row || step.at > (marked ? marker.at : row.editedAt))) {
+    patch.status = step.type === "step-done" ? "Done" : "To do";
+    patch.doneOn = patch.status === "Done" ? step.at : null;
+    next = { ...marker, status: patch.status, at: step.at };
+  } else if (row && !marked) {
+    // The import or a tied local event anchors the page time. Keep the person's
+    // Status on a tie, even if writing other fields advances last_edited_time.
+    if (step?.at !== row.editedAt) {
+      return;
+    }
+    next = { ...marker, status: row.status, at: row.editedAt };
+    if (step.id === notionEventId(row.pageId, row.editedAt) && (row.status === "Done") !== !!row.doneOn) {
+      patch.doneOn = row.status === "Done" ? row.editedAt : null;
+    }
+  }
+  if (run && next) {
+    const result = run.result === "passed" ? "Passed" : "Failed";
+    if (next.exercise ? run.at > next.exercise.at : result !== row?.exercise) {
+      patch.exercise = result;
+      next = { ...next, exercise: { result, at: run.at } };
+    }
+  }
+  if (next && next !== marker) {
+    patch.synced = markerText(next);
+  }
+  if (misses > (row?.misses ?? 0)) {
+    patch.misses = misses;
+  }
+  if (patch.synced || patch.misses !== undefined) {
+    return patch;
+  }
+}
+
+/** Plan writes after importing edits. Only a completed step in a loaded pack can create a row. */
 export function notionPatches(
-  rows: readonly NotionStepRow[],
+  rows: readonly SyncRow[],
   packs: readonly LoadedPack[],
   events: readonly LearnEvent[],
-  progress: DerivedProgress,
 ): NotionPatch[]
 {
-  const byKey = new Map<string, SyncRow>(rows.map(row => [row.key, row]));
-  const latest = latestSteps(events);
+  const steps = latestSteps(events);
+  const runs = new Map<string, ExerciseEvent>();
   const missed = new Map<string, number>();
   for (const event of events) {
-    if (event.type === "card" && event.result === "missed") {
+    if (event.type === "exercise") {
+      keepLatest(runs, event);
+    } else if (event.type === "card" && event.result === "missed") {
       const card = `${event.pack}/${event.card}`;
       missed.set(card, (missed.get(card) ?? 0) + 1);
     }
   }
-  const patches: NotionPatch[] = [];
+
+  const byKey = new Map(rows.map(row => [row.key, row]));
+  const misses = new Map<string, number>();
   for (const { key, pack, step } of orderedSteps(packs)) {
-    const row = byKey.get(key);
-    const done = progress.stepsDone.has(key);
-    if (!row && !done) {
-      continue;
-    }
-    const patch: NotionPatch = { key, pageId: row?.pageId };
-    const event = latest.get(key);
-    if (done !== (row?.status === "Done")) {
-      patch.status = done ? "Done" : "To do";
-      patch.doneOn = done ? event?.at : null;
-    } else if (row && event?.id === notionEventId(row.pageId, row.editedAt) && done !== !!row.doneOn) {
-      // After importing a human status edit, only its completion date may still need a write.
-      patch.doneOn = done ? event.at : null;
-    }
-    const result = progress.exerciseLast?.get(key);
-    if (result) {
-      const exercise = result === "passed" ? "Passed" : "Failed";
-      if (row?.exercise !== exercise) {
-        patch.exercise = exercise;
-      }
-    }
-    const misses = step.cards.reduce((n, card) => n + (missed.get(`${pack.pack.slug}/${card.id}`) ?? 0), 0);
-    if (misses !== (row?.misses ?? 0)) {
-      patch.misses = misses;
-    }
-    if (patch.status || patch.doneOn !== undefined || patch.exercise || patch.misses !== undefined) {
+    misses.set(key, step.cards.reduce((n, card) => n + (missed.get(`${pack.pack.slug}/${card.id}`) ?? 0), 0));
+  }
+  // A laptop can absorb a Notion edit even if the pack isn't installed here.
+  const patches: NotionPatch[] = [];
+  for (const key of new Set([...byKey.keys(), ...misses.keys()])) {
+    const patch = rowPatch(key, byKey.get(key), steps.get(key), runs.get(key), misses.get(key) ?? 0);
+    if (patch) {
       patches.push(patch);
     }
   }
@@ -214,10 +258,6 @@ const cache = jsonStore<NotionCache>(NOTION_CACHE_KEY, value => {
     error: typeof value.error === "string" ? value.error : undefined,
   };
 });
-const pushed = jsonStore<Record<string, number>>(PUSHED_KEY, value =>
-  isRecord(value) ? Object.fromEntries(Object.entries(value).filter((pair): pair is [string, number] =>
-    typeof pair[1] === "number")) : {});
-const pushedDatabase = jsonStore(`${PUSHED_KEY}Database`, value => typeof value === "string" ? value : "");
 
 function publish(value: NotionCache): void
 {
@@ -264,6 +304,9 @@ function errorMessage(error: unknown): string
 function patchProperties(patch: NotionPatch)
 {
   const properties: Record<string, unknown> = {};
+  if (patch.synced) {
+    properties[PROP.sync] = { rich_text: text(patch.synced) };
+  }
   if (patch.status) {
     properties[PROP.status] = { select: { name: patch.status } };
   }
@@ -279,43 +322,10 @@ function patchProperties(patch: NotionPatch)
   return properties;
 }
 
-function selectDatabase(databaseId: string)
-{
-  const previous = pushedDatabase.read() || notionCache().databaseId;
-  if (previous && previous !== databaseId) {
-    pushed.write({});
-  }
-  if (pushedDatabase.read() !== databaseId) {
-    pushedDatabase.write(databaseId);
-  }
-}
-
-async function editedRows(rows: SyncRow[], done: Set<string>): Promise<SyncRow[]>
-{
-  // Week, title and other metadata edits advance the page clock too. A newer
-  // revision with the same status must not overwrite an offline completion.
-  const previous = new Map(notionCache().rows.map(row => [row.pageId, row]));
-  const changed = rows.filter(row => {
-    const before = previous.get(row.pageId);
-    return !before || before.key !== row.key || before.status !== row.status || before.editedAt === row.editedAt;
-  });
-  // Setup may create and schedule in separate runs. Check the author only when
-  // an initial "To do" could undo work that predates the database.
-  const writes = pushed.read();
-  const candidates = changed.filter(row => row.setupAuthor && done.has(row.key) && !writes[row.key] &&
-    (!previous.has(row.pageId) || previous.get(row.pageId)?.status === "To do"));
-  if (!candidates.length) {
-    return changed;
-  }
-  const bot = await notionCall<{ id: string }>(tauriNotionTransport, { method: "GET", path: "/v1/users/me" });
-  const defaults = new Set(candidates.filter(row => row.setupAuthor === bot.id));
-  return changed.filter(row => !defaults.has(row));
-}
-
 let nextWrite = 0;
 
 async function writePatches(
-  data: ProgressIds & { rows: NotionStepRow[] }, packs: LoadedPack[], patches: NotionPatch[], current: () => boolean,
+  data: ProgressIds & { rows: SyncRow[] }, packs: LoadedPack[], patches: NotionPatch[], current: () => boolean,
 ): Promise<NotionStepRow[]>
 {
   if (!patches.length) {
@@ -331,18 +341,33 @@ async function writePatches(
     if (!current()) {
       break;
     }
+    if (patch.pageId && patch.status) {
+      // Recheck after the pacing delay, as close as possible to the write.
+      const before = rows.get(patch.pageId);
+      const fresh = parseRow(await notionCall<NotionPage>(tauriNotionTransport, {
+        method: "GET", path: `/v1/pages/${patch.pageId}`,
+      }));
+      if (!current()) {
+        break;
+      }
+      if (!fresh || fresh.key !== patch.key) {
+        rows.delete(patch.pageId);
+        continue;
+      }
+      rows.set(patch.pageId, fresh);
+      if (fresh.status !== before?.status || fresh.synced !== before.synced) {
+        continue;
+      }
+      if (patch.misses !== undefined && patch.misses <= (fresh.misses ?? 0)) {
+        delete patch.misses;
+      }
+    }
     const base = patch.pageId ? {} : stepProperties(steps.get(patch.key)!);
     nextWrite = Date.now() + 334;
     const page = await writePage(tauriNotionTransport, data, { ...base, ...patchProperties(patch) }, patch.pageId);
     const row = parseRow(page);
     if (!row) {
       throw new Error("Notion returned a page without a Key.");
-    }
-    // A metadata-only write can return a concurrent human status edit. Leave
-    // that edit eligible for import instead of marking it as our own.
-    const expected = patch.status ?? rows.get(row.pageId)?.status;
-    if (row.status === expected) {
-      pushed.write({ ...pushed.read(), [row.key]: row.editedAt });
     }
     rows.set(row.pageId, row);
   }
@@ -369,26 +394,12 @@ async function syncPass(): Promise<void>
     if (!current()) {
       return;
     }
-    selectDatabase(databaseId);
     const packs = packsSnapshot().packs;
-    const now = Date.now();
-    const local = loadEvents();
-    let progress = deriveProgress(local, packs, now);
-    const edited = await editedRows(data.rows, progress.stepsDone);
-    if (!current()) {
-      return;
-    }
-    let events = loadEvents();
-    if (events !== local) {
-      progress = deriveProgress(events, packs, now);
-    }
-    const edits = notionEvents(edited, events, progress, pushed.read());
+    const edits = notionEvents(data.rows, loadEvents());
     if (edits.length) {
       addEvents(edits);
-      events = loadEvents();
-      progress = deriveProgress(events, packs, now);
     }
-    const patches = notionPatches(data.rows, packs, events, progress);
+    const patches = notionPatches(data.rows, packs, loadEvents());
     const rows = await writePatches(data, packs, patches, current);
     if (current()) {
       publish({ databaseId, rows, readAt: Date.now() });
@@ -409,7 +420,7 @@ let running: Promise<void> | undefined;
  */
 export async function syncNotionNow(): Promise<void>
 {
-  running ??= syncPass().finally(() => { running = undefined; });
+  running ??= withNotionLock(syncPass).finally(() => { running = undefined; });
   return running;
 }
 

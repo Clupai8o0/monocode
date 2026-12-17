@@ -69,6 +69,7 @@ export class FakeNotion
   readonly sources = new Map<string, Source>();
   readonly pages = new Map<string, Page>();
   readonly views: View[] = [];
+  afterQuery?: () => void;
   failViews = false;
   pageSize: number;
   private sequence = 0;
@@ -183,7 +184,11 @@ export class FakeNotion
         return failure("No data source", 404);
       }
       const pages = [...this.pages.values()].filter(page => page.parent.data_source_id === id);
-      return this.list(pages, body.start_cursor);
+      const response = this.list(pages, body.start_cursor);
+      const afterQuery = this.afterQuery;
+      this.afterQuery = undefined;
+      afterQuery?.();
+      return response;
     }
     if (route === "POST /v1/pages") {
       if (!this.sources.has(body.parent?.data_source_id)) {
@@ -197,6 +202,9 @@ export class FakeNotion
       };
       this.pages.set(page.id, page);
       return ok(page);
+    }
+    if (route === `GET /v1/pages/${id}`) {
+      return this.pages.has(id) ? ok(this.pages.get(id)) : failure("No page", 404);
     }
     if (route === `PATCH /v1/pages/${id}`) {
       const page = this.pages.get(id);

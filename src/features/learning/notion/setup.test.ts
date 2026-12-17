@@ -15,6 +15,12 @@ it("creates the database, schema and three views, and reruns with only GETs", as
   expect(first.viewErrors).toEqual([]);
   const schema = fake.sources.get(first.dataSourceId)!.properties;
   expect(Object.keys(schema)).toEqual(Object.values(PROP));
+  expect(schema.Synced).toMatchObject({ type: "rich_text" });
+  for (const view of fake.views) {
+    expect(view).toMatchObject({
+      configuration: { properties: expect.arrayContaining([{ property_id: schema.Synced.id, visible: false }]) },
+    });
+  }
   expect(schema.Status).toMatchObject({ select: { options: [{ name: "To do" }, { name: "Doing" }, { name: "Done" }] } });
   expect(fake.databases.get(first.databaseId)?.title[0].plain_text).toEqual(PROGRESS_TITLE);
   expect(fake.views).toMatchObject([
@@ -51,6 +57,41 @@ it("repairs only the missing property on an explicit database", async () => {
   expect(fake.calls.filter(call => call.method !== "GET")).toEqual([{
     method: "PATCH", path: `/v1/data_sources/${dataSourceId}`, body: { properties: { Misses: { number: {} } } },
   }]);
+});
+
+it("adds Synced once to a database made before markers", async () => {
+  const fake = new FakeNotion();
+  const ids = await setupProgressDatabase(fake.transport, { parentPageId });
+  const schema = fake.sources.get(ids.dataSourceId)!.properties;
+  delete schema.Synced;
+  expect((await setupProgressDatabase(fake.transport, ids)).created).toEqual(["property:Synced"]);
+  expect(schema.Synced).toMatchObject({ type: "rich_text" });
+  expect((await setupProgressDatabase(fake.transport, ids)).created).toEqual([]);
+});
+
+it("serializes setup and seeding, rechecking keys after the previous run", async () => {
+  const fake = new FakeNotion({ pageSize: 1 });
+  const setup = () => setupProgressDatabase(fake.transport, { parentPageId });
+  const [first, second] = await Promise.all([setup(), setup()]);
+  expect(second).toEqual({ ...first, created: [] });
+  expect(fake.databases.size).toBe(1);
+  const seed = () => seedSteps(fake.transport, first, [pack]);
+  expect(await Promise.all([seed(), seed()])).toEqual([
+    { created: 3, scheduled: 0 }, { created: 0, scheduled: 0 },
+  ]);
+  expect(fake.pages.size).toBe(3);
+  for (const page of fake.pages.values()) {
+    expect(page.properties.Synced.rich_text?.[0].plain_text).toBe("To do@0");
+  }
+});
+
+it("lets the next seed run proceed when a queued run fails", async () => {
+  const fake = new FakeNotion();
+  const ids = await setupProgressDatabase(fake.transport, { parentPageId });
+  const bad = seedSteps(fake.transport, ids, [pack], { start: "2026-02-30", perWeek: 1 });
+  const retry = seedSteps(fake.transport, ids, [pack]);
+  await expect(bad).rejects.toThrow("start date");
+  await expect(retry).resolves.toEqual({ created: 3, scheduled: 0 });
 });
 
 it("reuses a desktop creation while Notion search is still indexing", async () => {

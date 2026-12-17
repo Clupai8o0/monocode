@@ -3,7 +3,7 @@
 // Type-only imports here, plus ./api (see the note in api.ts).
 
 import type { Pack, PackStep, PackUnit } from "../model/types";
-import { listAll, notionCall, type NotionTransport } from "./api";
+import { NotionError, listAll, notionCall, type NotionTransport } from "./api";
 
 export const PROGRESS_TITLE = "Learn progress";
 
@@ -20,6 +20,7 @@ export const PROP = {
   exercise: "Exercise",
   xp: "XP",
   misses: "Misses",
+  sync: "Synced",
 } as const;
 
 export const STATUS_OPTIONS = ["To do", "Doing", "Done"] as const;
@@ -42,8 +43,6 @@ type Source = { properties: Record<string, { id: string }> };
 export type NotionPage = {
   id: string;
   created_time: string;
-  created_by: { id: string };
-  last_edited_by: { id: string };
   last_edited_time: string;
   properties: Record<string, {
     title?: RichText;
@@ -66,9 +65,10 @@ const schema = {
   [PROP.exercise]: { select: { options: EXERCISE_OPTIONS.map(name => ({ name })) } },
   [PROP.xp]: { number: {} },
   [PROP.misses]: { number: {} },
+  [PROP.sync]: { rich_text: {} },
 };
 
-function text(content: string)
+export function text(content: string)
 {
   return [{ type: "text", text: { content } }];
 }
@@ -133,20 +133,38 @@ async function findChild(transport: NotionTransport, parent: string, title: stri
 
 function viewSettings(properties: Source["properties"])
 {
+  const hidden = [{ property_id: properties[PROP.sync].id, visible: false }];
   function grouped(type: string, name: string, property: string)
   {
     const group_by = { type: "select", property_id: properties[property].id, sort: { type: "manual" } };
-    return { name, type, configuration: { type, group_by } };
+    return { name, type, configuration: { type, group_by, properties: hidden } };
   }
   return [
     {
       name: PROGRESS_VIEWS[0], type: "table",
+      configuration: { type: "table", properties: hidden },
       filter: { property: PROP.week, date: { this_week: {} } },
       sorts: [{ property: PROP.order, direction: "ascending" }],
     },
     grouped("board", PROGRESS_VIEWS[1], PROP.status),
     grouped("table", PROGRESS_VIEWS[2], PROP.pack),
   ];
+}
+
+type ViewBody = { configuration?: { type: string; properties?: unknown } };
+
+// Hiding the Synced column is a nicety. If Notion rejects the column list, make the view without it.
+async function createView(transport: NotionTransport, body: ViewBody)
+{
+  try {
+    await notionCall(transport, { method: "POST", path: "/v1/views", body });
+  } catch (error) {
+    if (!(error instanceof NotionError && error.status === 400 && body.configuration?.properties)) {
+      throw error;
+    }
+    const { properties: _hidden, ...configuration } = body.configuration;
+    await notionCall(transport, { method: "POST", path: "/v1/views", body: { ...body, configuration } });
+  }
 }
 
 export type SetupResult = ProgressIds & {
@@ -156,15 +174,30 @@ export type SetupResult = ProgressIds & {
   viewErrors: string[];
 };
 
+// Setup, seeding and sync all check for missing objects before creating them.
+// Queue the read as well as the write, and let the next run retry after a failure.
+let pending = Promise.resolve();
+
+export function withNotionLock<T>(run: () => Promise<T>): Promise<T>
+{
+  const result = pending.then(run);
+  pending = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+type SetupOptions = { parentPageId?: string; databaseId?: string; title?: string };
+
 /**
  * Find the "Learn progress" database under the parent page (or the one given
  * by `databaseId`), else create it there. Then add missing properties and
  * missing views by name. Never deletes or renames anything.
  */
-export async function setupProgressDatabase(
-  transport: NotionTransport,
-  options: { parentPageId?: string; databaseId?: string; title?: string },
-): Promise<SetupResult>
+export function setupProgressDatabase(transport: NotionTransport, options: SetupOptions): Promise<SetupResult>
+{
+  return withNotionLock(() => setupDatabase(transport, options));
+}
+
+async function setupDatabase(transport: NotionTransport, options: SetupOptions): Promise<SetupResult>
 {
   const { databaseId, parentPageId, title = PROGRESS_TITLE } = options;
   const created: string[] = [];
@@ -216,10 +249,7 @@ export async function setupProgressDatabase(
       continue;
     }
     try {
-      await notionCall(transport, {
-        method: "POST", path: "/v1/views",
-        body: { database_id: db.id, data_source_id: ids.dataSourceId, ...view },
-      });
+      await createView(transport, { database_id: db.id, data_source_id: ids.dataSourceId, ...view });
       created.push(`view:${view.name}`);
     } catch (error) {
       viewErrors.push(`${view.name}: ${error instanceof Error ? error.message : error}`);
@@ -228,9 +258,31 @@ export async function setupProgressDatabase(
   return result;
 }
 
-export function queryPages(transport: NotionTransport, ids: ProgressIds): Promise<NotionPage[]>
+export function pageKey(page: NotionPage): string
 {
-  return listAll(transport, `/v1/data_sources/${ids.dataSourceId}/query`, {});
+  return plainText(page.properties[PROP.key]?.rich_text).trim();
+}
+
+/** Two laptops can create the same key. Always use the oldest page, without deleting the rest. */
+export async function queryPages(transport: NotionTransport, ids: ProgressIds): Promise<Map<string, NotionPage>>
+{
+  const pages = await listAll<NotionPage>(transport, `/v1/data_sources/${ids.dataSourceId}/query`, {});
+  const byKey = new Map<string, NotionPage>();
+  for (const page of pages) {
+    const key = pageKey(page);
+    if (!key) {
+      continue;
+    }
+    const previous = byKey.get(key);
+    if (previous) {
+      const age = Date.parse(page.created_time) - Date.parse(previous.created_time);
+      if (age > 0 || (age === 0 && page.id >= previous.id)) {
+        continue;
+      }
+    }
+    byKey.set(key, page);
+  }
+  return byKey;
 }
 
 export function* orderedSteps<T extends { pack: Pack }>(packs: readonly T[])
@@ -257,6 +309,7 @@ export function stepProperties({ pack, unit, step, key, order }: StepInfo)
     [PROP.order]: { number: order },
     [PROP.xp]: { number: step.xp },
     [PROP.status]: { select: { name: STATUS_OPTIONS[0] } },
+    [PROP.sync]: { rich_text: text("To do@0") },
   };
 }
 
@@ -302,7 +355,7 @@ export function scheduleStart(start?: string, perWeek?: number): Date | undefine
  * Status "To do"). With start + perWeek, rows that have no Week get one in
  * pack order: the first perWeek steps the week of `start`, the next the week after.
  */
-export async function seedSteps(
+export function seedSteps(
   transport: NotionTransport,
   ids: ProgressIds,
   packs: readonly Pack[],
@@ -310,9 +363,15 @@ export async function seedSteps(
 ): Promise<{ created: number; scheduled: number }>
 {
   const { start, perWeek } = options ?? {};
+  return withNotionLock(() => seedMissingSteps(transport, ids, packs, start, perWeek));
+}
+
+async function seedMissingSteps(
+  transport: NotionTransport, ids: ProgressIds, packs: readonly Pack[], start?: string, perWeek?: number,
+)
+{
   const date = scheduleStart(start, perWeek);
-  const pages = await queryPages(transport, ids);
-  const existing = new Map(pages.map(page => [plainText(page.properties[PROP.key]?.rich_text), page]));
+  const existing = await queryPages(transport, ids);
   const seen = new Set<string>();
   let created = 0;
   let scheduled = 0;
