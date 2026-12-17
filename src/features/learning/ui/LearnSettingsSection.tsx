@@ -77,7 +77,7 @@ export function LearnSettingsSection({ Group, Row, Toggle, Segmented }: LearnSet
           />
         </Row>
       </Group>
-      <Group title="Learn and Play">
+      <Group title="Courses">
         <Row label={
           <>
             Courses folder

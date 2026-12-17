@@ -76,7 +76,7 @@ export function ReviewSession({ items, active = true, onClose }: {
               {index + 1} of {items.length}
             </header>
             <div key={index} className="space-y-5 rounded-2xl bg-selection-subtle p-6 break-words">
-              <span className="rounded-full bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent">
+              <span className="inline-block rounded-full bg-accent/15 px-2.5 py-1 text-xs font-medium text-accent">
                 {CARD_KIND_LABELS[item.card.kind]}
               </span>
               <h2 className="text-xl font-semibold whitespace-pre-wrap">{item.card.prompt}</h2>
@@ -87,7 +87,7 @@ export function ReviewSession({ items, active = true, onClose }: {
               {revealed ? (
                 <>
                   <div aria-live="polite" className="space-y-2 whitespace-pre-wrap">
-                    <strong className="text-lg">{item.card.answer}</strong>
+                    <strong className="block text-base leading-relaxed font-medium">{item.card.answer}</strong>
                     {item.card.why && <p className="text-content/70">{item.card.why}</p>}
                   </div>
                   <div className="grid grid-cols-2 gap-3">

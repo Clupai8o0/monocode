@@ -12,6 +12,12 @@
   overflow: hidden;
   opacity: .62;
   mask-image: linear-gradient(100deg, rgb(0 0 0 / .1) 30%, rgb(0 0 0 / .5) 56%, #000 78%);
+  transition: opacity 240ms ease;
+}
+
+/* With the step panel open the room would sit under the path list. */
+.learn-stage:has(.learn-panel) .learn-room {
+  opacity: 0;
 }
 
 html.theme-light .learn-room {
