@@ -24,6 +24,20 @@ pub struct SshTarget {
     pub target: String,
     pub port: Option<u16>,
     pub remote_port: u16,
+    /// The engine this desktop paired with. Connections saved before Next had its own folder and
+    /// port have none: they point at the old engine and must be moved before use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+pub const NEXT_ENGINE: &str = "next";
+
+pub const MOVE_TO_NEXT_ENGINE: &str = "This machine was added by an older version of MonoCode and still points at the old engine. In Settings › Connections, choose Move to new engine.";
+
+impl SshTarget {
+    pub fn uses_next_engine(&self) -> bool {
+        self.engine.as_deref() == Some(NEXT_ENGINE)
+    }
 }
 
 pub fn validate_target(target: &str, port: Option<u16>) -> Result<String, String> {
@@ -768,6 +782,7 @@ mod tests {
             target: required("MONOCODE_TEST_SSH_TARGET"),
             port: Some(required("MONOCODE_TEST_SSH_PORT").parse().unwrap()),
             remote_port: required("MONOCODE_TEST_HOST_PORT").parse().unwrap(),
+            engine: Some(NEXT_ENGINE.into()),
         };
         let make_command = || {
             let mut command = command(&target, false);
@@ -988,6 +1003,198 @@ esac
             fs::read(Path::new(pointer.trim()).join("provider-guard.mjs")).unwrap(),
             guard
         );
+    }
+
+    /// Lays out a fake machine for the Unix installer: a cached Node that runs host
+    /// scripts as shell, no downloads, and the given payload as the new host.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn fake_unix_machine(new_host: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let resources = bundled_host();
+        let home = resources.path();
+        let bin = home.join(HOST_DIR_NAME).join("runtime/cache/bin");
+        fs::create_dir_all(&bin).unwrap();
+        let node_version = include_str!("remote_bootstrap.sh")
+            .lines()
+            .find_map(|line| line.strip_prefix("NODE_VERSION="))
+            .unwrap();
+        let node = bin.join("node");
+        fs::write(&node, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo v{node_version}; exit; fi\nexec sh \"$@\"\n")).unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/false", bin.join("curl")).unwrap();
+        fs::write(home.join("host/monocode-host.mjs"), new_host).unwrap();
+        (resources, bin)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn run_unix_script(
+        home: &Path,
+        bin: &Path,
+        script: &str,
+        health_timeout: &str,
+    ) -> std::process::Output {
+        let mut child = Command::new("/bin/sh")
+            .arg("-s")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("APP_VERSION", env!("CARGO_PKG_VERSION"))
+            .env("MONOCODE_HOST_HEALTH_TIMEOUT", health_timeout)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn failed_update_restores_the_database_before_the_previous_engine_starts() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        // The new engine migrates (copying the database first) and then never becomes healthy.
+        let (resources, bin) = fake_unix_machine(
+            r#"B="$HOME/.monocode-next-host"
+case "$1" in
+  --help) echo 'default ~/.monocode-next-host' ;;
+  --version) echo "$APP_VERSION" ;;
+  service)
+    if [ "$2" = install ]; then
+      cp "$B/host.db" "$B/backups/host-v1-2026-12-17T00-00-00.000Z.db"
+      echo 'v2 data' > "$B/host.db"
+      echo 'v2 wal' > "$B/host.db-wal"
+    fi ;;
+  *) exit 1 ;;
+esac
+"#,
+        );
+        let home = resources.path();
+        let base = home.join(HOST_DIR_NAME);
+        let previous = base.join("runtime/0.15.0-aaaaaaaaaaaa");
+        fs::create_dir_all(previous.join("bin")).unwrap();
+        fs::copy(bin.join("node"), previous.join("bin/node")).unwrap();
+        // The previous engine logs what database it starts on.
+        fs::write(
+            previous.join("monocode-host"),
+            r#"#!/bin/sh
+B="$HOME/.monocode-next-host"
+case "$1" in
+  --help) echo 'default ~/.monocode-next-host' ;;
+  service)
+    echo "$2 $(cat "$B/host.db")" >> "$HOME/previous.log"
+    if [ "$2" = install ]; then touch "$HOME/previous.running"; else rm -f "$HOME/previous.running"; fi ;;
+  connection-info) [ -f "$HOME/previous.running" ] && echo '{"port":3775,"pid":1}' ;;
+  *) exit 1 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(
+            previous.join("monocode-host"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        fs::write(
+            base.join("runtime-path"),
+            format!("{}\n", previous.display()),
+        )
+        .unwrap();
+        fs::write(base.join("host.db"), "v1 data\n").unwrap();
+        fs::create_dir(base.join("backups")).unwrap();
+        let ancient = base.join("backups/host-v0-2026-01-01T00-00-00.000Z.db");
+        fs::write(&ancient, "v0 data\n").unwrap();
+
+        let script = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home)).unwrap();
+        // This engine never becomes healthy, so keep the wait short.
+        let result = run_unix_script(home, &bin, &script, "1");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success());
+        assert!(
+            stderr.contains("Restored the engine database from before the update (host-v1-2026-12-17T00-00-00.000Z.db)"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("the previous engine is running again"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(base.join("host.db")).unwrap(),
+            "v1 data\n"
+        );
+        assert!(!base.join("host.db-wal").exists());
+        assert_eq!(fs::read_to_string(&ancient).unwrap(), "v0 data\n");
+        let mut kept: Vec<_> = fs::read_dir(base.join("backups"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("failed-update-"))
+            .collect();
+        kept.sort();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept[0].ends_with(".db") && kept[1].ends_with(".db-wal"));
+        assert_eq!(
+            fs::read_to_string(base.join("backups").join(&kept[0])).unwrap(),
+            "v2 data\n"
+        );
+        // Stopped on the migrated database, started again on the restored one.
+        assert_eq!(
+            fs::read_to_string(home.join("previous.log")).unwrap(),
+            "uninstall v2 data\ninstall v1 data\n"
+        );
+        assert_eq!(
+            fs::read_to_string(base.join("runtime-path"))
+                .unwrap()
+                .trim(),
+            previous.display().to_string()
+        );
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn forced_update_replaces_a_damaged_runtime() {
+        use std::fs;
+        let (resources, bin) = fake_unix_machine(
+            r#"case "$1" in
+  --help) echo 'default ~/.monocode-next-host' ;;
+  --version) echo "$APP_VERSION" ;;
+  service) [ "$2" = install ] && [ "$4" = 3775 ] ;;
+  connection-info) echo '{"port":3775,"pid":123}' ;;
+  *) exit 1 ;;
+esac
+"#,
+        );
+        let home = resources.path();
+        let base = home.join(HOST_DIR_NAME);
+        // Its launcher and Node are gone, so its CLI cannot run.
+        let damaged = base.join("runtime/0.15.0-bbbbbbbbbbbb");
+        fs::create_dir_all(&damaged).unwrap();
+        fs::write(
+            base.join("runtime-path"),
+            format!("{}\n", damaged.display()),
+        )
+        .unwrap();
+
+        // A normal connection still refuses to touch it.
+        let bootstrap = bootstrap_script(HostPlatform::Unix, Some(home)).unwrap();
+        let result = run_unix_script(home, &bin, &bootstrap, "30");
+        assert!(!result.status.success());
+
+        let script = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home)).unwrap();
+        let result = run_unix_script(home, &bin, &script, "30");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        assert!(stderr.contains("damaged"), "{stderr}");
+        assert_eq!(result.stdout, b"{\"port\":3775,\"pid\":123}\n");
+        let pointer = fs::read_to_string(base.join("runtime-path")).unwrap();
+        assert_ne!(pointer.trim(), damaged.display().to_string());
+        assert!(Path::new(pointer.trim()).join("monocode-host").exists());
     }
 
     #[test]

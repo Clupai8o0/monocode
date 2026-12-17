@@ -131,7 +131,11 @@ esac
         /NODE_SHA256=[a-f0-9]{64}/g,
         'NODE_SHA256="$MONOCODE_TEST_NODE_SHA256"',
       )
-      .replace("HEALTH_TIMEOUT=30", "HEALTH_TIMEOUT=2");
+      .replace(
+        "HEALTH_TIMEOUT=${MONOCODE_HOST_HEALTH_TIMEOUT:-30}",
+        "HEALTH_TIMEOUT=2",
+      );
+    expect(input).toContain("HEALTH_TIMEOUT=2\n");
     return spawnSync("sh", ["-s"], {
       input,
       encoding: "utf8",

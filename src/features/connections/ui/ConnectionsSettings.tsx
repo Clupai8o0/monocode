@@ -11,6 +11,7 @@ import {
 } from "../model/connections";
 import {
   REMOTE_PROVIDERS,
+  onOldEngine,
   type HostDescriptor,
   type RemoteMachine,
   type SshSetup,
@@ -124,6 +125,16 @@ export function ConnectionsSettings() {
       if (!busy)
         await Promise.all(
           machines.map(async (machine) => {
+            // Never send requests to the old engine; offer the move instead.
+            if (onOldEngine(machine)) {
+              if (!disposed)
+                setStatus((current) => ({
+                  ...current,
+                  [machine.id]:
+                    "Added by an older MonoCode · move it to the new engine to use it",
+                }));
+              return;
+            }
             let label = "Connected";
             try {
               const host = await remoteRequest<HostDescriptor>(
@@ -281,14 +292,29 @@ export function ConnectionsSettings() {
                   <div className="mt-1 text-[12px] text-content/50">
                     {status[machine.id] ?? "Checking connection…"}
                   </div>
-                  {machine.ssh && needsUpdate[machine.id] ? (
+                  {onOldEngine(machine) ? (
+                    <div className="mt-1 text-[11px] text-content/45">
+                      Moving installs the new engine beside the old one and
+                      pairs this desktop again. The old engine keeps running.
+                    </div>
+                  ) : machine.ssh && needsUpdate[machine.id] ? (
                     <div className="mt-1 text-[11px] text-content/45">
                       Updating restarts the host and interrupts active agent
                       turns.
                     </div>
                   ) : null}
                 </div>
-                {machine.ssh && (
+                {machine.ssh && onOldEngine(machine) ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      className={button}
+                      disabled={busy}
+                      onClick={() => void begin(machine, true)}
+                    >
+                      Move to new engine
+                    </button>
+                  </div>
+                ) : machine.ssh ? (
                   <div className="flex shrink-0 items-center gap-2">
                     {needsUpdate[machine.id] ? (
                       <button
@@ -308,7 +334,7 @@ export function ConnectionsSettings() {
                       Reconnect
                     </button>
                   </div>
-                )}
+                ) : null}
                 <button
                   disabled={busy || revoking}
                   className="rounded p-2 text-content/40 hover:bg-selection hover:text-content disabled:opacity-40"

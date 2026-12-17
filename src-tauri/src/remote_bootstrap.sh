@@ -7,7 +7,7 @@ VERSION=@@VERSION@@
 PAYLOAD_SHA256=@@PAYLOAD_SHA256@@
 FORCE_UPGRADE=${MONOCODE_HOST_FORCE_UPGRADE:-0}
 HOST_PORT=${MONOCODE_HOST_PORT:-@@DEFAULT_PORT@@}
-HEALTH_TIMEOUT=30
+HEALTH_TIMEOUT=${MONOCODE_HOST_HEALTH_TIMEOUT:-30}
 
 fail() {
   echo "$1" >&2
@@ -149,6 +149,34 @@ wait_for_host() {
   return 1
 }
 
+# The new engine copies the database to backups/host-v<from>-<time>.db before
+# its first migration. If it then failed, the previous engine would refuse the
+# migrated database, so put the copy back. Only a copy made during this attempt
+# counts; the database the failed engine left is kept beside the copies.
+restore_database() {
+  copy=
+  # Names hold a fixed-width timestamp, so name order is creation order.
+  for path in "$BASE"/backups/host-v*.db; do
+    [ -f "$path" ] || continue
+    name=${path##*/}
+    if ! grep -qxF "$name" "$TMP/backups-before"; then copy=$name; break; fi
+  done
+  [ -n "$copy" ] || return 0
+  # Never swap the file under a running engine.
+  if "$ENTRY" connection-info >/dev/null 2>&1; then
+    echo "The engine database was upgraded and the engine is still running, so it was not restored. A copy from before the update is in backups/$copy." >&2
+    return 0
+  fi
+  stamp=$(date +%Y%m%dT%H%M%S)
+  for suffix in '' -wal -shm; do
+    if [ -e "$BASE/host.db$suffix" ]; then
+      mv "$BASE/host.db$suffix" "$BASE/backups/failed-update-$stamp.db$suffix"
+    fi
+  done
+  cp "$BASE/backups/$copy" "$BASE/host.db"
+  echo "Restored the engine database from before the update ($copy)." >&2
+}
+
 # The service managers register absolute paths into the selected runtime.
 # After restoring the pointer, use the known-good CLI even if the new one broke.
 rollback() {
@@ -165,6 +193,7 @@ rollback() {
     return
   fi
   "$ENTRY" service uninstall --reason update >/dev/null || :
+  restore_database || echo 'Could not restore the engine database from before the update.' >&2
   if "$ENTRY" service install --port "$HOST_PORT" >/dev/null && "$ENTRY" connection-info --require-current >/dev/null; then
     echo 'Update failed; the previous engine is running again.' >&2
     if [ "$NEW_RUNTIME" = 1 ] && [ "$DEST" != "$PREVIOUS" ]; then rm -rf "$DEST"; fi
@@ -212,7 +241,13 @@ if [ -f "$BASE/runtime-path" ]; then
 fi
 DEST="$ROOT/$VERSION-$(printf '%.12s' "$PAYLOAD_SHA256")"
 if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$DEST" ]; then
-  check_host "$PREVIOUS/monocode-host"
+  if [ "$FORCE_UPGRADE" = 1 ] && { [ ! -x "$PREVIOUS/monocode-host" ] || [ ! -x "$PREVIOUS/bin/node" ]; }; then
+    # A damaged runtime of ours cannot run or be rolled back to: replace it.
+    echo 'The installed host runtime is damaged; installing a fresh one.' >&2
+    PREVIOUS=
+  else
+    check_host "$PREVIOUS/monocode-host"
+  fi
 fi
 
 # A normal connection must never switch a working service to another build.
@@ -270,6 +305,10 @@ mv -f "$TMP/launcher" "$ENTRY"
 # Parse the entire switch before changing anything: a truncated SSH stream
 # must not leave the machine halfway through a restart.
 activate() {
+  : > "$TMP/backups-before"
+  for path in "$BASE"/backups/host-v*.db; do
+    if [ -f "$path" ]; then printf '%s\n' "${path##*/}" >> "$TMP/backups-before"; fi
+  done
   point_at "$DEST"
   if [ -z "$PREVIOUS" ]; then
     ROLLBACK=1

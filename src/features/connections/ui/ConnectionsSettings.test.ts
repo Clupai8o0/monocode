@@ -20,7 +20,7 @@ const machine: RemoteMachine = {
   name: "Home Mac",
   environmentId: "env",
   endpoint: "ssh://me@home",
-  ssh: { target: "me@home", remotePort: 3775 },
+  ssh: { target: "me@home", remotePort: 3775, engine: "next" },
 };
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -178,6 +178,23 @@ it("offers an explicit host update for an SSH machine missing workspace methods"
   );
   expect(container.textContent).toContain("interrupts active agent turns");
   await act(async () => button("Update Host").click());
+  expect(invoke).toHaveBeenCalledWith("remote_ssh_reconnect", {
+    machineId: machine.id,
+    upgrade: true,
+  });
+});
+
+// The native layer refuses requests to such a machine (MOVE_TO_NEXT_ENGINE in remote_ssh.rs).
+it("offers to move a machine saved before Next had its own engine", async () => {
+  machines = [{ ...machine, ssh: { target: "me@home", remotePort: 3774 } }];
+  await render();
+  expect(container.textContent).toContain(
+    "Added by an older MonoCode · move it to the new engine to use it",
+  );
+  expect(container.textContent).toContain("The old engine keeps running");
+  expect(button("Reconnect")).toBeUndefined();
+  expect(button("Update Host")).toBeUndefined();
+  await act(async () => button("Move to new engine").click());
   expect(invoke).toHaveBeenCalledWith("remote_ssh_reconnect", {
     machineId: machine.id,
     upgrade: true,
