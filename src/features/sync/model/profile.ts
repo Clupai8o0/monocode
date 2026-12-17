@@ -43,9 +43,10 @@ export async function checkpoint(local: Sections, hub: Sections, previous?: Chec
   for (const [id, mono] of Object.entries(hub.monos)) {
     // Keep the last known links through an unavailable checkout. A later
     // unlink must not remove a new link added on a different desktop.
-    const known = local.monos[id]?.projects ?? previous?.monos.mapped?.[id];
+    const current = local.monos[id]?.projects;
+    const prior = previous?.monos.mapped?.[id];
     for (const key of mono.projects) {
-      const links = known?.includes(key) ? mapped : unmapped;
+      const links = current?.includes(key) || prior?.includes(key) ? mapped : unmapped;
       (links[id] ??= []).push(key);
     }
   }

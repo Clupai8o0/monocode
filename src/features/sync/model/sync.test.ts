@@ -255,6 +255,22 @@ it("unlinks only the previously shared key after a temporary lookup failure", as
   expect(JSON.parse(doc.body!).sections.monos.abc.projects).toEqual(["host/o/elsewhere"]);
 });
 
+it("unlinks both shared projects after only one origin lookup fails", async () => {
+  const origins: Record<string, string> = { [repo]: "git@Host:o/a.git", [other]: "git@Host:o/b.git" };
+  const request = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (cmd, input) =>
+    cmd === "sync_project_origins" ? ["Desktop", origins, {}] : request(cmd, input));
+  data(ROSTER_KEY, [{ ...mono, projects: [repo, other, client] }]);
+  const base = await syncOnce("hub");
+  delete origins[repo];
+  const partial = await syncOnce("hub", base);
+  expect(JSON.parse(doc.body!).sections.monos.abc.projects.sort()).toEqual(["host/o/a", "host/o/b"]);
+
+  data(ROSTER_KEY, [{ ...mono, projects: [client] }]);
+  await syncOnce("hub", partial);
+  expect(JSON.parse(doc.body!).sections.monos.abc.projects).toEqual([]);
+});
+
 it("rejects a failed display preference write even when the getter can cache it", async () => {
   saveMaskEmails(false);
   const base = await syncOnce("hub");
