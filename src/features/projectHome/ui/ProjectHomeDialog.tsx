@@ -59,7 +59,7 @@ export function ProjectHomeDialog({
             Ready to start ({readyCount})
           </h3>
           <div className="mt-3 flex flex-col gap-2.5">
-            {readyItems.length === 0 ? (
+            {readyCount === 0 ? (
               <>
                 <p className="leading-relaxed text-content/55">
                   Nothing waiting. Lead chats add work here, or an agent can
@@ -75,7 +75,8 @@ export function ProjectHomeDialog({
                   </button>
                 ) : null}
               </>
-            ) : (
+            ) : null}
+            {readyItems.length > 0 ? (
               <ReadyList
                 items={readyItems}
                 homeProject={project}
@@ -84,7 +85,7 @@ export function ProjectHomeDialog({
                   onClose();
                 }}
               />
-            )}
+            ) : null}
           </div>
           {onOpenModels ? (
             <div className="mt-5">

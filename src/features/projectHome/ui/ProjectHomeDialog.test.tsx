@@ -134,6 +134,32 @@ describe("ProjectHomeDialog", () => {
     expect(buttonByText("Create a plan")).toBeUndefined();
   });
 
+  it("still offers suggestions when every Ready item has started, and keeps the started rows", () => {
+    mockedPlan.mockReturnValue({ status: "none" });
+    mockedReady.mockReturnValue([
+      {
+        id: "r2",
+        project: "/p",
+        title: "Started task",
+        launch: { prompt: "x", cwd: "/p", harness: "claude", reveal: false },
+        reason: "suggested",
+        addedAt: 1,
+        startedAt: 2,
+        sessionId: "s2",
+      },
+    ]);
+    openProjectHome("/p");
+    act(() =>
+      root.render(
+        <ProjectHomeHost onOpenSession={vi.fn()} onNewChat={vi.fn()} />,
+      ),
+    );
+    const home = document.querySelector("[data-project-home]")!;
+    expect(home.textContent).toContain("Ready to start (0)");
+    expect(buttonByText("Ask an agent to suggest tasks")).toBeDefined();
+    expect(home.querySelector("[data-ready-item][data-started]")).not.toBeNull();
+  });
+
   it("empty states open a new chat with a starter prompt and close", () => {
     mockedPlan.mockReturnValue({ status: "none" });
     const onNewChat = vi.fn();

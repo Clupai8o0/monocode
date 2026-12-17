@@ -3495,6 +3495,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       if (monoViewIdRef.current) closeMonoView();
       const session = { ...newDefaultSession(project), composerSeed: prompt };
       const tab = newTab(session.id);
