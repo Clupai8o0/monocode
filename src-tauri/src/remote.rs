@@ -553,6 +553,9 @@ fn supported_remote_method(method: &str) -> bool {
             | "sessions.sync"
             | "sessions.syncChunk"
             | "sessions.watch"
+            | "node.publish"
+            | "node.commands"
+            | "node.ack"
             | "accounts.list"
             | "commands.dispatch"
             | "attachments.upload"
@@ -968,6 +971,9 @@ mod tests {
     #[test]
     fn desktop_forwards_supported_host_operations() {
         for method in [
+            "node.publish",
+            "node.commands",
+            "node.ack",
             "sync.get",
             "sync.put",
             "git.branches",
