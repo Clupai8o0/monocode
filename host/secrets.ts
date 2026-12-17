@@ -27,30 +27,47 @@ export function isSecretRef(ref: unknown): ref is string {
   return typeof ref === "string" && !ref.includes("\0") && SECRET_REF.test(ref);
 }
 
+// Values shorter than this are not masked: they would match ordinary protocol
+// words ("ok", "text") and corrupt provider messages.
+export const REDACT_MIN_LENGTH = 8;
+
 // Providers sometimes echo credentials in diagnostics or JSON errors. Mask
 // them before the harness can log the line or turn it into a session event.
+// Best effort only: an agent holds the value and can always print it in a
+// form this cannot recognise (split across stream events, encoded, ...).
 export function secretRedactor(values: string[]): (line: string) => string {
   const variants = new Set(values.flatMap((value) => [
     value, JSON.stringify(value).slice(1, -1), ...value.split(/\r?\n/),
   ]));
-  const needles = [...variants].filter(Boolean).sort((a, b) => b.length - a.length);
+  const needles = [...variants]
+    .filter((value) => value.length >= REDACT_MIN_LENGTH)
+    .sort((a, b) => b.length - a.length);
   const mask = (text: string) => {
     for (const value of needles) {
       if (text.includes(value)) text = text.replaceAll(value, "[redacted]");
     }
     return text;
   };
+  const hit = (text: string) => needles.some((value) => text.includes(value));
   return (line) => {
-    if (!needles.some((value) => line.includes(value))) return line;
-    // Replacing text in a raw protocol frame can corrupt numbers and keys.
+    if (!needles.length) return line;
+    // Replacing text in a raw protocol frame can corrupt numbers and keys, and
+    // JSON escapes (\u0041) can hide a value from a raw substring check.
     if (/^\s*[\[{]/.test(line)) {
       try {
-        return JSON.stringify(JSON.parse(line), (_, value) => typeof value === "string" ? mask(value) : value);
+        let found = false;
+        const parsed = JSON.parse(line, (_, value) => {
+          if (typeof value === "string" && hit(value)) found = true;
+          return value;
+        });
+        return found
+          ? JSON.stringify(parsed, (_, value) => typeof value === "string" ? mask(value) : value)
+          : line;
       } catch {
         // Non-JSON diagnostics can also start with a bracket.
       }
     }
-    return mask(line);
+    return hit(line) ? mask(line) : line;
   };
 }
 
@@ -65,8 +82,9 @@ function tokenPath(): string {
   return process.env.MONOCODE_OP_TOKEN_FILE || join(homedir(), ".config", "op", "agents.token");
 }
 
+// Windows hosts are refused: file modes there say nothing about who can read it.
 function privateFile(file: Stats): boolean {
-  return file.isFile() && (process.platform === "win32" || (file.mode & 0o077) === 0);
+  return process.platform !== "win32" && file.isFile() && (file.mode & 0o077) === 0;
 }
 
 function tokenFilePresent(): boolean {

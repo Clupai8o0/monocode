@@ -117,7 +117,10 @@ export class HostChildBackend implements ChildBackend {
     private readonly directory = join(homedir(), HOST_DIR_NAME),
     private readonly sessionEnv: (id: string) => NodeJS.ProcessEnv = () => ({}),
     private readonly openRouterKey?: string,
-    private readonly secretEnv?: () => Promise<Record<string, string>>,
+    private readonly secretEnv?: () => Promise<{
+      env: Record<string, string>;
+      errors: Record<string, string>;
+    }>,
   ) {
     this.events.setMaxListeners(0);
   }
@@ -400,10 +403,18 @@ export class HostChildBackend implements ChildBackend {
     }
     const launch = await providerLaunch(String(args.command), commandArgs);
     ensureCurrent();
-    const secrets = await this.secretEnv?.();
+    const resolved = await this.secretEnv?.();
     ensureCurrent();
+    const secrets = resolved?.env ?? {};
     const childEnv: NodeJS.ProcessEnv = { ...this.providerEnv(args.binaryProvider), MONOCODE_HOST: "1" };
-    for (const [name, value] of Object.entries(secrets ?? {})) {
+    // A configured name whose lookup failed must not fall back to a value the
+    // engine itself inherited.
+    for (const name of Object.keys(resolved?.errors ?? {})) {
+      for (const key of Object.keys(childEnv)) {
+        if (key.toUpperCase() === name) delete childEnv[key];
+      }
+    }
+    for (const [name, value] of Object.entries(secrets)) {
       if (isSecretName(name)) childEnv[name] = value;
     }
     // Antigravity keys each child generation separately, but grants belong to the session.
@@ -436,7 +447,7 @@ export class HostChildBackend implements ChildBackend {
     child.stdin.on("error", () => {
       /* write callbacks report failures */
     });
-    const redact = secretRedactor(Object.values(secrets ?? {}));
+    const redact = secretRedactor(Object.values(secrets));
     // OpenCode v1 sends replies over its own local server, not the stdio pipes.
     const port = args.binaryProvider === "opencode" && commandArgs[0] === "serve"
       ? commandArgs.find((arg) => arg.startsWith("--port="))?.slice(7)

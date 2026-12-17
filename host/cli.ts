@@ -301,7 +301,7 @@ Connect another computer using an SSH forward to the loopback port.`);
   const releaseOwner = ownsDirectory!;
   const backend = new HostChildBackend(
     {}, directory, (id) => engine?.control.childEnv(id) ?? {}, openRouterKey,
-    async () => engine ? (await engine.secrets.resolve(store.listSecretRefs())).env : {},
+    async () => engine ? engine.secrets.resolve(store.listSecretRefs()) : { env: {}, errors: {} },
   );
   let cleaned = false;
   let stopping = false;
