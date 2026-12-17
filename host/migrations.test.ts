@@ -41,6 +41,7 @@ it("creates the complete schema without backing up a fresh database", () => {
     expect(version(db)).toBe(LATEST_SCHEMA_VERSION);
     expect(columns(db, "metadata")).toEqual(["key", "value"]);
     expect(columns(db, "sync_docs")).toEqual(["name", "body", "rev", "updated_at", "device"]);
+    expect(columns(db, "secret_refs")).toEqual(["name", "ref"]);
     expect(columns(db, "projects")).toEqual(["id", "cwd", "name", "origin", "created_at"]);
     expect(columns(db, "sessions")).toEqual(["id", "project_id", "snapshot", "summary", "provider_account"]);
     expect(columns(db, "receipts")).toEqual(["id", "signature", "receipt"]);
@@ -49,6 +50,31 @@ it("creates the complete schema without backing up a fresh database", () => {
     expect(existsSync(backups)).toBe(false);
   } finally {
     store.close();
+  }
+});
+
+it("adds machine-local secret references to a version 1 database", () => {
+  const first = new HostStore(path);
+  const project = first.addProject("/demo", "Demo");
+  first.db.exec("DROP TABLE IF EXISTS secret_refs; PRAGMA user_version=1");
+  first.close();
+
+  const upgraded = new HostStore(path);
+  try {
+    expect(version(upgraded.db)).toBe(LATEST_SCHEMA_VERSION);
+    expect(columns(upgraded.db, "secret_refs")).toEqual(["name", "ref"]);
+    expect(upgraded.projects()).toEqual([project]);
+    expect(upgraded.environmentId).toBe(first.environmentId);
+    expect(readdirSync(backups)).toEqual([expect.stringMatching(/^host-v1-/)]);
+    upgraded.setSecretRef("DEPLOY_KEY", "op://Agents/deploy/key");
+  } finally {
+    upgraded.close();
+  }
+  const reopened = new HostStore(path);
+  try {
+    expect(reopened.listSecretRefs()).toEqual([{ name: "DEPLOY_KEY", ref: "op://Agents/deploy/key" }]);
+  } finally {
+    reopened.close();
   }
 });
 

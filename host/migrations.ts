@@ -40,6 +40,9 @@ const migrations: readonly Migration[] = [
       db.exec("ALTER TABLE projects ADD COLUMN created_at INTEGER");
     }
   },
+  function schemaV2(db) {
+    db.exec("CREATE TABLE IF NOT EXISTS secret_refs (name TEXT PRIMARY KEY, ref TEXT NOT NULL)");
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = migrations.length;

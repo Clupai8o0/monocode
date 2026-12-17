@@ -94,6 +94,45 @@ it.each(["claude", "codex"] as const)("spawns %s using its named login and remov
   }
 });
 
+it("keeps provider, account and session settings ahead of conflicting secrets", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "monocode-child-secret-"));
+  const file = join(directory, "environment.cjs");
+  addAccount(directory, { id: "work", provider: "codex", home: directory });
+  const backend = new HostChildBackend({}, directory, () => ({ SESSION_KEY: "session" }), "provider",
+    async () => ({
+      env: {
+        CODEX_HOME: "ignored", OPENAI_API_KEY: "ignored", OPENROUTER_API_KEY: "ignored",
+        SESSION_KEY: "ignored", DEPLOY_KEY: "resolved",
+      },
+      errors: {},
+    }));
+  const lines: string[] = [];
+  await backend.listen<{ line: string }>("harness-stdout", ({ payload }) => lines.push(payload.line));
+  writeFileSync(file, `
+    const env = process.env;
+    console.log(JSON.stringify([
+      env.DEPLOY_KEY === "resolved", env.SESSION_KEY === "session",
+      env.CODEX_HOME === ${JSON.stringify(directory)}, !env.OPENAI_API_KEY, !env.OPENROUTER_API_KEY,
+      !env.OP_SERVICE_ACCOUNT_TOKEN, !env.MONOCODE_OP_TOKEN_FILE, !env.MONOCODE_OP_BIN,
+    ]));
+  `);
+  vi.stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "parent-token");
+  vi.stubEnv("MONOCODE_OP_TOKEN_FILE", "private-path");
+  vi.stubEnv("MONOCODE_OP_BIN", "private-bin");
+  try {
+    await backend.invoke("harness_spawn", {
+      sessionId: "named", command: file, args: [], cwd: directory,
+      binaryProvider: "codex", account: { provider: "codex", id: "work" },
+    });
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(JSON.parse(lines[0])).toEqual(Array(8).fill(true));
+  } finally {
+    vi.unstubAllEnvs();
+    await backend.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 it("passes the private OpenRouter key only to OpenCode catalog and session commands", async () => {
   const directory = mkdtempSync(join(tmpdir(), "monocode-provider-env-"));
   const file = join(directory, "provider.cjs");

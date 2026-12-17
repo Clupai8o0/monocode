@@ -19,6 +19,7 @@ import {
 } from "../src/features/connections/model/protocol";
 import { providerLaunch, resolveProvider } from "./process";
 import { accountEnv } from "./accounts";
+import { isSecretName, secretRedactor } from "./secrets";
 import { transferClaudeSession } from "./account-transfer";
 import { CONTROL_ENV } from "./control-grants";
 import { HOST_DIR_NAME } from "./identity";
@@ -106,6 +107,8 @@ function loopbackUrl(value: unknown): string {
 export class HostChildBackend implements ChildBackend {
   private events = new EventEmitter();
   private children = new Map<string, ChildProcessWithoutNullStreams>();
+  private starting = new Map<string, symbol>();
+  private openCodeRedactors = new Map<string, (text: string) => string>();
   private streams = new Map<string, AbortController>();
   private closing = false;
 
@@ -114,14 +117,21 @@ export class HostChildBackend implements ChildBackend {
     private readonly directory = join(homedir(), HOST_DIR_NAME),
     private readonly sessionEnv: (id: string) => NodeJS.ProcessEnv = () => ({}),
     private readonly openRouterKey?: string,
+    private readonly secretEnv?: () => Promise<{
+      env: Record<string, string>;
+      errors: Record<string, string>;
+    }>,
   ) {
     this.events.setMaxListeners(0);
   }
 
   private providerEnv(provider: unknown): NodeJS.ProcessEnv {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      key.toUpperCase() !== "OPENROUTER_API_KEY" && !CONTROL_ENV.some((name) => name === key.toUpperCase()),
-    ));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => {
+      const name = key.toUpperCase();
+      return name !== "OPENROUTER_API_KEY" && name !== "OP_SERVICE_ACCOUNT_TOKEN" &&
+        name !== "MONOCODE_OP_TOKEN_FILE" && name !== "MONOCODE_OP_BIN" &&
+        !CONTROL_ENV.some((control) => control === name);
+    }));
     if (provider === "opencode" && this.openRouterKey) {
       env.OPENROUTER_API_KEY = this.openRouterKey;
     }
@@ -212,6 +222,7 @@ export class HostChildBackend implements ChildBackend {
       }
       case "harness_http": {
         const url = loopbackUrl(args.url);
+        const redact = this.openCodeRedactors.get(new URL(url).port);
         const response = await fetch(url, {
           method: String(args.method),
           headers: args.headers as Record<string, string> | undefined,
@@ -223,7 +234,8 @@ export class HostChildBackend implements ChildBackend {
               : 30_000,
           ),
         });
-        return { status: response.status, body: await response.text() } as T;
+        const body = await response.text();
+        return { status: response.status, body: redact ? redact(body) : body } as T;
       }
       case "harness_sse_open": {
         const url = loopbackUrl(args.url);
@@ -293,6 +305,7 @@ export class HostChildBackend implements ChildBackend {
     controller: AbortController,
   ): Promise<void> {
     let error: string | undefined;
+    const redact = this.openCodeRedactors.get(new URL(url).port);
     try {
       const response = await fetch(url, {
         headers: { Accept: "text/event-stream", ...headers },
@@ -319,11 +332,13 @@ export class HostChildBackend implements ChildBackend {
           const line = buffer.slice(0, index).replace(/\r$/, "");
           buffer = buffer.slice(index + 1);
           if (!line) {
-            if (data.length)
+            if (data.length) {
+              const frame = data.join("\n");
               this.emit("harness-sse", {
                 sessionId: id,
-                data: data.join("\n"),
+                data: redact ? redact(frame) : frame,
               });
+            }
             data = [];
             dataLength = 0;
           } else if (line.startsWith("data:")) {
@@ -349,8 +364,27 @@ export class HostChildBackend implements ChildBackend {
     args: Record<string, unknown>,
   ): Promise<number> {
     if (this.closing) throw new Error("Host is stopping");
-    await this.kill(id);
-    if (this.closing) throw new Error("Host is stopping");
+    const stopped = this.kill(id);
+    const generation = Symbol();
+    this.starting.set(id, generation);
+    const ensureCurrent = () => {
+      if (this.closing) throw new Error("Host is stopping");
+      if (this.starting.get(id) !== generation) throw new Error("Provider launch cancelled");
+    };
+    try {
+      await stopped;
+      ensureCurrent();
+      return await this.launch(id, args, ensureCurrent);
+    } finally {
+      if (this.starting.get(id) === generation) this.starting.delete(id);
+    }
+  }
+
+  private async launch(
+    id: string,
+    args: Record<string, unknown>,
+    ensureCurrent: () => void,
+  ): Promise<number> {
     const account = args.account as { provider: string; id?: string } | undefined;
     if (account && args.binaryProvider && account.provider !== args.binaryProvider) {
       throw new Error("Account provider does not match the session provider");
@@ -368,11 +402,24 @@ export class HostChildBackend implements ChildBackend {
       commandArgs = [...(await devinAskEditsArgs()), ...commandArgs];
     }
     const launch = await providerLaunch(String(args.command), commandArgs);
-    if (this.closing) throw new Error("Host is stopping");
-    const childEnv: NodeJS.ProcessEnv = { ...this.providerEnv(args.binaryProvider), MONOCODE_HOST: "1", ...env };
+    ensureCurrent();
+    const resolved = await this.secretEnv?.();
+    ensureCurrent();
+    const secrets = resolved?.env ?? {};
+    const childEnv: NodeJS.ProcessEnv = { ...this.providerEnv(args.binaryProvider), MONOCODE_HOST: "1" };
+    // A configured name whose lookup failed must not fall back to a value the
+    // engine itself inherited.
+    for (const name of Object.keys(resolved?.errors ?? {})) {
+      for (const key of Object.keys(childEnv)) {
+        if (key.toUpperCase() === name) delete childEnv[key];
+      }
+    }
+    for (const [name, value] of Object.entries(secrets)) {
+      if (isSecretName(name)) childEnv[name] = value;
+    }
     // Antigravity keys each child generation separately, but grants belong to the session.
     const sessionId = args.binaryProvider === "antigravity" ? id.replace(/#\d+$/, "") : id;
-    Object.assign(childEnv, this.sessionEnv(sessionId));
+    Object.assign(childEnv, env, this.sessionEnv(sessionId));
     for (const key of Object.keys(childEnv)) {
       if (key.toUpperCase() === "MONOCODE_EFFORT_AUTO") {
         delete childEnv[key];
@@ -400,9 +447,16 @@ export class HostChildBackend implements ChildBackend {
     child.stdin.on("error", () => {
       /* write callbacks report failures */
     });
-    this.lines(child, id, "stdout");
-    this.lines(child, id, "stderr");
+    const redact = secretRedactor(Object.values(secrets));
+    // OpenCode v1 sends replies over its own local server, not the stdio pipes.
+    const port = args.binaryProvider === "opencode" && commandArgs[0] === "serve"
+      ? commandArgs.find((arg) => arg.startsWith("--port="))?.slice(7)
+      : undefined;
+    if (port) this.openCodeRedactors.set(port, redact);
+    this.lines(child, id, "stdout", redact);
+    this.lines(child, id, "stderr", redact);
     child.on("close", (code) => {
+      if (port && this.openCodeRedactors.get(port) === redact) this.openCodeRedactors.delete(port);
       if (this.children.get(id) === child) this.children.delete(id);
       this.emit("harness-exit", { sessionId: id, code, pid: child.pid });
     });
@@ -417,6 +471,7 @@ export class HostChildBackend implements ChildBackend {
     child: ChildProcessWithoutNullStreams,
     id: string,
     stream: "stdout" | "stderr",
+    redact: (line: string) => string,
   ): void {
     let buffer = "";
     child[stream].setEncoding("utf8");
@@ -430,7 +485,7 @@ export class HostChildBackend implements ChildBackend {
           void this.kill(id);
           return;
         }
-        this.emit(`harness-${stream}`, { sessionId: id, line });
+        this.emit(`harness-${stream}`, { sessionId: id, line: redact(line) });
       }
       if (buffer.length > 8 * 1024 * 1024) {
         buffer = "";
@@ -439,7 +494,7 @@ export class HostChildBackend implements ChildBackend {
     });
     child[stream].on("end", () => {
       if (buffer)
-        this.emit(`harness-${stream}`, { sessionId: id, line: buffer });
+        this.emit(`harness-${stream}`, { sessionId: id, line: redact(buffer) });
     });
   }
 
@@ -456,6 +511,7 @@ export class HostChildBackend implements ChildBackend {
   }
 
   async kill(id: string): Promise<void> {
+    this.starting.delete(id);
     const child = this.children.get(id);
     if (!child) return;
     this.children.delete(id);

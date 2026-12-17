@@ -14,6 +14,46 @@ import {
 import { remoteProjectFor } from "./remoteProjects";
 import { withRemoteAttachmentPreviews } from "./remoteAttachmentPreviews";
 
+// Keep these guards in sync with host/secrets.ts. Only references cross the bridge.
+const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
+const SECRET_REF = /^op:\/\/Agents\/[^/\s]+\/[^/\s]+(\/[^/\s]+)?$/;
+const reservedNames = new Set([
+  "PATH",
+  "HOME",
+  "USER",
+  "SHELL",
+  "PWD",
+  "TMPDIR",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "LD_PRELOAD",
+  "LD_LIBRARY_PATH",
+  "NODE_DEBUG",
+  "NODE_V8_COVERAGE",
+  "NODE_COMPILE_CACHE",
+  "NODE_REDIRECT_WARNINGS",
+  "OPENROUTER_API_KEY",
+  "CLAUDE_CONFIG_DIR",
+  "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "CODEX_HOME",
+  "OPENAI_API_KEY",
+  "CODEX_API_KEY",
+  "CODEX_ACCESS_TOKEN",
+]);
+
+export function secretReferenceError(name: string, ref: string) {
+  if (!ENV_NAME.test(name))
+    return "Use up to 64 uppercase letters, digits or underscores. Start with a letter or underscore.";
+  if (/^(DYLD_|MONOCODE_|OP_)/.test(name) || reservedNames.has(name))
+    return "This name is reserved. Choose another environment variable.";
+  if (ref.includes("\0") || !SECRET_REF.test(ref))
+    return "Enter a reference like op://Agents/item/field without spaces.";
+  return "";
+}
+
 const CHANGE = "monocode:remote-machines";
 export const REMOTE_HISTORY_CHANGE = "monocode:remote-history";
 export const REMOTE_HISTORY_UPDATED = "monocode:remote-history-updated";

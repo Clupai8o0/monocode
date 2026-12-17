@@ -25,6 +25,7 @@ export type HostDescriptor = {
   providers: RemoteProvider[];
   capabilities: string[];
   platform?: "win32" | "darwin" | "linux";
+  build?: { version: string; id?: string };
   /** Slot 7: identifies this run of the host. Older hosts omit it. */
   boot?: HostBoot;
 };

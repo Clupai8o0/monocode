@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { version } from "../package.json";
 
 const exec = promisify(execFile);
 
@@ -56,9 +57,9 @@ it("manages named accounts from the CLI", async () => {
   }
 });
 
-it(
-  "starts detached, authenticates a device, revokes it, and stops independently of the launcher",
-  async () => {
+it.each([undefined, `${version}-3f4d0ee9f873`])(
+  "starts detached, describes build %s, authenticates a device, revokes it, and stops independently of the launcher",
+  async (runtime) => {
     const directory = mkdtempSync(join(tmpdir(), "monocode-cli-test-"));
     const probe = createServer();
     await new Promise<void>((resolve, reject) => {
@@ -67,7 +68,15 @@ it(
     });
     const port = (probe.address() as AddressInfo).port;
     await new Promise<void>((resolve) => probe.close(() => resolve()));
-    const cli = resolve("build/host/monocode-host.mjs");
+    let cli = resolve("build/host/monocode-host.mjs");
+    if (runtime) {
+      const installed = join(directory, "runtime", runtime);
+      mkdirSync(installed, { recursive: true });
+      copyFileSync(cli, join(installed, "host.mjs"));
+      copyFileSync(resolve("build/host/provider-guard.mjs"), join(installed, "provider-guard.mjs"));
+      writeFileSync(join(directory, "runtime-path"), installed + "\n");
+      cli = join(installed, "host.mjs");
+    }
     const run = (...args: string[]) =>
       exec(
         process.execPath,
@@ -103,10 +112,9 @@ it(
         });
       const response = await describe();
       expect(response.status).toBe(200);
-      expect(
-        ((await response.json()) as { result: { environmentId: string } })
-          .result.environmentId,
-      ).toBe(device.environmentId);
+      const { result } = await response.json();
+      expect(result.environmentId).toBe(device.environmentId);
+      expect(result.build).toStrictEqual(runtime ? { version, id: runtime } : { version });
       if (process.platform !== "win32") {
         expect(statSync(directory).mode & 0o777).toBe(0o700);
         expect(statSync(join(directory, "running.json")).mode & 0o777).toBe(

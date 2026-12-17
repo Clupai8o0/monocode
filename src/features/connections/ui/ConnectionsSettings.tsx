@@ -1,12 +1,19 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_PORT, HOST_DIR_NAME } from "../../../../host/identity";
-import { Internet, Loader, Plus, Trash2 } from "../../../shared/ui/icons";
+import {
+  ChevronRight,
+  Internet,
+  Loader,
+  Plus,
+  Trash2,
+} from "../../../shared/ui/icons";
 import {
   connectMachine,
   disconnectMachine,
   refreshRemoteMachines,
   remoteRequest,
+  secretReferenceError,
   useRemoteMachines,
 } from "../model/connections";
 import {
@@ -17,13 +24,269 @@ import {
   type SshSetup,
 } from "../model/protocol";
 
-const input =
-  "w-full rounded-lg border border-content/15 bg-content/3 px-3 py-2 text-[13px] outline-none focus:border-content/35";
+const field =
+  "rounded-lg border border-content/15 bg-content/3 px-3 py-2 text-[13px] outline-none focus:border-content/35";
+const input = `w-full ${field}`;
 const button =
   "rounded-lg bg-selection px-3 py-2 text-[13px] font-medium hover:bg-selection-hover disabled:opacity-40";
 
+const lastSeenKey = "monocode.connections.lastSeen";
+type MachineStatus = {
+  label: string;
+  online: boolean;
+  needsUpdate?: boolean;
+  secrets?: boolean;
+  // null means the host answered without a build. undefined means no reply yet.
+  build?: HostDescriptor["build"] | null;
+  platform?: HostDescriptor["platform"];
+};
+
+// Compares dotted release numbers; a pre-release tag counts as the same release.
+function compareVersions(a: string, b: string) {
+  const parts = (value: string) =>
+    value.split(/[-+]/)[0].split(".").map((part) => Number(part) || 0);
+  const left = parts(a);
+  const right = parts(b);
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0);
+    if (diff) return Math.sign(diff);
+  }
+  return 0;
+}
+
+class JobStillRunning extends Error {}
+
+function readLastSeen(): Record<string, number> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(lastSeenKey) ?? "{}");
+    return Object.fromEntries(
+      Object.entries<number>(saved).filter(([, at]) => Number.isFinite(at)),
+    );
+  } catch {
+    return {};
+  }
+}
+
+function lastSeenAgo(at: number) {
+  const minutes = Math.floor((Date.now() - at) / 60_000);
+  if (minutes < 1) return "just now";
+  const [count, unit] =
+    minutes < 60
+      ? [minutes, "minute"]
+      : minutes < 1_440
+        ? [Math.floor(minutes / 60), "hour"]
+        : [Math.floor(minutes / 1_440), "day"];
+  return `${count} ${unit}${count === 1 ? "" : "s"} ago`;
+}
+
+type SecretCheck = { tokenPresent: boolean; results: Record<string, string> };
+type SecretRef = { name: string; ref: string };
+
+function MachineSecrets({
+  machineId,
+  busy,
+  grant,
+}: {
+  machineId: string;
+  busy: boolean;
+  grant: (days: number, replace: boolean) => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState("");
+  const [days, setDays] = useState(7);
+  const [check, setCheck] = useState<SecretCheck>();
+  const [refs, setRefs] = useState<SecretRef[]>([]);
+  const [name, setName] = useState("");
+  const [ref, setRef] = useState("");
+  const [error, setError] = useState("");
+  const disabled = busy || !!pending;
+  // The message may carry a note about an account created before the conflict.
+  const conflict = error.startsWith(
+    "This machine already has a 1Password token. Choose Replace to swap it.",
+  );
+
+  // Fetch only on open and after changes. The ten-second machine poll never reads secrets.
+  const refresh = async (change?: () => Promise<void>, message = "Saving…") => {
+    if (disabled) return;
+    setError("");
+    try {
+      if (change) {
+        setPending(message);
+        await change();
+      }
+      setPending("Checking 1Password…");
+      setCheck(undefined);
+      setRefs(await remoteRequest<SecretRef[]>(machineId, "secrets.list"));
+      setCheck(await remoteRequest<SecretCheck>(machineId, "secrets.check"));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setPending("");
+    }
+  };
+
+  return (
+    <div className="px-4 pb-4 pl-12 text-[12px]">
+      <button
+        type="button"
+        className="flex items-center gap-1 py-1 font-medium text-content/70 hover:text-content disabled:opacity-40"
+        aria-expanded={open}
+        disabled={!open && disabled}
+        onClick={() => {
+          setOpen(!open);
+          if (!open) void refresh();
+        }}
+      >
+        <ChevronRight className={`size-3.5 ${open ? "rotate-90" : ""}`} />
+        Secrets
+      </button>
+      {open && (
+        <div className="mt-2 flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mr-auto text-content/70" role="status">
+              {pending ||
+                (check
+                  ? !check.tokenPresent
+                    ? "1Password: not set up"
+                    : Object.values(check.results).includes(
+                          "1Password refused the token",
+                        )
+                      ? "1Password: token refused or expired · replace access"
+                      : Object.keys(check.results).length
+                        ? "1Password: connected"
+                        : "1Password: token present"
+                  : "1Password: check failed")}
+            </span>
+            <select
+              aria-label="Access duration"
+              className={field}
+              value={days}
+              disabled={disabled}
+              onChange={(event) => setDays(Number(event.target.value))}
+            >
+              <option value="1">1 day</option>
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+            </select>
+            <button
+              type="button"
+              className={button}
+              disabled={disabled || !check}
+              onClick={() =>
+                void refresh(
+                  () => grant(days, conflict || !!check?.tokenPresent),
+                  "Waiting for 1Password…",
+                )
+              }
+            >
+              {conflict
+                ? "Replace"
+                : check?.tokenPresent
+                  ? "Replace 1Password access"
+                  : "Give 1Password access"}
+            </button>
+          </div>
+          <p className="leading-relaxed text-content/60">
+            Creates a 1Password service account that can only read the Agents
+            vault and expires after {days} {days === 1 ? "day" : "days"}. Touch
+            ID will ask.
+          </p>
+          {refs.map(({ name, ref }) => {
+            const result = check?.results[name];
+            return (
+              <div key={name} className="flex items-center gap-3">
+                <div className="min-w-0 flex-1 break-words">
+                  <code>
+                    {name} → {ref}
+                  </code>
+                  {result && (
+                    <span
+                      className={`ml-2 ${result === "ok" ? "text-content/60" : "text-red-400"}`}
+                    >
+                      {result}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Remove ${name}`}
+                  className="shrink-0 py-1 text-content/60 hover:text-content disabled:opacity-40"
+                  disabled={disabled}
+                  onClick={() =>
+                    void refresh(() =>
+                      remoteRequest(machineId, "secrets.remove", { name }),
+                    )
+                  }
+                >
+                  Remove
+                </button>
+              </div>
+            );
+          })}
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (disabled) return;
+              const problem = secretReferenceError(name, ref);
+              if (problem) {
+                setError(problem);
+                return;
+              }
+              void refresh(async () => {
+                await remoteRequest(machineId, "secrets.set", { name, ref });
+                setName("");
+                setRef("");
+              });
+            }}
+          >
+            <label className="flex min-w-0 flex-[1_1_8rem] flex-col gap-1.5 text-content/70">
+              Name
+              <input
+                className={input}
+                disabled={disabled}
+                value={name}
+                placeholder="API_KEY"
+                onChange={(event) => setName(event.target.value)}
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </label>
+            <label className="flex min-w-0 flex-[2_1_14rem] flex-col gap-1.5 text-content/70">
+              1Password reference
+              <input
+                className={input}
+                disabled={disabled}
+                value={ref}
+                placeholder="op://Agents/item/field"
+                onChange={(event) => setRef(event.target.value)}
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+              />
+            </label>
+            <button className={button} disabled={disabled}>
+              Add
+            </button>
+          </form>
+          {error && (
+            <p role="alert" className="break-words text-red-400">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ConnectionsSettings() {
   const { machines, loaded } = useRemoteMachines();
+  const hasNextSsh = machines.some(
+    (machine) => machine.ssh && !onOldEngine(machine),
+  );
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
@@ -35,9 +298,14 @@ export function ConnectionsSettings() {
   const [notice, setNotice] = useState("");
   const [answer, setAnswer] = useState("");
   const [answering, setAnswering] = useState(false);
-  const [status, setStatus] = useState<Record<string, string>>({});
-  const [needsUpdate, setNeedsUpdate] = useState<Record<string, boolean>>({});
-  const [updatingMachine, setUpdatingMachine] = useState<string>();
+  const [status, setStatus] = useState<Record<string, MachineStatus>>({});
+  const [bundle, setBundle] = useState<{
+    version: string;
+    id: string | null;
+  } | null>(null);
+  const [lastSeen, setLastSeen] = useState(readLastSeen);
+  const [batchProgress, setBatchProgress] = useState("");
+  const [batchErrors, setBatchErrors] = useState<string[]>([]);
   const [removing, setRemoving] = useState<string>();
   const [revoking, setRevoking] = useState(false);
   const [url, setUrl] = useState(`http://127.0.0.1:${DEFAULT_PORT}`);
@@ -45,6 +313,7 @@ export function ConnectionsSettings() {
   const alive = useRef(true);
   const currentJob = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
+  const cancelled = useRef(false);
   const progress = useRef<HTMLDivElement>(null);
   useEffect(() => {
     alive.current = true;
@@ -57,58 +326,19 @@ export function ConnectionsSettings() {
     };
   }, []);
   useEffect(() => {
-    if (!jobId) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const next = await invoke<SshSetup>("remote_ssh_poll", { jobId });
-        if (disposed) return;
-        setJob(next);
-        if (next.done) {
-          currentJob.current = undefined;
-          submitting.current = false;
-          setBusy(false);
-          setJobId(undefined);
-          setAnswer("");
-          if (next.error) setError(next.error);
-          else if (next.machine) {
-            setAdding(false);
-            setTarget("");
-            setName("");
-            setPort("");
-            setNotice(
-              updatingMachine
-                ? `${next.machine.name} was updated and reconnected.`
-                : `${next.machine.name} is connected. To work on it, click + next to Projects in the project rail and choose Open folder on a machine.`,
-            );
-            setUpdatingMachine(undefined);
-            setStatus((current) => ({
-              ...current,
-              [next.machine!.id]: "Connected",
-            }));
-            refreshRemoteMachines();
-          }
-          return;
-        }
-      } catch (reason) {
-        if (disposed) return;
-        setError(String(reason));
-        void invoke("remote_ssh_cancel", { jobId }).catch(() => {});
-        currentJob.current = undefined;
-        submitting.current = false;
-        setBusy(false);
-        setJobId(undefined);
-        return;
-      }
-      timer = setTimeout(() => void poll(), 350);
-    };
-    void poll();
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-    };
-  }, [jobId, updatingMachine]);
+    if (!hasNextSsh) return;
+    void invoke<{ version: string; id: string | null }>("remote_host_build")
+      .then(setBundle)
+      .catch(() => setBundle(null));
+  }, [hasNextSsh]);
+  useEffect(() => {
+    if (!Object.keys(lastSeen).length) return;
+    try {
+      localStorage.setItem(lastSeenKey, JSON.stringify(lastSeen));
+    } catch {
+      // Keep showing sightings in this window if storage is unavailable.
+    }
+  }, [lastSeen]);
   useEffect(() => {
     setAnswer("");
     setAnswering(false);
@@ -130,8 +360,11 @@ export function ConnectionsSettings() {
               if (!disposed)
                 setStatus((current) => ({
                   ...current,
-                  [machine.id]:
-                    "Added by an older MonoCode · move it to the new engine to use it",
+                  [machine.id]: {
+                    online: false,
+                    label:
+                      "Added by an older MonoCode · move it to the new engine to use it",
+                  },
                 }));
               return;
             }
@@ -152,16 +385,33 @@ export function ConnectionsSettings() {
               if (update)
                 label =
                   "Connected · host update needed for Explorer and Changes";
-              if (!disposed)
-                setNeedsUpdate((current) => ({
-                  ...current,
-                  [machine.id]: update,
-                }));
+              if (disposed) return;
+              setStatus((current) => ({
+                ...current,
+                [machine.id]: {
+                  label,
+                  online: true,
+                  secrets: host.capabilities?.includes("secrets"),
+                  needsUpdate: update,
+                  build: host.build ?? null,
+                  platform: host.platform,
+                },
+              }));
+              if (machine.ssh) {
+                const at = Date.now();
+                setLastSeen((current) => ({ ...current, [machine.id]: at }));
+              }
             } catch {
-              label = "Offline · reconnect to check access";
+              if (!disposed)
+                setStatus((current) => ({
+                  ...current,
+                  [machine.id]: {
+                    ...current[machine.id],
+                    online: false,
+                    label: "Offline · reconnect to check access",
+                  },
+                }));
             }
-            if (!disposed)
-              setStatus((current) => ({ ...current, [machine.id]: label }));
           }),
         );
       if (!disposed) timer = setTimeout(() => void check(), 10_000);
@@ -172,35 +422,153 @@ export function ConnectionsSettings() {
       clearTimeout(timer);
     };
   }, [machines, busy]);
+  const rows = machines.map((machine) => {
+    const check = status[machine.id];
+    const next = machine.ssh && !onOldEngine(machine);
+    const build = check?.build;
+    // Windows hosts install a release download, not this app's bundled engine,
+    // so only Unix hosts can be compared by build ID.
+    const comparable =
+      !!bundle?.id && build !== undefined && check?.platform !== "win32";
+    const order = build && bundle ? compareVersions(build.version, bundle.version) : -1;
+    const behind = comparable && order <= 0 && build?.id !== bundle?.id;
+    let engine = "Engine version unknown · update to see it";
+    if (build) {
+      engine = `Engine ${build.version}`;
+      if (comparable) {
+        engine +=
+          order > 0
+            ? " · newer than this app"
+            : behind
+              ? " · update available"
+              : " · up to date";
+      }
+    }
+    return {
+      machine,
+      engine: next && build !== undefined ? engine : undefined,
+      seen: next ? lastSeen[machine.id] : undefined,
+      needsUpdate: check?.needsUpdate || behind,
+      secrets:
+        next &&
+        machine.ssh?.remotePort !== 3774 &&
+        check?.online &&
+        check.secrets,
+      updateAll: next && behind && check?.online,
+    };
+  });
+  const behind = rows.filter((row) => row.updateAll).map((row) => row.machine);
+
+  // Starting the native job only returns its ID. Keep ownership until it settles.
   const begin = async (machine?: RemoteMachine, upgrade = false) => {
+    const id = machine
+      ? await invoke<string>("remote_ssh_reconnect", {
+          machineId: machine.id,
+          ...(upgrade ? { upgrade: true } : {}),
+        })
+      : await invoke<string>("remote_ssh_begin", {
+          target: target.trim(),
+          name: name.trim(),
+          port: port ? Number(port) : null,
+        });
+    if (!alive.current) {
+      await invoke("remote_ssh_cancel", { jobId: id });
+      return;
+    }
+    currentJob.current = id;
+    setJobId(id);
+    const waitForJob = async () => {
+      while (alive.current) {
+        const next = await invoke<SshSetup>("remote_ssh_poll", { jobId: id });
+        if (!alive.current) return;
+        if (next.done) return next;
+        setJob(next);
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    };
+    try {
+      return await waitForJob();
+    } catch (reason) {
+      // Cancellation sets a flag. The native slot stays busy until the job ends.
+      const ended = await invoke("remote_ssh_cancel", { jobId: id })
+        .then(waitForJob)
+        .then(
+          (job) => !!job,
+          () => false,
+        );
+      // Another update would fail while the native slot is still taken.
+      if (!ended && alive.current) throw new JobStillRunning(String(reason));
+      throw reason;
+    } finally {
+      currentJob.current = undefined;
+      if (alive.current) {
+        setJobId(undefined);
+        setJob(undefined);
+        setAnswer("");
+      }
+    }
+  };
+  const run = async (
+    target?: RemoteMachine | RemoteMachine[],
+    upgrade = false,
+  ) => {
     if (submitting.current) return;
     submitting.current = true;
+    cancelled.current = false;
     setBusy(true);
     setError("");
+    setBatchErrors([]);
     setNotice("");
-    setJob(undefined);
-    setUpdatingMachine(upgrade ? machine?.id : undefined);
+    const batch = Array.isArray(target);
+    const targets = batch ? target : [target];
     try {
-      const id = machine
-        ? await invoke<string>("remote_ssh_reconnect", {
-            machineId: machine.id,
-            ...(upgrade ? { upgrade: true } : {}),
-          })
-        : await invoke<string>("remote_ssh_begin", {
-            target: target.trim(),
-            name: name.trim(),
-            port: port ? Number(port) : null,
-          });
-      if (!alive.current) {
-        await invoke("remote_ssh_cancel", { jobId: id });
-        return;
+      for (const [index, machine] of targets.entries()) {
+        if (!alive.current || cancelled.current) break;
+        if (batch && machine)
+          setBatchProgress(
+            `Updating ${machine.name} (${index + 1} of ${targets.length})…`,
+          );
+        try {
+          const next = await begin(machine, upgrade);
+          if (!alive.current || !next) return;
+          if (next.error) throw next.error;
+          if (!next.machine) continue;
+          const connected = next.machine;
+          if (!machine) {
+            setAdding(false);
+            setTarget("");
+            setName("");
+            setPort("");
+          }
+          if (!batch)
+            setNotice(
+              upgrade
+                ? `${connected.name} was updated and reconnected.`
+                : `${connected.name} is connected. To work on it, click + next to Projects in the project rail and choose Open folder on a machine.`,
+            );
+          setStatus((current) => ({
+            ...current,
+            [connected.id]: { label: "Connected", online: true },
+          }));
+          refreshRemoteMachines();
+        } catch (reason) {
+          if (!alive.current) return;
+          if (batch && machine)
+            setBatchErrors((errors) => [
+              ...errors,
+              `${machine.name}: ${String(reason)}`,
+            ]);
+          else setError(String(reason));
+          if (reason instanceof JobStillRunning) {
+            if (batch) setError("Stopped the updates: the last one may still be running.");
+            break;
+          }
+        }
       }
-      currentJob.current = id;
-      setJobId(id);
-    } catch (reason) {
+    } finally {
       submitting.current = false;
       if (alive.current) {
-        setError(String(reason));
+        setBatchProgress("");
         setBusy(false);
       }
     }
@@ -267,6 +635,7 @@ export function ConnectionsSettings() {
             onClick={() => {
               setAdding(true);
               setError("");
+              setBatchErrors([]);
               setNotice("");
             }}
           >
@@ -274,9 +643,28 @@ export function ConnectionsSettings() {
           </button>
         )}
       </div>
+      {(batchProgress || behind.length > 0) && (
+        <button
+          className={`${button} max-w-full self-start break-words`}
+          disabled={busy || revoking}
+          title="Updating restarts each host and interrupts active agent turns."
+          aria-live="polite"
+          onClick={() => void run(behind, true)}
+        >
+          {batchProgress || `Update all (${behind.length})`}
+        </button>
+      )}
+      {batchErrors.length > 0 && (
+        <p
+          role="alert"
+          className="whitespace-pre-wrap break-words text-[12px] text-red-400"
+        >
+          {batchErrors.join("\n")}
+        </p>
+      )}
       {machines.length > 0 ? (
         <div className="divide-y divide-stroke overflow-hidden rounded-xl border border-stroke">
-          {machines.map((machine) => (
+          {rows.map(({ machine, engine, seen, needsUpdate, secrets }) => (
             <div key={machine.id}>
               <div className="flex items-center gap-3 px-4 py-4">
                 <Internet className="size-5 shrink-0 text-content/45" />
@@ -290,14 +678,24 @@ export function ConnectionsSettings() {
                       : machine.endpoint}
                   </div>
                   <div className="mt-1 text-[12px] text-content/50">
-                    {status[machine.id] ?? "Checking connection…"}
+                    {status[machine.id]?.label ?? "Checking connection…"}
                   </div>
+                  {engine && (
+                    <div className="mt-1 text-[12px] text-content/60">
+                      {engine}
+                    </div>
+                  )}
+                  {seen !== undefined && (
+                    <div className="mt-1 text-[11px] text-content/45">
+                      Last seen {lastSeenAgo(seen)}
+                    </div>
+                  )}
                   {onOldEngine(machine) ? (
                     <div className="mt-1 text-[11px] text-content/45">
                       Moving installs the new engine beside the old one and
                       pairs this desktop again. The old engine keeps running.
                     </div>
-                  ) : machine.ssh && needsUpdate[machine.id] ? (
+                  ) : machine.ssh && needsUpdate ? (
                     <div className="mt-1 text-[11px] text-content/45">
                       Updating restarts the host and interrupts active agent
                       turns.
@@ -309,19 +707,19 @@ export function ConnectionsSettings() {
                     <button
                       className={button}
                       disabled={busy}
-                      onClick={() => void begin(machine, true)}
+                      onClick={() => void run(machine, true)}
                     >
                       Move to new engine
                     </button>
                   </div>
                 ) : machine.ssh ? (
                   <div className="flex shrink-0 items-center gap-2">
-                    {needsUpdate[machine.id] ? (
+                    {needsUpdate ? (
                       <button
                         className={button}
                         disabled={busy}
                         title="Installs the matching host and restarts it. Active agent turns will be interrupted."
-                        onClick={() => void begin(machine, true)}
+                        onClick={() => void run(machine, true)}
                       >
                         Update Host
                       </button>
@@ -329,7 +727,7 @@ export function ConnectionsSettings() {
                     <button
                       className={button}
                       disabled={busy}
-                      onClick={() => void begin(machine)}
+                      onClick={() => void run(machine)}
                     >
                       Reconnect
                     </button>
@@ -342,12 +740,31 @@ export function ConnectionsSettings() {
                   title="Remove connection…"
                   onClick={() => {
                     setError("");
+                    setBatchErrors([]);
                     setRemoving(machine.id);
                   }}
                 >
                   <Trash2 className="size-4" />
                 </button>
               </div>
+              {secrets && (
+                <MachineSecrets
+                  machineId={machine.id}
+                  busy={busy || revoking}
+                  grant={async (days, replace) => {
+                    setBusy(true);
+                    try {
+                      await invoke("remote_op_grant", {
+                        machineId: machine.id,
+                        days,
+                        replace,
+                      });
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
+              )}
               {removing === machine.id && (
                 <div
                   role="group"
@@ -395,7 +812,7 @@ export function ConnectionsSettings() {
                     {onOldEngine(machine) ? null : (
                       <button
                         className={button}
-                        disabled={revoking}
+                        disabled={busy || revoking}
                         onClick={() => void remove(machine, true)}
                       >
                         Revoke access and remove
@@ -403,7 +820,7 @@ export function ConnectionsSettings() {
                     )}
                     <button
                       className={button}
-                      disabled={revoking}
+                      disabled={busy || revoking}
                       onClick={() => void remove(machine, false)}
                     >
                       Remove from this desktop only
@@ -431,7 +848,7 @@ export function ConnectionsSettings() {
           className="flex flex-col gap-4 rounded-xl border border-stroke p-5"
           onSubmit={(event) => {
             event.preventDefault();
-            void begin();
+            void run();
           }}
         >
           <div className="flex items-center justify-between">
@@ -573,13 +990,14 @@ export function ConnectionsSettings() {
             type="button"
             className="self-start text-[12px] text-content/50 hover:text-content"
             onClick={() => {
+              cancelled.current = true;
               if (jobId)
                 void invoke("remote_ssh_cancel", { jobId }).catch((reason) =>
                   setError(String(reason)),
                 );
             }}
           >
-            Cancel connection
+            {batchProgress ? "Cancel updates" : "Cancel connection"}
           </button>
         </div>
       )}
@@ -607,6 +1025,7 @@ export function ConnectionsSettings() {
             if (busy) return;
             setBusy(true);
             setError("");
+            setBatchErrors([]);
             void connectMachine("", url, token)
               .then((machine) => {
                 setToken("");

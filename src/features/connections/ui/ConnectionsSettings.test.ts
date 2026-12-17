@@ -15,6 +15,9 @@ let container: HTMLDivElement;
 let root: Root;
 let state: SshSetup;
 let machines: RemoteMachine[];
+const lastSeenKey = "monocode.connections.lastSeen";
+const bundled = { version: "0.16.0", id: "0.16.0-3f4d0ee9f873" };
+const previous = { version: "0.16.0", id: "0.16.0-abcd12345678" };
 const machine: RemoteMachine = {
   id: "machine",
   name: "Home Mac",
@@ -25,11 +28,13 @@ const machine: RemoteMachine = {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
+  localStorage.removeItem(lastSeenKey);
   machines = [];
   state = { id: "setup", message: "Installing host…", done: false };
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(async (command) => {
     if (command === "remote_machines") return [...machines];
+    if (command === "remote_host_build") return bundled;
     if (command === "remote_ssh_begin" || command === "remote_ssh_reconnect")
       return "setup";
     if (command === "remote_ssh_poll") return { ...state };
@@ -49,6 +54,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  localStorage.removeItem(lastSeenKey);
   container.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -84,6 +90,458 @@ async function poll() {
     await vi.advanceTimersByTimeAsync(400);
   });
 }
+
+function describeMachines(
+  hosts: Record<
+    string,
+    { version: string; id?: string } | undefined | "offline"
+  >,
+  appId: string | null = bundled.id,
+) {
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_host_build") return { ...bundled, id: appId };
+    if (command === "remote_request") {
+      const { machineId } = params as { machineId: string };
+      const build = hosts[machineId];
+      if (build === "offline") throw new Error("Offline");
+      return {
+        environmentId: "env",
+        providers: ["codex"],
+        capabilities: ["workspace.run", "git.worktreeCreate"],
+        build,
+      };
+    }
+    return fallback(command, params);
+  });
+}
+
+function mockSecrets(tokenPresent = false, apiKeyResult = "ok") {
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  const refs = new Map([["API_KEY", "op://Agents/app/key"]]);
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "remote_op_grant") {
+      tokenPresent = true;
+      return { name: "monocode-home-mac-20261218", expiresInDays: 7 };
+    }
+    if (command !== "remote_request") return fallback(command, args);
+    const { method, params } = args as {
+      method: string;
+      params: { name: string; ref: string };
+    };
+    switch (method) {
+      case "environment.describe":
+        return {
+          environmentId: "env",
+          providers: ["codex"],
+          capabilities: ["workspace.run", "git.worktreeCreate", "secrets"],
+          build: bundled,
+        };
+      case "secrets.list":
+        return Array.from(refs, ([name, ref]) => ({ name, ref }));
+      case "secrets.check":
+        return {
+          tokenPresent,
+          results: { API_KEY: apiKeyResult, SERVICE_KEY: "not found" },
+        };
+      case "secrets.set":
+        refs.set(params.name, params.ref);
+        return { ok: true };
+      case "secrets.remove":
+        refs.delete(params.name);
+        return { ok: true };
+      default:
+        throw new Error(`Unexpected method ${method}`);
+    }
+  });
+}
+
+async function openSecrets(tokenPresent = false) {
+  machines = [machine];
+  mockSecrets(tokenPresent);
+  await render();
+  expect(requested("secrets.list")).toBe(false);
+  expect(requested("secrets.check")).toBe(false);
+  await act(async () => button("Secrets").click());
+}
+
+it("hides Secrets without the capability or a Next SSH connection", async () => {
+  machines = [machine];
+  describeMachines({ machine: bundled });
+  await render();
+  expect(button("Secrets")).toBeUndefined();
+  act(() => root.unmount());
+  root = createRoot(container);
+  machines = [
+    { ...machine, id: "url", ssh: null },
+    { ...machine, id: "old", ssh: { target: "legacy", remotePort: 3774 } },
+  ];
+  mockSecrets();
+  await render();
+  expect(button("Secrets")).toBeUndefined();
+  expect(requested("secrets.check")).toBe(false);
+});
+
+it("says when the machine's 1Password token is refused", async () => {
+  machines = [machine];
+  mockSecrets(true, "1Password refused the token");
+  await render();
+  await act(async () => button("Secrets").click());
+  expect(container.textContent).toContain(
+    "1Password: token refused or expired · replace access",
+  );
+  expect(button("Replace 1Password access")).toBeTruthy();
+});
+
+const nameInput = 'input[placeholder="API_KEY"]';
+const refInput = 'input[placeholder="op://Agents/item/field"]';
+
+it("lists, adds and removes references and checks them after each change", async () => {
+  await openSecrets(true);
+  expect(container.textContent).toContain("1Password: connected");
+  expect(container.textContent).toContain("API_KEY → op://Agents/app/key");
+  expect(container.textContent).toContain("ok");
+  await fill(nameInput, "SERVICE_KEY");
+  await fill(refInput, "op://Agents/service/auth/key");
+  await act(async () => button("Add").click());
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: machine.id,
+    method: "secrets.set",
+    params: { name: "SERVICE_KEY", ref: "op://Agents/service/auth/key" },
+  });
+  expect(container.textContent).toContain(
+    "SERVICE_KEY → op://Agents/service/auth/key",
+  );
+  expect(container.textContent).toContain("not found");
+  await act(async () => button("Remove").click());
+  expect(invoke).toHaveBeenCalledWith("remote_request", {
+    machineId: machine.id,
+    method: "secrets.remove",
+    params: { name: "API_KEY" },
+  });
+  expect(container.textContent).not.toContain("op://Agents/app/key");
+  for (const method of ["secrets.list", "secrets.check"]) {
+    expect(
+      vi
+        .mocked(invoke)
+        .mock.calls.filter(
+          ([, args]) => (args as { method?: string })?.method === method,
+        ),
+    ).toHaveLength(3);
+  }
+  await act(async () => button("Secrets").click());
+  expect(container.textContent).not.toContain("SERVICE_KEY");
+});
+
+it("rejects invalid names and references before contacting the host", async () => {
+  await openSecrets();
+  for (const [name, ref] of [
+    ["bad-name", "op://Agents/app/key"],
+    ["PATH", "op://Agents/app/key"],
+    ["OP_TOKEN", "op://Agents/app/key"],
+    ["A".repeat(65), "op://Agents/app/key"],
+    ["VALID", "op://Other/app/key"],
+    ["VALID", "op://Agents/missing"],
+    ["VALID", "op://Agents/app/two words"],
+  ]) {
+    await fill(nameInput, name);
+    await fill(refInput, ref);
+    vi.mocked(invoke).mockClear();
+    await act(async () => button("Add").click());
+    expect(invoke).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')).toBeTruthy();
+  }
+});
+
+it("grants seven days by default and only retries a conflict after Replace", async () => {
+  await openSecrets();
+  expect(container.textContent).toContain("1Password: not set up");
+  vi.mocked(invoke).mockRejectedValueOnce(
+    "This machine already has a 1Password token. Choose Replace to swap it.",
+  );
+  await act(async () => button("Give 1Password access").click());
+  const grants = () =>
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "remote_op_grant");
+  expect(grants()).toEqual([
+    ["remote_op_grant", { machineId: machine.id, days: 7, replace: false }],
+  ]);
+  await act(async () => button("Replace").click());
+  expect(grants()[1]).toEqual([
+    "remote_op_grant",
+    { machineId: machine.id, days: 7, replace: true },
+  ]);
+  expect(container.textContent).toContain("1Password: connected");
+  expect(button("Replace")).toBeUndefined();
+});
+
+it("uses the selected expiry for a deliberate replacement and respects SSH setup", async () => {
+  await openSecrets(true);
+  const select = container.querySelector("select")!;
+  expect(Array.from(select.options, (option) => option.value)).toEqual([
+    "1",
+    "7",
+    "30",
+  ]);
+  await act(async () => {
+    select.value = "30";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(container.textContent).toContain("expires after 30 days");
+  await act(async () => button("Replace 1Password access").click());
+  expect(invoke).toHaveBeenCalledWith("remote_op_grant", {
+    machineId: machine.id,
+    days: 30,
+    replace: true,
+  });
+  await act(async () => button("Reconnect").click());
+  expect(button("Replace 1Password access").disabled).toBe(true);
+});
+
+it("holds the SSH slot during a grant and releases it after a failed Touch ID prompt", async () => {
+  await openSecrets();
+  let deny!: (error: Error) => void;
+  vi.mocked(invoke).mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        deny = reject;
+      }),
+  );
+  await act(async () => button("Give 1Password access").click());
+  expect(button("Reconnect").disabled).toBe(true);
+  expect(container.textContent).toContain("Waiting for 1Password");
+  await act(async () => deny(new Error("1Password: cancelled")));
+  expect(button("Reconnect").disabled).toBe(false);
+  expect(button("Give 1Password access").disabled).toBe(false);
+  expect(button("Replace")).toBeUndefined();
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+    "1Password: cancelled",
+  );
+});
+
+it("compares runtime IDs even for the same version and offers updates to unknown builds", async () => {
+  machines = ["current", "behind", "unknown", "unpackaged"].map((id) => ({
+    ...machine,
+    id,
+  }));
+  describeMachines({
+    current: bundled,
+    behind: previous,
+    unknown: undefined,
+    unpackaged: { version: "0.15.0" },
+  });
+  await render();
+  expect(container.textContent).toContain("Engine 0.16.0 · up to date");
+  expect(container.textContent).toContain("Engine 0.16.0 · update available");
+  expect(container.textContent).toContain("Engine 0.15.0 · update available");
+  expect(container.textContent).toContain(
+    "Engine version unknown · update to see it",
+  );
+  expect(container.textContent?.match(/Update Host/g)).toHaveLength(3);
+  expect(button("Update all (3)")).toBeTruthy();
+});
+
+it("never offers to downgrade a newer host or reinstall a Windows host", async () => {
+  machines = ["newer", "windows"].map((id) => ({ ...machine, id }));
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_host_build") return bundled;
+    if (command === "remote_request") {
+      const { machineId } = params as { machineId: string };
+      return {
+        environmentId: "env",
+        providers: ["codex"],
+        capabilities: ["workspace.run", "git.worktreeCreate"],
+        ...(machineId === "newer"
+          ? { build: { version: "0.17.0", id: "0.17.0-aaaaaaaaaaaa" } }
+          : { platform: "win32", build: { version: "0.16.0" } }),
+      };
+    }
+    return fallback(command, params);
+  });
+  await render();
+  expect(container.textContent).toContain("Engine 0.17.0 · newer than this app");
+  expect(container.textContent).not.toMatch(/update available|Update all|Update Host/);
+});
+
+it("stops the batch when a failed update cannot be confirmed ended", async () => {
+  machines = [machine, { ...machine, id: "pi", name: "Pi" }];
+  describeMachines({ machine: previous, pi: previous });
+  await render();
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_ssh_poll") throw new Error("Lost job status");
+    if (command === "remote_ssh_cancel") throw new Error("No such job");
+    return fallback(command, params);
+  });
+  await act(async () => button("Update all (2)").click());
+  await poll();
+  expect(
+    vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "remote_ssh_reconnect"),
+  ).toHaveLength(1);
+  expect(container.textContent).toContain("Stopped the updates");
+});
+
+it("does not offer a build update when the app has no bundle", async () => {
+  machines = [machine];
+  describeMachines({ machine: previous }, null);
+  await render();
+  expect(container.textContent).toContain("Engine 0.16.0");
+  expect(container.textContent).not.toMatch(
+    /update available|up to date|Update all/,
+  );
+  expect(button("Update Host")).toBeUndefined();
+});
+
+it("keeps individual updates available after a host drops offline", async () => {
+  machines = [machine];
+  describeMachines({ machine: previous });
+  await render();
+  expect(button("Update all (1)")).toBeTruthy();
+  describeMachines({ machine: "offline" });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(container.textContent).toContain("Offline");
+  expect(container.textContent).toContain("Engine 0.16.0 · update available");
+  expect(button("Update Host")).toBeTruthy();
+  expect(button("Update all (1)")).toBeUndefined();
+});
+
+it("persists only successful SSH sightings and shows their age while offline", async () => {
+  machines = [
+    machine,
+    { ...machine, id: "url", ssh: null },
+    { ...machine, id: "wrong", environmentId: "different" },
+    { ...machine, id: "unseen" },
+  ];
+  const hosts = { machine: bundled, unseen: "offline" } as const;
+  describeMachines(hosts);
+  const now = Date.now();
+  await render();
+  expect(container.textContent?.match(/Last seen/g)).toHaveLength(1);
+  expect(container.textContent).toContain("Last seen just now");
+  expect(JSON.parse(localStorage.getItem(lastSeenKey)!)).toEqual({
+    machine: now,
+  });
+  act(() => root.unmount());
+  root = createRoot(container);
+  describeMachines({ machine: "offline", unseen: "offline" });
+  vi.setSystemTime(now + 120_000);
+  await render();
+  expect(container.textContent).toContain("Last seen 2 minutes ago");
+  expect(button("Update all (1)")).toBeUndefined();
+  for (const [hours, text] of [
+    [1, "1 hour"],
+    [48, "2 days"],
+  ] as const) {
+    vi.setSystemTime(now + hours * 3_600_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(container.textContent).toContain(`Last seen ${text} ago`);
+  }
+  expect(JSON.parse(localStorage.getItem(lastSeenKey)!)).toEqual({
+    machine: now,
+  });
+});
+
+it("updates online Next SSH hosts in order, waiting through failure and keeping the error", async () => {
+  const second = { ...machine, id: "pi", name: "Pi" };
+  machines = [
+    machine,
+    { ...machine, id: "old", ssh: { target: "legacy", remotePort: 3774 } },
+    { ...machine, id: "offline" },
+    { ...machine, id: "url", ssh: null },
+    { ...machine, id: "current" },
+    second,
+  ];
+  describeMachines({
+    machine: previous,
+    offline: "offline",
+    current: bundled,
+    pi: previous,
+  });
+  const starts = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(([cmd]) => cmd === "remote_ssh_reconnect");
+  await render();
+  expect(invoke).not.toHaveBeenCalledWith(
+    "remote_request",
+    expect.objectContaining({ machineId: "old" }),
+  );
+  await act(async () => button("Add machine").click());
+  const address = 'input[placeholder="user@my-mac-mini or an SSH alias"]';
+  await fill(address, "new-laptop");
+  await act(async () => button("Update all (2)").click());
+  expect(button("Updating Home Mac (1 of 2)…").disabled).toBe(true);
+  expect(button("Update Host").disabled).toBe(true);
+  await poll();
+  expect(starts()).toEqual([
+    ["remote_ssh_reconnect", { machineId: machine.id, upgrade: true }],
+  ]);
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_ssh_reconnect") return "second";
+    if (
+      command === "remote_ssh_poll" &&
+      (params as { jobId: string }).jobId === "setup"
+    )
+      return { ...state, done: true, error: "Install failed" };
+    return fallback(command, params);
+  });
+  await poll();
+  expect(button("Updating Pi (2 of 2)…").disabled).toBe(true);
+  expect(starts()).toEqual([
+    ["remote_ssh_reconnect", { machineId: machine.id, upgrade: true }],
+    ["remote_ssh_reconnect", { machineId: second.id, upgrade: true }],
+  ]);
+  state = { ...state, id: "second", done: true, machine: second };
+  await poll();
+  expect(container.querySelector('[role="alert"]')?.textContent).toMatch(
+    /Home Mac.*Install failed/,
+  );
+  expect(button("Reconnect").disabled).toBe(false);
+  expect(container.querySelector<HTMLInputElement>(address)?.value).toBe(
+    "new-laptop",
+  );
+  expect(starts()).toHaveLength(2);
+});
+
+it("waits for cancellation after a failed poll before updating the next host", async () => {
+  machines = [machine, { ...machine, id: "pi", name: "Pi" }];
+  describeMachines({ machine: previous, pi: previous });
+  await render();
+  const fallback = vi.mocked(invoke).getMockImplementation()!;
+  let failed = false;
+  vi.mocked(invoke).mockImplementation(async (command, params) => {
+    if (command === "remote_ssh_poll" && !failed) {
+      failed = true;
+      throw new Error("Lost job status");
+    }
+    if (
+      command === "remote_ssh_reconnect" &&
+      (params as { machineId: string }).machineId === "pi"
+    )
+      return "second";
+    if (
+      command === "remote_ssh_poll" &&
+      (params as { jobId: string }).jobId === "second"
+    )
+      return { ...state, id: "second", done: false };
+    return fallback(command, params);
+  });
+  await act(async () => button("Update all (2)").click());
+  expect(invoke).toHaveBeenCalledWith("remote_ssh_cancel", { jobId: "setup" });
+  await poll();
+  expect(button("Updating Home Mac (1 of 2)…")).toBeTruthy();
+  state = { ...state, done: true, error: "Connection cancelled" };
+  await poll();
+  expect(button("Updating Pi (2 of 2)…")).toBeTruthy();
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+    "Lost job status",
+  );
+});
 
 it("starts SSH setup from Settings and makes the machine available after native pairing", async () => {
   await start();
