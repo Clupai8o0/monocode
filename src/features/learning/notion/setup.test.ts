@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import demo from "../model/__fixtures__/demo-pack.json";
 import type { Pack } from "../model/types";
+import type { NotionTransport } from "./api";
 import { FakeNotion } from "./fakeNotion";
 import { PROP, PROGRESS_TITLE, seedSteps, setupProgressDatabase } from "./setup";
 import { readNotionRows } from "./sync";
@@ -149,4 +150,22 @@ it("seeds a new schedule in one write per step, even for a repeated pack", async
 it("fails unknown endpoints clearly", async () => {
   const response = await new FakeNotion().transport({ method: "GET", path: "/v1/no-such-endpoint" });
   expect(response).toMatchObject({ status: 400, body: { message: expect.stringContaining("GET /v1/no-such-endpoint") } });
+});
+
+it("makes the views without the hidden column when Notion refuses the column list", async () => {
+  const fake = new FakeNotion();
+  const transport: NotionTransport = request => {
+    const body = request.body as { configuration?: { properties?: unknown } } | undefined;
+    if (request.method === "POST" && request.path === "/v1/views" && body?.configuration?.properties) {
+      return Promise.resolve({ status: 400, body: { object: "error", code: "validation_error", message: "No" } });
+    }
+    return fake.transport(request);
+  };
+  const result = await setupProgressDatabase(transport, { parentPageId });
+  expect(result.viewErrors).toEqual([]);
+  expect(fake.views).toHaveLength(3);
+  expect(fake.views.every(view => !(view.configuration as { properties?: unknown } | undefined)?.properties)).toBe(true);
+  const again = await setupProgressDatabase(transport, { parentPageId });
+  expect(again.created).toEqual([]);
+  expect(fake.views).toHaveLength(3);
 });

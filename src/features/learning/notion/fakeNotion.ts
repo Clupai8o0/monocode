@@ -169,7 +169,13 @@ export class FakeNotion
       return ok(source);
     }
     if (route === "GET /v1/views") {
-      return this.list(this.views.filter(view => view.database_id === url.searchParams.get("database_id")), cursor);
+      // Like Notion, the list holds references only. The name needs GET /v1/views/{id}.
+      const views = this.views.filter(view => view.database_id === url.searchParams.get("database_id"));
+      return this.list(views.map(view => ({ object: "view", id: view.id })), cursor);
+    }
+    if (route === `GET /v1/views/${id}`) {
+      const view = this.views.find(item => item.id === id);
+      return view ? ok(view) : failure("No view", 404);
     }
     if (route === "POST /v1/views") {
       if (this.failViews || this.sources.get(body.data_source_id)?.parent.database_id !== body.database_id) {

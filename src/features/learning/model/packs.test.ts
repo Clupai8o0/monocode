@@ -42,11 +42,12 @@ it.each([
   expect(parsePack(withStep({ exercise }))).toEqual({ error: "Exercise tests overlap the editable file." });
 });
 
-it("uses runner ids for runnable steps and their packs only", () => {
+it("uses runner ids for runnable steps only; pack slugs keep the stricter rule", () => {
   const exercise = { title: "Try", dir: "start", test: "check" };
   const valid = "9_Z-" + "x".repeat(124);
-  const input = { ...withStep({ id: valid, exercise }), slug: valid };
+  const input = withStep({ id: valid, exercise });
   expect(parsePack(input)).toEqual({ pack: input });
+  expect(parsePack({ ...input, slug: valid })).toEqual({ error: "Invalid pack slug." });
   expect(parsePack(withStep({ id: "link.only" }))).toHaveProperty("pack");
 });
 

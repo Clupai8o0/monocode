@@ -151,7 +151,20 @@ function viewSettings(properties: Source["properties"])
   ];
 }
 
-type ViewBody = { configuration?: { type: string; properties?: unknown } };
+// The list returns references ({ object, id }); read each view for its name.
+async function viewNames(transport: NotionTransport, databaseId: string): Promise<{ name?: string }[]>
+{
+  const listed = await listAll<{ id: string; name?: string }>(transport, `/v1/views?database_id=${databaseId}`);
+  const views = [];
+  for (const view of listed) {
+    views.push(view.name !== undefined ? view : await notionCall<{ name?: string }>(transport, {
+      method: "GET", path: `/v1/views/${view.id}`,
+    }));
+  }
+  return views;
+}
+
+type ViewBody = { configuration?: { type: string; properties?: unknown }; [field: string]: unknown };
 
 // Hiding the Synced column is a nicety. If Notion rejects the column list, make the view without it.
 async function createView(transport: NotionTransport, body: ViewBody)
@@ -237,9 +250,9 @@ async function setupDatabase(transport: NotionTransport, options: SetupOptions):
   }
 
   const result = { ...ids, created, viewErrors };
-  let views: { name: string }[];
+  let views: { name?: string }[];
   try {
-    views = await listAll(transport, `/v1/views?database_id=${db.id}`);
+    views = await viewNames(transport, db.id);
   } catch (error) {
     viewErrors.push(`List views: ${error instanceof Error ? error.message : error}`);
     return result;
