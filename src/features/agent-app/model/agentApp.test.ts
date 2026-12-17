@@ -1,7 +1,11 @@
 // @vitest-environment happy-dom
 import { modelsFor } from "../../sessions/model/models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { newSession, type Session } from "../../sessions/model/session";
+import {
+  newSession,
+  RUNTIME_MODES,
+  type Session,
+} from "../../sessions/model/session";
 import { rememberPastChat } from "../../monos/model/monoPastChats";
 import {
   resetHarnessModelOverlays,
@@ -138,6 +142,74 @@ function fixture() {
 }
 
 describe("agent app commands", () => {
+  it.each(
+    RUNTIME_MODES.flatMap((sourceMode) =>
+      RUNTIME_MODES.map((targetMode) => [sourceMode, targetMode] as const),
+    ),
+  )(
+    "keeps %s habit runs within their permissions when delegating to %s",
+    async (sourceMode, targetMode) => {
+      const { source, host } = fixture();
+      source.runtimeMode = sourceMode;
+      host.isHabitRun = (id) => id === source.id;
+      host.monoOf = () => ({ id: "mono", projects: [source.cwd] });
+      vi.mocked(host.session).mockResolvedValue({
+        ...newSession("codex", source.cwd),
+        id: "other",
+        runtimeMode: targetMode,
+      });
+      const start = handleAgentApp(
+        source,
+        "bounded-start",
+        "sessions.start",
+        {
+          prompt: "Review this",
+          runtimeMode: targetMode,
+        },
+        host,
+      );
+      const send = () =>
+        handleAgentApp(
+          source,
+          "bounded-send",
+          "sessions.send",
+          {
+            sessionId: "other",
+            prompt: "Review this",
+          },
+          host,
+        );
+      if (
+        RUNTIME_MODES.indexOf(targetMode) <= RUNTIME_MODES.indexOf(sourceMode)
+      ) {
+        await start;
+        await send();
+        expect(host.start).toHaveBeenCalledWith(
+          expect.objectContaining({ runtimeMode: targetMode }),
+          "app-lead-bounded-start",
+        );
+        expect(host.send).toHaveBeenCalledOnce();
+      } else {
+        await expect(start).rejects.toThrow("above");
+        await expect(send()).rejects.toThrow("above");
+        expect(host.start).not.toHaveBeenCalled();
+        expect(host.send).not.toHaveBeenCalled();
+      }
+      const models = (await handleAgentApp(
+        source,
+        "allowed-models",
+        "models.list",
+        {},
+        host,
+      )) as {
+        runtimeModes: { id: string }[];
+      };
+      expect(models.runtimeModes.map(({ id }) => id)).toEqual(
+        RUNTIME_MODES.slice(0, RUNTIME_MODES.indexOf(sourceMode) + 1),
+      );
+    },
+  );
+
   it.each([undefined, true, false])(
     "uses the Mono's sidebar preference for both submitted and draft sessions: %s",
     async (showStartedSessionsInSidebar) => {

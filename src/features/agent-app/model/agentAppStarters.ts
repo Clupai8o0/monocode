@@ -12,10 +12,6 @@ import {
 } from "../../monos/model/mono";
 import { MonoFileConflict } from "../../monos/model/monoFiles";
 import {
-  HABITS_MAX,
-  habitSchedule,
-  newHabit,
-  nextHabitRunAt,
   parseHabits,
   serializeHabits,
   type Habit,
@@ -63,6 +59,11 @@ import {
   TAB_GROUP_COLORS,
 } from "../../workspace/model/tabGroups";
 import { habitView, type AgentAppHost } from "./agentApp";
+import {
+  configuredHabit,
+  habitInput,
+  configurationText as text,
+} from "./agentAppMonos";
 
 export type ProjectLook = {
   project: string;
@@ -91,15 +92,6 @@ const SOUL_CHANGED =
 
 export function isStarterAppAction(action: string): boolean {
   return STARTER_ACTIONS.has(action);
-}
-
-function text(value: unknown, name: string, max: number): string {
-  if (typeof value !== "string" || !value.trim() || value.length > max) {
-    throw new Error(
-      `${name} must be non-empty text (at most ${max} characters)`,
-    );
-  }
-  return value.trim();
 }
 
 export async function handleAgentAppStarters(
@@ -430,81 +422,6 @@ function mascotInput(value: unknown): string {
   throw new Error("mascot must be one of choices.mascots from monos.all");
 }
 
-function habitInput(value: unknown) {
-  if (value === undefined) return undefined;
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("habit must be an object");
-  }
-  const input = value as Record<string, unknown>;
-  const unknown = Object.keys(input).filter(
-    (key) =>
-      !["id", "name", "instructions", "schedule", "enabled"].includes(key),
-  );
-  if (unknown.length) {
-    throw new Error(`Unknown habit fields: ${unknown.join(", ")}`);
-  }
-  if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
-    throw new Error("habit.enabled must be true or false");
-  }
-  return {
-    ...(input.id === undefined ? {} : { id: text(input.id, "habit.id", 128) }),
-    ...(input.name === undefined
-      ? {}
-      : { name: text(input.name, "habit.name", 80) }),
-    ...(input.instructions === undefined
-      ? {}
-      : { instructions: text(input.instructions, "habit.instructions", 4000) }),
-    ...(input.schedule === undefined
-      ? {}
-      : { schedule: habitSchedule(input.schedule) }),
-    ...(input.enabled === undefined
-      ? {}
-      : { enabled: input.enabled as boolean }),
-  };
-}
-
-function configuredHabit(
-  list: Habit[],
-  input: NonNullable<ReturnType<typeof habitInput>>,
-  now: number,
-): Habit {
-  const matches = input.id
-    ? list.filter((entry) => entry.id === input.id)
-    : list.filter((entry) => entry.name === input.name);
-  if (matches.length > 1) {
-    throw new Error(
-      "More than one habit has that name; pass habit.id from monos.all",
-    );
-  }
-  const current = matches[0];
-  if (input.id && !current) {
-    throw new Error("No habit with that id; use monos.all");
-  }
-  if (!current && (!input.name || !input.instructions || !input.schedule)) {
-    throw new Error("A new habit requires name, instructions and schedule");
-  }
-  if (!current && list.length >= HABITS_MAX) {
-    throw new Error(`A Mono can have at most ${HABITS_MAX} habits`);
-  }
-  const next: Habit = current
-    ? { ...current, ...input }
-    : {
-        ...newHabit(
-          {
-            name: input.name!,
-            instructions: input.instructions!,
-            schedule: input.schedule!,
-          },
-          now,
-        ),
-        enabled: input.enabled ?? false,
-      };
-  if (current && (input.schedule || (next.enabled && !current.enabled))) {
-    next.nextRunAt = nextHabitRunAt(next.schedule, now);
-  }
-  return next;
-}
-
 async function handleMonoMaker(
   source: Session,
   action: string,
@@ -613,7 +530,9 @@ async function monosMake(
     configuredHabit(
       existing ? await host.habits!.load(existing.id) : [],
       habit,
+      source.runtimeMode,
       now,
+      "monos.all",
     );
   }
 
@@ -666,7 +585,13 @@ async function monosMake(
     }
     if (habit) {
       const { previous, next } = await host.habits!.update(monoId, (list) => {
-        const next = configuredHabit(list, habit, now);
+        const next = configuredHabit(
+          list,
+          habit,
+          source.runtimeMode,
+          now,
+          "monos.all",
+        );
         const previous = list.find((entry) => entry.id === next.id);
         return {
           habits: previous

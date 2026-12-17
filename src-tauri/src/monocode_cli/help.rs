@@ -3,6 +3,7 @@ use super::SETTING_KEYS;
 pub fn help_text(topic: Option<&str>) -> Option<String> {
     match topic {
         None => Some(top_help()),
+        Some("app") => Some(crate::control_cli::app_help()),
         Some("projects") => Some(group_help(
             "projects",
             "list                 List registered projects\n  create NAME          Create a project folder and register it\n  show PROJECT         Show one project and its sessions",
@@ -94,6 +95,11 @@ Commands:
   settings get             Show settings
   settings set             Change a setting
   models list              List harness models
+
+In a desktop agent turn with Operator enabled:
+  app monos.list           List Monos exclusive to this local project
+  app monos.configure      Create or edit a project Mono and its habits
+  app --help               Show all app actions and JSON fields
 
 Global:
   --json                   Print one JSON line on stdout

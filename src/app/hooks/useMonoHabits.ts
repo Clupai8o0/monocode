@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { CLIENT_HARNESSES } from "../../features/orchestration/model/modelRoles";
 import type { ControlOutcome } from "../../features/orchestration/model/orchestration";
 import {
   newSession,
@@ -177,13 +178,13 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       if (!habit || stopped || !record) return;
       const look = monoLook(record);
       const run: Session = {
-        // Nobody is watching a habit's run, so it cannot stop to ask before
-        // each step. Anything the harness still asks goes to the user below.
+        // Operator-configured habits retain their saved permission ceiling.
+        // Legacy habits keep their existing mode; approvals go to the user below.
         ...newSession(
           mono.harness,
           mono.cwd,
           mono.model,
-          "full-access",
+          habit.runtimeMode ?? "full-access",
           mono.modelSettings,
         ),
         title: `${look.name} · ${habit.name}`,
@@ -194,6 +195,9 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       host.add(run);
       let outcome: ControlOutcome;
       try {
+        if (habit.clientOnly && !CLIENT_HARNESSES.includes(run.harness)) {
+          throw new Error("This client habit requires Claude or Codex.");
+        }
         // /operator gives the run the same app access the Mono has.
         const prompt = `/operator ${habitRunPrompt(look, files, habit, now)}`;
         outcome = await watchRun(host, mono.id, habit, run.id, () =>
@@ -268,7 +272,7 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       try {
         for (const { id, sessionId } of listMonos()) {
           if (stopped) return;
-          // Habits are set up in its chat, so one never opened has none.
+          // Operator setup also saves a chat, even before the first turn.
           if (!sessionId) continue;
           const now = Date.now();
           const { run, skipped } = dueHabits(await loadHabits(id), now);

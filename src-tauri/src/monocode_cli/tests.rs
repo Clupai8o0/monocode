@@ -412,6 +412,11 @@ fn every_command_has_help_with_usage() {
         assert!(text.contains("--json"), "{topic} mentions --json");
     }
     let top = help::help_text(None).unwrap();
+    let app = help::help_text(Some("app")).unwrap();
+    for action in ["monos.list", "monos.configure"] {
+        assert!(top.contains(action));
+        assert!(app.contains(action));
+    }
     let config: Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
     let product = config["productName"].as_str().unwrap();
     assert!(top.contains(&format!("ln -s \"/Applications/{product}.app/Contents/MacOS/monocode\" ")));

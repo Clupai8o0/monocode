@@ -293,8 +293,8 @@ function sanitizeHandoffMeta(
   };
 }
 
-/** Only real chats belong in project history — blank tabs stay ephemeral. */
-export function shouldPersistSession(session: Session): boolean {
+/** Blank tabs stay ephemeral. A configured Mono needs a saved chat before its first run. */
+function canPersistSession(session: Session, allowEmptyMono = false): boolean {
   return (
     !session.ephemeral &&
     !session.inboxAsk &&
@@ -302,8 +302,14 @@ export function shouldPersistSession(session: Session): boolean {
     session.cwd !== "~" &&
     (session.blocks.some((block) => block.role === "user") ||
       (isMonoSession(session.id) &&
-        (session.blocks.length > 0 || !!session.monoTranscript)))
+        (allowEmptyMono ||
+          session.blocks.length > 0 ||
+          !!session.monoTranscript)))
   );
+}
+
+export function shouldPersistSession(session: Session): boolean {
+  return canPersistSession(session);
 }
 
 /** Matches Rust `validate_id` — a path here fails the whole upsert. */
@@ -565,8 +571,12 @@ export function notifyMonoTranscriptSaved(): void {
 
 export async function upsertSession(
   session: Session,
+  options: { allowEmptyMono?: boolean } = {},
 ): Promise<SessionSummary | null> {
-  if (!shouldPersistSession(session) || deletedSessionIds.has(session.id)) {
+  if (
+    !canPersistSession(session, options.allowEmptyMono) ||
+    deletedSessionIds.has(session.id)
+  ) {
     return null;
   }
   const mono = !!session.monoTranscript || isMonoSession(session.id);
@@ -789,8 +799,8 @@ export async function getSession(sessionId: string): Promise<Session | null> {
   return session ? repairSession(session) : null;
 }
 
-/** Read the saved conversation without waiting for optional provider-log repairs. */
-export async function readSession(sessionId: string): Promise<Session | null> {
+/** Inspect a saved chat without changing an open Mono's incremental save baseline. */
+export async function peekSession(sessionId: string): Promise<Session | null> {
   const record = await invoke<SessionRecord | null>(
     isMonoSession(sessionId) || isPastMonoChat(sessionId)
       ? "mono_session_get"
@@ -799,9 +809,13 @@ export async function readSession(sessionId: string): Promise<Session | null> {
       sessionId,
     },
   );
-  if (!record) return null;
-  const session = recordToSession(record);
-  if (session.monoTranscript) monoSavedBlocks.set(sessionId, session.blocks);
+  return record ? recordToSession(record) : null;
+}
+
+/** Read the saved conversation without waiting for optional provider-log repairs. */
+export async function readSession(sessionId: string): Promise<Session | null> {
+  const session = await peekSession(sessionId);
+  if (session?.monoTranscript) monoSavedBlocks.set(sessionId, session.blocks);
   return session;
 }
 

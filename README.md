@@ -33,7 +33,7 @@ Open a project folder, choose an agent, and send a message. Each tab is a sessio
 - Keep conversations organized by project.
 - Use separate Git worktrees for parallel tasks.
 - Edit files and review changes in the app.
-- Start a message with `/operator` to let an agent open sessions and manage worktrees and notes.
+- Use `/operator` to give a chat app access, including `monos.list` and `monos.configure` for this project's Monos and habits.
 
 Monos are experimental agents that work across your projects. They keep a memory and can run scheduled tasks you set up with them.
 
