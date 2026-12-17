@@ -1,9 +1,9 @@
-// Phase 2 contract (stub). Creates the Progress database and its views, and
+// Creates the Progress database and its views, and
 // adds one row per pack step. Running it twice changes nothing the second time.
 // Type-only imports here, plus ./api (see the note in api.ts).
 
-import type { Pack } from "../model/types";
-import type { NotionTransport } from "./api";
+import type { Pack, PackStep, PackUnit } from "../model/types";
+import { listAll, notionCall, type NotionTransport } from "./api";
 
 export const PROGRESS_TITLE = "Learn progress";
 
@@ -30,6 +30,125 @@ export const PROGRESS_VIEWS = ["This week", "Board", "By pack"] as const;
 
 export type ProgressIds = { databaseId: string; dataSourceId: string };
 
+type RichText = { plain_text: string }[];
+type Database = {
+  id: string;
+  title: RichText;
+  parent: { page_id?: string };
+  in_trash?: boolean;
+  data_sources: { id: string }[];
+};
+type Source = { properties: Record<string, { id: string }> };
+export type NotionPage = {
+  id: string;
+  created_time: string;
+  created_by: { id: string };
+  last_edited_by: { id: string };
+  last_edited_time: string;
+  properties: Record<string, {
+    title?: RichText;
+    rich_text?: RichText;
+    date?: { start: string } | null;
+    select?: { name: string } | null;
+    number?: number | null;
+  }>;
+};
+
+const schema = {
+  [PROP.name]: { title: {} },
+  [PROP.key]: { rich_text: {} },
+  [PROP.pack]: { select: { options: [] } },
+  [PROP.unit]: { rich_text: {} },
+  [PROP.order]: { number: {} },
+  [PROP.week]: { date: {} },
+  [PROP.status]: { select: { options: STATUS_OPTIONS.map(name => ({ name })) } },
+  [PROP.doneOn]: { date: {} },
+  [PROP.exercise]: { select: { options: EXERCISE_OPTIONS.map(name => ({ name })) } },
+  [PROP.xp]: { number: {} },
+  [PROP.misses]: { number: {} },
+};
+
+function text(content: string)
+{
+  return [{ type: "text", text: { content } }];
+}
+
+export function plainText(values?: RichText): string
+{
+  return values?.map(value => value.plain_text).join("") ?? "";
+}
+
+function getDatabase(transport: NotionTransport, id: string): Promise<Database>
+{
+  return notionCall(transport, { method: "GET", path: `/v1/databases/${id}` });
+}
+
+function progressIds(db: Database): ProgressIds
+{
+  const dataSourceId = db.data_sources[0]?.id;
+  if (!dataSourceId) {
+    throw new Error("The Learn progress database has no data source.");
+  }
+  return { databaseId: db.id, dataSourceId };
+}
+
+export async function databaseIds(transport: NotionTransport, id: string): Promise<ProgressIds>
+{
+  return progressIds(await getDatabase(transport, id));
+}
+
+// Desktop retries after a partial setup may precede search indexing. Recheck the
+// returned ID directly, including its parent, before trusting it again.
+const recent = new WeakMap<NotionTransport, Map<string, string>>();
+
+async function findChild(transport: NotionTransport, parent: string, title: string)
+{
+  if (!transport.searchOnly) {
+    // Block children are immediately visible, even before search indexes a new database.
+    type Block = { id: string; child_database?: { title: string } };
+    const blocks = await listAll<Block>(transport, `/v1/blocks/${parent}/children`);
+    const child = blocks.find(block => block.child_database?.title === title);
+    return child && getDatabase(transport, child.id);
+  }
+  const remembered = recent.get(transport)?.get(parent);
+  if (remembered) {
+    const db = await getDatabase(transport, remembered);
+    if (!db.in_trash && db.parent.page_id === parent && plainText(db.title) === title) {
+      return db;
+    }
+  }
+  type Match = { parent: { database_id: string }; database_parent?: { page_id?: string } };
+  const matches = await listAll<Match>(transport, "/v1/search", {
+    query: title, filter: { property: "object", value: "data_source" },
+  });
+  for (const match of matches) {
+    if (match.database_parent?.page_id === parent) {
+      const db = await getDatabase(transport, match.parent.database_id);
+      if (!db.in_trash && db.parent.page_id === parent && plainText(db.title) === title) {
+        return db;
+      }
+    }
+  }
+}
+
+function viewSettings(properties: Source["properties"])
+{
+  function grouped(type: string, name: string, property: string)
+  {
+    const group_by = { type: "select", property_id: properties[property].id, sort: { type: "manual" } };
+    return { name, type, configuration: { type, group_by } };
+  }
+  return [
+    {
+      name: PROGRESS_VIEWS[0], type: "table",
+      filter: { property: PROP.week, date: { this_week: {} } },
+      sorts: [{ property: PROP.order, direction: "ascending" }],
+    },
+    grouped("board", PROGRESS_VIEWS[1], PROP.status),
+    grouped("table", PROGRESS_VIEWS[2], PROP.pack),
+  ];
+}
+
 export type SetupResult = ProgressIds & {
   /** What this run made, e.g. ["database", "property:Misses", "view:Board"]. Empty on a second run. */
   created: string[];
@@ -47,7 +166,135 @@ export async function setupProgressDatabase(
   options: { parentPageId?: string; databaseId?: string; title?: string },
 ): Promise<SetupResult>
 {
-  throw new Error(`not built: setupProgressDatabase ${typeof transport} ${JSON.stringify(options)}`);
+  const { databaseId, parentPageId, title = PROGRESS_TITLE } = options;
+  const created: string[] = [];
+  const viewErrors: string[] = [];
+  let db: Database;
+  if (databaseId) {
+    db = await getDatabase(transport, databaseId);
+  } else if (parentPageId) {
+    const child = await findChild(transport, parentPageId, title);
+    db = child ?? await notionCall<Database>(transport, {
+      method: "POST", path: "/v1/databases",
+      body: {
+        parent: { type: "page_id", page_id: parentPageId },
+        title: text(title), initial_data_source: { properties: schema },
+      },
+    });
+    if (!child) {
+      created.push("database");
+    }
+    if (transport.searchOnly) {
+      const byParent = recent.get(transport) ?? new Map<string, string>();
+      byParent.set(parentPageId, db.id);
+      recent.set(transport, byParent);
+    }
+  } else {
+    throw new Error("Choose a parent page or a database.");
+  }
+  const ids = progressIds(db);
+  const path = `/v1/data_sources/${ids.dataSourceId}`;
+  let source = await notionCall<Source>(transport, { method: "GET", path });
+  const missing = Object.entries(schema).filter(([name]) => !source.properties[name]);
+  if (missing.length) {
+    source = await notionCall(transport, {
+      method: "PATCH", path, body: { properties: Object.fromEntries(missing) },
+    });
+    created.push(...missing.map(([name]) => `property:${name}`));
+  }
+
+  const result = { ...ids, created, viewErrors };
+  let views: { name: string }[];
+  try {
+    views = await listAll(transport, `/v1/views?database_id=${db.id}`);
+  } catch (error) {
+    viewErrors.push(`List views: ${error instanceof Error ? error.message : error}`);
+    return result;
+  }
+  for (const view of viewSettings(source.properties)) {
+    if (views.some(existing => existing.name === view.name)) {
+      continue;
+    }
+    try {
+      await notionCall(transport, {
+        method: "POST", path: "/v1/views",
+        body: { database_id: db.id, data_source_id: ids.dataSourceId, ...view },
+      });
+      created.push(`view:${view.name}`);
+    } catch (error) {
+      viewErrors.push(`${view.name}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+  return result;
+}
+
+export function queryPages(transport: NotionTransport, ids: ProgressIds): Promise<NotionPage[]>
+{
+  return listAll(transport, `/v1/data_sources/${ids.dataSourceId}/query`, {});
+}
+
+export function* orderedSteps<T extends { pack: Pack }>(packs: readonly T[])
+{
+  let order = 0;
+  for (const pack of packs) {
+    for (const unit of pack.pack.units) {
+      for (const step of unit.steps) {
+        yield { pack, unit, step, key: `${pack.pack.slug}/${step.id}`, order: ++order };
+      }
+    }
+  }
+}
+
+type StepInfo = { pack: { pack: Pack }; unit: PackUnit; step: PackStep; key: string; order: number };
+
+export function stepProperties({ pack, unit, step, key, order }: StepInfo)
+{
+  return {
+    [PROP.name]: { title: text(step.title) },
+    [PROP.key]: { rich_text: text(key) },
+    [PROP.pack]: { select: { name: pack.pack.title } },
+    [PROP.unit]: { rich_text: text(unit.title) },
+    [PROP.order]: { number: order },
+    [PROP.xp]: { number: step.xp },
+    [PROP.status]: { select: { name: STATUS_OPTIONS[0] } },
+  };
+}
+
+export function writePage(
+  transport: NotionTransport, ids: ProgressIds, properties: Record<string, unknown>, pageId?: string,
+): Promise<NotionPage>
+{
+  if (pageId) {
+    return notionCall(transport, { method: "PATCH", path: `/v1/pages/${pageId}`, body: { properties } });
+  }
+  const parent = { type: "data_source_id", data_source_id: ids.dataSourceId };
+  return notionCall(transport, { method: "POST", path: "/v1/pages", body: { parent, properties } });
+}
+
+export function localDate(date: Date): string
+{
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+export function monday(date: Date, weeks = 0): string
+{
+  const start = new Date(date);
+  start.setDate(date.getDate() - (date.getDay() + 6) % 7 + weeks * 7);
+  return localDate(start);
+}
+
+export function scheduleStart(start?: string, perWeek?: number): Date | undefined
+{
+  if (start === undefined && perWeek === undefined) {
+    return;
+  }
+  const date = new Date(`${start}T12:00:00`);
+  if (!start || localDate(date) !== start || !perWeek || perWeek < 1 || !Number.isSafeInteger(perWeek)) {
+    throw new Error("Choose a start date (YYYY-MM-DD) and a positive whole number of steps per week.");
+  }
+  return date;
 }
 
 /**
@@ -62,5 +309,31 @@ export async function seedSteps(
   options?: { start?: string; perWeek?: number },
 ): Promise<{ created: number; scheduled: number }>
 {
-  throw new Error(`not built: seedSteps ${typeof transport} ${ids.dataSourceId} ${packs.length} ${options?.start}`);
+  const { start, perWeek } = options ?? {};
+  const date = scheduleStart(start, perWeek);
+  const pages = await queryPages(transport, ids);
+  const existing = new Map(pages.map(page => [plainText(page.properties[PROP.key]?.rich_text), page]));
+  const seen = new Set<string>();
+  let created = 0;
+  let scheduled = 0;
+  for (const item of orderedSteps(packs.map(pack => ({ pack })))) {
+    if (seen.has(item.key)) {
+      continue;
+    }
+    seen.add(item.key);
+    const page = existing.get(item.key);
+    const properties: Record<string, unknown> = page ? {} : stepProperties(item);
+    if (date && perWeek && !page?.properties[PROP.week]?.date?.start) {
+      const week = monday(date, Math.floor((item.order - 1) / perWeek));
+      properties[PROP.week] = { date: { start: week } };
+      scheduled++;
+    }
+    if (Object.keys(properties).length) {
+      await writePage(transport, ids, properties, page?.id);
+      if (!page) {
+        created++;
+      }
+    }
+  }
+  return { created, scheduled };
 }

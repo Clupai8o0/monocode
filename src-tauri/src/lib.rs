@@ -49,6 +49,7 @@ mod mono_transcript;
 mod move_in;
 mod move_in_commands;
 mod notes;
+mod notion;
 mod notifications;
 mod harness_quota;
 mod operator_policy;
@@ -506,6 +507,10 @@ pub fn run() {
             linear::linear_issue_details,
             linear::linear_issue_thread,
             linear::linear_issue_comment,
+            notion::notion_status,
+            notion::notion_set_token,
+            notion::notion_clear_token,
+            notion::notion_request,
             jira::jira_status,
             jira::jira_set_config,
             jira::jira_list_projects,
