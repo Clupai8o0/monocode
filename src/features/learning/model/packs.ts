@@ -1,4 +1,9 @@
-// CONTRACT STUB, piece A fills the bodies. Keep every export and signature.
+import { useEffect, useSyncExternalStore } from "react";
+import { listDir, readTextFile } from "../../../platform/tauri/fs";
+import { joinPath, parentPath, pathKey } from "../../../shared/lib/paths";
+import { loadLearnSettings, subscribeLearnSettings } from "./learnSettings";
+import { checkedPack, relativeNote } from "./packParser";
+import { isRecord, jsonStore } from "./storage";
 import type { LoadedPack, Pack, PackProblem, PacksSnapshot } from "./types";
 
 /** The file read in each course folder. */
@@ -10,6 +15,12 @@ export type PackFs = {
   readText(path: string): Promise<string>;
 };
 
+const disk: PackFs = { listDir, readText: readTextFile };
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * Check a parsed pack.json. Rejects: schema !== 1, bad slug, empty title,
  * duplicate unit/step/card ids, unknown card kinds, a step with two cards of
@@ -17,8 +28,54 @@ export type PackFs = {
  * climb out with "..", video or exercise urls that are not http(s).
  * Unknown extra fields are dropped, not errors.
  */
-export function parsePack(_raw: unknown): { pack: Pack } | { error: string } {
-  return { error: "contract stub" };
+export function parsePack(raw: unknown): { pack: Pack } | { error: string } {
+  try {
+    return { pack: checkedPack(raw) };
+  } catch (error) {
+    return { error: message(error) };
+  }
+}
+
+function isMissingFile(error: unknown): boolean
+{
+  return /ENOENT|os error 2|no such file|not found/i.test(message(error));
+}
+
+async function readFolder(folder: string, fs: PackFs) {
+  const children = (await fs.listDir(folder))
+    .filter(entry => entry.isDir)
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const packs: LoadedPack[] = [];
+  const problems: PackProblem[] = [];
+  const slugs = new Set<string>();
+  for (const { path: dir } of children) {
+    const file = joinPath(dir, PACK_FILE);
+    let text: string;
+    try {
+      text = await fs.readText(file);
+    } catch (error) {
+      // A course folder without a pack yet is normal, not a problem.
+      if (!isMissingFile(error)) {
+        problems.push({ file, message: message(error) });
+      }
+      continue;
+    }
+    try {
+      const result = parsePack(JSON.parse(text));
+      if ("error" in result) {
+        problems.push({ file, message: result.error });
+      } else if (slugs.has(result.pack.slug)) {
+        problems.push({ file, message: `Duplicate pack slug "${result.pack.slug}".` });
+      } else {
+        slugs.add(result.pack.slug);
+        packs.push({ dir, pack: result.pack });
+      }
+    } catch (error) {
+      problems.push({ file, message: message(error) });
+    }
+  }
+  packs.sort((a, b) => a.pack.title.localeCompare(b.pack.title));
+  return { packs, problems };
 }
 
 /**
@@ -27,15 +84,61 @@ export function parsePack(_raw: unknown): { pack: Pack } | { error: string } {
  * Two packs with one slug: the first by folder name wins, the other is a problem.
  */
 export async function loadPacks(
-  _folder: string,
-  _fs?: PackFs,
+  folder: string,
+  fs?: PackFs,
 ): Promise<{ packs: LoadedPack[]; problems: PackProblem[] }> {
-  return { packs: [], problems: [] };
+  try {
+    return await readFolder(folder, fs ?? disk);
+  } catch (error) {
+    return { packs: [], problems: [{ file: folder, message: message(error) }] };
+  }
 }
 
 /** Absolute path of a step note. */
-export function resolveNotePath(_pack: LoadedPack, _note: string): string {
-  return "";
+export function resolveNotePath(pack: LoadedPack, note: string): string {
+  return joinPath(pack.dir, relativeNote(note));
+}
+
+const cache = jsonStore("monocode.learn.packsCache", value => isRecord(value) ? value : {});
+const listeners = new Set<() => void>();
+const pending = new Map<string, Promise<void>>();
+let snapshot: PacksSnapshot | undefined;
+let stopSettings: (() => void) | undefined;
+
+function initialSnapshot(folder: string): PacksSnapshot {
+  const empty: PacksSnapshot = {
+    folder, packs: [], problems: [], status: folder ? "loading" : "empty", readAt: 0,
+  };
+  if (!folder) {
+    return empty;
+  }
+  const stored = cache.read()[folder];
+  if (!isRecord(stored) || !Array.isArray(stored.packs) ||
+      typeof stored.readAt !== "number" || !Number.isFinite(stored.readAt)) {
+    return empty;
+  }
+  const packs: LoadedPack[] = [];
+  const slugs = new Set<string>();
+  for (const item of stored.packs) {
+    if (!isRecord(item) || typeof item.dir !== "string" ||
+        /(^|[\\/])\.{1,2}([\\/]|$)/.test(item.dir) || pathKey(item.dir) === pathKey(folder) ||
+        pathKey(parentPath(item.dir)) !== pathKey(folder)) {
+      return empty;
+    }
+    const result = parsePack(item.pack);
+    if ("error" in result || slugs.has(result.pack.slug)) {
+      return empty;
+    }
+    slugs.add(result.pack.slug);
+    packs.push({ dir: item.dir, pack: result.pack });
+  }
+  return { ...empty, status: "cached", readAt: stored.readAt, packs };
+}
+
+function notify() {
+  for (const listener of listeners) {
+    listener();
+  }
 }
 
 /**
@@ -45,17 +148,80 @@ export function resolveNotePath(_pack: LoadedPack, _note: string): string {
  * is set. Reads the folder from learnSettings and re-reads when it changes.
  */
 export function packsSnapshot(): PacksSnapshot {
-  return { folder: "", packs: [], problems: [], status: "empty", readAt: 0 };
+  const { folder } = loadLearnSettings();
+  if (snapshot?.folder !== folder) {
+    snapshot = initialSnapshot(folder);
+  }
+  return snapshot;
 }
 
-export function subscribePacks(_onChange: () => void): () => void {
-  return () => {};
+export function subscribePacks(onChange: () => void): () => void {
+  listeners.add(onChange);
+  if (!stopSettings) {
+    let folder = packsSnapshot().folder;
+    stopSettings = subscribeLearnSettings(() => {
+      const next = packsSnapshot();
+      if (next.folder !== folder) {
+        folder = next.folder;
+        notify();
+        void refreshPacks();
+      }
+    });
+  }
+  return () => {
+    listeners.delete(onChange);
+    if (listeners.size === 0) {
+      stopSettings?.();
+      stopSettings = undefined;
+    }
+  };
+}
+
+async function refresh(folder: string, fs: PackFs): Promise<void> {
+  let next: PacksSnapshot;
+  try {
+    const result = await readFolder(folder, fs);
+    const readAt = Date.now();
+    next = { folder, ...result, status: "ready", readAt };
+    cache.write({ ...cache.read(), [folder]: { packs: result.packs, readAt } });
+  } catch (error) {
+    const detail = message(error);
+    next = {
+      ...packsSnapshot(), folder, status: "error", error: detail, readAt: Date.now(),
+      problems: [{ file: folder, message: detail }],
+    };
+  } finally {
+    pending.delete(folder);
+  }
+  if (packsSnapshot().folder === folder) {
+    snapshot = next;
+    notify();
+  }
 }
 
 /** Read the disk now. Concurrent calls share one read. */
-export async function refreshPacks(_fs?: PackFs): Promise<void> {}
+export async function refreshPacks(fs?: PackFs): Promise<void> {
+  const { folder } = packsSnapshot();
+  if (!folder) {
+    return;
+  }
+  const ongoing = pending.get(folder);
+  if (ongoing) {
+    return ongoing;
+  }
+  const read = refresh(folder, fs ?? disk);
+  pending.set(folder, read);
+  return read;
+}
 
 /** React hook: the snapshot, and a refresh on mount when older than 60 s. */
 export function usePacks(): PacksSnapshot {
-  return packsSnapshot();
+  const current = useSyncExternalStore(subscribePacks, packsSnapshot, packsSnapshot);
+  useEffect(() => {
+    const { status, readAt } = packsSnapshot();
+    if (status === "cached" || status === "loading" || Date.now() - readAt > 60_000) {
+      void refreshPacks();
+    }
+  }, [current.folder]);
+  return current;
 }

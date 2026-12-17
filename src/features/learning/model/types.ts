@@ -142,6 +142,8 @@ export type DerivedProgress = {
   stepsDone: Set<string>;
   /** Keys `<pack>/<card>`. */
   cards: Map<string, CardState>;
+  /** Distinct cards first answered today, counted against the daily limit. */
+  newToday?: number;
   xp: number;
   /** Days in a row with any event, ending today or yesterday (local time). */
   streak: number;

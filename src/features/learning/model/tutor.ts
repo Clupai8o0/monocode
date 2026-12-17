@@ -1,4 +1,4 @@
-// CONTRACT STUB, piece A fills the bodies. Keep every export and signature.
+import { resolveNotePath } from "./packs";
 import type {
   LearnChatRequest,
   LoadedPack,
@@ -16,11 +16,31 @@ export const LEARN_CHAT_EVENT = "monocode:learn-chat";
  * {note} first. Never contains course text itself, only names and paths.
  */
 export function teachPrompt(
-  _pack: LoadedPack,
-  _unit: PackUnit,
-  _step: PackStep,
+  pack: LoadedPack,
+  unit: PackUnit,
+  step: PackStep,
 ): string {
-  return "";
+  const names: Record<string, string> = {
+    pack: pack.pack.title,
+    unit: unit.title,
+    step: step.title,
+    note: step.note ? resolveNotePath(pack, step.note) : "",
+    exercise: step.exercise?.title ?? "",
+  };
+  if (pack.pack.tutor?.trim()) {
+    return pack.pack.tutor.replace(/\{(pack|unit|step|note|exercise)\}/g, (_, key) => names[key]);
+  }
+  return [
+    `Teach me ${names.step} from ${names.unit} in ${names.pack}.`,
+    names.note && `Read the note at ${names.note} first.`,
+    "Ask me what I remember before explaining. Go one step at a time.",
+    "Give me hints before revealing answers.",
+    names.exercise && `Then guide me through ${names.exercise}.`,
+  ].filter(Boolean).join(" ");
 }
 
-export function requestLearnChat(_request: LearnChatRequest): void {}
+export function requestLearnChat(request: LearnChatRequest): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(LEARN_CHAT_EVENT, { detail: request }));
+  }
+}

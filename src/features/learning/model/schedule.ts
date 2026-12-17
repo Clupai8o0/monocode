@@ -1,5 +1,4 @@
-// CONTRACT STUB, piece A fills the bodies. Keep every export and signature.
-import type { CardResult, CardState } from "./types";
+import { REVIEW_DAYS, type CardResult, type CardState } from "./types";
 
 export const DAY_MS = 86_400_000;
 
@@ -10,13 +9,18 @@ export const DAY_MS = 86_400_000;
  * seen counts answers.
  */
 export function nextCardState(
-  _prev: CardState | undefined,
-  _result: CardResult,
-  _at: number,
+  prev: CardState | undefined,
+  result: CardResult,
+  at: number,
 ): CardState {
-  return { stage: 0, due: 0, seen: 0 };
+  const stage = result === "missed" ? 0 : ([1, 2, 3, 3] as const)[prev?.stage ?? 0];
+  return {
+    stage,
+    due: stage === 3 ? Infinity : at + REVIEW_DAYS[stage] * DAY_MS,
+    seen: (prev?.seen ?? 0) + 1,
+  };
 }
 
-export function isDue(_state: CardState | undefined, _now: number): boolean {
-  return false;
+export function isDue(state: CardState | undefined, now: number): boolean {
+  return state !== undefined && state.stage !== 3 && state.due <= now;
 }
