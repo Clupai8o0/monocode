@@ -273,6 +273,22 @@ export function saveProjectRailOrder(order: string[]) {
   savePathList(RAIL_ORDER_KEY, order.map(normalize));
 }
 
+/** A mounted rail can still have pre-import recents. Only place new paths here.
+ * Archive and Delete remove their own order entries and pins. */
+export function placeNewRailProjects(paths: string[]): string[] {
+  const stored = loadProjectRailOrder();
+  const visible = new Map(paths.map((path) => [pathKey(path), path]));
+  const next = stored.map((path) => {
+    const key = pathKey(path);
+    const current = visible.get(key);
+    visible.delete(key);
+    return current ?? path;
+  });
+  next.push(...visible.values());
+  if (next.join("\0") !== stored.join("\0")) saveProjectRailOrder(next);
+  return next;
+}
+
 export function loadPinnedProjects(): string[] {
   return readPathList(RAIL_PINNED_KEY);
 }

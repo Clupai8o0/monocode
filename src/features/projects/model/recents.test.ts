@@ -7,6 +7,7 @@ import {
   loadProjectRailOrder,
   loadRecents,
   looksLikeProject,
+  placeNewRailProjects,
   projectRailItems,
   projectRailSections,
   rememberProject,
@@ -119,6 +120,14 @@ describe("projectRailSections", () => {
 });
 
 describe("projectRailItems", () => {
+  it("retains unseen order slots but uses the visible path spelling for dragging", () => {
+    mockLocalStorage();
+    saveProjectRailOrder(["C:/Work/Old", "C:/Work/Here"]);
+    expect(placeNewRailProjects(["c:/work/here", "C:/Work/New"])).toEqual([
+      "C:/Work/Old", "c:/work/here", "C:/Work/New",
+    ]);
+  });
+
   it("ignores home as a current folder", () => {
     expect(
       projectRailItems([{ path: "/tmp/app", openedAt: 1 }], "/Users/me").map(

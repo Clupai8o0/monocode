@@ -43,9 +43,9 @@ import {
   collectRailProjects,
   loadPinnedProjects,
   loadProjectRailOrder,
+  placeNewRailProjects,
   projectRailSections,
   sameProjectPath,
-  savePinnedProjects,
   saveProjectRailOrder,
   subscribeProjectPathsChanged,
   syncProjectRailOrder,
@@ -294,19 +294,8 @@ export function ProjectRail({
   }, [busyPaths]);
 
   useEffect(() => {
-    setRailOrder((prev) => {
-      const synced = syncProjectRailOrder(prev, allProjects);
-      if (synced.join("\0") === prev.join("\0")) return prev;
-      saveProjectRailOrder(synced);
-      return synced;
-    });
-  }, [allProjects]);
-
-  useEffect(() => {
-    // Saving announces the change, which reloads `pinnedPaths`.
-    const pinned = loadPinnedProjects();
-    const next = pinned.filter((path) => allProjects.has(path));
-    if (next.length !== pinned.length) savePinnedProjects(next);
+    const next = placeNewRailProjects(syncProjectRailOrder([], allProjects));
+    setRailOrder((prev) => next.join("\0") === prev.join("\0") ? prev : next);
   }, [allProjects]);
 
   useEffect(() => {
@@ -348,14 +337,14 @@ export function ProjectRail({
 
   const onReorderPinned = (ids: string[]) => {
     const subset = new Set(sections.pinned.map((item) => item.path));
-    const next = reorderSubset(railOrder, ids, subset);
+    const next = reorderSubset(placeNewRailProjects(railOrder), ids, subset);
     setRailOrder(next);
     saveProjectRailOrder(next);
   };
 
   const onReorderProjects = (ids: string[]) => {
     const subset = new Set(ids);
-    const next = reorderSubset(railOrder, ids, subset);
+    const next = reorderSubset(placeNewRailProjects(railOrder), ids, subset);
     setRailOrder(next);
     saveProjectRailOrder(next);
   };
