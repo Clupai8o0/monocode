@@ -62,27 +62,31 @@ const operatorPolicyPath = option("operator-policy", "");
 const statePath = join(directory, "running.json");
 const build = { version, entry: fileURLToPath(import.meta.url) };
 type Running = { pid: number; port: number; secret: string; enginePublicKey?: string };
-/** Installed engines run from <data>/runtime/<build>. A command from a build
- * that stopped being the active one while it waited (a rolled-back update)
- * must not open, and so migrate, the restored database. */
-const assertActiveBuild = () => {
-  const real = (path: string) => {
-    try {
-      return realpathSync(path);
-    } catch {
-      return undefined;
-    }
-  };
+/** Installed engines run from <data>/runtime/<build>. A command or engine
+ * from a build that stopped being the active one while it waited for a lock (a
+ * rolled-back update) must not open, and so migrate, the restored database. */
+const real = (path: string) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+};
+// Resolved before any lock wait: a rollback deletes the failed build's folder.
+const installedBuild = (() => {
   const runtimes = real(join(directory, "runtime"));
   const own = real(dirname(build.entry));
-  if (!runtimes || !own || dirname(own) !== runtimes) return;
-  let pointer: string;
+  return runtimes && own && dirname(own) === runtimes ? own : undefined;
+})();
+const assertActiveBuild = () => {
+  if (!installedBuild) return;
+  let pointer = "";
   try {
     pointer = readFileSync(join(directory, "runtime-path"), "utf8").trim();
   } catch {
-    return;
+    /* no active build */
   }
-  if (real(pointer) !== own)
+  if (!pointer || real(pointer) !== installedBuild || !existsSync(installedBuild))
     throw new Error(
       "This engine build stopped being the active one while the command waited; run it again",
     );
@@ -249,7 +253,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       : undefined;
   let store: HostStore;
   try {
-    if (maintenance) assertActiveBuild();
+    if (ownsDirectory || maintenance) assertActiveBuild();
     store = new HostStore(join(directory, "host.db"));
   } catch (error) {
     ownsDirectory?.();

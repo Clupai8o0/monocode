@@ -171,7 +171,17 @@ it("refuses to pair from a build that is no longer the active one", async () => 
       join(directory, "runtime", "new"),
     );
     await expect(pair()).rejects.toThrow(/stopped being the active one/);
+    // An engine from that build does not open the database either.
+    await expect(
+      exec(
+        process.execPath,
+        [join(old, "host.mjs"), "serve", "--data-dir", directory, "--port", "39871"],
+        { timeout: 10_000 },
+      ),
+    ).rejects.toThrow(/stopped being the active one/);
     expect(existsSync(join(directory, "host.db"))).toBe(false);
+    rmSync(join(directory, "runtime-path"));
+    await expect(pair()).rejects.toThrow(/stopped being the active one/);
     writeFileSync(join(directory, "runtime-path"), old + "\n");
     expect(JSON.parse((await pair()).stdout).token).toBeTruthy();
   } finally {
