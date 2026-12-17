@@ -277,13 +277,18 @@ it("carries on from a deck published by an earlier build without touching other 
   const kept = { ...deck.packs[0], slug: "kept" };
   const revised = { ...deck.packs[0], title: "Revised" };
   hub.docs.set(HUB_DECK_DOC, { rev: 1, body: JSON.stringify({ ...deck, newPerDay: 9, packs: [kept] }) });
-  localStorage.setItem("monocode.learn.publishedDecks", JSON.stringify({ hub: { hash: "old", slugs: ["demo", "kept"] } }));
+  localStorage.setItem("monocode.learn.publishedDecks", JSON.stringify({
+    hub: { hash: "old", slugs: ["demo", "kept"] }, other: { packs: { demo: "unsorted" }, newPerDay: 6 },
+  }));
   // The hub lost demo, so it goes back; kept was removed here but its owner is unknown, so it stays.
   expect(await pushDeck(hub.request, deck, "hub")).toBe("pushed");
   expect(readDeck().packs.map(pack => pack.slug)).toEqual(["kept", "demo"]);
   expect(readDeck().newPerDay).toBe(9);
   hub.docs.set(HUB_DECK_DOC, { rev: 3, body: JSON.stringify({ ...deck, newPerDay: 9, packs: [revised] }) });
   expect(await pushDeck(hub.request, deck, "hub")).toBe("unchanged");
+  expect(readDeck().packs[0].title).toBe("Revised");
+  // A per-pack record without the version can't be trusted either: its old hash must not read as a local change.
+  expect(await pushDeck(hub.request, deck, "other")).toBe("unchanged");
   expect(readDeck().packs[0].title).toBe("Revised");
 });
 

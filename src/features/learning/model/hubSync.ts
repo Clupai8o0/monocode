@@ -149,9 +149,10 @@ function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string, strin
   if (!isRecord(last)) {
     return { changed: new Set(slugs), removed: new Map(), newPerDayChanged: true };
   }
-  if (!isRecord(last.packs)) {
-    // Development builds kept one hash for the whole deck, which can't tell whose
-    // copy the hub holds. Keep the hub's packs and setting; only fill in gaps.
+  if (last.v !== 2 || !isRecord(last.packs)) {
+    // Development builds kept other hashes (one for the whole deck, or unsorted
+    // keys), which can't tell whose copy the hub holds. Keep the hub's packs and
+    // setting; only fill in gaps.
     return { changed: new Set(), removed: new Map(), newPerDayChanged: false };
   }
   const before = new Map(Object.entries(last.packs).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
@@ -214,7 +215,7 @@ export async function pushDeck(
     }
     return { result: "pushed", body: JSON.stringify({ ...deck, newPerDay, packs }) };
   });
-  published.write({ ...published.read(), [machineId]: { packs: Object.fromEntries(hashes), newPerDay: deck.newPerDay } });
+  published.write({ ...published.read(), [machineId]: { v: 2, packs: Object.fromEntries(hashes), newPerDay: deck.newPerDay } });
   return result;
 }
 
