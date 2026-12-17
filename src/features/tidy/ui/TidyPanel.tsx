@@ -44,7 +44,13 @@ type Result = { text: string; archived: string[] };
 /** Archives sessions from every project at once, sorted by their close line. */
 export function TidyPanel(props: Props) {
   return (
-    <Modal size="md" title="Tidy sessions" onClose={props.onClose}>
+    <Modal
+      size="md"
+      title="Tidy sessions"
+      onClose={props.onClose}
+      fitViewport
+      className="[&>.modal-panel>div]:flex [&>.modal-panel>div]:flex-col"
+    >
       <TidyPanelContent {...props} />
     </Modal>
   );
@@ -139,8 +145,8 @@ export function TidyPanelContent({
   };
 
   return (
-    <div data-tidy-panel="" className="flex flex-col gap-3 px-4 pt-3 pb-4">
-      <div className="flex flex-col gap-1.5">
+    <div data-tidy-panel="" className="flex min-h-0 flex-col gap-3 px-4 pt-3 pb-4">
+      <div className="flex shrink-0 flex-col gap-1.5">
         <div
           role="tablist"
           aria-label="Which sessions"
@@ -180,7 +186,7 @@ export function TidyPanelContent({
           Nothing here.
         </p>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div className="flex min-h-0 flex-col gap-3 overflow-y-auto overscroll-contain">
           {groupByProject(shown).map((group) => (
             <section key={group.cwd} className="flex flex-col gap-0.5">
               <h3
@@ -205,7 +211,7 @@ export function TidyPanelContent({
         </div>
       )}
 
-      <div className="flex items-center gap-2 pt-1">
+      <div className="flex shrink-0 items-center gap-2 pt-1">
         <div
           role="status"
           className="flex min-w-0 flex-1 items-center gap-2 text-[12px]"

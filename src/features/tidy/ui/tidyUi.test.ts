@@ -1,9 +1,11 @@
-import { createElement } from "react";
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { CloseBadge } from "./CloseBadge";
 import { TidyButton } from "./TidyButton";
-import { TidyPanelContent, type TidyRow } from "./TidyPanel";
+import { TidyPanel, TidyPanelContent, type TidyRow } from "./TidyPanel";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -101,6 +103,36 @@ function ticked(html: string, id: string): boolean {
 function selectedTab(html: string): string | undefined {
   return /aria-selected="true" data-tidy-filter="([a-z]+)"/.exec(html)?.[1];
 }
+
+it("keeps Archive and Undo outside the scrolling list in a viewport-sized dialog", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const rows = Array.from({ length: 60 }, (_, index) =>
+    row({ id: String(index), close: { kind: "safe", detail: "" } }),
+  );
+  try {
+    act(() => root.render(createElement(TidyPanel, {
+      rows,
+      now: NOW,
+      onArchive: async () => ({ archived: ["0"], kept: 59 }),
+      onUndo: async () => [],
+      onOpen: vi.fn(),
+      onClose: vi.fn(),
+    })));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const list = dialog.querySelector("[data-tidy-row]")!.closest(".overflow-y-auto")!;
+    const archive = dialog.querySelector<HTMLButtonElement>("[data-tidy-archive]")!;
+    expect(list.querySelectorAll("[data-tidy-row]")).toHaveLength(60);
+    expect(list.contains(archive)).toBe(false);
+    expect(dialog.className).toContain("100dvh");
+    await act(async () => archive.click());
+    expect(dialog.querySelector("[data-tidy-undo]")).not.toBeNull();
+    expect(list.querySelector("[data-tidy-undo]")).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("TidyPanelContent", () => {
   it("opens on the first tab with something in it", () => {
