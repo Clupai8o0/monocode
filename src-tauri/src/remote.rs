@@ -625,6 +625,8 @@ fn predates_own_identity(target: &SshTarget) -> bool {
 
 const OP_TOKEN_EXISTS: &str =
     "This machine already has a 1Password token. Choose Replace to swap it.";
+const OP_CLI_MISSING: &str =
+    "This machine has no 1Password CLI (op). Install it there first, then try again.";
 const OP_SSH_FAILED: &str =
     "Could not install 1Password access over SSH. Check the connection and try again.";
 
@@ -735,16 +737,15 @@ pub fn remote_op_grant(
     ]);
     // Ask first, so a machine that already has a token does not get an
     // account created for nothing. The 1Password CLI cannot delete one.
-    if !replace {
-        let code = remote_ssh::op_precheck(target)
-            .status()
-            .ok()
-            .and_then(|status| status.code());
-        match code {
-            Some(0) => {}
-            Some(17) => return Err(OP_TOKEN_EXISTS.into()),
-            _ => return Err(OP_SSH_FAILED.into()),
-        }
+    let code = remote_ssh::op_precheck(target, replace)
+        .status()
+        .ok()
+        .and_then(|status| status.code());
+    match code {
+        Some(0) => {}
+        Some(17) => return Err(OP_TOKEN_EXISTS.into()),
+        Some(18) => return Err(OP_CLI_MISSING.into()),
+        _ => return Err(OP_SSH_FAILED.into()),
     }
     install_op_token(op, remote_ssh::op_install(target, replace)).map_err(|error| {
         if error.starts_with("1Password") {

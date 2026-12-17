@@ -241,8 +241,9 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
 
 // A private temporary file per run; without "replace" a hard link installs
 // it only if no token exists yet, so two desktops cannot both win. "check"
-// only reports whether a token is already there (exit 17).
-const OP_INSTALL_SCRIPT: &str = r#"umask 077; d="$HOME/.config/op"; f="$d/agents.token"; mkdir -p "$d" && chmod 700 "$d" || exit 1; if [ "$1" = check ]; then [ ! -e "$f" ] || exit 17; exit 0; fi; t=$(mktemp "$d/agents.token.XXXXXX") || exit 1; if ! cat > "$t"; then rm -f "$t"; exit 1; fi; if [ "$1" = replace ]; then mv -f "$t" "$f" || { rm -f "$t"; exit 1; }; else ln "$t" "$f" 2>/dev/null; r=$?; rm -f "$t"; [ "$r" = 0 ] || exit 17; fi"#;
+// reports a missing 1Password CLI (exit 18) and an existing token (exit 17);
+// "check-op" only the CLI.
+const OP_INSTALL_SCRIPT: &str = r#"umask 077; d="$HOME/.config/op"; f="$d/agents.token"; mkdir -p "$d" && chmod 700 "$d" || exit 1; case "$1" in check*) command -v op >/dev/null 2>&1 || [ -x /usr/bin/op ] || [ -x /usr/local/bin/op ] || exit 18; [ "$1" = check-op ] || [ ! -e "$f" ] || exit 17; exit 0;; esac; t=$(mktemp "$d/agents.token.XXXXXX") || exit 1; if ! cat > "$t"; then rm -f "$t"; exit 1; fi; if [ "$1" = replace ]; then mv -f "$t" "$f" || { rm -f "$t"; exit 1; }; else ln "$t" "$f" 2>/dev/null; r=$?; rm -f "$t"; [ "$r" = 0 ] || exit 17; fi"#;
 
 fn op_command(mode: &str) -> String {
     format!("sh -c {} sh {mode}", shell_quote(OP_INSTALL_SCRIPT))
@@ -252,11 +253,12 @@ fn op_install_command(replace: bool) -> String {
     op_command(if replace { "replace" } else { "keep" })
 }
 
-/// Exits 17 when the machine already has a token. Run before creating an account.
-pub fn op_precheck(target: &SshTarget) -> Command {
+/// Run before creating an account: exit 18 without the 1Password CLI, 17 when
+/// a token exists and `replace` is false.
+pub fn op_precheck(target: &SshTarget, replace: bool) -> Command {
     let mut ssh = command(target, false);
     ssh.args(["--", &target.target])
-        .arg(op_command("check"))
+        .arg(op_command(if replace { "check-op" } else { "check" }))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -848,17 +850,32 @@ mod tests {
         assert_eq!(run(true, b"second"), Some(0));
         assert_eq!(std::fs::read(&file).unwrap(), b"second");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary files left");
-        let check = |home: &std::path::Path| {
-            Command::new("sh")
+        // The test machine may lack op; put a stand-in first on PATH.
+        let bin = tempfile::tempdir().unwrap();
+        let op = bin.path().join("op");
+        std::fs::write(&op, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&op, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", bin.path().display());
+        let check = |home: &std::path::Path, mode: &str, path: &str| {
+            Command::new("/bin/sh")
                 .env("HOME", home)
+                .env("PATH", path)
                 .arg("-c")
-                .arg(op_command("check"))
+                .arg(op_command(mode))
                 .status()
                 .unwrap()
                 .code()
         };
-        assert_eq!(check(home.path()), Some(17));
-        assert_eq!(check(tempfile::tempdir().unwrap().path()), Some(0));
+        let fresh = tempfile::tempdir().unwrap();
+        assert_eq!(check(home.path(), "check", &path), Some(17));
+        assert_eq!(check(home.path(), "check-op", &path), Some(0));
+        assert_eq!(check(fresh.path(), "check", &path), Some(0));
+        let system_op = ["/usr/bin/op", "/usr/local/bin/op"]
+            .iter()
+            .any(|path| std::path::Path::new(path).exists());
+        if !system_op {
+            assert_eq!(check(home.path(), "check", "/usr/bin:/bin"), Some(18));
+        }
     }
 
     #[test]
