@@ -36,7 +36,22 @@ export function validEvent(event: unknown): event is LearnEvent
     (event.result === "had" || event.result === "missed");
 }
 
-const log = jsonStore(PROGRESS_KEY, raw => Array.isArray(raw) ? raw.filter(validEvent) : []);
+function validEvents(raw: unknown): LearnEvent[]
+{
+  return Array.isArray(raw) ? raw.filter(validEvent) : [];
+}
+
+const log = jsonStore(PROGRESS_KEY, validEvents);
+
+function storedEvents(): LearnEvent[]
+{
+  try {
+    return validEvents(JSON.parse(localStorage.getItem(PROGRESS_KEY) ?? "[]"));
+  } catch {
+    // A blocked store still has the in-memory events from loadEvents().
+    return [];
+  }
+}
 
 export function loadEvents(): LearnEvent[] {
   return log.read();
@@ -61,8 +76,9 @@ function stamp() {
 }
 
 /** Append one event with a fresh id (crypto.randomUUID) and `at` = now. */
-export function recordCard(pack: string, card: string, result: CardResult): void {
-  log.write([...loadEvents(), { ...stamp(), type: "card", pack, card, result }]);
+export function recordCard(pack: string, card: string, result: CardResult): void
+{
+  addEvents([{ ...stamp(), type: "card", pack, card, result }]);
 }
 
 function setStepDone(pack: string, step: string, done: boolean): void
@@ -80,7 +96,7 @@ function setStepDone(pack: string, step: string, done: boolean): void
   if (last && last.at >= event.at) {
     event.at = last.at + 1;
   }
-  log.write([...events, { ...event, type: done ? "step-done" : "step-undone", pack, step }]);
+  addEvents([{ ...event, type: done ? "step-done" : "step-undone", pack, step }]);
 }
 
 /** No-op when the step is already done. */
@@ -96,23 +112,34 @@ export function recordStepUndone(pack: string, step: string): void
 
 export function recordExercise(pack: string, step: string, result: "passed" | "failed"): void
 {
-  log.write([...loadEvents(), { ...stamp(), type: "exercise", pack, step, result }]);
+  addEvents([{ ...stamp(), type: "exercise", pack, step, result }]);
 }
 
-/** Merge hub or Notion events without notifying listeners on an unchanged log. */
+/** All writers merge by id without notifying listeners on an unchanged log. */
 export function addEvents(events: readonly LearnEvent[]): number
 {
   const local = loadEvents();
-  const merged = mergeEvents(local, events.filter(validEvent));
-  const added = merged.length - new Set(local.map(event => event.id)).size;
+  const known = new Set(local.map(event => event.id));
+  const pending = events.filter(event => validEvent(event) && !known.has(event.id));
+  if (!pending.length) {
+    return 0;
+  }
+  // Another window may have saved answers before its storage event reached us.
+  const stored = storedEvents();
+  for (const event of stored) {
+    known.add(event.id);
+  }
+  const merged = mergeEvents(stored, [...local, ...pending]);
+  const added = merged.length - known.size;
   if (added > 0) {
     log.write(merged);
   }
   return added;
 }
 
-export function recordRush(score: number, correct: number, missed: number): void {
-  log.write([...loadEvents(), { ...stamp(), type: "rush", score, correct, missed }]);
+export function recordRush(score: number, correct: number, missed: number): void
+{
+  addEvents([{ ...stamp(), type: "rush", score, correct, missed }]);
 }
 
 export function subscribeProgress(onChange: () => void): () => void {

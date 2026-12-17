@@ -1,12 +1,15 @@
-import { useEffect, useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { openPathWithDefaultApp, readTextFile } from "../../../platform/tauri/fs";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  listExternalEditors, openInExternalEditor, openPathWithDefaultApp, readTextFile, textVersion,
+} from "../../../platform/tauri/fs";
 import { Check, LoaderCircle, X } from "../../../shared/ui/icons";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { AgentMarkdown } from "../../sessions/ui/AgentMarkdown";
 import { cancelExercise, exerciseRunnable, openExercise, runExercise } from "../model/exercise";
 import { resolveNotePath } from "../model/packs";
 import { recordStepDone, recordStepUndone } from "../model/progress";
+import { isRecord, jsonStore } from "../model/storage";
 import { requestLearnChat, teachPrompt } from "../model/tutor";
 import { EXERCISE_XP, type LoadedPack, type PackStep, type PackUnit } from "../model/types";
 
@@ -19,6 +22,13 @@ type Props = {
   exercisesPassed?: Set<string>;
   onClose: () => void;
 };
+
+const trust = jsonStore("monocode.learn.trust", value => isRecord(value) ? value : {});
+
+function openNote(path: string)
+{
+  return /\.(md|markdown|txt)$/i.test(path) ? openPathWithDefaultApp(path) : revealItemInDir(path);
+}
 
 export function StepPanel({ pack, unit, selected, done, exercisesPassed, onSelect, onClose }: Props)
 {
@@ -72,6 +82,10 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
   const video = step.video?.url;
   const exercise = step.exercise?.url;
   const runnable = step.exercise && exerciseRunnable(step.exercise);
+  // A refresh can change a command while the previous confirmation is visible.
+  const commands = useMemo(() => JSON.stringify([pack.pack.slug, ...pack.pack.units.flatMap(unit =>
+    unit.steps.filter(item => item.exercise?.test).map(item => [item.id, item.exercise?.test]),
+  )]), [pack.pack]);
   async function run(action: () => Promise<void>)
   {
     setError("");
@@ -106,7 +120,7 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
           <SecondaryButton title={step.exercise?.title} onClick={() => run(() => openUrl(exercise))}>Exercise</SecondaryButton>
         )}
       </div>
-      {runnable && <Exercise pack={pack} step={step} passed={passed} />}
+      {runnable && <Exercise key={commands} commands={commands} pack={pack} step={step} passed={passed} />}
       {complete ? (
         <button className="min-h-8 rounded-md px-2 text-xs text-content/60 hover:bg-selection hover:text-content"
           onClick={() => recordStepUndone(pack.pack.slug, step.id)}>
@@ -120,7 +134,7 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
       {error && <p role="alert" className="break-words text-diff-del-fg">{error}</p>}
       {path && text !== undefined && (
         <>
-          <SecondaryButton onClick={() => run(() => openPathWithDefaultApp(path))}>Open in app</SecondaryButton>
+          <SecondaryButton onClick={() => run(() => openNote(path))}>Open in app</SecondaryButton>
           <AgentMarkdown text={text} documentPath={path} cwd={pack.dir} preview allowRemoteMedia={false} />
         </>
       )}
@@ -128,12 +142,25 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
   );
 }
 
-function Exercise({ pack, step, passed }: { pack: LoadedPack; step: PackStep; passed: boolean })
+function Exercise({ pack, step, passed, commands }: {
+  pack: LoadedPack;
+  step: PackStep;
+  passed: boolean;
+  commands: string;
+})
 {
+  const slug = pack.pack.slug;
+  const [hash, setHash] = useState<string>();
+  const [confirming, setConfirming] = useState(false);
   const activeRun = useRef<{ id: string; cancelling: boolean } | undefined>(undefined);
   const [busy, setBusy] = useState<"opening" | "running" | "cancelling">();
   const [error, setError] = useState("");
   const [result, setResult] = useState<{ ok: boolean; output: string; first: boolean }>();
+
+  useEffect(() => {
+    // If hashing is unavailable, require confirmation on every run.
+    void textVersion(commands).then(setHash, () => setHash(""));
+  }, [commands]);
 
   useEffect(() => () => {
     // Leaving this step removes the only Cancel button for the run.
@@ -148,8 +175,13 @@ function Exercise({ pack, step, passed }: { pack: LoadedPack; step: PackStep; pa
     setBusy("opening");
     setError("");
     try {
-      const { file } = await openExercise(pack, step);
-      await openPathWithDefaultApp(file);
+      const { scratch, file } = await openExercise(pack, step);
+      const [editor] = await listExternalEditors();
+      if (editor) {
+        await openInExternalEditor(editor.id, scratch);
+      } else {
+        await revealItemInDir(file);
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -157,8 +189,17 @@ function Exercise({ pack, step, passed }: { pack: LoadedPack; step: PackStep; pa
     }
   }
 
-  async function test()
+  async function test(approved: boolean)
   {
+    if (approved) {
+      setConfirming(false);
+      if (hash) {
+        trust.write({ ...trust.read(), [slug]: hash });
+      }
+    } else if (!hash || trust.read()[slug] !== hash) {
+      setConfirming(true);
+      return;
+    }
     const request = { id: `learn-${crypto.randomUUID()}`, cancelling: false };
     activeRun.current = request;
     setBusy("running");
@@ -221,10 +262,22 @@ function Exercise({ pack, step, passed }: { pack: LoadedPack; step: PackStep; pa
             </span>
             <SecondaryButton onClick={cancel} disabled={busy === "cancelling"}>Cancel</SecondaryButton>
           </>
-        ) : (
-          <button className="learn-secondary disabled:opacity-50" disabled={!!busy} onClick={test}>Run tests</button>
+        ) : !confirming && (
+          <button className="learn-secondary disabled:opacity-50" disabled={!!busy || hash === undefined}
+            onClick={() => test(false)}>Run tests</button>
         )}
       </div>
+      {confirming && (
+        <div className="space-y-2 text-xs">
+          <p role="alert">
+            This pack runs <code dir="ltr" className="whitespace-pre-wrap [overflow-wrap:anywhere]">{step.exercise?.test}</code> on your Mac. Only run packs you trust.
+          </p>
+          <div className="flex items-center gap-2">
+            <button className="learn-primary disabled:opacity-50" disabled={!!busy} onClick={() => test(true)}>Trust and run</button>
+            <SecondaryButton onClick={() => setConfirming(false)}>Cancel</SecondaryButton>
+          </div>
+        </div>
+      )}
       {error && <p role="alert" className="text-xs break-words text-diff-del-fg">{error}</p>}
       {result && (
         <div role="status" className="text-xs">

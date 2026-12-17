@@ -90,13 +90,16 @@ function CardQueue({ items, cards, active, loading, onClose }: {
   onClose: () => void;
 })
 {
-  // Keep the first non-empty queue so grading doesn't skip the next card.
-  const [queue, setQueue] = useState<ReviewItem[]>();
-  if (!queue && active && items.length) {
-    setQueue(items);
+  // Freeze a queue during grading. A new session needs a fresh cursor and XP.
+  const [queue, setQueue] = useState<{ items: ReviewItem[]; id: number }>();
+  const [finished, setFinished] = useState(false);
+  if (active && items.length && (!queue || (finished && items !== queue.items))) {
+    setQueue({ items, id: (queue?.id ?? 0) + 1 });
+    setFinished(false);
   }
   if (!queue) {
     return active && <p className="m-auto p-4 text-sm text-content/60">{loading ? "Refreshing" : "No cards due"}</p>;
   }
-  return <ReviewSession compact active={active} items={queue} cards={cards} onClose={onClose} />;
+  return <ReviewSession key={queue.id} compact active={active} items={queue.items} cards={cards}
+    onFinish={finished ? undefined : () => setFinished(true)} onClose={onClose} />;
 }

@@ -78,6 +78,20 @@ export function exercisePath(value: unknown): string
   return path;
 }
 
+// Compare aliases before exercisePath rejects parent segments.
+function exercisePathKey(path: string): string
+{
+  const parts: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "..") {
+      parts.pop();
+    } else if (part && part !== ".") {
+      parts.push(part);
+    }
+  }
+  return parts.join("/").toLowerCase().normalize("NFC");
+}
+
 function readExercise(raw: unknown): PackExercise
 {
   const item = record(raw, "exercise");
@@ -88,11 +102,18 @@ function readExercise(raw: unknown): PackExercise
   if (item.dir !== undefined) {
     exercise.dir = exercisePath(item.dir);
   }
+  if (item.tests !== undefined) {
+    const tests = list(item.tests, "exercise test files");
+    if (typeof item.file === "string") {
+      const key = exercisePathKey(item.file);
+      if (tests.some(test => typeof test === "string" && exercisePathKey(test) === key)) {
+        throw new Error("Exercise tests overlap the editable file.");
+      }
+    }
+    exercise.tests = tests.map(exercisePath);
+  }
   if (item.file !== undefined) {
     exercise.file = exercisePath(item.file);
-  }
-  if (item.tests !== undefined) {
-    exercise.tests = list(item.tests, "exercise test files").map(exercisePath);
   }
   if (item.test !== undefined) {
     exercise.test = text(item.test, "exercise test command");
@@ -109,6 +130,8 @@ function readExercise(raw: unknown): PackExercise
   return exercise;
 }
 
+const runnerId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
 export function checkedPack(raw: unknown): Pack
 {
   const value = record(raw, "pack");
@@ -116,6 +139,7 @@ export function checkedPack(raw: unknown): Pack
     throw new Error("Expected pack schema 1.");
   }
   const slug = text(value.slug, "pack slug");
+  // Stricter than the runner's id rule, so every slug is also a valid runner id.
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)) {
     throw new Error("Invalid pack slug.");
   }
@@ -178,6 +202,11 @@ export function checkedPack(raw: unknown): Pack
     }
     if (item.exercise !== undefined) {
       step.exercise = readExercise(item.exercise);
+      if (step.exercise.dir && step.exercise.test) {
+        if (!runnerId.test(id)) {
+          throw new Error(`Invalid exercise step id "${id}".`);
+        }
+      }
     }
     return step;
   }

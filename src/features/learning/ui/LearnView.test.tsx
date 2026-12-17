@@ -2,14 +2,16 @@
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import { openPathWithDefaultApp, pickFolders, readTextFile } from "../../../platform/tauri/fs";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
+import {
+  listExternalEditors, openInExternalEditor, openPathWithDefaultApp, pickFolders, readTextFile,
+} from "../../../platform/tauri/fs";
 import { useRemoteMachines } from "../../connections/model/connections";
 import { syncStatus } from "../../sync/model/scheduler";
 import { cancelExercise, openExercise, runExercise } from "../model/exercise";
 import { syncLearnHubNow, useHubSync } from "../model/hubSync";
 import { saveLearnSettings, useLearnSettings } from "../model/learnSettings";
-import { usePacks } from "../model/packs";
+import { resolveNotePath, usePacks } from "../model/packs";
 import { packPath, todayPlan } from "../model/plan";
 import { recordCard, recordRush, recordStepDone, recordStepUndone, useProgress } from "../model/progress";
 import { requestLearnChat } from "../model/tutor";
@@ -21,9 +23,10 @@ import { thisWeekSteps, useNotionCache } from "../notion/sync";
 import { useLearnDue } from "./index";
 import { LearnView } from "./LearnView";
 import { PlayView } from "./PlayView";
+import { StepPanel } from "./StepPanel";
 
 vi.mock("../model/learnSettings", () => ({ useLearnSettings: vi.fn(), saveLearnSettings: vi.fn() }));
-vi.mock("../model/packs", () => ({ usePacks: vi.fn(), resolveNotePath: () => "/demo/test.md" }));
+vi.mock("../model/packs", () => ({ usePacks: vi.fn(), resolveNotePath: vi.fn(() => "/demo/test.md") }));
 vi.mock("../model/plan", () => ({ todayPlan: vi.fn(), packPath: vi.fn(), packPercent: () => 50 }));
 vi.mock("../model/progress", () => ({
   useProgress: vi.fn(), recordCard: vi.fn(), recordStepDone: vi.fn(), recordStepUndone: vi.fn(), recordRush: vi.fn(),
@@ -46,10 +49,11 @@ vi.mock("../../sync/model/scheduler", async importOriginal => ({
   ...await importOriginal<typeof import("../../sync/model/scheduler")>(), syncStatus: vi.fn(),
 }));
 vi.mock("../model/tutor", () => ({ teachPrompt: () => "Demo prompt", requestLearnChat: vi.fn() }));
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(), revealItemInDir: vi.fn() }));
 vi.mock("../../../platform/tauri/fs", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../platform/tauri/fs")>(),
-  openPathWithDefaultApp: vi.fn(), pickFolders: vi.fn(), readTextFile: vi.fn(),
+  listExternalEditors: vi.fn(), openInExternalEditor: vi.fn(), openPathWithDefaultApp: vi.fn(),
+  pickFolders: vi.fn(), readTextFile: vi.fn(),
 }));
 vi.mock("../../../app/shell/TitleBar", () => ({ OverlayNav: () => null }));
 vi.mock("../../../app/shell/WindowControls", () => ({ WindowControls: () => null }));
@@ -80,11 +84,13 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+  localStorage.clear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   vi.mocked(useLearnSettings).mockReturnValue(settings);
+  vi.mocked(resolveNotePath).mockReturnValue("/demo/test.md");
   vi.mocked(usePacks).mockReturnValue(snapshot);
   vi.mocked(useProgress).mockReturnValue(progress);
   vi.mocked(useNotionCache).mockReturnValue({ databaseId: "", readAt: 0, rows: [] });
@@ -121,6 +127,13 @@ function button(label: string)
 
 async function click(label: string)
 {
+  if (label === "Run tests" && button(label)?.disabled) {
+    // Web Crypto finishes outside React's event handlers.
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+      expect(button(label)?.disabled).toBe(false);
+    });
+  }
   await act(async () => button(label)!.click());
 }
 
@@ -232,16 +245,90 @@ it("opens cached steps immediately, shows local progress and falls back when the
 
 const pass = { passed: true, output: "OK", exitCode: 0, timedOut: false, ms: 5 };
 
-it("opens the scratch file, shows only first-pass XP and keeps the last 40 output lines", async () => {
-  vi.mocked(openExercise).mockResolvedValue({ file: "/scratch/a.ts", scratch: "/scratch", created: true });
-  vi.mocked(runExercise).mockResolvedValue(pass);
+async function openNote(name: string)
+{
+  const path = "/demo/" + name;
+  vi.mocked(resolveNotePath).mockReturnValue(path);
+  vi.mocked(readTextFile).mockResolvedValue("Demo text");
+  render();
+  await click("Open");
+  await click("Read note");
+  await click("Open in app");
+  return path;
+}
+
+it.each(["notes.markdown", "readme.TXT"])("opens a text note %s with its default app", async name => {
+  const path = await openNote(name);
+  expect(openPathWithDefaultApp).toHaveBeenCalledWith(path);
+  expect(revealItemInDir).not.toHaveBeenCalled();
+});
+
+it.each(["run.command", "notes.md.app", "lesson.sh"])("reveals %s instead of launching it as a note", async name => {
+  const path = await openNote(name);
+  expect(revealItemInDir).toHaveBeenCalledWith(path);
+  expect(openPathWithDefaultApp).not.toHaveBeenCalled();
+});
+
+it("opens the scratch folder in the first editor or reveals the editable file", async () => {
+  const file = "/scratch/a.command";
+  vi.mocked(openExercise).mockResolvedValue({ file, scratch: "/scratch", created: true });
+  vi.mocked(listExternalEditors).mockResolvedValueOnce([{ id: "one", name: "One" }, { id: "two", name: "Two" }])
+    .mockResolvedValueOnce([]);
   render();
   await click("Open");
   await click("Step 1");
   await click("Open files");
   expect(openExercise).toHaveBeenCalledWith(pack, steps[1]);
-  expect(openPathWithDefaultApp).toHaveBeenCalledWith("/scratch/a.ts");
+  expect(openInExternalEditor).toHaveBeenCalledExactlyOnceWith("one", "/scratch");
+  expect(revealItemInDir).not.toHaveBeenCalled();
+  await click("Open files");
+  expect(revealItemInDir).toHaveBeenCalledWith(file);
+  expect(openPathWithDefaultApp).not.toHaveBeenCalled();
+});
+
+it("asks before running, remembers the pack and asks again if any command changes", async () => {
+  vi.mocked(runExercise).mockResolvedValue(pass);
+  function show(slug: string, command: string)
+  {
+    const extra = { ...steps[0], exercise: { title: "Extra", dir: "extra", test: command } };
+    const other = { ...unit, id: "other", steps: [extra] };
+    const current = { ...unit, steps: [steps[1]] };
+    const loaded = { ...pack, pack: { ...pack.pack, slug, units: [current, other] } };
+    render(<StepPanel pack={loaded} unit={current} done={new Set()} onSelect={vi.fn()} onClose={vi.fn()} />);
+  }
+  show("demo", "check");
   await click("Run tests");
+  expect(runExercise).not.toHaveBeenCalled();
+  expect(container.textContent).toContain("This pack runs node --test on your Mac. Only run packs you trust.");
+  await click("Cancel");
+  expect(button("Trust and run")).toBeUndefined();
+  expect(localStorage.getItem("monocode.learn.trust")).toBeNull();
+  await click("Run tests");
+  await click("Trust and run");
+  expect(runExercise).toHaveBeenCalledOnce();
+  expect(JSON.parse(localStorage.getItem("monocode.learn.trust")!).demo).toMatch(/^[0-9a-f]{64}$/);
+  show("other", "check");
+  await click("Run tests");
+  expect(button("Trust and run")).toBeTruthy();
+  await click("Cancel");
+  show("demo", "check");
+  await click("Run tests");
+  expect(runExercise).toHaveBeenCalledTimes(2);
+  show("demo", "changed");
+  await click("Run tests");
+  expect(button("Trust and run")).toBeTruthy();
+  show("demo", "changed again");
+  expect(button("Trust and run")).toBeUndefined();
+  expect(runExercise).toHaveBeenCalledTimes(2);
+});
+
+it("shows only first-pass XP and keeps the last 40 output lines", async () => {
+  vi.mocked(runExercise).mockResolvedValue(pass);
+  render();
+  await click("Open");
+  await click("Step 1");
+  await click("Run tests");
+  await click("Trust and run");
   expect(runExercise).toHaveBeenCalledWith(pack, steps[1], expect.any(String));
   vi.mocked(useProgress).mockReturnValue({ ...progress, exercisesPassed: new Set(["demo/s1"]) });
   render();
@@ -265,6 +352,7 @@ it("cancels by run id and ignores a cancelled result arriving during a retry", a
   await click("Open");
   await click("Step 1");
   await click("Run tests");
+  await click("Trust and run");
   const id = vi.mocked(runExercise).mock.calls[0][2];
   await click("Cancel");
   expect(cancelExercise).toHaveBeenCalledWith(id);
@@ -362,9 +450,14 @@ it("records each miss and the final score once, and pauses when hidden", async (
   expect(recordCard).not.toHaveBeenCalled();
   play(false);
   key("1");
+  const lanes = Array.from(container.querySelectorAll<HTMLButtonElement>(".rush-lane"));
+  expect(lanes.map(lane => lane.disabled)).toEqual([true, true]);
+  act(() => lanes[0].click());
   act(() => vi.advanceTimersByTime(70_000));
   expect(recordCard).not.toHaveBeenCalled();
+  expect(recordRush).not.toHaveBeenCalled();
   play(true);
+  expect(lanes[0].disabled).toBe(false);
   act(() => container.querySelector<HTMLButtonElement>(".rush-lane")!.click());
   expect(recordCard).toHaveBeenCalledWith("demo", "c1", "missed");
   act(() => vi.advanceTimersByTime(12_000));

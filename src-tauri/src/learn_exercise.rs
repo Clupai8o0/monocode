@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -16,7 +17,9 @@ pub struct LearnRuns(VerifyRuns);
 static PREPARING: Mutex<()> = Mutex::new(());
 
 fn preparing() -> std::sync::MutexGuard<'static, ()> {
-    PREPARING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    PREPARING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(serde::Serialize)]
@@ -49,6 +52,32 @@ fn relative(name: &str) -> io::Result<&Path> {
         return Err(invalid("Use a relative path inside the exercise folder."));
     }
     Ok(Path::new(name))
+}
+
+// Compare aliases before relative() rejects parent components. Never open the folded path.
+fn exercise_path_key(name: &str) -> String {
+    let mut parts = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(part),
+        }
+    }
+    parts.join("/").to_lowercase().nfc().collect()
+}
+
+fn check_tests(file: Option<&str>, tests: &[String]) -> io::Result<()> {
+    if let Some(name) = file {
+        let key = exercise_path_key(name);
+        if tests.iter().any(|test| exercise_path_key(test) == key) {
+            return Err(invalid("Exercise tests overlap the editable file."));
+        }
+        relative(name)?;
+    }
+    Ok(())
 }
 
 fn source_dir(pack_dir: &Path, dir: &str) -> io::Result<PathBuf> {
@@ -336,6 +365,7 @@ pub async fn learn_exercise_open(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn learn_exercise_run(
     app: AppHandle,
     state: tauri::State<'_, LearnRuns>,
@@ -343,6 +373,7 @@ pub async fn learn_exercise_run(
     pack: String,
     step: String,
     dir: String,
+    file: Option<String>,
     test: String,
     tests: Vec<String>,
     run_id: String,
@@ -350,6 +381,7 @@ pub async fn learn_exercise_run(
     if test.trim().is_empty() || test.encode_utf16().count() > 500 || test.contains('\0') {
         return Err("Invalid exercise test command.".into());
     }
+    check_tests(file.as_deref(), &tests).map_err(|e| e.to_string())?;
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let lease = state.inner().0.start(run_id)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -429,6 +461,26 @@ mod tests {
         assert!(source_dir(&pack.join("file"), ".").is_err());
         assert!(source_dir(&pack, "file").is_err());
         assert!(source_dir(&pack, "missing").is_err());
+    }
+
+    #[test]
+    fn refreshed_tests_cannot_replace_the_editable_file() {
+        for (file, test) in [
+            ("src/main.rs", "src/main.rs"),
+            ("./src/main.rs", "SRC//./Main.RS"),
+            ("src/main.rs", "./src/a/b/../../MAIN.rs"),
+            ("src/old/../main.rs", "src/main.rs"),
+            ("café.js", "CAFE\u{301}.js"),
+        ] {
+            let tests = vec!["other.rs".to_owned(), test.to_owned()];
+            assert_eq!(
+                check_tests(Some(file), &tests).unwrap_err().to_string(),
+                "Exercise tests overlap the editable file."
+            );
+        }
+        let tests = vec!["tests/main.rs".to_owned()];
+        assert!(check_tests(Some("src/main.rs"), &tests).is_ok());
+        assert!(check_tests(None, &tests).is_ok());
     }
 
     #[test]

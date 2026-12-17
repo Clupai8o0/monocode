@@ -46,7 +46,7 @@ it.each([
   vi.mocked(invoke).mockResolvedValueOnce(outcome);
   expect(await runExercise(pack, step, "run")).toEqual({ ...outcome, passed });
   expect(invoke).toHaveBeenCalledWith("learn_exercise_run", {
-    ...args, runId: "run", test: exercise.test, tests: exercise.tests,
+    ...args, runId: "run", file: exercise.file, test: exercise.test, tests: exercise.tests,
   });
   expect(loadEvents()).toMatchObject([{
     type: "exercise", pack: "demo", step: "pairs", result: passed ? "passed" : "failed",
