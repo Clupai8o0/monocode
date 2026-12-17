@@ -1,0 +1,235 @@
+{
+  "name": "phone-hub-hidden",
+  "timeoutMs": 300000,
+  "project": {
+    "git": true,
+    "files": {
+      "README.md": "phone hub smoke\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.phoneHub.v1": "{\"nodeId\": \"smoke-mac-node\", \"machineId\": \"hub\", \"enabled\": true}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "write",
+      "path": "{{appData}}/remote-machines.json",
+      "text": "[{\"id\": \"hub\", \"name\": \"vivobook-test\", \"endpoint\": \"{{hub.url}}\", \"environmentId\": \"{{hub.environmentId}}\", \"token\": \"{{hub.macToken}}\"}]"
+    },
+    {
+      "do": "reload"
+    },
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Fake Codex"
+    },
+    {
+      "do": "expect",
+      "text": "Full access"
+    },
+    {
+      "do": "press",
+      "key": "Meta+,"
+    },
+    {
+      "do": "waitFor",
+      "text": "Providers",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "click",
+      "text": "Providers"
+    },
+    {
+      "do": "waitFor",
+      "selector": "button[aria-label^=\"Provider defaults scope:\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label^=\"Provider defaults scope:\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label=\"Provider defaults scope\"][role=\"listbox\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-scope-menu"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"listbox\"] [role=\"option\"]:nth-of-type(2)"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"switch\"][aria-label=\"Full access for new chats\"]"
+    },
+    {
+      "do": "snapshot",
+      "name": "03-project-switch-off"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "expect",
+      "text": "Supervised"
+    },
+    {
+      "do": "windowHide"
+    },
+    {
+      "do": "wait",
+      "ms": 60000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:approval]] hidden-allow"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "node",
+      "name": "phone.one-list",
+      "script": "tests/phone-hub/phone.mjs",
+      "args": [
+        "projects",
+        "--url",
+        "{{hub.url}}",
+        "--token",
+        "{{hub.phoneToken}}",
+        "--env",
+        "{{hub.environmentId}}",
+        "--expect-machine",
+        "Mac"
+      ],
+      "expect": "machine",
+      "until": 15000
+    },
+    {
+      "do": "measure",
+      "name": "ask-to-phone-hidden",
+      "action": {
+        "do": "node",
+        "name": "phone.ask",
+        "script": "tests/phone-hub/phone.mjs",
+        "args": [
+          "ask",
+          "--url",
+          "{{hub.url}}",
+          "--token",
+          "{{hub.phoneToken}}",
+          "--env",
+          "{{hub.environmentId}}",
+          "--project-machine",
+          "Mac",
+          "--save",
+          "/tmp/phone-hub-smoke-ask.json"
+        ],
+        "until": 12000
+      },
+      "text": "Allow",
+      "in": "[data-transcript-content]",
+      "timeout": 15000
+    },
+    {
+      "do": "node",
+      "name": "phone.approve",
+      "script": "tests/phone-hub/phone.mjs",
+      "args": [
+        "approve",
+        "--url",
+        "{{hub.url}}",
+        "--token",
+        "{{hub.phoneToken}}",
+        "--env",
+        "{{hub.environmentId}}",
+        "--load",
+        "/tmp/phone-hub-smoke-ask.json",
+        "--decision",
+        "allow"
+      ],
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Shell completed",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-transcript-content]",
+      "text": "Permission denied",
+      "timeout": 200
+    },
+    {
+      "do": "windowShow"
+    },
+    {
+      "do": "click",
+      "text": "hidden-allow"
+    },
+    {
+      "do": "wait",
+      "ms": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-approved-from-phone"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
