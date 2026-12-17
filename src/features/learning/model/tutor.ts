@@ -1,3 +1,4 @@
+import { pathKey } from "../../../shared/lib/paths";
 import { resolveNotePath } from "./packs";
 import type {
   LearnChatRequest,
@@ -43,4 +44,25 @@ export function requestLearnChat(request: LearnChatRequest): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(LEARN_CHAT_EVENT, { detail: request }));
   }
+}
+
+/**
+ * Where a tutor chat runs: the deepest open project that holds the course
+ * folder, so the chat joins a project already on the rail; else the course
+ * folder itself.
+ */
+export function chatProjectFor(dir: string, projects: readonly string[]): string
+{
+  const target = pathKey(dir);
+  let best: string | undefined;
+  for (const project of projects) {
+    const key = pathKey(project);
+    if (target !== key && !target.startsWith(`${key}/`)) {
+      continue;
+    }
+    if (!best || key.length > pathKey(best).length) {
+      best = project;
+    }
+  }
+  return best ?? dir;
 }

@@ -154,7 +154,10 @@ import { useDragResize } from "../shared/hooks/useDragResize";
 import { beginLayoutTransition } from "../shared/lib/layoutTransition";
 import { noteProjectStep, Sidebar } from "./shell/Sidebar";
 import { useLearnDue } from "../features/learning/ui";
-import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
+import {
+  chatProjectFor,
+  LEARN_CHAT_EVENT,
+} from "../features/learning/model/tutor";
 import type { LearnChatRequest } from "../features/learning/model/types";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
@@ -3531,7 +3534,11 @@ function Workspace({
     const openLearnChat = (event: Event) => {
       const detail = (event as CustomEvent<LearnChatRequest>).detail;
       if (!detail?.cwd || !detail.prompt) return;
-      const { cwd, title, prompt } = detail;
+      const { title, prompt } = detail;
+      const cwd = chatProjectFor(
+        detail.cwd,
+        recents.map((project) => project.path),
+      );
       const session = {
         ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
         title,
@@ -3550,12 +3557,14 @@ function Workspace({
       setSettingsOpen(false);
       setFilePickerOpen(false);
       setSidebarTab("sessions", cwd);
+      setProjectCwd(cwd);
+      setRecents(rememberProject(cwd));
       setProjectTerminalFocused(false);
       setComposerFocused(true);
     };
     window.addEventListener(LEARN_CHAT_EVENT, openLearnChat);
     return () => window.removeEventListener(LEARN_CHAT_EVENT, openLearnChat);
-  }, [learnFeatureOn, appendTab, sessionDefaults?.runtimeMode, setActiveTabId, setSidebarTab]);
+  }, [learnFeatureOn, appendTab, recents, sessionDefaults?.runtimeMode, setActiveTabId, setSidebarTab]);
 
   const onAddNoteToChat = useCallback(
     (card: NoteComposerCard) => {
