@@ -546,6 +546,15 @@ describe("parseWorkspaceSnapshot", () => {
 });
 
 describe("hydrateWorkspaceSnapshot", () => {
+  it("keeps a habit's delegation limits when only the session stub is available", () => {
+    const child = chat("child", "/tmp/a");
+    child.habitDelegation = { runtimeMode: "supervised", clientOnly: true };
+    const tab = newTab(child.id);
+    const snapshot = collectWorkspaceSnapshot([tab], [child], tab.id, child.cwd, new Map());
+    const restored = hydrateWorkspaceSnapshot(snapshot, new Map());
+    expect(restored?.sessions[0].habitDelegation).toEqual(child.habitDelegation);
+  });
+
   it("reopens splits, file panes, and stored transcripts", () => {
     const left = chat("s1", "/tmp/a");
     const right = chat("s2", "/tmp/a");

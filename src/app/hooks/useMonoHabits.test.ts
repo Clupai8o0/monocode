@@ -263,7 +263,19 @@ it("runs an operator-configured habit with its saved supervised permissions", as
   const host = setup("Review complete.", undefined, false, "supervised");
   await vi.waitFor(() => expect(host.run).toHaveBeenCalled());
   expect(host.add.mock.calls[0][0].runtimeMode).toBe("supervised");
+  expect(host.add.mock.calls[0][0].habitDelegation?.runtimeMode).toBe("supervised");
   await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+});
+
+it("carries clientOnly into a Codex habit run", async () => {
+  const host = setup("Review complete.", undefined, false, "supervised");
+  stored[0].clientOnly = true;
+  host.sessions()[0].harness = "codex";
+  await vi.waitFor(() => expect(stored[0].lastOutcome).toBe("posted"));
+  expect(host.add.mock.calls[0][0]).toMatchObject({
+    harness: "codex",
+    habitDelegation: { runtimeMode: "supervised", clientOnly: true },
+  });
 });
 
 it("refuses to send a client habit after the Mono switches to an outside provider", async () => {

@@ -48,6 +48,7 @@ import {
 import {
   handleAgentApp,
   canAccessAgentAppProject,
+  habitTargetDenial,
   requireDelegationMode,
   type AppSessionListing,
   type AppSessionPlacement,
@@ -1103,6 +1104,7 @@ type SubmitOptions = ComposerTurnOptions & {
   managed?: boolean;
   orchestrationRetry?: OrchestrationProposal;
   appRequestId?: string;
+  habitTurn?: Session["habitTurn"];
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
@@ -7825,6 +7827,9 @@ function Workspace({
       let current = options?.buildTarget
         ? withPlanBuildTarget(draftCleared, options.buildTarget)
         : draftCleared;
+      // Check the actual launch or relay again on the retry after project sync.
+      const delegation = options?.habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
+      if (delegation && habitTargetDenial(delegation, current)) return false;
       const editedResend = options?.resendEdited
         ? createEditedResendAttempt(current, options.onResendRejected)
         : undefined;
@@ -8053,6 +8058,8 @@ function Workspace({
         !options?.queuedMessageId &&
         (current.busy || current.queuedMessages?.length)
       ) {
+        // The Mono queue cannot retain a delegated turn's limits.
+        if (options?.habitTurn) return false;
         const next = sessionsRef.current.map((session) =>
           session.id === sessionId
             ? enqueueMonoMessage(
@@ -8464,6 +8471,7 @@ function Workspace({
             const titled = isFirstTurn ? titleSeed : selected.title;
             let next: Session = {
               ...selected,
+              habitTurn: options?.habitTurn,
               providerAccountId,
               ...(autoPick
                 ? { accountPick: { chip: autoPick.chip, reason: autoPick.reason } }
@@ -8840,6 +8848,7 @@ function Workspace({
           }
           let agentText = "";
           if (
+            (!delegation?.clientOnly || CLIENT_HARNESSES.includes(pendingSwitch.from)) &&
             shouldAskOutgoingAgent(current) &&
             isLiveHarness(pendingSwitch.from)
           ) {
@@ -14101,9 +14110,9 @@ function Workspace({
                 throw new Error(
                   "Session already has a draft; send or remove it first",
                 );
-              requireDelegationMode(
+              const habitTurn = requireDelegationMode(
                 source,
-                target.runtimeMode,
+                target,
                 isHabitRun(source.id),
               );
               const onSettled = notifyMonoId
@@ -14120,6 +14129,7 @@ function Workspace({
                     submit: (onSettled) =>
                       submitSessionRef.current(id, prompt, [], {
                         appRequestId: requestId,
+                        habitTurn,
                         onSettled,
                       }),
                     onSettled,
@@ -14128,6 +14138,7 @@ function Workspace({
                   })
                 : await submitSessionRef.current(id, prompt, [], {
                     appRequestId: requestId,
+                    habitTurn,
                   });
               if (!accepted) {
                 onSettled?.discard();

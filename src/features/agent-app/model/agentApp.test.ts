@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { modelsFor } from "../../sessions/model/models";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { recordToSession, sanitizeSessionForPersist } from "../../sessions/data/sessionStore";
 import {
   newSession,
   RUNTIME_MODES,
@@ -20,7 +21,7 @@ import type { Artifact } from "../../artifacts/artifacts";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { saveProviderAccount, selectProviderAccount } from "../../providers/model/providerAccounts";
 import { SMOKE_ACCOUNTS_KEY, setAutoAccount } from "../../providers/model/autoAccount";
-import { handleAgentApp, notePreview, canAccessAgentAppProject, type AgentAppHost } from "./agentApp";
+import { handleAgentApp, notePreview, canAccessAgentAppProject, requireDelegationMode, type AgentAppHost } from "./agentApp";
 
 const availableHarnesses = vi.hoisted(() => new Set(["codex"]));
 vi.mock("../../../integrations/harness/core/availability", () => ({
@@ -2463,6 +2464,104 @@ describe("slot 6b: sessions a session starts", () => {
     availableHarnesses.add("codex");
     localStorage.removeItem(SMOKE_ACCOUNTS_KEY);
   });
+
+  function startedSession(host: AgentAppHost): Session {
+    const [launch, id] = vi.mocked(host.start).mock.calls.at(-1)!;
+    return {
+      ...newSession(launch.harness, launch.cwd, launch.model, launch.runtimeMode),
+      ...launch.sessionPatch,
+      id,
+      blocks: [{ id: "u1", role: "user", text: launch.prompt }],
+    };
+  }
+
+  it("keeps the habit permission ceiling on children and reopened follow-up turns", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("claude");
+    host.isHabitRun = (id) => id === source.id;
+    vi.mocked(host.session).mockResolvedValue({
+      ...newSession("codex", source.cwd, undefined, "full-access"),
+      id: "other",
+    });
+    await handleAgentApp(source, "child", "sessions.start", {
+      harness: "claude", prompt: "Review this", runtimeMode: "supervised",
+    }, host);
+    const child = startedSession(host);
+    host.isHabitRun = () => false;
+    await expect(handleAgentApp(child, "raise", "sessions.start", {
+      prompt: "Do more", runtimeMode: "full-access",
+    }, host)).rejects.toThrow("above");
+
+    await handleAgentApp(child, "next", "sessions.start", { prompt: "Check this" }, host);
+    const reopened = recordToSession({
+      ...sanitizeSessionForPersist(startedSession(host)), createdAt: 1, updatedAt: 2,
+    });
+    reopened.blocks.push({ id: "u2", role: "user", text: "Follow up" });
+    reopened.runtimeMode = "full-access";
+    await expect(handleAgentApp(reopened, "relay", "sessions.send", {
+      sessionId: "other", prompt: "Do more",
+    }, host)).rejects.toThrow("above");
+    expect(host.start).toHaveBeenCalledTimes(2);
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it("limits an existing session while it relays a habit turn", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("claude");
+    const relay = newSession("claude", source.cwd);
+    relay.habitTurn = requireDelegationMode(source, relay, true);
+    const input = { prompt: "Continue", runtimeMode: "full-access" };
+    await expect(handleAgentApp(relay, "relay", "sessions.start", input, host))
+      .rejects.toThrow("above");
+    relay.habitTurn = undefined;
+    await handleAgentApp(relay, "ordinary", "sessions.start", input, host);
+    expect(host.start).toHaveBeenCalledOnce();
+  });
+
+  it("keeps restricted turns out of a Mono queue that cannot carry their limits", async () => {
+    const { source, host } = fixture();
+    source.habitDelegation = { runtimeMode: "supervised", clientOnly: true };
+    host.isMono = (id) => id === "other";
+    const target = { ...newSession("claude", source.cwd), id: "other" };
+    vi.mocked(host.session).mockResolvedValue(target);
+    const input = { sessionId: target.id, prompt: "Review this" };
+    await handleAgentApp(source, "direct", "sessions.send", input, host);
+    target.queuedMessages = [{ id: "first", text: "Waiting", attachments: [] }];
+    await expect(handleAgentApp(source, "queued", "sessions.send", input, host))
+      .rejects.toThrow("queue");
+    expect(host.send).toHaveBeenCalledOnce();
+  });
+
+  it.each(["sessions.send", "sessions.start"] as const)(
+    "blocks %s to Grok from a client habit and its descendants",
+    async (action) => {
+      const { source, host } = fixture();
+      availableHarnesses.add("claude");
+      availableHarnesses.add("grok");
+      host.isHabitRun = (id) => id === source.id;
+      source.habitDelegation = { runtimeMode: source.runtimeMode, clientOnly: true };
+      await handleAgentApp(source, "allowed", "sessions.start", {
+        harness: "claude", prompt: "Review this",
+      }, host);
+      const child = recordToSession({
+        ...sanitizeSessionForPersist(startedSession(host)), createdAt: 1, updatedAt: 2,
+      });
+      vi.mocked(host.session).mockResolvedValue({
+        ...newSession("grok", source.cwd), id: "other",
+      });
+      const target = action === "sessions.send" ? { sessionId: "other" } : { harness: "grok" };
+      const relay = newSession("claude", source.cwd);
+      relay.habitDelegation = { runtimeMode: "supervised" };
+      relay.habitTurn = requireDelegationMode(source, relay, true);
+      for (const caller of [source, child, relay]) {
+        await expect(handleAgentApp(caller, "outside", action, {
+          ...target, prompt: "Confidential review",
+        }, host)).rejects.toThrow("Claude or Codex");
+      }
+      expect(host.start).toHaveBeenCalledOnce();
+      expect(host.send).not.toHaveBeenCalled();
+    },
+  );
 
   it("sends the brief as the first message and remembers the lead", async () => {
     const { source, host } = fixture();

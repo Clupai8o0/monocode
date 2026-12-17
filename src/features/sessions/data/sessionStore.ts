@@ -52,7 +52,7 @@ import type {
   TurnMetrics,
 } from "../model/session";
 
-import { HARNESSES, RUNTIME_MODES } from "../model/session";
+import { HARNESSES, RUNTIME_MODES, restoreHabitDelegation } from "../model/session";
 
 import { restoreOrchestrationProposal } from "../../orchestration/model/orchestrationPlan";
 
@@ -157,6 +157,7 @@ type WorktreeMeta = {
   handoffDismissedAt?: number;
   accountPick?: { chip: string; reason: string };
   startedBy?: string;
+  habitDelegation?: Session["habitDelegation"];
   brief?: SessionBrief;
   lead?: LeadState;
   rolePickNote?: string;
@@ -179,6 +180,7 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
     ...(session.startedBy && isPersistableId(session.startedBy)
       ? { startedBy: session.startedBy }
       : {}),
+    ...(session.habitDelegation ? { habitDelegation: session.habitDelegation } : {}),
     ...(session.brief ? { brief: session.brief } : {}),
     ...(session.lead ? { lead: session.lead } : {}),
     ...(session.rolePickNote ? { rolePickNote: session.rolePickNote } : {}),
@@ -1831,6 +1833,7 @@ export function recordToSession(record: SessionRecord): Session {
     ...(usageTotals ? { usageTotals } : {}),
     ...(mergeTarget ? { mergeTarget } : {}),
     ...(codeRewind ? { codeRewind } : {}),
+    habitDelegation: restoreHabitDelegation(worktreeMeta?.habitDelegation),
     ...handoff,
   };
 }

@@ -85,6 +85,7 @@ export type QuickLaunch = {
       | "branch"
       | "workspaceMode"
       | "startedBy"
+      | "habitDelegation"
       | "brief"
       | "rolePickNote"
       | "lead"

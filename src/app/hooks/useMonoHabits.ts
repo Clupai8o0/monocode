@@ -177,16 +177,11 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       const record = findMono(monoId);
       if (!habit || stopped || !record) return;
       const look = monoLook(record);
+      // Legacy habits keep their existing mode; approvals go to the user below.
+      const runtimeMode = habit.runtimeMode ?? "full-access";
       const run: Session = {
-        // Operator-configured habits retain their saved permission ceiling.
-        // Legacy habits keep their existing mode; approvals go to the user below.
-        ...newSession(
-          mono.harness,
-          mono.cwd,
-          mono.model,
-          habit.runtimeMode ?? "full-access",
-          mono.modelSettings,
-        ),
+        ...newSession(mono.harness, mono.cwd, mono.model, runtimeMode, mono.modelSettings),
+        habitDelegation: { runtimeMode, clientOnly: habit.clientOnly },
         title: `${look.name} · ${habit.name}`,
         ephemeral: true,
       };

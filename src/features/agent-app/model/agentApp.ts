@@ -434,18 +434,44 @@ function agentPrompt(value: unknown): string {
   return prompt;
 }
 
-/** A hidden habit must not hand its work to a more privileged session. */
+function habitDelegation(source: Session, habitRun: boolean): Session["habitDelegation"] {
+  const inherited = source.habitDelegation ?? (habitRun ? { runtimeMode: source.runtimeMode } : undefined);
+  const turn = source.habitTurn;
+  if (!turn) return inherited;
+  if (!inherited) return turn;
+  return {
+    runtimeMode: RUNTIME_MODES.indexOf(turn.runtimeMode) < RUNTIME_MODES.indexOf(inherited.runtimeMode)
+      ? turn.runtimeMode
+      : inherited.runtimeMode,
+    clientOnly: turn.clientOnly || inherited.clientOnly,
+  };
+}
+
+/** The recipient can change while the app opens the chat or syncs its project. */
+export function habitTargetDenial(
+  limits: NonNullable<Session["habitDelegation"]>,
+  target: Pick<Session, "runtimeMode" | "harness">,
+): string | undefined {
+  if (limits.clientOnly && !CLIENT_HARNESSES.includes(target.harness))
+    return "This client habit can only delegate to Claude or Codex.";
+  if (!RUNTIME_MODES.includes(limits.runtimeMode) || !RUNTIME_MODES.includes(target.runtimeMode))
+    return "Habit delegation requires valid permission modes";
+  if (RUNTIME_MODES.indexOf(target.runtimeMode) > RUNTIME_MODES.indexOf(limits.runtimeMode))
+    return `That session runs at ${target.runtimeMode}, above this habit's ${limits.runtimeMode} permissions`;
+}
+
+/** A habit and its descendants must not hand off work above the original ceiling. */
 export function requireDelegationMode(
   source: Session,
-  target: Session["runtimeMode"],
+  target: Pick<Session, "runtimeMode" | "harness">,
   habitRun: boolean,
-): void {
-  mcpCeiling(source, target);
-  if (!habitRun) return;
-  if (!RUNTIME_MODES.includes(source.runtimeMode) || !RUNTIME_MODES.includes(target))
-    throw new Error("Habit delegation requires valid permission modes");
-  if (RUNTIME_MODES.indexOf(target) > RUNTIME_MODES.indexOf(source.runtimeMode))
-    throw new Error(`That session runs at ${target}, above this habit's ${source.runtimeMode} permissions`);
+): Session["habitDelegation"] {
+  mcpCeiling(source, target.runtimeMode);
+  const limits = habitDelegation(source, habitRun);
+  if (!limits) return;
+  const denial = habitTargetDenial(limits, target);
+  if (denial) throw new Error(denial);
+  return limits;
 }
 
 function completionRecipient(
@@ -931,9 +957,9 @@ async function startLaunch(
   const runtimeMode = input.runtimeMode ?? source.runtimeMode;
   if (!RUNTIME_MODES.includes(runtimeMode as Session["runtimeMode"]))
     throw new Error(`runtimeMode must be one of: ${RUNTIME_MODES.join(", ")}`);
-  requireDelegationMode(
+  const limits = requireDelegationMode(
     source,
-    runtimeMode as Session["runtimeMode"],
+    { runtimeMode: runtimeMode as Session["runtimeMode"], harness: chosenHarness },
     !!host.isHabitRun?.(source.id),
   );
   const requestedAccount = optionalString(input.account, "account", 128);
@@ -983,6 +1009,7 @@ async function startLaunch(
         }
       : {}),
     ...(startedBy ? { startedBy } : {}),
+    ...(limits ? { habitDelegation: limits } : {}),
     ...(title ? { title } : {}),
     ...(brief ? { brief } : {}),
     ...(requestedRole === "lead" ? { lead: { since: Date.now() } } : {}),
@@ -1513,8 +1540,9 @@ export async function handleAgentApp(
   }
   switch (action) {
     case "models.list": {
-      const modes = host.isHabitRun?.(source.id)
-        ? RUNTIME_MODES.slice(0, RUNTIME_MODES.indexOf(source.runtimeMode) + 1)
+      const limits = habitDelegation(source, !!host.isHabitRun?.(source.id));
+      const modes = limits
+        ? RUNTIME_MODES.slice(0, RUNTIME_MODES.indexOf(limits.runtimeMode) + 1)
         : RUNTIME_MODES;
       return {
         runtimeModes: modes.map((id) => ({
@@ -1596,11 +1624,13 @@ export async function handleAgentApp(
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
         throw new Error("Invalid request ID");
       const sendTarget = await projectSession(source, id, input, host);
-      requireDelegationMode(
+      const limits = requireDelegationMode(
         source,
-        sendTarget.runtimeMode,
+        sendTarget,
         !!host.isHabitRun?.(source.id),
       );
+      if (limits && host.isMono(id) && sendTarget.queuedMessages?.length)
+        throw new Error("Wait for the Mono's queue to clear before delegating a habit turn");
       const result = await host.send(
         id,
         prompt,

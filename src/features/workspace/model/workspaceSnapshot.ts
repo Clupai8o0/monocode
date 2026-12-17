@@ -35,6 +35,7 @@ import {
   HARNESSES,
   RUNTIME_MODES,
   newSession,
+  restoreHabitDelegation,
   type HarnessId,
   type RuntimeMode,
   type Session,
@@ -48,6 +49,7 @@ export type WorkspaceSessionStub = {
   model: string;
   modelSettings: Record<string, string>;
   runtimeMode: RuntimeMode;
+  habitDelegation?: Session["habitDelegation"];
   title: string;
   providerSessionId?: string;
   providerAccountId?: string;
@@ -357,6 +359,7 @@ function sessionStub(session: Session): WorkspaceSessionStub | null {
     model: session.model,
     modelSettings: { ...session.modelSettings },
     runtimeMode: session.runtimeMode,
+    habitDelegation: session.habitDelegation,
     title: session.title,
     ...(session.inboxAsk ? { inboxAsk: session.inboxAsk } : {}),
     ...(session.providerSessionId
@@ -382,6 +385,7 @@ function sessionFromStub(stub: WorkspaceSessionStub): Session {
   return {
     ...session,
     id: stub.id,
+    habitDelegation: stub.habitDelegation,
     // A snapshot is a saved choice, not a new conversation. Catalog discovery
     // and the current picker preferences must not replace its model.
     model: stub.model || session.model,
@@ -427,6 +431,7 @@ function sanitizeStub(raw: unknown): WorkspaceSessionStub | null {
     model: typeof value.model === "string" ? value.model : "",
     modelSettings,
     runtimeMode,
+    habitDelegation: restoreHabitDelegation(value.habitDelegation),
     title: typeof value.title === "string" ? value.title : "",
     ...(value.inboxAsk && typeof value.inboxAsk === "object"
       ? { inboxAsk: value.inboxAsk as InboxAskContext }
