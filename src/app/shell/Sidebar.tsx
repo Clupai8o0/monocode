@@ -27,6 +27,8 @@ import {
   Clock,
   FileScript,
   Folder,
+  Gamepad,
+  GraduationCap,
   GitBranch,
   GitPullRequest,
   Inbox,
@@ -382,6 +384,11 @@ type Props = {
   onOpenInboxItem?: (item: LinkedWorkItem, sessionId: string) => void;
   onOpenNotes?: () => void;
   onOpenAutomations?: () => void;
+  onOpenLearn?: () => void;
+  onOpenPlay?: () => void;
+  learnDue?: number;
+  learnActive?: boolean;
+  playActive?: boolean;
   onGoToFile?: () => void;
   searchActive?: boolean;
   inboxActive?: boolean;
@@ -496,6 +503,11 @@ function SidebarComponent({
   onOpenInboxItem,
   onOpenNotes,
   onOpenAutomations,
+  onOpenLearn,
+  onOpenPlay,
+  learnDue = 0,
+  learnActive = false,
+  playActive = false,
   onGoToFile,
   searchActive = false,
   inboxActive = false,
@@ -1026,6 +1038,8 @@ function SidebarComponent({
     inboxActive ||
     notesActive ||
     automationsActive ||
+    learnActive ||
+    playActive ||
     settingsOpen;
   // A remembered Mono sits underneath these views; select it only while visible.
   const railMonos = monos
@@ -2478,6 +2492,24 @@ function SidebarComponent({
     </SidebarSectionLabel>
   ) : null;
 
+  const learningItems: SidebarNavItem[] = [];
+  if (onOpenLearn) {
+    learningItems.push({
+      label: "Learn",
+      icon: GraduationCap,
+      active: learnActive,
+      badge: learnDue || undefined,
+      onClick: onOpenLearn,
+    });
+  }
+  if (onOpenPlay) {
+    learningItems.push({
+      label: "Play",
+      icon: Gamepad,
+      active: playActive,
+      onClick: onOpenPlay,
+    });
+  }
   const navList = inset ? (
     <SidebarNavList
       search={
@@ -2512,6 +2544,7 @@ function SidebarComponent({
           active: automationsActive,
           onClick: onOpenAutomations,
         },
+        ...learningItems,
       ]}
     />
   ) : null;
@@ -2655,6 +2688,7 @@ function SidebarComponent({
               onOpenNotificationSettings={onOpenNotificationSettings}
               onOpenNotes={notesEnabled ? onOpenNotes : undefined}
               onOpenAutomations={onOpenAutomations}
+              learningItems={learningItems}
               searchActive={searchActive}
               inboxActive={inboxActive}
               notesActive={notesActive}
@@ -3279,6 +3313,7 @@ function SidebarComponent({
           notesActive={notesActive}
           onOpenAutomations={onOpenAutomations}
           automationsActive={automationsActive}
+          learningItems={learningItems}
           onOpenSettings={onOpenSettings}
           onTogglePanel={onToggleProjectRail}
           onLeaveActive={onGoBack}
@@ -3313,6 +3348,7 @@ function SidebarComponent({
           notesActive={notesActive}
           onOpenAutomations={onOpenAutomations}
           automationsActive={automationsActive}
+          learningItems={learningItems}
           onTogglePanel={onToggleProjectRail}
           onSelectProject={onSelectProject}
           onOpenProject={onOpenProject}
@@ -3443,6 +3479,14 @@ function SearchableProjectPickerWithMenu({
   );
 }
 
+function RailBadge({ count }: { count?: number }) {
+  return count ? (
+    <span aria-hidden className="absolute -right-1 -top-1 grid h-3.5 min-w-3.5 place-items-center rounded-full bg-background-base px-0.5 text-[9px] font-medium text-content/80 tabular-nums ring-1 ring-content/15">
+      {count > 99 ? "99+" : count}
+    </span>
+  ) : null;
+}
+
 function SidebarProjectPicker({
   cwd,
   recents,
@@ -3456,6 +3500,7 @@ function SidebarProjectPicker({
   onOpenNotificationSettings,
   onOpenNotes,
   onOpenAutomations,
+  learningItems,
   searchActive = false,
   inboxActive = false,
   notesActive = false,
@@ -3474,6 +3519,7 @@ function SidebarProjectPicker({
   onOpenNotificationSettings?: (projectPath?: string) => void;
   onOpenNotes?: () => void;
   onOpenAutomations?: () => void;
+  learningItems: SidebarNavItem[];
   searchActive?: boolean;
   inboxActive?: boolean;
   notesActive?: boolean;
@@ -3552,6 +3598,14 @@ function SidebarProjectPicker({
             <Zap className="size-3.5" strokeWidth={1.75} />
           </IconButton>
         ) : null}
+        {learningItems.map(({ label, icon: Icon, active, onClick, badge }) => (
+          <IconButton key={label} label={label} active={active} onClick={onClick}>
+            <span className="relative">
+              <Icon className="size-3.5" />
+              <RailBadge count={badge} />
+            </span>
+          </IconButton>
+        ))}
       </div>
       {inboxMenu ? (
         <InboxNotificationMenu
@@ -3594,6 +3648,7 @@ function CompactProjectRail({
   notesActive,
   onOpenAutomations,
   automationsActive,
+  learningItems,
   onOpenSettings,
   onTogglePanel,
   onLeaveActive,
@@ -3626,6 +3681,7 @@ function CompactProjectRail({
   onOpenNotes?: () => void;
   notesActive: boolean;
   onOpenAutomations?: () => void;
+  learningItems: SidebarNavItem[];
   automationsActive: boolean;
   onOpenSettings?: () => void;
   onTogglePanel?: () => void;
@@ -3668,6 +3724,7 @@ function CompactProjectRail({
     !inboxActive &&
     !notesActive &&
     !automationsActive &&
+    !learningItems.some((item) => item.active) &&
     !monoViewActive;
   const openWorkspaceTab = (nextTab: SidebarTab) => {
     if (!workspaceActive) onLeaveActive?.();
@@ -3819,6 +3876,16 @@ function CompactProjectRail({
           active={automationsActive}
           onClick={action(automationsActive, onOpenAutomations)}
         />
+        {learningItems.map(({ label, icon, active, badge, onClick }) => (
+          <CompactRailAction
+            key={label}
+            label={label}
+            icon={icon}
+            active={active}
+            badge={badge}
+            onClick={action(!!active, onClick)}
+          />
+        ))}
       </div>
       <div className="min-h-2 flex-1" />
       <div className="flex w-full flex-col items-center gap-1 py-1.5">
@@ -3908,6 +3975,7 @@ function CompactRailAction({
   tab = false,
   active = false,
   dot = false,
+  badge,
   onClick,
   onOpenContextMenu,
 }: {
@@ -3922,6 +3990,7 @@ function CompactRailAction({
   tab?: boolean;
   active?: boolean;
   dot?: boolean;
+  badge?: number;
   onClick?: () => void;
   onOpenContextMenu?: (x: number, y: number) => void;
 }) {
@@ -3978,6 +4047,7 @@ function CompactRailAction({
         className={`size-4 ${dot ? "compact-rail-icon-with-dot" : ""}`}
         strokeWidth={1.75}
       />
+      <RailBadge count={badge} />
       {dot ? (
         <span
           aria-hidden
@@ -4343,6 +4413,7 @@ type SidebarNavItem = {
   label: string;
   icon: IconComponent;
   shortcut?: string;
+  badge?: number;
   active?: boolean;
   dot?: boolean;
   onClick: () => void;
@@ -4381,12 +4452,13 @@ function SidebarNavList({
         </>
       ) : null}
       {shown.map(
-        ({ label, icon, shortcut, active, dot, onClick, onOpenContextMenu }) => (
+        ({ label, icon, shortcut, active, badge, dot, onClick, onOpenContextMenu }) => (
           <RailAction
             key={label}
             label={label}
             icon={icon}
             shortcut={shortcut}
+            badge={badge}
             active={active}
             dot={dot}
             ariaLabel={dot ? `${label}, new items` : undefined}

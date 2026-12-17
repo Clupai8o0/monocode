@@ -8,6 +8,7 @@ import { createPortal } from "react-dom";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ConnectionsSettings } from "../../connections/ui/ConnectionsSettings";
 import { MobileSettings } from "../../mobile/ui/MobileSettings";
+import { LearnSettingsSection } from "../../learning/ui/LearnSettingsSection";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDownCircle,
@@ -673,6 +674,9 @@ export function SettingsView({
               ) : null}
               {section === "appearance" ? (
                 <AppearancePage appearance={appearance} />
+              ) : null}
+              {section === "learn" && isFeatureOn("learn") ? (
+                <LearnSettingsSection {...learnSettingsControls} />
               ) : null}
               {section === "chat" ? <ChatPage /> : null}
               {section === "keybindings" ? <KeybindingsPage /> : null}
@@ -4458,6 +4462,9 @@ function PageHeader({
  * A titled card of related settings. Everything on a page lives in one, so a
  * page reads as a handful of topics instead of one long list of switches.
  */
+const learnSettingsControls = { Group, Row, Toggle, Segmented };
+export type LearnSettingsControls = typeof learnSettingsControls;
+
 function Group({
   id,
   title,

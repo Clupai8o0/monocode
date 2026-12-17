@@ -491,6 +491,8 @@ describe.each([false, true])("Mono rail selection (compact: %s)", (compact) => {
     ["Inbox", "inboxActive", "onOpenInbox"],
     ["Notes", "notesActive", "onOpenNotes"],
     ["Automations", "automationsActive", "onOpenAutomations"],
+    ["Learn", "learnActive", "onOpenLearn"],
+    ["Play", "playActive", "onOpenPlay"],
     ["Search", "searchActive", "onSearch"],
   ] as const)("selects only %s while it covers a Mono", async (label, active, open) => {
     const mono = createMono();
@@ -536,10 +538,30 @@ describe.each([false, true])("Mono rail selection (compact: %s)", (compact) => {
   });
 });
 
+it("places Learn and Play after Automations and hides the badge at zero", async () => {
+  props = {
+    ...props, inset: true, onOpenAutomations: vi.fn(),
+    onOpenLearn: vi.fn(), onOpenPlay: vi.fn(), learnDue: 12,
+  };
+  await act(async () => render());
+  const views = container.querySelector('nav[aria-label="Views"]')!;
+  const learn = views.querySelector<HTMLButtonElement>('[aria-label="Learn"]')!;
+  expect(learn.previousElementSibling?.getAttribute("aria-label")).toBe("Automations");
+  expect(learn.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+  expect(learn.textContent).toContain("12");
+  await act(async () => learn.click());
+  expect(props.onOpenLearn).toHaveBeenCalledOnce();
+  props = { ...props, learnDue: 0 };
+  await act(async () => render());
+  expect(learn.textContent).toBe("Learn");
+});
+
 it.each([
   "inboxActive",
   "notesActive",
   "automationsActive",
+  "learnActive",
+  "playActive",
   "searchActive",
 ] as const)("does not show the covered inset session selected while %s", async (active) => {
   const selected = () =>
@@ -1832,6 +1854,8 @@ describe("collapsed rail Inbox actions", () => {
     props.onOpenInbox = vi.fn();
     props.onOpenNotes = vi.fn();
     props.onOpenAutomations = vi.fn();
+    props.onOpenLearn = vi.fn();
+    props.onOpenPlay = vi.fn();
     props.onOpenSettings = vi.fn();
     props.onToggleProjectRail = vi.fn();
     await act(async () => render());
@@ -1866,6 +1890,8 @@ describe("collapsed rail Inbox actions", () => {
       "Inbox",
       "Notes",
       "Automations",
+      "Learn",
+      "Play",
       "Settings",
     ]);
     const workspaceTabs = rail.querySelector<HTMLElement>(

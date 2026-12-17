@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   type MouseEvent,
+  type ComponentProps,
 } from "react";
 import { useDragResize } from "../../shared/hooks/useDragResize";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
@@ -129,6 +130,7 @@ type Props = {
   notesActive?: boolean;
   onOpenAutomations?: () => void;
   automationsActive?: boolean;
+  learningItems?: ComponentProps<typeof RailAction>[];
   onTogglePanel?: () => void;
   onSelectProject: (path: string) => void;
   onOpenProject: () => void;
@@ -170,6 +172,7 @@ export function ProjectRail({
   notesActive = false,
   onOpenAutomations,
   automationsActive = false,
+  learningItems = [],
   onTogglePanel,
   onSelectProject,
   onOpenProject,
@@ -355,6 +358,7 @@ export function ProjectRail({
     inboxActive ||
     notesActive ||
     automationsActive ||
+    learningItems.some((item) => item.active) ||
     !!monos?.activeId;
   const pinnedIds = sections.pinned.map((item) => item.path);
   const projectIds = groupedProjectSections.ungrouped.map((item) => item.path);
@@ -440,6 +444,9 @@ export function ProjectRail({
               active={automationsActive}
               ariaLabel="Automations"
             />
+            {learningItems.map((item) => (
+              <RailAction key={item.label} {...item} />
+            ))}
           </div>
 
           <div

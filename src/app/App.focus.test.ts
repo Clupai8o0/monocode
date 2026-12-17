@@ -7,12 +7,13 @@ import { newSession, type Session } from "../features/sessions/model/session";
 import { CONTINUE_PROMPT } from "../features/sessions/model/inFlight";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { newTab } from "../features/workspace/model/layout";
+import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
 
 type SidebarProps = ComponentProps<typeof import("./shell/Sidebar").Sidebar>;
 type PaneProps = ComponentProps<typeof import("../features/workspace/ui/PaneTree").PaneTree>;
 const { sidebar, toasts, pane } = vi.hoisted(() => ({
-  pane: vi.fn((_props: PaneProps) => null),
   sidebar: vi.fn((_props: SidebarProps) => null),
+  pane: vi.fn((_props: PaneProps) => null),
   toasts: vi.fn((_props: { onFocusSession: (id: string) => void }) => null),
 }));
 vi.mock("./shell/Sidebar", () => ({ Sidebar: sidebar }));
@@ -23,6 +24,8 @@ vi.mock("../features/inbox/ui/InboxView", () => ({ InboxView: () => null }));
 vi.mock("../features/search/ui/SearchView", () => ({ SearchView: () => null }));
 vi.mock("../features/notes/ui/NotesView", () => ({ NotesView: () => null }));
 vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: () => null }));
+vi.mock("../features/learning/ui/LearnView", () => ({ LearnView: () => null }));
+vi.mock("../features/learning/ui/PlayView", () => ({ PlayView: () => null }));
 
 async function withWorkspace(sessions: Session[], check: () => Promise<void>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -54,6 +57,8 @@ it("reveals an open chat in another project from an approval over an app view", 
       ["onSearch", "searchActive"],
       ["onOpenNotes", "notesActive"],
       ["onOpenAutomations", "automationsActive"],
+      ["onOpenLearn", "learnActive"],
+      ["onOpenPlay", "playActive"],
     ] as const;
     for (const [index, [open, active]] of views.entries()) {
       const target = sessions[(index + 1) % 2];
@@ -91,4 +96,40 @@ it("keeps habit limits on quota resume and handoff but clears relay limits on a 
       .toMatchObject({ habitDelegation: habitTurn });
     expect(sessions.find((s) => s.id === typed.id)).toMatchObject({ habitTurn: undefined, usageLimit: undefined });
   });
+}, 30_000);
+
+it("restores learning tabs after settings and opens an unsent tutor draft in the course folder", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockWindows("main");
+  mockIPC(() => new Promise(() => {}), { shouldMockEvents: true });
+  const root = createRoot(document.createElement("div"));
+  const props = () => sidebar.mock.lastCall![0];
+  try {
+    const { default: App } = await import("./App");
+    const session = newSession("codex", "/tmp/a");
+    const tab = newTab(session.id);
+    await act(async () => root.render(createElement(App, {
+      resumed: { sessions: [session], tabs: [tab], activeTabId: tab.id, projectCwd: session.cwd },
+    })));
+    for (const [open, active] of [["onOpenPlay", "playActive"], ["onOpenLearn", "learnActive"]] as const) {
+      await act(async () => props()[open]!());
+      await act(async () => props().onOpenSettings!());
+      expect(props()[active]).toBe(false);
+      await act(async () => props().onCloseSettings!());
+      expect(props()[active]).toBe(true);
+    }
+    const detail = { cwd: "/tmp/demo", title: "Learn · Demo", prompt: "Demo prompt" };
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent(LEARN_CHAT_EVENT, { detail }));
+    });
+    expect(props()).toMatchObject({ cwd: detail.cwd, learnActive: false, playActive: false, tab: "sessions" });
+    const draft = pane.mock.lastCall![0].sessions.find((s) => s.id === props().activeSessionId);
+    expect(draft).toMatchObject({ title: detail.title, cwd: detail.cwd, composerSeed: detail.prompt, blocks: [] });
+    expect(draft?.busy).toBeFalsy();
+  } finally {
+    await act(async () => root.unmount());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    clearMocks();
+    vi.unstubAllGlobals();
+  }
 }, 30_000);

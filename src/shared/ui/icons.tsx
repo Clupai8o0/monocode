@@ -211,6 +211,12 @@ export const FolderOpen = wrap(FolderOpenIcon, "FolderOpen");
 export const Eye = wrap(ViewIcon, "Eye");
 export const FolderPlus = wrap(FolderAddIcon, "FolderPlus");
 export const FolderTree = wrap(FolderTreeIcon, "FolderTree");
+export const Gamepad = wrap([
+  ["path", { ...stroke, key: "pad", d: "M7 6h10a5 5 0 0 1 5 5v2a4 4 0 0 1-7 2.6l-1-1.1h-4l-1 1.1A4 4 0 0 1 2 13v-2a5 5 0 0 1 5-5ZM7.5 9.5v4m-2-2h4m6-1h.1m2.4 2h.1" }],
+], "Gamepad");
+export const GraduationCap = wrap([
+  ["path", { ...stroke, key: "cap", d: "m2 9 10-5 10 5-10 5L2 9Zm4 2v5c3 3 9 3 12 0v-5m4-2v6" }],
+], "GraduationCap");
 export const Gauge = wrap(GaugeIcon, "Gauge");
 export const ChartBreakoutSquare = wrap(
   ChartBreakoutSquareIcon,
