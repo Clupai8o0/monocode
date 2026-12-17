@@ -1,0 +1,150 @@
+.learn-stage {
+  container: learn / inline-size;
+}
+
+.learn-column {
+  padding: 40px 26px 160px 44px;
+  container: course / inline-size;
+}
+
+.learn-primary, .learn-secondary {
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  background: var(--color-selection-strong);
+}
+
+.learn-primary {
+  background: var(--color-content);
+  color: var(--color-background-base);
+  font-weight: 600;
+}
+
+.learn-primary:enabled:hover { opacity: .85; }
+.learn-secondary:hover { background: var(--color-selection-emphasis); }
+.learn-primary[aria-keyshortcuts], .learn-secondary[aria-keyshortcuts] { min-height: 44px; }
+
+.learn-task {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) 120px;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-background-base) 92%, var(--color-content) 6%);
+}
+
+.learn-icon {
+  display: grid;
+  place-items: center;
+  height: 40px;
+  font-size: 15px;
+  font-weight: 700;
+  border-radius: 10px;
+  background: var(--color-selection);
+}
+
+.learn-ring {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-selection-emphasis);
+}
+
+.learn-unit[data-status="done"] .learn-ring {
+  border: none;
+  background: var(--color-diff-add-bg);
+  color: var(--color-diff-add-fg);
+}
+
+.learn-unit[data-status="now"] { font-weight: 600; }
+.learn-unit[data-status="now"] .learn-ring { border: 2px solid var(--color-accent); }
+.learn-unit[data-status="locked"]:not(:hover) { color: color-mix(in srgb, var(--color-content) 45%, transparent); }
+
+@container learn (width < 820px) {
+  .learn-panel { width: min(360px, 100%); }
+  .learn-column { padding: 24px 12px 160px; }
+}
+
+@container learn (width < 690px) {
+  .learn-stage:has(.learn-panel) > :first-child { display: none; }
+  .learn-panel { flex: 1; border: none; }
+}
+
+@container course (width < 370px) {
+  .learn-task { grid-template-columns: 40px minmax(0, 1fr); }
+  .learn-task button { grid-column: 1 / -1; }
+}
+
+.rush-board {
+  min-height: clamp(360px, 56vh, 550px);
+  background-color: color-mix(in srgb, var(--color-background-base) 97%, black);
+  background-image:
+    linear-gradient(var(--color-stroke) 1px, transparent 1px),
+    linear-gradient(90deg, var(--color-stroke) 1px, transparent 1px);
+  background-size: 14px 14px;
+}
+
+.rush-drop {
+  position: absolute;
+  inset-inline: 0;
+  margin: auto;
+  width: 70%;
+  max-height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 9px 11px;
+  font-size: 13px;
+  line-height: 1.4;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-background-base) 94%, var(--color-content));
+  border: 2px solid var(--color-skill);
+  box-shadow: 0 5px 22px color-mix(in srgb, var(--color-skill) 15%, transparent);
+}
+
+.rush-lane {
+  min-height: 46px;
+  padding: 4px 2px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  background: var(--color-background-base);
+  color: color-mix(in srgb, var(--lane) 65%, var(--color-content));
+  border: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
+}
+
+.rush-lane:nth-child(1) { --lane: var(--color-mention); }
+.rush-lane:nth-child(2) { --lane: #f080b1; }
+.rush-lane:nth-child(3) { --lane: var(--color-skill); }
+.rush-lane:nth-child(4) { --lane: #a78bfa; }
+.rush-lane:hover { border-color: currentColor; }
+.rush-lane[data-hit] {
+  border: 1px solid currentColor;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  box-shadow: 0 0 20px color-mix(in srgb, currentColor 25%, transparent);
+}
+.rush-lane[data-hit="wrong"] { color: var(--color-diff-del-fg); }
+
+@keyframes learn-ring {
+  from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-accent) 50%, transparent); }
+  70%, to { box-shadow: 0 0 0 7px transparent; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .learn-column header, .learn-task, .learn-unit, .learn-panel {
+    animation: zen-step-in 420ms cubic-bezier(.2,.7,.2,1) backwards;
+  }
+  .learn-task { animation-delay: 70ms; }
+  .learn-task + .learn-task { animation-delay: 140ms; }
+  .learn-unit { animation-delay: 210ms; }
+  .learn-unit[data-status="now"] .learn-ring { animation: learn-ring 2.4s ease-out infinite; }
+  .learn-primary:enabled:active, .learn-secondary:active, .rush-lane:active { transform: scale(.97); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rush-drop { top: 50% !important; transform: translateY(-50%) !important; }
+}

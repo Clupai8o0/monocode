@@ -50,6 +50,7 @@ export type WorkspaceSessionStub = {
   modelSettings: Record<string, string>;
   runtimeMode: RuntimeMode;
   habitDelegation?: Session["habitDelegation"];
+  habitTurn?: Session["habitTurn"];
   title: string;
   providerSessionId?: string;
   providerAccountId?: string;
@@ -360,6 +361,7 @@ function sessionStub(session: Session): WorkspaceSessionStub | null {
     modelSettings: { ...session.modelSettings },
     runtimeMode: session.runtimeMode,
     habitDelegation: session.habitDelegation,
+    habitTurn: session.habitTurn,
     title: session.title,
     ...(session.inboxAsk ? { inboxAsk: session.inboxAsk } : {}),
     ...(session.providerSessionId
@@ -386,6 +388,7 @@ function sessionFromStub(stub: WorkspaceSessionStub): Session {
     ...session,
     id: stub.id,
     habitDelegation: stub.habitDelegation,
+    habitTurn: stub.habitTurn,
     // A snapshot is a saved choice, not a new conversation. Catalog discovery
     // and the current picker preferences must not replace its model.
     model: stub.model || session.model,
@@ -432,6 +435,7 @@ function sanitizeStub(raw: unknown): WorkspaceSessionStub | null {
     modelSettings,
     runtimeMode,
     habitDelegation: restoreHabitDelegation(value.habitDelegation),
+    habitTurn: restoreHabitDelegation(value.habitTurn),
     title: typeof value.title === "string" ? value.title : "",
     ...(value.inboxAsk && typeof value.inboxAsk === "object"
       ? { inboxAsk: value.inboxAsk as InboxAskContext }

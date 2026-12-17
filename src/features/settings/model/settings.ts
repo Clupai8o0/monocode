@@ -40,6 +40,7 @@ export type SettingsSectionId =
   | "connections"
   | "sync"
   | "appearance"
+  | "learn"
   | "keybindings"
   | "chat"
   | "providers"
@@ -113,6 +114,13 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
       "Theme, tint, translucency, workspace layout, and conversation backgrounds.",
     keywords:
       "theme dark light color accent glass blur zoom scale wallpaper rail sidebar",
+  },
+  {
+    id: "learn",
+    group: "app",
+    label: "Learn & Play",
+    description: "Courses, card reviews, Pattern Rush and your companion.",
+    keywords: "folder study packs buddy pixel seasonal looks talks room new cards",
   },
   {
     id: "keybindings",
@@ -205,6 +213,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 ];
 
 function settingsSectionVisible(id: SettingsSectionId): boolean {
+  if (id === "learn" && !isFeatureOn("learn")) return false;
   if (id === "inbox" && !isFeatureOn("inbox")) return false;
   return true;
 }
@@ -685,6 +694,7 @@ export function searchSettings(
   }
 
   for (const section of SETTINGS_SECTIONS) {
+    if (!settingsSectionVisible(section.id)) continue;
     const score = matchScore(
       needle,
       section.label,
@@ -734,7 +744,9 @@ export function settingsSectionDescription(id: SettingsSectionId): string {
 export function loadSettingsSection(): SettingsSectionId {
   try {
     const raw = localStorage.getItem(SECTION_KEY);
-    return isSettingsSectionId(raw) ? raw : SETTINGS_SECTION_DEFAULT;
+    return isSettingsSectionId(raw) && settingsSectionVisible(raw)
+      ? raw
+      : SETTINGS_SECTION_DEFAULT;
   } catch {
     return SETTINGS_SECTION_DEFAULT;
   }

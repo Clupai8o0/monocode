@@ -49,6 +49,7 @@ import {
 import {
   handleAgentApp,
   canAccessAgentAppProject,
+  habitHandoffPatch,
   habitTargetDenial,
   requireDelegationMode,
   type AppSessionListing,
@@ -148,11 +149,18 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ComponentProps,
 } from "react";
 import { useStableValue } from "../shared/hooks/useStableValue";
 import { useDragResize } from "../shared/hooks/useDragResize";
 import { beginLayoutTransition } from "../shared/lib/layoutTransition";
 import { noteProjectStep, Sidebar } from "./shell/Sidebar";
+import { useLearnDue } from "../features/learning/ui";
+import {
+  chatProjectFor,
+  LEARN_CHAT_EVENT,
+} from "../features/learning/model/tutor";
+import type { LearnChatRequest } from "../features/learning/model/types";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
@@ -620,6 +628,7 @@ import {
   looksLikeProject,
   normalizeProjectPath,
   projectRailItems,
+  collectRailProjects,
   rememberProject,
   replaceProjectPath,
   sameProjectPath,
@@ -663,6 +672,7 @@ import {
   HARNESS_TITLE,
   canReplaceSessionTitle,
   formatSessionTitle,
+  habitTurnForSubmit,
   newDefaultSession,
   newSession,
   retargetSessionToProject,
@@ -1086,6 +1096,27 @@ const AutomationsView = lazySurface(
   { suspense: false },
 );
 
+const LearnView = lazySurface(
+  async () => {
+    const module = await import("../features/learning/ui/LearnView");
+    return { default: module.LearnView };
+  },
+  { suspense: false },
+);
+const PlayView = lazySurface(
+  async () => {
+    const module = await import("../features/learning/ui/PlayView");
+    return { default: module.PlayView };
+  },
+  { suspense: false },
+);
+
+// Keep the pack subscription out of App and off entirely when disabled.
+function LearnSidebar(props: ComponentProps<typeof Sidebar>) {
+  const learnDue = useLearnDue();
+  return <Sidebar {...props} learnDue={learnDue} />;
+}
+
 type LinkedWorkItemPanelState = {
   item: LinkedWorkItem;
   sessionId: string;
@@ -1107,6 +1138,7 @@ type SubmitOptions = ComposerTurnOptions & {
   orchestrationRetry?: OrchestrationProposal;
   appRequestId?: string;
   habitTurn?: Session["habitTurn"];
+  continuation?: boolean;
   /** An app request that may arrive mid-turn, steering or queuing as one typed here would. */
   followsUp?: boolean;
   monoSessionCompletion?: Block["monoSessionCompletion"];
@@ -1583,6 +1615,8 @@ function Workspace({
   const openingInboxSessions = useRef(new Map<string, Promise<string>>());
   const [notesViewOpen, setNotesViewOpen] = useState(false);
   const [automationsViewOpen, setAutomationsViewOpen] = useState(false);
+  const [learnViewOpen, setLearnViewOpen] = useState(false);
+  const [playViewOpen, setPlayViewOpen] = useState(false);
   const [openAppViews, setOpenAppViews] = useState<AppView[]>([]);
   // Monos open as title tabs in the inset layout, by Mono id.
   const [openMonoTabs, setOpenMonoTabs] = useState<string[]>([]);
@@ -1597,7 +1631,11 @@ function Workspace({
         ? "notes"
         : automationsViewOpen
           ? "automations"
-          : undefined;
+          : learnViewOpen
+            ? "learn"
+            : playViewOpen
+              ? "play"
+              : undefined;
   const rememberAppView = useCallback((view: AppView) => {
     setOpenAppViews((current) =>
       current.includes(view) ? current : [...current, view],
@@ -1625,6 +1663,7 @@ function Workspace({
   const inboxFeatureOn = useFeature("inbox");
   const notesFeatureOn = useFeature("notes");
   const automationsFeatureOn = useFeature("automations");
+  const learnFeatureOn = useFeature("learn");
   const remindersFeatureOn = useFeature("reminders");
   const notesUiEnabled = notesFeatureOn && notesEnabled;
   const liveAgentsEnabled = useSyncExternalStore(
@@ -1720,6 +1759,8 @@ function Workspace({
     inbox: false,
     notes: false,
     automations: false,
+    learn: false,
+    play: false,
   });
   const [updateNotice, setUpdateNotice] = useState(installedUpdate);
   const [whatsNewVersion, setWhatsNewVersion] = useState<string | null>(null);
@@ -1979,6 +2020,8 @@ function Workspace({
       !inboxViewOpen &&
       !notesViewOpen &&
       !automationsViewOpen &&
+      !learnViewOpen &&
+      !playViewOpen &&
       !settingsOpen &&
       !monoViewId,
     standaloneSessionId: inboxViewOpen
@@ -1986,6 +2029,8 @@ function Workspace({
       : !searchViewOpen &&
           !notesViewOpen &&
           !automationsViewOpen &&
+          !learnViewOpen &&
+          !playViewOpen &&
           !settingsOpen
         ? (monoViewId ?? undefined)
         : undefined,
@@ -1994,6 +2039,8 @@ function Workspace({
       !searchViewOpen &&
       !notesViewOpen &&
       !automationsViewOpen &&
+      !learnViewOpen &&
+      !playViewOpen &&
       !settingsOpen
         ? shownMonoSessionId
         : undefined,
@@ -2002,6 +2049,10 @@ function Workspace({
   notesViewOpenRef.current = notesViewOpen;
   const automationsViewOpenRef = useRef(automationsViewOpen);
   automationsViewOpenRef.current = automationsViewOpen;
+  const learnViewOpenRef = useRef(learnViewOpen);
+  learnViewOpenRef.current = learnViewOpen;
+  const playViewOpenRef = useRef(playViewOpen);
+  playViewOpenRef.current = playViewOpen;
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
   const sessionNavigationIdsRef = useRef<readonly string[]>([]);
@@ -2033,6 +2084,13 @@ function Workspace({
     if (!notesUiEnabled) setNotesViewOpen(false);
   }, [notesUiEnabled]);
 
+  useEffect(() => {
+    if (!learnFeatureOn) {
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
+    }
+  }, [learnFeatureOn]);
+
   useEffect(
     () =>
       preloadNavigationWhenIdle([
@@ -2041,8 +2099,9 @@ function Workspace({
         AutomationsView.preload,
         listAutomations,
         ...(notesUiEnabled ? [NotesView.preload, loadNotes] : []),
+        ...(learnFeatureOn ? [LearnView.preload, PlayView.preload] : []),
       ]),
-    [notesUiEnabled],
+    [notesUiEnabled, learnFeatureOn],
   );
 
   const projectReturnRef = useRef<ProjectReturnMemory>(
@@ -2832,6 +2891,8 @@ function Workspace({
             !inboxViewOpenRef.current &&
             !notesViewOpenRef.current &&
             !automationsViewOpenRef.current &&
+            !learnViewOpenRef.current &&
+            !playViewOpenRef.current &&
             !settingsOpenRef.current
           ) {
             setComposerFocused(true);
@@ -2870,6 +2931,8 @@ function Workspace({
     searchViewOpen,
     notesViewOpen,
     automationsViewOpen,
+    learnViewOpen,
+    playViewOpen,
     settingsOpen,
     flushForegroundHarnessEvents,
   ]);
@@ -3385,6 +3448,8 @@ function Workspace({
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
+    setLearnViewOpen(false);
+    setPlayViewOpen(false);
     const cwd = sidebarCwd;
     const session = newWorkspaceSession(cwd);
     const tab = newTab(session.id);
@@ -3401,6 +3466,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       const existing = findRemoteSessionTab(
         tabsRef.current,
         sessionsRef.current,
@@ -3434,6 +3501,8 @@ function Workspace({
         setInboxViewOpen(false);
         setNotesViewOpen(false);
         setAutomationsViewOpen(false);
+        setLearnViewOpen(false);
+        setPlayViewOpen(false);
         const cwd =
           item.projectPath || active?.cwd || sessionDefaults?.cwd || projectCwd;
         setSidebarTab("sessions", cwd);
@@ -3466,6 +3535,44 @@ function Workspace({
     ],
   );
 
+  useEffect(() => {
+    if (!learnFeatureOn) return;
+    const openLearnChat = (event: Event) => {
+      const detail = (event as CustomEvent<LearnChatRequest>).detail;
+      if (!detail?.cwd || !detail.prompt) return;
+      const { title, prompt } = detail;
+      const rail = collectRailProjects(recents, projectCwd);
+      const cwd = chatProjectFor(
+        detail.cwd,
+        [...rail.values()].map((project) => project.path),
+      );
+      const session = {
+        ...newDefaultSession(cwd, sessionDefaults?.runtimeMode),
+        title,
+        composerSeed: prompt,
+      };
+      const tab = newTab(session.id);
+      setSessions((prev) => [...prev, session]);
+      appendTab(tab, cwd);
+      setActiveTabId(tab.id);
+      setSearchViewOpen(false);
+      setInboxViewOpen(false);
+      setNotesViewOpen(false);
+      setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
+      setSettingsOpen(false);
+      setFilePickerOpen(false);
+      setSidebarTab("sessions", cwd);
+      setProjectCwd(cwd);
+      setRecents(rememberProject(cwd));
+      setProjectTerminalFocused(false);
+      setComposerFocused(true);
+    };
+    window.addEventListener(LEARN_CHAT_EVENT, openLearnChat);
+    return () => window.removeEventListener(LEARN_CHAT_EVENT, openLearnChat);
+  }, [learnFeatureOn, appendTab, projectCwd, recents, sessionDefaults?.runtimeMode, setActiveTabId, setSidebarTab]);
+
   const onAddNoteToChat = useCallback(
     (card: NoteComposerCard) => {
       if (!card.id) return;
@@ -3473,6 +3580,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       const cwd =
         (card.sourceCwd && looksLikeProject(card.sourceCwd)
           ? card.sourceCwd
@@ -5071,6 +5180,8 @@ function Workspace({
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
+    setLearnViewOpen(false);
+    setPlayViewOpen(false);
     setProjectTerminalFocused(false);
     activateTab(tab.id, sessionId);
     return true;
@@ -5497,6 +5608,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setMonoViewId(session.id);
       if (insetLayoutRef.current) {
         setOpenMonoTabs((current) =>
@@ -5671,6 +5784,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       if (looksLikeProject(session.cwd))
         setProjectCwd(normalizeProjectPath(session.cwd));
       const linkedUpdate = linkedSessionUpdatesRef.current.get(session.id);
@@ -5784,6 +5899,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setSettingsOpen(false);
       setFilePickerOpen(false);
       setSidebarTab("sessions", session.cwd);
@@ -6138,6 +6255,7 @@ function Workspace({
       removingSessionIds.current.add(sessionId);
       let deleteWorktreePath: string | undefined;
       let discardWorktree = false;
+      let offerWorktreeCleanup = mode === "delete" && !skipDeleteConfirm;
       // Slot 3: never lose a chat's unmerged branch work silently.
       if (!skipDeleteConfirm && origin === "ui" && open && canMergeBack(open)) {
         const status = await worktreeMergeStatus(
@@ -6189,6 +6307,9 @@ function Workspace({
               return false;
             }
           }
+          if (choice === "keep" || choice === "discard") {
+            offerWorktreeCleanup = false;
+          }
           if (choice === "discard") {
             // The worktree and its uncommitted files go; the branch is kept.
             deleteWorktreePath = open.worktreeCwd;
@@ -6196,7 +6317,7 @@ function Workspace({
           }
         }
       }
-      if (mode === "delete" && !skipDeleteConfirm) {
+      if (offerWorktreeCleanup) {
         deleteConfirmationPending.current = true;
         let unusedWorktree: string | undefined;
         if (seed?.worktreeCwd) {
@@ -6451,6 +6572,8 @@ function Workspace({
             inboxViewOpenRef.current ||
             notesViewOpenRef.current ||
             automationsViewOpenRef.current ||
+            learnViewOpenRef.current ||
+            playViewOpenRef.current ||
             settingsOpenRef.current ||
             filePickerOpenRef.current ||
             whatsNewVersionRef.current,
@@ -6594,9 +6717,34 @@ function Workspace({
     [onRemoveHistorySession],
   );
 
+  const confirmDeleteConversations = useCallback(async (target: string) => {
+    if (deleteConfirmationPending.current) return false;
+    deleteConfirmationPending.current = true;
+    try {
+      return await ask(`Delete ${target}? This can’t be undone.`, {
+        title: "MonoCode",
+        kind: "warning",
+      });
+    } finally {
+      deleteConfirmationPending.current = false;
+    }
+  }, []);
+
   const onDeleteHistorySession = useCallback(
-    (sessionId: string) => onRemoveHistorySession(sessionId, "delete"),
-    [onRemoveHistorySession],
+    async (sessionId: string) => {
+      const session =
+        sessionsRef.current.find((entry) => entry.id === sessionId) ??
+        history.find((entry) => entry.id === sessionId);
+      const title =
+        session?.title &&
+        !canReplaceSessionTitle(session.title, session.harness, "")
+          ? sessionDisplayTitle(session.title, session.harness).trim()
+          : "";
+      const target = title ? `"${title}"` : "this conversation";
+      if (!(await confirmDeleteConversations(target))) return false;
+      return onRemoveHistorySession(sessionId, "delete");
+    },
+    [confirmDeleteConversations, history, onRemoveHistorySession],
   );
 
   /** Deletes the Mono's conversation, then the Mono. Its files stay on disk. */
@@ -6636,17 +6784,13 @@ function Workspace({
   const onDeleteHistorySessions = useCallback(
     async (sessionIds: readonly string[]) => {
       if (sessionIds.length === 0) return;
-      if (
-        !window.confirm(
-          `Delete ${sessionIds.length} selected conversations? This can’t be undone.`,
-        )
-      )
-        return;
+      const target = `${sessionIds.length} selected conversations`;
+      if (!(await confirmDeleteConversations(target))) return;
       for (const sessionId of sessionIds) {
         if (!(await onRemoveHistorySession(sessionId, "delete", true))) break;
       }
     },
-    [onRemoveHistorySession],
+    [confirmDeleteConversations, onRemoveHistorySession],
   );
 
   const sessionIdsInTitleTab = useCallback((tabId: string): string[] => {
@@ -7026,6 +7170,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
 
       // At most one folder can take the blank session, and it keeps the
       // retargeting rules `onCwdChange` already owns.
@@ -7841,8 +7987,10 @@ function Workspace({
         ? withPlanBuildTarget(draftCleared, options.buildTarget)
         : draftCleared;
       // Check the actual launch or relay again on the retry after project sync.
-      const delegation = options?.habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
+      const habitTurn = habitTurnForSubmit(current, options);
+      const delegation = habitTurn ?? (!current.blocks.length ? current.habitDelegation : undefined);
       if (delegation && habitTargetDenial(delegation, current)) return false;
+      if (habitTurn && busyBefore) return false;
       const editedResend = options?.resendEdited
         ? createEditedResendAttempt(current, options.onResendRejected)
         : undefined;
@@ -7913,7 +8061,7 @@ function Workspace({
         runtimeSyncSendId.current = id;
         const receipt = runtime.dispatch({
           type: "send",
-          message: { id, text, attachments, noteCard, handoffCard, intent },
+          message: { id, text, attachments, noteCard, handoffCard, intent, habitTurn },
           // Queue by default (slot 1 spec); a saved Follow-ups choice wins.
           // Plans and orchestration always wait for their own turn.
           mode:
@@ -8071,8 +8219,8 @@ function Workspace({
         !options?.queuedMessageId &&
         (current.busy || current.queuedMessages?.length)
       ) {
-        // The Mono queue cannot retain a delegated turn's limits.
-        if (options?.habitTurn) return false;
+        // Never put a new relay behind a Mono's existing outbox.
+        if (habitTurn) return false;
         const next = sessionsRef.current.map((session) =>
           session.id === sessionId
             ? enqueueMonoMessage(
@@ -8330,7 +8478,7 @@ function Workspace({
               sessionId,
               text,
               attachments,
-              { ...options, projectLocationReady: true },
+              { ...options, habitTurn, projectLocationReady: true },
             );
             if (!accepted) {
               editedResend?.reject();
@@ -8484,7 +8632,7 @@ function Workspace({
             const titled = isFirstTurn ? titleSeed : selected.title;
             let next: Session = {
               ...selected,
-              habitTurn: options?.habitTurn,
+              habitTurn,
               providerAccountId,
               ...(autoPick
                 ? { accountPick: { chip: autoPick.chip, reason: autoPick.reason } }
@@ -9887,7 +10035,7 @@ function Workspace({
         reason: undefined,
       },
     }));
-    submitSessionRef.current(leadId, nudgeText(lines));
+    submitSessionRef.current(leadId, nudgeText(lines), [], { continuation: true });
   };
   const decideMonoBlock = (
     monoId: string,
@@ -10098,6 +10246,8 @@ function Workspace({
           setInboxViewOpen(false);
           setNotesViewOpen(false);
           setAutomationsViewOpen(false);
+          setLearnViewOpen(false);
+          setPlayViewOpen(false);
           setSidebarTab("sessions", session.cwd);
         }
 
@@ -10244,6 +10394,8 @@ function Workspace({
             setInboxViewOpen(false);
             setNotesViewOpen(false);
             setAutomationsViewOpen(false);
+            setLearnViewOpen(false);
+            setPlayViewOpen(false);
             setSidebarTab("sessions", cwd);
           },
           submit: (id, text, attachments, options) =>
@@ -11008,6 +11160,7 @@ function Workspace({
         ),
       );
       onSubmit(sessionId, CONTINUE_PROMPT, [], {
+        continuation: true,
         followUpBehavior: "steer",
       });
     },
@@ -11053,6 +11206,7 @@ function Workspace({
       onUsageLimitDismiss(sessionId);
       try {
         if (await submitSession(sessionId, CONTINUE_PROMPT, [], {
+          continuation: true,
           intent: freshHandoffIntent(session),
         })) return true;
       } catch { /* The submission path reports its desktop error. */ }
@@ -11282,6 +11436,7 @@ function Workspace({
           !handoffStillValid(initial, current, offer)
         ) return;
         const harness = elsewhere ?? current.harness;
+        const habitPatch = habitHandoffPatch(current, harness);
         const pick = elsewhere
           ? supportsAccountProfiles(elsewhere)
             ? elsewherePick(elsewhere, current.cwd)
@@ -11346,9 +11501,12 @@ function Workspace({
                 !searchViewOpenRef.current &&
                 !inboxViewOpenRef.current &&
                 !notesViewOpenRef.current &&
-                !automationsViewOpenRef.current),
+                !automationsViewOpenRef.current &&
+                !learnViewOpenRef.current &&
+                !playViewOpenRef.current),
             sessionPatch: {
               title,
+              ...habitPatch,
               ...(current.worktreeCwd ? {} : { workspaceMode: "current" }),
               ...(providerAccountId ? { providerAccountId } : {}),
               ...(pick
@@ -12401,7 +12559,7 @@ function Workspace({
         ) {
           continue;
         }
-        onSubmit(id, CONTINUE_PROMPT);
+        onSubmit(id, CONTINUE_PROMPT, [], { continuation: true });
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -12599,7 +12757,7 @@ function Workspace({
         console.info(`[effort] ${sessionId}: remote session, not sending on`);
         return;
       }
-      onSubmit(sessionId, text, [], intent ? { intent } : undefined);
+      onSubmit(sessionId, text, [], { intent, continuation: true });
     },
   );
 
@@ -12633,6 +12791,7 @@ function Workspace({
   useEffect(() => {
     const onEscape = (event: KeyboardEvent) => {
       const focusedBusySessionId = () => {
+        if (learnViewOpenRef.current || playViewOpenRef.current) return;
         const agentId = monoViewIdRef.current;
         if (agentId) {
           return sessionsRef.current.find((session) => session.id === agentId)
@@ -13057,6 +13216,7 @@ function Workspace({
           request.attachments,
           {
             ...original,
+            habitTurn: request.habitTurn ?? original.habitTurn,
             onResendRejected,
             followUpBehavior: undefined,
             queuedMessageId: undefined,
@@ -14563,6 +14723,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       onOpenApprovalSession(sessionId);
     },
     [onOpenApprovalSession],
@@ -14584,6 +14746,7 @@ function Workspace({
             .filter((view) => view !== "notes" || notesUiEnabled)
             .filter((view) => view !== "inbox" || inboxFeatureOn)
             .filter((view) => view !== "automations" || automationsFeatureOn)
+            .filter((view) => learnFeatureOn || (view !== "learn" && view !== "play"))
             .map((view): TitleTab => ({
               id: appViewTabId(view),
               appView: view,
@@ -14807,6 +14970,8 @@ function Workspace({
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
+    setLearnViewOpen(false);
+    setPlayViewOpen(false);
     setFilePickerInitialQuery("");
     setFilePickerResetToken((token) => token + 1);
     setFilePickerOpen(true);
@@ -14816,6 +14981,8 @@ function Workspace({
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
+    setLearnViewOpen(false);
+    setPlayViewOpen(false);
     setFilePickerInitialQuery(">");
     setFilePickerResetToken((token) => token + 1);
     setFilePickerOpen(true);
@@ -14832,6 +14999,8 @@ function Workspace({
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
+    setLearnViewOpen(false);
+    setPlayViewOpen(false);
     setSidebarTab("files");
     setFilesSearchOpen(true);
     setSearchFocusToken((token) => token + 1);
@@ -14849,6 +15018,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setSearchViewOpen(true);
       setSearchViewFocusToken((token) => token + 1);
     });
@@ -14869,6 +15040,8 @@ function Workspace({
       setSearchViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setInboxViewOpen(true);
     });
   }, [inboxFeatureOn]);
@@ -14882,6 +15055,8 @@ function Workspace({
       setSearchViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setInboxViewOpen(false);
       const cwd =
         sessionsRef.current.find((session) => session.id === sessionId)?.cwd ??
@@ -14964,6 +15139,8 @@ function Workspace({
       );
       setInboxViewOpen(false);
       setNotesViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setSearchViewOpen(false);
       setSidebarTab("sessions", cwd);
       await onSelectHistorySession(session.id);
@@ -14987,6 +15164,8 @@ function Workspace({
       setSearchViewOpen(false);
       setInboxViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setNotesViewOpen(true);
     });
   }, [notesUiEnabled]);
@@ -15006,6 +15185,8 @@ function Workspace({
       setSearchViewOpen(false);
       setInboxViewOpen(false);
       setNotesViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setAutomationsViewOpen(true);
     });
   }, [automationsFeatureOn]);
@@ -15013,6 +15194,28 @@ function Workspace({
   const onLeaveAutomations = useCallback(() => {
     setAutomationsViewOpen(false);
   }, []);
+
+  const openLearningView = useCallback((view: "learn" | "play") => {
+    if (!learnFeatureOn) return;
+    workspaceNavigation.cancel();
+    startTransition(() => {
+      closeMonoView();
+      rememberAppView(view);
+      setFilePickerOpen(false);
+      setSettingsOpen(false);
+      setSearchViewOpen(false);
+      setInboxViewOpen(false);
+      setNotesViewOpen(false);
+      setAutomationsViewOpen(false);
+      setLearnViewOpen(view === "learn");
+      setPlayViewOpen(view === "play");
+    });
+  }, [learnFeatureOn, workspaceNavigation.cancel, closeMonoView, rememberAppView]);
+
+  const onOpenLearn = useCallback(() => openLearningView("learn"), [openLearningView]);
+  const onOpenPlay = useCallback(() => openLearningView("play"), [openLearningView]);
+  const onLeaveLearn = useCallback(() => setLearnViewOpen(false), []);
+  const onLeavePlay = useCallback(() => setPlayViewOpen(false), []);
 
   const onOpenAutomationSession = useCallback(
     async (sessionId: string) => {
@@ -15023,6 +15226,8 @@ function Workspace({
       setSearchViewOpen(false);
       setInboxViewOpen(false);
       setNotesViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       setSettingsOpen(false);
       setFilePickerOpen(false);
       setSidebarTab("sessions", session.cwd);
@@ -15042,6 +15247,8 @@ function Workspace({
           inbox: inboxViewOpenRef.current,
           notes: notesViewOpenRef.current,
           automations: automationsViewOpenRef.current,
+          learn: learnViewOpenRef.current,
+          play: playViewOpenRef.current,
         };
       }
       startTransition(() => {
@@ -15050,6 +15257,8 @@ function Workspace({
         setInboxViewOpen(false);
         setNotesViewOpen(false);
         setAutomationsViewOpen(false);
+        setLearnViewOpen(false);
+        setPlayViewOpen(false);
         if (section) {
           setSettingsSection(section);
           saveSettingsSection(section);
@@ -15104,6 +15313,8 @@ function Workspace({
     // loadNotesEnabled() also checks the Notes feature switch.
     setNotesViewOpen(returnView.notes && loadNotesEnabled());
     setAutomationsViewOpen(returnView.automations);
+    setLearnViewOpen(returnView.learn && isFeatureOn("learn"));
+    setPlayViewOpen(returnView.play && isFeatureOn("learn"));
     setSettingsOpen(false);
   }, []);
 
@@ -15141,6 +15352,14 @@ function Workspace({
       setAutomationsViewOpen(false);
       return;
     }
+    if (learnViewOpen) {
+      setLearnViewOpen(false);
+      return;
+    }
+    if (playViewOpen) {
+      setPlayViewOpen(false);
+      return;
+    }
     if (monoViewIdRef.current) {
       closeMonoView();
       setComposerFocused(true);
@@ -15156,6 +15375,8 @@ function Workspace({
     inboxViewOpen,
     notesViewOpen,
     automationsViewOpen,
+    learnViewOpen,
+    playViewOpen,
   ]);
 
   const onRailForward = useCallback(() => {
@@ -15164,6 +15385,8 @@ function Workspace({
     setInboxViewOpen(false);
     setNotesViewOpen(false);
     setAutomationsViewOpen(false);
+    setLearnViewOpen(false);
+    setPlayViewOpen(false);
     onVisitForward();
   }, [onVisitForward]);
 
@@ -15301,6 +15524,8 @@ function Workspace({
           inbox: onOpenInbox,
           notes: onOpenNotes,
           automations: onOpenAutomations,
+          learn: onOpenLearn,
+          play: onOpenPlay,
         };
         open[view]();
         return;
@@ -15310,6 +15535,8 @@ function Workspace({
       setInboxViewOpen(false);
       setNotesViewOpen(false);
       setAutomationsViewOpen(false);
+      setLearnViewOpen(false);
+      setPlayViewOpen(false);
       activateTab(id);
     },
     [
@@ -15319,6 +15546,8 @@ function Workspace({
       onOpenInbox,
       onOpenNotes,
       onOpenAutomations,
+      onOpenLearn,
+      onOpenPlay,
     ],
   );
 
@@ -15352,6 +15581,8 @@ function Workspace({
       if (view === "inbox") setInboxViewOpen(false);
       if (view === "notes") setNotesViewOpen(false);
       if (view === "automations") setAutomationsViewOpen(false);
+      if (view === "learn") setLearnViewOpen(false);
+      if (view === "play") setPlayViewOpen(false);
       if (nextId) navigation.select?.(nextId);
     });
   }, []);
@@ -15683,6 +15914,8 @@ function Workspace({
             inboxViewOpenRef.current ||
             notesViewOpenRef.current ||
             automationsViewOpenRef.current ||
+            learnViewOpenRef.current ||
+            playViewOpenRef.current ||
             settingsOpenRef.current ||
             filePickerOpenRef.current ||
             Boolean(whatsNewVersionRef.current);
@@ -15771,6 +16004,8 @@ function Workspace({
         !inboxViewOpenRef.current &&
         !notesViewOpenRef.current &&
         !automationsViewOpenRef.current &&
+        !learnViewOpenRef.current &&
+        !playViewOpenRef.current &&
         !(
           e.target instanceof Element &&
           e.target.closest("[data-session-drop], [data-agent-tab]")
@@ -16497,7 +16732,9 @@ function Workspace({
     settingsOpen ||
     inboxViewOpen ||
     notesViewOpen ||
-    automationsViewOpen;
+    automationsViewOpen ||
+    learnViewOpen ||
+    playViewOpen;
   const compactProjectRail = collapsedProjectRailMode === "compact";
   const compactRailActive = compactProjectRail && !projectRailOpen;
   const compactTitleNavigation =
@@ -16732,8 +16969,9 @@ function Workspace({
     ],
   );
 
+  const SessionSidebar = learnFeatureOn ? LearnSidebar : Sidebar;
   const sessionSidebar = (
-    <Sidebar
+    <SessionSidebar
       needsBySession={needs.bySession}
       needsControls={needsControls}
       cwd={sidebarCwd}
@@ -16800,11 +17038,7 @@ function Workspace({
       canGoBack={
         !!monoViewId ||
         tabVisitNav.canBack ||
-        searchViewOpen ||
-        settingsOpen ||
-        inboxViewOpen ||
-        notesViewOpen ||
-        automationsViewOpen
+        chromeSurfaceOpen
       }
       canGoForward={tabVisitNav.canForward}
       onGoBack={onRailBack}
@@ -16837,11 +17071,15 @@ function Workspace({
       onOpenAutomations={
         automationsFeatureOn ? onOpenAutomations : undefined
       }
+      onOpenLearn={learnFeatureOn ? onOpenLearn : undefined}
+      onOpenPlay={learnFeatureOn ? onOpenPlay : undefined}
       onGoToFile={onGoToFile}
       searchActive={searchViewOpen}
       inboxActive={inboxViewOpen}
       notesActive={notesViewOpen}
       automationsActive={automationsViewOpen}
+      learnActive={learnViewOpen}
+      playActive={playViewOpen}
       notesEnabled={notesUiEnabled}
       // The inset layout has no project rail: the sidebar header's menu
       // switches projects.
@@ -16945,29 +17183,12 @@ function Workspace({
                 >
                   <div
                     className={
-                      searchViewOpen ||
-                      settingsOpen ||
-                      inboxViewOpen ||
-                      notesViewOpen ||
-                      automationsViewOpen
+                      chromeSurfaceOpen
                         ? "hidden"
                         : "flex min-h-0 min-w-0 flex-1 flex-col"
                     }
-                    aria-hidden={
-                      searchViewOpen ||
-                      settingsOpen ||
-                      inboxViewOpen ||
-                      notesViewOpen ||
-                      automationsViewOpen
-                    }
-                    inert={
-                      searchViewOpen ||
-                      settingsOpen ||
-                      inboxViewOpen ||
-                      notesViewOpen ||
-                      automationsViewOpen ||
-                      undefined
-                    }
+                    aria-hidden={chromeSurfaceOpen}
+                    inert={chromeSurfaceOpen || undefined}
                   >
                     {!IS_MAC ? (
                       <MenuBar
@@ -17236,6 +17457,8 @@ function Workspace({
                                 !inboxViewOpen &&
                                 !notesViewOpen &&
                                 !automationsViewOpen &&
+                                !learnViewOpen &&
+                                !playViewOpen &&
                                 !monoViewId &&
                                 activeLinkedWorkItemPanel?.sessionId ===
                                   panel.sessionId
@@ -17369,6 +17592,38 @@ function Workspace({
                           launchAutomation(automation, run, true)
                         }
                         onOpenSession={onOpenAutomationSession}
+                      />
+                    </AppViewSurface>
+                  ) : null}
+                  {learnFeatureOn &&
+                  (learnViewOpen ||
+                    (insetLayout && openAppViews.includes("learn"))) ? (
+                    <AppViewSurface active={learnViewOpen}>
+                      <LearnView
+                        tabbed={insetLayout}
+                        active={learnViewOpen}
+                        besideRail={
+                          insetLayout || projectRailOpen || compactProjectRail
+                        }
+                        compactRail={!insetLayout && compactRailActive}
+                        onClose={onLeaveLearn}
+                        onToggleSidebar={onToggleSidebar}
+                      />
+                    </AppViewSurface>
+                  ) : null}
+                  {learnFeatureOn &&
+                  (playViewOpen ||
+                    (insetLayout && openAppViews.includes("play"))) ? (
+                    <AppViewSurface active={playViewOpen}>
+                      <PlayView
+                        tabbed={insetLayout}
+                        active={playViewOpen}
+                        besideRail={
+                          insetLayout || projectRailOpen || compactProjectRail
+                        }
+                        compactRail={!insetLayout && compactRailActive}
+                        onClose={onLeavePlay}
+                        onToggleSidebar={onToggleSidebar}
                       />
                     </AppViewSurface>
                   ) : null}

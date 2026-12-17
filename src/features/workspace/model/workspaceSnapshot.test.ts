@@ -636,6 +636,7 @@ describe("hydrateWorkspaceSnapshot", () => {
     const session: Session = {
       ...chat("s1", "/tmp/a"),
       harness: "codex",
+      habitTurn: { runtimeMode: "supervised", clientOnly: true },
       model: "codex:gpt-5.6-sol",
       modelSettings: { reasoningEffort: "high", serviceTier: "priority" },
     };
@@ -656,6 +657,7 @@ describe("hydrateWorkspaceSnapshot", () => {
     expect(restored?.model).toBe("codex:gpt-5.6-sol");
     expect(restored?.modelSettings).toEqual(session.modelSettings);
     expect(canAutoContinue(restored!)).toBe(true);
+    expect(restored?.habitTurn).toEqual(session.habitTurn);
     const continued = appendUser(restored!, CONTINUE_PROMPT);
     expect(continued.blocks.at(-1)?.turnModel).toEqual({
       harness: "codex",

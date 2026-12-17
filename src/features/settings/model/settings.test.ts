@@ -51,6 +51,7 @@ import {
   saveTabAnimationsEnabled,
 } from "./settings";
 import { IS_MAC, MOD, SHIFT } from "../../../platform/tauri/platform";
+import { forceAllFeaturesOn } from "../../switches/model/featureSwitches";
 
 const KEY = "monocode.composerRunner";
 const MODEL_CONTROLS_KEY = "monocode.modelControls";
@@ -625,6 +626,7 @@ describe("settings navigation", () => {
       "connections",
       "sync",
       "appearance",
+      "learn",
       "keybindings",
       "chat",
       "providers",
@@ -637,6 +639,16 @@ describe("settings navigation", () => {
       "archive",
       "worktrees",
     ]);
+  });
+
+  it("hides the disabled learning page but keeps its switch searchable", () => {
+    forceAllFeaturesOn(false);
+    try {
+      expect(settingsSectionsByGroup().flatMap((group) => group.sections.map((s) => s.id))).not.toContain("learn");
+      expect(searchSettings("Pattern Rush").map((result) => result.section)).toEqual(["features"]);
+    } finally {
+      forceAllFeaturesOn(true);
+    }
   });
 
   it("points every indexed setting at a real section", () => {

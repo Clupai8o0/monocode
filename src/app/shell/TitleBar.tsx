@@ -4,6 +4,8 @@ import {
   ChevronRight,
   Code,
   DashboardSquare,
+  Gamepad,
+  GraduationCap,
   Inbox,
   PanelLeft,
   GitBranch,
@@ -75,6 +77,8 @@ const APP_VIEW_ICONS = {
   inbox: Inbox,
   notes: StickyNote,
   automations: Zap,
+  learn: GraduationCap,
+  play: Gamepad,
 };
 
 export type Tab = {

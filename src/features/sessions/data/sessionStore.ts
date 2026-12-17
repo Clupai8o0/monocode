@@ -158,6 +158,7 @@ type WorktreeMeta = {
   accountPick?: { chip: string; reason: string };
   startedBy?: string;
   habitDelegation?: Session["habitDelegation"];
+  habitTurn?: Session["habitTurn"];
   brief?: SessionBrief;
   lead?: LeadState;
   rolePickNote?: string;
@@ -181,6 +182,7 @@ function worktreeMetaFor(session: Session): { worktreeMeta?: WorktreeMeta } {
       ? { startedBy: session.startedBy }
       : {}),
     ...(session.habitDelegation ? { habitDelegation: session.habitDelegation } : {}),
+    ...(session.habitTurn ? { habitTurn: session.habitTurn } : {}),
     ...(session.brief ? { brief: session.brief } : {}),
     ...(session.lead ? { lead: session.lead } : {}),
     ...(session.rolePickNote ? { rolePickNote: session.rolePickNote } : {}),
@@ -429,6 +431,7 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
         })
       : [];
     const noteMeta = sanitizeNoteCard(message.noteCard);
+    const habitTurn = restoreHabitDelegation(message.habitTurn);
     const completion = sanitizeMonoSessionCompletion(
       message.monoSessionCompletion,
     );
@@ -462,6 +465,7 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
         attachments,
         ...(noteCard ? { noteCard } : {}),
         ...(handoffCard ? { handoffCard } : {}),
+        ...(habitTurn ? { habitTurn } : {}),
         ...(completion ? { monoSessionCompletion: completion } : {}),
         ...(["default", "plan", "build", "orchestrate"].includes(
           message.intent ?? "",
@@ -1834,6 +1838,7 @@ export function recordToSession(record: SessionRecord): Session {
     ...(mergeTarget ? { mergeTarget } : {}),
     ...(codeRewind ? { codeRewind } : {}),
     habitDelegation: restoreHabitDelegation(worktreeMeta?.habitDelegation),
+    habitTurn: restoreHabitDelegation(worktreeMeta?.habitTurn),
     ...handoff,
   };
 }

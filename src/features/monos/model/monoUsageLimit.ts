@@ -1,5 +1,5 @@
 import { CONTINUE_PROMPT } from "../../sessions/model/inFlight";
-import type { Session } from "../../sessions/model/session";
+import { habitDelegation, type Session } from "../../sessions/model/session";
 import { sameProviderAccountId } from "../../providers/model/providerAccounts";
 import {
   resumeUsageLimitedSession,
@@ -16,6 +16,7 @@ export function resumeMonoUsageLimit(session: Session): Session {
     : enqueueMonoMessage(resumed, {
         id: crypto.randomUUID(),
         text: CONTINUE_PROMPT,
+        habitTurn: habitDelegation(session),
         attachments: [],
       });
 }

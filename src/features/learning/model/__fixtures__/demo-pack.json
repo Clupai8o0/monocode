@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "slug": "demo",
+  "title": "Demo",
+  "units": [
+    {
+      "id": "tiles",
+      "title": "Tiles",
+      "steps": [
+        {
+          "id": "pairs",
+          "title": "Pairs",
+          "minutes": 4,
+          "note": "notes/pairs.md",
+          "video": { "url": "https://example.org/pairs", "label": "Pairs" },
+          "exercise": { "title": "Match two", "url": "http://example.org/match" },
+          "xp": 10,
+          "cards": [
+            { "id": "twins", "kind": "pattern", "prompt": "Which shape repeats?", "example": "○ ○", "answer": "Circle", "why": "Both tiles match." },
+            { "id": "count", "kind": "cost", "prompt": "How many tiles?", "answer": "Two" }
+          ]
+        },
+        {
+          "id": "rows",
+          "title": "Rows",
+          "xp": 20,
+          "cards": [
+            { "id": "line", "kind": "pattern", "prompt": "Which shape repeats?", "example": "□ □ □", "answer": "Square" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "tokens",
+      "title": "Tokens",
+      "steps": [
+        {
+          "id": "turn",
+          "title": "One turn",
+          "xp": 0,
+          "cards": [
+            { "id": "move", "kind": "trace", "prompt": "Which token moves?", "answer": "The blue one" }
+          ]
+        }
+      ]
+    }
+  ]
+}
