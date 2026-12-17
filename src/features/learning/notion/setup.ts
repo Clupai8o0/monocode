@@ -379,11 +379,35 @@ export function seedSteps(
   return withNotionLock(() => seedMissingSteps(transport, ids, packs, start, perWeek));
 }
 
+/** A Synced value: the status and optional exercise result the app wrote, with their event times. */
+type Status = "To do" | "Doing" | "Done";
+export type Marker = { status: Status; at: number; exercise?: { result: "Passed" | "Failed"; at: number } };
+
+export function parseMarker(value?: string): Marker | undefined
+{
+  const parts = value?.trim().match(/^(To do|Doing|Done)@(\d+)(?:\s+(Passed|Failed)@(\d+))?$/);
+  if (!parts) {
+    return;
+  }
+  const at = Number(parts[2]);
+  const exercise = parts[3] ? { result: parts[3] as "Passed" | "Failed", at: Number(parts[4]) } : undefined;
+  if (!Number.isSafeInteger(at) || (exercise && !Number.isSafeInteger(exercise.at))) {
+    return;
+  }
+  return { status: parts[1] as Status, at, exercise };
+}
+
+/** A row's Status; empty or unknown counts as To do. */
+export function pageStatus(page: NotionPage): Status
+{
+  const status = page.properties[PROP.status]?.select?.name;
+  return status === "Done" || status === "Doing" ? status : "To do";
+}
+
 /** True when the Synced marker still describes the row's Status, i.e. the app set it last. */
 function appStatus(page: NotionPage): boolean
 {
-  const status = page.properties[PROP.status]?.select?.name;
-  return !!status && plainText(page.properties[PROP.sync]?.rich_text).startsWith(`${status}@`);
+  return parseMarker(plainText(page.properties[PROP.sync]?.rich_text))?.status === pageStatus(page);
 }
 
 async function seedMissingSteps(
@@ -400,11 +424,18 @@ async function seedMissingSteps(
       continue;
     }
     seen.add(item.key);
-    const page = existing.get(item.key);
-    if (page && !appStatus(page)) {
+    let page = existing.get(item.key);
+    if (page) {
+      if (!date || !perWeek || page.properties[PROP.week]?.date?.start) {
+        continue;
+      }
       // Writing Week moves the page clock, which then dates a person's Status
-      // edit the app hasn't read yet. Leave the row for a later run.
-      continue;
+      // edit the app hasn't read yet. Read the row just before writing, and
+      // leave a row with such an edit for a later run.
+      page = await notionCall<NotionPage>(transport, { method: "GET", path: `/v1/pages/${page.id}` });
+      if (!appStatus(page) || page.properties[PROP.week]?.date?.start) {
+        continue;
+      }
     }
     const properties: Record<string, unknown> = page ? {} : stepProperties(item);
     if (date && perWeek && !page?.properties[PROP.week]?.date?.start) {

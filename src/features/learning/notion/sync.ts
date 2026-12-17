@@ -11,9 +11,9 @@ import { notionEventId } from "../model/types";
 import { NotionError, notionCall, parseNotionId, wait, type NotionTransport } from "./api";
 import { notionStatus, tauriNotionTransport } from "./client";
 import {
-  PROP, databaseIds, localDate, monday, orderedSteps, pageKey, plainText, queryPages, stepProperties,
-  text, withNotionLock, writePage,
-  type NotionPage, type ProgressIds,
+  PROP, databaseIds, localDate, monday, orderedSteps, pageKey, pageStatus, parseMarker, plainText, queryPages,
+  stepProperties, text, withNotionLock, writePage,
+  type Marker, type NotionPage, type ProgressIds,
 } from "./setup";
 import type {
   LearnEvent,
@@ -31,22 +31,6 @@ export const NOTION_CHANGE_EVENT = "monocode:learn-notion-change";
 // Extra comparison fields for a pass, outside the UI contract.
 type SyncRow = NotionStepRow & { misses?: number; doneOn?: string; synced?: string };
 
-type Marker = { status: string; at: number; exercise?: { result: string; at: number } };
-
-function parseMarker(value?: string): Marker | undefined
-{
-  const parts = value?.trim().match(/^(To do|Doing|Done)@(\d+)(?:\s+(Passed|Failed)@(\d+))?$/);
-  if (!parts) {
-    return;
-  }
-  const at = Number(parts[2]);
-  const exercise = parts[3] ? { result: parts[3], at: Number(parts[4]) } : undefined;
-  if (!Number.isSafeInteger(at) || (exercise && !Number.isSafeInteger(exercise.at))) {
-    return;
-  }
-  return { status: parts[1], at, exercise };
-}
-
 function markerText({ status, at, exercise }: Marker): string
 {
   return `${status}@${at}` + (exercise ? ` ${exercise.result}@${exercise.at}` : "");
@@ -60,12 +44,11 @@ function parseRow(page: NotionPage): SyncRow | undefined
     return;
   }
   const start = props[PROP.week]?.date?.start;
-  const status = props[PROP.status]?.select?.name;
   const exercise = props[PROP.exercise]?.select?.name;
   return {
     key, pageId: page.id, title: plainText(props[PROP.name]?.title),
     week: start?.includes("T") ? localDate(new Date(start)) : start,
-    status: status === "Done" || status === "Doing" ? status : "To do",
+    status: pageStatus(page),
     exercise: exercise === "Passed" || exercise === "Failed" ? exercise : undefined,
     misses: props[PROP.misses]?.number ?? 0,
     doneOn: props[PROP.doneOn]?.date?.start,
@@ -139,7 +122,7 @@ export function notionEvents(
 export type NotionPatch = {
   key: string;
   pageId?: string;
-  status?: "To do" | "Done";
+  status?: "To do" | "Doing" | "Done";
   doneOn?: number | null;
   exercise?: "Passed" | "Failed";
   misses?: number;
@@ -157,6 +140,7 @@ function rowPatch(
   const marker = parseMarker(row?.synced);
   const marked = marker && marker.status === row?.status;
   let next = marker;
+  let absorbed = false;
   if (step && (!row || step.at > (marked ? marker.at : row.editedAt))) {
     patch.status = step.type === "step-done" ? "Done" : "To do";
     patch.doneOn = patch.status === "Done" ? step.at : null;
@@ -168,20 +152,27 @@ function rowPatch(
       return;
     }
     next = { ...marker, status: row.status, at: row.editedAt };
+    absorbed = true;
     if (step.id === notionEventId(row.pageId, row.editedAt) && (row.status === "Done") !== !!row.doneOn) {
       patch.doneOn = row.status === "Done" ? row.editedAt : null;
     }
   }
   if (run && next && (!next.exercise || run.at > next.exercise.at)) {
     // Record the run's time even when Notion already shows its result, so an older run elsewhere can't replace it.
-    const result = run.result === "passed" ? "Passed" : "Failed";
-    if (result !== row?.exercise) {
-      patch.exercise = result;
-    }
-    next = { ...next, exercise: { result, at: run.at } };
+    next = { ...next, exercise: { result: run.result === "passed" ? "Passed" : "Failed", at: run.at } };
   }
-  if (next && next !== marker) {
+  const repair = marked && !!next?.exercise && next.exercise.result !== row?.exercise;
+  if (next && (next !== marker || repair)) {
+    // Write the values the marker describes along with it, so the row never
+    // contradicts its marker, even if another laptop wrote since our read.
+    // An absorbed Status is the person's; leave it, so a second edit shows.
     patch.synced = markerText(next);
+    if (!absorbed) {
+      patch.status = next.status;
+    }
+    if (next.exercise) {
+      patch.exercise = next.exercise.result;
+    }
   }
   if (misses > (row?.misses ?? 0)) {
     patch.misses = misses;

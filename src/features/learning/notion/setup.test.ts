@@ -181,3 +181,16 @@ it("leaves a row with an unread Status edit unscheduled", async () => {
   expect(second.properties.Week?.date?.start).toBe("2026-12-14");
   expect(result.scheduled).toBe(fake.pages.size - 1);
 });
+
+it("reads a row again before giving it a week", async () => {
+  const fake = new FakeNotion();
+  const ids = await setupProgressDatabase(fake.transport, { parentPageId });
+  await seedSteps(fake.transport, ids, [pack]);
+  const [first, second] = fake.pages.values();
+  fake.afterQuery = () => fake.editRow(first.id, { Status: { select: { name: "Done" } } }, 500);
+  // A cleared Status reads as To do, which the seeded marker still describes.
+  fake.editRow(second.id, { Status: { select: null } }, 400);
+  await seedSteps(fake.transport, ids, [pack], { start: "2026-12-14", perWeek: 2 });
+  expect(first.properties.Week?.date?.start).toBeFalsy();
+  expect(second.properties.Week?.date?.start).toBe("2026-12-14");
+});

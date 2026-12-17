@@ -78,11 +78,13 @@ it("only creates done steps, counts misses on their own cards, and skips equal v
     { key, status: "Done", doneOn: 100, exercise: "Failed", misses: 2, synced: "Done@100 Failed@120" },
   ]);
   expect(notionPatches([completed], packs, events)).toEqual([
-    { key, pageId: "row", exercise: "Failed", misses: 2, synced: "Done@100 Failed@120" },
+    { key, pageId: "row", status: "Done", exercise: "Failed", misses: 2, synced: "Done@100 Failed@120" },
   ]);
-  // Equal values still get the run's time in the marker, once.
+  // Equal values still get the run's time in the marker, once, written with the values it describes.
   const equal = { ...completed, exercise: "Failed" as const, misses: 2 };
-  expect(notionPatches([equal], packs, events)).toEqual([{ key, pageId: "row", synced: "Done@100 Failed@120" }]);
+  expect(notionPatches([equal], packs, events)).toEqual([
+    { key, pageId: "row", status: "Done", exercise: "Failed", synced: "Done@100 Failed@120" },
+  ]);
   expect(notionPatches([{ ...equal, synced: "Done@100 Failed@120" }], packs, events)).toEqual([]);
   expect(notionPatches([{ ...equal, synced: "Done@100 Failed@120", editedAt: done.at }], packs, events)).toEqual([]);
   expect(notionPatches([completed], packs, [undo])).toEqual([
@@ -107,7 +109,7 @@ it("writes newer local events over older human edits without losing the exercise
   const events = [done, failed];
   expect(notionEvents([human], events)).toEqual([]);
   expect(notionPatches([human], packs, events)).toEqual([
-    { key, pageId: "row", status: "Done", doneOn: 100, synced: "Done@100 Passed@300" },
+    { key, pageId: "row", status: "Done", doneOn: 100, exercise: "Passed", synced: "Done@100 Passed@300" },
   ]);
 });
 
@@ -124,8 +126,32 @@ it("advances an exercise time even if a newer run has the same result", () => {
   const current = { ...row, synced: "Done@100 Failed@110", exercise: "Failed" as const };
   const passed: LearnEvent = { ...failed, result: "passed", id: "pass", at: 115 };
   expect(notionPatches([current], packs, [failed, passed])).toEqual([
-    { key, pageId: "row", synced: "Done@100 Failed@120" },
+    { key, pageId: "row", status: "Done", exercise: "Failed", synced: "Done@100 Failed@120" },
   ]);
+});
+
+it("puts back an Exercise value that no longer matches the marker", () => {
+  const current = { ...row, synced: "Done@100 Failed@120", exercise: "Passed" as const };
+  expect(notionPatches([current], packs, [done, failed])).toEqual([
+    { key, pageId: "row", status: "Done", exercise: "Failed", synced: "Done@100 Failed@120" },
+  ]);
+  expect(notionPatches([{ ...current, status: "Doing" as const }], packs, [done, failed])).toEqual([]);
+});
+
+it("writes a marker only together with the values it describes", async () => {
+  const fake = await database();
+  const [page] = fake.pages.values();
+  await pass(fake, [done, { ...failed, at: 110 }]);
+  // Another laptop writes a newer run between this laptop's read and its write.
+  fake.afterGet = () => fake.editRow(page.id, {
+    Exercise: { select: { name: "Passed" } },
+    Synced: { rich_text: [{ text: { content: "Done@100 Passed@115" } }] },
+  }, 400);
+  await pass(fake, [done, failed]);
+  expect(page.properties.Status.select).toEqual({ name: "Done" });
+  expect(page.properties.Exercise.select).toEqual({ name: "Failed" });
+  expect(page.properties.Synced.rich_text?.[0].plain_text).toBe("Done@100 Failed@120");
+  expect(await pass(fake, [done, failed])).toEqual([]);
 });
 
 async function database(seed = true)

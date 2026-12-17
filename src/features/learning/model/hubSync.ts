@@ -40,7 +40,7 @@ export function encodeHubLog(events: readonly LearnEvent[]): string
 async function updateDoc<T>(
   request: HubRequest,
   name: string,
-  change: (current: string | null) => { body?: string; result: T },
+  change: (current: string | null) => { body?: string; result: T } | Promise<{ body?: string; result: T }>,
 ): Promise<T>
 {
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -48,7 +48,7 @@ async function updateDoc<T>(
     if (!Number.isSafeInteger(rev) || rev < 0 || (rev === 0 ? body !== null : typeof body !== "string")) {
       throw new Error("Invalid Learn document");
     }
-    const next = change(body);
+    const next = await change(body);
     if (next.body === undefined) {
       return next.result;
     }
@@ -120,33 +120,41 @@ function sameDeckValue(a: unknown, b: unknown): boolean
   return a === b;
 }
 
-/** What this laptop last published to a hub: a hash per pack slug, and its newPerDay. */
-type Published = { packs: Record<string, string>; newPerDay?: number };
-
 const published = jsonStore("monocode.learn.publishedDecks", value => isRecord(value) ? value : {});
 
-function lastPublished(machineId: string): Published
+/** What changed here since this laptop last published to the hub. A removed pack maps to its published hash. */
+type DeckChanges = { changed: Set<string>; removed: Map<string, string | undefined>; newPerDayChanged: boolean };
+
+async function deckChanges(machineId: string, deck: HubDeck, hashes: Map<string, string>): Promise<DeckChanges>
 {
   const last = published.read()[machineId];
+  const slugs = [...hashes.keys()];
   if (!isRecord(last)) {
-    return { packs: {} };
+    return { changed: new Set(slugs), removed: new Map(), newPerDayChanged: true };
   }
-  const packs: Record<string, string> = {};
-  if (isRecord(last.packs)) {
-    for (const [slug, hash] of Object.entries(last.packs)) {
-      if (typeof hash === "string") {
-        packs[slug] = hash;
-      }
-    }
+  if (!isRecord(last.packs)) {
+    // An earlier build kept one hash for the whole deck and the list of slugs.
+    const old = Array.isArray(last.slugs) ? last.slugs.filter((slug): slug is string => typeof slug === "string") : [];
+    const same = last.hash === await textVersion(JSON.stringify([deck.newPerDay, deck.packs]));
+    return {
+      changed: new Set(same ? [] : slugs),
+      removed: new Map(old.filter(slug => !hashes.has(slug)).map(slug => [slug, undefined])),
+      newPerDayChanged: !same,
+    };
   }
-  return { packs, ...(typeof last.newPerDay === "number" && { newPerDay: last.newPerDay }) };
+  const before = new Map(Object.entries(last.packs).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+  return {
+    changed: new Set(slugs.filter(slug => before.get(slug) !== hashes.get(slug))),
+    removed: new Map([...before].filter(([slug]) => !hashes.has(slug))),
+    newPerDayChanged: last.newPerDay !== deck.newPerDay,
+  };
 }
 
 /**
  * Merge this laptop's packs into the hub's combined deck. Each laptop replaces
- * a slug only when its own copy changed since it last published, deletes only
- * slugs it removed, and puts back any of its slugs the hub lacks. newPerDay
- * changes only when it changed here.
+ * a pack only when its own copy changed since it last published, deletes a
+ * pack it removed only while the hub still holds its copy, and puts back any
+ * of its packs the hub lacks. newPerDay changes only when it changed here.
  */
 export async function pushDeck(
   request: HubRequest,
@@ -154,15 +162,12 @@ export async function pushDeck(
   machineId = loadLearnSettings().hub,
 ): Promise<"unchanged" | "pushed">
 {
-  const hashes: Record<string, string> = {};
+  const hashes = new Map<string, string>();
   for (const pack of deck.packs) {
-    hashes[pack.slug] = await textVersion(JSON.stringify(pack));
+    hashes.set(pack.slug, await textVersion(JSON.stringify(pack)));
   }
-  const last = lastPublished(machineId);
-  const changed = new Set(deck.packs.filter(pack => last.packs[pack.slug] !== hashes[pack.slug]).map(pack => pack.slug));
-  const removed = Object.keys(last.packs).filter(slug => !(slug in hashes));
-  const newPerDayChanged = last.newPerDay !== deck.newPerDay;
-  const result = await updateDoc<"unchanged" | "pushed">(request, HUB_DECK_DOC, body => {
+  const { changed, removed, newPerDayChanged } = await deckChanges(machineId, deck, hashes);
+  const result = await updateDoc<"unchanged" | "pushed">(request, HUB_DECK_DOC, async body => {
     if (body === null) {
       return { result: "pushed", body: JSON.stringify(deck) };
     }
@@ -178,8 +183,12 @@ export async function pushDeck(
       }
       combined.set(pack.slug, pack);
     }
-    for (const slug of removed) {
-      combined.delete(slug);
+    for (const [slug, hash] of removed) {
+      // Another laptop may have published its own copy since; that one stays.
+      const pack = combined.get(slug);
+      if (pack !== undefined && (hash === undefined || await textVersion(JSON.stringify(pack)) === hash)) {
+        combined.delete(slug);
+      }
     }
     for (const pack of deck.packs) {
       if (changed.has(pack.slug) || !combined.has(pack.slug)) {
@@ -193,7 +202,7 @@ export async function pushDeck(
     }
     return { result: "pushed", body: JSON.stringify({ ...deck, newPerDay, packs }) };
   });
-  published.write({ ...published.read(), [machineId]: { packs: hashes, newPerDay: deck.newPerDay } });
+  published.write({ ...published.read(), [machineId]: { packs: Object.fromEntries(hashes), newPerDay: deck.newPerDay } });
   return result;
 }
 

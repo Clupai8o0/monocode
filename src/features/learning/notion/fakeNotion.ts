@@ -70,6 +70,8 @@ export class FakeNotion
   readonly pages = new Map<string, Page>();
   readonly views: View[] = [];
   afterQuery?: () => void;
+  /** Runs once after the next page GET, i.e. between a read and the write planned from it. */
+  afterGet?: () => void;
   failViews = false;
   pageSize: number;
   private sequence = 0;
@@ -210,7 +212,11 @@ export class FakeNotion
       return ok(page);
     }
     if (route === `GET /v1/pages/${id}`) {
-      return this.pages.has(id) ? ok(this.pages.get(id)) : failure("No page", 404);
+      const response = this.pages.has(id) ? ok(this.pages.get(id)) : failure("No page", 404);
+      const afterGet = this.afterGet;
+      this.afterGet = undefined;
+      afterGet?.();
+      return response;
     }
     if (route === `PATCH /v1/pages/${id}`) {
       const page = this.pages.get(id);

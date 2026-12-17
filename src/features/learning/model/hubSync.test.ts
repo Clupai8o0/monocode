@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { textVersion } from "../../../platform/tauri/fs";
 import { remoteRequest } from "../../connections/model/connections";
 import demo from "./__fixtures__/demo-pack.json";
 import {
@@ -254,6 +255,35 @@ it("keeps another laptop's newer copy of a shared pack until this laptop's copy 
   expect(await pushDeck(hub.request, buildDeck(edited, 5, 4), "hub")).toBe("pushed");
   expect(readDeck().packs[0].title).toBe("Edited here");
   expect(hub.puts).toHaveLength(3);
+});
+
+it("removes a pack only while the hub still holds this laptop's copy", async () => {
+  const hub = fakeHub();
+  const readDeck = () => JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
+  const special = { ...packs[0], pack: { ...packs[0].pack, slug: "constructor" } };
+  expect(await pushDeck(hub.request, buildDeck([...packs, special], 5, 1), "hub")).toBe("pushed");
+  vi.stubGlobal("localStorage", sessionStorage);
+  const revised = [{ ...packs[0], pack: { ...packs[0].pack, title: "Revised" } }];
+  expect(await pushDeck(hub.request, buildDeck(revised, 5, 2), "hub")).toBe("pushed");
+  vi.unstubAllGlobals();
+  // This laptop drops both packs: its own constructor copy goes, the other laptop's revision stays.
+  expect(await pushDeck(hub.request, buildDeck([], 5, 3), "hub")).toBe("pushed");
+  expect(readDeck().packs.map(pack => [pack.slug, pack.title])).toEqual([["demo", "Revised"]]);
+});
+
+it("carries on from a deck published by an earlier build", async () => {
+  const hub = fakeHub();
+  const readDeck = () => JSON.parse(hub.docs.get(HUB_DECK_DOC)!.body!) as HubDeck;
+  const deck = buildDeck(packs, 5, 1);
+  const gone = { ...deck.packs[0], slug: "gone" };
+  const revised = { ...deck.packs[0], title: "Revised" };
+  hub.docs.set(HUB_DECK_DOC, { rev: 1, body: JSON.stringify({ ...deck, newPerDay: 9, packs: [revised, gone] }) });
+  const hash = await textVersion(JSON.stringify([deck.newPerDay, deck.packs]));
+  localStorage.setItem("monocode.learn.publishedDecks", JSON.stringify({ hub: { hash, slugs: ["demo", "gone"] } }));
+  expect(await pushDeck(hub.request, deck, "hub")).toBe("pushed");
+  expect(readDeck().packs.map(pack => pack.title)).toEqual(["Revised"]);
+  expect(readDeck().newPerDay).toBe(9);
+  expect(await pushDeck(hub.request, deck, "hub")).toBe("unchanged");
 });
 
 it("ignores object key order when comparing a deck from another client", async () => {
