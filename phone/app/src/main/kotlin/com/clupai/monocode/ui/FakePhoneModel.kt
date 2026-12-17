@@ -1,0 +1,668 @@
+package com.clupai.monocode.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.tooling.preview.Preview
+import com.clupai.monocode.core.Approval
+import com.clupai.monocode.core.Block
+import com.clupai.monocode.core.Decision
+import com.clupai.monocode.core.HostDescriptor
+import com.clupai.monocode.core.HostProject
+import com.clupai.monocode.core.HostSession
+import com.clupai.monocode.core.HostModel
+import com.clupai.monocode.core.Link
+import com.clupai.monocode.core.ModelCatalog
+import com.clupai.monocode.core.ModelProvider
+import com.clupai.monocode.core.ModelSetting
+import com.clupai.monocode.core.NewSessionPick
+import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.SettingChoice
+import com.clupai.monocode.core.Question
+import com.clupai.monocode.core.QuestionOption
+import com.clupai.monocode.core.QuestionPrompt
+import com.clupai.monocode.core.SessionMeta
+import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.ToolInfo
+import com.clupai.monocode.core.learn.Card
+import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.ReviewItem
+import com.clupai.monocode.core.learn.ReviewQueue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+class FakePhoneModel(
+    initialScreen: Screen = Screen.Projects,
+    initialLink: Link = Link.Online,
+) : PhoneModel
+{
+    private val now = System.currentTimeMillis()
+
+    private val sampleProjects = listOf(
+        HostProject(
+            id = "proj-monocode",
+            cwd = "/Users/clupa/Documents/projects/monocode",
+            name = "monocode",
+        ),
+        HostProject(
+            id = "proj-curio",
+            cwd = "/Users/clupa/Documents/projects/curio",
+            name = "curio",
+        ),
+    )
+
+    private val sampleSessions = listOf(
+        SessionSummary(
+            id = "sess-1",
+            projectId = "proj-monocode",
+            title = "Build native Android phone screens",
+            harness = "claude",
+            model = "opus-5.5",
+            status = "running",
+            revision = 18,
+            updatedAt = now - 25_000L,
+            pinned = true,
+            needsInput = true,
+            branch = "phone-ui",
+        ),
+        SessionSummary(
+            id = "sess-2",
+            projectId = "proj-monocode",
+            title = "Implement session delta sync loop",
+            harness = "codex",
+            model = "gpt-6.1-sol",
+            status = "running",
+            revision = 9,
+            updatedAt = now - 5 * 60_000L,
+            branch = "phone-core",
+        ),
+        SessionSummary(
+            id = "sess-3",
+            projectId = "proj-monocode",
+            title = "Audit RPC watch reconnect backoff",
+            harness = "agy",
+            model = "gemini-4-neon",
+            status = "interrupted",
+            revision = 14,
+            updatedAt = now - 3 * 3_600_000L,
+            branch = "main",
+        ),
+        SessionSummary(
+            id = "sess-4",
+            projectId = "proj-monocode",
+            title = "Tidy dark theme contrast tokens",
+            harness = "claude",
+            model = "sonnet-5.5",
+            status = "idle",
+            revision = 4,
+            updatedAt = now - 2 * 86_400_000L,
+            branch = "theme-polish",
+        ),
+    )
+
+    private val sampleSession = HostSession(
+        meta = SessionMeta(
+            id = "sess-1",
+            title = "Build native Android phone screens",
+            harness = "claude",
+            model = "opus-5.5",
+            busy = true,
+            pendingQuestion = QuestionPrompt(
+                requestId = 42,
+                title = "Quick check before finishing",
+                questions = listOf(
+                    Question(
+                        id = "q-target",
+                        header = "Target",
+                        prompt = "Which screens should open first after pairing?",
+                        multiSelect = false,
+                        allowCustom = true,
+                        options = listOf(
+                            QuestionOption(id = "projects", label = "Projects list"),
+                            QuestionOption(id = "last", label = "Last open chat"),
+                        ),
+                    ),
+                    Question(
+                        id = "q-extras",
+                        header = "Details",
+                        prompt = "Which metadata chips do you want on session rows?",
+                        multiSelect = true,
+                        allowCustom = false,
+                        options = listOf(
+                            QuestionOption(id = "harness", label = "Harness"),
+                            QuestionOption(id = "branch", label = "Git branch"),
+                            QuestionOption(id = "time", label = "Relative time"),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        blocks = listOf(
+            Block(
+                id = "b-internal",
+                role = "system",
+                text = "Hidden bootstrap prompt",
+                internal = true,
+            ),
+            Block(
+                id = "b-user-1",
+                role = "user",
+                text = "Set up the phone app screens using MonoTheme and check the build.",
+            ),
+            Block(
+                id = "b-reason-1",
+                role = "reasoning",
+                text = "Reviewing PhoneModel.kt and Theme.kt so every screen reads only StateFlows and uses Mono.* colours.",
+            ),
+            Block(
+                id = "b-tool-1",
+                role = "tool",
+                tool = ToolInfo(
+                    callId = "tc-1",
+                    title = "read phone/app/src/main/kotlin/com/clupai/monocode/ui/Theme.kt",
+                    status = "completed",
+                    detail = "object Mono {\n    val Background = Color(0xFF171717)\n    val Accent = Color(0xFF7DD3FC)\n}",
+                ),
+            ),
+            Block(
+                id = "b-tool-decided",
+                role = "tool",
+                tool = ToolInfo(
+                    callId = "tc-2",
+                    title = "./gradlew :app:testDebugUnitTest",
+                    status = "completed",
+                    detail = "> Task :app:testDebugUnitTest\nBUILD SUCCESSFUL in 4s",
+                ),
+                approval = Approval(requestId = 10, decided = "allow"),
+            ),
+            Block(
+                id = "b-assistant-1",
+                role = "assistant",
+                text = """
+                    ## Screens wired up
+
+                    I implemented the **Compose screens** with *dark surfaces*, inline `MonoTheme` tokens, and [protocol docs](https://monocode.dev/docs).
+
+                    - Pair screen validates the 43-char token
+                    - Projects and sessions keep 64dp+ touch targets
+                      - Pinned sessions stay marked clearly
+
+                    1. Parses markdown blocks cleanly
+                    2. Keeps transcripts pinned to the bottom
+
+                    > Separate sections with space and type rather than lines.
+
+                    ```kotlin
+                    fun greet(host: String): String
+                    {
+                        return "Connected to " + host
+                    }
+                    ```
+                """.trimIndent(),
+            ),
+            Block(
+                id = "b-tool-pending",
+                role = "tool",
+                tool = ToolInfo(
+                    callId = "tc-3",
+                    title = "adb install -r phone/app/build/outputs/apk/debug/app-debug.apk",
+                    status = "pending",
+                    detail = "Installs com.clupai.monocode debug APK onto Pixel 9 over USB.",
+                ),
+                approval = Approval(requestId = 11, decided = null),
+            ),
+            Block(
+                id = "b-plan-1",
+                role = "plan",
+                text = "Plan: run unit tests, assemble debug APK, then verify previews.",
+            ),
+            Block(
+                id = "b-sys-1",
+                role = "system",
+                text = "Reconnected to vivobook",
+            ),
+            Block(
+                id = "b-sys-err",
+                role = "system",
+                text = "Host watch timed out once before recovering.",
+                notice = "error",
+            ),
+            Block(
+                id = "b-user-draft",
+                role = "user",
+                text = "Also check how long tool output wraps on narrow phones.",
+                draft = true,
+            ),
+            Block(
+                id = "b-assistant-stream",
+                role = "assistant",
+                text = "Checking narrow layout behavior for horizontal code blocks",
+                streaming = true,
+            ),
+        ),
+        projectId = "proj-monocode",
+        revision = 18,
+        runId = "run-9",
+        status = "running",
+        updatedAt = now - 10_000L,
+    )
+
+    private val _screen = MutableStateFlow(initialScreen)
+    private val _pairing = MutableStateFlow<Pairing?>(
+        Pairing(
+            baseUrl = "https://vivobook.tailnet.ts.net",
+            token = "a".repeat(43),
+            name = "Phone",
+        ),
+    )
+    private val _host = MutableStateFlow<HostDescriptor?>(
+        HostDescriptor(
+            protocolVersion = 1,
+            environmentId = "env-vivo",
+            name = "vivobook",
+        ),
+    )
+    private val _link = MutableStateFlow(initialLink)
+    private val _projects = MutableStateFlow<List<HostProject>?>(sampleProjects)
+    private val _sessions = MutableStateFlow<List<SessionSummary>?>(sampleSessions)
+    private val _session = MutableStateFlow<HostSession?>(sampleSession)
+    private val _notice = MutableStateFlow<String?>(null)
+    private val _pairingBusy = MutableStateFlow(false)
+    private val _newSession = MutableStateFlow<NewSessionState?>(null)
+
+    private val effortOptions = listOf(
+        SettingChoice("low", "Low"),
+        SettingChoice("medium", "Medium"),
+        SettingChoice("high", "High"),
+        SettingChoice("xhigh", "Extra high"),
+        SettingChoice("max", "Max"),
+    )
+
+    private val reasoningEffortOptions = listOf(
+        SettingChoice("low", "Low"),
+        SettingChoice("medium", "Medium"),
+        SettingChoice("high", "High"),
+    )
+
+    private val sampleCatalog = ModelCatalog(
+        models = mapOf(
+            "claude" to listOf(
+                HostModel(
+                    id = "claude:opus-5.5",
+                    harness = "claude",
+                    name = "Opus 5.5",
+                    settings = listOf(
+                        ModelSetting(
+                            id = "effort",
+                            label = "Effort",
+                            kind = "select",
+                            value = "high",
+                            options = effortOptions,
+                        ),
+                    ),
+                ),
+                HostModel(
+                    id = "claude:sonnet-5.5",
+                    harness = "claude",
+                    name = "Sonnet 5.5",
+                    settings = listOf(
+                        ModelSetting(
+                            id = "effort",
+                            label = "Effort",
+                            kind = "select",
+                            value = "high",
+                            options = effortOptions,
+                        ),
+                    ),
+                ),
+            ),
+            "codex" to listOf(
+                HostModel(
+                    id = "codex:gpt-6.1-sol",
+                    harness = "codex",
+                    name = "GPT 6.1 Sol",
+                    settings = listOf(
+                        ModelSetting(
+                            id = "reasoningEffort",
+                            label = "Reasoning",
+                            kind = "select",
+                            value = "medium",
+                            options = reasoningEffortOptions,
+                        ),
+                    ),
+                ),
+            ),
+            "opencode" to listOf(
+                HostModel(
+                    id = "opencode:glm-5",
+                    harness = "opencode",
+                    name = "GLM 5",
+                    provider = ModelProvider(id = "zai", name = "Z.ai"),
+                ),
+                HostModel(
+                    id = "opencode:minimax-2.5",
+                    harness = "opencode",
+                    name = "MiniMax 2.5",
+                    provider = ModelProvider(id = "minimax", name = "MiniMax"),
+                ),
+            ),
+        ),
+    )
+
+    override val screen: StateFlow<Screen> = _screen.asStateFlow()
+    override val pairing: StateFlow<Pairing?> = _pairing.asStateFlow()
+    override val host: StateFlow<HostDescriptor?> = _host.asStateFlow()
+    override val link: StateFlow<Link> = _link.asStateFlow()
+    override val projects: StateFlow<List<HostProject>?> = _projects.asStateFlow()
+    override val sessions: StateFlow<List<SessionSummary>?> = _sessions.asStateFlow()
+    override val session: StateFlow<HostSession?> = _session.asStateFlow()
+    override val notice: StateFlow<String?> = _notice.asStateFlow()
+    override val pairingBusy: StateFlow<Boolean> = _pairingBusy.asStateFlow()
+
+    override val discardRecall = MutableStateFlow<((Boolean) -> Unit)?>(null)
+    override val recall = MutableStateFlow(RecallState(
+        queue = ReviewQueue(listOf(
+            ReviewItem(
+                "arrays",
+                Card("window", "pattern", "Find the largest sum of three adjacent numbers.",
+                    "Sliding window", "[2, 3, 5, 1]  →  10", "Add the next number and subtract the one leaving the window."),
+                "Working with arrays", true,
+            ),
+            ReviewItem(
+                "arrays",
+                Card("sum", "watch", "How does the running sum change?", "Read 3\nAdd 5 to reach 8", "[3, 5]"),
+                "Running totals", false, "Sum a list",
+            ),
+        )),
+        offline = initialLink is Link.Offline,
+    ))
+
+    override fun openRecall()
+    {
+        _screen.value = Screen.Recall
+    }
+
+    override fun answerRecall(item: ReviewItem, result: CardResult)
+    {
+        val state = recall.value
+        val queue = state.queue ?: return
+        if (queue.items.firstOrNull() == item) {
+            val due = now + if (result == CardResult.Had) 3 * 86_400_000L else 86_400_000L
+            recall.value = state.copy(
+                queue = ReviewQueue(queue.items.drop(1), minOf(queue.nextDue ?: due, due)),
+                pending = if (state.offline) state.pending + 1 else 0,
+            )
+        }
+    }
+
+    override fun pair(baseUrl: String, token: String, name: String)
+    {
+        _pairing.value = Pairing(baseUrl = baseUrl, token = token, name = name)
+        _screen.value = Screen.Projects
+    }
+
+    override fun unpair()
+    {
+        _pairing.value = null
+        _screen.value = Screen.Pair
+    }
+
+    override fun openProject(project: HostProject)
+    {
+        _screen.value = Screen.Sessions(project)
+    }
+
+    override fun openSession(summary: SessionSummary)
+    {
+        _screen.value = Screen.Chat(
+            projectId = summary.projectId,
+            sessionId = summary.id,
+            title = summary.title,
+        )
+    }
+
+    override fun back(): Boolean
+    {
+        return when (val current = _screen.value) {
+            is Screen.Chat -> {
+                val proj = sampleProjects.firstOrNull { it.id == current.projectId } ?: sampleProjects.first()
+                _screen.value = Screen.Sessions(proj)
+                true
+            }
+
+            is Screen.Sessions, Screen.Recall -> {
+                _screen.value = Screen.Projects
+                true
+            }
+
+            Screen.Projects, Screen.Pair -> false
+        }
+    }
+
+    override fun refresh()
+    {
+        if (_screen.value == Screen.Recall) {
+            recall.value = recall.value.copy(offline = false, pending = 0)
+            return
+        }
+        _notice.value = "Refreshed"
+    }
+
+    override val newSession: StateFlow<NewSessionState?> = _newSession.asStateFlow()
+
+    override fun openNewSession()
+    {
+        if (_screen.value !is Screen.Sessions) {
+            return
+        }
+        val firstClaudeId = sampleCatalog.models["claude"]!!.first().id
+        _newSession.value = NewSessionState(
+            catalog = sampleCatalog,
+            harnesses = listOf("claude", "codex", "opencode"),
+            pick = NewSessionPick(
+                harness = "claude",
+                model = firstClaudeId,
+                modelSettings = mapOf("effort" to "high"),
+            ),
+            loading = false,
+        )
+    }
+
+    override fun pickNewSession(pick: NewSessionPick)
+    {
+        _newSession.value = _newSession.value?.copy(pick = pick)
+    }
+
+    override fun closeNewSession()
+    {
+        _newSession.value = null
+    }
+
+    override fun startNewSession(firstMessage: String)
+    {
+        val sessionsScreen = _screen.value as? Screen.Sessions ?: return
+        val state = _newSession.value ?: return
+        val pick = state.pick ?: return
+        if (state.starting) {
+            return
+        }
+        _newSession.value = state.copy(starting = true, error = null)
+        val newId = "sess-${System.currentTimeMillis()}"
+        val title = firstMessage.lineSequence().firstOrNull()?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
+            ?: "New session"
+        val summary = SessionSummary(
+            id = newId,
+            projectId = sessionsScreen.project.id,
+            title = title,
+            harness = pick.harness,
+            model = pick.model,
+            status = "idle",
+            revision = 0,
+            updatedAt = System.currentTimeMillis(),
+        )
+        val currentList = _sessions.value.orEmpty()
+        _sessions.value = listOf(summary) + currentList
+        _newSession.value = null
+        _screen.value = Screen.Chat(
+            projectId = summary.projectId,
+            sessionId = summary.id,
+            title = summary.title,
+        )
+        _session.value = HostSession(
+            meta = SessionMeta(
+                id = newId,
+                title = title,
+                harness = pick.harness,
+                model = pick.model,
+            ),
+            blocks = if (firstMessage.isNotBlank()) {
+                listOf(
+                    Block(
+                        id = "b-user-1",
+                        role = "user",
+                        text = firstMessage,
+                    ),
+                )
+            } else {
+                emptyList()
+            },
+            projectId = sessionsScreen.project.id,
+            revision = 0,
+            runId = null,
+            status = "idle",
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
+
+    override fun takeUnsent(sessionId: String): String? = null
+
+    override fun draft(sessionId: String): String = ""
+
+    override fun saveDraft(sessionId: String, text: String) = Unit
+
+    override fun send(text: String)
+    {
+        val current = _session.value ?: return
+        val nextBlock = Block(
+            id = "b-user-${current.blocks.size + 1}",
+            role = "user",
+            text = text,
+        )
+        _session.value = current.copy(blocks = current.blocks + nextBlock)
+    }
+
+    override fun stop(runId: String)
+    {
+        val current = _session.value ?: return
+        _session.value = current.copy(
+            status = "interrupted",
+            meta = current.meta.copy(busy = false),
+        )
+    }
+
+    override fun approve(runId: String, requestId: Int, decision: Decision)
+    {
+        val current = _session.value ?: return
+        val decided = if (decision == Decision.Allow) "allow" else "deny"
+        val updated = current.blocks.map { block ->
+            if (block.approval?.requestId == requestId) {
+                block.copy(approval = block.approval!!.copy(decided = decided))
+            } else {
+                block
+            }
+        }
+        _session.value = current.copy(blocks = updated)
+    }
+
+    override fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
+    {
+        val current = _session.value ?: return
+        if (current.meta.pendingQuestion?.requestId == requestId) {
+            _session.value = current.copy(meta = current.meta.copy(pendingQuestion = null))
+            _notice.value = "Answer sent"
+        }
+    }
+
+    override fun skipQuestion(runId: String, requestId: Int)
+    {
+        val current = _session.value ?: return
+        if (current.meta.pendingQuestion?.requestId == requestId) {
+            _session.value = current.copy(meta = current.meta.copy(pendingQuestion = null))
+        }
+    }
+
+    override fun dismissNotice()
+    {
+        _notice.value = null
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun PairScreenPreview()
+{
+    MonoTheme {
+        PairScreen(model = FakePhoneModel(initialScreen = Screen.Pair))
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun RecallScreenPreview()
+{
+    MonoTheme {
+        RecallScreen(model = FakePhoneModel(initialScreen = Screen.Recall))
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun ProjectsScreenPreview()
+{
+    MonoTheme {
+        ProjectsScreen(model = FakePhoneModel(initialScreen = Screen.Projects))
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun SessionsScreenPreview()
+{
+    val model = FakePhoneModel()
+    val project = model.projects.value!!.first()
+    MonoTheme {
+        SessionsScreen(model = model, project = project)
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun NewSessionSheetPreview()
+{
+    val model = FakePhoneModel()
+    val project = model.projects.value!!.first()
+    model.openProject(project)
+    model.openNewSession()
+    val state = model.newSession.value!!
+    MonoTheme {
+        NewSessionSheet(model = model, state = state)
+    }
+}
+
+@Preview(showBackground = true, backgroundColor = 0xFF171717)
+@Composable
+private fun ChatScreenPreview()
+{
+    val screen = Screen.Chat(
+        projectId = "proj-monocode",
+        sessionId = "sess-1",
+        title = "Build native Android phone screens",
+    )
+    MonoTheme {
+        ChatScreen(
+            model = FakePhoneModel(initialScreen = screen),
+            screen = screen,
+        )
+    }
+}

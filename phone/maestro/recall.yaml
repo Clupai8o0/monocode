@@ -1,0 +1,27 @@
+# The debug demo has a fresh pair of cards on every launch, with no real pairing or host writes.
+appId: com.clupai.monocode
+---
+- launchApp:
+    arguments:
+      demo: true
+- tapOn:
+    id: "recall"
+- assertVisible: "Which pattern\\?"
+- tapOn:
+    id: "recall-show"
+- assertVisible: "Sliding window"
+- tapOn:
+    id: "recall-had"
+- assertVisible: "Watch it"
+- assertNotVisible:
+    id: "recall-had"
+- tapOn:
+    id: "recall-show"
+- assertVisible: "Read 3"
+- assertNotVisible:
+    id: "recall-had"
+- tapOn:
+    id: "recall-next"
+- tapOn:
+    id: "recall-missed"
+- assertVisible: "All done for today"
