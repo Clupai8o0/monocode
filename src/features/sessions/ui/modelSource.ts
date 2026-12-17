@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { takeStaleCatalogs } from "../model/catalogAutoRefresh";
 import {
   findModel,
   modelsFor,
@@ -13,6 +14,12 @@ import {
 } from "../../../integrations/harness/core/availability";
 import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
 
+export {
+  PICKER_CATALOG_TTL_MS,
+  resetPickerCatalogRefreshes,
+  takeStaleCatalogs,
+} from "../model/catalogAutoRefresh";
+
 /** Where the model picker gets its models and provider availability. The
  * default is this computer's catalog; a remote session supplies its host's. */
 export type ModelSource = {
@@ -26,38 +33,6 @@ export type ModelSource = {
   /** Refresh availability and catalogs, when the source supports it. */
   refresh(harnesses: HarnessId[]): void;
 };
-
-/** How long a picker-opened catalog stays fresh before the next open re-reads
- * it. Without this a live catalog loaded at launch is kept until restart, so
- * a model the account gains later (e.g. a new Codex release) never shows. */
-export const PICKER_CATALOG_TTL_MS = 5 * 60_000;
-
-const lastPickerRefresh = new Map<HarnessId, number>();
-
-/** Splits harnesses into those whose picker catalog is due a forced re-read
- * and those a routine refresh covers; marks the due ones as refreshed now. */
-export function takeStaleCatalogs(
-  harnesses: HarnessId[],
-  now: number = Date.now(),
-): { stale: HarnessId[]; fresh: HarnessId[] } {
-  const stale: HarnessId[] = [];
-  const fresh: HarnessId[] = [];
-  for (const harness of new Set(harnesses)) {
-    const last = lastPickerRefresh.get(harness);
-    if (last === undefined || now - last >= PICKER_CATALOG_TTL_MS) {
-      lastPickerRefresh.set(harness, now);
-      stale.push(harness);
-    } else {
-      fresh.push(harness);
-    }
-  }
-  return { stale, fresh };
-}
-
-/** Test seam. */
-export function resetPickerCatalogRefreshes() {
-  lastPickerRefresh.clear();
-}
 
 export const LOCAL_MODEL_SOURCE: ModelSource = {
   modelsFor,

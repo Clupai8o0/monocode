@@ -92,6 +92,7 @@ import {
   workspaceIdentity,
   type ControlOutcome,
 } from "../features/orchestration/model/orchestration";
+import { startCatalogAutoRefresh } from "../features/sessions/model/catalogAutoRefresh";
 import { modelsFor } from "../features/sessions/model/models";
 import {
   addTurnToTotals,
@@ -1280,6 +1281,10 @@ function openSessionIds(tabs: WorkspaceTab[]): Set<string> {
   return ids;
 }
 
+function openSessionHarnesses(sessions: readonly Session[]): HarnessId[] {
+  return [...new Set(sessions.map((session) => session.harness))];
+}
+
 function filesInWorkspaceTabs(tabs: readonly WorkspaceTab[]): FilePaneTab[] {
   return tabs.flatMap((tab) => [
     ...tab.editorPanes.flatMap((pane) => pane.files),
@@ -2335,9 +2340,7 @@ function Workspace({
     void probeHarnessAvailability();
     // Only the harnesses already in this window. Probing every installed CLI
     // at boot left unused agents (especially Pi) running in the background.
-    const harnesses = [
-      ...new Set(sessionsRef.current.map((session) => session.harness)),
-    ];
+    const harnesses = openSessionHarnesses(sessionsRef.current);
     void refreshHarnessCatalogs(harnesses).then(() => {
       setSessions((prev) =>
         prev.map((session) => {
@@ -2364,6 +2367,12 @@ function Workspace({
           return { ...session, model: resolved.id, modelSettings };
         }),
       );
+    });
+  }, []);
+
+  useEffect(() => {
+    return startCatalogAutoRefresh({
+      harnesses: () => openSessionHarnesses(sessionsRef.current),
     });
   }, []);
 
