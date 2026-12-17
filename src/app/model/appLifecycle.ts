@@ -22,7 +22,7 @@ import {
   type DockSide,
   type ProjectTerminalDock,
 } from "../../features/projects/model/projectTerminal";
-import { sessionWorkCwd, type Session } from "../../features/sessions/model/session";
+import { canReplaceSessionTitle, sessionWorkCwd, type Session } from "../../features/sessions/model/session";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import {
   getSession,
@@ -302,6 +302,23 @@ async function loadResumedWorkspaceOnce(): Promise<ResumedWorkspace | null> {
   let workspace = snapshot
     ? hydrateWorkspaceSnapshot(snapshot, loaded, interrupted)
     : null;
+  // The move-in dialog can autosave the first launch's empty home tab.
+  // Let the imported recents supply both the initial tab and its history.
+  if (
+    workspace?.projectCwd === "~" && lastProjectPath() &&
+    !refs.length && !loaded.size && !workspace.projectTerminals?.length &&
+    workspace.tabs.length === 1 && workspace.sessions.length === 1
+  ) {
+    const [tab] = workspace.tabs;
+    const [session] = workspace.sessions;
+    if (
+      tab.layout.type === "leaf" && tab.layout.id === session.id &&
+      !tab.editorPanes.length && !tab.terminalPanes.length &&
+      !session.providerSessionId && !session.providerAccountId &&
+      !session.worktreeCwd && !session.worktreeRemoved && !session.branch &&
+      canReplaceSessionTitle(session.title, session.harness, "")
+    ) workspace = null;
+  }
   if (!workspace && refs.length > 0) {
     const sessions: Session[] = [];
     for (const ref of refs) {

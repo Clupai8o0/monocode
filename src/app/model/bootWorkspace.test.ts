@@ -6,6 +6,7 @@ import { collectWorkspaceSnapshot } from "../../features/workspace/model/workspa
 const store = vi.hoisted(() => ({
   loadWorkspaceSnapshot: vi.fn(),
   listInFlightSessions: vi.fn(),
+  listSessionsByProject: vi.fn(),
   getSession: vi.fn(),
   upsertSession: vi.fn(),
 }));
@@ -17,12 +18,48 @@ vi.mock("../../features/sessions/data/sessionStore", async (original) => ({
 }));
 vi.mock("../../integrations/harness/core/registry", () => ({}));
 vi.mock("../../integrations/harness/core/child", () => ({}));
+vi.mock("./windowTransferBootstrap", () => ({
+  loadWindowTransfer: vi.fn().mockResolvedValue(null),
+}));
 
 beforeEach(() => {
   vi.resetModules();
   vi.clearAllMocks();
   store.listInFlightSessions.mockResolvedValue([]);
+  store.listSessionsByProject.mockResolvedValue([]);
   store.upsertSession.mockResolvedValue(null);
+});
+
+it.each(["blank", "chat", "account"])("skips only a blank home snapshot after import (%s)", async (kind) => {
+  const recents = await import("../../features/projects/model/recents");
+  const last = vi.spyOn(recents, "lastProjectPath").mockReturnValue("/repo");
+  const session = newSession("codex", "~");
+  if (kind === "account") session.providerAccountId = "chosen";
+  const tab = newTab(session.id);
+  store.loadWorkspaceSnapshot.mockResolvedValue(
+    collectWorkspaceSnapshot([tab], [session], tab.id, "~", new Map()),
+  );
+  store.getSession.mockResolvedValue(kind === "chat" ? {
+    ...session,
+    blocks: [{ id: "message", role: "user", text: "Keep me" }],
+  } : null);
+  try {
+    const { loadBootWorkspace } = await import("./appLifecycle");
+    const boot = await loadBootWorkspace();
+    if (kind === "account") {
+      expect(boot.resumed?.sessions[0].providerAccountId).toBe("chosen");
+      return;
+    }
+    if (kind === "chat") {
+      expect(boot.resumed?.sessions[0].blocks[0].text).toBe("Keep me");
+      return;
+    }
+    expect(boot.resumed).toBeNull();
+    expect(boot.historyCwd).toBe("/repo");
+    expect(store.listSessionsByProject).toHaveBeenCalledExactlyOnceWith("/repo");
+  } finally {
+    last.mockRestore();
+  }
 });
 
 function savedWorkspace() {
