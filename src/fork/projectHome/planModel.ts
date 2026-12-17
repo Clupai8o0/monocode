@@ -199,9 +199,11 @@ const CHECK_SEPARATOR = /;\s+|,\s+(?:and\s+)?(?=\D)/g;
 // mark or an "and", so "✓ works, by button in 44 ms" stays one check while
 // "✓ A works, and B works" is two; a mark after a space ("within 2 s ✓ next")
 // always starts one.
+// An unticked box, "[ ]", is a mark too and starts an unmet check.
 const MARKED_SEPARATOR =
-  /;\s+(?:and\s+)?|,\s+and\s+|,\s*(?:and\s+)?(?=✓|✔|✅|\[x\])|\s+(?=✓|✔|✅|\[x\])/gi;
-const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[x\])/gi;
+  /;\s+(?:and\s+)?|,\s+and\s+|,\s*(?:and\s+)?(?=✓|✔|✅|\[[x ]\])|\s+(?:and\s+)?(?=✓|✔|✅|\[[x ]\])/gi;
+const MARK = /(?:^|[\s;,])(?:✓|✔|✅|\[[x ]\])/gi;
+const UNMET = /^\[ \]\s*/;
 const CLOSER: Record<string, string> = { "(": ")", "[": "]" };
 
 /** Spans between matched (...) or [...] pairs; a stray bracket protects nothing. */
@@ -258,7 +260,7 @@ export function splitChecks(text: string): PlanCheck[] {
     .filter(Boolean)
     .map((part) => {
       const met = MET.test(part);
-      const text = part.replace(MET, "").replace(/[.;,]$/, "");
+      const text = part.replace(MET, "").replace(UNMET, "").replace(/[.;,]$/, "");
       return { text: text.charAt(0).toUpperCase() + text.slice(1), met };
     });
 }

@@ -483,3 +483,19 @@ describe("done-when marks", () => {
     expect(checks.every((c) => c.met)).toBe(true);
   });
 });
+
+describe("done-when boxes", () => {
+  it("an unticked box starts an unmet check", () => {
+    expect(splitChecks("[x] Build passes, [ ] Tests pass")).toEqual([
+      { text: "Build passes", met: true },
+      { text: "Tests pass", met: false },
+    ]);
+  });
+
+  it("drops the 'and' before a mark after a space", () => {
+    expect(splitChecks("✓ Build passes and ✓ Tests pass").map((c) => c.text)).toEqual([
+      "Build passes",
+      "Tests pass",
+    ]);
+  });
+});
