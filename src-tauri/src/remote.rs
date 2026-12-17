@@ -623,6 +623,11 @@ fn predates_own_identity(target: &SshTarget) -> bool {
     !target.uses_next_engine()
 }
 
+const OP_TOKEN_EXISTS: &str =
+    "This machine already has a 1Password token. Choose Replace to swap it.";
+const OP_SSH_FAILED: &str =
+    "Could not install 1Password access over SSH. Check the connection and try again.";
+
 fn op_grant_target(ssh: Option<&SshTarget>, days: u8) -> Result<&SshTarget, String> {
     if !matches!(days, 1 | 7 | 30) {
         return Err("Choose 1, 7 or 30 days for 1Password access.".into());
@@ -693,13 +698,8 @@ fn install_op_token(mut op: Command, mut ssh: Command) -> Result<(), String> {
     let (mut child, written) = transfer?;
     match child.wait().ok().and_then(|status| status.code()) {
         Some(0) if written.is_ok() => Ok(()),
-        Some(17) => {
-            Err("This machine already has a 1Password token. Choose Replace to swap it.".into())
-        }
-        _ => Err(
-            "Could not install 1Password access over SSH. Check the connection and try again."
-                .into(),
-        ),
+        Some(17) => Err(OP_TOKEN_EXISTS.into()),
+        _ => Err(OP_SSH_FAILED.into()),
     }
 }
 
@@ -733,7 +733,28 @@ pub fn remote_op_grant(
         "Agents:read_items",
         "--raw",
     ]);
-    install_op_token(op, remote_ssh::op_install(target, replace))?;
+    // Ask first, so a machine that already has a token does not get an
+    // account created for nothing. The 1Password CLI cannot delete one.
+    if !replace {
+        let code = remote_ssh::op_precheck(target)
+            .status()
+            .ok()
+            .and_then(|status| status.code());
+        match code {
+            Some(0) => {}
+            Some(17) => return Err(OP_TOKEN_EXISTS.into()),
+            _ => return Err(OP_SSH_FAILED.into()),
+        }
+    }
+    install_op_token(op, remote_ssh::op_install(target, replace)).map_err(|error| {
+        if error.starts_with("1Password") {
+            error
+        } else {
+            format!(
+                "{error} The 1Password service account {name} was created but not installed; it expires on its own in {days} days, or delete it in 1Password."
+            )
+        }
+    })?;
     Ok(json!({ "name": name, "expiresInDays": days }))
 }
 

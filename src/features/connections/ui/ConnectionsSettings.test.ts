@@ -116,7 +116,7 @@ function describeMachines(
   });
 }
 
-function mockSecrets(tokenPresent = false) {
+function mockSecrets(tokenPresent = false, apiKeyResult = "ok") {
   const fallback = vi.mocked(invoke).getMockImplementation()!;
   const refs = new Map([["API_KEY", "op://Agents/app/key"]]);
   vi.mocked(invoke).mockImplementation(async (command, args) => {
@@ -142,7 +142,7 @@ function mockSecrets(tokenPresent = false) {
       case "secrets.check":
         return {
           tokenPresent,
-          results: { API_KEY: "ok", SERVICE_KEY: "not found" },
+          results: { API_KEY: apiKeyResult, SERVICE_KEY: "not found" },
         };
       case "secrets.set":
         refs.set(params.name, params.ref);
@@ -180,6 +180,17 @@ it("hides Secrets without the capability or a Next SSH connection", async () => 
   await render();
   expect(button("Secrets")).toBeUndefined();
   expect(requested("secrets.check")).toBe(false);
+});
+
+it("says when the machine's 1Password token is refused", async () => {
+  machines = [machine];
+  mockSecrets(true, "1Password refused the token");
+  await render();
+  await act(async () => button("Secrets").click());
+  expect(container.textContent).toContain(
+    "1Password: token refused or expired · replace access",
+  );
+  expect(button("Replace 1Password access")).toBeTruthy();
 });
 
 const nameInput = 'input[placeholder="API_KEY"]';

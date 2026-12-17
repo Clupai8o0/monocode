@@ -100,9 +100,10 @@ function MachineSecrets({
   const [ref, setRef] = useState("");
   const [error, setError] = useState("");
   const disabled = busy || !!pending;
-  const conflict =
-    error ===
-    "This machine already has a 1Password token. Choose Replace to swap it.";
+  // The message may carry a note about an account created before the conflict.
+  const conflict = error.startsWith(
+    "This machine already has a 1Password token. Choose Replace to swap it.",
+  );
 
   // Fetch only on open and after changes. The ten-second machine poll never reads secrets.
   const refresh = async (change?: () => Promise<void>, message = "Saving…") => {
@@ -145,9 +146,15 @@ function MachineSecrets({
             <span className="mr-auto text-content/70" role="status">
               {pending ||
                 (check
-                  ? check.tokenPresent
-                    ? "1Password: connected"
-                    : "1Password: not set up"
+                  ? !check.tokenPresent
+                    ? "1Password: not set up"
+                    : Object.values(check.results).includes(
+                          "1Password refused the token",
+                        )
+                      ? "1Password: token refused or expired · replace access"
+                      : Object.keys(check.results).length
+                        ? "1Password: connected"
+                        : "1Password: token present"
                   : "1Password: check failed")}
             </span>
             <select

@@ -239,10 +239,28 @@ fn command(target: &SshTarget, interactive: bool) -> Command {
     command
 }
 
+// A private temporary file per run; without "replace" a hard link installs
+// it only if no token exists yet, so two desktops cannot both win. "check"
+// only reports whether a token is already there (exit 17).
+const OP_INSTALL_SCRIPT: &str = r#"umask 077; d="$HOME/.config/op"; f="$d/agents.token"; mkdir -p "$d" && chmod 700 "$d" || exit 1; if [ "$1" = check ]; then [ ! -e "$f" ] || exit 17; exit 0; fi; t=$(mktemp "$d/agents.token.XXXXXX") || exit 1; if ! cat > "$t"; then rm -f "$t"; exit 1; fi; if [ "$1" = replace ]; then mv -f "$t" "$f" || { rm -f "$t"; exit 1; }; else ln "$t" "$f" 2>/dev/null; r=$?; rm -f "$t"; [ "$r" = 0 ] || exit 17; fi"#;
+
+fn op_command(mode: &str) -> String {
+    format!("sh -c {} sh {mode}", shell_quote(OP_INSTALL_SCRIPT))
+}
+
 fn op_install_command(replace: bool) -> String {
-    let script = r#"umask 077; mkdir -p "$HOME/.config/op" && chmod 700 "$HOME/.config/op" && { [ "$1" = replace ] || [ ! -e "$HOME/.config/op/agents.token" ] || exit 17; } && cat > "$HOME/.config/op/agents.token.new" && mv -f "$HOME/.config/op/agents.token.new" "$HOME/.config/op/agents.token""#;
-    let mode = if replace { "replace" } else { "keep" };
-    format!("sh -c {} sh {mode}", shell_quote(script))
+    op_command(if replace { "replace" } else { "keep" })
+}
+
+/// Exits 17 when the machine already has a token. Run before creating an account.
+pub fn op_precheck(target: &SshTarget) -> Command {
+    let mut ssh = command(target, false);
+    ssh.args(["--", &target.target])
+        .arg(op_command("check"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    ssh
 }
 
 pub fn op_install(target: &SshTarget, replace: bool) -> Command {
@@ -794,9 +812,9 @@ mod tests {
         let keep = op_install_command(false);
         assert!(keep.starts_with("sh -c 'umask 077; "));
         assert!(keep.contains(
-            r#"[ "$1" = replace ] || [ ! -e "$HOME/.config/op/agents.token" ] || exit 17"#
+            r#"ln "$t" "$f""#
         ));
-        assert!(keep.ends_with(r#""$HOME/.config/op/agents.token"' sh keep"#));
+        assert!(keep.ends_with("' sh keep"));
         assert_eq!(
             op_install_command(true),
             keep.replace("sh keep", "sh replace")
@@ -829,7 +847,18 @@ mod tests {
         assert_eq!(std::fs::read(&file).unwrap(), b"first");
         assert_eq!(run(true, b"second"), Some(0));
         assert_eq!(std::fs::read(&file).unwrap(), b"second");
-        assert!(!dir.join("agents.token.new").exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary files left");
+        let check = |home: &std::path::Path| {
+            Command::new("sh")
+                .env("HOME", home)
+                .arg("-c")
+                .arg(op_command("check"))
+                .status()
+                .unwrap()
+                .code()
+        };
+        assert_eq!(check(home.path()), Some(17));
+        assert_eq!(check(tempfile::tempdir().unwrap().path()), Some(0));
     }
 
     #[test]
