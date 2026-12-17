@@ -72,11 +72,14 @@ const real = (path: string) => {
     return undefined;
   }
 };
-// Resolved before any lock wait: a rollback deletes the failed build's folder.
+// Resolved from the path alone, before any lock wait: a rollback deletes the
+// failed build's folder. Node already resolved links in the entry path.
 const installedBuild = (() => {
-  const runtimes = real(join(directory, "runtime"));
-  const own = real(dirname(build.entry));
-  return runtimes && own && dirname(own) === runtimes ? own : undefined;
+  const own = dirname(build.entry);
+  const runtimes = join(directory, "runtime");
+  return dirname(own) === runtimes || dirname(own) === real(runtimes)
+    ? own
+    : undefined;
 })();
 const assertActiveBuild = () => {
   if (!installedBuild) return;
@@ -244,6 +247,8 @@ Connect another computer using an SSH forward to the loopback port.`);
   // A serving engine owns the data folder before it opens (and may migrate) the
   // database. A failed update's rollback (remote_bootstrap.sh) puts the old
   // database back only while it can take this same lock.
+  if (!["serve", "pair", "devices", "revoke"].includes(command))
+    throw new Error("Unknown command; run with --help");
   const ownsDirectory =
     command === "serve" ? await acquireHostOwner(directory) : undefined;
   // Command-line changes to the database wait out a failed update's restore.
@@ -290,10 +295,6 @@ Connect another computer using an SSH forward to the loopback port.`);
       maintenance();
     }
     return;
-  }
-  if (command !== "serve") {
-    store.close();
-    throw new Error("Unknown command; run with --help");
   }
   const openRouterKey = openRouterStdin ? readFileSync(0, "utf8") : process.env.OPENROUTER_API_KEY;
   delete process.env.OPENROUTER_API_KEY;
