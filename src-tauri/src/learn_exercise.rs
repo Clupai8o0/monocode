@@ -4,12 +4,20 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
 #[derive(Default)]
 pub struct LearnRuns(VerifyRuns);
+
+// One preparation at a time, so a retry never races a cancelled run's first copy.
+static PREPARING: Mutex<()> = Mutex::new(());
+
+fn preparing() -> std::sync::MutexGuard<'static, ()> {
+    PREPARING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 #[derive(serde::Serialize)]
 pub struct Opened {
@@ -283,7 +291,17 @@ fn prepare(
         .and_then(|()| fs::rename(&temp, &scratch));
     if let Err(error) = result {
         let _ = fs::remove_dir_all(temp);
-        return Err(error);
+        // Another app window may have published the same starter first.
+        return match real_dir(&scratch) {
+            Ok(()) => Ok((
+                source,
+                Opened {
+                    scratch,
+                    created: false,
+                },
+            )),
+            Err(_) => Err(error),
+        };
     }
     Ok((
         source,
@@ -305,6 +323,7 @@ pub async fn learn_exercise_open(
 ) -> Result<Opened, String> {
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
+        let _preparing = preparing();
         let (_, opened) =
             prepare(&data, &pack_dir, &pack, &step, &dir).map_err(|e| e.to_string())?;
         if let Some(name) = file {
@@ -334,13 +353,17 @@ pub async fn learn_exercise_run(
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let lease = state.inner().0.start(run_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let (source, opened) =
-            prepare(&data, &pack_dir, &pack, &step, &dir).map_err(|e| e.to_string())?;
-        for name in tests {
-            refresh_test(&source, &opened.scratch, &name).map_err(|e| e.to_string())?;
-        }
+        let scratch = {
+            let _preparing = preparing();
+            let (source, opened) =
+                prepare(&data, &pack_dir, &pack, &step, &dir).map_err(|e| e.to_string())?;
+            for name in tests {
+                refresh_test(&source, &opened.scratch, &name).map_err(|e| e.to_string())?;
+            }
+            opened.scratch
+        };
         run_command(
-            &opened.scratch,
+            &scratch,
             &test,
             lease,
             Duration::from_secs(120),
@@ -443,6 +466,30 @@ mod tests {
         assert!(refresh_test(&source, &scratch, "../work").is_err());
         assert!(refresh_test(&source, &scratch, "sub").is_err());
         assert!(refresh_test(&source, &scratch, "missing").is_err());
+    }
+
+    #[test]
+    fn racing_first_opens_share_one_starter() {
+        let temp = Temp::new();
+        let data = temp.0.join("data");
+        let pack = temp.0.join("pack");
+        for index in 0..40 {
+            fs::write(pack.join(format!("start/file{index}")), "starter").unwrap();
+        }
+        let opened: Vec<bool> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| prepare(&data, &pack, "demo", "race", "start")))
+                .collect();
+            runs.into_iter()
+                .map(|run| run.join().unwrap().unwrap().1.created)
+                .collect()
+        });
+        assert!(opened.iter().filter(|created| **created).count() <= 1);
+        let left: Vec<_> = fs::read_dir(data.join("learn-scratch/demo"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["race"]);
     }
 
     #[cfg(unix)]
