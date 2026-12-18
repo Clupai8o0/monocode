@@ -193,7 +193,10 @@ export function isStandingAnswer(block: Block): boolean {
   if (!isProseBlock(block)) {
     return false;
   }
-  const text = block.text.replace(EFFORT_LINE, "").trim();
+  const text = block.text
+    .replace(/\r\n/g, "\n")
+    .replace(EFFORT_LINE, "")
+    .trim();
   return text.length >= STANDING_ANSWER_LENGTH || LIST_OR_TABLE.test(text);
 }
 
