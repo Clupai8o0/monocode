@@ -31,6 +31,7 @@ import {
   subagentModelName,
   workKind,
   workSummaryLine,
+  isStandingAnswer,
 } from "./transcriptActivity";
 
 function shell(
@@ -1126,6 +1127,11 @@ describe("the subagent stack", () => {
       "lead",
       "s1",
     ]);
+  });
+
+  it("reads a list with Windows line endings as an answer", () => {
+    const block = { id: "a", role: "assistant" as const, text: "- First\r\n- Second" };
+    expect(isStandingAnswer(block)).toBe(true);
   });
 
   it("keeps a full answer out of the fold, and folds short notes", () => {
