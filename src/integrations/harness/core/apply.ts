@@ -24,6 +24,7 @@ import { resolveModel } from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
 import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
 import { setChecklistOp } from "../../../fork/checklist/apply";
+import { endsInRemoteTurn, remoteTurnEnd } from "../../../fork/remoteControl/remoteTurn";
 import { cursorUsageResetsAt } from "../../../fork/usage/extraUsage";
 
 /** Apply one delivery batch without copying the transcript for every token. */
@@ -55,31 +56,19 @@ export function applyHarnessEvents(
   return next;
 }
 
-/**
- * Fork: puts another sender's reply above the message that waits for it, where
- * it happened. Below, it would read as the answer to that message.
- */
+/** Fork: adds another sender's reply above the message that waits for it. */
 function applyEarlierTurn(session: Session, event: HarnessEvent): Session {
-  const waiting = lastMatchingBlock(
-    session.blocks,
-    (block) =>
-      block.role === "user" &&
-      (block.sentAt == null || block.startedAt != null) &&
-      !session.queuedMessages?.some((message) => message.blockId === block.id),
-  );
-  if (waiting < 0) {
-    return applyHarnessEvent(session, event);
-  }
-  const head = { ...session, blocks: session.blocks.slice(0, waiting) };
+  const end = remoteTurnEnd(session);
+  const head = { ...session, blocks: session.blocks.slice(0, end) };
   const next = applyHarnessEvent(head, event);
   if (next === head) {
     return session;
   }
   return {
     ...next,
-    // The waiting message keeps the session busy past the other turn's end.
+    // What waits for the other turn keeps the session busy past its end.
     busy: session.busy,
-    blocks: [...next.blocks, ...session.blocks.slice(waiting)],
+    blocks: [...next.blocks, ...session.blocks.slice(end)],
   };
 }
 
@@ -560,19 +549,24 @@ export function appendUser(
   attachments: Attachment[] = [],
   extra?: UserTurnExtra,
 ): Session {
+  // Fork: a remote turn still writing keeps its stream open, so the rest of
+  // its reply joins the same block instead of starting a second one.
+  const writing =
+    endsInRemoteTurn(session) && session.blocks.some((block) => block.streaming);
   session = settlePendingApprovals(session);
-  return appendBlock(
-    { ...session, busy: true, turnReady: false },
-    {
-      id: crypto.randomUUID(),
-      role: "user",
-      text,
-      startedAt: Date.now(),
-      ...turnModelFields(session),
-      ...(attachments.length > 0 ? { attachments } : {}),
-      ...userTurnFields(extra),
-    },
-  );
+  const started = { ...session, busy: true, turnReady: false };
+  const block: Block = {
+    id: crypto.randomUUID(),
+    role: "user",
+    text,
+    startedAt: Date.now(),
+    ...turnModelFields(session),
+    ...(attachments.length > 0 ? { attachments } : {}),
+    ...userTurnFields(extra),
+  };
+  return writing
+    ? { ...started, blocks: [...started.blocks, block] }
+    : appendBlock(started, block);
 }
 
 /** Append a follow-up user message during an active turn without sealing streams. */

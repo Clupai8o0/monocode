@@ -453,6 +453,7 @@ import {
 } from "../features/sessions/model/btw";
 
 import { isEditTool } from "../integrations/harness/core/preview";
+import { takeOverRemoteTurn } from "../integrations/harness/providers/claude/claude"; // Fork
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
@@ -8284,8 +8285,15 @@ function Workspace({
           )
         : undefined;
 
+      flushHarnessEvents(); // Fork: what was said before this stays above it.
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
+      // Fork: a phone turn still running reports through this message now.
+      takeOverRemoteTurn(sessionId, (event) => {
+        if (turnGen.current.get(sessionId) === gen) {
+          enqueueHarnessEvent(sessionId, event);
+        }
+      });
       const proposalId =
         intent === "orchestrate" ? crypto.randomUUID() : undefined;
       let proposalDraft: OrchestrationProposal | undefined = proposalId
@@ -11846,8 +11854,15 @@ function Workspace({
         return true;
       }
 
+      flushHarnessEvents(); // Fork: what was said before this stays above it.
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
+      // Fork: a phone turn still running reports through this message now.
+      takeOverRemoteTurn(sessionId, (event) => {
+        if (turnGen.current.get(sessionId) === gen) {
+          enqueueHarnessEvent(sessionId, event);
+        }
+      });
       const workCwd = sessionWorkCwd(current);
       const started = sessionsRef.current.map((session) =>
         session.id === sessionId

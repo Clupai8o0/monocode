@@ -17,6 +17,8 @@ import {
   promoteLastAssistantToPlan,
   stopStreaming,
 } from "./apply";
+import type { HarnessEvent } from "./types";
+import { REMOTE_TURN_STATUS } from "../../../fork/remoteControl/remoteTurn";
 
 let now = 0;
 
@@ -28,26 +30,56 @@ it("keeps a delivery attached to its answer past a mid-turn follow-up", () => {
   expect(session.blocks.filter((block) => block.role === "assistant").map((block) => block.text)).toEqual(["Answer\n\n[file](</tmp/a.html>)"]);
 });
 
-it("puts an earlier turn's reply above the message waiting for it", () => {
-  const earlier = (session: Session, event: Parameters<typeof applyHarnessEvent>[1]) =>
+describe("a remote turn still running when a message is sent (fork)", () => {
+  const texts = (session: Session) => session.blocks.map((block) => block.text);
+  const earlier = (session: Session, event: HarnessEvent) =>
     applyHarnessEvent(session, { type: "earlier.turn", event });
-  let session = applyHarnessEvent(newSession("claude", "/tmp"), {
-    type: "status",
-    text: "Turn from your phone (Remote Control)",
+  const remote = () => {
+    let session = appendUser(newSession("claude", "/tmp"), "Old question");
+    session = applyHarnessEvent(session, { type: "message.delta", text: "Old answer" });
+    session = stopStreaming(session);
+    return applyHarnessEvent(session, { type: "status", text: REMOTE_TURN_STATUS });
+  };
+
+  it("joins a reply cut by the message into one block", () => {
+    let session = applyHarnessEvent(remote(), { type: "message.delta", text: "```ts\nconst a" });
+    session = appendUser(session, "My question");
+    session = earlier(session, { type: "message.delta", text: " = 1;\n```" });
+    session = earlier(session, { type: "message.completed" });
+    expect(texts(session).slice(3)).toEqual(["```ts\nconst a = 1;\n```", "My question"]);
+    expect(session.blocks.some((block) => block.streaming)).toBe(false);
   });
-  session = { ...appendUser(session, "My question"), busy: true };
-  session = earlier(session, { type: "message.delta", text: "Reply to " });
-  session = earlier(session, { type: "message.delta", text: "the phone" });
-  session = earlier(session, { type: "message.completed" });
-  session = earlier(session, { type: "session.idle" });
-  session = applyHarnessEvent(session, { type: "message.delta", text: "My answer" });
-  expect(session.blocks.map((block) => block.text)).toEqual([
-    "Turn from your phone (Remote Control)",
-    "Reply to the phone",
-    "My question",
-    "My answer",
-  ]);
-  expect(session.busy).toBe(true);
+
+  it("keeps output at the end while no message has been added yet", () => {
+    let session: Session = { ...remote(), busy: true };
+    session = applyHarnessEvent(session, { type: "status", text: "Compacting context…" });
+    session = earlier(session, { type: "message.delta", text: "Reply to the phone" });
+    session = earlier(session, { type: "session.idle" });
+    expect(texts(session)).toEqual([
+      "Old question", "Old answer", REMOTE_TURN_STATUS, "Compacting context…", "Reply to the phone",
+    ]);
+    expect(session.busy).toBe(true);
+  });
+
+  it("puts an earlier turn's reply above the message waiting for it", () => {
+    let session = applyHarnessEvent(newSession("claude", "/tmp"), {
+      type: "status",
+      text: REMOTE_TURN_STATUS,
+    });
+    session = { ...appendUser(session, "My question"), busy: true };
+    session = earlier(session, { type: "message.delta", text: "Reply to " });
+    session = earlier(session, { type: "message.delta", text: "the phone" });
+    session = earlier(session, { type: "message.completed" });
+    session = earlier(session, { type: "session.idle" });
+    session = applyHarnessEvent(session, { type: "message.delta", text: "My answer" });
+    expect(session.blocks.map((block) => block.text)).toEqual([
+      REMOTE_TURN_STATUS,
+      "Reply to the phone",
+      "My question",
+      "My answer",
+    ]);
+    expect(session.busy).toBe(true);
+  });
 });
 
 it("keeps the answer and its delivered file in the same saved reply", () => {

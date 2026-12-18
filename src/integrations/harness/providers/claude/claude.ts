@@ -1,4 +1,5 @@
 import { TurnNotReadyError } from "../../core/types";
+import { REMOTE_TURN_STATUS } from "../../../../fork/remoteControl/remoteTurn";
 import { claudeFileDelivery } from "./claudeDelivery";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { sameProviderAccountId } from "../../../../features/providers/model/providerAccounts";
@@ -2217,7 +2218,7 @@ function startRemoteTurn(live: Live): void {
     if (live.remoteTurn === remote) live.remoteTurn = null;
   });
   live.activeTurn = true;
-  live.onEvent({ type: "status", text: "Turn from your phone (Remote Control)" });
+  live.onEvent({ type: "status", text: REMOTE_TURN_STATUS });
 }
 
 /** Fork: how many times Stop was pressed in each session. */
@@ -2236,14 +2237,31 @@ async function waitForRemoteTurn(
   sessionId: string,
   onEvent: (event: HarnessEvent) => void,
 ): Promise<void> {
-  const earlier = (event: HarnessEvent) =>
-    onEvent({ type: "earlier.turn", event });
   for (;;) {
     const live = liveByThread.get(sessionId);
     if (!live?.remoteTurn) return;
-    live.onEvent = earlier;
+    takeOverRemoteTurn(sessionId, onEvent);
     await live.remoteTurn;
   }
+}
+
+/**
+ * Fork: sends what a phone turn still says to the message now being sent. The
+ * app calls this as it stops listening to the last one, since preparing a
+ * message can take a while and everything said meanwhile would be lost.
+ */
+export function takeOverRemoteTurn(
+  sessionId: string,
+  onEvent: (event: HarnessEvent) => void,
+): void {
+  const live = liveByThread.get(sessionId);
+  if (!live) return;
+  const before = live.onEvent;
+  live.onEvent = (event) => {
+    // A phone turn can also start while the message is being prepared.
+    if (live.remoteTurn) onEvent({ type: "earlier.turn", event });
+    else before(event);
+  };
 }
 
 function markInitialized(live: Live): void {

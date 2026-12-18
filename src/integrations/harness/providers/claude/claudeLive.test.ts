@@ -50,6 +50,7 @@ const {
   respondClaudeQuestion,
   restoreClaudeTaskLists,
   sendClaudeTurn,
+  takeOverRemoteTurn,
   setClaudeRemoteControl,
   steerClaudeTurn,
   stopClaudeSession,
@@ -2760,6 +2761,24 @@ describe("claude Remote Control at startup (fork)", () => {
     await waitFor(
       () => events.some((e) => e.type === "message.delta" && e.text.includes("from phone")),
       "phone reply",
+    );
+    // While a message sent here is still being prepared, nothing is lost.
+    const preparing: HarnessEvent[] = [];
+    takeOverRemoteTurn("s1", (event) => preparing.push(event));
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: { id: "m_phone_gap", role: "assistant", content: [{ type: "text", text: "said meanwhile" }] },
+    });
+    await waitFor(
+      () =>
+        preparing.some(
+          (e) =>
+            e.type === "earlier.turn" &&
+            e.event.type === "message.delta" &&
+            e.event.text.includes("said meanwhile"),
+        ),
+      "reply while preparing",
     );
     // A message sent here meanwhile waits for the phone's turn to end.
     const own: HarnessEvent[] = [];
