@@ -62,6 +62,26 @@ describe("a remote turn still running when a message is sent (fork)", () => {
     ]);
   });
 
+  it("opens after a message that failed, not above it", () => {
+    let session = appendUser(newSession("claude", "/tmp"), "Failed question");
+    session = applyHarnessEvent(session, { type: "session.error", message: "No connection" });
+    session = earlier(session, { type: "status", text: REMOTE_TURN_STATUS });
+    expect(texts(session).at(0)).toBe("Failed question");
+    expect(texts(session).at(-1)).toBe(REMOTE_TURN_STATUS);
+  });
+
+  it("looks past messages still in the queue", () => {
+    let session = appendUser(newSession("claude", "/tmp"), "My question");
+    const queued = { id: "queued", role: "user" as const, text: "Later" };
+    session = {
+      ...session,
+      blocks: [...session.blocks, queued],
+      queuedMessages: [{ id: "q1", text: "Later", attachments: [], blockId: "queued" }],
+    };
+    session = earlier(session, { type: "status", text: REMOTE_TURN_STATUS });
+    expect(texts(session)).toEqual([REMOTE_TURN_STATUS, "My question", "Later"]);
+  });
+
   it("leaves its approval open to answer when a message is sent", () => {
     const approval = { type: "approval.requested", requestId: 7, title: "Run check" } as const;
     const open = (session: Session) =>

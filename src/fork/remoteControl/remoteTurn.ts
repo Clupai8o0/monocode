@@ -39,8 +39,12 @@ function firstTurnAfter(session: Session, opened: number): number {
 /** A message sent just before the remote turn began: nothing answers it yet. */
 function unansweredMessage(session: Session): number {
   const { blocks } = session;
-  const last = lastIndex(blocks, (block) => block.role !== "system");
-  return last >= 0 && startsTurn(session, blocks[last]) ? last : blocks.length;
+  const last = lastIndex(blocks, (block) =>
+    block.role === "user"
+      ? startsTurn(session, block)
+      : block.role !== "system" || block.notice === "error",
+  );
+  return blocks[last]?.role === "user" ? last : blocks.length;
 }
 
 /**
