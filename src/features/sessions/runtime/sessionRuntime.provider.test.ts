@@ -123,6 +123,22 @@ describe("SessionRuntime provider turns and jobs", () => {
     },
   );
 
+  it("keeps everything a provider turn says after a message is sent during it", async () => {
+    const h = setup();
+    const sink = h.watch.turnStarted("follow-up");
+    sink.event({ type: "message.delta", text: "before " });
+    h.send("sent-meanwhile");
+    sink.event({ type: "message.delta", text: "after" });
+    expect(h.onEvent.mock.calls.map(([event]) => event)).toEqual([
+      { type: "message.delta", text: "before " },
+      { type: "message.delta", text: "after" },
+    ]);
+    expect(h.turns).toHaveLength(0);
+    h.watch.turnEnded({ status: "completed" });
+    await flush();
+    expect(h.turns[0].request.id).toBe("sent-meanwhile");
+  });
+
   it("re-queues a steer that misses the end of a provider turn and pumps it next", async () => {
     const h = setup();
     h.watch.turnStarted("job");
