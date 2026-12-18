@@ -165,7 +165,7 @@ describe("remote host API", () => {
     }
     for (const invalid of [
       [ref], "private-value", "op://Other/deploy/token", "op://agents/deploy/token", "op://Agents/foo",
-      "op://Agents//key", "op://Agents/a/b/c/d", "op://Agents/a/b c", "op://Agents/a/b\0c",
+      "op://Agents//key", "op://Agents/a/b/c/d", "op://Agents/a/ b", "op://Agents/a/b\0c",
     ]) {
       const reply = await call("secrets.set", { name: "KEY", ref: invalid });
       expect(reply.status).toBe(400);

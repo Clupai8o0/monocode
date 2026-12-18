@@ -16,7 +16,7 @@ import { withRemoteAttachmentPreviews } from "./remoteAttachmentPreviews";
 
 // Keep these guards in sync with host/secrets.ts. Only references cross the bridge.
 const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
-const SECRET_REF = /^op:\/\/Agents\/[^/\s]+\/[^/\s]+(\/[^/\s]+)?$/;
+const SECRET_REF = /^op:\/\/Agents\/[^/\s\x00-\x1f\x7f](?:[^/\x00-\x1f\x7f]*[^/\s\x00-\x1f\x7f])?\/[^/\s\x00-\x1f\x7f](?:[^/\x00-\x1f\x7f]*[^/\s\x00-\x1f\x7f])?(\/[^/\s\x00-\x1f\x7f](?:[^/\x00-\x1f\x7f]*[^/\s\x00-\x1f\x7f])?)?$/;
 const reservedNames = new Set([
   "PATH",
   "HOME",
@@ -50,7 +50,7 @@ export function secretReferenceError(name: string, ref: string) {
   if (/^(DYLD_|MONOCODE_|OP_)/.test(name) || reservedNames.has(name))
     return "This name is reserved. Choose another environment variable.";
   if (ref.includes("\0") || !SECRET_REF.test(ref))
-    return "Enter a reference like op://Agents/item/field without spaces.";
+    return "Enter a reference like op://Agents/item/field.";
   return "";
 }
 
