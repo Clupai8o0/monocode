@@ -1128,6 +1128,38 @@ describe("the subagent stack", () => {
     ]);
   });
 
+  it("keeps a full answer out of the fold, and folds short notes", () => {
+    const items = groupTurnItems([
+      { id: "note", role: "assistant", text: "Running the tests." },
+      shell("s1"),
+      {
+        id: "list",
+        role: "assistant",
+        text: "Effort: high now, low needed (lookup).\n\nNo server needed:\n- Open the console\n- Make a token",
+      },
+      shell("s2"),
+      { id: "long", role: "assistant", text: "word ".repeat(80) },
+      shell("s3"),
+      {
+        id: "effort",
+        role: "assistant",
+        text: `Effort: high now, high needed (${"reason ".repeat(60)}).`,
+      },
+      shell("s4"),
+      { id: "answer", role: "assistant", text: "Done." },
+    ]);
+    const fold = foldableWork(items)!;
+    expect(fold).toEqual({ start: 0, end: items.length - 2 });
+    expect(foldedBlocks(items, fold).map((block) => block.id)).toEqual([
+      "note",
+      "s1",
+      "s2",
+      "s3",
+      "effort",
+      "s4",
+    ]);
+  });
+
   it("shortens a run named with its whole brief, keeping the brief intact", () => {
     const briefed = agent(
       "a1",

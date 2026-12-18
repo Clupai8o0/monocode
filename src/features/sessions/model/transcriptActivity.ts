@@ -179,6 +179,32 @@ export function isProseBlock(block: Block): boolean {
   return block.role === "assistant" && !!block.text.trim();
 }
 
+const EFFORT_LINE = /^\s*Effort: [\w-]+ now, [\w-]+ needed[^\n]*\n*/i;
+const LIST_OR_TABLE =
+  /^\s*(?:[-*+]|\d+[.)])\s.+\n+\s*(?:[-*+]|\d+[.)])\s|^\|.+\|[ \t]*\n\|/m;
+const STANDING_ANSWER_LENGTH = 320;
+
+/**
+ * Prose long or structured enough to be a reply of its own, not a note on the
+ * work around it ("Running the tests."). Asked mid-turn, or said before more
+ * work, it stays in view when that work folds.
+ */
+export function isStandingAnswer(block: Block): boolean {
+  if (!isProseBlock(block)) {
+    return false;
+  }
+  const text = block.text.replace(EFFORT_LINE, "").trim();
+  return text.length >= STANDING_ANSWER_LENGTH || LIST_OR_TABLE.test(text);
+}
+
+/** Rows the fold reaches across but never hides: they sit under its line. */
+export function staysOutOfFold(item: TurnItem): boolean {
+  return (
+    item.type === "subagents" ||
+    (item.type === "block" && isStandingAnswer(item.block))
+  );
+}
+
 export function hasReadableText(text: string): boolean {
   return /[^\s\p{P}]/u.test(text);
 }
@@ -1201,12 +1227,12 @@ export function firstFoldableIndex(items: TurnItem[]): number {
 /** Every block inside a fold, work and commentary alike. */
 export function foldedBlocks(items: TurnItem[], fold: WorkFold): Block[] {
   return items.slice(fold.start, fold.end + 1).flatMap((item) =>
-    item.type === "block"
-      ? [item.block]
-      : // Delegated runs keep their own rows, so they are not part of what
-        // the fold summarises.
-        item.type === "subagents"
-        ? []
+    // Delegated runs and full answers keep their own rows, so they are not
+    // part of what the fold summarises.
+    staysOutOfFold(item)
+      ? []
+      : item.type === "block"
+        ? [item.block]
         : item.blocks,
   );
 }

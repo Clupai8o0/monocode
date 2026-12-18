@@ -140,6 +140,7 @@ import {
   firstFoldableIndex,
   foldableWork,
   foldedBlocks,
+  staysOutOfFold,
   initialThinkingIndex,
   isFailedStatus,
   isIncompleteTool,
@@ -1532,11 +1533,12 @@ function AgentTranscriptComponent({
                 index: fold.start + offset,
               }))
             : [];
-          const foldSubagents = foldEntries.filter(
-            ({ entry }) => entry.type === "subagents",
+          // A full answer given before more work stays in view the same way.
+          const foldPinned = foldEntries.filter(({ entry }) =>
+            staysOutOfFold(entry),
           );
           const foldWork = foldEntries.filter(
-            ({ entry }) => entry.type !== "subagents",
+            ({ entry }) => !staysOutOfFold(entry),
           );
           const foldLineRow = (
             <TurnRow key="work-fold" folded={!showFoldLine}>
@@ -1645,7 +1647,7 @@ function AgentTranscriptComponent({
                       // among it: they are a second thing the turn is doing,
                       // and reading them as the first steps of the main trail
                       // is what made them look like its work.
-                      ...foldSubagents.map(({ entry, index }) => (
+                      ...foldPinned.map(({ entry, index }) => (
                         <div
                           key={turnItemKey(entry)}
                           data-transcript-search-item
