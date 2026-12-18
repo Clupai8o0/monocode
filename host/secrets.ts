@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { debuglog } from "node:util";
 
 // Item and field names may contain inner spaces ("Alpaca paper"), not control characters.
-export const SECRET_REF = /^op:\/\/Agents\/[^/\s](?:[^/\x00-\x1f\x7f]*[^/\s])?\/[^/\s](?:[^/\x00-\x1f\x7f]*[^/\s])?(\/[^/\s](?:[^/\x00-\x1f\x7f]*[^/\s])?)?$/;
+export const SECRET_REF = /^op:\/\/Agents\/[^/\s\x00-\x1f\x7f](?:[^/\x00-\x1f\x7f]*[^/\s\x00-\x1f\x7f])?\/[^/\s\x00-\x1f\x7f](?:[^/\x00-\x1f\x7f]*[^/\s\x00-\x1f\x7f])?(\/[^/\s\x00-\x1f\x7f](?:[^/\x00-\x1f\x7f]*[^/\s\x00-\x1f\x7f])?)?$/;
 export const ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const reserved = new Set([
   "PATH", "HOME", "USER", "SHELL", "PWD", "TMPDIR", "NODE_OPTIONS", "NODE_PATH",

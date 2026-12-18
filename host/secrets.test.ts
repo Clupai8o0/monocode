@@ -220,7 +220,7 @@ it("accepts item and field names with inner spaces but not edge spaces or contro
   expect(isSecretRef("op://Agents/Alpaca paper/username")).toBe(true);
   expect(isSecretRef("op://Agents/app/section name/api key")).toBe(true);
   for (const bad of ["op://Agents/ app/key", "op://Agents/app /key", "op://Agents/app/key\n", "op://Agents/a\tb/key",
-    "op://Personal/app/key", "op://Agents/app", "op://Agents/a/b/c/d"]) {
+    "op://Personal/app/key", "op://Agents/app", "op://Agents/a/b/c/d", "op://Agents/\u0001app/key", "op://Agents/app/key\u007f"]) {
     expect(isSecretRef(bad), bad).toBe(false);
   }
 });
