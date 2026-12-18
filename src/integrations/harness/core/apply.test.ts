@@ -50,6 +50,28 @@ describe("a remote turn still running when a message is sent (fork)", () => {
     expect(session.blocks.some((block) => block.streaming)).toBe(false);
   });
 
+  it("opens above the message it overtook, not at an older remote turn", () => {
+    let session = applyHarnessEvent(remote(), { type: "message.delta", text: "First reply" });
+    session = appendUser(stopStreaming(session), "Second question");
+    session = applyHarnessEvent(session, { type: "message.delta", text: "Second answer" });
+    session = appendUser(stopStreaming(session), "My question");
+    session = earlier(session, { type: "status", text: REMOTE_TURN_STATUS });
+    session = earlier(session, { type: "message.delta", text: "Second reply" });
+    expect(texts(session).slice(4)).toEqual([
+      "Second question", "Second answer", REMOTE_TURN_STATUS, "Second reply", "My question",
+    ]);
+  });
+
+  it("leaves its approval open to answer when a message is sent", () => {
+    const approval = { type: "approval.requested", requestId: 7, title: "Run check" } as const;
+    const open = (session: Session) =>
+      session.blocks.some((block) => block.approval && !block.approval.decided);
+    const phone = applyHarnessEvent(remote(), approval);
+    expect(open(appendUser(phone, "My question"))).toBe(true);
+    const mine = applyHarnessEvent(appendUser(newSession("claude", "/tmp"), "Go"), approval);
+    expect(open(appendUser(mine, "Next"))).toBe(false);
+  });
+
   it("keeps output at the end while no message has been added yet", () => {
     let session: Session = { ...remote(), busy: true };
     session = applyHarnessEvent(session, { type: "status", text: "Compacting context…" });

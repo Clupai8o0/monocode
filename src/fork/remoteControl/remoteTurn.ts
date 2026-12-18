@@ -21,30 +21,40 @@ function lastIndex(blocks: Block[], matches: (block: Block) => boolean): number 
   return -1;
 }
 
-/**
- * Where the running remote turn's output goes: above the message sent while it
- * ran, or at the end when none was. Below that message, it would read as the
- * answer to it.
- */
-export function remoteTurnEnd(session: Session): number {
-  const { blocks } = session;
-  const opened = lastIndex(
+function lastOpening(blocks: Block[]): number {
+  return lastIndex(
     blocks,
     (block) => block.role === "system" && block.text === REMOTE_TURN_STATUS,
   );
-  const waiting =
-    opened < 0
-      ? // Its first row is on its way: the message was sent just before it.
-        lastIndex(blocks, (block) => startsTurn(session, block))
-      : blocks.findIndex((block, at) => at > opened && startsTurn(session, block));
-  return waiting < 0 ? blocks.length : waiting;
+}
+
+/** The message sent since the running remote turn began, if any. */
+function firstTurnAfter(session: Session, opened: number): number {
+  const at = session.blocks.findIndex(
+    (block, index) => index > opened && startsTurn(session, block),
+  );
+  return at < 0 ? session.blocks.length : at;
+}
+
+/** A message sent just before the remote turn began: nothing answers it yet. */
+function unansweredMessage(session: Session): number {
+  const { blocks } = session;
+  const last = lastIndex(blocks, (block) => block.role !== "system");
+  return last >= 0 && startsTurn(session, blocks[last]) ? last : blocks.length;
+}
+
+/**
+ * Where a remote turn's output goes: above the message sent while it ran, or
+ * at the end when none was. Below that message, it would read as the answer to
+ * it. `opening` is for the turn's first row, which marks where it began.
+ */
+export function remoteTurnEnd(session: Session, opening = false): number {
+  const opened = opening ? -1 : lastOpening(session.blocks);
+  return opened < 0 ? unansweredMessage(session) : firstTurnAfter(session, opened);
 }
 
 /** Whether the last turn in the transcript is a remote one. */
 export function endsInRemoteTurn(session: Session): boolean {
-  return (
-    session.blocks.some(
-      (block) => block.role === "system" && block.text === REMOTE_TURN_STATUS,
-    ) && remoteTurnEnd(session) === session.blocks.length
-  );
+  const opened = lastOpening(session.blocks);
+  return opened >= 0 && firstTurnAfter(session, opened) === session.blocks.length;
 }

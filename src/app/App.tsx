@@ -8290,9 +8290,16 @@ function Workspace({
       turnGen.current.set(sessionId, gen);
       // Fork: a phone turn still running reports through this message now.
       takeOverRemoteTurn(sessionId, (event) => {
-        if (turnGen.current.get(sessionId) === gen) {
-          enqueueHarnessEvent(sessionId, event);
+        if (turnGen.current.get(sessionId) !== gen) {
+          return;
         }
+        const work = event.type === "earlier.turn" ? event.event : event;
+        const cwd = sessionWorkCwd(current);
+        nudgeOpenEditors(work, cwd);
+        if (!orchestrator.forSession(sessionId)) {
+          trackSessionEdits(sessionId, cwd, work);
+        }
+        enqueueHarnessEvent(sessionId, event);
       });
       const proposalId =
         intent === "orchestrate" ? crypto.randomUUID() : undefined;
@@ -11859,9 +11866,16 @@ function Workspace({
       turnGen.current.set(sessionId, gen);
       // Fork: a phone turn still running reports through this message now.
       takeOverRemoteTurn(sessionId, (event) => {
-        if (turnGen.current.get(sessionId) === gen) {
-          enqueueHarnessEvent(sessionId, event);
+        if (turnGen.current.get(sessionId) !== gen) {
+          return;
         }
+        const work = event.type === "earlier.turn" ? event.event : event;
+        const cwd = sessionWorkCwd(current);
+        nudgeOpenEditors(work, cwd);
+        if (!orchestrator.forSession(sessionId)) {
+          trackSessionEdits(sessionId, cwd, work);
+        }
+        enqueueHarnessEvent(sessionId, event);
       });
       const workCwd = sessionWorkCwd(current);
       const started = sessionsRef.current.map((session) =>

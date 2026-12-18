@@ -24,7 +24,7 @@ import { resolveModel } from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
 import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
 import { setChecklistOp } from "../../../fork/checklist/apply";
-import { endsInRemoteTurn, remoteTurnEnd } from "../../../fork/remoteControl/remoteTurn";
+import { endsInRemoteTurn, REMOTE_TURN_STATUS, remoteTurnEnd } from "../../../fork/remoteControl/remoteTurn";
 import { cursorUsageResetsAt } from "../../../fork/usage/extraUsage";
 
 /** Apply one delivery batch without copying the transcript for every token. */
@@ -58,7 +58,10 @@ export function applyHarnessEvents(
 
 /** Fork: adds another sender's reply above the message that waits for it. */
 function applyEarlierTurn(session: Session, event: HarnessEvent): Session {
-  const end = remoteTurnEnd(session);
+  const end = remoteTurnEnd(
+    session,
+    event.type === "status" && event.text === REMOTE_TURN_STATUS,
+  );
   const head = { ...session, blocks: session.blocks.slice(0, end) };
   const next = applyHarnessEvent(head, event);
   if (next === head) {
@@ -549,11 +552,12 @@ export function appendUser(
   attachments: Attachment[] = [],
   extra?: UserTurnExtra,
 ): Session {
-  // Fork: a remote turn still writing keeps its stream open, so the rest of
-  // its reply joins the same block instead of starting a second one.
-  const writing =
-    endsInRemoteTurn(session) && session.blocks.some((block) => block.streaming);
-  session = settlePendingApprovals(session);
+  // Fork: a remote turn may still run. Its open reply goes on in the same
+  // block, and its approvals can still be answered.
+  const remote = endsInRemoteTurn(session);
+  if (!remote) {
+    session = settlePendingApprovals(session);
+  }
   const started = { ...session, busy: true, turnReady: false };
   const block: Block = {
     id: crypto.randomUUID(),
@@ -564,7 +568,7 @@ export function appendUser(
     ...(attachments.length > 0 ? { attachments } : {}),
     ...userTurnFields(extra),
   };
-  return writing
+  return remote
     ? { ...started, blocks: [...started.blocks, block] }
     : appendBlock(started, block);
 }
