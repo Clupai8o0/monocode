@@ -63,6 +63,32 @@ describe("mobile transcript", () => {
     expect(turn.stampAt).toBeUndefined();
   });
 
+  it("keeps a full answer given mid-work below the status line", () => {
+    const answer = "No server needed:\n- Open the console\n- Make a token";
+    const [turn] = mobileTranscript(
+      session([
+        prompt("u", "Where is the key?"),
+        tool("t", "Read src/app.ts"),
+        reply("mid", answer),
+        tool("t2", "Read src/main.ts"),
+        reply("a", "Done."),
+      ]),
+      { busy: false },
+    );
+    expect(turn.items.map((item) => item.type)).toEqual([
+      "user",
+      "header",
+      "text",
+      "text",
+    ]);
+    expect(turn.items[2]).toMatchObject({ text: answer });
+    const header = turn.items[1];
+    expect(
+      header.type === "header" &&
+        header.entries.some((entry) => entry.type === "prose"),
+    ).toBe(false);
+  });
+
   it("keeps a running turn live, with its work open", () => {
     const [turn] = mobileTranscript(
       session([

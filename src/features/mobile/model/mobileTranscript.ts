@@ -27,6 +27,7 @@ import {
   foldableWork,
   isNoticeBlock,
   isProseBlock,
+  isStandingAnswer,
   monoTurnLatestStart,
   monoTurnRuns,
   needsApproval,
@@ -238,7 +239,7 @@ export function mobileTranscript(
               .slice(fold.start, fold.end + 1)
               .flatMap((item): MobileFoldEntry[] =>
                 item.type === "block"
-                  ? isProseBlock(item.block)
+                  ? isProseBlock(item.block) && !isStandingAnswer(item.block)
                     ? [
                         {
                           type: "prose",
@@ -304,7 +305,14 @@ export function mobileTranscript(
     const out: MobileTurnItem[] = [];
     items.forEach((item, itemIndex) => {
       if (showHeader && itemIndex === headerAt) out.push(header());
-      if (fold && itemIndex >= fold.start && itemIndex <= fold.end) return;
+      if (
+        fold &&
+        itemIndex >= fold.start &&
+        itemIndex <= fold.end &&
+        !(item.type === "block" && isStandingAnswer(item.block))
+      ) {
+        return;
+      }
       if (item.type !== "block") {
         // A Mono's process lives in its status line; only what needs you shows.
         if (inlineWork) {
