@@ -2762,6 +2762,7 @@ describe("claude Remote Control at startup (fork)", () => {
       "phone reply",
     );
     // A message sent here meanwhile waits for the phone's turn to end.
+    const own: HarnessEvent[] = [];
     const next = sendClaudeTurn({
       sessionId: "s1",
       cwd: "/repo",
@@ -2770,7 +2771,7 @@ describe("claude Remote Control at startup (fork)", () => {
       runtimeMode: "supervised",
       text: "again",
       attachments: [],
-      onEvent: (event) => events.push(event),
+      onEvent: (event) => own.push(event),
     });
     let settled = false;
     void next.then(() => {
@@ -2778,11 +2779,31 @@ describe("claude Remote Control at startup (fork)", () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(parse().filter((m) => m.type === "user")).toHaveLength(1);
+    // The app no longer hears the last message's events, so the rest of the
+    // phone's reply comes through the waiting one's, marked as earlier.
+    events.length = 0;
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: { id: "m_phone2", role: "assistant", content: [{ type: "text", text: "rest of it" }] },
+    });
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await waitFor(
-      () => events.some((e) => e.type === "message.completed"),
+      () =>
+        own.some(
+          (e) => e.type === "earlier.turn" && e.event.type === "message.completed",
+        ),
       "phone reply completed",
     );
+    expect(events).toEqual([]);
+    expect(
+      own.some(
+        (e) =>
+          e.type === "earlier.turn" &&
+          e.event.type === "message.delta" &&
+          e.event.text.includes("rest of it"),
+      ),
+    ).toBe(true);
 
     // Then it runs to its own result, not the phone's.
     await waitFor(
@@ -2791,9 +2812,17 @@ describe("claude Remote Control at startup (fork)", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(settled).toBe(false);
+    own.length = 0;
     emit({ type: "system", subtype: "init", session_id: "sess_1" });
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: { id: "m_own", role: "assistant", content: [{ type: "text", text: "my answer" }] },
+    });
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await next;
+    expect(own.some((e) => e.type === "earlier.turn")).toBe(false);
+    expect(own.some((e) => e.type === "message.delta" && e.text.includes("my answer"))).toBe(true);
   });
 
   it("says so when the account can't use Remote Control", async () => {

@@ -8825,9 +8825,11 @@ function Workspace({
           ) {
             revealHandoff(wrap.text);
           }
-          nudgeOpenEditors(event, workCwd);
+          // Fork: a phone turn still finishing edits files like any other.
+          const work = event.type === "earlier.turn" ? event.event : event;
+          nudgeOpenEditors(work, workCwd);
           if (!orchestrator.forSession(sessionId))
-            trackSessionEdits(sessionId, workCwd, event);
+            trackSessionEdits(sessionId, workCwd, work);
           const routed = routePlanEvent(event);
           if (routed) enqueueHarnessEvent(sessionId, routed);
         };

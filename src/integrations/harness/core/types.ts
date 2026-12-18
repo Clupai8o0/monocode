@@ -13,6 +13,11 @@ import type { UserQuestion } from "../../../features/sessions/model/userQuestion
 
 export type HarnessEvent =
   | { type: "session.started" }
+  /**
+   * Fork: output of a turn the agent was already running for someone else (the
+   * phone, another session) when this message was sent. It belongs above it.
+   */
+  | { type: "earlier.turn"; event: HarnessEvent }
   | { type: "session.ended"; code?: number | null }
   | { type: "session.error"; message: string }
   | { type: "session.providerBound"; providerSessionId: string }

@@ -55,11 +55,41 @@ export function applyHarnessEvents(
   return next;
 }
 
+/**
+ * Fork: puts another sender's reply above the message that waits for it, where
+ * it happened. Below, it would read as the answer to that message.
+ */
+function applyEarlierTurn(session: Session, event: HarnessEvent): Session {
+  const waiting = lastMatchingBlock(
+    session.blocks,
+    (block) =>
+      block.role === "user" &&
+      (block.sentAt == null || block.startedAt != null) &&
+      !session.queuedMessages?.some((message) => message.blockId === block.id),
+  );
+  if (waiting < 0) {
+    return applyHarnessEvent(session, event);
+  }
+  const head = { ...session, blocks: session.blocks.slice(0, waiting) };
+  const next = applyHarnessEvent(head, event);
+  if (next === head) {
+    return session;
+  }
+  return {
+    ...next,
+    // The waiting message keeps the session busy past the other turn's end.
+    busy: session.busy,
+    blocks: [...next.blocks, ...session.blocks.slice(waiting)],
+  };
+}
+
 export function applyHarnessEvent(
   session: Session,
   event: HarnessEvent,
 ): Session {
   switch (event.type) {
+    case "earlier.turn":
+      return applyEarlierTurn(session, event.event);
     case "message.delta":
       return patchStreaming(session, "assistant", event.text, true);
     case "message.completed":

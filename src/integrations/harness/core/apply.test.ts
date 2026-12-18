@@ -28,6 +28,28 @@ it("keeps a delivery attached to its answer past a mid-turn follow-up", () => {
   expect(session.blocks.filter((block) => block.role === "assistant").map((block) => block.text)).toEqual(["Answer\n\n[file](</tmp/a.html>)"]);
 });
 
+it("puts an earlier turn's reply above the message waiting for it", () => {
+  const earlier = (session: Session, event: Parameters<typeof applyHarnessEvent>[1]) =>
+    applyHarnessEvent(session, { type: "earlier.turn", event });
+  let session = applyHarnessEvent(newSession("claude", "/tmp"), {
+    type: "status",
+    text: "Turn from your phone (Remote Control)",
+  });
+  session = { ...appendUser(session, "My question"), busy: true };
+  session = earlier(session, { type: "message.delta", text: "Reply to " });
+  session = earlier(session, { type: "message.delta", text: "the phone" });
+  session = earlier(session, { type: "message.completed" });
+  session = earlier(session, { type: "session.idle" });
+  session = applyHarnessEvent(session, { type: "message.delta", text: "My answer" });
+  expect(session.blocks.map((block) => block.text)).toEqual([
+    "Turn from your phone (Remote Control)",
+    "Reply to the phone",
+    "My question",
+    "My answer",
+  ]);
+  expect(session.busy).toBe(true);
+});
+
 it("keeps the answer and its delivered file in the same saved reply", () => {
   let session = appendUser(newSession("claude", "/tmp"), "Show it");
   session = applyHarnessEvent(session, { type: "message.delta", text: "Here is the result." });

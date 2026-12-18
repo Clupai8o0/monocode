@@ -287,7 +287,7 @@ export async function sendClaudeTurn(input: SendTurnInput): Promise<void> {
     // Fork: a new model or effort respawns Claude; let a phone turn end
     // first. Stop pressed meanwhile drops this message.
     const stops = stopCount(input.sessionId);
-    await waitForRemoteTurn(input.sessionId);
+    await waitForRemoteTurn(input.sessionId, input.onEvent);
     if (stopCount(input.sessionId) !== stops) return;
     live = await ensureLive(input);
   } catch (error) {
@@ -317,7 +317,7 @@ export async function compactClaudeContext(
   input: CompactContextInput,
 ): Promise<void> {
   const settingsKey = settingsKeyFor(input);
-  await waitForRemoteTurn(input.sessionId); // Fork
+  await waitForRemoteTurn(input.sessionId, input.onEvent); // Fork
   let live = liveByThread.get(input.sessionId);
   if (!live || live.cwd !== input.cwd || live.settingsKey !== settingsKey) {
     live = await ensureLive(input);
@@ -827,8 +827,9 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   // pressed meanwhile drops this message.
   if (live.remoteTurn) {
     const stops = stopCount(input.sessionId);
-    while (live.remoteTurn) await live.remoteTurn;
+    await waitForRemoteTurn(input.sessionId, input.onEvent);
     if (stopCount(input.sessionId) !== stops) return;
+    live.onEvent = input.onEvent;
   }
   const effort = input.modelSettings?.effort;
   const message = buildClaudeUserMessage({
@@ -2226,12 +2227,22 @@ function stopCount(sessionId: string): number {
   return stopsByThread.get(sessionId) ?? 0;
 }
 
-/** Fork: wait until no phone turn runs in this session's Claude. */
-async function waitForRemoteTurn(sessionId: string): Promise<void> {
+/**
+ * Fork: wait until no phone turn runs in this session's Claude. The app stops
+ * listening to the last message's `onEvent` once a new one is sent, so the rest
+ * of that turn goes through the waiting message's, marked as an earlier turn.
+ */
+async function waitForRemoteTurn(
+  sessionId: string,
+  onEvent: (event: HarnessEvent) => void,
+): Promise<void> {
+  const earlier = (event: HarnessEvent) =>
+    onEvent({ type: "earlier.turn", event });
   for (;;) {
-    const remote = liveByThread.get(sessionId)?.remoteTurn;
-    if (!remote) return;
-    await remote;
+    const live = liveByThread.get(sessionId);
+    if (!live?.remoteTurn) return;
+    live.onEvent = earlier;
+    await live.remoteTurn;
   }
 }
 
