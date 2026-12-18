@@ -11865,7 +11865,7 @@ function Workspace({
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
       // Fork: a phone turn still running reports through this message now.
-      takeOverRemoteTurn(sessionId, (event) => {
+      const listen = (event: HarnessEvent) => {
         if (turnGen.current.get(sessionId) !== gen) {
           return;
         }
@@ -11876,7 +11876,8 @@ function Workspace({
           trackSessionEdits(sessionId, cwd, work);
         }
         enqueueHarnessEvent(sessionId, event);
-      });
+      };
+      takeOverRemoteTurn(sessionId, listen);
       const workCwd = sessionWorkCwd(current);
       const started = sessionsRef.current.map((session) =>
         session.id === sessionId
@@ -11911,10 +11912,7 @@ function Workspace({
               isMonoSession(sessionId) ||
               operatorEnabledInThread(current.blocks) ||
               orchestrator.run(sessionId)?.status === "active",
-            onEvent: (event) => {
-              if (turnGen.current.get(sessionId) !== gen) return;
-              enqueueHarnessEvent(sessionId, event);
-            },
+            onEvent: listen,
           });
           if (turnGen.current.get(sessionId) !== gen) return;
           noteCompacted(sessionId, current.context?.used); // Fork (idleCompact)
