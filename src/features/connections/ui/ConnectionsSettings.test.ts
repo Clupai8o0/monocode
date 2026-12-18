@@ -242,7 +242,7 @@ it("rejects invalid names and references before contacting the host", async () =
     ["A".repeat(65), "op://Agents/app/key"],
     ["VALID", "op://Other/app/key"],
     ["VALID", "op://Agents/missing"],
-    ["VALID", "op://Agents/app/two words"],
+    ["VALID", "op://Agents/ app/key"],
   ]) {
     await fill(nameInput, name);
     await fill(refInput, ref);
