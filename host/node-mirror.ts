@@ -1,0 +1,541 @@
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+  SESSION_WATCH_MAX_MS,
+  type CommandReceipt,
+  type HostCommand,
+  type HostProject,
+  type HostSession,
+  type HostSessionSummary,
+  type SessionSync,
+} from "../src/features/connections/model/protocol";
+import { isClientPath } from "../src/features/sync/model/projectKeys";
+import { pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
+
+const ONLINE_MS = 45_000;
+const ACK_MS = 15_000;
+const RECEIPT_MS = 10 * 60_000;
+const NO_ANSWER = "The Mac didn't answer yet; it may still run it";
+const OPEN_ON_MAC = "Open it on the Mac";
+const NODE_CONTENT_BYTES = 16 * 1024 * 1024;
+const MIRROR_CONTENT_BYTES = 64 * 1024 * 1024;
+type Params = Record<string, unknown>;
+type Entry = { summary: HostSessionSummary; contentKey: string; content?: HostSession };
+type Row = Entry & { revision: number };
+type NodeState = {
+  nodeId: string;
+  name: string;
+  lastSeenAt: number;
+  projects: HostProject[];
+  sessions: Map<string, Row>;
+};
+type Receipt = {
+  nodeId: string;
+  signature: string;
+  expires: number;
+  result: CommandReceipt;
+  error?: string;
+};
+type SavedMirror = {
+  revision: number;
+  nodes: Array<Omit<NodeState, "sessions"> & { sessions: Row[] }>;
+  receipts: Receipt[];
+};
+type Pending = {
+  receipt: Receipt;
+  command: HostCommand;
+  deliveries: number;
+  answer: Promise<CommandReceipt>;
+  finish: (error?: string) => void;
+};
+type Poll = { authenticated: () => boolean; deliver: (commands: HostCommand[]) => void; stop: () => void };
+
+function identifier(value: unknown, label: string, max = 128): string {
+  if (typeof value !== "string" || !value.trim() || value.length > max || value.includes("\0")) {
+    throw new Error(`Invalid ${label}`);
+  }
+  return value;
+}
+
+function nodeIdOf(value: unknown): string {
+  const id = identifier(value, "node ID");
+  if (id.includes(":")) throw new Error("Invalid node ID");
+  return id;
+}
+
+function prefix(nodeId: string, local: string): string {
+  return `node:${nodeId}:${local}`;
+}
+
+function splitId(id: string) {
+  const separator = id.indexOf(":", 5);
+  if (!id.startsWith("node:") || separator < 6 || separator === id.length - 1) return undefined;
+  return { nodeId: id.slice(5, separator), local: id.slice(separator + 1) };
+}
+
+function checkPath(cwd: unknown): string {
+  const path = identifier(cwd, "working directory", 4096);
+  if (isClientPath(path)) throw new Error("Client projects cannot be mirrored");
+  return path;
+}
+
+function readProjects(input: unknown): HostProject[] {
+  if (!Array.isArray(input)) throw new Error("Invalid node projects");
+  const ids = new Set<string>();
+  return input.map((project) => {
+    const id = identifier(project?.id, "project ID", 4096);
+    if (ids.has(id)) throw new Error("Duplicate project ID");
+    ids.add(id);
+    return { id, name: identifier(project.name, "project name", 512), cwd: checkPath(project.cwd) };
+  });
+}
+
+function checkEntry(entry: Entry, projects: Set<string>): void {
+  if (!entry || typeof entry !== "object") throw new Error("Invalid node session");
+  const { summary, content, contentKey } = entry;
+  identifier(summary?.id, "session ID");
+  if (!projects.has(summary.projectId) || typeof contentKey !== "string" ||
+    typeof summary.title !== "string" || typeof summary.harness !== "string" ||
+    !Number.isSafeInteger(summary.updatedAt) || !["idle", "running", "interrupted"].includes(summary.status)) {
+    throw new Error("Invalid node session summary");
+  }
+  if (summary.cwd !== undefined) checkPath(summary.cwd);
+  if (summary.worktreeCwd !== undefined) checkPath(summary.worktreeCwd);
+  if (content === undefined) return;
+  if (content?.projectId !== summary.projectId || content.session?.id !== summary.id ||
+    !Array.isArray(content.session.blocks) ||
+    !content.session.blocks.slice(0, -RECENT_BLOCKS).every(pendingApproval)) {
+    throw new Error("Invalid session content or too many history blocks");
+  }
+  checkPath(content.session.cwd);
+  if (content.session.worktreeCwd !== undefined) checkPath(content.session.worktreeCwd);
+}
+
+function offlineMessage(node: NodeState): string {
+  const date = new Date(node.lastSeenAt);
+  const time = [date.getHours(), date.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
+  return `${node.name} is offline since ${time}`;
+}
+
+function staleTarget(command: HostCommand, row: Row | undefined): string | undefined {
+  if (!row) return "Session not found on this machine";
+  if ("runId" in command && (row.summary.status !== "running" ||
+    (row.summary.runId ?? row.content?.runId) !== command.runId)) {
+    return "This request belongs to a finished or replaced turn";
+  }
+}
+
+/** Node data never goes into the host's local project or provider registries. */
+export class NodeMirror {
+  private readonly path?: string;
+  private revision = 0;
+  private nodes = new Map<string, NodeState>();
+  // Missing = never published this boot. Null = expired, a poll can revive it.
+  private expiry = new Map<string, ReturnType<typeof setTimeout> | null>();
+  private receipts = new Map<string, Receipt>();
+  private pending = new Map<string, Pending>();
+  private polls = new Map<string, Poll>();
+  private contentSizes = new WeakMap<HostSession, number>();
+  private closed = false;
+
+  constructor(
+    directory: string | undefined,
+    private readonly changed: () => void,
+    private readonly parseCommand: (raw: unknown) => HostCommand,
+  ) {
+    if (!directory) return;
+    this.path = join(directory, "node-mirror.json");
+    if (!existsSync(this.path)) return;
+    try {
+      const saved: SavedMirror = JSON.parse(readFileSync(this.path, "utf8"));
+      if (!Number.isSafeInteger(saved.revision)) throw new Error("Invalid mirror revision");
+      const nodes = new Map<string, NodeState>();
+      for (const node of saved.nodes) {
+        const projects = readProjects(node.projects);
+        const ids = new Set(projects.map((project) => project.id));
+        const sessions = new Map<string, Row>();
+        for (const row of node.sessions) {
+          checkEntry(row, ids);
+          sessions.set(row.summary.id, row);
+        }
+        nodes.set(nodeIdOf(node.nodeId), { ...node, projects, sessions });
+      }
+      this.receipts = new Map(saved.receipts.map((receipt) => [receipt.result.commandId, receipt]));
+      this.pruneReceipts();
+      this.revision = saved.revision;
+      this.nodes = nodes;
+      this.trimContent();
+      // No live deadlines or queued commands survive a restart. A node must
+      // publish again before a poll can keep its projects online.
+    } catch (error) {
+      console.error("Could not load the phone hub mirror:", error);
+    }
+  }
+
+  private pruneReceipts(): void {
+    for (const [id, receipt] of this.receipts) {
+      if (receipt.expires <= Date.now() && !this.pending.has(id)) this.receipts.delete(id);
+    }
+  }
+
+  // Content is immutable between publishes. Measure new snapshots only, then
+  // evict by session activity, first within each node and then across nodes.
+  private trimContent(publishing?: NodeState) {
+    type Snapshot = { node: NodeState; row: Row; size: number };
+    const retained: Snapshot[] = [];
+    const evicted: Snapshot[] = [];
+    const oldest = (a: Snapshot, b: Snapshot) => a.row.summary.updatedAt - b.row.summary.updatedAt;
+    let total = 0;
+    for (const node of this.nodes.values()) {
+      const local: Snapshot[] = [];
+      let bytes = 0;
+      for (const row of node.sessions.values()) {
+        if (!row.content) continue;
+        let size = this.contentSizes.get(row.content);
+        if (size === undefined) {
+          size = Buffer.byteLength(JSON.stringify(row.content));
+          this.contentSizes.set(row.content, size);
+        }
+        bytes += size;
+        local.push({ node, row, size });
+      }
+      if (bytes > NODE_CONTENT_BYTES) local.sort(oldest);
+      for (const item of local) {
+        if (bytes > NODE_CONTENT_BYTES) {
+          bytes -= item.size;
+          evicted.push(item);
+        } else {
+          retained.push(item);
+        }
+      }
+      total += bytes;
+    }
+    if (total > MIRROR_CONTENT_BYTES) {
+      for (const item of retained.sort(oldest)) {
+        if (total <= MIRROR_CONTENT_BYTES) break;
+        total -= item.size;
+        evicted.push(item);
+      }
+    }
+    for (const { node, row } of evicted) {
+      // The publishing node gets its final revisions after trimming.
+      const revision = node === publishing ? row.revision : ++this.revision;
+      node.sessions.set(row.summary.id, { ...row, content: undefined, revision });
+    }
+    return evicted;
+  }
+
+  private save(): void {
+    if (!this.path) return;
+    this.pruneReceipts();
+    const saved: SavedMirror = {
+      revision: this.revision,
+      nodes: [...this.nodes.values()].map((node) => ({ ...node, sessions: [...node.sessions.values()] })),
+      receipts: [...this.receipts.values()],
+    };
+    const temporary = `${this.path}.${randomUUID()}.tmp`;
+    try {
+      writeFileSync(temporary, JSON.stringify(saved), { mode: 0o600, flag: "wx" });
+      renameSync(temporary, this.path);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+  }
+
+  private online(node: NodeState): boolean {
+    return this.expiry.get(node.nodeId) != null && Date.now() - node.lastSeenAt < ONLINE_MS;
+  }
+
+  private scheduleExpiry(node: NodeState): void {
+    const { nodeId } = node;
+    const previous = this.expiry.get(nodeId);
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      this.expiry.set(nodeId, null);
+      this.changed();
+    }, Math.max(0, node.lastSeenAt + ONLINE_MS - Date.now()));
+    timer.unref?.();
+    this.expiry.set(nodeId, timer);
+  }
+
+  publish(params: Params): { need: string[] } {
+    if (this.closed) throw new Error("Host is stopping");
+    const nodeId = nodeIdOf(params.nodeId);
+    const name = identifier(params.name || "Mac", "node name", 256);
+    const projects = readProjects(params.projects);
+    const ids = new Set(projects.map((project) => project.id));
+    if (!Array.isArray(params.sessions) || params.sessions.length > 200) {
+      throw new Error("A node can publish up to 200 sessions");
+    }
+    const previous = this.nodes.get(nodeId);
+    const sessions = new Map<string, Row>();
+    for (const entry of params.sessions as Entry[]) {
+      checkEntry(entry, ids);
+      const { summary, contentKey } = entry;
+      const id = summary.id;
+      if (sessions.has(id)) throw new Error("Duplicate session ID");
+      const old = previous?.sessions.get(id);
+      const matches = old?.contentKey === contentKey && old.summary.projectId === summary.projectId;
+      const content = entry.content ?? (matches ? old.content : undefined);
+      sessions.set(id, { summary, contentKey, content, revision: 0 });
+    }
+    const changed = !previous || !this.online(previous) || previous.name !== name ||
+      !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
+    const node = { nodeId, name, projects, sessions, lastSeenAt: Date.now() };
+    // Only commands that haven't left the hub can be withdrawn. A cancel or
+    // decision for an older run must never reach a replacement turn.
+    const withdrawn: Pending[] = [];
+    for (const pending of this.pending.values()) {
+      const { command, receipt } = pending;
+      if (receipt.nodeId !== nodeId || pending.deliveries || !("sessionId" in command)) continue;
+      const error = staleTarget(command, sessions.get(command.sessionId));
+      if (error) {
+        receipt.error = error;
+        withdrawn.push(pending);
+      }
+    }
+    const oldRevision = this.revision;
+    this.nodes.set(nodeId, node);
+    let evicted: { node: NodeState; row: Row }[] = [];
+    try {
+      evicted = this.trimContent(node);
+      for (const [id, row] of sessions) {
+        const old = previous?.sessions.get(id);
+        const same = old?.contentKey === row.contentKey && isDeepStrictEqual(old.summary, row.summary) &&
+          isDeepStrictEqual(old.content, row.content);
+        if (same) sessions.set(id, old);
+        else row.revision = ++this.revision;
+      }
+      this.save();
+    } catch (error) {
+      for (const { node, row } of evicted) node.sessions.set(row.summary.id, row);
+      for (const pending of withdrawn) pending.receipt.error = NO_ANSWER;
+      this.revision = oldRevision;
+      if (previous) this.nodes.set(nodeId, previous);
+      else this.nodes.delete(nodeId);
+      throw error;
+    }
+    for (const pending of withdrawn) pending.finish(pending.receipt.error);
+    this.scheduleExpiry(node);
+    if (changed || this.revision !== oldRevision) this.changed();
+    const need = [...sessions.values()].filter(row => !row.content).map(row => row.summary.id);
+    return { need };
+  }
+
+  projects() {
+    return [...this.nodes.values()].flatMap((node) => {
+      const machine = { id: node.nodeId, name: node.name, online: this.online(node), lastSeenAt: node.lastSeenAt };
+      return node.projects.map((project) => ({ ...project, id: prefix(node.nodeId, project.id), machine }));
+    });
+  }
+
+  summaries(projectId: string): HostSessionSummary[] {
+    const key = splitId(projectId);
+    const node = key && this.nodes.get(key.nodeId);
+    const project = node?.projects.find((item) => item.id === key?.local);
+    if (!node || !project) throw new Error("Project not found on this machine");
+    return [...node.sessions.values()]
+      .filter(({ summary }) => summary.projectId === project.id)
+      .map(({ summary, revision }) => ({
+        ...summary, id: prefix(node.nodeId, summary.id), projectId, revision, repo: summary.repo ?? project.name,
+      }));
+  }
+
+  private row(id: string): Row | undefined {
+    const key = splitId(id);
+    return key && this.nodes.get(key.nodeId)?.sessions.get(key.local);
+  }
+
+  revisionOf(id: string): number | undefined {
+    return this.row(id)?.revision;
+  }
+
+  sync(id: string, known?: number): SessionSync {
+    const key = splitId(id);
+    const row = this.row(id);
+    if (!key || !row) throw new Error("Session not found on this machine");
+    const { revision, summary, content } = row;
+    if (known === revision) return { kind: "unchanged", revision };
+    const projectId = prefix(key.nodeId, summary.projectId);
+    if (!content) {
+      // Between need[] and the follow-up publish, never show a stale approval.
+      // Filling the blocks assigns another revision and wakes this viewer.
+      return { kind: "snapshot", value: {
+        projectId, revision, status: summary.status, updatedAt: summary.updatedAt, runId: summary.runId,
+        session: {
+          id, title: summary.title, harness: summary.harness, cwd: summary.cwd ?? "", blocks: [],
+          model: summary.model ?? "", runtimeMode: summary.runtimeMode ?? "supervised", modelSettings: {},
+        },
+      } };
+    }
+    return { kind: "snapshot", value: {
+      ...content, projectId, revision, session: { ...content.session, id },
+    } };
+  }
+
+  // A poll can finish after its publisher stopped. Allow one more delivery
+  // while the receipt is outstanding. The Mac deduplicates by command id.
+  private takeCommands(nodeId: string): HostCommand[] {
+    const commands: HostCommand[] = [];
+    for (const pending of this.pending.values()) {
+      if (pending.receipt.nodeId === nodeId && pending.deliveries < 2) {
+        commands.push(pending.command);
+        pending.deliveries++;
+      }
+    }
+    return commands;
+  }
+
+  async commands(
+    params: Params,
+    signal: AbortSignal,
+    authenticated: () => boolean,
+  ): Promise<{ commands: HostCommand[] }> {
+    if (this.closed) throw new Error("Host is stopping");
+    signal.throwIfAborted();
+    const nodeId = nodeIdOf(params.nodeId);
+    const timeout = params.timeoutMs ?? SESSION_WATCH_MAX_MS;
+    if (typeof timeout !== "number" || !Number.isFinite(timeout)) throw new Error("Invalid command timeout");
+    const node = this.nodes.get(nodeId);
+    // Until the first publish this boot, keep the persisted offline time.
+    if (node && this.expiry.has(nodeId)) {
+      const online = this.online(node);
+      const lastSeenAt = node.lastSeenAt;
+      node.lastSeenAt = Date.now();
+      try {
+        this.save();
+      } catch (error) {
+        node.lastSeenAt = lastSeenAt;
+        throw error;
+      }
+      this.scheduleExpiry(node);
+      if (online !== this.online(node)) this.changed();
+    }
+    this.polls.get(nodeId)?.deliver([]);
+    const commands = this.takeCommands(nodeId);
+    if (commands.length || timeout <= 0) return { commands };
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        if (this.polls.get(nodeId) === poll) this.polls.delete(nodeId);
+      };
+      const abort = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      const poll: Poll = {
+        authenticated,
+        deliver: (commands) => {
+          cleanup();
+          resolve({ commands });
+        },
+        stop: () => {
+          cleanup();
+          reject(new Error("Host is stopping"));
+        },
+      };
+      const timer = setTimeout(() => poll.deliver([]), Math.min(timeout, SESSION_WATCH_MAX_MS));
+      this.polls.set(nodeId, poll);
+      signal.addEventListener("abort", abort, { once: true });
+    });
+  }
+
+  async dispatch(params: Params): Promise<CommandReceipt> {
+    if (this.closed) throw new Error("Host is stopping");
+    if (!["send", "cancel", "approve", "answer"].includes(String(params.type))) throw new Error(OPEN_ON_MAC);
+    const sessionId = String(params.sessionId);
+    const key = splitId(sessionId);
+    if (!key) throw new Error("Invalid node session ID");
+    const { nodeId, local } = key;
+    const command = this.parseCommand({ ...params, sessionId: local });
+    const { commandId } = command;
+    const signature = createHash("sha256").update(JSON.stringify([nodeId, command])).digest("hex");
+    this.pruneReceipts();
+    const recorded = this.receipts.get(commandId);
+    if (recorded) {
+      if (recorded.signature !== signature) throw new Error("Command ID already used for another command");
+      const pending = this.pending.get(commandId);
+      if (pending) return pending.answer;
+      if (recorded.error) throw new Error(recorded.error);
+      return recorded.result;
+    }
+    const node = this.nodes.get(nodeId);
+    const row = node?.sessions.get(local);
+    if (!node || !row) throw new Error("Session not found on this machine");
+    if (!this.online(node)) throw new Error(offlineMessage(node));
+    const stale = staleTarget(command, row);
+    if (stale) throw new Error(stale);
+
+    // Record the uncertain outcome before delivery. A crash after a Mac has
+    // acted must not cause an automatic retry to send the command twice.
+    const receipt: Receipt = {
+      nodeId, signature, expires: Date.now() + RECEIPT_MS, error: NO_ANSWER,
+      result: { commandId, sessionId, revision: row.revision },
+    };
+    this.receipts.set(commandId, receipt);
+    try {
+      this.save();
+    } catch (error) {
+      this.receipts.delete(commandId);
+      throw error;
+    }
+    let finish!: Pending["finish"];
+    const answer = new Promise<CommandReceipt>((resolve, reject) => {
+      const timer = setTimeout(() => finish(NO_ANSWER), ACK_MS);
+      finish = (error) => {
+        clearTimeout(timer);
+        this.pending.delete(commandId);
+        if (error) reject(new Error(error));
+        else resolve(receipt.result);
+      };
+    });
+    this.pending.set(commandId, { receipt, command, deliveries: 0, answer, finish });
+    // A credential may have been revoked while the request was waiting.
+    const poll = this.polls.get(nodeId);
+    if (poll) poll.deliver(poll.authenticated() ? this.takeCommands(nodeId) : []);
+    return answer;
+  }
+
+  ack(params: Params): { ok: true } {
+    if (this.closed) throw new Error("Host is stopping");
+    const nodeId = nodeIdOf(params.nodeId);
+    const commandId = identifier(params.commandId, "command ID");
+    const receipt = params.receipt as Params;
+    if (typeof receipt?.accepted !== "boolean" ||
+      (receipt.error !== undefined && typeof receipt.error !== "string")) {
+      throw new Error("Invalid command receipt");
+    }
+    this.pruneReceipts();
+    const record = this.receipts.get(commandId);
+    if (!record || record.nodeId !== nodeId) throw new Error("Unknown node command");
+    const pending = this.pending.get(commandId);
+    if (pending) {
+      if (!pending.deliveries) throw new Error("Command has not been delivered");
+      const previous = { ...record };
+      record.error = receipt.accepted ? undefined : String(receipt.error || OPEN_ON_MAC);
+      record.expires = Date.now() + RECEIPT_MS;
+      record.result = { ...record.result, revision: this.revisionOf(record.result.sessionId) ?? record.result.revision };
+      try {
+        this.save();
+      } catch (error) {
+        Object.assign(record, previous);
+        throw error;
+      }
+      pending.finish(record.error);
+    }
+    return { ok: true };
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const timer of this.expiry.values()) {
+      if (timer) clearTimeout(timer);
+    }
+    this.expiry.clear();
+    for (const poll of this.polls.values()) poll.stop();
+    for (const pending of this.pending.values()) pending.finish(NO_ANSWER);
+  }
+}

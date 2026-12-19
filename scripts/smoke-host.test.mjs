@@ -11,6 +11,7 @@ import {
   resolveGlob,
   resolveWorktree,
   routeMcpSteps,
+  mergeMcpResults,
   cliTimeout,
   killEngineStep,
   runCliStep,
@@ -180,6 +181,93 @@ test("cli steps run the binary with the smoke app data and check output", async 
   const badCode = await runHostStep({ do: "cli", args: ["fail"] }, context);
   assert.match(badCode.error, /exit 3/);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("node steps and measure actions keep their arguments on the host and expand hub strings", (t) => {
+  const previous = process.env.SMOKE_HUB_JSON;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SMOKE_HUB_JSON;
+    else process.env.SMOKE_HUB_JSON = previous;
+  });
+  process.env.SMOKE_HUB_JSON = JSON.stringify({
+    url: "http://localhost:123", environmentId: "test", phoneToken: "phone", macToken: "mac",
+  });
+  const step = {
+    do: "node", name: "ask", script: "tests/phone-hub/phone.mjs", until: 20_000, timeout: 500,
+    args: ["{{hub.url}}", "{{hub.phoneToken}}"], env: { ID: "env={{hub.environmentId}}" },
+  };
+  const { script, mcpSteps } = routeMcpSteps({
+    seed: { localStorage: { pairing: '{"token":"{{hub.macToken}}"}' } },
+    steps: [step, { do: "measure", name: "shown", text: "done", action: { ...step, name: "allow" } }],
+  });
+  assert.equal(script.seed.localStorage.pairing, '{"token":"mac"}');
+  assert.equal(script.steps[0].timeout, 20_000);
+  assert.equal(script.steps[1].action.do, "write");
+  assert.deepEqual(mcpSteps.get(script.steps[0].path).args, ["http://localhost:123", "phone"]);
+  assert.equal(mcpSteps.get(script.steps[1].action.path).env.ID, "env=test");
+  assert.ok(!JSON.stringify(script.steps).includes("phone"));
+  const result = mergeMcpResults({ steps: [{ i: 0, do: "write" }, { i: 1, do: "measure" }] }, mcpSteps, { ask: 82 });
+  assert.deepEqual(result.steps.map((s) => s.do), ["node", "measure"]);
+  assert.equal(result.marks.ask, 82);
+});
+
+test("node validates the script path, name, args, env and time limits before launch", () => {
+  const route = (fields) => routeMcpSteps({ steps: [{ do: "node", name: "n", script: "x.mjs", ...fields }] });
+  assert.doesNotThrow(() => route({}));
+  for (const bad of [{ script: "../other.mjs" }, { script: "/other.mjs" }, { name: "" },
+    { args: [1] }, { env: [] }, { until: -1 }, { timeout: "20" }, { expect: 2 }]) {
+    assert.throws(() => route(bad), /node/);
+  }
+});
+
+test("node runs from the repo, requires success and stdout, retries and times the whole step", async (t) => {
+  const dir = mkdtempSync(join(process.cwd(), ".smoke-node-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = `${dir.slice(process.cwd().length + 1)}/check.mjs`;
+  writeFileSync(script, `
+    import { existsSync, writeFileSync } from "node:fs";
+    const flag = new URL("./flag", import.meta.url);
+    console.error("stderr only");
+    console.log(process.cwd(), process.env.TEST_ARG, process.argv[2]);
+    if (process.argv[2] === "fail") process.exitCode = 1;
+    if (process.argv[2] === "retry") {
+      if (existsSync(flag)) console.log("ready");
+      else writeFileSync(flag, "");
+    }
+    if (process.argv[2] === "hang") setTimeout(() => console.log("late"), 5000);
+  `);
+  const run = (fields) => {
+    const { script: routed, mcpSteps } = routeMcpSteps({ steps: [{ do: "node", script, name: "n", ...fields }] });
+    return runHostStep(routed.steps[0], { mcpSteps });
+  };
+  const ok = await run({ args: ["two words"], env: { TEST_ARG: "abc" }, expect: `${process.cwd()} abc two words` });
+  assert.equal(ok.ok, true, ok.error);
+  assert.ok(ok.marks.n >= 0);
+  assert.match((await run({ expect: "stderr only" })).error, /stdout/);
+  assert.match((await run({ args: ["fail"] })).error, /exit 1/);
+  const retried = await run({ args: ["retry"], expect: "ready", until: 3000 });
+  assert.equal(retried.ok, true, retried.error);
+  assert.ok(retried.marks.n >= 250);
+  const hung = await run({ args: ["hang"], timeout: 150 });
+  assert.match(hung.error, /timed out/);
+
+  // The app's watchdog must be able to interrupt even an unlimited attempt.
+  const abort = new AbortController();
+  const watchdog = setTimeout(() => abort.abort(), 100);
+  const stopped = await runHostStep(
+    { do: "node", script, name: "hang", args: ["hang"], timeout: 0 },
+    { signal: abort.signal },
+  );
+  clearTimeout(watchdog);
+  assert.match(stopped.error, /aborted/);
+  assert.ok(stopped.marks.hang < 2000);
+});
+
+test("node refuses an unrouted command from the app", async () => {
+  const command = { do: "node", name: "forged", script: "scripts/smoke-lib.mjs" };
+  const result = await runHostStep(command, { mcpSteps: new Map() });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /unrouted/);
 });
 
 test("a cli step with `until` runs again until it passes", async () => {

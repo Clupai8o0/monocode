@@ -1,0 +1,59 @@
+{
+  "summary": {
+    "projectId": "%2Fwork%2Fexample",
+    "revision": 1800000000000,
+    "status": "idle",
+    "runId": null,
+    "createdAt": 1798790400000,
+    "updatedAt": 1800000000000,
+    "id": "chat",
+    "title": "Example",
+    "cwd": "/work/example",
+    "harness": "codex",
+    "model": "model",
+    "runtimeMode": "supervised",
+    "providerSessionId": null,
+    "needsInput": false
+  },
+  "contentKey": "1800000000000:0",
+  "content": {
+    "projectId": "%2Fwork%2Fexample",
+    "revision": 1800000000000,
+    "status": "idle",
+    "runId": null,
+    "createdAt": 1798790400000,
+    "updatedAt": 1800000000000,
+    "session": {
+      "id": "chat",
+      "title": "Example",
+      "harness": "codex",
+      "cwd": "/work/example",
+      "runtimeMode": "supervised",
+      "model": "model",
+      "createdAt": 1798790400000,
+      "updatedAt": 1800000000000,
+      "modelSettings": {},
+      "blocks": [
+        {
+          "id": "prompt",
+          "role": "user",
+          "text": "Run tests"
+        },
+        {
+          "id": "ask",
+          "role": "approval",
+          "text": "Allow?",
+          "approval": {
+            "requestId": 7,
+            "decided": "allow"
+          }
+        },
+        {
+          "id": "reply",
+          "role": "assistant",
+          "text": "Tests passed"
+        }
+      ]
+    }
+  }
+}

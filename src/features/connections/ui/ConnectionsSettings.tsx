@@ -8,6 +8,7 @@ import {
   Plus,
   Trash2,
 } from "../../../shared/ui/icons";
+import { PhoneHubSettings } from "../../phoneHub/ui/PhoneHubSettings";
 import {
   connectMachine,
   disconnectMachine,
@@ -1062,6 +1063,7 @@ export function ConnectionsSettings() {
           </button>
         </form>
       </details>
+      <PhoneHubSettings machines={machines} loaded={loaded} />
     </div>
   );
 }

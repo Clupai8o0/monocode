@@ -1,0 +1,23 @@
+# Run with the host stopped (`./dev.sh stop`) after one pass of chat.yaml: a failed send keeps the text.
+appId: com.clupai.monocode
+---
+- launchApp
+- tapOn: "proj"
+- tapOn: "claude · .*"
+- extendedWaitUntil:
+    visible: "Offline.*"
+    timeout: 20000
+- tapOn:
+    id: "composer"
+- inputText: "keep me"
+- tapOn: "↑"
+- extendedWaitUntil:
+    visible: "keep me"
+    timeout: 15000
+- assertVisible: "Couldn't send.*"
+# The kept text survives leaving and reopening the chat.
+- tapOn: "←"
+- tapOn: "claude · .*"
+- extendedWaitUntil:
+    visible: "keep me"
+    timeout: 5000

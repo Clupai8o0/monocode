@@ -118,7 +118,8 @@ export type HostSession = {
   session: Session;
   projectId: string;
   revision: number;
-  runId?: string;
+  /** Local host snapshots can omit this. Mac mirrors send null without a turn. */
+  runId?: string | null;
   status: "idle" | "running" | "interrupted";
   /** Missing from snapshots written before creation time was stored. */
   createdAt?: number;
