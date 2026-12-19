@@ -221,11 +221,12 @@ export function applyHarnessEvent(
     case "turn.ready":
       return session.busy ? { ...session, turnReady: true } : session;
     case "session.configChanged": {
-      const next = event.model ? { ...session, model: event.model } : session;
+      const next = event.runningTurnModel
+        ? relabelRunningTurn(session, event.runningTurnModel)
+        : session;
       return {
-        ...(event.model && event.forRunningTurn
-          ? relabelRunningTurn(next)
-          : next),
+        ...next,
+        ...(event.model ? { model: event.model } : {}),
         ...(event.modelSettings
           ? {
               modelSettings: {
@@ -597,19 +598,19 @@ function userTurnFields(extra?: UserTurnExtra) {
   };
 }
 
-function turnModelFields(session: Session) {
-  const model = resolveModel(session.harness, session.model);
+function turnModelFields(session: Session, id = session.model) {
+  const model = resolveModel(session.harness, id);
   return {
     turnModel: {
       harness: session.harness,
-      id: session.model,
+      id,
       name: model.name,
     },
   };
 }
 
 /** Name the turn after the model that runs it, once that differs from the pick. */
-function relabelRunningTurn(session: Session): Session {
+function relabelRunningTurn(session: Session, model: string): Session {
   let index = session.blocks.length - 1;
   while (index >= 0) {
     const block = session.blocks[index];
@@ -625,7 +626,7 @@ function relabelRunningTurn(session: Session): Session {
   if (session.blocks[index]?.durationMs != null) return session;
   if (index < 0) return session;
   const blocks = session.blocks.slice();
-  blocks[index] = { ...blocks[index], ...turnModelFields(session) };
+  blocks[index] = { ...blocks[index], ...turnModelFields(session, model) };
   return { ...session, blocks };
 }
 

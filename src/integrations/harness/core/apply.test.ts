@@ -65,7 +65,7 @@ describe("a model swapped for the running turn", () => {
   const swap = {
     type: "session.configChanged" as const,
     model: "codex:gpt-6-luna",
-    forRunningTurn: true,
+    runningTurnModel: "codex:gpt-6-luna",
   };
   const turnModels = (session: ReturnType<typeof newSession>) =>
     session.blocks
@@ -86,6 +86,19 @@ describe("a model swapped for the running turn", () => {
     ]);
   });
 
+  it("names the turn even when a newer model pick stays", () => {
+    const running = appendUser(
+      { ...newSession("codex", "/tmp"), model: "codex:gpt-6.2-sol" },
+      "First",
+    );
+    const session = applyHarnessEvent(
+      { ...running, model: "codex:gpt-5.6-terra" },
+      { type: "session.configChanged", runningTurnModel: "codex:gpt-6-luna" },
+    );
+    expect(session.model).toBe("codex:gpt-5.6-terra");
+    expect(turnModels(session)).toEqual(["codex:gpt-6-luna"]);
+  });
+
   it("leaves a finished turn and a plain settings change alone", () => {
     const start = {
       ...newSession("codex", "/tmp"),
@@ -96,7 +109,7 @@ describe("a model swapped for the running turn", () => {
       ["codex:gpt-6.2-sol"],
     );
     expect(
-      turnModels(applyHarnessEvent(running, { ...swap, forRunningTurn: false })),
+      turnModels(applyHarnessEvent(running, { ...swap, runningTurnModel: undefined })),
     ).toEqual(["codex:gpt-6.2-sol"]);
   });
 });

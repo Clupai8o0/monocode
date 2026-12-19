@@ -24,7 +24,7 @@ export type HarnessEvent =
       model?: string;
       modelSettings?: Record<string, string>;
       /** The running turn uses this model instead of the one it was sent with. */
-      forRunningTurn?: boolean;
+      runningTurnModel?: string;
     }
   | { type: "status"; text: string; key?: string }
   /** The provider refused the turn until its usage window resets (epoch ms). */

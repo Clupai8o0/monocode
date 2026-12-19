@@ -2345,17 +2345,25 @@ function Workspace({
         event.type === "session.configChanged" && started.harness === "codex";
       // Workers retry against their approved assignment. For chats, a
       // newer picker selection made during startup owns the next turn.
+      // Either way the running turn is named after the model it really uses.
       const now = fallback ? sessionState.session(started.id) : undefined;
-      if (
+      const keepPick =
         fallback &&
-        (started.orchestrationLeadId || now?.model !== started.model)
-      )
-        return;
+        (Boolean(started.orchestrationLeadId) || now?.model !== started.model);
       harnessEvents.enqueue(
         started.id,
-        fallback
-          ? withoutStaleEffort(event, started.modelSettings, now?.modelSettings)
-          : event,
+        keepPick
+          ? {
+              type: "session.configChanged",
+              runningTurnModel: event.runningTurnModel,
+            }
+          : fallback
+            ? withoutStaleEffort(
+                event,
+                started.modelSettings,
+                now?.modelSettings,
+              )
+            : event,
       );
       if (fallback) harnessEvents.flushSession(started.id);
     },

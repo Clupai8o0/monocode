@@ -130,7 +130,7 @@ export function reportModelFallback(
   onEvent({
     type: "session.configChanged",
     model: `codex:${fallback.model}`,
-    forRunningTurn: true,
+    runningTurnModel: `codex:${fallback.model}`,
     ...(fallback.effort
       ? { modelSettings: { reasoningEffort: fallback.effort } }
       : {}),

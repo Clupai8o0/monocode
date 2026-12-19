@@ -1210,7 +1210,7 @@ describe("codex live turn sequence", () => {
         {
           type: "session.configChanged",
           model: "codex:gpt-6-luna",
-          forRunningTurn: true,
+          runningTurnModel: "codex:gpt-6-luna",
           modelSettings: { reasoningEffort: "high" },
         },
       ]);
@@ -1275,7 +1275,7 @@ describe("codex live turn sequence", () => {
     expect(events).toContainEqual({
       type: "session.configChanged",
       model: "codex:new",
-      forRunningTurn: true,
+      runningTurnModel: "codex:new",
     });
   });
 
@@ -2703,7 +2703,7 @@ describe("codex live turn sequence", () => {
     expect(events).toContainEqual({
       type: "session.configChanged",
       model: "codex:available",
-      forRunningTurn: true,
+      runningTurnModel: "codex:available",
     });
     expect(parse().some((m) => m.method === "turn/start")).toBe(false);
   });

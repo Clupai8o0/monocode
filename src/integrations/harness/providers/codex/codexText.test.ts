@@ -224,7 +224,7 @@ it("uses the named login's model for side questions and resumed follow-ups", asy
   expect(onEvent).toHaveBeenCalledWith({
     type: "session.configChanged",
     model: "codex:gpt-6-luna",
-    forRunningTurn: true,
+    runningTurnModel: "codex:gpt-6-luna",
     modelSettings: { reasoningEffort: "medium" },
   });
   onEvent.mockClear();
