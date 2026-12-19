@@ -130,11 +130,28 @@ export function reportModelFallback(
   onEvent({
     type: "session.configChanged",
     model: `codex:${fallback.model}`,
+    forRunningTurn: true,
     ...(fallback.effort
       ? { modelSettings: { reasoningEffort: fallback.effort } }
       : {}),
   });
   onEvent({ type: "status", text: fallback.notice });
+}
+
+/**
+ * The fallback's effort replaces the one the turn was sent with. An effort
+ * picked while the model list loaded is newer, so it stays.
+ */
+export function withoutStaleEffort<E extends HarnessEvent>(
+  event: E,
+  sent: Record<string, string> | undefined,
+  now: Record<string, string> | undefined,
+): E {
+  if (event.type !== "session.configChanged" || !event.modelSettings)
+    return event;
+  if (sent?.reasoningEffort === now?.reasoningEffort) return event;
+  const { reasoningEffort: _stale, ...modelSettings } = event.modelSettings;
+  return { ...event, modelSettings };
 }
 
 export function clearAccountModelCache(): void {

@@ -220,10 +220,12 @@ export function applyHarnessEvent(
     }
     case "turn.ready":
       return session.busy ? { ...session, turnReady: true } : session;
-    case "session.configChanged":
+    case "session.configChanged": {
+      const next = event.model ? { ...session, model: event.model } : session;
       return {
-        ...session,
-        ...(event.model ? { model: event.model } : {}),
+        ...(event.model && event.forRunningTurn
+          ? relabelRunningTurn(next)
+          : next),
         ...(event.modelSettings
           ? {
               modelSettings: {
@@ -233,6 +235,7 @@ export function applyHarnessEvent(
             }
           : {}),
       };
+    }
     case "status":
       return event.key
         ? upsertKeyedStatus(session, event.key, event.text)
@@ -603,6 +606,27 @@ function turnModelFields(session: Session) {
       name: model.name,
     },
   };
+}
+
+/** Name the turn after the model that runs it, once that differs from the pick. */
+function relabelRunningTurn(session: Session): Session {
+  let index = session.blocks.length - 1;
+  while (index >= 0) {
+    const block = session.blocks[index];
+    if (
+      block.role === "user" &&
+      block.startedAt != null &&
+      !session.queuedMessages?.some((message) => message.blockId === block.id)
+    )
+      break;
+    index -= 1;
+  }
+  // A finished turn keeps the model that answered it.
+  if (session.blocks[index]?.durationMs != null) return session;
+  if (index < 0) return session;
+  const blocks = session.blocks.slice();
+  blocks[index] = { ...blocks[index], ...turnModelFields(session) };
+  return { ...session, blocks };
 }
 
 export function appendUser(

@@ -61,6 +61,46 @@ describe("follow-up readiness", () => {
   });
 });
 
+describe("a model swapped for the running turn", () => {
+  const swap = {
+    type: "session.configChanged" as const,
+    model: "codex:gpt-6-luna",
+    forRunningTurn: true,
+  };
+  const turnModels = (session: ReturnType<typeof newSession>) =>
+    session.blocks
+      .filter((block) => block.role === "user")
+      .map((block) => block.turnModel?.id);
+
+  it("names the running turn, not earlier ones", () => {
+    const start = {
+      ...newSession("codex", "/tmp"),
+      model: "codex:gpt-6.2-sol",
+    };
+    let session = stopStreaming(appendUser(start, "First"));
+    session = applyHarnessEvent(appendUser(session, "Second"), swap);
+    expect(session.model).toBe("codex:gpt-6-luna");
+    expect(turnModels(session)).toEqual([
+      "codex:gpt-6.2-sol",
+      "codex:gpt-6-luna",
+    ]);
+  });
+
+  it("leaves a finished turn and a plain settings change alone", () => {
+    const start = {
+      ...newSession("codex", "/tmp"),
+      model: "codex:gpt-6.2-sol",
+    };
+    const running = appendUser(start, "First");
+    expect(turnModels(applyHarnessEvent(stopStreaming(running), swap))).toEqual(
+      ["codex:gpt-6.2-sol"],
+    );
+    expect(
+      turnModels(applyHarnessEvent(running, { ...swap, forRunningTurn: false })),
+    ).toEqual(["codex:gpt-6.2-sol"]);
+  });
+});
+
 describe("background work", () => {
   it("tracks what a yielded turn waits on and drops it when the turn ends", () => {
     let session = appendUser(newSession("claude", "/tmp"), "hi");

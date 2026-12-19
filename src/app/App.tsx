@@ -540,6 +540,7 @@ import {
 } from "../features/sessions/model/btw";
 
 import { isEditTool } from "../integrations/harness/core/preview";
+import { withoutStaleEffort } from "../integrations/harness/providers/codex/accountModels";
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
@@ -2344,13 +2345,18 @@ function Workspace({
         event.type === "session.configChanged" && started.harness === "codex";
       // Workers retry against their approved assignment. For chats, a
       // newer picker selection made during startup owns the next turn.
+      const now = fallback ? sessionState.session(started.id) : undefined;
       if (
         fallback &&
-        (started.orchestrationLeadId ||
-          sessionState.session(started.id)?.model !== started.model)
+        (started.orchestrationLeadId || now?.model !== started.model)
       )
         return;
-      harnessEvents.enqueue(started.id, event);
+      harnessEvents.enqueue(
+        started.id,
+        fallback
+          ? withoutStaleEffort(event, started.modelSettings, now?.modelSettings)
+          : event,
+      );
       if (fallback) harnessEvents.flushSession(started.id);
     },
     [harnessEvents, sessionState],
@@ -12215,7 +12221,11 @@ function Workspace({
                           model: config.model,
                           modelSettings: {
                             ...thread.modelSettings,
-                            ...config.modelSettings,
+                            ...withoutStaleEffort(
+                              config,
+                              input.thread.modelSettings,
+                              thread.modelSettings,
+                            ).modelSettings,
                           },
                         }
                       : {}),

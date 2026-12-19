@@ -4,6 +4,7 @@ import {
   clearAccountModelCache,
   loadAccountModels,
   parseAccountModels,
+  withoutStaleEffort,
 } from "./accountModels";
 
 // Shape of `model/list` from codex app-server 0.173 on a lower ChatGPT plan.
@@ -164,5 +165,33 @@ describe("loadAccountModels", () => {
         10,
       ),
     ).toBeNull();
+  });
+});
+
+describe("withoutStaleEffort", () => {
+  const event = {
+    type: "session.configChanged" as const,
+    model: "codex:gpt-6-luna",
+    modelSettings: { reasoningEffort: "medium" },
+  };
+
+  it("applies the fallback's effort when nobody changed it", () => {
+    const sent = { reasoningEffort: "xhigh" };
+    expect(withoutStaleEffort(event, sent, { ...sent })).toBe(event);
+    expect(withoutStaleEffort(event, undefined, undefined)).toBe(event);
+  });
+
+  it("keeps an effort picked while the models loaded, and still swaps the model", () => {
+    expect(
+      withoutStaleEffort(
+        event,
+        { reasoningEffort: "xhigh" },
+        { reasoningEffort: "low" },
+      ),
+    ).toEqual({
+      type: "session.configChanged",
+      model: "codex:gpt-6-luna",
+      modelSettings: {},
+    });
   });
 });

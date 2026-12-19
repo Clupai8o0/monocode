@@ -23,6 +23,8 @@ export type HarnessEvent =
       type: "session.configChanged";
       model?: string;
       modelSettings?: Record<string, string>;
+      /** The running turn uses this model instead of the one it was sent with. */
+      forRunningTurn?: boolean;
     }
   | { type: "status"; text: string; key?: string }
   /** The provider refused the turn until its usage window resets (epoch ms). */
