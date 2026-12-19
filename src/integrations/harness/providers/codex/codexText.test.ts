@@ -41,7 +41,20 @@ vi.mock("../../core/child", () => ({
     const request = JSON.parse(line) as Request;
     sent.push(request);
     if (request.id === undefined) return;
-    if (request.method === "thread/start") {
+    if (request.method === "model/list") {
+      receive({
+        id: request.id,
+        result: {
+          data: [
+            {
+              model: "gpt-6-luna",
+              isDefault: true,
+              supportedReasoningEfforts: ["medium"],
+            },
+          ],
+        },
+      });
+    } else if (request.method === "thread/start") {
       receive({
         id: request.id,
         result: { thread: { id: `thread_${++threadCount}` } },
@@ -97,6 +110,7 @@ vi.mock("../../../../platform/tauri/fs", () => ({
 
 const { runCodexTextPrompt, stopCodexTextPrompt, warmupCodexText } =
   await import("./codexText");
+const { clearAccountModelCache } = await import("./accountModels");
 const { generateCodexSessionTitle } = await import("./codexTitle");
 const {
   generateCodexCommitMessage,
@@ -121,6 +135,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  clearAccountModelCache();
   await stopCodexTextPrompt();
 });
 
@@ -191,6 +206,48 @@ it("keeps warmup and subsequent prompts unsaved across model changes", async () 
   expect(
     threadStarts().every((request) => request.params?.ephemeral === true),
   ).toBe(true);
+});
+
+it("uses the named login's model for side questions and resumed follow-ups", async () => {
+  await warmupCodexText("/repo");
+  const onEvent = vi.fn();
+  const input = {
+    cwd: "/repo",
+    providerAccountId: "other",
+    model: "gpt-6.2-sol",
+    modelSettings: { reasoningEffort: "xhigh" },
+    ephemeral: false,
+    prompt: "Side question",
+    onEvent,
+  };
+  await expect(runCodexTextPrompt(input)).resolves.toBe(output);
+  expect(onEvent).toHaveBeenCalledWith({
+    type: "session.configChanged",
+    model: "codex:gpt-6-luna",
+    modelSettings: { reasoningEffort: "medium" },
+  });
+  onEvent.mockClear();
+  await runCodexTextPrompt({
+    ...input,
+    model: "codex:gpt-6-luna",
+    modelSettings: { reasoningEffort: "medium" },
+    threadId: "thread_2",
+    prompt: "Again",
+  });
+  expect(onEvent).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: "session.configChanged" }),
+  );
+  expect(sent.filter((m) => m.method === "model/list")).toHaveLength(1);
+  expect(threadStarts()[1].params?.model).toBe("gpt-6-luna");
+  expect(sent.find((m) => m.method === "thread/resume")?.params?.model).toBe(
+    "gpt-6-luna",
+  );
+  expect(
+    sent.filter((m) => m.method === "turn/start").map((m) => m.params),
+  ).toEqual([
+    expect.objectContaining({ model: "gpt-6-luna", effort: "medium" }),
+    expect.objectContaining({ model: "gpt-6-luna", effort: "medium" }),
+  ]);
 });
 
 it("does not resume a stored thread for an unsaved text request", async () => {

@@ -1,4 +1,7 @@
-import { modelsFor } from "../../../../features/sessions/model/models";
+import {
+  modelsFor,
+  nativeModelId,
+} from "../../../../features/sessions/model/models";
 import {
   killChild,
   resolveCodexBinary,
@@ -17,6 +20,11 @@ import {
 } from "./codexProtocol";
 import type { HarnessEvent } from "../../core/types";
 import { JsonRpcClient, type JsonRpcId } from "../../core/jsonRpc";
+import {
+  checkAccountModel,
+  reportModelFallback,
+  type ModelFallback,
+} from "./accountModels";
 import { prepareCodexMonoContext } from "./codexStore";
 import type { TextPromptInput } from "../../core/registry";
 
@@ -39,6 +47,7 @@ type LiveText = {
   storeConfig?: Record<string, unknown>;
   model: string;
   effort: string;
+  fallback?: ModelFallback | null;
   serviceTier?: string;
   collecting: boolean;
   output: string;
@@ -53,7 +62,7 @@ let turns: Promise<void> = Promise.resolve();
 
 function pickTextModel(requested?: string): string {
   const selected = requested?.trim();
-  if (selected) return selected;
+  if (selected) return nativeModelId(selected);
   const models = modelsFor("codex");
   const luna = models.find((model) =>
     /5\.6-luna/i.test(`${model.nativeId ?? ""} ${model.name} ${model.id}`),
@@ -146,6 +155,9 @@ async function promptOnLive(input: TextPromptInput): Promise<string> {
     : null;
 
   try {
+    if (session.fallback && session.onEvent) {
+      reportModelFallback(session.fallback, session.onEvent);
+    }
     const turnPromise = new Promise<void>((resolve, reject) => {
       session.turnDone = resolve;
       session.turnFailed = reject;
@@ -407,6 +419,16 @@ async function openThread(
         session.providerAccountId,
         requestedThreadId,
       );
+  }
+  session.fallback = await checkAccountModel(
+    session.rpc,
+    session.providerAccountId,
+    session.model,
+    session.effort,
+  );
+  if (session.fallback) {
+    session.model = session.fallback.model;
+    session.effort = session.fallback.effort ?? session.effort;
   }
   const params = buildThreadStartParams({
     cwd,

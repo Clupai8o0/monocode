@@ -261,6 +261,11 @@ export function useBtwConversation({
       nextSettings,
     );
     if (accepted === false) return false;
+    // The saved question now owns the pick, including any account fallback.
+    if (composerHarness === "codex") {
+      setDraftModel(null);
+      setDraftModelSettings(null);
+    }
     setOptimistic({
       threadId: tab.id,
       message: { id: messageId, role: "user", text, createdAt: Date.now() },

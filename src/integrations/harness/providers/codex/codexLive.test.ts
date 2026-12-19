@@ -125,6 +125,9 @@ async function startTurn(
     controlsAgents?: boolean;
     ephemeral?: boolean;
     codexStore?: "mono";
+    model?: string;
+    modelSettings?: Record<string, string>;
+    accountModels?: unknown[];
   } = {},
 ) {
   const events: HarnessEvent[] = [];
@@ -139,8 +142,8 @@ async function startTurn(
   const turn = sendCodexTurn({
     sessionId,
     cwd: "/repo",
-    model: "codex:gpt-5.4",
-    modelSettings: {},
+    model: options.model ?? "codex:gpt-5.4",
+    modelSettings: options.modelSettings ?? {},
     providerAccountId: options.providerAccountId,
     runtimeMode: options.runtimeMode ?? "supervised",
     controlsAgents: options.controlsAgents,
@@ -162,6 +165,17 @@ async function startTurn(
   reply(parse().find((m) => m.method === "initialize")!.id as number, {});
   const threadMethod =
     (options.expectResume ?? options.resume) ? "thread/resume" : "thread/start";
+  if (options.providerAccountId && options.providerAccountId !== "default") {
+    await waitFor(
+      () =>
+        parse().some(
+          (m) => m.method === "model/list" || m.method === threadMethod,
+        ),
+      "model/list or cached models",
+    );
+    const list = parse().find((m) => m.method === "model/list");
+    if (list) reply(list.id as number, { data: options.accountModels ?? [] });
+  }
   await waitFor(
     () => parse().some((m) => m.method === threadMethod),
     threadMethod,
@@ -1112,6 +1126,191 @@ describe("codex live turn sequence", () => {
     notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
     await turn;
   });
+
+  it.each([false, true])(
+    "uses the named login's default once (resume=%s)",
+    async (resume) => {
+      const providerAccountId = "account-lower-plan";
+      const model = "codex:gpt-6.2-sol";
+      const modelSettings = { reasoningEffort: "xhigh", serviceTier: "fast" };
+      const { events, turn } = await startTurn("codex-live", {
+        providerAccountId,
+        resume,
+        resumeProviderAccountId: providerAccountId,
+        intent: "plan",
+        model,
+        modelSettings,
+        accountModels: [
+          {
+            model: "gpt-6-luna",
+            displayName: "GPT-6-Luna",
+            isDefault: true,
+            supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+            defaultReasoningEffort: "high",
+          },
+        ],
+      });
+      expect(parse().find((m) => m.method === "model/list")?.params).toEqual({
+        includeHidden: true,
+      });
+      const threadMethod = resume ? "thread/resume" : "thread/start";
+      expect(
+        parse().find((m) => m.method === threadMethod)?.params,
+      ).toMatchObject({
+        model: "gpt-6-luna",
+      });
+      expect(
+        parse().find((m) => m.method === "turn/start")?.params,
+      ).toMatchObject({
+        model: "gpt-6-luna",
+        effort: "high",
+        serviceTier: "fast",
+        collaborationMode: {
+          mode: "plan",
+          settings: { model: "gpt-6-luna", reasoning_effort: "high" },
+        },
+      });
+      notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+      await turn;
+
+      const session = events.reduce(
+        applyHarnessEvent,
+        newSession("codex", "/repo", model, "supervised", modelSettings),
+      );
+      expect(session.model).toBe("codex:gpt-6-luna");
+      expect(session.modelSettings).toEqual({
+        reasoningEffort: "high",
+        serviceTier: "fast",
+      });
+      const next = sendCodexTurn({
+        sessionId: "codex-live",
+        cwd: "/repo",
+        providerAccountId,
+        model: session.model,
+        modelSettings: session.modelSettings,
+        runtimeMode: "supervised",
+        text: "next",
+        onEvent: (event) => events.push(event),
+      });
+      const starts = () => parse().filter((m) => m.method === "turn/start");
+      await waitFor(() => starts().length === 2, "second turn");
+      expect(starts()[1].params).toMatchObject({
+        model: "gpt-6-luna",
+        effort: "high",
+      });
+      reply(starts()[1].id as number, { turn: { id: "turn_2" } });
+      notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+      await next;
+      expect(spawnChild).toHaveBeenCalledTimes(1);
+      expect(starts()).toHaveLength(2);
+      expect(parse().filter((m) => m.method === "model/list")).toHaveLength(1);
+      expect(
+        events.filter((event) => event.type === "session.configChanged"),
+      ).toEqual([
+        {
+          type: "session.configChanged",
+          model: "codex:gpt-6-luna",
+          modelSettings: { reasoningEffort: "high" },
+        },
+      ]);
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "status" && event.text.includes("GPT-6-Luna"),
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it("refreshes a warm login's models without sending a cancelled turn", async () => {
+    const providerAccountId = "account-work";
+    const { events, turn } = await startTurn("codex-live", {
+      providerAccountId,
+      accountModels: [
+        { model: "gpt-5.4", hidden: true },
+        { model: "gpt-6-luna", isDefault: true },
+      ],
+    });
+    expect(
+      parse().find((m) => m.method === "turn/start")?.params,
+    ).toMatchObject({
+      model: "gpt-5.4",
+    });
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+    sent.length = 0;
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 300_000);
+    const send = () =>
+      sendCodexTurn({
+        sessionId: "codex-live",
+        cwd: "/repo",
+        providerAccountId,
+        model: "codex:gpt-5.4",
+        runtimeMode: "supervised",
+        text: "again",
+        onEvent: (event) => events.push(event),
+      });
+    const cancelled = send();
+    await waitFor(
+      () => parse().some((m) => m.method === "model/list"),
+      "refresh",
+    );
+    await cancelCodexTurn("codex-live");
+    reply(parse()[0].id as number, {
+      data: [{ model: "new", isDefault: true }],
+    });
+    await cancelled;
+    expect(parse().map((m) => m.method)).toEqual(["model/list"]);
+    expect(events.some((e) => e.type === "session.configChanged")).toBe(false);
+    const retry = send();
+    await waitFor(
+      () => parse().some((m) => m.method === "turn/start"),
+      "retry",
+    );
+    expect(parse()[1].params).toMatchObject({ model: "new" });
+    reply(parse()[1].id as number, { turn: { id: "turn_2" } });
+    notify("turn/completed", { turn: { id: "turn_2", status: "completed" } });
+    await retry;
+    expect(events).toContainEqual({
+      type: "session.configChanged",
+      model: "codex:new",
+    });
+  });
+
+  it("leaves a named login's requested model alone when the list is unknown", async () => {
+    const { events, turn } = await startTurn("codex-live", {
+      providerAccountId: "account-work",
+      accountModels: [],
+      modelSettings: { reasoningEffort: "xhigh" },
+    });
+    expect(parse().some((m) => m.method === "model/list")).toBe(true);
+    expect(
+      parse().find((m) => m.method === "thread/start")?.params,
+    ).toMatchObject({
+      model: "gpt-5.4",
+    });
+    expect(
+      parse().find((m) => m.method === "turn/start")?.params,
+    ).toMatchObject({
+      model: "gpt-5.4",
+      effort: "xhigh",
+    });
+    expect(events.some((event) => event.type === "session.configChanged")).toBe(
+      false,
+    );
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+  });
+
+  it.each([undefined, "default"])(
+    "skips model/list for the default login (%s)",
+    async (providerAccountId) => {
+      const { turn } = await startTurn("codex-live", { providerAccountId });
+      expect(parse().some((m) => m.method === "model/list")).toBe(false);
+      notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+      await turn;
+    },
+  );
 
   it("still surfaces a terminal failure after transport retries", async () => {
     vi.spyOn(console, "debug").mockImplementation(() => {});
@@ -2464,6 +2663,46 @@ describe("codex live turn sequence", () => {
       turn: { id: "turn_1", status: "completed" },
     });
     await turn;
+  });
+
+  it("uses the account default when reopening a thread for compaction", async () => {
+    const events: HarnessEvent[] = [];
+    bindCodexSession("codex-live", "thr_1", "/repo", "work");
+    const compact = compactCodexContext({
+      sessionId: "codex-live",
+      cwd: "/repo",
+      providerAccountId: "work",
+      model: "codex:missing",
+      runtimeMode: "supervised",
+      onEvent: (event) => events.push(event),
+    });
+    const answer = async (method: string, result: unknown) => {
+      await waitFor(() => parse().some((m) => m.method === method), method);
+      const request = parse().find((m) => m.method === method)!;
+      reply(request.id as number, result);
+      return request.params;
+    };
+    await answer("initialize", {});
+    await answer("model/list", {
+      data: [{ model: "available", isDefault: true }],
+    });
+    expect(
+      await answer("thread/resume", { thread: { id: "thr_1" } }),
+    ).toMatchObject({
+      model: "available",
+    });
+    expect(await answer("thread/compact/start", {})).toEqual({
+      threadId: "thr_1",
+    });
+    notify("turn/completed", {
+      turn: { id: "compact_1", status: "completed" },
+    });
+    await compact;
+    expect(events).toContainEqual({
+      type: "session.configChanged",
+      model: "codex:available",
+    });
+    expect(parse().some((m) => m.method === "turn/start")).toBe(false);
   });
 
   it("uses thread/compact/start and waits for its turn to complete", async () => {
