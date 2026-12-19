@@ -77,7 +77,7 @@ export async function discoverCodexModels(
 
   try {
     await spawnChild(probeId, path, ["app-server"], cwd, undefined, "codex");
-    return await withTimeout(
+    return await withCodexCatalogTimeout(
       DISCOVERY_TIMEOUT_MS,
       async () => {
         await rpc.request(
@@ -107,7 +107,10 @@ export async function discoverCodexModels(
           );
         }
 
-        return await listAllModels(rpc);
+        const rows = await listCodexModelRows((params) =>
+          rpc.request("model/list", params, REQUEST_TIMEOUT_MS),
+        );
+        return parseCodexModelList(rows);
       },
       () => {
         void stop();
@@ -118,32 +121,28 @@ export async function discoverCodexModels(
   }
 }
 
-async function listAllModels(rpc: JsonRpcClient): Promise<AgentModel[]> {
-  const models: AgentModel[] = [];
+export type ListModels = (params: Record<string, unknown>) => Promise<{
+  data?: unknown[];
+  nextCursor?: string | null;
+}>;
+
+export async function listCodexModelRows(list: ListModels): Promise<unknown[]> {
   const rows: unknown[] = [];
   let cursor: string | null | undefined;
   do {
-    const response = await rpc.request<{
-      data?: unknown[];
-      nextCursor?: string | null;
-    }>("model/list", cursor ? { cursor } : {}, REQUEST_TIMEOUT_MS);
-    const page = Array.isArray(response.data) ? response.data : [];
-    rows.push(...page);
-    for (const row of page) {
-      const model = parseModel(row);
-      if (model) models.push(model);
-    }
+    const response = await list(cursor ? { cursor } : {});
+    if (!Array.isArray(response.data)) return [];
+    rows.push(...response.data);
     cursor = response.nextCursor ?? null;
   } while (cursor);
-
-  return orderDefaultFirst(uniqueByNative(models), rows);
+  return rows;
 }
 
 export function parseCodexModelList(data: unknown[]): AgentModel[] {
   return orderDefaultFirst(
     uniqueByNative(
       data.flatMap((row) => {
-        const model = parseModel(row);
+        const model = parseCodexModel(row);
         return model ? [model] : [];
       }),
     ),
@@ -151,10 +150,13 @@ export function parseCodexModelList(data: unknown[]): AgentModel[] {
   );
 }
 
-function parseModel(raw: unknown): AgentModel | null {
+export function parseCodexModel(
+  raw: unknown,
+  includeHidden = false,
+): AgentModel | null {
   const rec = asRecord(raw);
   if (!rec) return null;
-  if (rec.hidden === true) return null;
+  if (!includeHidden && rec.hidden === true) return null;
   const nativeId =
     stringField(rec, "model") ??
     stringField(rec, "slug") ??
@@ -283,7 +285,7 @@ function uniqueByNative(models: AgentModel[]): AgentModel[] {
   });
 }
 
-async function withTimeout<T>(
+export async function withCodexCatalogTimeout<T>(
   ms: number,
   work: () => Promise<T>,
   onTimeout: () => void,

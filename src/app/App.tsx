@@ -586,6 +586,7 @@ import {
   type OpenFileFn,
 } from "../features/search/model/search";
 import {
+  findModel,
   keepModelSettings,
   mergeModelSettings,
   nativeModelId,
@@ -2335,6 +2336,23 @@ function Workspace({
   );
 
   const enqueueHarnessEvent = harnessEvents.enqueue;
+  const enqueueTurnEvent = useCallback(
+    (started: Session, event: HarnessEvent) => {
+      const fallback =
+        event.type === "session.configChanged" && started.harness === "codex";
+      // Workers retry against their approved assignment. For chats, a
+      // newer picker selection made during startup owns the next turn.
+      if (
+        fallback &&
+        (started.orchestrationLeadId ||
+          sessionState.session(started.id)?.model !== started.model)
+      )
+        return;
+      harnessEvents.enqueue(started.id, event);
+      if (fallback) harnessEvents.flushSession(started.id);
+    },
+    [harnessEvents, sessionState],
+  );
 
   useEffect(() => {
     if (resumed?.sessions.length) bindResumedSessions(resumed.sessions);
@@ -2435,6 +2453,13 @@ function Workspace({
           if (
             !isLiveHarness(session.harness) ||
             !harnesses.includes(session.harness)
+          )
+            return session;
+          // The global Codex catalog cannot validate a different login's pick.
+          if (
+            session.harness === "codex" &&
+            session.model &&
+            !sameProviderAccountId(session.providerAccountId, undefined)
           )
             return session;
           const resolved = resolveModel(session.harness, session.model);
@@ -9144,7 +9169,14 @@ function Workspace({
           if (!orchestrator.forSession(sessionId))
             trackSessionEdits(sessionId, workCwd, event);
           const routed = routePlanEvent(event);
-          if (routed) enqueueHarnessEvent(sessionId, routed);
+          if (routed) enqueueTurnEvent(current, routed);
+          // A proposal repair sends again from this turn's own snapshot.
+          if (
+            proposalDraft &&
+            current.harness === "codex" &&
+            event.type === "session.configChanged"
+          )
+            current = applyHarnessEvent(current, event);
         };
         const routeTurnEvent = (event: HarnessEvent) => {
           if (turnGen.current.get(sessionId) !== gen) {
@@ -9522,6 +9554,18 @@ function Workspace({
                 !isProviderFailureText(nativeProposalText || proposalText),
               pickRole,
             );
+            // Confirmation checks the lead against the model that wrote the proposal.
+            if (
+              current.harness === "codex" &&
+              completedProposal.author.model !== current.model
+            ) {
+              completedProposal.author = {
+                harness: current.harness,
+                model: current.model,
+                name:
+                  findModel(current.model)?.name ?? nativeModelId(current.model),
+              };
+            }
           }
           if (turnGen.current.get(sessionId) !== gen) return;
           if (wrap) {
@@ -9715,6 +9759,7 @@ function Workspace({
       countLateTurnCost,
       dismissNoticesForContinuedSession,
       enqueueHarnessEvent,
+      enqueueTurnEvent,
       flushHarnessEvents,
     ],
   );
@@ -12151,6 +12196,10 @@ function Workspace({
         },
         onEvent: (event) => {
           if (controller.signal.aborted) return;
+          const config =
+            harness === "codex" && event.type === "session.configChanged"
+              ? event
+              : undefined;
           updateBtwThread(
             input.sessionId,
             input.userBlockId,
@@ -12159,6 +12208,15 @@ function Workspace({
               thread?.status === "running"
                 ? {
                     ...thread,
+                    ...(config?.model && thread.model === input.thread.model
+                      ? {
+                          model: config.model,
+                          modelSettings: {
+                            ...thread.modelSettings,
+                            ...config.modelSettings,
+                          },
+                        }
+                      : {}),
                     updatedAt: Date.now(),
                     pendingBlocks: applyBtwHarnessEvent(
                       thread.pendingBlocks ?? [],
@@ -12673,7 +12731,7 @@ function Workspace({
               orchestrator.run(sessionId)?.status === "active",
             onEvent: (event) => {
               if (turnGen.current.get(sessionId) !== gen) return;
-              enqueueHarnessEvent(sessionId, event);
+              enqueueTurnEvent(current, event);
             },
           });
           if (turnGen.current.get(sessionId) !== gen) return;
@@ -12702,7 +12760,7 @@ function Workspace({
       })();
       return true;
     },
-    [enqueueHarnessEvent, flushHarnessEvents],
+    [enqueueHarnessEvent, enqueueTurnEvent, flushHarnessEvents],
   );
 
   /** End the session's turn: ignore its later output, interrupt the

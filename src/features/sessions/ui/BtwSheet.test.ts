@@ -292,6 +292,26 @@ describe("BTW conversation", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the Codex account fallback for a follow-up after a manual pick", async () => {
+    const onSubmit = vi.fn();
+    await render({ harness: "codex", onSubmit });
+    await act(async () => void btw.openWith(""));
+    await act(async () => btw.changeModel("codex", "codex:missing"));
+    await act(async () => void btw.submit("first question"));
+    const [, id, messageId] = onSubmit.mock.calls[0];
+    const saved = thread(id, "first question", 1);
+    saved.messages[0].id = messageId;
+    saved.harness = "codex";
+    saved.model = "codex:gpt-6-luna";
+    saved.modelSettings = { reasoningEffort: "medium" };
+    await render({ harness: "codex", onSubmit, blocks: session([saved]) });
+    await act(async () => void btw.submit("follow-up"));
+    expect(onSubmit.mock.calls[1].slice(4)).toEqual([
+      saved.model,
+      saved.modelSettings,
+    ]);
+  });
+
   it("does not become optimistic when the app rejects a question", async () => {
     const onSubmit = vi.fn(() => false);
     await render({ onSubmit });

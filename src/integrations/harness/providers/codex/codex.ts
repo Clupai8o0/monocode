@@ -18,6 +18,12 @@ import {
   stringField,
 } from "./codexProtocol";
 import { JsonRpcClient } from "../../core/jsonRpc";
+import {
+  checkAccountModel,
+  clearAccountModelCache,
+  reportModelFallback,
+  type ModelFallback,
+} from "./accountModels";
 import { codexAsyncQuestionResponse } from "./codexQuestions";
 import { prepareCodexMonoContext } from "./codexStore";
 import type {
@@ -59,18 +65,20 @@ type Resume = {
 const liveByThread = new Map<string, Live>();
 const resumeByThread = new Map<string, Resume>();
 const cancelledThreads = new Set<string>();
-/** Sessions with a cold start in flight. A cancel with no live child is only
- * remembered for them; otherwise it would swallow a later, unrelated turn. */
+/** Cancels during startup or a model lookup belong only to the pending send. */
 const startingThreads = new Map<string, number>();
 const startingRpcs = new Map<string, JsonRpcClient>();
 
-/** `ensureLive` for a turn: tracks the cold start, and drops a cancel flag
- * left for a start that failed. */
-async function startLive(input: HarnessSessionInput): Promise<Live> {
+type Started = { live: Live; fallback: ModelFallback | null };
+
+async function startLive(
+  input: HarnessSessionInput,
+  forTurn = false,
+): Promise<Started> {
   const id = input.sessionId;
   startingThreads.set(id, (startingThreads.get(id) ?? 0) + 1);
   try {
-    return await ensureLive(input);
+    return await ensureLive(input, forTurn);
   } catch (error) {
     cancelledThreads.delete(id);
     throw error;
@@ -96,7 +104,7 @@ export function setCodexBinaryResolver(
 }
 
 export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
-  const live = await startLive(input);
+  const { live, fallback } = await startLive(input, true);
   if (cancelledThreads.delete(input.sessionId) || input.signal?.aborted) return;
 
   live.onEvent = input.onEvent;
@@ -112,6 +120,7 @@ export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
         await runTurn(
           live,
           input,
+          fallback,
           () => cancelCodexTurn(input.sessionId),
           (turnId) => interruptTurn(live, turnId),
         );
@@ -129,7 +138,7 @@ export async function compactCodexContext(
   if (input.ephemeral && !hasLiveCodexSession(input.sessionId, true)) {
     throw new Error("Send a message before compacting this chat");
   }
-  const live = await startLive(input);
+  const { live, fallback } = await startLive(input);
   if (cancelledThreads.delete(input.sessionId)) return;
 
   live.onEvent = input.onEvent;
@@ -139,6 +148,8 @@ export async function compactCodexContext(
       live.cancelled = false;
       live.muteUpdates = false;
       try {
+        // Compaction uses the model of the thread we just opened or resumed.
+        if (fallback) reportModelFallback(fallback, live.onEvent);
         await runCompaction(live, (turnId) => interruptTurn(live, turnId));
       } catch (error) {
         if (live.cancelled) return;
@@ -155,7 +166,7 @@ export async function rewindCodexLastTurn(
   if (input.ephemeral && !hasLiveCodexSession(input.sessionId, true)) {
     return { submitted: false };
   }
-  const live = await startLive(input);
+  const { live } = await startLive(input);
   if (cancelledThreads.delete(input.sessionId)) return { submitted: false };
 
   live.onEvent = input.onEvent;
@@ -319,11 +330,10 @@ export function keepCodexQuestionOpen(
 
 export async function cancelCodexTurn(sessionId: string): Promise<void> {
   const live = liveByThread.get(sessionId);
-  if (!live) {
+  if (!live || (!live.turnDone && !live.activeTurnId)) {
     if (startingThreads.has(sessionId)) cancelledThreads.add(sessionId);
     return;
   }
-  if (!live.turnDone && !live.activeTurnId) return;
   const completion = live.turnDone;
   const waitForTerminal = live.onTurnResult !== undefined;
   live.cancelled = true;
@@ -421,7 +431,18 @@ export function hasLiveCodexSession(
   );
 }
 
-async function ensureLive(input: HarnessSessionInput): Promise<Live> {
+async function ensureLive(
+  input: HarnessSessionInput,
+  forTurn: boolean,
+): Promise<Started> {
+  const requested = nativeModelId(input.model);
+  const checkModel = (rpc: JsonRpcClient) =>
+    checkAccountModel(
+      rpc,
+      input.providerAccountId,
+      requested,
+      input.modelSettings?.reasoningEffort,
+    );
   const existing = liveByThread.get(input.sessionId);
   const controlsAgents = input.controlsAgents === true;
   const ephemeral =
@@ -445,7 +466,9 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
     existing.codexStore === codexStore
   ) {
     existing.onEvent = input.onEvent;
-    return existing;
+    // Only turn/start supplies a model on an already open thread.
+    const fallback = forTurn ? await checkModel(existing.rpc) : null;
+    return { live: existing, fallback };
   }
   if (existing) {
     // Codex may retain the thread's sandbox network policy across turns.
@@ -613,9 +636,10 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       );
     }
 
-    const model = nativeModelId(input.model);
+    // Share the decision with turn/start, including a failed or timed-out lookup.
+    const fallback = await checkModel(rpc);
+    const model = fallback?.model ?? requested;
     const serviceTier = input.modelSettings?.serviceTier;
-    const effort = input.modelSettings?.reasoningEffort;
 
     let threadId: string | undefined;
     let didResume = false;
@@ -684,9 +708,6 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
 
     if (!threadId) throw new Error("Codex did not return a thread id");
 
-    // Suppress unused warning for effort until first turn applies it.
-    void effort;
-
     const live: Live = {
       rpc,
       threadId,
@@ -736,7 +757,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
       providerSessionId: threadId,
     });
     live.onEvent({ type: "session.started" });
-    return live;
+    return { live, fallback };
   } catch (error) {
     rpc.close(error instanceof Error ? error : new Error(String(error)));
     await stopCodexSession(input.sessionId);
@@ -750,6 +771,7 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
 
 /** Exported for tests. */
 export function __codexTestReset(): void {
+  clearAccountModelCache();
   liveByThread.clear();
   resumeByThread.clear();
   cancelledThreads.clear();

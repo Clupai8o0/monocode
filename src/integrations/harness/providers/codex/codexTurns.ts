@@ -1,5 +1,6 @@
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { buildTurnStartParams } from "./codexProtocol";
+import { reportModelFallback, type ModelFallback } from "./accountModels";
 import type { SendTurnInput } from "../../core/types";
 import type { Live } from "./codexTurnState";
 import { finishActiveTurn, settlePendingTurn } from "./codexNotifications";
@@ -7,11 +8,12 @@ import { finishActiveTurn, settlePendingTurn } from "./codexNotifications";
 export async function runTurn(
   live: Live,
   input: SendTurnInput,
+  fallback: ModelFallback | null,
   cancel: () => Promise<void>,
   interrupt: (turnId: string) => Promise<void>,
 ): Promise<void> {
-  const model = nativeModelId(input.model);
-  const effort = input.modelSettings?.reasoningEffort;
+  const model = fallback?.model ?? nativeModelId(input.model);
+  const effort = fallback?.effort ?? input.modelSettings?.reasoningEffort;
   const serviceTier = input.modelSettings?.serviceTier;
 
   const params = buildTurnStartParams({
@@ -30,6 +32,7 @@ export async function runTurn(
     return;
   }
 
+  if (fallback) reportModelFallback(fallback, live.onEvent);
   live.onTurnResult = input.onTurnResult;
   live.interruptRequestedFor = undefined;
   live.emittedAssistantByItem.clear();
