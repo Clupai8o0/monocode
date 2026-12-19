@@ -22,7 +22,11 @@ import { joinStreamText } from "./streamText";
 import { hasReadableText } from "../../../features/sessions/model/transcriptActivity";
 import { taskListText } from "../../../features/sessions/model/taskList";
 import { isReviewablePlan } from "../../../features/sessions/model/plan";
-import { resolveModel } from "../../../features/sessions/model/models";
+import {
+  findModel,
+  nativeModelId,
+  resolveModel,
+} from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
 import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
 import {
@@ -598,12 +602,12 @@ function userTurnFields(extra?: UserTurnExtra) {
   };
 }
 
-function turnModelFields(session: Session, id = session.model) {
-  const model = resolveModel(session.harness, id);
+function turnModelFields(session: Session) {
+  const model = resolveModel(session.harness, session.model);
   return {
     turnModel: {
       harness: session.harness,
-      id,
+      id: session.model,
       name: model.name,
     },
   };
@@ -626,7 +630,16 @@ function relabelRunningTurn(session: Session, model: string): Session {
   if (session.blocks[index]?.durationMs != null) return session;
   if (index < 0) return session;
   const blocks = session.blocks.slice();
-  blocks[index] = { ...blocks[index], ...turnModelFields(session, model) };
+  // Another login's model may be missing from the catalog, so never fall back
+  // to the catalog's default name here.
+  blocks[index] = {
+    ...blocks[index],
+    turnModel: {
+      harness: session.harness,
+      id: model,
+      name: findModel(model)?.name ?? nativeModelId(model),
+    },
+  };
   return { ...session, blocks };
 }
 

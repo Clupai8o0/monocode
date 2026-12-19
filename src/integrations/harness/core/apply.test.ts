@@ -99,6 +99,21 @@ describe("a model swapped for the running turn", () => {
     expect(turnModels(session)).toEqual(["codex:gpt-6-luna"]);
   });
 
+  it("uses the model's own id as its name when the catalog lacks it", () => {
+    const session = applyHarnessEvent(
+      appendUser(newSession("codex", "/tmp"), "First"),
+      {
+        type: "session.configChanged",
+        runningTurnModel: "codex:only-on-this-plan",
+      },
+    );
+    expect(session.blocks[0].turnModel).toEqual({
+      harness: "codex",
+      id: "codex:only-on-this-plan",
+      name: "only-on-this-plan",
+    });
+  });
+
   it("leaves a finished turn and a plain settings change alone", () => {
     const start = {
       ...newSession("codex", "/tmp"),
