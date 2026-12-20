@@ -107,15 +107,16 @@ fn resolve(path: &Path) -> PathBuf {
         path.components().rev().map(|part| part.as_os_str().into())
     }
     let mut todo: Vec<_> = parts(path).collect();
-    let mut real = PathBuf::new();
+    let mut real = if path.is_relative() {
+        std::env::current_dir().unwrap_or_default()
+    } else {
+        PathBuf::new()
+    };
     // As many as macOS follows itself, so a loop ends.
     let mut links = 32;
     while let Some(part) = todo.pop() {
         match Path::new(&part).components().next() {
             Some(Component::ParentDir) => {
-                if real.as_os_str().is_empty() {
-                    real = std::env::current_dir().unwrap_or_default();
-                }
                 real.pop();
             }
             Some(Component::Normal(name)) => {
