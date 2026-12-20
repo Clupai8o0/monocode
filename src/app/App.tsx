@@ -9328,6 +9328,8 @@ function Workspace({
               throw error;
             }
             editedResend.markProviderRewound();
+            // The rewind may take the turn that carried the rules with it.
+            forgetHtmlPreviewRules(sessionId);
             flushHarnessEvents();
             if (turnGen.current.get(sessionId) !== gen) {
               const latest = sessionsRef.current.find(
