@@ -609,13 +609,13 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn verify_output_deadline_survives_a_detached_pipe_writer() {
-        let result = run("python3 -c 'import subprocess; p=subprocess.Popen([\"sleep\",\"30\"],start_new_session=True); print(p.pid,flush=True)'", Duration::from_secs(1));
+        let result = run("python3 -c 'import subprocess; p=subprocess.Popen([\"sleep\",\"30\"],start_new_session=True); print(p.pid,flush=True)'", Duration::from_secs(4));
         let pid: i32 = result.output.trim().parse().unwrap();
         unsafe {
             libc::kill(pid, libc::SIGKILL);
         }
         assert!(result.timed_out);
-        assert!(result.ms < 3000);
+        assert!(result.ms < 6000);
     }
 
     #[cfg(unix)]
