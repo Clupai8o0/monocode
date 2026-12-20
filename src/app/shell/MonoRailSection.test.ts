@@ -104,3 +104,31 @@ it("says what a mono does under its name, and what it is doing while it works", 
   });
   expect(line()).toBe("Reading the diff");
 });
+
+it("folds to the monos with something to show, and remembers it", () => {
+  const idle = createMono();
+  const busy = createMono();
+  const unread = createMono();
+  const props = {
+    states: new Map([[busy.id, { status: "working" as const }]]),
+    unseenCounts: new Map([[unread.id, 1]]),
+  };
+  const rows = () => container.querySelectorAll("[data-mono-status]").length;
+  render(props);
+  expect(rows()).toBe(3);
+
+  const fold = () =>
+    container.querySelector<HTMLElement>("button[aria-expanded]")!;
+  act(() => fold().click());
+  expect(rows()).toBe(2);
+  expect(fold().textContent).toBe("Monos3");
+
+  act(() => root.unmount());
+  root = createRoot(container);
+  render({ ...props, activeId: idle.id });
+  expect(fold().getAttribute("aria-expanded")).toBe("false");
+  expect(rows()).toBe(3);
+
+  act(() => fold().click());
+  expect(fold().getAttribute("aria-expanded")).toBe("true");
+});

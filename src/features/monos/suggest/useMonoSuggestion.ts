@@ -201,9 +201,11 @@ export function useMonoSuggestion(input: Input) {
         refresh();
         return null;
       }
+      // Kept for the next focus too, or it would bring the old count back.
+      if (prev?.kind === "stray-worktrees") treeRequest = readTrees(project, true);
       const [nowSigns, nowTrees] = await Promise.all([
         readSigns(checkout, true),
-        prev?.kind === "stray-worktrees" ? readTrees(project, true) : trees,
+        treeRequest ?? trees,
       ]);
       if (request !== version) return null;
       signs = nowSigns;

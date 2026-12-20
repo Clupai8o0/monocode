@@ -24,6 +24,7 @@ const THEME_DARK_LIGHTNESS_KEY = "monocode.themeDarkLightness";
 const OPACITY_KEY = "monocode.sidebarOpacity";
 const BLUR_KEY = "monocode.sidebarBlur";
 const PROJECT_RAIL_OPEN_KEY = "monocode.projectRailOpen";
+const MONO_RAIL_OPEN_KEY = "monocode.monoRailOpen";
 const SESSION_SIDEBAR_OPEN_KEY = "monocode.sessionSidebarOpen";
 const RIGHT_PANEL_OPEN_KEY = "monocode.rightPanelOpen";
 const RIGHT_PANEL_TAB_KEY = "monocode.rightPanelTab";
@@ -976,6 +977,15 @@ export function loadProjectRailOpen(): boolean {
 
 export function saveProjectRailOpen(value: boolean) {
   writeFlag(PROJECT_RAIL_OPEN_KEY, value);
+}
+
+/** Whether the sidebar lists every Mono, or only the busy ones. */
+export function loadMonoRailOpen(): boolean {
+  return readFlag(MONO_RAIL_OPEN_KEY) ?? true;
+}
+
+export function saveMonoRailOpen(value: boolean) {
+  writeFlag(MONO_RAIL_OPEN_KEY, value);
 }
 
 export function loadSessionSidebarOpen(): boolean {

@@ -110,7 +110,15 @@ fn resolve(path: &Path, links: u8) -> PathBuf {
         }
     }
     match (path.parent(), path.components().next_back()) {
-        (Some(parent), Some(Component::Normal(name))) => resolve(parent, links).join(name),
+        (Some(parent), Some(Component::Normal(name))) => {
+            let next = resolve(parent, links).join(name);
+            // The parent moved, so this name may now be a link or a real folder.
+            if links < 16 && next != path {
+                resolve(&next, links + 1)
+            } else {
+                next
+            }
+        }
         (Some(parent), Some(Component::ParentDir)) => {
             let mut real = resolve(parent, links);
             real.pop();
@@ -201,6 +209,10 @@ mod tests {
             );
             assert_eq!(
                 canonical(link.join("gone/../tree").to_str().unwrap()),
+                real.join("tree").to_string_lossy()
+            );
+            assert_eq!(
+                canonical(dir.join("missing/../link/tree").to_str().unwrap()),
                 real.join("tree").to_string_lossy()
             );
             let broken = dir.join("broken");

@@ -365,3 +365,17 @@ it("counts only eligible worktrees on home open without holding back the other s
   await render(home);
   expect(api.trees).toHaveBeenCalledTimes(2);
 });
+
+it("does not bring back worktrees that were gone when it was clicked", async () => {
+  const gone = { isMain: false, locked: false, missing: true, path: "/gone" };
+  api.signs.mockResolvedValue(clear);
+  api.trees.mockResolvedValueOnce({ worktrees: Array(5).fill(gone) });
+  await render({ place: "home", project: "/stray-project", onOpenMono: open });
+  expect(container.textContent).toContain("5 old worktrees");
+  await act(async () => container.querySelectorAll("button")[0].click());
+  expect(open).not.toHaveBeenCalled();
+  expect(container.textContent).toBe("");
+  vi.advanceTimersByTime(61_000);
+  await focus();
+  expect(container.textContent).toBe("");
+});

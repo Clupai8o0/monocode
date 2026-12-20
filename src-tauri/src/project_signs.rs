@@ -19,7 +19,8 @@ pub async fn project_signs(project: String) -> Result<ProjectSigns, String> {
 }
 
 fn signs(root: &Path) -> ProjectSigns {
-    let disk = disk_space(root);
+    // The startup disk, as the chip says "on this Mac" wherever the project is.
+    let disk = disk_space(Path::new("/"));
     ProjectSigns {
         conflicted_files: conflicted_files(root),
         operation: operation(root),
@@ -126,8 +127,6 @@ mod tests {
         assert!(!empty_folder(root));
         let missing = signs(&root.join("missing"));
         assert!(!missing.empty_folder);
-        assert_eq!(missing.disk_free_bytes, None);
-        assert_eq!(missing.disk_total_bytes, None);
     }
 
     #[test]

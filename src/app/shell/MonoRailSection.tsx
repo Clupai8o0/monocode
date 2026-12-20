@@ -6,7 +6,14 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ImagePlus, MoreHorizontal, Plus, Trash2 } from "../../shared/ui/icons";
+import {
+  ChevronDown,
+  ChevronRight,
+  ImagePlus,
+  MoreHorizontal,
+  Plus,
+  Trash2,
+} from "../../shared/ui/icons";
 import { Popover, type PopoverAnchor } from "../../shared/ui/Popover";
 import { Shimmer } from "../../shared/ui/Shimmer";
 import { useAnimatedReorder } from "../../shared/hooks/useAnimatedReorder";
@@ -14,6 +21,10 @@ import { MonoRailMascot } from "../../features/monos/ui/MonoRailMascot";
 import { MonoIntroCard } from "../../features/monos/ui/MonoIntro";
 import { RailAction } from "./RailAction";
 import { saveMonosEnabled } from "../../features/settings/model/settings";
+import {
+  loadMonoRailOpen,
+  saveMonoRailOpen,
+} from "../../features/settings/model/appearance";
 import { ProjectBackgroundDialog } from "../../features/projects/ui/ProjectBackgroundDialog";
 import { monoBackgroundKey } from "../../features/monos/model/monoBackground";
 import {
@@ -86,7 +97,17 @@ export function MonoRailSection({
     () => listMonos().filter((mono) => !project || monoShowsIn(mono, project)),
     [snapshot, project],
   );
-  const ids = monos.map((mono) => mono.id);
+  const [open, setOpen] = useState(loadMonoRailOpen);
+  // Folded, the list keeps the open Mono and those with something to show.
+  const listed = open
+    ? monos
+    : monos.filter(
+        (mono) =>
+          mono.id === activeId ||
+          (states.get(mono.id) ?? IDLE).status !== "idle" ||
+          unseenCounts?.get(mono.id),
+      );
+  const ids = listed.map((mono) => mono.id);
   const sortable = useAnimatedReorder(ids, reorderMonos, "y");
   const [menu, setMenu] = useState<{ id: string; anchor: PopoverAnchor }>();
   const [background, setBackground] = useState<string>();
@@ -119,13 +140,41 @@ export function MonoRailSection({
             : "flex items-center gap-1 px-3 pb-1.5 pt-1"
         }
       >
-        <span
-          className={`min-w-0 flex-1 truncate${
-            project ? "" : " px-1 text-xs leading-5 text-content/50"
-          }`}
-        >
-          Monos
-        </span>
+        {monos.length ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            title={open ? "Show only busy Monos" : "Show all Monos"}
+            onClick={() => {
+              saveMonoRailOpen(!open);
+              setOpen(!open);
+            }}
+            className={`group/fold flex min-w-0 flex-1 items-center gap-1 text-left hover:text-content${
+              project ? "" : " px-1 text-xs leading-5 text-content/50"
+            }`}
+          >
+            <span className="truncate">Monos</span>
+            {open ? (
+              <ChevronDown
+                className="size-3 shrink-0 opacity-0 group-hover/fold:opacity-100 group-focus-visible/fold:opacity-100"
+                strokeWidth={1.75}
+              />
+            ) : (
+              <>
+                <span className="tabular-nums">{monos.length}</span>
+                <ChevronRight className="size-3 shrink-0" strokeWidth={1.75} />
+              </>
+            )}
+          </button>
+        ) : (
+          <span
+            className={`min-w-0 flex-1 truncate${
+              project ? "" : " px-1 text-xs leading-5 text-content/50"
+            }`}
+          >
+            Monos
+          </span>
+        )}
         {monos.length ? (
           <button
             type="button"
@@ -148,7 +197,7 @@ export function MonoRailSection({
             onClick={() => onCreate(project ? [project] : undefined)}
           />
         ) : null}
-        {monos.map((mono) => {
+        {listed.map((mono) => {
           const look = monoLook(mono);
           const state = states.get(mono.id) ?? IDLE;
           const selected = mono.id === activeId;
