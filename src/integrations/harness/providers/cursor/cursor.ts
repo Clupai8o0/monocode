@@ -153,6 +153,8 @@ export async function sendCursorTurn(input: SendTurnInput): Promise<void> {
       } catch (error) {
         if (live.cancelled) return;
         throw error;
+      } finally {
+        live.habitAppCli = undefined;
       }
     });
   await live.turns;

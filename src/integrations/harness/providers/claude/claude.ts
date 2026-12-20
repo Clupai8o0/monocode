@@ -1280,6 +1280,8 @@ function handleResult(live: Live, rec: Record<string, unknown>): void {
     live.onEvent({ type: "usage.limited", ...usageLimit });
   }
   live.turnResultSeen = true;
+  // The next queued message may be the user's own.
+  live.habitAppCli = undefined;
   if (typeof rec.queued_turn_count === "number" && rec.queued_turn_count > 0) {
     return;
   }

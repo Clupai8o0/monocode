@@ -194,17 +194,20 @@ export function useMonoSuggestion(input: Input) {
     // Check access and the project again, including edits made during the debounce.
     pickCurrent.current = async () => {
       const request = version;
-      const [ok, now] = await Promise.all([
-        canSuggest(project, checkout),
-        readSigns(checkout, true),
-      ]);
+      const ok = await canSuggest(project, checkout);
       if (request !== version) return null;
       if (!ok) {
         allowed = false;
         refresh();
         return null;
       }
-      signs = now;
+      const [nowSigns, nowTrees] = await Promise.all([
+        readSigns(checkout, true),
+        prev?.kind === "stray-worktrees" ? readTrees(project, true) : trees,
+      ]);
+      if (request !== version) return null;
+      signs = nowSigns;
+      trees = nowTrees;
       refresh();
       return pick(readDraft());
     };

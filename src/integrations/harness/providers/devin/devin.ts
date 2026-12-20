@@ -158,6 +158,8 @@ async function runTurn(
       } catch (error) {
         if (live.cancelled) return;
         throw error;
+      } finally {
+        live.habitAppCli = undefined;
       }
     });
 

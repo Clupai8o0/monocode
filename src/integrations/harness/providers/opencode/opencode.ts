@@ -182,6 +182,8 @@ export async function sendOpenCodeTurn(input: SendTurnInput): Promise<void> {
       } catch (error) {
         if (live.cancelled) return;
         throw error;
+      } finally {
+        live.habitAppCli = undefined;
       }
     });
   await live.turns;

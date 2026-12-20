@@ -109,6 +109,8 @@ export async function sendGrokTurn(input: SendTurnInput): Promise<void> {
       } catch (error) {
         if (live.cancelled) return;
         throw error;
+      } finally {
+        live.habitAppCli = undefined;
       }
     });
   try {

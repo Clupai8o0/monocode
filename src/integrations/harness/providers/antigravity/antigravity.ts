@@ -195,6 +195,7 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
         throw error;
       } finally {
         live.turnActive = false;
+        live.habitAppCli = undefined;
       }
     });
   turnsByThread.set(input.sessionId, run);

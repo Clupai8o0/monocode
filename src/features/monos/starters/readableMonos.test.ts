@@ -265,8 +265,8 @@ it.each([true, false])(
 );
 
 it("knows the old texts by exact fingerprint", () => {
-  expect(soulHash("")).toBe("811c9dc5");
-  expect(soulHash("a")).toBe("e40c292c");
+  expect(soulHash("")).toBe("811c9dc5:0");
+  expect(soulHash("a")).toBe("e40c292c:1");
   expect(Object.keys(OLD_SOUL_HASHES).sort()).toEqual(legacy.map(([spec]) => spec.key).sort());
   for (const [spec] of legacy) expect(isOldSoul(spec.key, spec.soul)).toBe(false);
 });

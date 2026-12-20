@@ -1830,6 +1830,12 @@ describe("claude plan permissions", () => {
     const requests = events.filter((event) => event.type === "approval.requested");
     expect(requests).toHaveLength(2);
     respondClaudeApproval("s1", requests[1].requestId, "deny");
+    // The message queued behind the habit asks, even for a read.
+    emit({ type: "result", subtype: "success", session_id: "sess_1", queued_turn_count: 1 });
+    request("chats.recent --json '{}'");
+    const queued = events.filter((event) => event.type === "approval.requested");
+    expect(queued).toHaveLength(3);
+    respondClaudeApproval("s1", queued[2].requestId, "deny");
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await turn;
   });

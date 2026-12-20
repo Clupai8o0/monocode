@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager};
 
 const MAX_POLICY_BYTES: usize = 256 * 1024;
@@ -109,8 +109,13 @@ fn resolve(path: &Path, links: u8) -> PathBuf {
             return resolve(&target, links + 1);
         }
     }
-    match (path.parent(), path.file_name()) {
-        (Some(parent), Some(name)) => resolve(parent, links).join(name),
+    match (path.parent(), path.components().next_back()) {
+        (Some(parent), Some(Component::Normal(name))) => resolve(parent, links).join(name),
+        (Some(parent), Some(Component::ParentDir)) => {
+            let mut real = resolve(parent, links);
+            real.pop();
+            real
+        }
         _ => path.to_path_buf(),
     }
 }
@@ -193,6 +198,10 @@ mod tests {
             assert_eq!(
                 canonical(link.join("gone/tree").to_str().unwrap()),
                 gone.to_string_lossy()
+            );
+            assert_eq!(
+                canonical(link.join("gone/../tree").to_str().unwrap()),
+                real.join("tree").to_string_lossy()
             );
             let broken = dir.join("broken");
             std::os::unix::fs::symlink("link/gone/tree", &broken).unwrap();
