@@ -78,8 +78,10 @@ import { operatorNote } from "../features/agent-app/model/operatorNote";
 import {
   forgetHtmlPreviewRules,
   HTML_PREVIEW_RULES,
+  htmlPreviewRulesEpoch,
   markHtmlPreviewRulesSent,
   needsHtmlPreviewRules,
+  noteHtmlPreviewContext,
 } from "../features/files/model/htmlPreviewRules";
 import { submitWithSettlement } from "./model/managedSubmission";
 import {
@@ -9144,6 +9146,9 @@ function Workspace({
         let providerFailureSeen = false;
         const routePlanEvent = (event: HarnessEvent): HarnessEvent | null => {
           if (event.type === "session.error") providerFailureSeen = true;
+          if (event.type === "context" && event.used) {
+            noteHtmlPreviewContext(sessionId, event.used);
+          }
           if (proposalDraft) {
             if (event.type === "message.delta") {
               proposalText = (proposalText + event.text).slice(-200_000);
@@ -9541,6 +9546,7 @@ function Workspace({
               current.harness,
               current.providerSessionId,
             );
+          const htmlRulesEpoch = htmlPreviewRulesEpoch(sessionId);
           if (tellHtmlRules) {
             appContext.push(HTML_PREVIEW_RULES);
           }
@@ -9556,6 +9562,7 @@ function Workspace({
               current.harness,
               sessionsRef.current.find((session) => session.id === sessionId)
                 ?.providerSessionId ?? current.providerSessionId,
+              htmlRulesEpoch,
             );
           }
           if (agentFiles) {

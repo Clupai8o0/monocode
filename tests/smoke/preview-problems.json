@@ -5,6 +5,8 @@
     "git": true,
     "files": {
       "broken.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Broken page</title>\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter\">\n<script src=\"https://cdn.tailwindcss.com\"></script>\n</head><body>\n<h1>Broken page</h1>\n<img src=\"./late.svg\" onload=\"parent.postMessage('smoke:late-image loaded', '*')\">\n<script>\nlocalStorage.setItem('theme', 'dark');\nparent.postMessage('smoke:storage ' + localStorage.getItem('theme') + ' ' + document.compatMode, '*');\n</script>\n<script>\nfetch('./data.json').catch(function () {});\nmissingFunction();\n</script>\n</body></html>\n",
+      "assets/site.css": "h1 { color: rgb(0, 128, 0); }\n",
+      "site/en/news/deep.html": "<!doctype html><link rel=\"stylesheet\" href=\"../../../assets/site.css\"><h1>Build 0</h1>\n<script>addEventListener('load', function () { parent.postMessage('smoke:build 0 ' + getComputedStyle(document.querySelector('h1')).color, '*'); });</script>\n",
       "hidden.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>main { opacity: 0 }</style></head><body><main><h1>Never shown</h1></main></body></html>\n",
       "fine.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body><h1>Fine page</h1><script>parent.postMessage('smoke:fine', '*')</script></body></html>\n"
     }
@@ -45,6 +47,18 @@
     { "do": "wait", "ms": 2500 },
     { "do": "expectNot", "text": "on this page", "timeout": 500 },
     { "do": "snapshot", "name": "04-fine-page" },
+    { "do": "press", "key": "Meta+p" },
+    { "do": "wait", "ms": 400 },
+    { "do": "type", "selector": "input[placeholder^=\"Go to File\"]", "text": "deep.html" },
+    { "do": "wait", "ms": 400 },
+    { "do": "press", "selector": "input[placeholder^=\"Go to File\"]", "key": "Enter" },
+    { "do": "waitFor", "message": "smoke:build 0 rgb(0, 128, 0)", "timeout": 5000 },
+    { "do": "node", "name": "rebuild-ten-times", "script": "tests/smoke/rebuild-page.mjs", "args": ["{{project}}/site/en/news/deep.html"], "timeout": 20000 },
+    { "do": "waitFor", "message": "smoke:build 10 rgb(0, 128, 0)", "timeout": 2000 },
+    { "do": "wait", "ms": 1000 },
+    { "do": "expectNot", "text": "Couldn’t open", "timeout": 500 },
+    { "do": "expectNot", "text": "on this page", "timeout": 500 },
+    { "do": "snapshot", "name": "05-rebuilt" },
     { "do": "quit" }
   ]
 }

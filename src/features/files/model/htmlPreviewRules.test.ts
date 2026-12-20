@@ -3,23 +3,54 @@ import { describe, expect, it } from "vitest";
 import {
   forgetHtmlPreviewRules,
   HTML_PREVIEW_RULES,
+  htmlPreviewRulesEpoch,
   markHtmlPreviewRulesSent,
   needsHtmlPreviewRules,
+  noteHtmlPreviewContext,
 } from "./htmlPreviewRules";
 
 describe("HTML preview rules", () => {
   it("tells each agent in a chat once, until its context is replaced", () => {
     expect(needsHtmlPreviewRules("s1", "codex", "p1")).toBe(true);
-    markHtmlPreviewRulesSent("s1", "codex", "p1");
+    markHtmlPreviewRulesSent("s1", "codex", "p1", htmlPreviewRulesEpoch("s1"));
     expect(needsHtmlPreviewRules("s1", "codex", "p1")).toBe(false);
     expect(needsHtmlPreviewRules("s1", "codex", undefined)).toBe(true);
     expect(needsHtmlPreviewRules("s1", "grok", "p1")).toBe(true);
     expect(needsHtmlPreviewRules("s10", "codex", "p1")).toBe(true);
 
-    markHtmlPreviewRulesSent("s10", "codex", "p1");
+    markHtmlPreviewRulesSent(
+      "s10",
+      "codex",
+      "p1",
+      htmlPreviewRulesEpoch("s10"),
+    );
     forgetHtmlPreviewRules("s1");
     expect(needsHtmlPreviewRules("s1", "codex", "p1")).toBe(true);
     expect(needsHtmlPreviewRules("s10", "codex", "p1")).toBe(false);
+  });
+
+  it("tells an agent again once its context was compacted, even mid-turn", () => {
+    const send = () => {
+      const epoch = htmlPreviewRulesEpoch("c1");
+      return () => markHtmlPreviewRulesSent("c1", "codex", "p1", epoch);
+    };
+    const needs = () => needsHtmlPreviewRules("c1", "codex", "p1");
+    const finish = send();
+    noteHtmlPreviewContext("c1", 20_000);
+    noteHtmlPreviewContext("c1", 5_000);
+    noteHtmlPreviewContext("c1", 180_000);
+    noteHtmlPreviewContext("c1", 150_000);
+    finish();
+    expect(needs()).toBe(false);
+    noteHtmlPreviewContext("c1", 40_000);
+    expect(needs()).toBe(true);
+
+    const compactedMidTurn = send();
+    noteHtmlPreviewContext("c1", 12_000);
+    compactedMidTurn();
+    expect(needs()).toBe(true);
+    send()();
+    expect(needs()).toBe(false);
   });
 
   it("names every file type the preview serves, and its size cap", () => {

@@ -38,12 +38,39 @@ export function markHtmlPreviewRulesSent(
   sessionId: string,
   harness: string,
   providerSessionId: string | undefined,
+  sentAt: number,
 ): void {
-  told.set(key(sessionId, harness), providerSessionId);
+  if (sentAt === htmlPreviewRulesEpoch(sessionId)) {
+    told.set(key(sessionId, harness), providerSessionId);
+  }
+}
+
+/** Read before a turn: if it moves on by the end, the rules may be gone. */
+const epochs = new Map<string, number>();
+
+export function htmlPreviewRulesEpoch(sessionId: string): number {
+  return epochs.get(sessionId) ?? 0;
+}
+
+/**
+ * Not every provider says when it compacts by itself, but they all report how
+ * full the context is, and only a compaction makes that fall this far.
+ */
+const peaks = new Map<string, number>();
+
+export function noteHtmlPreviewContext(sessionId: string, used: number): void {
+  const peak = peaks.get(sessionId) ?? 0;
+  if (peak > 30_000 && used > 0 && used < peak * 0.6) {
+    forgetHtmlPreviewRules(sessionId);
+    peaks.set(sessionId, used);
+  } else if (used > peak) {
+    peaks.set(sessionId, used);
+  }
 }
 
 /** The agent's context was compacted or replaced: tell it again. */
 export function forgetHtmlPreviewRules(sessionId: string): void {
+  epochs.set(sessionId, htmlPreviewRulesEpoch(sessionId) + 1);
   for (const entry of told.keys()) {
     if (entry.startsWith(`${sessionId}\0`)) {
       told.delete(entry);
