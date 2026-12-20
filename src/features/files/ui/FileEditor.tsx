@@ -451,9 +451,16 @@ export function FileEditor({
 
   const gitDiff = gitBase?.path === path ? gitBase : null;
   const gitOriginal = gitDiff?.original ?? null;
+  const tooLarge =
+    loadState.status === "error" &&
+    loadState.message.startsWith("File is too large to edit");
+  const watchDisk = loadState.status !== "loading" && !tooLarge;
 
   useEffect(() => {
-    if (loadState.status !== "ready") return;
+    // A failed read can be a rebuild in progress. Keep the same subscription.
+    if (!watchDisk) {
+      return;
+    }
     let timer = 0;
     const stop = watchFile(path, () => {
       window.clearTimeout(timer);
@@ -465,7 +472,7 @@ export function FileEditor({
       window.clearTimeout(timer);
       stop();
     };
-  }, [loadState.status, path, reloadFromDisk]);
+  }, [watchDisk, path, reloadFromDisk]);
 
   const save = useCallback(
     async (content: string) => {
@@ -604,7 +611,6 @@ export function FileEditor({
   }
 
   if (loadState.status === "error") {
-    const tooLarge = loadState.message.startsWith("File is too large to edit");
     const ActionIcon = tooLarge ? FolderOpen : RotateCcw;
     return (
       <div className="grid h-full place-items-center p-6">
@@ -687,6 +693,8 @@ export function FileEditor({
                 path={path}
                 cwd={cwd}
                 active={visible && mode === "preview"}
+                onOpenFile={onOpenFile}
+                onReload={() => void reloadFromDisk()}
               />
             ) : (
               <SvgPreview source={draft} />

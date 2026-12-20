@@ -1,0 +1,43 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  forgetHtmlPreviewRules,
+  HTML_PREVIEW_RULES,
+  markHtmlPreviewRulesSent,
+  needsHtmlPreviewRules,
+} from "./htmlPreviewRules";
+
+describe("HTML preview rules", () => {
+  it("tells each agent in a chat once, until its context is replaced", () => {
+    expect(needsHtmlPreviewRules("s1", "codex", "p1")).toBe(true);
+    markHtmlPreviewRulesSent("s1", "codex", "p1");
+    expect(needsHtmlPreviewRules("s1", "codex", "p1")).toBe(false);
+    expect(needsHtmlPreviewRules("s1", "codex", undefined)).toBe(true);
+    expect(needsHtmlPreviewRules("s1", "grok", "p1")).toBe(true);
+    expect(needsHtmlPreviewRules("s10", "codex", "p1")).toBe(true);
+
+    markHtmlPreviewRulesSent("s10", "codex", "p1");
+    forgetHtmlPreviewRules("s1");
+    expect(needsHtmlPreviewRules("s1", "codex", "p1")).toBe(true);
+    expect(needsHtmlPreviewRules("s10", "codex", "p1")).toBe(false);
+  });
+
+  it("names every file type the preview serves, and its size cap", () => {
+    const rust = readFileSync("src-tauri/src/file_preview.rs", "utf8");
+    const body = rust.slice(
+      rust.indexOf("fn asset_mime"),
+      rust.indexOf("fn response"),
+    );
+    const served = [...body.matchAll(/^\s*("[^=]+") =>/gm)].flatMap((row) =>
+      [...row[1].matchAll(/"([a-z0-9]+)"/g)].map((name) => name[1]),
+    );
+    expect(served.length).toBeGreaterThan(15);
+    const list = /Only ([^.]+) load, up to/.exec(HTML_PREVIEW_RULES)?.[1] ?? "";
+    const named = new Set(list.split(/, | and /));
+    expect(
+      served.filter((type) => type !== "jpeg" && !named.has(type)),
+    ).toEqual([]);
+    expect(rust).toContain("MAX_BYTES: usize = 16 * 1024 * 1024");
+    expect(HTML_PREVIEW_RULES).toContain("up to 16 MB");
+  });
+});

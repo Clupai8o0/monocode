@@ -75,6 +75,12 @@ import {
   TASK_PATCH_LIMIT,
 } from "../features/orchestration/model/orchestrationPatch";
 import { operatorNote } from "../features/agent-app/model/operatorNote";
+import {
+  forgetHtmlPreviewRules,
+  HTML_PREVIEW_RULES,
+  markHtmlPreviewRulesSent,
+  needsHtmlPreviewRules,
+} from "../features/files/model/htmlPreviewRules";
 import { submitWithSettlement } from "./model/managedSubmission";
 import {
   submitAfterProjectSync,
@@ -9520,12 +9526,38 @@ function Workspace({
               );
             }
           }
+          // Every agent, with or without app access, learns what an HTML page
+          // needs to load in the preview. A handoff starts a fresh context, and
+          // an edited message rewinds the turn that may have carried the rules.
+          if (wrap || monoRotation || editedResend) {
+            forgetHtmlPreviewRules(sessionId);
+          }
+          const tellHtmlRules =
+            !rawCommand &&
+            !current.ephemeral &&
+            !current.inboxAsk &&
+            needsHtmlPreviewRules(
+              sessionId,
+              current.harness,
+              current.providerSessionId,
+            );
+          if (tellHtmlRules) {
+            appContext.push(HTML_PREVIEW_RULES);
+          }
           // A Mono reads who it is ahead of the message, so it never takes it
           // for something the user pasted. A command must stay first.
           if (mono && !rawCommand) sendText = monoTurn(sendText, appContext);
           else if (appContext.length)
             sendText += `\n\n${appContext.join("\n\n")}`;
           await sendTurn(sendText);
+          if (tellHtmlRules && !providerFailureSeen) {
+            markHtmlPreviewRulesSent(
+              sessionId,
+              current.harness,
+              sessionsRef.current.find((session) => session.id === sessionId)
+                ?.providerSessionId ?? current.providerSessionId,
+            );
+          }
           if (agentFiles) {
             recordAgentContext(
               sessionId,
@@ -12759,6 +12791,7 @@ function Workspace({
             type: "status",
             text: "Compacted context",
           });
+          forgetHtmlPreviewRules(sessionId);
         } catch (error: unknown) {
           if (turnGen.current.get(sessionId) !== gen) return;
           enqueueHarnessEvent(sessionId, {

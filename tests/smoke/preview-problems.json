@@ -1,0 +1,50 @@
+{
+  "name": "preview-problems",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "broken.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Broken page</title>\n<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=Inter\">\n<script src=\"https://cdn.tailwindcss.com\"></script>\n</head><body>\n<h1>Broken page</h1>\n<img src=\"./late.svg\" onload=\"parent.postMessage('smoke:late-image loaded', '*')\">\n<script>\nlocalStorage.setItem('theme', 'dark');\nparent.postMessage('smoke:storage ' + localStorage.getItem('theme') + ' ' + document.compatMode, '*');\n</script>\n<script>\nfetch('./data.json').catch(function () {});\nmissingFunction();\n</script>\n</body></html>\n",
+      "hidden.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><style>main { opacity: 0 }</style></head><body><main><h1>Never shown</h1></main></body></html>\n",
+      "fine.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body><h1>Fine page</h1><script>parent.postMessage('smoke:fine', '*')</script></body></html>\n"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+p" },
+    { "do": "wait", "ms": 400 },
+    { "do": "type", "selector": "input[placeholder^=\"Go to File\"]", "text": "broken.html" },
+    { "do": "wait", "ms": 400 },
+    { "do": "press", "selector": "input[placeholder^=\"Go to File\"]", "key": "Enter" },
+    { "do": "waitFor", "message": "smoke:storage dark CSS1Compat", "timeout": 5000 },
+    { "do": "waitFor", "text": "5 problems on this page", "timeout": 4000 },
+    { "do": "click", "text": "5 problems on this page" },
+    { "do": "waitFor", "text": "cdn.tailwindcss.com", "timeout": 2000 },
+    { "do": "waitFor", "text": "late.svg", "timeout": 1000 },
+    { "do": "waitFor", "text": "Copy for the agent", "timeout": 1000 },
+    { "do": "snapshot", "name": "01-problem-list" },
+    { "do": "write", "path": "{{project}}/late.svg", "text": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"40\"><rect width=\"40\" height=\"40\" fill=\"red\"/></svg>\n" },
+    { "do": "waitFor", "message": "smoke:late-image loaded", "timeout": 8000 },
+    { "do": "waitFor", "text": "4 problems on this page", "timeout": 4000 },
+    { "do": "waitFor", "text": "Copy for the agent", "timeout": 1000 },
+    { "do": "snapshot", "name": "02-image-appeared" },
+    { "do": "press", "key": "Meta+p" },
+    { "do": "wait", "ms": 400 },
+    { "do": "type", "selector": "input[placeholder^=\"Go to File\"]", "text": "hidden.html" },
+    { "do": "wait", "ms": 400 },
+    { "do": "press", "selector": "input[placeholder^=\"Go to File\"]", "key": "Enter" },
+    { "do": "waitFor", "text": "Blank page", "timeout": 6000 },
+    { "do": "snapshot", "name": "03-blank-page" },
+    { "do": "press", "key": "Meta+p" },
+    { "do": "wait", "ms": 400 },
+    { "do": "type", "selector": "input[placeholder^=\"Go to File\"]", "text": "fine.html" },
+    { "do": "wait", "ms": 400 },
+    { "do": "press", "selector": "input[placeholder^=\"Go to File\"]", "key": "Enter" },
+    { "do": "waitFor", "message": "smoke:fine", "timeout": 5000 },
+    { "do": "wait", "ms": 2500 },
+    { "do": "expectNot", "text": "on this page", "timeout": 500 },
+    { "do": "snapshot", "name": "04-fine-page" },
+    { "do": "quit" }
+  ]
+}

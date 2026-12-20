@@ -123,7 +123,7 @@
   },
   {
    "do": "waitFor",
-   "message": "smoke:html version=v1 js=ok css=ok img=loaded outside=blocked net=blocked fetch=blocked storage=blocked",
+   "message": "smoke:html version=v1 js=ok css=ok img=loaded outside=blocked net=blocked fetch=blocked storage=allowed",
    "timeout": 3000
   },
   {

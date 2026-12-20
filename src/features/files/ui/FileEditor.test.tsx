@@ -3,11 +3,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readTextFileVersioned, revealPath } from "../../../platform/tauri/fs";
+import { invalidateWatchedFiles } from "../model/fileWatch";
 import { FileEditor } from "./FileEditor";
 
 vi.mock("../../../platform/tauri/fs", async (original) => ({
   ...(await original<typeof import("../../../platform/tauri/fs")>()),
   readTextFileVersioned: vi.fn(),
+  statFiles: vi.fn(async (paths: string[]) =>
+    paths.map((path) => ({ path, mtimeMs: null })),
+  ),
   revealPath: vi.fn(async () => {}),
 }));
 
@@ -21,6 +25,7 @@ let root: Root;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers();
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -29,6 +34,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -48,6 +54,9 @@ async function openWithError(error: unknown, file = path) {
 
 it("reveals an oversized file in Finder instead of reading it again", async () => {
   const button = await openWithError(tooLarge);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(500);
+  });
   expect(button?.textContent?.trim()).toBe("Show in Finder");
   expect(container.textContent).not.toContain("Retry");
   await act(async () => button!.click());
@@ -68,4 +77,42 @@ it("still retries other read errors", async () => {
   await act(async () => button!.click());
   expect(readTextFileVersioned).toHaveBeenCalledTimes(2);
   expect(revealPath).not.toHaveBeenCalled();
+});
+
+it("recovers after a failed open and a failed re-read without retrying in a loop", async () => {
+  const button = await openWithError(new Error("Permission denied"));
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(container.querySelector("button")).toBe(button);
+  expect(readTextFileVersioned).toHaveBeenCalledTimes(2);
+
+  async function changed() {
+    await act(async () => {
+      invalidateWatchedFiles([path]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+  }
+
+  vi.mocked(readTextFileVersioned).mockResolvedValue({
+    content: "restored",
+    version: "v1",
+    size: 8,
+  });
+  await changed();
+  expect(container.querySelector(".cm-content")?.textContent).toContain(
+    "restored",
+  );
+  vi.mocked(readTextFileVersioned).mockRejectedValue(new Error("Read failed"));
+  await changed();
+  expect(container.textContent).toContain("Read failed");
+  vi.mocked(readTextFileVersioned).mockResolvedValue({
+    content: "rebuilt",
+    version: "v2",
+    size: 7,
+  });
+  await changed();
+  expect(container.querySelector(".cm-content")?.textContent).toContain(
+    "rebuilt",
+  );
 });
