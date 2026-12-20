@@ -442,12 +442,6 @@ export function describeProblem(
       why: "This page is outside the session folder and cannot load nearby files, so move it into the project or embed the file.",
     };
   }
-  if (hiddenFile(path)) {
-    return {
-      ...file,
-      why: "The preview excludes dot-files and .git, so use a regular project file.",
-    };
-  }
   if (!assetType.test(path)) {
     return {
       ...file,

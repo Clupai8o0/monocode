@@ -388,8 +388,8 @@ describe("describeProblem", () => {
         .why,
     ).toMatch(/outside.*project/i);
     expect(describeUrl(base + "data.json").why).toMatch(/file type.*\.js/i);
-    expect(describeUrl(base + ".secret.js").why).toMatch(/dot-file/i);
-    expect(describeUrl(base + ".GIT/config").why).toMatch(/\.git/i);
+    // This app serves dot-files, so a missing one is watched like any other.
+    expect(describeUrl(base + ".site.js").missingPath).toMatch(/\.site\.js$/);
   });
 
   it("explains blocked connections first, then eval, errors, dialogs and blank pages", () => {
