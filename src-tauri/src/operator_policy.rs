@@ -94,38 +94,41 @@ fn canonical(path: &str) -> String {
     if path.is_empty() || path.starts_with("remote://") {
         return path.to_string();
     }
-    resolve(Path::new(path), 0).to_string_lossy().into_owned()
+    resolve(Path::new(path)).to_string_lossy().into_owned()
 }
 
 /// A deleted folder or a broken link still belongs to the place it points into,
-/// so resolve as much of the path as exists.
-fn resolve(path: &Path, links: u8) -> PathBuf {
+/// so resolve as much of the path as exists, one name at a time.
+fn resolve(path: &Path) -> PathBuf {
     if let Ok(real) = path.canonicalize() {
         return real;
     }
-    if links < 16 {
-        if let Ok(target) = path.read_link() {
-            let target = path.parent().unwrap_or(path).join(target);
-            return resolve(&target, links + 1);
-        }
+    fn parts(path: &Path) -> impl Iterator<Item = std::ffi::OsString> + '_ {
+        path.components().rev().map(|part| part.as_os_str().into())
     }
-    match (path.parent(), path.components().next_back()) {
-        (Some(parent), Some(Component::Normal(name))) => {
-            let next = resolve(parent, links).join(name);
-            // The parent moved, so this name may now be a link or a real folder.
-            if links < 16 && next != path {
-                resolve(&next, links + 1)
-            } else {
-                next
+    let mut todo: Vec<_> = parts(path).collect();
+    let mut real = PathBuf::new();
+    // As many as macOS follows itself, so a loop ends.
+    let mut links = 32;
+    while let Some(part) = todo.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::ParentDir) => {
+                real.pop();
             }
+            Some(Component::Normal(name)) => {
+                let next = real.join(name);
+                match next.read_link() {
+                    Ok(target) if links > 0 => {
+                        links -= 1;
+                        todo.extend(parts(&target));
+                    }
+                    _ => real = next.canonicalize().unwrap_or(next),
+                }
+            }
+            _ => real.push(part),
         }
-        (Some(parent), Some(Component::ParentDir)) => {
-            let mut real = resolve(parent, links);
-            real.pop();
-            real
-        }
-        _ => path.to_path_buf(),
     }
+    real
 }
 
 fn load_at(path: &Path) -> Result<Option<String>, String> {
@@ -221,6 +224,9 @@ mod tests {
             let looped = dir.join("looped");
             std::os::unix::fs::symlink("looped", &looped).unwrap();
             assert!(canonical(looped.to_str().unwrap()).ends_with("looped"));
+            let growing = dir.join("growing");
+            std::os::unix::fs::symlink("growing/x", &growing).unwrap();
+            assert!(canonical(growing.to_str().unwrap()).contains("growing/x"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
