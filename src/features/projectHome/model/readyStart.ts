@@ -57,12 +57,12 @@ export async function checkedReadyLaunch(
   }
   if (worktreeCwd && pathKey(worktreeCwd) !== pathKey(cwd)) {
     // Check both ends: an old registration can survive reuse of the directory.
-    const { worktrees } = await listWorktrees(cwd, { light: true });
+    const { worktrees } = await listWorktrees(cwd);
     const main = worktrees.find((tree) => tree.isMain);
     const chosen = worktrees.find((tree) => pathKey(tree.path) === pathKey(worktreeCwd));
     const unavailable = "The worktree is no longer available in this project.";
     if (!main || !chosen || chosen.missing || chosen.prunable) throw new Error(unavailable);
-    const checkout = await listWorktrees(chosen.path, { light: true });
+    const checkout = await listWorktrees(chosen.path);
     if (!checkout.worktrees.some((tree) => tree.isMain && pathKey(tree.path) === pathKey(main.path))) {
       throw new Error(unavailable);
     }

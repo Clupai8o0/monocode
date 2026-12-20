@@ -24,15 +24,11 @@ export type Worktree = {
 };
 export type Worktrees = { worktrees: Worktree[]; defaultRoot: string };
 
-/**
- * `light` skips the per-worktree `git status` and unpushed counts (`dirty` and
- * `unpushed` come back null). Use it when only paths and branches matter: with
- * many worktrees the full scan takes seconds.
- */
-export const listWorktrees = (cwd: string, options?: { light?: boolean }) =>
+/** dirty and unpushed are null unless status is requested. */
+export const listWorktrees = (cwd: string, status?: "own" | "all") =>
   invokeWorkspace<Worktrees>(
     "git_worktrees",
-    options?.light ? { cwd, light: true } : { cwd },
+    status ? { cwd, status } : { cwd },
   );
 
 export async function createWorktree(
@@ -270,7 +266,7 @@ export async function mergeTargetFor(
     if (base.startsWith("refs/")) return undefined;
     return base;
   }
-  const { worktrees } = await listWorktrees(cwd, { light: true });
+  const { worktrees } = await listWorktrees(cwd);
   const key = pathKey(cwd);
   const holder =
     worktrees

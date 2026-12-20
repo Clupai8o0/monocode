@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::fs::{expand_home, git_checked, git_diff_files_for, path_to_js, resolve_repo_path};
 use crate::session_store::SessionStore;
@@ -27,6 +28,13 @@ pub struct Worktree {
 pub struct Worktrees {
     pub worktrees: Vec<Worktree>,
     pub default_root: String,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorktreeStatus {
+    Own,
+    All,
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
@@ -127,39 +135,125 @@ fn default_root(main: &Path) -> PathBuf {
     main.with_file_name(format!("{name}-worktrees"))
 }
 
-#[tauri::command(async)]
-pub fn git_worktrees(
-    cwd: String,
-    light: Option<bool>,
-    store: State<'_, SessionStore>,
+fn session_paths(store: &SessionStore) -> Result<Vec<(String, String)>, String> {
+    let conn = store.lock_conn()?;
+    let mut query = conn
+        .prepare("SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions WHERE worktree_removed = 0")
+        .map_err(|e| e.to_string())?;
+    let rows = query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(|e| e.to_string())?;
+    rows.collect::<rusqlite::Result<_>>()
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn path_key(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(not(windows))]
+fn ancestors(path: &Path) -> impl Iterator<Item = &Path> {
+    path.ancestors()
+}
+
+// Like contains_working_dir, compare literal, case-folded prefixes on Windows.
+// Path::ancestors would normalize dots and repeated separators in missing paths.
+#[cfg(windows)]
+fn path_key(path: &Path) -> String {
+    let resolved = path.canonicalize();
+    path_to_js(resolved.as_deref().unwrap_or(path))
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+#[cfg(windows)]
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    std::iter::once(path).chain(path.rmatch_indices('/').map(|(end, _)| &path[..end]))
+}
+
+fn read_status(tree: &mut Worktree) {
+    if tree.missing {
+        return;
+    }
+    let path = Path::new(&tree.path);
+    tree.dirty = git(path, &["status", "--porcelain", "--untracked-files=normal"])
+        .ok()
+        .map(|status| !status.is_empty());
+    tree.unpushed = git(path, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
+        .ok()
+        .and_then(|count| count.trim().parse().ok());
+}
+
+fn scan_worktrees(
+    cwd: &Path,
+    status: Option<WorktreeStatus>,
+    sessions: Vec<(String, String)>,
 ) -> Result<Worktrees, String> {
-    let mut worktrees = list(&expand_home(&cwd))?;
+    let mut worktrees = list(cwd)?;
     let main = worktrees.first().ok_or("No working copies found")?;
     let default_root = path_to_js(&default_root(Path::new(&main.path)));
-    {
-        let conn = store.lock_conn()?;
-        for tree in &mut worktrees {
-            tree.session_ids = session_ids(&conn, Path::new(&tree.path))?;
-        }
-    }
-    for tree in &mut worktrees {
+    let mut roots: HashMap<_, Vec<usize>> = HashMap::new();
+    for (index, tree) in worktrees.iter_mut().enumerate() {
         let path = Path::new(&tree.path);
         tree.missing = !path.is_dir();
-        // Light listings (branch lookups on first send) skip the per-checkout
-        // status: it runs two git commands per worktree.
-        if !tree.missing && light != Some(true) {
-            tree.dirty = git(path, &["status", "--porcelain", "--untracked-files=normal"])
-                .ok()
-                .map(|status| !status.is_empty());
-            tree.unpushed = git(path, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
-                .ok()
-                .and_then(|count| count.trim().parse().ok());
+        roots.entry(path_key(path)).or_default().push(index);
+    }
+
+    // Walk in row order: a nested checkout counts for every enclosing root.
+    let mut paths = HashMap::new();
+    for (id, dir) in sessions {
+        let path = paths
+            .entry(dir)
+            .or_insert_with_key(|dir| path_key(&expand_home(dir)));
+        for ancestor in ancestors(path) {
+            if let Some(indices) = roots.get(ancestor) {
+                for &index in indices {
+                    worktrees[index].session_ids.push(id.clone());
+                }
+            }
+        }
+    }
+
+    match status {
+        None => {}
+        Some(WorktreeStatus::Own) => {
+            if let Some(indices) = ancestors(&path_key(cwd)).find_map(|path| roots.get(path)) {
+                read_status(&mut worktrees[indices[0]]);
+            }
+        }
+        Some(WorktreeStatus::All) => {
+            let size = worktrees.len().div_ceil(4);
+            std::thread::scope(|scope| {
+                for chunk in worktrees.chunks_mut(size) {
+                    scope.spawn(move || chunk.iter_mut().for_each(read_status));
+                }
+            });
         }
     }
     Ok(Worktrees {
         worktrees,
         default_root,
     })
+}
+
+#[tauri::command]
+pub async fn git_worktrees(
+    cwd: String,
+    status: Option<WorktreeStatus>,
+    app: tauri::AppHandle,
+) -> Result<Worktrees, String> {
+    let scan = move || {
+        let sessions = session_paths(&app.state::<SessionStore>())?;
+        scan_worktrees(&expand_home(&cwd), status, sessions)
+    };
+    if matches!(status, Some(WorktreeStatus::All)) {
+        crate::background_work::read(scan).await?
+    } else {
+        tauri::async_runtime::spawn_blocking(scan)
+            .await
+            .map_err(|error| error.to_string())?
+    }
 }
 
 fn create(root: &Path, branch: &str, base: &str, existing: bool) -> Result<Worktree, String> {
@@ -1043,19 +1137,42 @@ mod tests {
         let repo = repo();
         let root = repo.0.join("repo");
         let tree = create(&root, "feature", "main", false).unwrap();
+        let gone = create(&root, "gone", "main", false).unwrap();
+        std::fs::remove_dir_all(&gone.path).unwrap();
+        git_checked(&root, &["worktree", "add", "-b", "nested", "nested"]).unwrap();
+        let nested = root.join("nested/src");
+        std::fs::create_dir(&nested).unwrap();
         let store = SessionStore::open_in_memory().unwrap();
         let conn = store.lock_conn().unwrap();
         for (id, cwd, worktree, archived) in [
             ("shared", path_to_js(&root), Some(tree.path.clone()), 0),
+            ("nested", path_to_js(&nested), None, 0),
             ("archived", path_to_js(&root), Some(tree.path.clone()), 1),
             ("direct", tree.path.clone(), None, 0),
             ("main", path_to_js(&root), None, 0),
+            ("prefix", format!("{}-other", tree.path), None, 0),
+            ("missing", format!("{}/src", gone.path), None, 0),
+            ("trailing", format!("{}/", gone.path), None, 0),
+            (
+                "literal",
+                gone.path.replace("/gone", "/./gone/src"),
+                None,
+                0,
+            ),
+            ("removed", tree.path.clone(), None, 0),
+            #[cfg(windows)]
+            ("case", gone.path.to_uppercase(), None, 0),
         ] {
             conn.execute(
                 "INSERT INTO sessions (id, cwd, harness, model, runtime_mode, title, blocks_json, created_at, updated_at, worktree_cwd, archived) VALUES (?1, ?2, 'codex', 'test', 'supervised', 'Test', '[]', 0, 0, ?3, ?4)",
                 rusqlite::params![id, cwd, worktree, archived],
             ).unwrap();
         }
+        conn.execute(
+            "UPDATE sessions SET worktree_removed = 1 WHERE id = 'removed'",
+            [],
+        )
+        .unwrap();
         let mut ids = session_ids(&conn, Path::new(&tree.path)).unwrap();
         ids.sort();
         assert_eq!(ids, vec!["archived", "direct", "shared"]);
@@ -1063,6 +1180,74 @@ mod tests {
             &root,
             &PathBuf::from(format!("{}-other", root.display()))
         ));
+        drop(conn);
+
+        let rows = session_paths(&store).unwrap();
+        let trees = scan_worktrees(&root, None, rows).unwrap().worktrees;
+        let conn = store.lock_conn().unwrap();
+        for tree in &trees {
+            assert_eq!(
+                tree.session_ids,
+                session_ids(&conn, Path::new(&tree.path)).unwrap(),
+                "{}",
+                tree.path
+            );
+        }
+        assert_eq!(
+            trees
+                .iter()
+                .filter(|t| t.session_ids.contains(&"nested".into()))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn status_is_optional_and_own_uses_the_deepest_checkout() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        git_checked(&root, &["worktree", "add", "-b", "nested", "nested"]).unwrap();
+        let cwd = root.join("nested/src");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::write(cwd.join("dirty"), "changed").unwrap();
+        let gone = create(&root, "gone", "main", false).unwrap();
+        std::fs::remove_dir_all(&gone.path).unwrap();
+        let listed = list(&root).unwrap();
+        assert_eq!(listed.len(), 3);
+        for status in [None, Some(WorktreeStatus::Own), Some(WorktreeStatus::All)] {
+            let trees = scan_worktrees(&cwd, status, vec![]).unwrap().worktrees;
+            assert_eq!(trees.len(), listed.len());
+            for (tree, expected) in trees.iter().zip(&listed) {
+                assert_eq!(tree.path, expected.path);
+                assert_eq!(tree.missing, tree.path == gone.path);
+                let checked = match status {
+                    None => false,
+                    Some(WorktreeStatus::Own) => tree.branch.as_deref() == Some("nested"),
+                    Some(WorktreeStatus::All) => !tree.missing,
+                };
+                assert_eq!(tree.dirty.is_some(), checked);
+                assert_eq!(tree.unpushed, checked.then_some(1));
+            }
+        }
+    }
+
+    #[test]
+    fn scan_can_read_status_after_the_session_store_is_dropped() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        let store = SessionStore::open_in_memory().unwrap();
+        store.lock_conn().unwrap().execute(
+            "INSERT INTO sessions (id, cwd, harness, model, runtime_mode, title, created_at, updated_at)
+             VALUES ('s1', ?1, 'codex', 'test', 'supervised', 'Test', 10, 20)",
+            [path_to_js(&root)],
+        ).unwrap();
+        let rows = session_paths(&store).unwrap();
+        drop(store);
+        let trees = scan_worktrees(&root, Some(WorktreeStatus::All), rows)
+            .unwrap()
+            .worktrees;
+        assert_eq!(trees[0].session_ids, ["s1"]);
+        assert_eq!(trees[0].dirty, Some(false));
     }
 
     #[test]

@@ -26,7 +26,6 @@ describe("mergeTargetFor", () => {
     await expect(mergeTargetFor("/repo-worktrees/a", undefined)).resolves.toBe("feat/a");
     expect(invokeWorkspace).toHaveBeenCalledWith("git_worktrees", {
       cwd: "/repo-worktrees/a",
-      light: true,
     });
   });
 
