@@ -318,9 +318,12 @@ Actions:
                    "summary":"Merge queue and blockers",
                    "body":"<complete Markdown>"}
                   Save a document and attach its card below your chat reply.
-                  Artifacts are separate from Notes. Currently only kind "document"
-                  (Markdown) is supported. Reply briefly; do not
+                  Artifacts are separate from Notes. Reply briefly; do not
                   repeat the document body in chat. Returns metadata only.
+                  kind is "document" (Markdown) or "html": a complete page with
+                  its CSS, JS and data inline. It runs in a sandboxed frame:
+                  public https scripts, styles, fonts and images load, but
+                  fetch, files beside the page, iframes, dialogs and eval do not.
                   To revise, pass {"id":"...","body":"<updated Markdown>"};
                   omitted title stays unchanged. Reuse --request-id on retries.
   soul.read      {}  Mono's own conversation only. Current SOUL.md text and hash.
