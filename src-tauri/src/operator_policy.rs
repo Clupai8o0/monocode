@@ -113,6 +113,9 @@ fn resolve(path: &Path) -> PathBuf {
     while let Some(part) = todo.pop() {
         match Path::new(&part).components().next() {
             Some(Component::ParentDir) => {
+                if real.as_os_str().is_empty() {
+                    real = std::env::current_dir().unwrap_or_default();
+                }
                 real.pop();
             }
             Some(Component::Normal(name)) => {
@@ -203,6 +206,15 @@ mod tests {
             "/no/such/monocode/path"
         );
         assert_eq!(canonical("remote://host/x"), "remote://host/x");
+        assert_eq!(
+            canonical("../no-such/tree"),
+            std::env::current_dir()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("no-such/tree")
+                .to_string_lossy()
+        );
         #[cfg(unix)]
         {
             let gone = real.join("gone").join("tree");
