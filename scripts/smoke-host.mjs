@@ -6,6 +6,7 @@
 import { execFile, spawnSync } from "node:child_process";
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -413,6 +414,46 @@ export function resolveWorktree(project) {
     throw new Error(`no worktree found for ${project}`);
   }
   return found;
+}
+
+/**
+ * Removes the worktrees and branches that the last smoke run's chats made in
+ * `repo`. Scripts without a temp project open the real one, so every run would
+ * leave a worktree there. Only temporary names made after the smoke data folder
+ * count: a script may also open a worktree someone works in.
+ */
+export function removeSmokeWorktrees(appData, repo) {
+  const db = join(appData, "monocode.db");
+  if (!existsSync(db)) return [];
+  const read = spawnSync(
+    "sqlite3",
+    ["-readonly", db, "SELECT DISTINCT worktree_cwd FROM sessions WHERE worktree_cwd <> ''"],
+    { encoding: "utf8" },
+  );
+  if (read.status !== 0) {
+    console.warn(`smoke: could not read old worktrees: ${read.error ?? read.stderr}`);
+    return [];
+  }
+  const used = new Set(read.stdout.split("\n").filter(Boolean));
+  const started = statSync(appData).birthtimeMs;
+  const git = (...args) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+  const removed = [];
+  for (const block of git("worktree", "list", "--porcelain").stdout.split("\n\n")) {
+    const path = /^worktree (.+)$/m.exec(block)?.[1];
+    const branch = /^branch refs\/heads\/(mc\/[0-9a-f]{8})$/m.exec(block)?.[1];
+    if (!path || !branch || !used.has(path) || !existsSync(path)) continue;
+    if (statSync(path).birthtimeMs < started) continue;
+    // Someone may have worked in it since: any file or commit of its own keeps it.
+    const status = git("-C", path, "status", "--porcelain", "--ignored", "--untracked-files=all");
+    const linked = lstatSync(join(path, "node_modules"), { throwIfNoEntry: false })?.isSymbolicLink();
+    const files = status.stdout.split("\n").filter((line) => line && !(linked && line === "!! node_modules"));
+    if (status.status !== 0 || files.length > 0) continue;
+    if (git("merge-base", "--is-ancestor", branch, "HEAD").status !== 0) continue;
+    if (git("worktree", "remove", path).status !== 0) continue;
+    git("branch", "-d", branch);
+    removed.push(path);
+  }
+  return removed;
 }
 
 function gitOrThrow(cwd, args) {

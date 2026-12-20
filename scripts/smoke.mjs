@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   expandHub,
   expandTemplate,
+  removeSmokeWorktrees,
   serveHostSteps,
   setupProject,
   routeMcpSteps,
@@ -177,6 +178,8 @@ async function main() {
   }
 
   if (!keepData && !realAgents) {
+    // Here, not after the run: a later script may reopen this run's chats.
+    removeSmokeWorktrees(smokeDataPaths()[0], repoRoot);
     for (const path of smokeDataPaths()) {
       assertSmokeDataPath(path);
       await rm(path, { recursive: true, force: true });

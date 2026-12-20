@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import {
   expandTemplate,
   globToRegExp,
   parseWorktreeList,
+  removeSmokeWorktrees,
   resolveGlob,
   resolveWorktree,
   routeMcpSteps,
@@ -325,4 +326,42 @@ test("a cli step's timeout is its own, capped by the deadline and never 0", () =
   assert.equal(cliTimeout(0, 500), 500);
   assert.equal(cliTimeout(5_000, 200), 200);
   assert.equal(cliTimeout(5_000, 0), 1);
+});
+
+test("removeSmokeWorktrees removes only what the smoke run made", () => {
+  const repo = setupProject({ git: true, ignore: [".env", "node_modules"], files: { "a.txt": "one\n" } });
+  const root = mkdtempSync(join(tmpdir(), "monocode-smoke-trees-"));
+  const add = (name, branch) => {
+    const path = join(realpathSync(root), name);
+    assert.equal(git(repo, "worktree", "add", "-b", branch, path).status, 0);
+    return path;
+  };
+  const older = add("older", "mc/00000001");
+  const appData = join(root, "data");
+  mkdirSync(appData);
+  const made = add("made", "mc/0a1b2c3d");
+  const changed = add("changed", "mc/0a1b2c3f");
+  writeFileSync(join(changed, "b.txt"), "someone's work");
+  const secret = add("secret", "mc/0a1b2c41");
+  writeFileSync(join(secret, ".env"), "KEY=1");
+  const notLinked = add("not-linked", "mc/0a1b2c42");
+  writeFileSync(join(notLinked, "node_modules"), "a file");
+  const committed = add("committed", "mc/0a1b2c40");
+  writeFileSync(join(committed, "b.txt"), "someone's work");
+  git(committed, "add", "-A");
+  assert.equal(git(committed, "-c", "user.name=S", "-c", "user.email=s@local", "commit", "-m", "work").status, 0);
+  symlinkSync(root, join(made, "node_modules"));
+  const named = add("named", "mc/real-work");
+  const unused = add("unused", "mc/0a1b2c3e");
+  const sql = `CREATE TABLE sessions (worktree_cwd TEXT);
+    INSERT INTO sessions VALUES ('${made}'), ('${made}'), ('${changed}'), ('${committed}'), ('${secret}'), ('${notLinked}'), ('${named}'), ('${older}'), (''), (NULL), ('${repo}');`;
+  assert.equal(spawnSync("sqlite3", [join(appData, "monocode.db"), sql]).status, 0);
+
+  assert.deepEqual(removeSmokeWorktrees(appData, repo), [made]);
+  assert.ok(!existsSync(made));
+  for (const path of [older, changed, committed, secret, notLinked, named, unused, repo]) assert.ok(existsSync(path), path);
+  assert.equal(git(repo, "branch", "--list", "mc/0a1b2c3d").stdout, "");
+  assert.deepEqual(removeSmokeWorktrees(join(root, "nothing"), repo), []);
+  rmSync(root, { recursive: true, force: true });
+  rmSync(repo, { recursive: true, force: true });
 });
