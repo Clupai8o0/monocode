@@ -1,4 +1,4 @@
-import { PROJECT_MASCOTS } from "./projectMascots";
+import { findMascot, MONO_MASCOTS } from "./projectMascots";
 
 /**
  * High-fidelity project mascots: the project's original 8×8 front sprites, styled
@@ -31,6 +31,23 @@ type Figure = {
 type Hsl = readonly [h: number, s: number, l: number];
 
 const same = (eyes: readonly Cell[]) => ({ rest: eyes, talk: eyes });
+
+/** Handles: a hammer's, a broom's, a magnifier's. */
+const WOOD: Hsl = [30, 42, 62];
+
+/** The gaps between a battery's bars. */
+const CHARGE: readonly Detail[] = [
+  [1, 5.9, 6, 0.2, "rgba(28,32,40,0.45)"],
+  [1, 6.9, 6, 0.2, "rgba(28,32,40,0.45)"],
+];
+
+/** The dabs on the painter's palette. */
+const PAINT: readonly Detail[] = [
+  [2.1, 1.2, 0.9, 0.8, "#e36f6f"],
+  [4.9, 1.2, 0.9, 0.8, "#5aa9d6"],
+  [0.9, 4.6, 0.9, 0.8, "#7cc08a"],
+  [2.9, 5.5, 0.9, 0.8, "#f0c552"],
+];
 
 const FIGURES: Record<string, Figure> = {
   invader: {
@@ -153,29 +170,136 @@ const FIGURES: Record<string, Figure> = {
     },
     material: (_x, y, base) => (y === 4 ? tone(parse("#f5e7ad"), -0.03) : base),
   },
+  hammer: {
+    eyes: {
+      rest: [
+        [2, 1],
+        [5, 1],
+      ],
+      talk: [
+        [2, 2],
+        [5, 2],
+      ],
+    },
+    material: (x, y, base) =>
+      (x === 3 || x === 4) && y >= 4
+        ? WOOD
+        : x === 0 || x === 7
+          ? tone(base, -0.3)
+          : base,
+  },
+  broom: {
+    eyes: same([
+      [2, 4],
+      [5, 4],
+    ]),
+    material: (_x, y, base) =>
+      y <= 2 ? WOOD : y === 3 ? tone(base, -0.28) : base,
+  },
+  cap: {
+    eyes: same([
+      [2, 3],
+      [5, 3],
+    ]),
+    material: (x, y, base) =>
+      x === 7 && y >= 2
+        ? parse("#f4c65d")
+        : y >= 3
+          ? parse("#f3dcc0")
+          : tone(base, y === 1 ? -0.35 : -0.5),
+  },
+  branch: {
+    eyes: same([
+      [1, 1],
+      [6, 1],
+    ]),
+    material: (_x, y, base) =>
+      y === 3 || y === 4 || y === 5 ? tone(base, -0.3) : base,
+  },
+  lens: {
+    eyes: {
+      rest: [
+        [2, 2],
+        [4, 2],
+      ],
+      talk: [
+        [1, 2],
+        [3, 2],
+      ],
+    },
+    material: (x, y, base) =>
+      y >= 6 || (x === 6 && y === 5)
+        ? WOOD
+        : x >= 1 && x <= 5 && y >= 1 && y <= 4
+          ? parse("#d8ecf1")
+          : base,
+  },
+  gear: {
+    eyes: same([
+      [2, 3],
+      [5, 3],
+    ]),
+    material: (x, y, base) =>
+      x >= 2 && x <= 5 && y >= 2 && y <= 5 ? tone(base, 0.3) : base,
+  },
+  palette: {
+    eyes: {
+      rest: [
+        [2, 3],
+        [5, 3],
+      ],
+      talk: [
+        [1, 3],
+        [4, 3],
+      ],
+    },
+    material: () => parse("#e3c095"),
+    details: {
+      rest: PAINT,
+      talk: PAINT,
+    },
+  },
+  battery: {
+    eyes: {
+      rest: [
+        [2, 3],
+        [5, 3],
+      ],
+      talk: [
+        [2, 4],
+        [5, 4],
+      ],
+    },
+    material: (_x, y, base) =>
+      y === 0
+        ? parse("#b9c2c6")
+        : y >= 5
+          ? tone(base, -0.12)
+          : tone(base, 0.6),
+    details: { rest: CHARGE, talk: CHARGE },
+  },
 };
 
-const SPRITES = Object.fromEntries(
-  PROJECT_MASCOTS.map((mascot) => [mascot.name, mascot]),
-);
-
-export const PIXEL_MASCOT_NAMES: readonly string[] = PROJECT_MASCOTS.map(
+export const PIXEL_MASCOT_NAMES: readonly string[] = MONO_MASCOTS.map(
   (mascot) => mascot.name,
 );
 
-/** The 8×8 front rows for a mascot, `#` filled; unknown names get the ghost. */
-export function pixelSprite(name: string, talking = false): readonly string[] {
-  const mascot = SPRITES[name] ?? SPRITES.ghost;
-  return talking ? mascot.talk : mascot.rest;
+const GHOST = findMascot("ghost")!;
+
+/** The sprite drawn for this name; one nobody drew gets the ghost. */
+function drawn(name: string) {
+  return findMascot(name) ?? GHOST;
 }
 
-function figure(name: string): Figure {
-  return FIGURES[name] ?? FIGURES.ghost;
+/** The 8×8 front rows for a mascot, `#` filled; unknown names get the ghost. */
+export function pixelSprite(name: string, talking = false): readonly string[] {
+  const mascot = drawn(name);
+  return talking ? mascot.talk : mascot.rest;
 }
 
 /** Eye cells for a mascot frame, in sprite cells. */
 export function pixelEyes(name: string, talking = false): readonly Cell[] {
-  const { eyes } = figure(SPRITES[name] ? name : "ghost");
+  const { eyes } = FIGURES[drawn(name).name];
   return talking ? eyes.talk : eyes.rest;
 }
 
@@ -277,9 +401,9 @@ export function pixelLayers(
   const hit = cache.get(key);
   if (hit) return hit;
 
-  const known = SPRITES[name] ? name : "ghost";
+  const known = drawn(name).name;
   const rows = pixelSprite(known, talking);
-  const fig = figure(known);
+  const fig = FIGURES[known];
   const base = pastel(parse(color));
   const filled = (x: number, y: number) => rows[y]?.[x] === "#";
   const material = (x: number, y: number) => {

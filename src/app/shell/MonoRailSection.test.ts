@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createMono } from "../../features/monos/model/mono";
+import { createMono, saveMonoJob } from "../../features/monos/model/mono";
 import { loadMonosEnabled } from "../../features/settings/model/settings";
 import { MonoRailSection } from "./MonoRailSection";
 
@@ -84,4 +84,23 @@ it("counts a mono's unread replies, except the one open", () => {
 
   render({ activeId: mono.id, unseenCounts: new Map([[mono.id, 3]]) });
   expect(badge()).toBeNull();
+});
+
+it("says what a mono does under its name, and what it is doing while it works", () => {
+  const mono = createMono();
+  const line = () => container.querySelector("[data-mono-line]")?.textContent;
+  render();
+  expect(line()).toBeUndefined();
+
+  act(() => saveMonoJob(mono.id, "  Fixes   merges "));
+  render();
+  expect(line()).toBe("Fixes merges");
+  expect(container.querySelector('[aria-label*="Fixes merges"]')).not.toBeNull();
+
+  render({
+    states: new Map([
+      [mono.id, { status: "working", activity: "Reading the diff" }],
+    ]),
+  });
+  expect(line()).toBe("Reading the diff");
 });

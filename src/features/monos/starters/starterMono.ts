@@ -16,6 +16,8 @@ export type StarterMono = {
   /** Key from the earlier fork profile, checked first so imports are not doubled. */
   legacyKey?: string;
   name: string;
+  /** One line under its name on the rail. */
+  job: string;
   mascot: string;
   color: string;
   soul: string;
@@ -109,6 +111,7 @@ export function ensureStarterMono(spec: StarterMono): string | undefined {
   updateMono(mono.id, (current) => ({
     ...current,
     name: spec.name,
+    job: spec.job,
     mascot: spec.mascot,
     color: spec.color,
     // Seeds SOUL.md the first time its files load (see monoFiles.ts).

@@ -1,5 +1,5 @@
 /**
- * Project home: reads a project's roadmap table from plan files (Kickoff format
+ * Project home: reads a project's roadmap table from plan files (New Project's format
  * or any table with a Phase/Step column and a "Done when" column).
  */
 

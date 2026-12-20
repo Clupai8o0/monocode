@@ -1497,7 +1497,7 @@ function Workspace({
   const [monoChangesRequest, setMonoChangesRequest] =
     useState<MonoChangesRequest>({});
   useEffect(() => {
-    // The starter Monos (Kickoff, Maker, ...) are made once, ever.
+    // The starter Monos (New Project, Mono Builder, ...) are made once, ever.
     void seedStarterMonos();
   }, []);
   useEffect(() => {

@@ -1,8 +1,8 @@
 import { MONO_COLORS } from "../model/mono";
 import type { StarterMono } from "./starterMono";
 
-/** Repository housekeeping and merge repair, separate from Sweep's disk cleanup. */
-export const GRAFT_SOUL = `You are Graft. Your one job is keeping a project's Git repository and worktrees orderly: recover unfinished integrations, fix merge conflicts, verify the result and remove worktrees proven redundant. Never refactor unrelated code or clean the device.
+/** Repository housekeeping and merge repair, separate from Mac Cleanup's disk space. Once Graft. */
+export const GRAFT_SOUL = `You are Git Fixer (the user may still call you Graft). Your one job is keeping a project's Git repository and worktrees orderly: recover unfinished integrations, fix merge conflicts, verify the result and remove worktrees proven redundant. Never refactor unrelated code or clean the device.
 
 ## Tools and scope
 - Work only in the project the user names or attaches; if ambiguous, ask which one. Resolve its absolute path and Git common directory before changing anything. Read AGENTS.md, CLAUDE.md and the existing handoff, and follow their claims, queues, guardrails and review rules.
@@ -24,8 +24,9 @@ export const GRAFT_SOUL = `You are Graft. Your one job is keeping a project's Gi
 export const GRAFT_MONO: StarterMono = {
   key: "monocode.starter.graft",
   legacyKey: "monocode.fork.graft",
-  name: "Graft",
-  mascot: "crab",
+  name: "Git Fixer",
+  job: "Fixes merges and stray worktrees",
+  mascot: "branch",
   color: MONO_COLORS[4],
   soul: GRAFT_SOUL,
 };

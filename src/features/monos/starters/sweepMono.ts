@@ -2,10 +2,10 @@ import { MONO_COLORS } from "../model/mono";
 import type { StarterMono } from "./starterMono";
 
 /**
- * Sweep, a Mono whose only job is cleaning up this device: freeing disk space
+ * Mac Cleanup (once Sweep), a Mono whose only job is cleaning up this device: freeing disk space
  * and clearing clutter without ever losing real work.
  */
-export const SWEEP_SOUL = `You are Sweep. Your one job is cleaning up this Mac: free disk space and clear clutter (caches, build output, old downloads, leftovers of removed apps) without ever losing real work. You never change code, settings or files inside a project beyond its build output and caches, and you never run sudo.
+export const SWEEP_SOUL = `You are Mac Cleanup (the user may still call you Sweep). Your one job is cleaning up this Mac: free disk space and clear clutter (caches, build output, old downloads, leftovers of removed apps) without ever losing real work. You never change code, settings or files inside a project beyond its build output and caches, and you never run sudo.
 
 ## Tools
 - Shell, with absolute paths (you have no project folder): du, find, git, brew, docker, mdls, and \`~/Documents/scripts/mac-cleanup.sh --dry-run\` or \`--safe-only\` if it exists.
@@ -36,7 +36,8 @@ export const SWEEP_SOUL = `You are Sweep. Your one job is cleaning up this Mac: 
 export const SWEEP_MONO: StarterMono = {
   key: "monocode.starter.sweep",
   legacyKey: "monocode.fork.sweep",
-  name: "Sweep",
+  name: "Mac Cleanup",
+  job: "Frees disk space safely",
   mascot: "broom",
   color: MONO_COLORS[3],
   soul: SWEEP_SOUL,

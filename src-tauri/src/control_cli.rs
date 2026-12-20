@@ -163,14 +163,16 @@ Actions:
                   and start paused unless enabled:true. Use enabled:false to pause.
                   Habits cannot exceed your permissions or loosen a saved limit.
                   Scheduled work uses provider allowance while MonoCode is open.
-  monos.all      {}  The Mono Maker's chat only. Every Mono (name, mascot,
-                  color, projects, habit count) and choices: mascots, colors
+  monos.all      {}  The Mono Builder's chat only. Every Mono (name, job,
+                  mascot, color, projects, habit count) and choices: mascots, colors
                   and the projects on the rail. {"id":"..."} returns one Mono
                   with its SOUL.md text, soulHash and habits.
-  monos.make     {"name":"Releases","mascot":"crab","color":3,"projects":["app"],
+  monos.make     {"name":"Release Notes","job":"Writes the notes for each release",
+                   "mascot":"robot","color":3,"projects":["app"],
                    "instructions":"<SOUL.md>","habit":{...}}
-                  The Mono Maker's chat only. Make a Mono, or pass "id" to
-                  change one; omitted fields stay. color is a palette index or
+                  The Mono Builder's chat only. Make a Mono, or pass "id" to
+                  change one; omitted fields stay. job is the line under its
+                  name (up to 60 characters). color is a palette index or
                   a 6-digit hex; projects replaces its list (paths or names
                   from the rail). instructions need Full access, and replacing
                   an existing SOUL.md needs expectedSoulHash from monos.all.

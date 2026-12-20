@@ -18,6 +18,8 @@ import { PixelMascot } from "../../projects/ui/PixelMascot";
 import {
   defaultMonoName,
   findMono,
+  MONO_JOB_MAX,
+  saveMonoJob,
   saveMonoMascot,
   saveMonoName,
   subscribeMonos,
@@ -177,7 +179,24 @@ function GeneralSection({
 
       <div className="flex flex-col items-center pb-6 pt-4">
         <LookButton monoId={monoId} agent={agent} />
-        <NameField key={monoId} monoId={monoId} fallback={agent.mascot} />
+        <TextField
+          key={`name:${monoId}`}
+          label="Name"
+          read={() => findMono(monoId)?.name ?? ""}
+          save={(name) => saveMonoName(monoId, name)}
+          placeholder={defaultMonoName(agent.mascot)}
+          maxLength={40}
+          className="mt-3 h-8 max-w-64 text-[15px] font-medium placeholder:text-content/60"
+        />
+        <TextField
+          key={`job:${monoId}`}
+          label="What it does"
+          read={() => findMono(monoId)?.job ?? ""}
+          save={(job) => saveMonoJob(monoId, job)}
+          placeholder="What it does, in a few words"
+          maxLength={MONO_JOB_MAX}
+          className="h-7 max-w-80 text-[12px] text-content/65 placeholder:text-content/45"
+        />
       </div>
 
       <GroupHeading title="Model" />
@@ -476,47 +495,58 @@ function LookButton({ monoId, agent }: { monoId: string; agent: MonoLook }) {
   );
 }
 
-/** The Mono's name, edited in place; empty goes back to its mascot's name. */
-function NameField({ monoId, fallback }: { monoId: string; fallback: string }) {
-  const saved = () => findMono(monoId)?.name ?? "";
-  const [draft, setDraft] = useState(saved);
+/** A line of the Mono's profile, edited in place and saved on leaving it. */
+function TextField({
+  label,
+  read,
+  save,
+  placeholder,
+  maxLength,
+  className,
+}: {
+  label: string;
+  read: () => string;
+  save: (value: string) => void;
+  placeholder: string;
+  maxLength: number;
+  className: string;
+}) {
+  const latest = useRef(read);
+  latest.current = read;
+  const [draft, setDraft] = useState(read);
   const editing = useRef(false);
-  // A reset clears the name while this dialog is open.
+  // A reset clears it while this dialog is open.
   useEffect(
     () =>
       subscribeMonos(() => {
-        if (!editing.current) setDraft(saved());
+        if (!editing.current) setDraft(latest.current());
       }),
-    [monoId],
+    [],
   );
-  const placeholder = defaultMonoName(fallback);
-  const save = () => {
-    const name = draft.trim().slice(0, 40);
-    if (name !== saved()) saveMonoName(monoId, name);
-    setDraft(name);
-  };
   return (
     <input
-      aria-label="Name"
+      aria-label={label}
       value={draft}
       placeholder={placeholder}
-      maxLength={40}
+      maxLength={maxLength}
       onChange={(event) => setDraft(event.target.value)}
       onFocus={() => (editing.current = true)}
       onBlur={() => {
         editing.current = false;
-        save();
+        const value = draft.trim().slice(0, maxLength);
+        if (value !== read()) save(value);
+        setDraft(value);
       }}
       onKeyDown={(event) => {
         if (event.key === "Enter" && !isImeComposition(event.nativeEvent)) {
           event.currentTarget.blur();
         }
         if (event.key === "Escape") {
-          setDraft(saved());
+          setDraft(read());
           event.currentTarget.blur();
         }
       }}
-      className="mt-3 h-8 w-full max-w-64 rounded-md bg-transparent px-2 text-center text-[15px] font-medium text-content outline-none placeholder:text-content/60 hover:bg-content/5 focus:bg-content/5"
+      className={`w-full rounded-md bg-transparent px-2 text-center text-content outline-none hover:bg-content/5 focus:bg-content/5 ${className}`}
     />
   );
 }

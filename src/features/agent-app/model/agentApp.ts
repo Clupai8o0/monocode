@@ -327,6 +327,7 @@ const FIELDS = new Map<string, readonly string[]>([
     [
       "id",
       "name",
+      "job",
       "mascot",
       "color",
       "projects",
@@ -993,7 +994,7 @@ async function startLaunch(
   const worktreeBase = optionalString(input.worktreeBase, "worktreeBase");
   if (worktreeBase && workspaceMode !== "worktree")
     throw new Error("worktreeBase requires workspaceMode worktree");
-  // A title names a draft before its first turn (Kickoff's "0.1 Repo setup").
+  // A title names a draft before its first turn (New Project's "0.1 Repo setup").
   const title = optionalString(input.title, "title", 200);
   const startingMono = host.monoOf?.(source.id);
   const patch = {

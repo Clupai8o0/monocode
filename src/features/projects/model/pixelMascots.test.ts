@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { PROJECT_MASCOTS } from "./projectMascots";
+import { MONO_MASCOTS } from "./projectMascots";
 import {
   PIXEL_GRID,
   PIXEL_MASCOT_NAMES,
@@ -8,10 +8,10 @@ import {
   pixelSprite,
 } from "./pixelMascots";
 
-it("has a pixel twin for every project mascot", () => {
+it("has a pixel twin for every mascot", () => {
   const ours = [...PIXEL_MASCOT_NAMES].sort();
-  const projects = PROJECT_MASCOTS.map((mascot) => mascot.name).sort();
-  expect(ours).toEqual(projects);
+  const drawn = MONO_MASCOTS.map((mascot) => mascot.name).sort();
+  expect(ours).toEqual(drawn);
 });
 
 it("puts every eye in a hole of its frame", () => {

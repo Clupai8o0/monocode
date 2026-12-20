@@ -4,6 +4,7 @@ import {
   findMono,
   listMonos,
   MONO_COLORS,
+  MONO_JOB_MAX,
   monoLook,
   monoWorksOn,
   removeMono,
@@ -23,6 +24,7 @@ import {
   withMonoConfigurationLock,
 } from "../../monos/starters/starterMono";
 import {
+  MONO_MASCOTS,
   PROJECT_MASCOTS,
   projectMascot,
 } from "../../projects/model/projectMascots";
@@ -362,6 +364,7 @@ function summary(mono: Mono) {
   return {
     id: mono.id,
     name: look.name,
+    job: look.job ?? null,
     mascot: look.mascot,
     color: look.color,
     projects: look.projects,
@@ -370,7 +373,7 @@ function summary(mono: Mono) {
 
 function makerChoices() {
   return {
-    mascots: PROJECT_MASCOTS.map((mascot) => mascot.name),
+    mascots: MONO_MASCOTS.map((mascot) => mascot.name),
     colors: MONO_COLORS.map((value, index) => ({ index, value })),
     projects: railProjects().map((path) => ({ path, name: projectName(path) })),
   };
@@ -415,7 +418,7 @@ function colorInput(value: unknown): string {
 function mascotInput(value: unknown): string {
   if (
     typeof value === "string" &&
-    PROJECT_MASCOTS.some((mascot) => mascot.name === value)
+    MONO_MASCOTS.some((mascot) => mascot.name === value)
   ) {
     return value;
   }
@@ -435,7 +438,7 @@ async function handleMonoMaker(
     host.isHabitRun?.(source.id) ||
     host.monoOf?.(source.id)?.id !== makerId
   ) {
-    throw new Error(`${action} is only for the Mono Maker's own chat`);
+    throw new Error(`${action} is only for the Mono Builder's own chat`);
   }
   if (!host.habits) {
     throw new Error("Mono configuration is unavailable in this window");
@@ -506,6 +509,10 @@ async function monosMake(
     );
   }
 
+  const job =
+    input.job === undefined
+      ? undefined
+      : text(input.job, "job", MONO_JOB_MAX);
   const mascot =
     input.mascot === undefined ? undefined : mascotInput(input.mascot);
   const color = input.color === undefined ? undefined : colorInput(input.color);
@@ -559,6 +566,7 @@ async function monosMake(
       return {
         ...current,
         ...(name ? { name } : {}),
+        ...(job ? { job } : {}),
         ...(mascot ? { mascot } : {}),
         ...(color ? { color } : {}),
         ...(projects ? { projects } : {}),

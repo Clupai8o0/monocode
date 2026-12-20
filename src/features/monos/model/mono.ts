@@ -16,6 +16,7 @@ import {
   type Session,
 } from "../../sessions/model/session";
 import {
+  findMascot,
   PROJECT_MASCOTS,
   projectMascot,
 } from "../../projects/model/projectMascots";
@@ -38,6 +39,8 @@ export type Mono = {
   sessionId?: string;
   /** Replaces the mascot's own name. */
   name?: string;
+  /** What it does, in one short line shown under its name. */
+  job?: string;
   mascot: string;
   color: string;
   /** Project folders it works on, in the order they were added. */
@@ -183,12 +186,14 @@ function parseMono(value: unknown): Mono | undefined {
     typeof entry[key] === "string" ? (entry[key] as string) : undefined;
   const sessionId = text("sessionId");
   const name = text("name");
+  const job = text("job");
   const instructions = text("instructions");
   const legacyProject = text("legacyProject");
   return {
     id: entry.id,
     ...(sessionId ? { sessionId } : {}),
     ...(name ? { name } : {}),
+    ...(job ? { job } : {}),
     mascot: text("mascot") ?? PROJECT_MASCOTS[0].name,
     color: text("color") ?? TAB_GROUP_COLORS[1],
     projects: Array.isArray(entry.projects)
@@ -243,7 +248,9 @@ export function isMonoSession(sessionId: string): boolean {
 export function nextMonoLook(
   roster: readonly Pick<Mono, "mascot" | "color">[] = listMonos(),
 ): { mascot: string; color: string } {
-  const mascots = new Set(roster.map((mono) => mono.mascot));
+  const mascots = new Set(
+    roster.map((mono) => findMascot(mono.mascot)?.name ?? mono.mascot),
+  );
   const colors = new Set(roster.map((mono) => mono.color));
   const palette = MONO_COLORS;
   return {
@@ -308,6 +315,7 @@ export function updateMono(
   if (index < 0) return undefined;
   const next = change(roster[index]);
   if (!next.name?.trim()) delete next.name;
+  if (!next.job?.trim()) delete next.job;
   if (!next.instructions?.trim()) delete next.instructions;
   next.projects = uniqueProjects(next.projects);
   roster[index] = next;
@@ -342,6 +350,16 @@ export function saveMonoSessionId(monoId: string, sessionId: string): void {
 
 export function saveMonoName(monoId: string, name: string): void {
   updateMono(monoId, (mono) => ({ ...mono, name }));
+}
+
+/** The longest job line the rail has room for. */
+export const MONO_JOB_MAX = 60;
+
+export function saveMonoJob(monoId: string, job: string): void {
+  updateMono(monoId, (mono) => ({
+    ...mono,
+    job: job.replace(/\s+/g, " ").trim().slice(0, MONO_JOB_MAX),
+  }));
 }
 
 export function saveMonoMascot(monoId: string, mascot: string): void {
@@ -403,6 +421,8 @@ export type MonoProject = { path: string; name: string };
 export type MonoLook = {
   /** The user's name for it, or its default: "MonoInvader", "MonoGhost". */
   name: string;
+  /** What it does, in one line; absent until someone says. */
+  job?: string;
   mascot: string;
   color: string;
   projects: MonoProject[];
@@ -413,6 +433,7 @@ export function monoLook(mono: Mono): MonoLook {
   const labels = loadTabGroupLabels();
   return {
     name: mono.name?.trim() || defaultMonoName(mono.mascot),
+    ...(mono.job?.trim() ? { job: mono.job.trim() } : {}),
     mascot: mono.mascot,
     color: mono.color,
     projects: mono.projects.map((path) => ({

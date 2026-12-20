@@ -409,7 +409,7 @@ describe("monos.all and monos.make", () => {
 
     await expect(
       handleAgentApp(chatOf(kickoff), "a1", "monos.all", {}, host),
-    ).rejects.toThrow(/Mono Maker/);
+    ).rejects.toThrow(/Mono Builder/);
     await expect(
       handleAgentApp(
         chatOf(kickoff),
@@ -418,10 +418,10 @@ describe("monos.all and monos.make", () => {
         { name: "X" },
         host,
       ),
-    ).rejects.toThrow(/Mono Maker/);
+    ).rejects.toThrow(/Mono Builder/);
     await expect(
       handleAgentApp(newSession("claude", APP), "b1", "monos.all", {}, host),
-    ).rejects.toThrow(/Mono Maker/);
+    ).rejects.toThrow(/Mono Builder/);
     await expect(
       handleAgentApp(
         newSession("claude", APP),
@@ -430,13 +430,13 @@ describe("monos.all and monos.make", () => {
         { name: "X" },
         host,
       ),
-    ).rejects.toThrow(/Mono Maker/);
+    ).rejects.toThrow(/Mono Builder/);
 
     const habitChat = chatOf(maker);
     habitRunIds.add(habitChat.id);
     await expect(
       handleAgentApp(habitChat, "h1", "monos.all", {}, host),
-    ).rejects.toThrow(/Mono Maker/);
+    ).rejects.toThrow(/Mono Builder/);
   });
 
   it("lists Monos with choices, creates a Mono with soul and paused habit, and guards updates with expectedSoulHash", async () => {
@@ -455,7 +455,7 @@ describe("monos.all and monos.make", () => {
         colors: unknown[];
       };
     };
-    expect(all.monos.map((mono) => mono.name)).toEqual(["Maker"]);
+    expect(all.monos.map((mono) => mono.name)).toEqual(["Mono Builder"]);
     expect(all.choices.mascots).toContain(chosenMascot);
     expect(all.choices.projects.map((project) => project.path)).toEqual([
       APP,
@@ -662,7 +662,7 @@ describe("monos.all and monos.make", () => {
     await expect(
       handleAgentApp(chat, "f", "monos.make", { name: "Flaky" }, host),
     ).rejects.toThrow(/offline/);
-    expect(listMonos().map((mono) => mono.name)).toEqual(["Maker"]);
+    expect(listMonos().map((mono) => mono.name)).toEqual(["Mono Builder"]);
 
     const retry = (await handleAgentApp(
       chat,
@@ -691,7 +691,7 @@ describe("monos.all and monos.make", () => {
     await expect(make({ mascot: PROJECT_MASCOTS[0]!.name })).rejects.toThrow(
       /needs a name/,
     );
-    await expect(make({ name: "Maker" })).rejects.toThrow(
+    await expect(make({ name: "Mono Builder" })).rejects.toThrow(
       /already has that name/,
     );
     await expect(make({ name: "X", mascot: "dragon" })).rejects.toThrow(

@@ -18,8 +18,8 @@ export const STARTER_MONOS: readonly StarterMono[] = [
 
 /**
  * Whether this Mono is one of the app's starter Monos. They are helpers for
- * every project, so a project one of them makes (Kickoff's new project,
- * Dojo's folder) never hides it from the rest.
+ * every project, so a project one of them makes (New Project's folder,
+ * Coding Coach's) never hides it from the rest.
  */
 export function isStarterMono(id: string): boolean {
   return STARTER_MONOS.some((spec) => starterMonoId(spec) === id);

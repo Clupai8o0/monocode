@@ -160,13 +160,15 @@ export function MonoRailSection({
             state.status === "idle"
               ? undefined
               : (state.activity ?? MONO_STATUS_LABEL[state.status]);
+          // What it does while it waits, what it is doing once it works.
+          const line = look.job ? (status ?? look.job) : undefined;
           return (
             <div
               key={mono.id}
               ref={(el) => sortable.setItemRef(mono.id, el)}
               data-selected={selected || undefined}
               data-mono-status={state.status}
-              className={`reorder-item project-reorder-item group relative flex h-8 cursor-default touch-none items-stretch rounded-md px-2 ${
+              className={`reorder-item project-reorder-item group relative flex ${look.job ? "h-11" : "h-8"} cursor-default touch-none items-stretch rounded-md px-2 ${
                 selected ? "bg-selection-strong text-content" : "opacity-65"
               }`}
               onPointerDown={(event) => {
@@ -199,9 +201,12 @@ export function MonoRailSection({
             >
               <button
                 type="button"
-                title={[look.name, projects, status].filter(Boolean).join("\n")}
+                title={[look.name, look.job, projects, status]
+                  .filter(Boolean)
+                  .join("\n")}
                 aria-label={[
                   look.name,
+                  look.job,
                   status ?? "idle",
                   unseen ? unreadLabel(unseen) : undefined,
                   projects,
@@ -215,20 +220,31 @@ export function MonoRailSection({
                   name={look.mascot}
                   color={look.color}
                   status={state.status}
+                  className={look.job ? "size-5 shrink-0" : undefined}
                 />
-                {state.status === "working" ? (
-                  <Shimmer
-                    as="span"
-                    duration={1.4}
-                    className="min-w-0 flex-1 truncate text-sm font-medium leading-tight"
-                  >
-                    {look.name}
-                  </Shimmer>
-                ) : (
-                  <span className="min-w-0 flex-1 truncate text-sm font-medium leading-tight">
-                    {look.name}
-                  </span>
-                )}
+                <span className="flex min-w-0 flex-1 flex-col">
+                  {state.status === "working" ? (
+                    <Shimmer
+                      as="span"
+                      duration={1.4}
+                      className="truncate text-sm font-medium leading-tight"
+                    >
+                      {look.name}
+                    </Shimmer>
+                  ) : (
+                    <span className="truncate text-sm font-medium leading-tight">
+                      {look.name}
+                    </span>
+                  )}
+                  {line ? (
+                    <span
+                      data-mono-line
+                      className="truncate text-[11px] leading-4 text-content/75"
+                    >
+                      {line}
+                    </span>
+                  ) : null}
+                </span>
                 {unseen ? (
                   <span
                     aria-hidden

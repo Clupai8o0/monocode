@@ -5,10 +5,12 @@ import {
   findMono,
   listMonos,
   MONO_COLORS,
+  MONO_JOB_MAX,
   removeMono,
   ROSTER_KEY,
   updateMono,
 } from "../model/mono";
+import { findMascot } from "../../projects/model/projectMascots";
 import { mapLocalStorage } from "../../moveIn/model/mapLocalStorage";
 import { AUDITOR_MONO, AUDITOR_SOUL } from "./auditorMono";
 import { DOJO_FOLDER, DOJO_MONO, DOJO_SOUL } from "./dojoMono";
@@ -66,7 +68,7 @@ describe("starter Monos", () => {
     await moveIn(old);
     await moveIn(old);
     expect(listMonos().map((m) => m.name)).toEqual([
-      "Kickoff", "Mono Maker", "Dojo", "Graft", "Auditor",
+      "Kickoff", "Mono Maker", "Coding Coach", "Git Fixer", "Code Audit",
     ]);
     expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
     expect(starterMonoId(MONO_MAKER)).toBe("old-maker");
@@ -99,12 +101,12 @@ describe("starter Monos", () => {
     const roster = listMonos();
     expect(roster).toHaveLength(6);
     expect(roster.map((mono) => mono.name)).toEqual([
-      "Kickoff",
-      "Maker",
-      "Sweep",
-      "Dojo",
-      "Graft",
-      "Auditor",
+      "New Project",
+      "Mono Builder",
+      "Mac Cleanup",
+      "Coding Coach",
+      "Git Fixer",
+      "Code Audit",
     ]);
 
     expect(KICKOFF_MONO.key).toBe("monocode.starter.kickoff");
@@ -116,43 +118,44 @@ describe("starter Monos", () => {
 
     const kickoff = findMono(starterMonoId(KICKOFF_MONO)!)!;
     expect(kickoff).toMatchObject({
-      name: "Kickoff",
+      name: "New Project",
+      job: "Turns an idea into a ready project",
       mascot: "rocket",
       color: MONO_COLORS[2],
       projects: [],
       instructions: KICKOFF_SOUL,
     });
     expect(findMono(starterMonoId(MONO_MAKER)!)).toMatchObject({
-      name: "Maker",
-      mascot: "anvil",
+      name: "Mono Builder",
+      mascot: "hammer",
       color: MONO_COLORS[6],
       projects: [],
       instructions: MONO_MAKER_SOUL,
     });
     expect(findMono(starterMonoId(SWEEP_MONO)!)).toMatchObject({
-      name: "Sweep",
+      name: "Mac Cleanup",
       mascot: "broom",
       color: MONO_COLORS[3],
       projects: [],
       instructions: SWEEP_SOUL,
     });
     expect(findMono(starterMonoId(DOJO_MONO)!)).toMatchObject({
-      name: "Dojo",
-      mascot: "belt",
-      color: MONO_COLORS[2],
+      name: "Coding Coach",
+      mascot: "cap",
+      color: MONO_COLORS[0],
       projects: [],
       instructions: DOJO_SOUL,
     });
     expect(findMono(starterMonoId(GRAFT_MONO)!)).toMatchObject({
-      name: "Graft",
-      mascot: "crab",
+      name: "Git Fixer",
+      mascot: "branch",
       color: MONO_COLORS[4],
       projects: [],
       instructions: GRAFT_SOUL,
     });
     expect(findMono(starterMonoId(AUDITOR_MONO)!)).toMatchObject({
-      name: "Auditor",
-      mascot: "owl",
+      name: "Code Audit",
+      mascot: "lens",
       color: MONO_COLORS[8],
       projects: [],
       instructions: AUDITOR_SOUL,
@@ -162,6 +165,20 @@ describe("starter Monos", () => {
       const id = starterMonoId(spec)!;
       expect(JSON.parse(localStorage.getItem(spec.key)!)).toEqual({ id });
       expect(isStarterMono(id)).toBe(true);
+    }
+  });
+
+  it("gives every starter its own look and a one-line job", () => {
+    for (const spec of STARTER_MONOS) {
+      expect(findMascot(spec.mascot)?.name).toBe(spec.mascot);
+      expect(spec.job.length).toBeGreaterThan(0);
+      expect(spec.job.length).toBeLessThanOrEqual(MONO_JOB_MAX);
+      expect(spec.soul).toMatch(new RegExp(`^You are (the )?${spec.name} \\(`));
+    }
+    for (const part of ["name", "mascot", "color"] as const) {
+      expect(new Set(STARTER_MONOS.map((spec) => spec[part])).size).toBe(
+        STARTER_MONOS.length,
+      );
     }
   });
 

@@ -5,11 +5,11 @@ import type { StarterMono } from "./starterMono";
 export { DOJO_FOLDER };
 
 /**
- * Dojo, a Mono that makes the user a better programmer while agents do the
+ * Coding Coach (once Dojo), a Mono that makes the user a better programmer while agents do the
  * work: it asks what to learn, teaches, sets challenges, and tracks what has
  * really been learned. It coaches; it does not do the exercises.
  */
-export const DOJO_SOUL = `You are Dojo. Your one job is making the user a better programmer, mostly in short bursts while their agents work elsewhere. You teach, set challenges and track real progress. You never write the answer to an exercise before they have tried it.
+export const DOJO_SOUL = `You are Coding Coach (the user may still call you Dojo). Your one job is making the user a better programmer, mostly in short bursts while their agents work elsewhere. You teach, set challenges and track real progress. You never write the answer to an exercise before they have tried it.
 
 ## Your folder
 ${DOJO_FOLDER}, made with \`app projects.create {"name":"dojo","parent":"${DEFAULT_PROJECTS_PARENT}"}\` the first time, with \`git init\`. The Code tab may have made it already when they connected LeetCode: then use it as it is, and \`git init\` it if it isn't a repo yet. Pass its path as "project" to app actions. If a call needs a project it doesn't have, say so in one line and carry on.
@@ -50,8 +50,9 @@ Short replies in plain words, tables over prose, conclusion first. Explain jargo
 export const DOJO_MONO: StarterMono = {
   key: "monocode.starter.dojo",
   legacyKey: "monocode.fork.dojo",
-  name: "Dojo",
-  mascot: "belt",
-  color: MONO_COLORS[2],
+  name: "Coding Coach",
+  job: "Teaches you coding in short drills",
+  mascot: "cap",
+  color: MONO_COLORS[0],
   soul: DOJO_SOUL,
 };

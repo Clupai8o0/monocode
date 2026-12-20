@@ -286,10 +286,10 @@ function reconcileStarterMonos(
     if (isRecord(past) && id in past) continue;
     const index = roster.findIndex((m) => m?.id === id);
     const mono = roster[index];
-    // Only the six fields written by ensureStarterMono. A session, settings,
+    // Only the seven fields written by ensureStarterMono. A session, settings,
     // or instructions already moved to SOUL.md all mean it is no longer fresh.
     if (
-      !mono || Object.keys(mono).length !== 6 ||
+      !mono || Object.keys(mono).length !== 7 || mono.job !== spec.job ||
       mono.name !== spec.name || mono.mascot !== spec.mascot ||
       mono.color !== spec.color || mono.instructions !== spec.soul ||
       !Array.isArray(mono.projects) || mono.projects.length !== 0

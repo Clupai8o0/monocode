@@ -3774,6 +3774,7 @@ function CompactProjectRail({
                 <CompactRailMono
                   key={mono.id}
                   name={mono.name}
+                  job={mono.job}
                   mascot={mono.mascot}
                   color={mono.color}
                   status={mono.status}
@@ -3915,6 +3916,7 @@ function CompactProjectRail({
 
 function CompactRailMono({
   name,
+  job,
   mascot,
   color,
   status,
@@ -3923,6 +3925,8 @@ function CompactRailMono({
   onClick,
 }: {
   name: string;
+  /** What it does, in one line. */
+  job?: string;
   mascot: string;
   color: string;
   status: MonoStatus;
@@ -3931,16 +3935,16 @@ function CompactRailMono({
   unseen: number;
   onClick: () => void;
 }) {
-  const label = `${name}, ${MONO_STATUS_LABEL[status]}`;
+  const label = [name, job, MONO_STATUS_LABEL[status]]
+    .filter(Boolean)
+    .join(", ");
+  // An idle Mono says what it does; a busy one, how it is going.
+  const tip = status === "idle" && job ? job : MONO_STATUS_LABEL[status];
   return (
     <button
       type="button"
       data-rail-tip={name}
-      data-rail-tip-detail={
-        unseen
-          ? `${MONO_STATUS_LABEL[status]} · ${unreadLabel(unseen)}`
-          : MONO_STATUS_LABEL[status]
-      }
+      data-rail-tip-detail={unseen ? `${tip} · ${unreadLabel(unseen)}` : tip}
       aria-label={unseen ? `${label}, ${unreadLabel(unseen)}` : label}
       aria-current={active ? "true" : undefined}
       data-compact-rail-mono

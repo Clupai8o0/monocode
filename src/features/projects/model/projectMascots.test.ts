@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   MASCOT_GRID,
+  MONO_MASCOTS,
   PROJECT_MASCOTS,
+  findMascot,
   mascotPath,
   projectMascot,
 } from "./projectMascots";
@@ -9,7 +11,9 @@ import {
 describe("projectMascots", () => {
   it("keeps every sprite on the shared grid", () => {
     expect(PROJECT_MASCOTS).toHaveLength(10);
-    for (const mascot of PROJECT_MASCOTS) {
+    expect(MONO_MASCOTS).toHaveLength(18);
+    expect(MONO_MASCOTS.slice(0, 10)).toEqual(PROJECT_MASCOTS);
+    for (const mascot of MONO_MASCOTS) {
       for (const frame of [mascot.rest, mascot.talk]) {
         expect(frame).toHaveLength(MASCOT_GRID);
         for (const row of frame) {
@@ -39,6 +43,21 @@ describe("projectMascots", () => {
       projectMascot("alpha").name,
     );
     expect(projectMascot("alpha", null).name).toBe(projectMascot("alpha").name);
+  });
+
+  it("draws the job signs and the names saved before they had a sprite", () => {
+    for (const [saved, drawn] of [
+      ["anvil", "hammer"],
+      ["belt", "cap"],
+      ["beret", "palette"],
+      ["owl", "lens"],
+      ["broom", "broom"],
+      ["gear", "gear"],
+    ]) {
+      expect(findMascot(saved)?.name).toBe(drawn);
+      expect(projectMascot("alpha", saved).name).toBe(drawn);
+    }
+    expect(findMascot("constructor")).toBeUndefined();
   });
 
   it("spreads projects across the roster", () => {
