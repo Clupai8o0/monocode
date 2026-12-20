@@ -1,0 +1,34 @@
+{
+  "name": "mono-suggestions",
+  "timeoutMs": 120000,
+  "project": { "git": true, "conflict": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "[aria-label^=\"Git Fixer\"]", "timeout": 10000 },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "[data-mono-suggestion=\"conflict\"]", "timeout": 15000 },
+    { "do": "expect", "in": "[data-mono-suggestion]", "text": "Merge conflict in 1 file." },
+    { "do": "snapshot", "name": "01-conflict-chip" },
+    { "do": "press", "selector": "[data-project-path=\"{{project}}\"]", "key": "Shift+F10" },
+    { "do": "wait", "ms": 600 },
+    { "do": "click", "text": "Project home" },
+    { "do": "waitFor", "selector": "[data-project-home] [data-mono-suggestion=\"conflict\"]", "timeout": 10000 },
+    { "do": "snapshot", "name": "02-project-home" },
+    { "do": "measure", "name": "ask-opens-mono",
+      "action": { "do": "click", "in": "[data-project-home]", "text": "Ask Git Fixer" },
+      "selector": "textarea[placeholder=\"Message Git Fixer\"]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Git Fixer\"]", "value": "Fix this conflict in", "timeout": 5000 },
+    { "do": "snapshot", "name": "03-git-fixer-draft" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 1500 },
+    { "do": "expectNot", "selector": "[data-mono-suggestion=\"conflict\"]" },
+    { "do": "quit" }
+  ]
+}

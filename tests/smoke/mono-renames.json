@@ -1,0 +1,34 @@
+{
+  "name": "mono-renames",
+  "timeoutMs": 120000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}",
+      "monocode.starter.kickoff": "{\"id\":\"11111111-1111-4111-8111-111111111111\"}",
+      "monocode:mono-roster": "[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"name\":\"Kickoff\",\"mascot\":\"rocket\",\"color\":\"#f97316\",\"projects\":[]},{\"id\":\"22222222-2222-4222-8222-222222222222\",\"name\":\"Stylist\",\"mascot\":\"beret\",\"color\":\"#ec4899\",\"projects\":[\"{{project}}\"]},{\"id\":\"33333333-3333-4333-8333-333333333333\",\"name\":\"Meter\",\"mascot\":\"invader\",\"color\":\"#22c55e\",\"projects\":[]},{\"id\":\"44444444-4444-4444-8444-444444444444\",\"name\":\"My Helper\",\"mascot\":\"owl\",\"color\":\"#3b82f6\",\"projects\":[]}]"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "[aria-label^=\"Logo Maker\"]", "timeout": 15000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"AI Usage\"]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"New Project\"]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"Workflow Coach\"]", "timeout": 10000 },
+    { "do": "waitFor", "selector": "[aria-label^=\"My Helper\"]", "timeout": 10000 },
+    { "do": "expectNot", "selector": "[aria-label^=\"Kickoff\"]" },
+    { "do": "expectNot", "selector": "[aria-label^=\"Stylist\"]" },
+    { "do": "snapshot", "name": "01-renamed" },
+    { "do": "click", "selector": "[aria-label^=\"Workflow Coach\"]" },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Workflow Coach\"]", "timeout": 10000 },
+    { "do": "snapshot", "name": "02-coach" },
+    { "do": "click", "selector": "[aria-label=\"Automations\"]" },
+    { "do": "waitFor", "text": "Weekly workflow review", "timeout": 15000 },
+    { "do": "expect", "text": "Disk check" },
+    { "do": "expect", "text": "Worktree check" },
+    { "do": "snapshot", "name": "03-automations" },
+    { "do": "quit" }
+  ]
+}

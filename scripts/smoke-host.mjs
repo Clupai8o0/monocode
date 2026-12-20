@@ -484,6 +484,18 @@ export function setupProject(spec) {
     gitOrThrow(dir, ["init", "-b", "main"]);
     gitOrThrow(dir, ["add", "-A"]);
     gitOrThrow(dir, [...identity, "commit", "-m", "init"]);
+    if (spec.conflict) {
+      // Leaves a merge stopped on one conflicted file.
+      const write = (text) => writeFileSync(join(dir, Object.keys(files)[0]), text);
+      const commit = (text) => gitOrThrow(dir, [...identity, "commit", "-am", text]);
+      gitOrThrow(dir, ["checkout", "-b", "other"]);
+      write("theirs\n");
+      commit("theirs");
+      gitOrThrow(dir, ["checkout", "main"]);
+      write("ours\n");
+      commit("ours");
+      spawnSync("git", [...identity, "merge", "other"], { cwd: dir });
+    }
   }
   return dir;
 }
