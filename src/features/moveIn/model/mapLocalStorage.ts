@@ -7,6 +7,7 @@ import {
   ROSTER_KEY,
 } from "../../monos/model/mono";
 import { STARTER_MONOS } from "../../monos/starters/allStarterMonos";
+import { isOldStarterSeed, READABLE_MONOS_KEY } from "../../monos/starters/readableMonos";
 import { isRebuildStorageKey } from "./rebuildKeys";
 
 export type MoveInSkip = { item: string; reason: string };
@@ -94,7 +95,7 @@ function skipReasonNotImported(key: string): string | null {
   if (key === "monocode.remote-tabs.v2") return "runtime state";
   if (key === "monocode.remote-pending-worktrees.v1") return "runtime state";
   if (key.startsWith("monocode.smoke")) return "test-only";
-  if (key === "monocode.moveIn.v1") return "ours";
+  if (key === "monocode.moveIn.v1" || key === READABLE_MONOS_KEY) return "ours";
   return null;
 }
 
@@ -286,14 +287,12 @@ function reconcileStarterMonos(
     if (isRecord(past) && id in past) continue;
     const index = roster.findIndex((m) => m?.id === id);
     const mono = roster[index];
-    // Only the seven fields written by ensureStarterMono. A session, settings,
-    // or instructions already moved to SOUL.md all mean it is no longer fresh.
-    if (
-      !mono || Object.keys(mono).length !== 7 || mono.job !== spec.job ||
-      mono.name !== spec.name || mono.mascot !== spec.mascot ||
-      mono.color !== spec.color || mono.instructions !== spec.soul ||
-      !Array.isArray(mono.projects) || mono.projects.length !== 0
-    ) continue;
+    if (!mono || !Array.isArray(mono.projects) || mono.projects.length !== 0) continue;
+    // Only the fields written by ensureStarterMono, before or after the rename.
+    const fresh = Object.keys(mono).length === 7 && mono.job === spec.job &&
+      mono.name === spec.name && mono.mascot === spec.mascot &&
+      mono.color === spec.color && mono.instructions === spec.soul;
+    if (!fresh && !isOldStarterSeed(mono, spec)) continue;
     roster.splice(index, 1);
     writes[spec.key] = JSON.stringify({ id: marker.id });
   }

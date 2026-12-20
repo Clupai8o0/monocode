@@ -11,11 +11,13 @@ import {
   type MoveInSummary,
 } from "../model/moveIn";
 
-const QUIT_FIRST =
-  "Quit the old MonoCode before you bring it over. A copy taken while it is open can miss its last changes.";
-
-const RUNNING_NOTE =
-  "The old MonoCode is still open. Quit it first for a consistent copy: it may still be saving settings.";
+function QuitFirst() {
+  return (
+    <p data-move-in-quit-first role="status" className="text-[12px] text-amber-400">
+      Quit the old MonoCode to start. This updates by itself.
+    </p>
+  );
+}
 
 type Phase =
   | { kind: "idle" }
@@ -32,6 +34,9 @@ export function MoveInSummaryView({ summary }: { summary: MoveInSummary }) {
   const verb = summary.dryRun ? "Would bring over" : "Brought over";
   return (
     <div data-move-in-summary className="flex flex-col gap-4 text-[12px]">
+      {!summary.dryRun ? (
+        <p>Everything is here. Use this app from now on; the old one keeps its own copy.</p>
+      ) : null}
       <table className="w-full text-left">
         <thead className="text-content/45">
           <tr>
@@ -90,33 +95,40 @@ function NoteList({
   );
 }
 
-function useMoveInStatus(): MoveInStatus | null {
+function useMoveIn(active = true) {
   const [status, setStatus] = useState<MoveInStatus | null>(null);
+  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  const running = status?.oldAppRunning;
   useEffect(() => {
+    if (!active || running === false) return;
     let live = true;
-    moveInStatus()
-      .then((next) => {
-        if (live) setStatus(next);
-      })
-      .catch(() => {
-        if (live) setStatus(null);
-      });
+    let timer: number | undefined;
+    async function check() {
+      try {
+        const next = await moveInStatus();
+        if (!live) return;
+        setStatus(next);
+        if (!next.oldAppRunning || !running) return;
+      } catch {
+        // A missed poll is not evidence that the old app quit.
+        if (!live || !running) return;
+      }
+      timer = window.setTimeout(check, 2000);
+    }
+    if (running) timer = window.setTimeout(check, 2000);
+    else void check();
     return () => {
       live = false;
+      window.clearTimeout(timer);
     };
-  }, []);
-  return status;
-}
-
-/** Settings, General: preview then import, as often as wanted. */
-export function MoveInPanel({ onReload }: { onReload: () => void }) {
-  const status = useMoveInStatus();
-  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
+  }, [active, running]);
 
   const preview = async () => {
     setPhase({ kind: "busy", label: "Looking…" });
     try {
-      setPhase({ kind: "preview", summary: await previewMoveIn() });
+      const summary = await previewMoveIn();
+      setPhase({ kind: "preview", summary });
+      if (status && summary.oldAppRunning) setStatus({ ...status, oldAppRunning: true });
     } catch (error) {
       setPhase({ kind: "error", message: errorText(error) });
     }
@@ -126,10 +138,23 @@ export function MoveInPanel({ onReload }: { onReload: () => void }) {
     try {
       setPhase({ kind: "done", summary: await runMoveIn() });
     } catch (error) {
-      setPhase({ kind: "error", message: errorText(error) });
+      // The old app may have opened again since we stopped polling.
+      const message = errorText(error);
+      if (status && message === "Quit the old MonoCode first, then try again.") {
+        setStatus({ ...status, oldAppRunning: true });
+        setPhase({ kind: "idle" });
+      } else {
+        setPhase({ kind: "error", message });
+      }
     }
   };
+  const canImport = phase.kind !== "busy" && status?.oldAppRunning === false;
+  return { status, phase, canImport, preview, run };
+}
 
+/** Settings, General: preview then import, as often as wanted. */
+export function MoveInPanel({ onReload }: { onReload: () => void }) {
+  const { status, phase, canImport, preview, run } = useMoveIn();
   if (status && !status.sourceFound) {
     return (
       <p className="px-4 py-3.5 text-[12px] text-content/45">
@@ -152,19 +177,12 @@ export function MoveInPanel({ onReload }: { onReload: () => void }) {
           >
             Preview
           </SecondaryButton>
-          <SecondaryButton onClick={run} disabled={phase.kind === "busy"}>
+          <SecondaryButton onClick={run} disabled={!canImport}>
             Import
           </SecondaryButton>
         </div>
       </div>
-      {phase.kind !== "done" ? (
-        <p data-move-in-quit-first className="text-[12px] text-content/70">
-          {QUIT_FIRST}
-        </p>
-      ) : null}
-      {status?.oldAppRunning ? (
-        <p className="text-[12px] text-amber-400">{RUNNING_NOTE}</p>
-      ) : null}
+      {status?.oldAppRunning ? <QuitFirst /> : null}
       {phase.kind === "busy" ? (
         <p className="text-[12px] text-content/55">{phase.label}</p>
       ) : null}
@@ -185,11 +203,10 @@ export function MoveInPanel({ onReload }: { onReload: () => void }) {
   );
 }
 
-/** First start: offers the import once when the new build is empty. */
+/** Offer the import once when data from the old app is found. */
 export function MoveInOffer({ onReload }: { onReload: () => void }) {
-  const status = useMoveInStatus();
-  const [phase, setPhase] = useState<Phase>({ kind: "idle" });
   const [open, setOpen] = useState<boolean | null>(null);
+  const { status, phase, canImport, run } = useMoveIn(open !== false);
 
   // Decided once, when the status arrives: importing sets the flag, and the
   // dialog must stay up to show the summary.
@@ -203,15 +220,6 @@ export function MoveInOffer({ onReload }: { onReload: () => void }) {
     dismissMoveIn();
     setOpen(false);
   };
-  const run = async () => {
-    setPhase({ kind: "busy", label: "Bringing it over…" });
-    try {
-      setPhase({ kind: "done", summary: await runMoveIn() });
-    } catch (error) {
-      setPhase({ kind: "error", message: errorText(error) });
-    }
-  };
-
   return (
     <Modal
       onClose={
@@ -231,14 +239,7 @@ export function MoveInOffer({ onReload }: { onReload: () => void }) {
       fitViewport
     >
       <div data-move-in-offer className="flex flex-col gap-4 p-5 pt-2">
-        {phase.kind !== "done" ? (
-          <p data-move-in-quit-first className="text-[12px] text-content/70">
-            {QUIT_FIRST}
-          </p>
-        ) : null}
-        {status?.oldAppRunning && phase.kind !== "done" ? (
-          <p className="text-[12px] text-amber-400">{RUNNING_NOTE}</p>
-        ) : null}
+        {status?.oldAppRunning ? <QuitFirst /> : null}
         {phase.kind === "busy" ? (
           <p className="text-[12px] text-content/55">{phase.label}</p>
         ) : null}
@@ -256,7 +257,7 @@ export function MoveInOffer({ onReload }: { onReload: () => void }) {
               <SecondaryButton onClick={notNow} disabled={phase.kind === "busy"}>
                 Not now
               </SecondaryButton>
-              <SecondaryButton onClick={run} disabled={phase.kind === "busy"}>
+              <SecondaryButton onClick={run} disabled={!canImport}>
                 Bring it over
               </SecondaryButton>
             </>

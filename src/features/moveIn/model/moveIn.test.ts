@@ -6,6 +6,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: (...args: unknown[]) => invoke(
 
 import {
   MOVE_IN_KEY,
+  dismissMoveIn,
   previewMoveIn,
   runMoveIn,
   shouldOfferMoveIn,
@@ -48,14 +49,11 @@ describe("move in", () => {
     });
   });
 
-  it("offers only on an empty new build with old data, once", () => {
+  it("offers old data once, even after trying the new app", () => {
     expect(shouldOfferMoveIn(status, localStorage)).toBe(true);
     expect(shouldOfferMoveIn({ ...status, sourceFound: false }, localStorage)).toBe(false);
-    expect(shouldOfferMoveIn({ ...status, targetHasData: true }, localStorage)).toBe(false);
-    localStorage.setItem("monocode.recentProjects", "[]");
-    expect(shouldOfferMoveIn(status, localStorage)).toBe(true);
-    localStorage.clear();
-    localStorage.setItem(MOVE_IN_KEY, "{}");
+    expect(shouldOfferMoveIn({ ...status, targetHasData: true }, localStorage)).toBe(true);
+    dismissMoveIn(localStorage);
     expect(shouldOfferMoveIn(status, localStorage)).toBe(false);
   });
 
@@ -72,6 +70,7 @@ describe("move in", () => {
     expect(JSON.parse(localStorage.getItem("monocode.projectRailOrder")!)).toEqual(["/p/a"]);
     expect(localStorage.getItem("monocode.fork.games.best")).toBeNull();
     expect(localStorage.getItem(MOVE_IN_KEY)).toContain("imported");
+    expect(shouldOfferMoveIn(status, localStorage)).toBe(false);
     const call = invoke.mock.calls.find(([command]) => command === "move_in_import");
     expect(call?.[1]).toEqual({ parkedLocalStorage: { "monocode.fork.games.best": "{}" } });
     expect(summary.parked.some((note) => note.item.startsWith("Games"))).toBe(true);

@@ -6,7 +6,7 @@ import {
   type MoveInSkip,
 } from "./mapLocalStorage";
 
-/** Set once Sam imports or says "Not now", so first start offers only once. */
+/** Set after import or "Not now". */
 export const MOVE_IN_KEY = "monocode.moveIn.v1";
 
 export type MoveInStatus = {
@@ -58,19 +58,12 @@ const LABELS: Record<string, string> = {
 
 const ORDER = Object.keys(LABELS);
 
-/**
- * Offer only on a fresh new build (no sessions yet) with old data next to it,
- * once. Projects alone don't count: the build may open its launch folder.
- */
+/** Offer once even if this app already has sessions. Import merges them by id. */
 export function shouldOfferMoveIn(
   status: MoveInStatus,
   storage: Pick<Storage, "getItem">,
 ): boolean {
-  return (
-    status.sourceFound &&
-    !status.targetHasData &&
-    storage.getItem(MOVE_IN_KEY) == null
-  );
+  return status.sourceFound && storage.getItem(MOVE_IN_KEY) == null;
 }
 
 export function readCurrentStorage(storage: Storage): Record<string, string> {

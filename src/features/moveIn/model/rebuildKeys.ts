@@ -118,6 +118,7 @@ export const REBUILD_KEYS = [
   "monocode.quickComposerProject",
   "monocode.quickComposerShortcut",
   "monocode.railMonosPinned",
+  "monocode.readableMonos.v1",
   "monocode.readyList.v1",
   "monocode.recentEmoji",
   "monocode.recentModels",

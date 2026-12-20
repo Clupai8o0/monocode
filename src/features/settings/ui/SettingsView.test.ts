@@ -149,6 +149,7 @@ describe("settings pages", () => {
 
   it("routes the post-import reload through the app's unsaved-file guard", async () => {
     vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "move_in_status") return { sourceFound: true, oldAppRunning: false };
       if (command === "move_in_read_local_storage") return [];
       if (command === "move_in_import") return { counts: {}, skipped: [], parked: [] };
       return undefined;

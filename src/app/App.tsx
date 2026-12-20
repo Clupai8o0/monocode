@@ -214,6 +214,7 @@ import {
   pastChats,
   rememberPastChat,
 } from "../features/monos/model/monoPastChats";
+import { applyReadableMonos } from "../features/monos/starters/readableMonos";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
@@ -1498,7 +1499,7 @@ function Workspace({
     useState<MonoChangesRequest>({});
   useEffect(() => {
     // The starter Monos (New Project, Mono Builder, ...) are made once, ever.
-    void seedStarterMonos();
+    void seedStarterMonos().then(applyReadableMonos);
   }, []);
   useEffect(() => {
     // The engine registers "This Mac · background" a few seconds after launch;

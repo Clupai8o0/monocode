@@ -17,11 +17,6 @@
       "timeout": 20000
     },
     {
-      "do": "expect",
-      "in": "[data-move-in-quit-first]",
-      "text": "Quit the old MonoCode"
-    },
-    {
       "do": "snapshot",
       "name": "01-offer"
     },
@@ -34,6 +29,11 @@
       },
       "selector": "[data-move-in-summary]",
       "timeout": 30000
+    },
+    {
+      "do": "expect",
+      "in": "[data-move-in-summary]",
+      "text": "Everything is here. Use this app from now on; the old one keeps its own copy."
     },
     {
       "do": "expect",

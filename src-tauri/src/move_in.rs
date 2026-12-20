@@ -76,6 +76,7 @@ pub struct MoveInStatus {
 pub struct Source {
     pub app_support: PathBuf,
     pub webkit: PathBuf,
+    live_library: bool,
 }
 
 impl Source {
@@ -85,15 +86,18 @@ impl Source {
                 .join("Application Support")
                 .join(APP_SUPPORT_BUNDLE),
             webkit: library_root.join("WebKit").join(APP_SUPPORT_BUNDLE),
+            live_library: false,
         }
     }
 
     pub fn detect() -> Option<Source> {
-        let library_root = std::env::var("MONOCODE_MOVE_IN_FROM")
-            .ok()
-            .map(PathBuf::from)
-            .or_else(|| crate::dirs_home().map(|home| PathBuf::from(home).join("Library")))?;
-        let src = Source::from_library(&library_root);
+        let from = std::env::var_os("MONOCODE_MOVE_IN_FROM");
+        let library_root = match &from {
+            Some(path) => PathBuf::from(path),
+            None => PathBuf::from(crate::dirs_home()?).join("Library"),
+        };
+        let mut src = Source::from_library(&library_root);
+        src.live_library = from.is_none();
         if src.app_support.is_dir() {
             Some(src)
         } else {
@@ -109,13 +113,13 @@ pub fn status(src: Option<&Source>, target: &Path) -> MoveInStatus {
         .unwrap_or_default();
     MoveInStatus {
         source_found,
-        old_app_running: old_app_running(),
+        old_app_running: src.is_some_and(|s| s.live_library && old_app_running()),
         target_has_data: target_has_session_data(target),
         source,
     }
 }
 
-pub fn old_app_running() -> bool {
+fn old_app_running() -> bool {
     #[cfg(not(target_os = "macos"))]
     {
         return false;
@@ -245,8 +249,22 @@ pub fn run(
     parked_local_storage: Option<&Value>,
     dry_run: bool,
 ) -> Result<MoveInReport, String> {
+    run_with_process_check(src, target, parked_local_storage, dry_run, old_app_running)
+}
+
+fn run_with_process_check(
+    src: &Source,
+    target: &Path,
+    parked_local_storage: Option<&Value>,
+    dry_run: bool,
+    running: impl FnOnce() -> bool,
+) -> Result<MoveInReport, String> {
+    let old_app_running = src.live_library && running();
+    if old_app_running && !dry_run {
+        return Err("Quit the old MonoCode first, then try again.".into());
+    }
     let mut report = MoveInReport {
-        old_app_running: old_app_running(),
+        old_app_running,
         dry_run,
         ..MoveInReport::default()
     };
@@ -3044,6 +3062,31 @@ mod tests {
             out.extend_from_slice(&unit.to_le_bytes());
         }
         out
+    }
+
+    #[test]
+    fn live_import_requires_quit_but_preview_does_not() {
+        let (_library, mut src) = source_tree();
+        src.live_library = true;
+        let target = temp("running").join("data");
+        let preview = run_with_process_check(&src, &target, None, true, || true).unwrap();
+        assert!(preview.old_app_running);
+        let error = run_with_process_check(&src, &target, None, false, || true).unwrap_err();
+        assert_eq!(error, "Quit the old MonoCode first, then try again.");
+        assert!(!target.exists());
+        let imported = run_with_process_check(&src, &target, None, false, || false).unwrap();
+        assert!(!imported.old_app_running);
+        assert!(target.is_dir());
+    }
+
+    #[test]
+    fn library_copy_ignores_the_running_app() {
+        let (_library, src) = source_tree();
+        let target = temp("copied-library").join("data");
+        assert!(!status(Some(&src), &target).old_app_running);
+        let report = run_with_process_check(&src, &target, None, false, || true).unwrap();
+        assert!(!report.old_app_running);
+        assert!(target.is_dir());
     }
 
     #[test]
