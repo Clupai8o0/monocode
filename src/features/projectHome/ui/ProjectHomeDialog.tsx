@@ -8,6 +8,12 @@ import { usePlan } from "../model/usePlan";
 import type { PhaseStatus, PlanPhase } from "../model/types";
 import { planPathLabel } from "./planPathLabel";
 import { ReadyList } from "./ReadyList";
+import { MonoSuggestionChip } from "../../monos/suggest/MonoSuggestionChip";
+import {
+  useMonoSuggestion,
+  type OpenSuggestedMono,
+} from "../../monos/suggest/useMonoSuggestion";
+import type { Session } from "../../sessions/model/session";
 
 const STATUS_CHIP: Record<PhaseStatus, string> = {
   done: "bg-emerald-500/15 text-emerald-400",
@@ -23,6 +29,8 @@ type Props = {
   onClose: () => void;
   onOpenSession: (sessionId: string) => void;
   onOpenModels?: () => void;
+  onOpenMono?: OpenSuggestedMono;
+  liveSessions?: readonly Session[];
   /** Opens a new chat in this project with the prompt in its composer. */
   onNewChat?: (prompt: string) => void;
 };
@@ -33,8 +41,19 @@ export function ProjectHomeDialog({
   onClose,
   onOpenSession,
   onOpenModels,
+  onOpenMono,
+  liveSessions,
   onNewChat,
 }: Props) {
+  const { chip } = useMonoSuggestion({
+    place: "home",
+    project,
+    liveSessions,
+    onOpenMono: onOpenMono && ((id, prompt) => {
+      onClose();
+      onOpenMono(id, prompt);
+    }),
+  });
   const planState = usePlan(project);
   const readyItems = useReadyItems(project);
   const readyCount = readyItems.filter((item) => !item.startedAt).length;
@@ -59,6 +78,7 @@ export function ProjectHomeDialog({
             Ready to start ({readyCount})
           </h3>
           <div className="mt-3 flex flex-col gap-2.5">
+            {chip ? <MonoSuggestionChip {...chip} /> : null}
             {readyCount === 0 ? (
               <>
                 <p className="leading-relaxed text-content/55">

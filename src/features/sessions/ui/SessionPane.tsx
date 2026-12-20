@@ -73,6 +73,11 @@ import {
 } from "../../monos/model/mono";
 import { MonoHeader } from "../../monos/ui/MonoHeader";
 import { MonoComposer } from "../../monos/ui/MonoComposer";
+import { MonoSuggestionChip } from "../../monos/suggest/MonoSuggestionChip";
+import {
+  useMonoSuggestion,
+  type OpenSuggestedMono,
+} from "../../monos/suggest/useMonoSuggestion";
 import type { LaunchedSessionView } from "../../monos/model/monoSpawnedSessions";
 import { ModelControlPills, ModelPicker } from "./ModelPicker";
 import { ContextMeter } from "./ContextMeter";
@@ -159,6 +164,7 @@ export type SessionPaneProps = {
     blocks: Block[],
   ) => void;
   monoActivityTurnId?: string;
+  onOpenMono?: OpenSuggestedMono;
   /** Open a session a Mono's turn launched, in the Mono's sidebar. */
   onOpenMonoSession?: (
     sessionId: string,
@@ -417,6 +423,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onShowMonoActivity,
   monoActivityTurnId,
   onOpenMonoSession,
+  onOpenMono,
   monoLaunchedSessions,
   openMonoSessionId,
   monoComposerUsage = true,
@@ -742,6 +749,16 @@ const LocalSessionPane = memo(function LocalSessionPane({
     (!draftBlock && (!isEmpty || inSplit || !!session.inboxAsk || !!agent));
   const composerDockMotion = useComposerDockMotion(dockComposer);
   const draftRef = useRef<string | undefined>(getComposerDraft(session.id));
+  const suggestion = useMonoSuggestion({
+    place: "chat",
+    session,
+    visible: visible && !draftBlock && !btw.open,
+    remote,
+    onOpenMono,
+  });
+  const suggestionChip = suggestion.chip ? (
+    <MonoSuggestionChip {...suggestion.chip} />
+  ) : null;
   // Slot 2: jobs belong to the session. A host session's jobs show without
   // Stop, since this computer's runtime cannot reach them.
   const jobsStrip = (
@@ -793,6 +810,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
           : session.composerSeed)
       }
       onDraftChange={(text) => {
+        if (draftRef.current !== text) suggestion.onDraftChange();
         draftRef.current = text;
         setComposerDraft(session.id, text);
       }}
@@ -1080,6 +1098,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                         ref={composerDockMotion.centeredRef}
                         data-session-composer
                       >
+                        {suggestionChip}
                         {composer}
                       </div>
                     )
@@ -1448,6 +1467,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                       onOpenProjectHome={() => openProjectHome(session.cwd)}
                     />
                   ) : null}
+                  {suggestionChip}
                   {composer}
                 </>
               )}

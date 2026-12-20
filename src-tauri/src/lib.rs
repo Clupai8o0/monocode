@@ -58,6 +58,7 @@ mod pasteboard;
 mod pi_usage;
 mod power;
 mod project_logo;
+mod project_signs;
 mod provider_session_transfer;
 mod pty;
 #[cfg(target_os = "macos")]
@@ -530,6 +531,7 @@ pub fn run() {
             fs::git_checkout,
             fs::git_create_branch,
             fs::git_stash,
+            project_signs::project_signs,
             worktrees::git_worktrees,
             worktrees::git_worktree_create,
             worktrees::git_orchestration_worktree_create,

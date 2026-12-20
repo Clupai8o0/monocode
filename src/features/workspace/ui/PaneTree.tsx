@@ -138,6 +138,7 @@ type Shared = {
   onDismissRewind?: SessionPaneProps["onDismissRewind"];
   onMergeBack?: SessionPaneProps["onMergeBack"];
   onAskAgentToFixMerge?: SessionPaneProps["onAskAgentToFixMerge"];
+  onOpenMono?: SessionPaneProps["onOpenMono"];
   freshHandoff?: SessionPaneProps["freshHandoff"];
   onUsageLimitResume: (sessionId: string) => void;
   onUsageLimitResumeAtReset: (sessionId: string, enabled: boolean) => void;
@@ -271,6 +272,7 @@ function PaneTreeComponent({
   onDismissRewind,
   onMergeBack,
   onAskAgentToFixMerge,
+  onOpenMono,
   freshHandoff,
   onUsageLimitResume,
   onUsageLimitResumeAtReset,
@@ -854,6 +856,7 @@ function PaneTreeComponent({
                   onDismissRewind={onDismissRewind}
                   onMergeBack={onMergeBack}
                   onAskAgentToFixMerge={onAskAgentToFixMerge}
+                  onOpenMono={onOpenMono}
                   freshHandoff={freshHandoff}
                   onUsageLimitResume={onUsageLimitResume}
                   onUsageLimitResumeAtReset={onUsageLimitResumeAtReset}

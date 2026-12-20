@@ -215,6 +215,7 @@ import {
   rememberPastChat,
 } from "../features/monos/model/monoPastChats";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
+import { draftMonoSuggestion } from "../features/monos/suggest/useMonoSuggestion";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
 import { MonoActivityView } from "../features/monos/ui/MonoActivityView";
@@ -5675,7 +5676,7 @@ function Workspace({
 
   /** A Mono's conversation is a view over the existing workspace tabs. */
   const onOpenMono = useCallback(
-    async (monoId: string) => {
+    async (monoId: string, prompt?: string) => {
       setMonoActivity(null);
       workspaceNavigation.cancel();
       const request = ++monoViewRequest.current;
@@ -5690,6 +5691,7 @@ function Workspace({
         },
       });
       if (!session || request !== monoViewRequest.current) return;
+      if (prompt) draftMonoSuggestion(session.id, prompt);
       // What the last Mono had open over its overview is its own; another
       // Mono opens on its list.
       if (monoViewIdRef.current !== session.id) {
@@ -17479,6 +17481,7 @@ function Workspace({
                                     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col">
                                       <PaneTree
                                         {...sessionPaneProps}
+                                        onOpenMono={onOpenMono}
                                         visible={
                                           tab.id === activeTabId &&
                                           !inboxViewOpen &&
@@ -17985,6 +17988,8 @@ function Workspace({
             />
           ) : null}
           <ProjectHomeHost
+            onOpenMono={onOpenMono}
+            liveSessions={sessions}
             onOpenSession={onOpenApprovalSession}
             onNewChat={onNewChatWithPrompt}
           />
