@@ -90,6 +90,7 @@ export const REBUILD_KEYS = [
   "monocode.modelControls",
   "monocode.modelPickerTab",
   "monocode.monoMenuBarIcon",
+  "monocode.monoSuggestions.v1",
   "monocode.monosEnabled",
   "monocode.needsYou.againMs",
   "monocode.needsYou.seenFailures",

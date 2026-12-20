@@ -8,6 +8,8 @@ import { CONTINUE_PROMPT } from "../features/sessions/model/inFlight";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { newTab } from "../features/workspace/model/layout";
 import { LEARN_CHAT_EVENT } from "../features/learning/model/tutor";
+import { createMono, removeMono, saveMonoSessionId } from "../features/monos/model/mono";
+import { clearComposerDraft, getComposerDraft, setComposerDraft } from "../features/sessions/model/draftCache";
 
 type SidebarProps = ComponentProps<typeof import("./shell/Sidebar").Sidebar>;
 type PaneProps = ComponentProps<typeof import("../features/workspace/ui/PaneTree").PaneTree>;
@@ -31,7 +33,8 @@ async function withWorkspace(sessions: Session[], check: () => Promise<void>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");
   mockIPC(() => new Promise(() => {}), { shouldMockEvents: true });
-  const root = createRoot(document.createElement("div"));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
   try {
     const { default: App } = await import("./App");
     const tabs = sessions.map((session) => newTab(session.id));
@@ -41,12 +44,39 @@ async function withWorkspace(sessions: Session[], check: () => Promise<void>) {
     await check();
   } finally {
     await act(async () => root.unmount());
+    container.remove();
     // The harness bridge removes its Tauri listeners on the next timer tick.
     await new Promise((resolve) => setTimeout(resolve, 0));
     clearMocks();
     vi.unstubAllGlobals();
   }
 }
+
+it("opens a suggested Mono with an unsent prompt after its existing draft", async () => {
+  const source = newSession("codex", "/repo");
+  const target = newSession("codex", "/mono");
+  const mono = createMono();
+  saveMonoSessionId(mono.id, target.id);
+  setComposerDraft(source.id, "Keep this");
+  setComposerDraft(target.id, "In progress");
+  try {
+    await withWorkspace([source, target], async () => {
+      const props = () => pane.mock.lastCall![0];
+      const before = props().composerFocusToken;
+      await act(async () => props().onOpenMono!(mono.id, "Fix this conflict in /repo."));
+      expect(getComposerDraft(source.id)).toBe("Keep this");
+      expect(getComposerDraft(target.id)).toBe("In progress\nFix this conflict in /repo.");
+      expect(props().composerFocusToken).toBeGreaterThan(before ?? 0);
+      expect(document.activeElement).toBeInstanceOf(HTMLTextAreaElement);
+      expect((document.activeElement as HTMLTextAreaElement).value).toBe(getComposerDraft(target.id));
+      expect(props().sessions.find((s) => s.id === target.id)?.blocks).toEqual([]);
+    });
+  } finally {
+    clearComposerDraft(source.id);
+    clearComposerDraft(target.id);
+    removeMono(mono.id);
+  }
+}, 30_000);
 
 it("reveals an open chat in another project from an approval over an app view", async () => {
   const sessions = [newSession("codex", "/tmp/a"), newSession("codex", "/tmp/b")];
