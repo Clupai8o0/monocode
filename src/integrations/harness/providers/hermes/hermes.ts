@@ -1,3 +1,4 @@
+import { habitReadOption } from "../../core/habitAppRead";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -37,6 +38,7 @@ import type {
 } from "../../core/types";
 
 type Live = {
+  habitAppCli?: string;
   subagents: AcpSubagents;
   background: Map<string, HermesBackgroundDispatch>;
   acp: AcpClient;
@@ -84,6 +86,7 @@ export async function sendHermesTurn(input: SendTurnInput): Promise<void> {
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
+  live.habitAppCli = input.habitAppCli;
   live.planning = input.intent === "plan";
   live.turns = live.turns
     .catch(() => undefined)
@@ -584,7 +587,7 @@ async function handlePermission(
     return;
   }
 
-  const automatic = pickAutoOption(
+  const automatic = habitReadOption(live.habitAppCli, params) ?? pickAutoOption(
     live.runtimeMode,
     request.kind,
     request.optionIds,

@@ -78,6 +78,7 @@ const waitFor = async (pred: () => boolean, label: string) => {
 async function startTurn(
   sessionId: string,
   options: {
+    habitAppCli?: string;
     runtimeMode?: RuntimeMode;
     intent?: TurnIntent;
     providerAccountId?: string;
@@ -90,6 +91,7 @@ async function startTurn(
     model: "claude:claude-sonnet-5",
     modelSettings: {},
     runtimeMode: options.runtimeMode ?? "supervised",
+    habitAppCli: options.habitAppCli,
     intent: options.intent,
     providerAccountId: options.providerAccountId,
     text: "explore the codebase",
@@ -1800,6 +1802,34 @@ describe("claude plan permissions", () => {
       false,
     );
 
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+  });
+
+  it("lets a supervised habit read the app but asks before it writes", async () => {
+    const { events, turn } = await startTurn("s1", { habitAppCli: "/app/bin app" });
+    const request = (action: string, extra = {}) => emit({
+      type: "control_request",
+      request_id: action,
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        input: { command: `/app/bin app ${action}`, ...extra },
+      },
+    });
+    request("chats.recent");
+    await waitFor(() => parse().some((message) => message.type === "control_response"), "habit read");
+    expect(parse()).toContainEqual(expect.objectContaining({
+      response: expect.objectContaining({ request_id: "chats.recent", response: expect.objectContaining({ behavior: "allow" }) }),
+    }));
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    request("sessions.suggest");
+    const approval = events.find((event) => event.type === "approval.requested")!;
+    respondClaudeApproval("s1", approval.requestId, "deny");
+    request("chats.read", { dangerouslyDisableSandbox: true });
+    const requests = events.filter((event) => event.type === "approval.requested");
+    expect(requests).toHaveLength(2);
+    respondClaudeApproval("s1", requests[1].requestId, "deny");
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await turn;
   });

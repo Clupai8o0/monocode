@@ -1,3 +1,4 @@
+import { habitAppRead } from "../../core/habitAppRead";
 import { TurnNotReadyError } from "../../core/types";
 import {
   modelContextWindow,
@@ -92,6 +93,7 @@ type PendingQuestion = {
 };
 
 type Live = {
+  habitAppCli?: string;
   client: OpenCodeClient;
   openCodeSessionId: string;
   cwd: string;
@@ -167,6 +169,7 @@ export async function sendOpenCodeTurn(input: SendTurnInput): Promise<void> {
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
+  live.habitAppCli = input.habitAppCli;
   live.planning = input.intent === "plan";
   live.turns = live.turns
     .catch(() => undefined)
@@ -966,7 +969,9 @@ async function handleEvent(
         );
         break;
       }
-      if (live.runtimeMode === "full-access") {
+      if (live.runtimeMode === "full-access" ||
+          (permission === "bash" && patterns.length === 1 &&
+            patterns[0] === asRecord(metadata.input)?.command && habitAppRead(live.habitAppCli, patterns[0]))) {
         await live.client.replyPermission(id, "once");
         break;
       }

@@ -113,6 +113,7 @@ export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
     .then(async () => {
       if (input.signal?.aborted) return;
       live.runtimeMode = input.runtimeMode;
+      live.habitAppCli = input.habitAppCli;
       live.planning = input.intent === "plan";
       live.cancelled = false;
       live.muteUpdates = false;

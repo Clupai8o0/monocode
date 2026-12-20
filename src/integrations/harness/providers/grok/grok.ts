@@ -1,3 +1,4 @@
+import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -40,6 +41,7 @@ import type {
 import { questionPromptTitle, type UserQuestionReply } from "../../../../features/sessions/model/userQuestion";
 
 type Live = {
+  habitAppCli?: string;
   subagents: AcpSubagents;
   acp: AcpClient;
   acpSessionId: string;
@@ -93,6 +95,7 @@ export async function sendGrokTurn(input: SendTurnInput): Promise<void> {
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
+  live.habitAppCli = input.habitAppCli;
   live.turns = live.turns
     .catch(() => undefined)
     .then(async () => {
@@ -576,7 +579,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     return;
   }
 
-  const auto = pickAutoOption(
+  const auto = habitReadOption(live.habitAppCli, params) ?? pickAutoOption(
     live.runtimeMode,
     request.kind,
     request.optionIds,

@@ -19,6 +19,7 @@ import {
 } from "./codexProtocol";
 import { codexQuestions, codexQuestionResponse } from "./codexQuestions";
 import { codexMcpConfirmation } from "./codexElicitation";
+import { habitAppRead } from "../../core/habitAppRead";
 
 type ApprovalOutcome = ApprovalDecision | "cancelled";
 
@@ -46,6 +47,7 @@ type PendingQuestion = {
 const QUESTION_AUTO_RESOLVE_MS = 120_000;
 
 export type Live = {
+  habitAppCli?: string;
   rpc: JsonRpcClient;
   threadId: string;
   cwd: string;
@@ -301,7 +303,10 @@ export async function handleServerRequest(
     return;
   }
 
-  const auto = autoApproval(live.runtimeMode, mapped.kind);
+  const command = asRecord(params);
+  const auto = mapped.kind === "command" && !command?.additionalPermissions &&
+    !command?.networkApprovalContext && habitAppRead(live.habitAppCli, command?.command)
+    ? "allow" : autoApproval(live.runtimeMode, mapped.kind);
   if (auto) {
     await live.rpc.respond(id, {
       decision: toCodexApprovalDecision(auto, mapped.kind),

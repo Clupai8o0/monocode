@@ -242,7 +242,9 @@ it.each([true, false])(
     await runMoveIn();
     await seedStarterMonos();
     await applyReadableMonos();
-    expect(listMonos()).toEqual(
+    // The old app never had a Workflow Coach, so the launch adds it last.
+    expect(listMonos().map((m) => m.name).slice(legacy.length)).toEqual(["Workflow Coach"]);
+    expect(listMonos().slice(0, legacy.length)).toEqual(
       legacy.map(([spec], i) => ({
         ...imported[i],
         name: spec.name,

@@ -1,3 +1,4 @@
+import { habitReadOption } from "../../core/habitAppRead";
 import { TurnNotReadyError } from "../../core/types";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
@@ -73,6 +74,7 @@ type PendingToolEnrichment = {
 };
 
 type Live = {
+  habitAppCli?: string;
   subagents: AcpSubagents;
   acp: AcpClient;
   acpSessionId: string;
@@ -135,6 +137,7 @@ export async function sendCursorTurn(input: SendTurnInput): Promise<void> {
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
+  live.habitAppCli = input.habitAppCli;
   live.planning = input.intent === "plan";
   live.turns = live.turns
     .catch(() => undefined)
@@ -777,7 +780,8 @@ async function handlePermission(live: Live, id: number, params: unknown) {
     return;
   }
 
-  const auto = pickAutoOption(live.runtimeMode, kind, optionIds);
+  const auto = habitReadOption(live.habitAppCli, params) ??
+    pickAutoOption(live.runtimeMode, kind, optionIds);
   if (auto) {
     await live.acp.respond(id, {
       outcome: { outcome: "selected", optionId: auto },

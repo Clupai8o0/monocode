@@ -9,6 +9,7 @@ import {
 } from "../features/sessions/model/effortAsk";
 import { recoverMobileUsage } from "../features/mobile/model/mobileUsageLimit";
 import { sessionConversationPage } from "../features/agent-app/model/sessionConversation";
+import { isChatAction, type ChatSummary } from "../features/agent-app/model/agentAppChats";
 import { useMobileWorkspace } from "../features/mobile/hooks/useMobileWorkspace";
 import { useSettingsSync } from "../features/sync/model/scheduler";
 import { usePhoneHub } from "../features/phoneHub/model/usePhoneHub";
@@ -216,6 +217,7 @@ import {
 } from "../features/monos/model/monoPastChats";
 import { applyReadableMonos } from "../features/monos/starters/readableMonos";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
+import { seedStarterHabits } from "../features/monos/starters/starterHabits";
 import { draftMonoSuggestion } from "../features/monos/suggest/useMonoSuggestion";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
@@ -1498,10 +1500,29 @@ function Workspace({
   // What the overview's Changes tab was last asked to show.
   const [monoChangesRequest, setMonoChangesRequest] =
     useState<MonoChangesRequest>({});
+  const prepareMono = useCallback((monoId: string, source?: Session) =>
+    ensurePersistedMonoSession(monoId, {
+      home: homeDir,
+      load: async (id) =>
+        sessionsRef.current.find((entry) => entry.id === id) ?? peekSession(id),
+      saved: peekSession,
+      persist: (session) => upsertSession(session, { allowEmptyMono: true }),
+      create: (cwd) => source
+        ? newSession(source.harness, cwd, source.model, source.runtimeMode, source.modelSettings)
+        : newDefaultSession(cwd),
+      runtimeMode: source?.runtimeMode,
+      add: (created) => {
+        sessionsRef.current = [...sessionsRef.current, created];
+        setSessions(sessionsRef.current);
+      },
+    }), [sessionsRef, setSessions]);
   useEffect(() => {
     // The starter Monos (New Project, Mono Builder, ...) are made once, ever.
-    void seedStarterMonos().then(applyReadableMonos);
-  }, []);
+    // Names are settled first, so a weekly habit lands on the right Mono.
+    const ready = seedStarterMonos().then(applyReadableMonos);
+    if (windowTransfer || !loadMonosEnabled()) return;
+    void ready.then(() => seedStarterHabits(prepareMono));
+  }, [prepareMono, windowTransfer]);
   useEffect(() => {
     // The engine registers "This Mac · background" a few seconds after launch;
     // a machine list read before that must be read again.
@@ -9359,6 +9380,7 @@ function Workspace({
               return;
             }
           }
+          let habitAppCli: string | undefined;
           const sendTurn = (text: string, turnAttachments = prepared) => {
             // A repair is a second send in this turn: the child works again.
             options?.runtimeTurn?.providerEnded?.(false);
@@ -9379,6 +9401,7 @@ function Workspace({
                 operatorAccess ||
                 orchestrator.run(sessionId)?.status === "active",
               appAccess: operatorAccess || defaultSessionAppAccess,
+              habitAppCli,
               text,
               attachments: turnAttachments,
               ...(editedResend ? { onAccepted: acceptEditedResend } : {}),
@@ -9508,6 +9531,10 @@ function Workspace({
             operatorWorkspaceClient(operatorPolicyRef.current, current.cwd, current.worktreeCwd);
           if (operatorCommand.matched || handAgent) {
             const cli = `${shellPath(await invoke<string>("app_cli_path"))} app`;
+            if (isHabitRun(sessionId) && current.runtimeMode === "supervised") {
+              habitAppCli = cli;
+              appContext.push(`For app reads use the exact command \`${cli} ACTION --json '{"field":"value"}'\` with single quotes around the JSON. Run each command separately.`);
+            }
             appContext.push(
               operatorNote({
                 cli,
@@ -10285,7 +10312,7 @@ function Workspace({
       for (const relay of dropRelays(runId))
         decideMonoBlock(relay.monoId, relay.blockId, "cancelled");
     },
-  });
+  }, monosEnabled);
 
   const automationSessionReservations = useRef(new Set<string>());
   const automationRecoveryRef = useRef<Promise<void> | null>(null);
@@ -14137,11 +14164,14 @@ function Workspace({
           throw new Error("This session cannot use the MonoCode app CLI");
         const key = `${source.id}:${payload.requestId}`;
         const signature = JSON.stringify([payload.action, payload.input]);
+        // Recheck access even if a habit retries after a policy change.
+        const freshRead = isChatAction(payload.action) ||
+          (payload.action === "projects.look" && isHabitRun(source.id));
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)
             throw new Error("Request ID was already used with different input");
-          return previous.promise;
+          if (!freshRead) return previous.promise;
         }
         if (payload.receiptOnly)
           throw new Error("The request receipt is unavailable. Check the session before retrying.");
@@ -14261,6 +14291,7 @@ function Workspace({
             ),
           );
         };
+        let monoChats: Set<string | undefined> | undefined;
         const promise = handleAgentApp(
           source,
           payload.requestId,
@@ -14268,6 +14299,20 @@ function Workspace({
           payload.input,
           {
             policy: policyNow,
+            chatSummaries: async (since, sessionId) => {
+              const rows = await invoke<ChatSummary[]>("session_chat_summaries", { since, sessionId });
+              if (!sessionId) monoChats = new Set(listMonos().map((mono) => mono.sessionId));
+              const live = new Map(sessionsRef.current.map((session) => [session.id, session]));
+              return rows.filter((row) => {
+                const current = live.get(row.id);
+                return !orchestrator.run(row.id) && (!current || (
+                  !current.inboxAsk && !current.orchestrationLeadId && !current.ephemeral &&
+                  current.cwd === row.cwd && current.worktreeCwd === (row.worktreeCwd ?? undefined)
+                ));
+              });
+            },
+            chatSession: async (id) =>
+              sessionsRef.current.find((session) => session.id === id) ?? peekSession(id),
             quotaUntil: (harness, cwd, model) => harnessQuotaUntil(harness, Date.now(), cwd, model),
             loadModelCatalogs: loadRoleCatalogs,
             projects: async () => knownProjects(),
@@ -14610,33 +14655,11 @@ function Workspace({
               setSessions(sessionsRef.current);
               if (!isHabitRun(sessionId)) await upsertSession(updated);
             },
-            isMono: (id) => isMonoSession(id),
+            isMono: (id) => monoChats?.has(id) ?? isMonoSession(id),
             isHabitRun: (id) => isHabitRun(id),
             monos: {
               enabled: loadMonosEnabled,
-              prepare: (monoId) =>
-                ensurePersistedMonoSession(monoId, {
-                  home: homeDir,
-                  load: async (id) =>
-                    sessionsRef.current.find((entry) => entry.id === id) ??
-                    peekSession(id),
-                  saved: peekSession,
-                  persist: (session) =>
-                    upsertSession(session, { allowEmptyMono: true }),
-                  create: (cwd) =>
-                    newSession(
-                      source.harness,
-                      cwd,
-                      source.model,
-                      source.runtimeMode,
-                      source.modelSettings,
-                    ),
-                  runtimeMode: source.runtimeMode,
-                  add: (created) => {
-                    sessionsRef.current = [...sessionsRef.current, created];
-                    setSessions(sessionsRef.current);
-                  },
-                }),
+              prepare: (monoId) => prepareMono(monoId, source),
             },
             monoOf: (id) => {
               const mono =
@@ -14665,6 +14688,7 @@ function Workspace({
               writeAgentFile(monoId, path, text, hash),
           },
         );
+        if (freshRead) return promise;
         appReceipts.current.set(key, { signature, promise });
         void promise.catch(() => {
           if (appReceipts.current.get(key)?.promise === promise)
@@ -17773,6 +17797,14 @@ function Workspace({
                           launchAutomation(automation, run, true)
                         }
                         onOpenSession={onOpenAutomationSession}
+                        onOpenMono={monosEnabled ? async (monoId) => {
+                          await onOpenMono(monoId);
+                          if (monoViewIdRef.current !== findMono(monoId)?.sessionId) return;
+                          setMonoShownSession(null);
+                          setMonoOverviewDocument(null);
+                          setMonoOverviewTab("habits");
+                          setMonoOverviewOpen(true);
+                        } : undefined}
                       />
                     </AppViewSurface>
                   ) : null}

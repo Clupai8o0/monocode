@@ -157,6 +157,8 @@ export const REBUILD_KEYS = [
   "monocode.starter.kickoff",
   "monocode.starter.maker",
   "monocode.starter.sweep",
+  "monocode.starter.workflowCoach",
+  "monocode.starterHabits.v1",
   "monocode.tabAnimationsEnabled",
   "monocode.taskPicks",
   "monocode.themeDarkLightness",

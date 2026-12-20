@@ -1027,7 +1027,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     crate::automations::ensure_tables(conn)?;
     ensure_orchestration_history(conn)?;
     crate::mono_transcript::ensure_tables(conn)?;
-    Ok(())
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_chat_stats (
+           session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+           user_messages INTEGER NOT NULL,
+           opening TEXT NOT NULL,
+           failures INTEGER NOT NULL
+         ) WITHOUT ROWID;",
+    )?;
+    let tx = conn.unchecked_transaction()?;
+    backfill_chat_stats(&tx)?;
+    tx.commit()
 }
 
 fn ensure_orchestration_history(conn: &Connection) -> rusqlite::Result<()> {
@@ -1263,6 +1273,12 @@ pub(crate) fn upsert_session(
         .map(|(_, _, _, _, value, _)| *value != 0)
         .unwrap_or(false);
 
+    // A Mono save already has a transaction. Ordinary saves need one too so
+    // a new project path can never be paired with an older chat's opening.
+    let tx = conn
+        .is_autocommit()
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
     conn.execute(
         "INSERT INTO sessions (
            id, cwd, harness, model, model_settings, runtime_mode, title,
@@ -1328,6 +1344,10 @@ pub(crate) fn upsert_session(
     )?;
 
     remember_worker_from_blocks(conn, &session.id, &session.blocks)?;
+    save_chat_stats(conn, &session.id, &blocks)?;
+    if let Some(tx) = tx {
+        tx.commit()?;
+    }
     Ok(SessionSummary {
         sidebar_hidden: session.sidebar_hidden,
         id: session.id.clone(),
@@ -1690,6 +1710,118 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
         index += 1;
     }
     index
+}
+
+fn save_chat_stats(conn: &Connection, id: &str, blocks: &Value) -> rusqlite::Result<()> {
+    let mut opening = String::new();
+    let mut messages = 0;
+    let mut failures = 0;
+    let mut failed_turn = false;
+    for block in blocks.as_array().into_iter().flatten() {
+        if block["role"] == "user" {
+            failed_turn = false;
+            if block["internal"] == true
+                || block["draft"] == true
+                || !block["monoSessionCompletion"].is_null()
+            {
+                continue;
+            }
+            if messages == 0 {
+                opening = block["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(200)
+                    .collect();
+            }
+            messages += 1;
+        } else if block["role"] == "tool"
+            && matches!(block["tool"]["status"].as_str(), Some("failed" | "error"))
+        {
+            failures += 1;
+        } else if block["notice"] == "error" && !failed_turn {
+            failures += 1;
+            failed_turn = true;
+        }
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO session_chat_stats (session_id, user_messages, opening, failures)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![id, messages, opening, failures],
+    )?;
+    Ok(())
+}
+
+// Index only missing summaries within the maximum review window, including imports.
+// The covering index keeps subsequent launches away from the transcript blobs.
+pub(crate) fn backfill_chat_stats(conn: &Connection) -> rusqlite::Result<()> {
+    let missing = conn
+        .prepare(
+            "SELECT id FROM sessions INDEXED BY sessions_cwd_cover_idx
+         WHERE updated_at >= ?1 AND has_user_message = 1
+           AND id NOT IN (SELECT session_id FROM session_chat_stats)
+           AND id NOT IN (SELECT session_id FROM mono_transcripts)
+           AND id NOT IN (SELECT session_id FROM orchestration_workers)
+           AND id NOT IN (SELECT lead_id FROM orchestration_runs)
+           AND id NOT IN (SELECT id FROM sessions WHERE inbox_ask IS NOT NULL)",
+        )?
+        .query_map([now_millis() - 31 * 86_400_000], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut read = conn.prepare("SELECT blocks_json FROM sessions WHERE id = ?1")?;
+    for id in missing {
+        let raw: String = read.query_row([&id], |row| row.get(0))?;
+        if let Ok(blocks) = serde_json::from_str(&raw) {
+            save_chat_stats(conn, &id, &blocks)?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command(async)]
+pub fn session_chat_summaries(
+    store: State<'_, SessionStore>,
+    since: i64,
+    session_id: Option<String>,
+) -> Result<Vec<Value>, String> {
+    let conn = store.lock_conn()?;
+    chat_summaries(&conn, since, session_id.as_deref()).map_err(|e| e.to_string())
+}
+
+// A read by id can reach older chats that predate the summary index.
+fn chat_summaries(conn: &Connection, since: i64, id: Option<&str>) -> rusqlite::Result<Vec<Value>> {
+    let mut statement = conn.prepare(
+        "SELECT s.id, s.cwd, s.worktree_cwd, s.title, s.harness, s.updated_at,
+                c.user_messages, c.opening, c.failures
+         FROM sessions AS s INDEXED BY sessions_cwd_cover_idx
+         LEFT JOIN session_chat_stats AS c ON c.session_id = s.id
+         WHERE s.has_user_message = 1 AND s.updated_at >= ?1
+           AND ((?2 IS NULL AND c.user_messages > 0) OR s.id = ?2)
+           AND s.id NOT IN (SELECT id FROM sessions WHERE inbox_ask IS NOT NULL)
+           AND s.id NOT IN (SELECT session_id FROM mono_transcripts)
+           AND s.id NOT IN (SELECT session_id FROM orchestration_workers)
+           AND s.id NOT IN (SELECT lead_id FROM orchestration_runs)
+         ORDER BY s.updated_at DESC, s.id ASC",
+    )?;
+    let rows = statement.query_map(params![since, id], |row| {
+        Ok(json!({
+            "id": row.get::<_, String>(0)?,
+            "cwd": row.get::<_, String>(1)?,
+            "worktreeCwd": row.get::<_, Option<String>>(2)?,
+            "title": row.get::<_, String>(3)?,
+            "harness": row.get::<_, String>(4)?,
+            "updatedAt": row.get::<_, i64>(5)?,
+            "userMessages": row.get::<_, Option<i64>>(6)?,
+            "opening": row.get::<_, Option<String>>(7)?,
+            "failures": row.get::<_, Option<i64>>(8)?,
+        }))
+    })?;
+    rows.collect()
 }
 
 fn list_by_project(conn: &Connection, cwd: &str) -> rusqlite::Result<Vec<SessionSummary>> {
@@ -2162,6 +2294,66 @@ mod tests {
         .unwrap();
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].block_id.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn coach_lists_saved_chats_without_reading_transcripts() {
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+        let mut chat = sample("chat", "/project", "A question");
+        chat.worktree_cwd = Some("/trees/work".into());
+        chat.blocks = json!([
+            {"role":"user", "draft":true, "text":"draft"},
+            {"role":"user", "internal":true, "text":"hidden"},
+            {"role":"user", "text":"🌱".repeat(201)},
+            {"role":"tool", "tool":{"status":"failed"}},
+            {"role":"system", "notice":"error"},
+            {"role":"system", "notice":"error"},
+            {"role":"user", "text":"Retry"}
+        ]);
+        upsert_session(&conn, &chat).unwrap();
+        conn.execute("UPDATE sessions SET archived = 1 WHERE id = 'chat'", [])
+            .unwrap();
+        for id in ["ask", "worker", "lead", "mono", "older", "second"] {
+            upsert_session(&conn, &sample(id, "/other", id)).unwrap();
+        }
+        conn.execute_batch(
+            "UPDATE sessions SET inbox_ask = '{}' WHERE id = 'ask';
+             UPDATE sessions SET updated_at = 1 WHERE id = 'older';
+             UPDATE sessions SET updated_at = 2 WHERE id = 'second';
+             INSERT INTO orchestration_workers VALUES ('worker', 'lead');
+             INSERT INTO orchestration_runs VALUES ('lead', '{}');
+             INSERT INTO mono_transcripts VALUES ('mono');
+             DELETE FROM session_chat_stats WHERE session_id IN ('chat', 'older');",
+        )
+        .unwrap();
+        backfill_chat_stats(&conn).unwrap();
+        conn.authorizer(Some(|context: rusqlite::hooks::AuthContext<'_>| {
+            if matches!(
+                context.action,
+                AuthAction::Read {
+                    table_name: "sessions",
+                    column_name: "blocks_json"
+                }
+            ) {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            }
+        }))
+        .unwrap();
+        let rows = chat_summaries(&conn, 2, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["id"], "second");
+        assert_eq!(rows[0]["id"], "chat");
+        assert_eq!(rows[0]["worktreeCwd"], "/trees/work");
+        assert_eq!(rows[0]["opening"], "🌱".repeat(200));
+        assert_eq!(rows[0]["userMessages"], 2);
+        assert_eq!(rows[0]["failures"], 2);
+        assert_eq!(chat_summaries(&conn, 0, Some("older")).unwrap().len(), 1);
+        for id in ["ask", "worker", "lead", "mono"] {
+            assert!(chat_summaries(&conn, 0, Some(id)).unwrap().is_empty());
+        }
     }
 
     #[test]

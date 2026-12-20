@@ -11,6 +11,8 @@ const ACTION_LABELS: Record<string, string> = {
   "monos.list": "List project Monos",
   "monos.configure": "Configure a Mono",
   "sessions.list": "List sessions",
+  "chats.recent": "List recent chats",
+  "chats.read": "Read a chat",
   "sessions.read": "Read a session",
   "sessions.send": "Continue a session",
   "sessions.draft": "Save a draft",

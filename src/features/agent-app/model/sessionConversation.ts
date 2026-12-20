@@ -7,6 +7,7 @@ export type SessionReadOptions = {
   before?: string;
   limit?: number;
   maxChars?: number;
+  userOnly?: boolean;
 };
 
 function capped(text: string, maxChars: number) {
@@ -33,11 +34,14 @@ export function sessionConversationPage(
   for (const block of session.blocks) {
     if (
       block.role === "user" &&
-      (!block.internal || block.monoSessionCompletion) &&
+      (options.userOnly
+        ? !block.internal && !block.monoSessionCompletion
+        : !block.internal || block.monoSessionCompletion) &&
       !block.draft
     ) {
       exchanges.push({ user: block, assistants: [] });
     } else if (
+      !options.userOnly &&
       block.role === "assistant" &&
       !block.internal &&
       block.text.trim() &&
@@ -62,6 +66,7 @@ export function sessionConversationPage(
     ),
     turns: selected.map(({ user, assistants }) => ({
       turnId: user.id,
+      ...(options.userOnly ? { at: user.sentAt ?? user.startedAt ?? null } : {}),
       user: capped(
         user.monoSessionCompletion
           ? user.monoSessionCompletion.sessionCount

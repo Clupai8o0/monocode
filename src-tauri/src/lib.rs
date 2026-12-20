@@ -636,6 +636,7 @@ pub fn run() {
             mono_contributions::mono_turn_times,
             session_store::session_upsert,
             session_store::session_list_by_project,
+            session_store::session_chat_summaries,
             session_store::session_rebase_project,
             session_store::session_list_linked,
             session_store::session_search,
