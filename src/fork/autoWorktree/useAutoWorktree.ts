@@ -1,14 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
-import {
-  listWorktrees,
-  type Worktrees,
-} from "../../features/source-control/model/worktrees";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { listWorktrees } from "../../features/source-control/model/worktrees";
 import { useProjectBranchesState } from "../../features/source-control/hooks/useProjectBranches";
 import { subscribeGitChanged } from "../../platform/tauri/fs";
 import { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
 import {
   autoPicksVersion,
-  checkoutDirty,
   decideAutoWorktree,
   loadAutoWorktreePolicy,
   noteAutoPick,
@@ -65,20 +61,40 @@ export function useAutoWorktree({
       ? undefined
       : picked;
   const checkDirty = active && policy === "smart" && !busy;
-  const [dirty, setDirty] = useState<boolean | null>(null);
+  const draftKey = checkDirty ? `${sessionId}\0${cwd}` : null;
+  const [dirtyFor, setDirtyFor] = useState<string | null>(null);
+  const dirty = draftKey !== null && dirtyFor === draftKey;
+  const inFlight = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
-    setDirty(null);
-    if (!checkDirty) return;
+    setDirtyFor(null);
+    if (!draftKey) return;
     let live = true;
+    let queued = false;
     const check = () => {
-      listWorktrees(cwd)
-        .then((listed: Worktrees) => {
-          if (live) setDirty(checkoutDirty(cwd, listed.worktrees));
+      if (!live || queued) return;
+      // Wait for any previous draft's request, but never reuse its answer.
+      if (inFlight.current) {
+        queued = true;
+        void inFlight.current.then(() => {
+          queued = false;
+          check();
+        });
+        return;
+      }
+      inFlight.current = listWorktrees(cwd, "own")
+        .then(({ worktrees }) => {
+          // Git changed since this read: the queued check decides instead.
+          if (!live || queued) return;
+          // Only the owner has a status. Its real path may differ from cwd.
+          setDirtyFor(worktrees.some((tree) => tree.dirty) ? draftKey : null);
         })
         .catch(() => {
           // Not a repository, or Git is busy: leave the session where it is.
-          if (live) setDirty(null);
+          if (live) setDirtyFor(null);
+        })
+        .finally(() => {
+          inFlight.current = null;
         });
     };
     check();
@@ -87,7 +103,7 @@ export function useAutoWorktree({
       live = false;
       unsubscribe();
     };
-  }, [checkDirty, cwd]);
+  }, [cwd, draftKey]);
 
   useEffect(() => {
     if (!active || !base) return;
