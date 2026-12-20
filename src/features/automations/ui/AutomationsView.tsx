@@ -38,6 +38,19 @@ import { ModelControlPills, ModelPicker } from "../../sessions/ui/ModelPicker";
 import { Popover } from "../../../shared/ui/Popover";
 import { ProjectLogoIcon } from "../../projects/ui/ProjectLogoIcon";
 import { ProjectMascot } from "../../projects/ui/ProjectMascot";
+import { PixelMascot } from "../../projects/ui/PixelMascot";
+import {
+  listMonos,
+  monoLook,
+  monosSnapshot,
+  monoWorksOn,
+  subscribeMonos,
+  type MonoLook,
+} from "../../monos/model/mono";
+import { subscribeMonoFiles } from "../../monos/model/monoFiles";
+import { habitScheduleLabel, loadHabits, type Habit } from "../../monos/model/monoHabits";
+import { habitActions } from "../../monos/ui/MonoHabits";
+import { when } from "../../monos/ui/HabitPage";
 import { SearchableProjectPicker } from "../../projects/ui/SearchableProjectPicker";
 import { SearchableSelect } from "../../../shared/ui/SearchableSelect";
 import { SkillPromptField } from "../../skills/ui/SkillPromptField";
@@ -126,6 +139,7 @@ type Props = {
     run: AutomationRun,
   ) => void | Promise<void>;
   onOpenSession: (sessionId: string) => void | Promise<void>;
+  onOpenMono?: (monoId: string) => void;
 };
 
 const ACTION =
@@ -146,6 +160,7 @@ export function AutomationsView({
   onToggleSidebar,
   onLaunch,
   onOpenSession,
+  onOpenMono,
 }: Props) {
   return (
     <div
@@ -181,6 +196,7 @@ export function AutomationsView({
         recents={recents}
         onLaunch={onLaunch}
         onOpenSession={onOpenSession}
+        onOpenMono={onOpenMono}
       />
     </div>
   );
@@ -192,9 +208,10 @@ function AutomationsContent({
   recents,
   onLaunch,
   onOpenSession,
+  onOpenMono,
 }: Pick<
   Props,
-  "cwd" | "scopeProject" | "recents" | "onLaunch" | "onOpenSession"
+  "cwd" | "scopeProject" | "recents" | "onLaunch" | "onOpenSession" | "onOpenMono"
 >) {
   const [automations, setAutomations] = useState<Automation[]>(
     () => peekAutomations() ?? [],
@@ -204,6 +221,7 @@ function AutomationsContent({
     rememberedAutomationId,
   );
   const [query, setQuery] = useState("");
+  const habits = useScheduledHabits(scopeProject, query, !!onOpenMono);
   const [loading, setLoading] = useState(() => peekAutomations() === null);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<AutomationDraft | null>(null);
@@ -442,11 +460,44 @@ function AutomationsContent({
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : !habits.length ? (
             <p className="px-3 py-8 text-center text-[12px] text-content/45">
               {query.trim() ? "No matching automations" : "No automations yet"}
             </p>
-          )}
+          ) : null}
+          {onOpenMono && habits.length > 0 ? (
+            <section aria-label="Monos" className={visible.length ? "mt-5" : "mt-1"}>
+              <h2 className="px-2.5 pb-1 text-[12px] font-medium text-content/60">Monos</h2>
+              <ul className="space-y-0.5">
+                {habits.map(({ id, look, habit, schedule }) => (
+                  <li key={`${id}:${habit.id}`} className="relative rounded-md hover:bg-content/5">
+                    <button
+                      type="button"
+                      onClick={() => onOpenMono(id)}
+                      aria-label={`Open ${habit.name}, ${look.name}`}
+                      className="flex w-full items-start gap-2 rounded-md px-2.5 py-2 text-left"
+                    >
+                      <PixelMascot name={look.mascot} color={look.color} still className="size-[18px] shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate pr-9 text-[13px] font-semibold">{habit.name}</span>
+                        <span className="mt-1 block text-[11px] text-content/45">
+                          {look.name} · {schedule} · {habit.enabled ? `Next ${when(habit.nextRunAt)}` : "Paused"}
+                        </span>
+                      </span>
+                    </button>
+                    <span className="absolute right-2.5 top-2 flex">
+                      <ToggleSwitch
+                        label={`${habit.name}, ${look.name}`}
+                        on={habit.enabled}
+                        onChange={() => habitActions(id).toggle(habit.id)}
+                        compact
+                      />
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
         </div>
       </aside>
 
@@ -501,6 +552,42 @@ function AutomationsContent({
         )}
       </main>
     </div>
+  );
+}
+
+type ScheduledHabit = { id: string; look: MonoLook; habit: Habit; schedule: string };
+
+function useScheduledHabits(scope: string | undefined, query: string, enabled: boolean) {
+  const roster = useSyncExternalStore(subscribeMonos, monosSnapshot);
+  const [loaded, setLoaded] = useState<{ scope?: string; rows: ScheduledHabit[] }>();
+  useEffect(() => {
+    if (!enabled) return;
+    let version = 0;
+    const refresh = async () => {
+      const request = ++version;
+      const groups = await Promise.all(listMonos().map(async (mono) => {
+        if (scope && !monoWorksOn(mono, scope)) return [];
+        const look = monoLook(mono);
+        const habits = await loadHabits(mono.id).catch(() => []);
+        return habits.map((habit) => ({
+          id: mono.id, look, habit, schedule: habitScheduleLabel(habit.schedule),
+        }));
+      }));
+      if (version === request) setLoaded({ scope, rows: groups.flat() });
+    };
+    void refresh();
+    const stop = subscribeMonoFiles(refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      version++;
+      stop();
+      window.removeEventListener("focus", refresh);
+    };
+  }, [enabled, roster, scope]);
+  if (!enabled || !loaded || loaded.scope !== scope) return [];
+  const needle = query.trim().toLocaleLowerCase();
+  return loaded.rows.filter(({ look, habit, schedule }) =>
+    `${look.name}\n${habit.name}\n${habit.instructions}\n${schedule}`.toLocaleLowerCase().includes(needle),
   );
 }
 

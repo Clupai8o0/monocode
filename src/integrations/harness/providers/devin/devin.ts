@@ -1,3 +1,4 @@
+import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
 import { AcpSubagents } from "../../core/acpSubagents";
@@ -55,6 +56,7 @@ import {
 } from "./devinProtocol";
 
 type Live = {
+  habitAppCli?: string;
   threadId: string;
   subagents: AcpSubagents;
   devinSubagents: DevinSubagents;
@@ -120,6 +122,7 @@ let approvalSeq = 0;
 /** Live Devin adapter. Spawns `devin acp` over standard ACP. */
 export async function sendDevinTurn(input: SendTurnInput): Promise<void> {
   await runTurn(input, async (live) => {
+    live.habitAppCli = input.habitAppCli;
     await applyModelSelection(live, input);
     if (live.cancelled) return;
     await applyRuntimeMode(live, input.runtimeMode, live.planning);
@@ -697,6 +700,7 @@ async function handlePermission(
       : known?.title ?? (command ? `Run ${command}` : "Permission");
   const preview = request.preview ?? known?.preview;
 
+  const appRead = habitReadOption(live.habitAppCli, params);
   let optionId: string | null;
   if (
     !live.promptInFlight ||
@@ -713,6 +717,8 @@ async function handlePermission(
     );
   } else if (live.runtimeMode === "full-access") {
     optionId = permissionOptionId("allow", request.optionIds, request.optionKinds);
+  } else if (appRead) {
+    optionId = appRead;
   } else {
     const requestId = ++approvalSeq;
     const pending = new Promise<ApprovalDecision>((resolve) => {

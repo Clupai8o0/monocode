@@ -73,7 +73,14 @@ import {
   parseCard,
   type MonoCard,
 } from "../../monos/model/monoCards";
-import { isPastMonoChat } from "../../monos/model/monoPastChats";
+import {
+  coachSuggestionProject,
+  handleAgentAppChats,
+  hiddenAcrossProjects,
+  isChatAction,
+  isWorkflowCoach,
+  type ChatSummary,
+} from "./agentAppChats";
 import {
   HABITS_MAX,
   checkHabitsNow,
@@ -153,6 +160,9 @@ export type AgentAppHost = {
   ): Promise<void>;
   sessions(cwd: string): Promise<AppSessionListing[]>;
   session(id: string): Promise<Session | null>;
+  chatSummaries?(since: number, sessionId?: string): Promise<ChatSummary[]>;
+  /** Read only after checking the saved project and checkout against Operator. */
+  chatSession?(id: string): Promise<Session | null>;
   /**
    * The Operator policy. Read fresh for each request (another window may
    * have changed it); a rejection blocks normal sessions' app access.
@@ -322,6 +332,8 @@ const FIELDS = new Map<string, readonly string[]>([
     ["id", "name", "instructions", "expectedSoulHash", "habit"],
   ],
   ["monos.all", ["id"]],
+  ["chats.recent", ["days", "limit", "project"]],
+  ["chats.read", ["sessionId", "before", "limit", "maxChars", "only"]],
   [
     "monos.make",
     [
@@ -679,23 +691,6 @@ async function reachDenial(
   return operatorReach(policy, source, target);
 }
 
-/** Never reached from another project: these chats can hold any project's work. */
-function hiddenAcrossProjects(
-  session: Pick<Session, "id"> & {
-    inboxAsk?: unknown;
-    orchestrationLeadId?: unknown;
-  },
-  host: AgentAppHost,
-): boolean {
-  return !!(
-    session.inboxAsk ||
-    session.orchestrationLeadId ||
-    host.isMono(session.id) ||
-    isPastMonoChat(session.id) ||
-    host.isHabitRun?.(session.id)
-  );
-}
-
 /**
  * A normal session's app access follows its own project's Operator switch,
  * read fresh on every call: switching it off mid-turn stops the next call,
@@ -861,8 +856,15 @@ async function startLaunch(
   source: Session,
   input: Record<string, unknown>,
   host: AgentAppHost,
+  suggestion = false,
 ): Promise<QuickLaunch> {
-  const cwd = await requireProject(source, input, host);
+  const cwd = suggestion && isWorkflowCoach(source, host)
+    ? await coachSuggestionProject(
+        host,
+        optionalString(input.project, "project", 4096) ?? await requireProject(source, input, host),
+        source.worktreeCwd,
+      )
+    : await requireProject(source, input, host);
   const prompt = agentPrompt(input.prompt);
   const draft = input.draft ?? false;
   if (typeof draft !== "boolean") throw new Error("draft must be a boolean");
@@ -1494,6 +1496,7 @@ export async function handleAgentApp(
 ): Promise<unknown> {
   fields(action, input);
   const host = withRequestPolicy(appHost);
+  if (isChatAction(action)) return handleAgentAppChats(source, action, input, host);
   await requireOperatorOn(source, host);
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {
@@ -1801,7 +1804,7 @@ export async function handleAgentApp(
         throw new Error(
           "request ID must use letters, digits, underscores or hyphens",
         );
-      const launch = await startLaunch(source, input, host);
+      const launch = await startLaunch(source, input, host, true);
       const item = readyItemFor(
         source,
         requestId,

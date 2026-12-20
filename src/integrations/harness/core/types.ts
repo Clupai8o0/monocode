@@ -237,6 +237,8 @@ export type HarnessSessionInput = {
 };
 
 export type SendTurnInput = HarnessSessionInput & {
+  /** Exact shell prefix for a supervised habit's read-only app commands. */
+  habitAppCli?: string;
   /** Cancel a queued start before the adapter submits it to the provider. */
   signal?: AbortSignal;
   text: string;

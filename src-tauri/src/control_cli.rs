@@ -82,11 +82,13 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 41] = [
+const APP_ACTIONS: [&str; 43] = [
     "models.list",
     "monos.list",
     "monos.configure",
     "monos.all",
+    "chats.recent",
+    "chats.read",
     "monos.make",
     "projects.look",
     "projects.look.set",
@@ -181,7 +183,8 @@ Actions:
                   enabled:true. It never deletes a Mono.
   projects.look  {}  The project's look: name, label, color (value, palette
                   index or custom hex), mascot (shown and saved) and logo,
-                  plus choices.colors and choices.mascots.
+                  plus choices.colors and choices.mascots. A Git Fixer habit
+                  with no assigned projects gets the allowed rail paths in projects.
   projects.look.set {"label":"Panoptic","color":3,"mascot":"crab"}
                   Change any of label (up to 40 characters), color (palette
                   index or a 6-digit hex color) and mascot (a name from
@@ -192,6 +195,13 @@ Actions:
                   (parent defaults to ~/Documents/projects; an existing folder
                   is refused), add it to MonoCode and to the Mono's projects,
                   and return its path to pass as "project".
+  chats.recent   {"days":7,"limit":100,"project":"path or name"}
+                  Workflow Coach only. Recent local chats including archived
+                  chats, newest first. Project is optional. Days 1-31, limit
+                  1-200. Client chats are counted but never shown.
+  chats.read     {"sessionId":"...","only":"user","before":"<turnId>","limit":3,"maxChars":1200}
+                  Workflow Coach only. Same pages and limits as sessions.read.
+                  Omit only to include replies. Pass nextBefore for older turns.
   sessions.list  {}  Project sessions with IDs, busy status, hasDraft and archived.
   sessions.read  {"sessionId":"...","before":"<turnId>","limit":3,"maxChars":1200}
                   Read up to 3 recent user/assistant exchanges. Tools and
@@ -256,6 +266,8 @@ Actions:
                   Suggest a session instead of starting it: it goes on the
                   project's Ready to start list (project home and a card in
                   this chat); the user ticks it and presses Start picked.
+                  Workflow Coach may name a known local project with Operator
+                  on in "project". Client projects are excluded.
   checklist      {"action":"set","title":"Before release","items":["Step one",{"text":"Step two","who":"you"}]}
                   Steps for the user, shown in a pane beside this chat; the
                   user can tick them. Actions: set (replace), add, check,
@@ -751,6 +763,8 @@ mod tests {
             "monos.list",
             "monos.configure",
             "monos.all",
+            "chats.recent",
+            "chats.read",
             "monos.make",
             "artifacts.list",
             "artifacts.read",

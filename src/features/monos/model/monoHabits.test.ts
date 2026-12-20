@@ -94,6 +94,18 @@ it("runs a recent missed habit once and skips stale ones", () => {
   expect(skipped.map((h) => h.id)).toEqual(["h2"]);
 });
 
+it("catches up weekly runs for less than a day and other runs for two hours", () => {
+  const now = at(6, 9);
+  const weekly = habit({ schedule: habitSchedule({ kind: "weekly" }) });
+  const recent = { ...weekly, nextRunAt: now - 86_400_000 + 1 };
+  const boundary = habit({ nextRunAt: now - MISSED_RUN_GRACE_MS });
+  const stale = habit({ nextRunAt: boundary.nextRunAt - 1 });
+  expect(dueHabits([weekly, recent, boundary, stale], now)).toEqual({
+    run: [recent, boundary],
+    skipped: [weekly, stale],
+  });
+});
+
 it("moves to the next run and records how it went", () => {
   // Monday Oct 5 09:00 → next weekday is Tuesday Oct 6 09:00.
   const claimed = afterRun(habit(), at(5, 9));

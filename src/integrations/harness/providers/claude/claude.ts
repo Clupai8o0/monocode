@@ -1,4 +1,5 @@
 import { TurnNotReadyError } from "../../core/types";
+import { habitAppRead } from "../../core/habitAppRead";
 import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { report } from "../../../../platform/errors/report";
 import { ClaudeControl } from "./claudeControl";
@@ -148,6 +149,7 @@ type LiveAgentTask = {
 };
 
 export type Live = {
+  habitAppCli?: string;
   alive: boolean;
   settings: ClaudeSettings;
   control: ClaudeControl;
@@ -848,6 +850,7 @@ async function runTurn(live: Live, input: SendTurnInput): Promise<void> {
   const joiningProvider = live.activeTurn;
   if (!joiningProvider) {
     resetClaudeTurn(live);
+    live.habitAppCli = input.habitAppCli;
     live.turnEvent = input.onEvent;
   }
   live.onTurnResult = input.onTurnResult;
@@ -1382,7 +1385,9 @@ async function handleControlRequest(
     return;
   }
 
-  if (live.runtimeMode === "full-access") {
+  if (live.runtimeMode === "full-access" ||
+      (toolName === "Bash" && !input.dangerouslyDisableSandbox &&
+        habitAppRead(live.habitAppCli, input.command))) {
     await writeJson(
       sessionId,
       buildControlResponse(

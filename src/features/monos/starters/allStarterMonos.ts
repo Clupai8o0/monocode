@@ -5,6 +5,7 @@ import { KICKOFF_MONO } from "./kickoffMono";
 import { MONO_MAKER } from "./makerMono";
 import { starterMonoId, type StarterMono } from "./starterMono";
 import { SWEEP_MONO } from "./sweepMono";
+import { WORKFLOW_COACH_MONO } from "./workflowCoachMono";
 
 /** Every Mono the app makes once, in rail order. */
 export const STARTER_MONOS: readonly StarterMono[] = [
@@ -14,6 +15,7 @@ export const STARTER_MONOS: readonly StarterMono[] = [
   DOJO_MONO,
   GRAFT_MONO,
   AUDITOR_MONO,
+  WORKFLOW_COACH_MONO,
 ];
 
 /**

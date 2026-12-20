@@ -18,6 +18,7 @@ import { GRAFT_MONO, GRAFT_SOUL } from "./graftMono";
 import { KICKOFF_MONO, KICKOFF_SOUL } from "./kickoffMono";
 import { MONO_MAKER, MONO_MAKER_SOUL } from "./makerMono";
 import { SWEEP_MONO, SWEEP_SOUL } from "./sweepMono";
+import { WORKFLOW_COACH_MONO, WORKFLOW_COACH_SOUL } from "./workflowCoachMono";
 import { isStarterMono, STARTER_MONOS } from "./allStarterMonos";
 import { monoShowsIn } from "./monoShowsIn";
 import { DEFAULT_PROJECTS_PARENT } from "./projectFolders";
@@ -45,7 +46,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("starter Monos", () => {
   async function moveIn(old: Record<string, string>) {
     const current: Record<string, string> = {};
-    for (const key of [ROSTER_KEY, ...STARTER_MONOS.flatMap((s) => [s.key, s.legacyKey!])]) {
+    for (const key of [ROSTER_KEY, ...STARTER_MONOS.flatMap((s) => s.legacyKey ? [s.key, s.legacyKey] : [s.key])]) {
       const value = localStorage.getItem(key);
       if (value !== null) current[key] = value;
     }
@@ -68,7 +69,7 @@ describe("starter Monos", () => {
     await moveIn(old);
     await moveIn(old);
     expect(listMonos().map((m) => m.name)).toEqual([
-      "Kickoff", "Mono Maker", "Coding Coach", "Git Fixer", "Code Audit",
+      "Kickoff", "Mono Maker", "Coding Coach", "Git Fixer", "Code Audit", "Workflow Coach",
     ]);
     expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
     expect(starterMonoId(MONO_MAKER)).toBe("old-maker");
@@ -91,7 +92,7 @@ describe("starter Monos", () => {
     expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
   });
 
-  it("seeds all six once in rail order, with their new keys, looks, souls and no projects", async () => {
+  it("seeds all seven once in rail order, with their new keys, looks, souls and no projects", async () => {
     expect(DEFAULT_PROJECTS_PARENT).toBe("~/Documents/projects");
     expect(DOJO_FOLDER).toBe("~/Documents/projects/dojo");
 
@@ -99,7 +100,7 @@ describe("starter Monos", () => {
     await seedStarterMonos();
 
     const roster = listMonos();
-    expect(roster).toHaveLength(6);
+    expect(roster).toHaveLength(7);
     expect(roster.map((mono) => mono.name)).toEqual([
       "New Project",
       "Mono Builder",
@@ -107,6 +108,7 @@ describe("starter Monos", () => {
       "Coding Coach",
       "Git Fixer",
       "Code Audit",
+      "Workflow Coach",
     ]);
 
     expect(KICKOFF_MONO.key).toBe("monocode.starter.kickoff");
@@ -115,6 +117,7 @@ describe("starter Monos", () => {
     expect(DOJO_MONO.key).toBe("monocode.starter.dojo");
     expect(GRAFT_MONO.key).toBe("monocode.starter.graft");
     expect(AUDITOR_MONO.key).toBe("monocode.starter.auditor");
+    expect(WORKFLOW_COACH_MONO.key).toBe("monocode.starter.workflowCoach");
 
     const kickoff = findMono(starterMonoId(KICKOFF_MONO)!)!;
     expect(kickoff).toMatchObject({
@@ -160,6 +163,13 @@ describe("starter Monos", () => {
       projects: [],
       instructions: AUDITOR_SOUL,
     });
+    expect(findMono(starterMonoId(WORKFLOW_COACH_MONO)!)).toMatchObject({
+      name: "Workflow Coach",
+      mascot: "gear",
+      color: MONO_COLORS[7],
+      projects: [],
+      instructions: WORKFLOW_COACH_SOUL,
+    });
 
     for (const spec of STARTER_MONOS) {
       const id = starterMonoId(spec)!;
@@ -173,7 +183,7 @@ describe("starter Monos", () => {
       expect(findMascot(spec.mascot)?.name).toBe(spec.mascot);
       expect(spec.job.length).toBeGreaterThan(0);
       expect(spec.job.length).toBeLessThanOrEqual(MONO_JOB_MAX);
-      expect(spec.soul).toMatch(new RegExp(`^You are (the )?${spec.name} \\(`));
+      expect(spec.soul).toMatch(new RegExp(`^You are (the )?${spec.name}( \\(|\\.)`));
     }
     for (const part of ["name", "mascot", "color"] as const) {
       expect(new Set(STARTER_MONOS.map((spec) => spec[part])).size).toBe(
@@ -204,7 +214,7 @@ describe("starter Monos", () => {
     await seedStarterMonos(STARTER_MONOS);
     expect(starterMonoId(GRAFT_MONO)).toBeUndefined();
     expect(ensureStarterMono(GRAFT_MONO)).toBeUndefined();
-    expect(listMonos()).toHaveLength(5);
+    expect(listMonos()).toHaveLength(6);
   });
 
   it("honours old monocode.fork.* keys so imported profiles are neither doubled nor resurrected", async () => {
@@ -242,8 +252,8 @@ describe("starter Monos", () => {
 
     await seedStarterMonos(STARTER_MONOS);
 
-    // 2 imported + 3 fresh (Dojo, Graft, Auditor); deleted Sweep stays deleted.
-    expect(listMonos()).toHaveLength(5);
+    // Two imported and four fresh. Deleted Sweep stays deleted.
+    expect(listMonos()).toHaveLength(6);
     expect(starterMonoId(KICKOFF_MONO)).toBe(importedKickoff.id);
     expect(starterMonoId(MONO_MAKER)).toBe(importedMaker.id);
     expect(starterMonoId(SWEEP_MONO)).toBeUndefined();

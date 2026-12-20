@@ -1,3 +1,4 @@
+import { habitReadOption } from "../../core/habitAppRead";
 import { nativeModelId } from "../../../../features/sessions/model/models";
 import { AcpSubagents } from "../../core/acpSubagents";
 import type { RuntimeMode } from "../../../../features/sessions/model/session";
@@ -38,6 +39,7 @@ type SessionSetupResult = {
 };
 
 type Live = {
+  habitAppCli?: string;
   threadId: string;
   /** Generation-scoped child id (`thread#n`): a recycled process can never
    *  deliver stdout to or take writes from a different generation. */
@@ -163,6 +165,7 @@ export async function sendAntigravityTurn(input: SendTurnInput): Promise<void> {
       // queued send cannot redirect or repolicy the turn still running.
       live.onEvent = input.onEvent;
       live.runtimeMode = input.runtimeMode;
+      live.habitAppCli = input.habitAppCli;
       live.planning = input.intent === "plan";
       live.cancelled = false;
       live.muteUpdates = false;
@@ -800,7 +803,7 @@ async function handlePermission(live: Live, id: number, params: unknown) {
       request.optionKinds,
     );
   } else {
-    optionId = autoPermissionOption(
+    optionId = habitReadOption(live.habitAppCli, params) ?? autoPermissionOption(
       live.runtimeMode, request.kind, request.optionIds, request.optionKinds,
     );
     if (!optionId) {

@@ -18,6 +18,8 @@ import {
   type Habit,
 } from "../../monos/model/monoHabits";
 import { MONO_MAKER } from "../../monos/starters/makerMono";
+import { GRAFT_MONO } from "../../monos/starters/graftMono";
+import { visibleLocalProjects } from "./agentAppChats";
 import { DEFAULT_PROJECTS_PARENT } from "../../monos/starters/projectFolders";
 import {
   starterMonoId,
@@ -105,8 +107,15 @@ export async function handleAgentAppStarters(
   switch (action) {
     case "projects.create":
       return handleProjectCreate(source, input, host);
-    case "projects.look":
+    case "projects.look": {
+      const mono = host.monoOf?.(source.id);
+      if (mono && !mono.projects.length && input.project === undefined &&
+          host.isHabitRun?.(source.id) && mono.id === starterMonoId(GRAFT_MONO)) {
+        const rail = [...loadRecents().map(({ path }) => path), ...loadPinnedProjects()];
+        return { projects: await visibleLocalProjects(host, rail) };
+      }
       return projectLook(resolveLookProject(source, action, input, host));
+    }
     case "projects.look.set":
       return setProjectLook(
         resolveLookProject(source, action, input, host),

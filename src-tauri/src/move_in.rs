@@ -479,6 +479,7 @@ fn import_db_tables(
 
     import_automation_runs(old, Some(&tx), false, report)?;
     rewrite_imported_paths(old, &tx, &legacy_prefixes(src), target)?;
+    crate::session_store::backfill_chat_stats(&tx).map_err(|e| e.to_string())?;
 
     tx.commit().map_err(|e| e.to_string())?;
     let _ = conn.execute_batch(

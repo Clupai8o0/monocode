@@ -42,6 +42,8 @@ describe("MonoCode CLI tool calls", () => {
     for (const [action, label] of [
       ["monos.list", "List project Monos"],
       ["monos.configure", "Configure a Mono"],
+      ["chats.recent", "List recent chats"],
+      ["chats.read", "Read a chat"],
       ["sessions.stop", "Stop a session"],
       ["sessions.archive", "Archive a session"],
       ["sessions.delete", "Delete a session"],

@@ -272,7 +272,11 @@ export function dueHabits(
       continue;
     }
     if (!habit.enabled || habit.nextRunAt > now) continue;
-    (now - habit.nextRunAt <= MISSED_RUN_GRACE_MS ? run : skipped).push(habit);
+    const late = now - habit.nextRunAt;
+    const catchUp = habit.schedule.scheduleKind === "weekly"
+      ? late < 24 * 60 * 60 * 1000
+      : late <= MISSED_RUN_GRACE_MS;
+    (catchUp ? run : skipped).push(habit);
   }
   return { run, skipped };
 }

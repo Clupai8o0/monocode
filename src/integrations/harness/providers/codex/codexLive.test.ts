@@ -111,6 +111,7 @@ const waitFor = async (pred: () => boolean, label: string) => {
 async function startTurn(
   sessionId: string,
   options: {
+    habitAppCli?: string;
     runtimeMode?: RuntimeMode;
     intent?: TurnIntent;
     resume?: boolean;
@@ -146,6 +147,7 @@ async function startTurn(
     modelSettings: options.modelSettings ?? {},
     providerAccountId: options.providerAccountId,
     runtimeMode: options.runtimeMode ?? "supervised",
+    habitAppCli: options.habitAppCli,
     controlsAgents: options.controlsAgents,
     ephemeral: options.ephemeral,
     codexStore: options.codexStore,
@@ -1706,6 +1708,24 @@ describe("codex live turn sequence", () => {
       await turn;
     },
   );
+
+  it("permits only the supervised habit's read command without an approval", async () => {
+    const { events, turn } = await startTurn("codex-live", { habitAppCli: "/app/bin app" });
+    const request = (id: number, command: string) => onLine!(JSON.stringify({
+      id, method: "item/commandExecution/requestApproval",
+      params: { itemId: "cmd_" + id, command },
+    }));
+    request(91, "/app/bin app chats.recent");
+    await waitFor(() => parse().some((m) => m.id === 91), "habit read");
+    expect(parse().find((m) => m.id === 91)?.result).toEqual({ decision: "accept" });
+    expect(events.some((e) => e.type === "approval.requested")).toBe(false);
+    request(92, "/app/bin app chats.recent && other");
+    const approval = events.find((event) => event.type === "approval.requested")!;
+    respondCodexApproval("codex-live", approval.requestId, "deny");
+    await waitFor(() => parse().some((m) => m.id === 92), "denial");
+    notify("turn/completed", { turn: { id: "turn_1", status: "completed" } });
+    await turn;
+  });
 
   it("still waits for an explicit command decision in supervised mode", async () => {
     const { events, turn } = await startTurn("codex-live");
