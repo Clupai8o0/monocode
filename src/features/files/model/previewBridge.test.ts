@@ -100,6 +100,9 @@ describe("in the preview frame", () => {
     expect(store.getItem("theme")).toBe("blue");
     expect(store.count).toBe("4");
     expect("theme" in store).toBe(true);
+    expect(store.hasOwnProperty("theme")).toBe(true);
+    expect(store.hasOwnProperty("missing")).toBe(false);
+    expect(String(store)).toBe("[object Object]");
     expect(Object.keys(store)).toEqual(["theme", "count"]);
     expect(store.key(1)).toBe("count");
     expect(store.key(2)).toBeNull();
@@ -248,7 +251,16 @@ describe("in the preview frame", () => {
       true,
     ],
     ['<span style="visibility:hidden">hidden</span>', 0, 12, true],
+    [
+      '<p style="visibility:hidden"><b style="visibility:visible">shown</b></p>',
+      0,
+      12,
+      false,
+    ],
     ["<canvas></canvas>", 0, 8, false],
+    ['<div style="background-color:rgb(1, 2, 3)"></div>', 0, 40, false],
+    ['<div style="background-color:rgba(0, 0, 0, 0)"></div>', 0, 40, true],
+    ['<div style="background-color:rgb(1, 2, 3)"></div>', 0, 4000, true],
     ["<button></button>", 0, 7, true],
     ['<div style="background-image:url(a.png)"></div>', 0, 10, false],
   ] as const)(
@@ -264,6 +276,7 @@ describe("in the preview frame", () => {
           ...style,
           opacity: style.opacity || "1",
           visibility: style.visibility,
+          backgroundColor: style.backgroundColor,
           backgroundImage: style.backgroundImage,
         } as CSSStyleDeclaration;
       };

@@ -24,7 +24,12 @@ const bridge = String.raw`<script>try { (function (w, d) {
       get length() { return items.size; }
     };
     return new Proxy(Object.create(null), {
-      get(_, k) { return Object.prototype.hasOwnProperty.call(methods, k) ? methods[k] : items.get(k); },
+      get(_, k) {
+        if (Object.prototype.hasOwnProperty.call(methods, k)) {
+          return methods[k];
+        }
+        return items.has(k) ? items.get(k) : Object.prototype[k];
+      },
       set(_, k, v) { methods.setItem(k, v); return true; },
       deleteProperty(_, k) { items.delete(k); return true; },
       has(_, k) { return items.has(k) || Object.prototype.hasOwnProperty.call(methods, k); },
@@ -138,13 +143,19 @@ const bridge = String.raw`<script>try { (function (w, d) {
       return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 &&
         box.top < height && box.left < width;
     }
+    function paints(style, box) {
+      /* A coat of paint over the whole page is a backdrop, not content. */
+      return !/^(transparent|rgba\(.*, 0\))$/.test(style.backgroundColor || "transparent") &&
+        (box.width < width * 0.9 || box.height < height * 0.9);
+    }
     const opacity = new WeakMap();
+    const unseen = new WeakSet();
     const range = d.createRange();
     const nodes = d.createTreeWalker(d.documentElement, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
     for (let node = nodes.currentNode; node; node = nodes.nextNode()) {
       const parentOpacity = opacity.get(node.parentElement);
       if (node.nodeType === 3) {
-        if (parentOpacity > 0.05 && node.data.trim()) {
+        if (parentOpacity > 0.05 && !unseen.has(node.parentElement) && node.data.trim()) {
           range.selectNodeContents(node);
           if (Array.from(range.getClientRects()).some(inView)) {
             return;
@@ -153,19 +164,27 @@ const bridge = String.raw`<script>try { (function (w, d) {
         continue;
       }
       const style = w.getComputedStyle(node);
-      const hidden = style.display === "none" || style.visibility === "hidden" ||
-        style.visibility === "collapse" || style.contentVisibility === "hidden";
+      const hidden = style.display === "none" || style.contentVisibility === "hidden";
       const effective = hidden ? 0 : (parentOpacity === undefined ? 1 : parentOpacity) * Number(style.opacity);
       opacity.set(node, effective);
       if (effective <= 0.05) {
         continue;
       }
-      const background = style.backgroundImage && style.backgroundImage !== "none";
-      if (background || /^(img|svg|canvas|video|input|button|select|textarea)$/i.test(node.tagName)) {
-        const box = node.getBoundingClientRect();
-        if (inView(box) && (background || (box.width >= 8 && box.height >= 8))) {
-          return;
-        }
+      /* A visible child can sit inside a parent with visibility: hidden. */
+      if (style.visibility === "hidden" || style.visibility === "collapse") {
+        unseen.add(node);
+        continue;
+      }
+      const box = node.getBoundingClientRect();
+      if (!inView(box)) {
+        continue;
+      }
+      if (style.backgroundImage && style.backgroundImage !== "none") {
+        return;
+      }
+      if (box.width >= 8 && box.height >= 8 && (node.shadowRoot || paints(style, box) ||
+        /^(img|svg|canvas|video|input|button|select|textarea)$/i.test(node.tagName))) {
+        return;
       }
     }
     problem("blank", "", "");
