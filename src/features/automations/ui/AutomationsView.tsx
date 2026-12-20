@@ -50,7 +50,6 @@ import {
 import { subscribeMonoFiles } from "../../monos/model/monoFiles";
 import { habitScheduleLabel, loadHabits, type Habit } from "../../monos/model/monoHabits";
 import { habitActions } from "../../monos/ui/MonoHabits";
-import { when } from "../../monos/ui/HabitPage";
 import { SearchableProjectPicker } from "../../projects/ui/SearchableProjectPicker";
 import { SearchableSelect } from "../../../shared/ui/SearchableSelect";
 import { SkillPromptField } from "../../skills/ui/SkillPromptField";
@@ -481,7 +480,7 @@ function AutomationsContent({
                       <span className="min-w-0 flex-1">
                         <span className="block truncate pr-9 text-[13px] font-semibold">{habit.name}</span>
                         <span className="mt-1 block text-[11px] text-content/45">
-                          {look.name} · {schedule} · {habit.enabled ? `Next ${when(habit.nextRunAt)}` : "Paused"}
+                          {look.name} · {habit.enabled ? schedule : "Paused"}
                         </span>
                       </span>
                     </button>
@@ -489,7 +488,7 @@ function AutomationsContent({
                       <ToggleSwitch
                         label={`${habit.name}, ${look.name}`}
                         on={habit.enabled}
-                        onChange={() => habitActions(id).toggle(habit.id)}
+                        onChange={(on) => habitActions(id).setEnabled(habit.id, on)}
                         compact
                       />
                     </span>
@@ -566,7 +565,7 @@ function useScheduledHabits(scope: string | undefined, query: string, enabled: b
     const refresh = async () => {
       const request = ++version;
       const groups = await Promise.all(listMonos().map(async (mono) => {
-        if (scope && !monoWorksOn(mono, scope)) return [];
+        if (scope && mono.projects.length && !monoWorksOn(mono, scope)) return [];
         const look = monoLook(mono);
         const habits = await loadHabits(mono.id).catch(() => []);
         return habits.map((habit) => ({

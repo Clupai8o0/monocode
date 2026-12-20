@@ -6,6 +6,7 @@ import {
   subscribeOperatorPolicy,
 } from "../../agent-app/data/operatorPolicyStore";
 import { isLocalProject } from "../../projects/model/recents";
+import { subscribeGitChanged } from "../../../platform/tauri/fs";
 import { getComposerDraft, setComposerDraft } from "../../sessions/model/draftCache";
 import { appendDraftLine, requestAddToChat } from "../../sessions/model/quoteDraft";
 import { sessionWorkCwd, type Session } from "../../sessions/model/session";
@@ -37,9 +38,10 @@ const DAY = 86_400_000;
 
 function cachedRead<T>(ttl: number, read: (path: string) => Promise<T>) {
   const cache = new Map<string, { until: number; result: Promise<T | null> }>();
-  return (path: string) => {
+  return (path: string, fresh = false) => {
     const key = projectKey(path);
     const now = Date.now();
+    if (fresh) cache.delete(key);
     for (const [id, entry] of cache) {
       if (entry.until <= now) cache.delete(id);
     }
@@ -104,7 +106,11 @@ async function canSuggest(project: string, checkout: string) {
   }
 }
 
-export type OpenSuggestedMono = (monoId: string, prompt: string) => void;
+/** Resolves false when another view took over before the Mono opened. */
+export type OpenSuggestedMono = (
+  monoId: string,
+  prompt: string,
+) => void | Promise<boolean>;
 
 export function draftMonoSuggestion(sessionId: string, prompt: string) {
   const draft = getComposerDraft(sessionId) ?? "";
@@ -185,20 +191,25 @@ export function useMonoSuggestion(input: Input) {
       }
     }
 
-    // Check permissions again, including edits made during the debounce.
+    // Check access and the project again, including edits made during the debounce.
     pickCurrent.current = async () => {
       const request = version;
-      const ok = await canSuggest(project, checkout);
+      const [ok, now] = await Promise.all([
+        canSuggest(project, checkout),
+        readSigns(checkout, true),
+      ]);
       if (request !== version) return null;
       if (!ok) {
         allowed = false;
         refresh();
         return null;
       }
+      signs = now;
+      refresh();
       return pick(readDraft());
     };
 
-    async function load() {
+    async function load(fresh = false) {
       const request = ++version;
       const ok = await canSuggest(project, checkout);
       if (request !== version) return;
@@ -215,7 +226,7 @@ export function useMonoSuggestion(input: Input) {
           refresh();
         });
       }
-      const result = await readSigns(checkout);
+      const result = await readSigns(checkout, fresh);
       if (request !== version) return;
       signs = result;
       refresh();
@@ -233,7 +244,14 @@ export function useMonoSuggestion(input: Input) {
       };
     }
     void load();
-    window.addEventListener("focus", load);
+    const onFocus = () => void load();
+    window.addEventListener("focus", onFocus);
+    // A resolved conflict takes its chip away. Bursts of git events count once.
+    let gitTimer: ReturnType<typeof setTimeout> | undefined;
+    const stopGit = subscribeGitChanged(() => {
+      clearTimeout(gitTimer);
+      gitTimer = setTimeout(() => void load(true), 1000);
+    });
     const stopPolicy = subscribeOperatorPolicy(() => {
       allowed = false;
       refresh();
@@ -243,7 +261,9 @@ export function useMonoSuggestion(input: Input) {
     const stopSnoozes = subscribeMonoSnoozes(refresh);
     return () => {
       version++;
-      window.removeEventListener("focus", load);
+      window.removeEventListener("focus", onFocus);
+      stopGit();
+      clearTimeout(gitTimer);
       stopPolicy();
       stopRoster();
       stopSnoozes();
@@ -260,9 +280,9 @@ export function useMonoSuggestion(input: Input) {
     if (current?.kind !== suggestion.kind || current.monoId !== suggestion.monoId) return;
     const mono = findMono(current.monoId);
     if (!mono) return;
+    if ((await onOpenMono(mono.id, current.prompt)) === false) return;
     if (!monoWorksOn(mono, project)) addMonoProject(mono.id, project);
     snoozeMonoSuggestion(current.kind, project, DAY);
-    onOpenMono(mono.id, current.prompt);
   }
 
   function dismiss() {

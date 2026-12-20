@@ -44,7 +44,7 @@ export const MONO_MAKER: StarterMono = {
   key: "monocode.starter.maker",
   legacyKey: "monocode.fork.monoMaker",
   name: "Mono Builder",
-  job: "Makes and improves Monos",
+  job: "Makes other Monos",
   mascot: "hammer",
   color: MONO_COLORS[6],
   soul: MONO_MAKER_SOUL,

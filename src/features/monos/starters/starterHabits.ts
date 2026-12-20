@@ -12,6 +12,7 @@ import {
   parseHabits,
   serializeHabits,
 } from "../model/monoHabits";
+import { findMono } from "../model/mono";
 import { GRAFT_MONO } from "./graftMono";
 import { starterMonoId, withMonoConfigurationLock } from "./starterMono";
 import { SWEEP_MONO } from "./sweepMono";
@@ -54,6 +55,10 @@ async function seedHabit(spec: (typeof WEEKLY)[number], prepare: Prepare) {
   const marker = `${id}:${spec.key}`;
   const done: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
   if (!Array.isArray(done) || done.includes(marker)) return;
+  // A move-in can bring the same starter under another id. One check a week is
+  // enough, so the new one waits while the first still exists.
+  if (done.some((entry) => typeof entry === "string" && entry.endsWith(`:${spec.key}`) &&
+      findMono(entry.slice(0, -spec.key.length - 1)))) return;
 
   const file = await readAgentFile(id, "habits.json");
   const habits = parseHabits(file.text);

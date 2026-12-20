@@ -9,6 +9,7 @@ import {
   getComposerDraft,
   setComposerDraft,
 } from "../../sessions/model/draftCache";
+import { notifyGitChanged } from "../../../platform/tauri/fs";
 import { newSession } from "../../sessions/model/session";
 import { saveMonosEnabled } from "../../settings/model/settings";
 import type { Worktree } from "../../source-control/model/worktrees";
@@ -205,6 +206,34 @@ it("checks both real paths, fails closed and checks again before handing a proje
   api.policy.mockResolvedValue(JSON.stringify({ clientFolders: ["/public"] }));
   await act(async () => api.changed());
   expect(container.textContent).toBe("");
+});
+
+it("looks again after Git changes and before handing over", async () => {
+  const base = chat("/moving");
+  await render(base);
+  expect(container.textContent).toContain("Ask Git Fixer");
+  api.signs.mockResolvedValue(clear);
+  await act(async () => container.querySelector("button")!.click());
+  expect(open).not.toHaveBeenCalled();
+  expect(container.textContent).toBe("");
+  api.signs.mockReset().mockResolvedValue(conflict);
+  await act(async () => {
+    notifyGitChanged();
+    notifyGitChanged();
+    await vi.advanceTimersByTimeAsync(1000);
+  });
+  expect(api.signs).toHaveBeenCalledTimes(1);
+  expect(container.textContent).toContain("Ask Git Fixer");
+});
+
+it("keeps the offer and the Mono's projects when the Mono never opened", async () => {
+  await render(chat("/elsewhere"));
+  open.mockResolvedValueOnce(false);
+  await act(async () => container.querySelector("button")!.click());
+  expect(open).toHaveBeenCalledOnce();
+  expect(findMono(starterMonoId(GRAFT_MONO)!)?.projects).toEqual([]);
+  expect(readMonoSnoozes()).toEqual({});
+  expect(container.textContent).toContain("Ask Git Fixer");
 });
 
 it("shows one quiet, dismissible row and shares the 14 day snooze across checkouts", async () => {

@@ -1,6 +1,7 @@
+use std::collections::HashSet;
 use std::path::Path;
 
-use crate::fs::{expand_home, git_output};
+use crate::fs::{expand_home, git_output, git_output_capped};
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,16 +20,27 @@ pub async fn project_signs(project: String) -> Result<ProjectSigns, String> {
 
 fn signs(root: &Path) -> ProjectSigns {
     let disk = disk_space(root);
-    let conflicted_files = git_output(root, &["diff", "--name-only", "--diff-filter=U", "-z"])
-        .map(|paths| paths.iter().filter(|&&byte| byte == 0).count())
-        .unwrap_or(0);
     ProjectSigns {
-        conflicted_files,
+        conflicted_files: conflicted_files(root),
         operation: operation(root),
         empty_folder: empty_folder(root),
         disk_free_bytes: disk.map(|(free, _)| free),
         disk_total_bytes: disk.map(|(_, total)| total),
     }
+}
+
+/// Reads the index only, for this folder only, so a huge checkout stays quick.
+fn conflicted_files(root: &Path) -> usize {
+    let Some((entries, _)) = git_output_capped(root, &["ls-files", "-u", "-z"], 1 << 20, None)
+    else {
+        return 0;
+    };
+    // Each conflicted path is listed once per side: "mode hash stage<tab>path".
+    entries
+        .split(|&byte| byte == 0)
+        .filter_map(|entry| entry.splitn(2, |&byte| byte == b'\t').nth(1))
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 fn operation(root: &Path) -> Option<&'static str> {

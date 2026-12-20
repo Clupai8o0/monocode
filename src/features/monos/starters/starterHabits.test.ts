@@ -84,8 +84,12 @@ it("preserves pauses, deletions and existing same-name habits without preparing 
   expect(files.has(disk)).toBe(false);
   expect((await loadHabits(review))[0].enabled).toBe(false);
   expect((await loadHabits(existing))[0].instructions).toBe("Mine");
-  expect(markers()).toHaveLength(4);
+  expect(markers()).toHaveLength(3);
   expect(prepare).not.toHaveBeenCalled();
+  // The Mono that already has the check still exists, so a second one waits.
+  files.delete(existing);
+  await seedStarterHabits(prepare);
+  expect(files.has(existing)).toBe(false);
 });
 
 it("skips deleted Monos, retries failures and seeds a replacement under its imported id", async () => {
@@ -96,6 +100,7 @@ it("skips deleted Monos, retries failures and seeds a replacement under its impo
   await seedStarterHabits(prepare);
   expect(markers()).toHaveLength(2);
   const imported = createMono([]).id;
+  removeMono(starterMonoId(SWEEP_MONO)!);
   localStorage.setItem(SWEEP_MONO.legacyKey!, JSON.stringify({ id: imported }));
   await seedStarterHabits(prepare);
   expect((await loadHabits(imported))[0].name).toBe("Disk check");

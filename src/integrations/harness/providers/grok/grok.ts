@@ -95,10 +95,11 @@ export async function sendGrokTurn(input: SendTurnInput): Promise<void> {
 
   live.onEvent = input.onEvent;
   live.runtimeMode = input.runtimeMode;
-  live.habitAppCli = input.habitAppCli;
   live.turns = live.turns
     .catch(() => undefined)
     .then(async () => {
+      // Set with its own turn: a queued habit must not grant the running one.
+      live.habitAppCli = input.habitAppCli;
       live.cancelled = false;
       live.muteUpdates = false;
       try {

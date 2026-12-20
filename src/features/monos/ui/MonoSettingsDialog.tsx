@@ -515,6 +515,7 @@ function TextField({
   latest.current = read;
   const [draft, setDraft] = useState(read);
   const editing = useRef(false);
+  const cancelled = useRef(false);
   // A reset clears it while this dialog is open.
   useEffect(
     () =>
@@ -533,6 +534,10 @@ function TextField({
       onFocus={() => (editing.current = true)}
       onBlur={() => {
         editing.current = false;
+        if (cancelled.current) {
+          cancelled.current = false;
+          return;
+        }
         const value = draft.trim().slice(0, maxLength);
         if (value !== read()) save(value);
         setDraft(value);
@@ -542,6 +547,7 @@ function TextField({
           event.currentTarget.blur();
         }
         if (event.key === "Escape") {
+          cancelled.current = true;
           setDraft(read());
           event.currentTarget.blur();
         }

@@ -72,6 +72,22 @@ impl SessionStore {
         })
     }
 
+    /// Read without waiting behind saves; in-memory stores have one connection.
+    fn read<T>(
+        &self,
+        run: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, String> {
+        let read_conn = self
+            .read_conn
+            .lock()
+            .map_err(|_| "Session read store is locked")?;
+        match read_conn.as_ref() {
+            Some(conn) => run(conn),
+            None => run(&*self.lock_conn()?),
+        }
+        .map_err(|e| e.to_string())
+    }
+
     pub(crate) fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         self.conn
             .lock()
@@ -1034,10 +1050,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
            opening TEXT NOT NULL,
            failures INTEGER NOT NULL
          ) WITHOUT ROWID;",
-    )?;
-    let tx = conn.unchecked_transaction()?;
-    backfill_chat_stats(&tx)?;
-    tx.commit()
+    )
 }
 
 fn ensure_orchestration_history(conn: &Connection) -> rusqlite::Result<()> {
@@ -1712,10 +1725,18 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
-fn save_chat_stats(conn: &Connection, id: &str, blocks: &Value) -> rusqlite::Result<()> {
-    let mut opening = String::new();
-    let mut messages = 0;
-    let mut failures = 0;
+struct ChatStats {
+    messages: i64,
+    opening: String,
+    failures: i64,
+}
+
+fn chat_stats(blocks: &Value) -> ChatStats {
+    let mut stats = ChatStats {
+        messages: 0,
+        opening: String::new(),
+        failures: 0,
+    };
     let mut failed_turn = false;
     for block in blocks.as_array().into_iter().flatten() {
         if block["role"] == "user" {
@@ -1726,8 +1747,8 @@ fn save_chat_stats(conn: &Connection, id: &str, blocks: &Value) -> rusqlite::Res
             {
                 continue;
             }
-            if messages == 0 {
-                opening = block["text"]
+            if stats.messages == 0 {
+                stats.opening = block["text"]
                     .as_str()
                     .unwrap_or("")
                     .trim()
@@ -1735,50 +1756,80 @@ fn save_chat_stats(conn: &Connection, id: &str, blocks: &Value) -> rusqlite::Res
                     .take(200)
                     .collect();
             }
-            messages += 1;
+            stats.messages += 1;
         } else if block["role"] == "tool"
             && matches!(block["tool"]["status"].as_str(), Some("failed" | "error"))
         {
-            failures += 1;
+            stats.failures += 1;
         } else if block["notice"] == "error" && !failed_turn {
-            failures += 1;
+            stats.failures += 1;
             failed_turn = true;
         }
     }
+    stats
+}
+
+fn save_chat_stats(conn: &Connection, id: &str, blocks: &Value) -> rusqlite::Result<()> {
+    let stats = chat_stats(blocks);
     conn.execute(
         "INSERT OR REPLACE INTO session_chat_stats (session_id, user_messages, opening, failures)
          VALUES (?1, ?2, ?3, ?4)",
-        params![id, messages, opening, failures],
+        params![id, stats.messages, stats.opening, stats.failures],
     )?;
     Ok(())
 }
 
-// Index only missing summaries within the maximum review window, including imports.
-// The covering index keeps subsequent launches away from the transcript blobs.
-pub(crate) fn backfill_chat_stats(conn: &Connection) -> rusqlite::Result<()> {
-    let missing = conn
-        .prepare(
+const CHAT_STATS_BATCH: usize = 20;
+
+/// Summarize chats saved before summaries existed, or brought in by a move,
+/// within the longest review window. It runs when the summaries are asked for,
+/// never at launch, and holds no lock while a transcript is parsed.
+fn backfill_chat_stats(store: &SessionStore) -> Result<(), String> {
+    let missing = store.read(|conn| {
+        conn.prepare(
             "SELECT id FROM sessions INDEXED BY sessions_cwd_cover_idx
-         WHERE updated_at >= ?1 AND has_user_message = 1
-           AND id NOT IN (SELECT session_id FROM session_chat_stats)
-           AND id NOT IN (SELECT session_id FROM mono_transcripts)
-           AND id NOT IN (SELECT session_id FROM orchestration_workers)
-           AND id NOT IN (SELECT lead_id FROM orchestration_runs)
-           AND id NOT IN (SELECT id FROM sessions WHERE inbox_ask IS NOT NULL)",
+             WHERE updated_at >= ?1 AND has_user_message = 1
+               AND id NOT IN (SELECT session_id FROM session_chat_stats)
+               AND id NOT IN (SELECT session_id FROM mono_transcripts)
+               AND id NOT IN (SELECT session_id FROM orchestration_workers)
+               AND id NOT IN (SELECT lead_id FROM orchestration_runs)
+               AND id NOT IN (SELECT id FROM sessions WHERE inbox_ask IS NOT NULL)",
         )?
         .query_map([now_millis() - 31 * 86_400_000], |row| {
             row.get::<_, String>(0)
         })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let mut read = conn.prepare("SELECT blocks_json FROM sessions WHERE id = ?1")?;
-    for id in missing {
-        let raw: String = read.query_row([&id], |row| row.get(0))?;
-        if let Ok(blocks) = serde_json::from_str(&raw) {
-            save_chat_stats(conn, &id, &blocks)?;
+        .collect::<rusqlite::Result<Vec<_>>>()
+    })?;
+    for ids in missing.chunks(CHAT_STATS_BATCH) {
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            let raw = store.read(|conn| {
+                conn.query_row(
+                    "SELECT blocks_json FROM sessions WHERE id = ?1",
+                    [id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+            })?;
+            if let Some(Ok(blocks)) = raw.map(|raw| serde_json::from_str::<Value>(&raw)) {
+                found.push((id, chat_stats(&blocks)));
+            }
         }
+        let conn = store.lock_conn()?;
+        let write = || -> rusqlite::Result<()> {
+            let tx = conn.unchecked_transaction()?;
+            for (id, stats) in &found {
+                // A chat saved or deleted meanwhile already has the right answer.
+                tx.execute(
+                    "INSERT OR IGNORE INTO session_chat_stats
+                       (session_id, user_messages, opening, failures)
+                     SELECT id, ?2, ?3, ?4 FROM sessions WHERE id = ?1",
+                    params![id, stats.messages, stats.opening, stats.failures],
+                )?;
+            }
+            tx.commit()
+        };
+        write().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1789,8 +1840,8 @@ pub fn session_chat_summaries(
     since: i64,
     session_id: Option<String>,
 ) -> Result<Vec<Value>, String> {
-    let conn = store.lock_conn()?;
-    chat_summaries(&conn, since, session_id.as_deref()).map_err(|e| e.to_string())
+    backfill_chat_stats(&store)?;
+    store.read(|conn| chat_summaries(conn, since, session_id.as_deref()))
 }
 
 // A read by id can reach older chats that predate the summary index.
@@ -2327,7 +2378,9 @@ mod tests {
              DELETE FROM session_chat_stats WHERE session_id IN ('chat', 'older');",
         )
         .unwrap();
-        backfill_chat_stats(&conn).unwrap();
+        drop(conn);
+        backfill_chat_stats(&store).unwrap();
+        let conn = store.lock_conn().unwrap();
         conn.authorizer(Some(|context: rusqlite::hooks::AuthContext<'_>| {
             if matches!(
                 context.action,

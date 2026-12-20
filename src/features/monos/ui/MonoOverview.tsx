@@ -285,7 +285,7 @@ export function MonoOverview({
             cwd={cwd}
             onBack={back}
             onRunNow={() => actions.runNow(habit.id)}
-            onToggle={() => actions.toggle(habit.id)}
+            onToggle={() => actions.setEnabled(habit.id, !habit.enabled)}
             onRemove={() => {
               actions.remove(habit.id);
               back();

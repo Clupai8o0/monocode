@@ -14,6 +14,8 @@ export function resetClaudeTurn(live: Live): void {
   live.turnResultSeen = false;
   live.usageLimit = null;
   live.cancelled = false;
+  // Only the habit's own turn may read the app unasked, never a follow-up.
+  live.habitAppCli = undefined;
 }
 
 export function noteClaudeTurnStarted(

@@ -133,8 +133,8 @@ it("lists habits without automations, filters them and keeps the switch separate
   await render();
   expect(container.textContent).not.toContain("No automations yet");
   expect(section()?.querySelectorAll(".pixel-mascot")).toHaveLength(2);
-  expect(section()?.textContent).toMatch(/Helper · Sun.*Next/);
-  expect(section()?.textContent).toContain("Paused");
+  expect(section()?.textContent).toMatch(/Helper · Sun/);
+  expect(section()?.textContent).toContain("Reviewer · Paused");
   expect(toggle().getAttribute("aria-checked")).toBe("true");
   await act(async () => toggle().click());
   expect(toggle().getAttribute("aria-checked")).toBe("false");

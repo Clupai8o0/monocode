@@ -757,7 +757,9 @@ const LocalSessionPane = memo(function LocalSessionPane({
     onOpenMono,
   });
   const suggestionChip = suggestion.chip ? (
-    <MonoSuggestionChip {...suggestion.chip} />
+    <div className="mb-2">
+      <MonoSuggestionChip {...suggestion.chip} />
+    </div>
   ) : null;
   // Slot 2: jobs belong to the session. A host session's jobs show without
   // Stop, since this computer's runtime cannot reach them.

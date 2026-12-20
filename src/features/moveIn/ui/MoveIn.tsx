@@ -111,7 +111,7 @@ function useMoveIn(active = true) {
         if (!next.oldAppRunning || !running) return;
       } catch {
         // A missed poll is not evidence that the old app quit.
-        if (!live || !running) return;
+        if (!live) return;
       }
       timer = window.setTimeout(check, 2000);
     }

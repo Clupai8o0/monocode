@@ -26,7 +26,7 @@ export const AUDITOR_MONO: StarterMono = {
   key: "monocode.starter.auditor",
   legacyKey: "monocode.fork.auditor",
   name: "Code Audit",
-  job: "Finds and fixes problems in code",
+  job: "Finds and fixes bugs",
   mascot: "lens",
   color: MONO_COLORS[8],
   soul: AUDITOR_SOUL,

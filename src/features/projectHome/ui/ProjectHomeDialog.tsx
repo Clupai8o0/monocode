@@ -51,7 +51,7 @@ export function ProjectHomeDialog({
     liveSessions,
     onOpenMono: onOpenMono && ((id, prompt) => {
       onClose();
-      onOpenMono(id, prompt);
+      return onOpenMono(id, prompt);
     }),
   });
   const planState = usePlan(project);

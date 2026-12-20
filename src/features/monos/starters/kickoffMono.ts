@@ -62,7 +62,7 @@ export const KICKOFF_MONO: StarterMono = {
   key: "monocode.starter.kickoff",
   legacyKey: "monocode.fork.kickoff",
   name: "New Project",
-  job: "Turns an idea into a ready project",
+  job: "Starts new projects",
   mascot: "rocket",
   color: MONO_COLORS[2],
   soul: KICKOFF_SOUL,

@@ -57,7 +57,7 @@ export function useHabits(
 
 export type HabitActions = {
   runNow(id: string): void;
-  toggle(id: string): void;
+  setEnabled(id: string, enabled: boolean): void;
   remove(id: string): void;
 };
 
@@ -81,15 +81,19 @@ export function habitActions(monoId: string): HabitActions {
   return {
     runNow: (id) =>
       change(id, (habit) => ({ ...habit, runRequested: true }), checkHabitsNow),
-    toggle: (id) =>
+    // The switch says what it wants, so a change made in another window
+    // meanwhile is not flipped back.
+    setEnabled: (id, enabled) =>
       change(id, (habit) =>
-        habit.enabled
-          ? { ...habit, enabled: false }
-          : {
-              ...habit,
-              enabled: true,
-              nextRunAt: nextHabitRunAt(habit.schedule, Date.now()),
-            },
+        habit.enabled === enabled
+          ? habit
+          : enabled
+            ? {
+                ...habit,
+                enabled,
+                nextRunAt: nextHabitRunAt(habit.schedule, Date.now()),
+              }
+            : { ...habit, enabled },
       ),
     remove: (id) => change(id, () => null),
   };
@@ -165,7 +169,7 @@ export function HabitRow({
         </HabitButton>
         <HabitButton
           label={habit.enabled ? "Pause" : "Resume"}
-          onClick={() => actions.toggle(habit.id)}
+          onClick={() => actions.setEnabled(habit.id, !habit.enabled)}
         >
           {habit.enabled ? (
             <Pause className="size-3.5" strokeWidth={1.75} />

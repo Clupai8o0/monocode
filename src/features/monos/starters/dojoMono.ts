@@ -51,7 +51,7 @@ export const DOJO_MONO: StarterMono = {
   key: "monocode.starter.dojo",
   legacyKey: "monocode.fork.dojo",
   name: "Coding Coach",
-  job: "Teaches you coding in short drills",
+  job: "Teaches you to code",
   mascot: "cap",
   color: MONO_COLORS[0],
   soul: DOJO_SOUL,

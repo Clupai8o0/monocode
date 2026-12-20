@@ -97,7 +97,11 @@ impl Source {
             None => PathBuf::from(crate::dirs_home()?).join("Library"),
         };
         let mut src = Source::from_library(&library_root);
-        src.live_library = from.is_none();
+        src.live_library = from.is_none()
+            || crate::dirs_home().is_some_and(|home| {
+                let real = PathBuf::from(home).join("Library").canonicalize();
+                real.is_ok_and(|real| library_root.canonicalize().is_ok_and(|from| from == real))
+            });
         if src.app_support.is_dir() {
             Some(src)
         } else {
@@ -497,7 +501,6 @@ fn import_db_tables(
 
     import_automation_runs(old, Some(&tx), false, report)?;
     rewrite_imported_paths(old, &tx, &legacy_prefixes(src), target)?;
-    crate::session_store::backfill_chat_stats(&tx).map_err(|e| e.to_string())?;
 
     tx.commit().map_err(|e| e.to_string())?;
     let _ = conn.execute_batch(

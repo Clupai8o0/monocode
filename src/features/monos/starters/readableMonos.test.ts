@@ -18,6 +18,7 @@ import { DOJO_MONO } from "./dojoMono";
 import { GRAFT_MONO } from "./graftMono";
 import { KICKOFF_MONO } from "./kickoffMono";
 import { MONO_MAKER } from "./makerMono";
+import { isOldSoul, OLD_SOUL_HASHES, soulHash } from "./oldStarterSouls";
 import { SWEEP_MONO } from "./sweepMono";
 import { seedStarterMonos, starterMonoId } from "./starterMono";
 import { applyReadableMonos, readableSoul } from "./readableMonos";
@@ -88,7 +89,7 @@ it("preserves custom fields and only updates references to other matching Monos"
     ...stylist,
     name: "Logo Maker",
     mascot: "palette",
-    job: "Gives each project its look",
+    job: "Designs project logos",
   });
   expect(findMono("m")).toEqual({ ...meter, mascot: "cat" });
   expect(invoke.mock.calls.map(([command]) => command)).toEqual(["mono_read", "mono_read"]);
@@ -104,7 +105,7 @@ it("leaves collisions and other looks alone and remembers even skipped ids", asy
     ...meter,
     name: "AI Usage",
     mascot: "battery",
-    job: "Shows where your AI usage goes",
+    job: "Tracks your AI usage",
   });
   expect(isRebuildStorageKey(key)).toBe(true);
   expect(JSON.parse(localStorage.getItem(key)!).sort()).toEqual(["g", "m", "s", "taken"]);
@@ -197,9 +198,15 @@ it("tolerates a broken marker or blocked storage", async () => {
   await expect(applyReadableMonos()).resolves.toBeUndefined();
 });
 
+const shippedHashes = { ...OLD_SOUL_HASHES };
+afterEach(() => Object.assign(OLD_SOUL_HASHES, shippedHashes));
+
+/** The shipped texts are long, so stand-ins take their place as the known ones. */
 function oldSeeds() {
   const seeds = legacy.map(([spec, name, mascot], index) => {
     const id = `seed-${index}`;
+    const instructions = `You are ${name === "Maker" ? "the Mono Maker" : name}. Old text.`;
+    OLD_SOUL_HASHES[spec.key] = soulHash(instructions);
     localStorage.setItem(spec.key, JSON.stringify({ id }));
     return {
       id,
@@ -207,7 +214,7 @@ function oldSeeds() {
       mascot,
       color: spec === DOJO_MONO ? MONO_COLORS[2] : spec.color,
       projects: [],
-      instructions: `You are ${name === "Maker" ? "the Mono Maker" : name}. Old text.`,
+      instructions,
     };
   });
   saveRoster(seeds);
@@ -257,6 +264,24 @@ it.each([true, false])(
   },
 );
 
+it("knows the old texts by exact fingerprint", () => {
+  expect(soulHash("")).toBe("811c9dc5");
+  expect(soulHash("a")).toBe("e40c292c");
+  expect(Object.keys(OLD_SOUL_HASHES).sort()).toEqual(legacy.map(([spec]) => spec.key).sort());
+  for (const [spec] of legacy) expect(isOldSoul(spec.key, spec.soul)).toBe(false);
+});
+
+it("keeps lines the user added to a starter's old text", async () => {
+  const seeds = oldSeeds();
+  saveRoster([{ ...seeds[4], instructions: seeds[4].instructions + "\nNever touch /work." }]);
+  await applyReadableMonos();
+  expect(listMonos()[0]).toMatchObject({
+    name: "Git Fixer",
+    instructions:
+      "You are Git Fixer (the user may still call you Graft). Old text.\nNever touch /work.",
+  });
+});
+
 it("keeps old seeds with custom settings, colors or instructions", () => {
   const seeds = oldSeeds();
   const changed = seeds.map((seed, i) => ({
@@ -266,7 +291,7 @@ it("keeps old seeds with custom settings, colors or instructions", () => {
       { mascot: "cat" },
       { color: "#123456" },
       { projects: ["/repo"] },
-      { instructions: "Custom" },
+      { instructions: seeds[i].instructions + " Mine." },
       { sessionId: "chat" },
     ][i],
   }));

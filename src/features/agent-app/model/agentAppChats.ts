@@ -93,7 +93,8 @@ export async function coachSuggestionProject(
   project: string,
   checkout?: string,
 ) {
-  const known = [...new Set((await host.projects?.()) ?? [])];
+  // Hidden projects drop out first, so a name shared with one says nothing.
+  const known = await visibleLocalProjects(host, (await host.projects?.()) ?? []);
   const names = known.filter((path) => projectName(path) === project);
   const path =
     known.find((path) => pathKey(path) === pathKey(project)) ??
@@ -148,6 +149,9 @@ export async function handleAgentAppChats(
       target.id !== id ||
       target.monoTranscript ||
       target.ephemeral ||
+      // It moved project since the check above.
+      target.cwd !== row.cwd ||
+      (target.worktreeCwd ?? null) !== (row.worktreeCwd ?? null) ||
       hiddenAcrossProjects(target, host) ||
       (await access(target.cwd, target.worktreeCwd)) !== "allowed"
     )

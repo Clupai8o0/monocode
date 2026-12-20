@@ -122,7 +122,7 @@ describe("starter Monos", () => {
     const kickoff = findMono(starterMonoId(KICKOFF_MONO)!)!;
     expect(kickoff).toMatchObject({
       name: "New Project",
-      job: "Turns an idea into a ready project",
+      job: "Starts new projects",
       mascot: "rocket",
       color: MONO_COLORS[2],
       projects: [],

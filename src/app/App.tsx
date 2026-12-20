@@ -5712,7 +5712,7 @@ function Workspace({
           setSessions(sessionsRef.current);
         },
       });
-      if (!session || request !== monoViewRequest.current) return;
+      if (!session || request !== monoViewRequest.current) return false;
       if (prompt) draftMonoSuggestion(session.id, prompt);
       // What the last Mono had open over its overview is its own; another
       // Mono opens on its list.
@@ -5740,6 +5740,7 @@ function Workspace({
       setProjectTerminalFocused(false);
       setComposerFocused(true);
       setComposerFocusToken((token) => token + 1);
+      return true;
     },
     [ensureOpenSession, workspaceNavigation.cancel],
   );
@@ -16557,7 +16558,9 @@ function Workspace({
     approval: onApproval,
     question: onQuestionReply,
     questionInteraction: onQuestionInteraction,
-    reveal: onOpenMono,
+    reveal: async (monoId) => {
+      await onOpenMono(monoId);
+    },
     openArtifact: async (monoId, id) => {
       await onOpenMono(monoId);
       const sessionId = findMono(monoId)?.sessionId;

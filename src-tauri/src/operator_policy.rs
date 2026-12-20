@@ -94,9 +94,24 @@ fn canonical(path: &str) -> String {
     if path.is_empty() || path.starts_with("remote://") {
         return path.to_string();
     }
-    match std::fs::canonicalize(path) {
-        Ok(real) => real.to_string_lossy().into_owned(),
-        Err(_) => path.to_string(),
+    resolve(Path::new(path), 0).to_string_lossy().into_owned()
+}
+
+/// A deleted folder or a broken link still belongs to the place it points into,
+/// so resolve as much of the path as exists.
+fn resolve(path: &Path, links: u8) -> PathBuf {
+    if let Ok(real) = path.canonicalize() {
+        return real;
+    }
+    if links < 16 {
+        if let Ok(target) = path.read_link() {
+            let target = path.parent().unwrap_or(path).join(target);
+            return resolve(&target, links + 1);
+        }
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => resolve(parent, links).join(name),
+        _ => path.to_path_buf(),
     }
 }
 
@@ -172,6 +187,20 @@ mod tests {
             "/no/such/monocode/path"
         );
         assert_eq!(canonical("remote://host/x"), "remote://host/x");
+        #[cfg(unix)]
+        {
+            let gone = real.join("gone").join("tree");
+            assert_eq!(
+                canonical(link.join("gone/tree").to_str().unwrap()),
+                gone.to_string_lossy()
+            );
+            let broken = dir.join("broken");
+            std::os::unix::fs::symlink("link/gone/tree", &broken).unwrap();
+            assert_eq!(canonical(broken.to_str().unwrap()), gone.to_string_lossy());
+            let looped = dir.join("looped");
+            std::os::unix::fs::symlink("looped", &looped).unwrap();
+            assert!(canonical(looped.to_str().unwrap()).ends_with("looped"));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

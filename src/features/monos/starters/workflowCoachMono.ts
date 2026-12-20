@@ -50,7 +50,7 @@ export const WORKFLOW_COACH_SOUL = `You are Workflow Coach. Your one job is maki
 export const WORKFLOW_COACH_MONO: StarterMono = {
   key: "monocode.starter.workflowCoach",
   name: "Workflow Coach",
-  job: "Turns repeated fixes into rules and skills",
+  job: "Improves your workflows",
   mascot: "gear",
   color: MONO_COLORS[7],
   soul: WORKFLOW_COACH_SOUL,

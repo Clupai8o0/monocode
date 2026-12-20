@@ -11,6 +11,7 @@ import { DOJO_MONO } from "./dojoMono";
 import { GRAFT_MONO } from "./graftMono";
 import { KICKOFF_MONO } from "./kickoffMono";
 import { MONO_MAKER } from "./makerMono";
+import { isOldSoul } from "./oldStarterSouls";
 import { starterMonoId, withMonoConfigurationLock, type StarterMono } from "./starterMono";
 import { SWEEP_MONO } from "./sweepMono";
 
@@ -32,12 +33,12 @@ const RENAMES: Rename[] = [
   {
     names: ["Stylist"],
     mascot: "beret",
-    to: { name: "Logo Maker", job: "Gives each project its look", mascot: "palette" },
+    to: { name: "Logo Maker", job: "Designs project logos", mascot: "palette" },
   },
   {
     names: ["Meter"],
     mascot: "invader",
-    to: { name: "AI Usage", job: "Shows where your AI usage goes", mascot: "battery" },
+    to: { name: "AI Usage", job: "Tracks your AI usage", mascot: "battery" },
   },
 ];
 
@@ -54,8 +55,7 @@ export function isOldStarterSeed(mono: Record<string, unknown>, spec: StarterMon
     old.names.includes(mono.name) &&
     mono.mascot === old.mascot &&
     mono.color === (spec === DOJO_MONO ? MONO_COLORS[2] : spec.color) &&
-    typeof mono.instructions === "string" &&
-    identity(old.names).test(mono.instructions)
+    isOldSoul(spec.key, mono.instructions)
   );
 }
 
@@ -125,7 +125,7 @@ async function renameMono(mono: Mono, change: Rename, pass: Rename[]): Promise<b
     current.instructions =
       "soul" in to &&
       starterMonoId(to) === mono.id &&
-      identity(change.names).test(current.instructions)
+      isOldSoul(to.key, current.instructions)
         ? to.soul
         : edit(current.instructions);
   }

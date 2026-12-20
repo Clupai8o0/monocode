@@ -25,7 +25,7 @@ export const GRAFT_MONO: StarterMono = {
   key: "monocode.starter.graft",
   legacyKey: "monocode.fork.graft",
   name: "Git Fixer",
-  job: "Fixes merges and stray worktrees",
+  job: "Fixes merge conflicts",
   mascot: "branch",
   color: MONO_COLORS[4],
   soul: GRAFT_SOUL,
