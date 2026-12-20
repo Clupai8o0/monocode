@@ -261,6 +261,7 @@ describe("in the preview frame", () => {
     ['<div style="background-color:rgb(1, 2, 3)"></div>', 0, 40, false],
     ['<div style="background-color:rgba(0, 0, 0, 0)"></div>', 0, 40, true],
     ['<div style="background-color:rgb(1, 2, 3)"></div>', 0, 4000, true],
+    ["BODY", 0, 40, true],
     ["<button></button>", 0, 7, true],
     ['<div style="background-image:url(a.png)"></div>', 0, 10, false],
   ] as const)(
@@ -268,7 +269,13 @@ describe("in the preview frame", () => {
     (html, left, size, blank) => {
       const { frame, doc, fire, postMessage } = runBridge();
       const root = document.createElement("div");
-      root.innerHTML = html;
+      if (html === "BODY") {
+        const body = document.createElement("body");
+        body.style.backgroundColor = "rgb(1, 2, 3)";
+        root.append(body);
+      } else {
+        root.innerHTML = html;
+      }
       doc.documentElement = root;
       frame.getComputedStyle = (element: Element) => {
         const { style } = element as HTMLElement;

@@ -71,6 +71,7 @@ export function noteHtmlPreviewContext(sessionId: string, used: number): void {
 /** The agent's context was compacted or replaced: tell it again. */
 export function forgetHtmlPreviewRules(sessionId: string): void {
   epochs.set(sessionId, htmlPreviewRulesEpoch(sessionId) + 1);
+  peaks.delete(sessionId);
   for (const entry of told.keys()) {
     if (entry.startsWith(`${sessionId}\0`)) {
       told.delete(entry);

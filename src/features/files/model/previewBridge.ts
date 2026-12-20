@@ -176,7 +176,8 @@ const bridge = String.raw`<script>try { (function (w, d) {
         continue;
       }
       const box = node.getBoundingClientRect();
-      if (!inView(box)) {
+      /* The page's own background is a backdrop, however short the body is. */
+      if (!inView(box) || /^(html|body)$/i.test(node.tagName)) {
         continue;
       }
       if (style.backgroundImage && style.backgroundImage !== "none") {

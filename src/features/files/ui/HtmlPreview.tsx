@@ -230,7 +230,8 @@ export function HtmlPreview({
             for (const { path, mtimeMs } of stats) {
               if (
                 mtimeMs !== null &&
-                reloadedAt.current.size < 50 &&
+                (reloadedAt.current.has(path) ||
+                  reloadedAt.current.size < 50) &&
                 reloadedAt.current.get(path) !== mtimeMs
               ) {
                 reloadedAt.current.set(path, mtimeMs);

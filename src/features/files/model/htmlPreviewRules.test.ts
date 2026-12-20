@@ -53,6 +53,15 @@ describe("HTML preview rules", () => {
     expect(needs()).toBe(false);
   });
 
+  it("sends once after a manual compaction, whatever the context was before", () => {
+    noteHtmlPreviewContext("m1", 100_000);
+    forgetHtmlPreviewRules("m1");
+    const epoch = htmlPreviewRulesEpoch("m1");
+    noteHtmlPreviewContext("m1", 20_000);
+    markHtmlPreviewRulesSent("m1", "claude", "p1", epoch);
+    expect(needsHtmlPreviewRules("m1", "claude", "p1")).toBe(false);
+  });
+
   it("names every file type the preview serves, and its size cap", () => {
     const rust = readFileSync("src-tauri/src/file_preview.rs", "utf8");
     const body = rust.slice(
