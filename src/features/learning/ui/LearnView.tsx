@@ -11,7 +11,7 @@ import { CompanionPeek } from "./buddy/Buddy";
 import { useChooseCoursesFolder, useLearnPlan } from "./index";
 import { LearnRoom } from "./LearnRoom";
 import { ReviewSession } from "./ReviewSession";
-import { StepPanel } from "./StepPanel";
+import { LearnLinks, StepPanel } from "./StepPanel";
 import { matchesDatabase, timeAgo } from "./syncStatus";
 import "./learn.css";
 
@@ -154,6 +154,7 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
                   {progress.xp} XP · {progress.streak} day streak
                 </div>
               )}
+              {current && <LearnLinks key={current.pack.slug} links={current.pack.links} collapse />}
             </header>
             {packs.length > 1 && (
               <div className="flex flex-wrap gap-1.5 px-4">

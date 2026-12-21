@@ -13,6 +13,9 @@ independent of navigation: `reveal` defaults to `false`, so a background launch
 can stay visible in history without switching the user's current conversation.
 
 - `models.list` shows available providers, models, settings, and permission modes.
+- `learn.status` lists courses, progress, cards due and this week's steps. All three Learn actions are unavailable in client projects.
+- `learn.pack.read` takes `{"pack":"slug"}` and returns steps, links and progress. Add `"cards":true` for full cards.
+- `learn.roadmap.save` takes `{"pack":{"slug":"demo","title":"Demo","units":[]}}`. It merges units, steps and cards by ID. Supply the full list of links to replace it, or `[]` to clear it. Set `"mode":"create"` to refuse an existing pack. Leave out notes, tutor prompts, exercise files, commands and earned XP.
 - `runs.report` shows an outside model in **Running in background** for the calling desktop session only. Send `{"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}` and then `{"action":"end","id":"r1"}`. A valid session token works between turns and with Operator off while the window is open. Runs expire after 30 minutes by default and disappear on restart.
 - `monos.list` shows only Monos assigned exclusively to the chat's local project, including their instructions, `soulHash` and habits.
 - `monos.configure` creates a Mono by name or reuses a matching one. Pass an `id` from `monos.list` to edit or rename it. Changing standing `instructions` requires Full access and, for an existing file, its current `soulHash` as `expectedSoulHash`.
