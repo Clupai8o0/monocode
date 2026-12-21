@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Writes fake Claude and Codex transcripts dated "now" for the port-cost smoke.
+// Writes synthetic usage dated "now" for the port-cost smoke.
 // Usage: node tests/smoke/cost-fixtures.mjs <home> <appData> [append]
 // Expected (API prices): today main $30 (Opus $20 + Sonnet $10), cx $40 (Fable 5.2),
 // so $70.00 today and $90.00 for the week (cx Opus $20 three days ago).
@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 const [home, appData, mode] = process.argv.slice(2);
 if (!home || !appData) {
@@ -99,6 +100,87 @@ write(join(home, ".codex/sessions/2026/12/22/rollout-smoke.jsonl"), [
     },
   }),
 ]);
+const grok = JSON.stringify({
+  turns: [
+    {
+      endedAt: iso(now),
+      totalTokens: 3500,
+      modelUsage: {
+        "grok-smoke": {
+          inputTokens: 3000,
+          cachedReadTokens: 1000,
+          outputTokens: 500,
+          reasoningTokens: 200,
+          totalTokens: 3500,
+          modelCalls: 1,
+        },
+      },
+    },
+  ],
+});
+for (const session of ["original", "fork"]) {
+  write(join(home, ".grok/sessions/p", session, "usage.json"), [grok]);
+}
+
+function varint(value) {
+  const bytes = [];
+  while (value >= 128) {
+    bytes.push((value % 128) | 128);
+    value = Math.floor(value / 128);
+  }
+  return Buffer.from([...bytes, value]);
+}
+
+function field(number, value) {
+  if (typeof value === "number") {
+    return Buffer.concat([varint(number * 8), varint(value)]);
+  }
+  const bytes = Buffer.from(value);
+  return Buffer.concat([varint(number * 8 + 2), varint(bytes.length), bytes]);
+}
+
+function database(path) {
+  mkdirSync(dirname(path), { recursive: true });
+  return new DatabaseSync(path);
+}
+
+const conversation = database(
+  join(home, ".gemini/antigravity-cli/conversations/smoke.db"),
+);
+conversation.exec(`
+  PRAGMA journal_mode=WAL;
+  CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);
+  CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);
+`);
+conversation
+  .prepare("INSERT INTO steps VALUES (1, ?)")
+  .run(field(1, field(1, Math.floor(now / 1000))));
+const usage = Buffer.concat([
+  field(2, 2000),
+  field(3, 400 + 300), // Output includes thinking.
+  field(5, 4000),
+  field(11, "smoke-response"),
+]);
+const generation = Buffer.concat([field(4, usage), field(19, "gemini-smoke")]);
+conversation
+  .prepare("INSERT INTO gen_metadata VALUES (1, ?)")
+  .run(Buffer.concat([field(1, generation), field(2, varint(1))]));
+conversation.close();
+
+const opencode = database(join(home, ".local/share/opencode/opencode.db"));
+opencode.exec("CREATE TABLE message(id TEXT, time_created INTEGER, data TEXT)");
+opencode.prepare("INSERT INTO message VALUES (?, ?, ?)").run(
+  "smoke",
+  now,
+  JSON.stringify({
+    role: "assistant",
+    modelID: "glm-smoke",
+    cost: 0,
+    tokens: { input: 100, output: 40, reasoning: 60 },
+  }),
+);
+opencode.close();
+
 // A second Claude login that is a link to cx: must not count twice.
 const accounts = join(appData, "provider-accounts/claude");
 mkdirSync(accounts, { recursive: true });

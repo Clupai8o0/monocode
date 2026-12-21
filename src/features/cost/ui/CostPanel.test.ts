@@ -123,7 +123,7 @@ it("opens cached costs during refresh and switches the headline and tables indep
   expect(panel.querySelector('[data-cost-model="claude-sonnet-5"]')).toBeNull();
   expect(panel.textContent).toContain("claude-unknown");
   expect(panel.textContent).toContain(
-    "Not counted: Cursor, Antigravity, Grok (no local token counts)",
+    "Not counted: Cursor (it reports no token counts)",
   );
   expect(panel.textContent).toContain("Could not read 2");
   expect(
