@@ -33,10 +33,14 @@ export function dueReminder(settings: HealthSettings, issues: readonly HealthIss
   if (!settings.remind) return skipped;
   const active = issues.filter(({ id }) => !muted.includes(id) && !(snoozedUntil[id] > now));
   if (!active.length) return skipped;
-  const first = active.find(({ id }) => !seen.includes(id));
-  if (first) {
+  const unseen = active.filter(({ id }) => !seen.includes(id));
+  if (unseen.length) {
+    // Every new issue is named in its first banner, since all of them are marked seen here.
+    const [first] = unseen;
     return {
-      send: "first", title: `Fix: ${first.title}`, body: first.detail, remindedAt: now,
+      send: "first", remindedAt: now,
+      title: unseen.length === 1 ? `Fix: ${first.title}` : `${unseen.length} things need fixing`,
+      body: unseen.length === 1 ? first.detail : unseen.map(({ title }) => title).join("\n"),
       seen: [...new Set([...seen, ...active.map(({ id }) => id)])],
     };
   }
@@ -70,7 +74,8 @@ async function anyWindowFocused(): Promise<boolean> {
     const focused = await Promise.all((await getAllWindows()).map((win) => win.isFocused().catch(() => false)));
     return focused.some(Boolean);
   } catch {
-    return false;
+    // The window list could not be read: go by this window alone.
+    return typeof document !== "undefined" && document.hasFocus();
   }
 }
 

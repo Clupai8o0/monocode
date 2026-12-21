@@ -5,7 +5,7 @@ import { looksLikeProject } from "../../projects/model/recents";
 import type { AccountRole } from "../../providers/model/accountPick";
 import { windowRouting } from "../../providers/model/routingMeters";
 import { snapshotHealth, type MeterRouting } from "../../providers/model/harnessQuotaSnapshot";
-import { accountSignIn, currentHealth } from "../../accountHealth/model/healthStore";
+import { accountSignIn, currentHealth, lastHealthCheck } from "../../accountHealth/model/healthStore";
 import { publicAccountLabel } from "../../accountHealth/model/accountHealth";
 import { DEFAULT_ROUTING, firstText, meterState } from "../../orchestration/model/routingPolicy";
 import {
@@ -1558,8 +1558,9 @@ function listRouting(
   catalog: ReturnType<NonNullable<AgentAppHost["modelCatalog"]>>, routing: MeterRouting, background: boolean,
 ) {
   const { stateOf, meters, now, settings } = routing;
-  // An old or missing snapshot says nothing: leave the list out, never report "no issues".
-  const health = background ? routing.health : snapshotHealth(currentHealth());
+  // An old or missing snapshot says nothing, and neither does a window that has not checked yet:
+  // leave the list out, never report "no issues".
+  const health = background || !lastHealthCheck() ? routing.health : snapshotHealth(currentHealth());
   const notes: string[] = [];
   const harnesses = catalog.map(({ accounts, ...harness }) => {
     const { id } = harness;

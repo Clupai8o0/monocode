@@ -8,7 +8,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { publicAccountLabel } from "../../accountHealth/model/accountHealth";
 import { recordSnapshotSave } from "../../accountHealth/model/healthInputs";
-import { currentHealth, currentSignIns, subscribeHealth } from "../../accountHealth/model/healthStore";
+import { currentHealth, currentSignIns, lastHealthCheck, subscribeHealth } from "../../accountHealth/model/healthStore";
 export { snapshotError } from "../../accountHealth/model/healthInputs";
 import { cachedRoutingSettings, subscribeRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
 import { freshReading, MAX_CLOCK_SKEW_MS, meterState } from "../../orchestration/model/routingPolicy";
@@ -145,10 +145,15 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
     const rows = meters[h];
     if (rows) meters[h] = rows.filter((m) => m.updatedAt <= now + MAX_CLOCK_SKEW_MS);
   }
+  // Before this window's first check there is nothing to report. Keep what the last snapshot said:
+  // an empty list would read as "checked, nothing wrong".
+  const checked = lastHealthCheck() > 0;
+  const health = checked ? snapshotHealth(currentHealth()) : previous?.health;
+  const signIns = checked ? currentSignIns(now) : previous?.signIns;
   previous = {
     v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt,
     meters, routing: cachedRoutingSettings(), auto: autoAccountSettings(),
-    health: snapshotHealth(currentHealth()), signIns: currentSignIns(now),
+    ...(health ? { health } : {}), ...(signIns ? { signIns } : {}),
   };
   return previous;
 }

@@ -104,10 +104,12 @@ Settings, in `localStorage` key `monocode.accountHealth.v1`:
 - **Later**: snoozes every issue on the notice for 60 minutes. It comes back by itself.
 - **Mute**: only in Settings. A muted issue stays listed there as muted.
 - **Banner**, sent with the existing `show_notification` command and the session id `account-health`:
-  - at once when an active issue's id is not in `seen` (title `Fix: <issue title>`, body the detail);
+  - at once when an active issue's id is not in `seen` (title `Fix: <issue title>`, body the detail; several new
+    ones at once: title `N things need fixing`, body their titles);
   - then one every `everyMinutes` while any issue is active: one issue uses its own title and detail; more than one
     use `N things need fixing` and the titles joined by a line break;
   - skipped while any window of the app is focused (the notice is on screen); `remindedAt` still moves;
+    when the window list cannot be read, the window goes by its own focus;
   - its own switch (`remind`), separate from the session notification switch; it still needs the OS permission. Sound
     follows the sounds setting, as session banners do;
   - `remindedAt` and `seen` are shared by all windows, read and written in one step, so two windows never both send.

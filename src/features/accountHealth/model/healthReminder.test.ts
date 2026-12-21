@@ -7,9 +7,12 @@ import { dueReminder, isHealthNotification, runHealthReminder, startHealthLoop }
 import { loadHealthSettings, recheckHealth, saveHealthSettings, snoozeIssues } from "./healthStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-const otherWindows = vi.hoisted(() => ({ focused: [] as boolean[] }));
+const otherWindows = vi.hoisted(() => ({ focused: [] as boolean[], fail: false }));
 vi.mock("@tauri-apps/api/window", () => ({
-  getAllWindows: async () => otherWindows.focused.map((focused) => ({ isFocused: async () => focused })),
+  getAllWindows: async () => {
+    if (otherWindows.fail) throw new Error("no window list");
+    return otherWindows.focused.map((focused) => ({ isFocused: async () => focused }));
+  },
 }));
 
 const now = 10_000_000;
@@ -36,6 +39,9 @@ describe("reminder decisions", () => {
     expect(dueReminder(next, [a], now + halfHour - 1).send).toBeNull();
     expect(dueReminder(next, [a], now + halfHour)).toMatchObject({ send: "again", title: a.title, body: a.detail });
     expect(dueReminder(next, [a, b], now + 1)).toMatchObject({ send: "first", title: "Fix: Codex is signed out", seen: ["a", "b"] });
+    expect(dueReminder(defaults, [a, b], now)).toMatchObject({
+      send: "first", title: "2 things need fixing", body: a.title + "\n" + b.title, seen: ["a", "b"],
+    });
     expect(dueReminder({ ...next, seen: ["a", "b"] }, [a, b], now + halfHour)).toMatchObject({
       send: "again", title: "2 things need fixing", body: a.title + "\n" + b.title,
     });
@@ -76,6 +82,26 @@ describe("reminder decisions", () => {
       expect(invoke).toHaveBeenCalledWith("show_notification", expect.objectContaining({ sessionId: "account-health" }));
     } finally {
       otherWindows.focused = [];
+    }
+  });
+
+  it("goes by its own focus when the window list cannot be read", async () => {
+    localStorage.setItem("monocode.smoke.accounts", '{"claude:default":{"signedOut":true}}');
+    await recheckHealth();
+    setWindowFocused(false);
+    vi.mocked(invoke).mockResolvedValue("granted");
+    otherWindows.fail = true;
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      await runHealthReminder(now);
+      expect(invoke).not.toHaveBeenCalled();
+      focus.mockReturnValue(false);
+      saveHealthSettings({ remindedAt: 0, seen: [] });
+      await runHealthReminder(now);
+      expect(invoke).toHaveBeenCalledWith("show_notification", expect.objectContaining({ sessionId: "account-health" }));
+    } finally {
+      otherWindows.fail = false;
+      focus.mockRestore();
     }
   });
 

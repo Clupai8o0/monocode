@@ -1669,6 +1669,8 @@ describe("agent app commands", () => {
       "claude:default": { email: "same@example.org", signInEndsAt: end },
       "claude:work": { email: "same@example.org" }, "codex:default": { signedOut: true },
     }));
+    // Before the first check the window has nothing to say, so it must not say "no issues".
+    expect(await handleAgentApp(source, "health", "models.list", {}, host)).not.toHaveProperty("health");
     await recheckHealth();
     muteIssue("signedOut:codex:default", true);
     const snapshot = parseQuotaSnapshot(JSON.stringify(buildQuotaSnapshot()));

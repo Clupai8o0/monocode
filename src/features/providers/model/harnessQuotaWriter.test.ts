@@ -40,6 +40,32 @@ describe("slot 11c: quota writer readings", () => {
     }
   });
 
+  it("says nothing about account health until this window has checked, and keeps the last snapshot's word", async () => {
+    vi.useFakeTimers();
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const saved: string[] = [];
+    const save = async (text: string) => void saved.push(text);
+    let stop = startQuotaSnapshotSync(save, async () => null, () => {});
+    try {
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(saved).toHaveLength(1);
+      expect(JSON.parse(saved[0])).not.toHaveProperty("health");
+      expect(JSON.parse(saved[0])).not.toHaveProperty("signIns");
+      stop();
+      const row = { id: "signedOut:codex:default", kind: "signedOut", severity: 2, harness: "codex", accountId: "default", title: "Codex is signed out" };
+      const signIn = { harness: "codex", accountId: "default", signIn: "out" };
+      const old = JSON.stringify({ v: 1, savedAt: Date.now(), until: {}, pools: {}, health: [row], signIns: [signIn] });
+      stop = startQuotaSnapshotSync(save, async () => old, () => {});
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(saved).toHaveLength(2);
+      expect(JSON.parse(saved[1]).health).toEqual([row]);
+      expect(JSON.parse(saved[1]).signIns).toEqual([signIn]);
+    } finally {
+      stop();
+      localStorage.clear();
+    }
+  });
+
   it("reports two consecutive save failures and clears them on the next success", async () => {
     vi.useFakeTimers();
     const { startQuotaSnapshotSync, snapshotError } = await import("./harnessQuotaWriter");
