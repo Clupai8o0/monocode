@@ -23,6 +23,15 @@ beforeEach(() => {
 });
 
 describe("operator policy store", () => {
+  it("publishes the saved routing settings for synchronous account picks", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    const { saveOperatorPolicy, cachedRoutingSettings } = await import("./operatorPolicyStore");
+    const routing = { ...cachedRoutingSettings(), pace: false, reserve: {} };
+    await saveOperatorPolicy({ ...EMPTY_OPERATOR_POLICY, routing });
+    expect(JSON.parse((vi.mocked(invoke).mock.calls[0][1] as { text: string }).text).routing).toEqual(routing);
+    expect(cachedRoutingSettings()).toEqual(routing);
+  });
+
   it("checks a handoff at the real project and resolves client folder aliases", async () => {
     const real: Record<string, string> = {
       "/shortcut": "/work/client/app",

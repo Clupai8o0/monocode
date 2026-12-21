@@ -30,6 +30,7 @@ export const CURSOR_USAGE_MAX_AGE_MS = 5 * 60_000;
 const IDLE: CursorUsage = { status: "idle" };
 
 let current: CursorUsage = IDLE;
+let lastSuccess: Extract<CursorUsage, { status: "ok" }> | undefined;
 let pending: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 
@@ -120,7 +121,13 @@ function readSmokeSeed(): string | null {
 
 function publish(value: CursorUsage): void {
   current = value;
+  if (value.status === "ok") lastSuccess = value;
   for (const listener of listeners) listener();
+}
+
+/** Routing keeps the original timestamp even when the latest refresh failed. */
+export function lastCursorUsage() {
+  return lastSuccess;
 }
 
 export function getCursorUsage(): CursorUsage {
@@ -185,5 +192,6 @@ export function loadCursorUsage(force = false): Promise<void> {
 /** Reset cached Cursor usage between tests. */
 export function clearCursorUsageCache(): void {
   pending = null;
+  lastSuccess = undefined;
   publish(IDLE);
 }

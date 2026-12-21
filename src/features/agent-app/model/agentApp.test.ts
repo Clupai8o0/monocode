@@ -1632,6 +1632,32 @@ describe("agent app commands", () => {
     ).rejects.toThrow("body is required");
   });
 
+  it("lists usage, account resets and one note per burn or reserve harness", async () => {
+    const { source, host } = fixture();
+    const resetsAt = Date.now() + 14 * 3_600_000;
+    const long = { usedPercent: 57, resetsAt, windowMinutes: 10_080 };
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({ "claude:default": long, "codex:default": long }));
+    host.policy = async () => ({
+      version: 1, clientFolders: [], projects: {},
+      routing: { burn: { enabled: true, hours: 36, minLeft: 10 }, pace: true, reserve: { codex: { keep: 50 } } },
+    });
+    const listed = await handleAgentApp(source, "usage", "models.list", {}, host);
+    expect(listed).toMatchObject({
+      routing: {
+        settings: { reserve: { codex: { keep: 50 } } },
+        notes: [expect.stringContaining("Claude first"), expect.stringContaining("kept in reserve")],
+      },
+      harnesses: expect.arrayContaining([
+        expect.objectContaining({
+          id: "claude", routing: expect.objectContaining({ state: "burn", left: 43, resetsAt, pace: 2 }),
+          accounts: [expect.objectContaining({ id: "default", burn: true, resetsAt })],
+        }),
+        expect.objectContaining({ id: "codex", routing: expect.objectContaining({ state: "reserve" }) }),
+        expect.objectContaining({ id: "cursor", routing: { state: "unknown" } }),
+      ]),
+    });
+  });
+
   it("lists configured accounts in models.list and targets them in sessions.start", async () => {
     const { source, host } = fixture();
     saveProviderAccount({
@@ -2792,6 +2818,35 @@ describe("slot 6b: sessions a session starts", () => {
         host,
       ),
     ).rejects.toThrow();
+  });
+
+  it("explains a lower-weight builder resetting soon and honours the global switches", async () => {
+    const { source, host } = fixture();
+    availableHarnesses.add("claude");
+    availableHarnesses.add("codex");
+    const models = { frontend: [
+      { harness: "codex" as const, model: modelsFor("codex")[0].id, weight: 90 },
+      { harness: "claude" as const, model: modelsFor("claude")[0].id, weight: 50 },
+    ] };
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
+      "claude:default": { plan: "Ultra", usedPercent: 57, resetsAt: "+14h", windowMinutes: 10_080 },
+    }));
+    host.policy = async () => ({ version: 1, projects: {}, clientFolders: [], models });
+    const input = { prompt: "x", role: "frontend" };
+    await expect(handleAgentApp(source, "burn", "sessions.start", input, host)).resolves.toMatchObject({
+      harness: "claude", note: "Claude first: 43% left, resets in 14h",
+    });
+    saveProviderAccount({ id: "work", provider: "claude", label: "Work" });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
+      "claude:work": { plan: "Ultra", usedPercent: 57, resetsAt: "+14h", windowMinutes: 10_080 },
+    }));
+    await expect(handleAgentApp(source, "pinned", "sessions.start", { ...input, account: "default" }, host))
+      .resolves.toMatchObject({ harness: "codex" });
+    host.policy = async () => ({
+      version: 1, projects: {}, clientFolders: [], models,
+      routing: { burn: { enabled: false, hours: 36, minLeft: 10 }, pace: false, reserve: {} },
+    });
+    await expect(handleAgentApp(source, "off", "sessions.start", input, host)).resolves.toMatchObject({ harness: "codex" });
   });
 
   it("slot 8b: a builder role takes its model from the table and skips what is out of quota", async () => {

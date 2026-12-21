@@ -5,7 +5,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
-import { harnessQuotaUntil } from "../../providers/model/autoAccount";
+import { windowRouting } from "../../providers/model/routingMeters";
+import { DEFAULT_ROUTING, type RoutingSettings } from "./routingPolicy";
 import { modelsFor } from "../../sessions/model/models";
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
 import {
@@ -18,7 +19,7 @@ import {
   defaultModelRoleTable,
   effectiveRoleList,
   pickForRole,
-  skippedText,
+  rolePickNote,
   type ModelAvailability,
   type ModelRole,
   type RolePick,
@@ -45,11 +46,15 @@ export function windowModelAvailability(
   cwd: string,
   client: boolean,
   now = Date.now(),
+  settings?: RoutingSettings,
+  review = false,
 ): ModelAvailability {
+  const routing = windowRouting(cwd, now, settings, undefined, { review });
   return {
     installed: installedModelChoices(),
+    routing,
     client,
-    quotaUntil: (harness: HarnessId, model?: string) => harnessQuotaUntil(harness, now, cwd, model),
+    quotaUntil: routing.quotaUntil,
   };
 }
 
@@ -61,7 +66,7 @@ export function windowPickForRole(
   role: ModelRole,
   options: { excludeFamily?: string } = {},
 ): RolePick {
-  const availability = windowModelAvailability(cwd, client);
+  const availability = windowModelAvailability(cwd, client, Date.now(), policy.routing ?? DEFAULT_ROUTING);
   const { global, project } = operatorModelRoles(policy, cwd);
   const list = effectiveRoleList(
     role,
@@ -75,7 +80,7 @@ export function windowPickForRole(
 /** Slot 8b: fills a proposal's task from the role table, inside its catalog. */
 export function windowRolePicker(policy: OperatorPolicy, cwd: string, client: boolean): RolePicker {
   return (role, catalog) => {
-    const availability = windowModelAvailability(cwd, client);
+    const availability = windowModelAvailability(cwd, client, Date.now(), policy.routing ?? DEFAULT_ROUTING);
     const installed = availability.installed
       .map(({ harness, models }) => ({
         harness,
@@ -86,8 +91,9 @@ export function windowRolePicker(policy: OperatorPolicy, cwd: string, client: bo
       .filter(({ models }) => models.length > 0);
     const { global, project } = operatorModelRoles(policy, cwd);
     const list = effectiveRoleList(role, global, project, defaultModelRoleTable(installed));
-    const { pick, skipped } = pickForRole(list, { ...availability, installed });
-    const note = skipped.map(skippedText).join("; ") || undefined;
+    const result = pickForRole(list, { ...availability, installed });
+    const { pick } = result;
+    const note = rolePickNote(result);
     if (!pick)
       return {
         error: `no model in the ${role} list can run here${note ? ` (${note})` : ""}; change Settings → Models and roles or pick a harness and model`,
@@ -96,12 +102,14 @@ export function windowRolePicker(policy: OperatorPolicy, cwd: string, client: bo
   };
 }
 
-/** Slot 8b: a run's role lists for the Orchestrator (window host). */
-export function windowModelRoles(policy: OperatorPolicy, cwd: string, client: boolean): RunModelRoles {
-  const now = Date.now();
-  return buildRunModelRoles(policy, cwd, client, installedModelChoices(), (harness, model) =>
-    harnessQuotaUntil(harness, now, cwd, model),
-  );
+/**
+ * Slot 8b: a run's role lists for the Orchestrator (window host). The window
+ * starts a run's workers on the project's login, so that is the one scored
+ * here (the engine starts them on the lead's login and scores that one).
+ */
+export function windowModelRoles(policy: OperatorPolicy, cwd: string, client: boolean, review = false): RunModelRoles {
+  const { installed, quotaUntil, routing } = windowModelAvailability(cwd, client, Date.now(), policy.routing ?? DEFAULT_ROUTING, review);
+  return buildRunModelRoles(policy, cwd, client, installed, quotaUntil, routing);
 }
 
 /**
