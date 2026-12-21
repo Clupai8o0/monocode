@@ -27,7 +27,7 @@ afterEach(async () => {
 it("shows the fun games on the Play page, not Pattern Rush", async () => {
   await act(async () => root.render(<GamesView onClose={vi.fn()} />));
   const tabs = Array.from(container.querySelectorAll('[role="tablist"][aria-label="Games"] [role="tab"]'));
-  expect(tabs.map(tab => tab.textContent)).toEqual(["Blocks", "Stack", "Pac-man", "Poker"]);
+  expect(tabs.map(tab => tab.textContent)).toEqual(["Blocks", "Stack", "Pac-man", "Poker", "Sort", "Solitaire", "Chess"]);
   expect(container.querySelector('[role="region"][aria-label="Play"]')).toBeTruthy();
   expect(container.textContent).not.toContain("Pattern Rush");
 });

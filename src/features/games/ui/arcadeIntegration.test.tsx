@@ -6,9 +6,21 @@ import type { GridArcade } from "../../terminal/arcade/gridArcade";
 import { GRID_GAMES } from "../../terminal/arcade/gridGames";
 import { createArcadePainter } from "../../terminal/ui/arcadePainter";
 import { TerminalGridBackground } from "../../terminal/ui/TerminalGridBackground";
-import { DOCK_GAMES, GamesDock } from "./GamesDock";
+import { DOCK_GAMES, GamesArea, GamesDock } from "./GamesDock";
 
 const imported = vi.hoisted(() => vi.fn());
+vi.mock("../sort/SortGame", () => {
+  imported("sort");
+  return { default: ({ active }: { active: boolean }) => <span>Sort is {active ? "active" : "paused"}</span> };
+});
+vi.mock("../solitaire/SolitaireGame", () => {
+  imported("solitaire");
+  return { default: () => null };
+});
+vi.mock("../chess/ChessGame", () => {
+  imported("chess");
+  return { default: () => null };
+});
 vi.mock("../arcade/blocksArcade", () => {
   imported("blocks");
   return { createBlocksArcade: () => board };
@@ -42,6 +54,7 @@ let root: Root;
 let container: HTMLDivElement;
 let frame: FrameRequestCallback;
 let resize: () => void;
+let resizeTabs: () => void;
 let width: number;
 
 beforeEach(() => {
@@ -55,8 +68,14 @@ beforeEach(() => {
   }));
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
   vi.stubGlobal("ResizeObserver", class {
-    constructor(callback: () => void) { resize = callback; }
-    observe() {}
+    constructor(private callback: () => void) {}
+    observe(element: Element) {
+      if (element.getAttribute("role") === "tablist") {
+        resizeTabs = this.callback;
+      } else {
+        resize = this.callback;
+      }
+    }
     disconnect() {}
   });
   vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect")
@@ -120,7 +139,7 @@ it("paints only indexed cells in colour and refreshes the palette on a theme cha
 });
 
 it("imports no game for the registry or a hidden dock, then only the selected chip", async () => {
-  expect(DOCK_GAMES.map(game => game.label)).toEqual(["Blocks", "Stack", "Pac-man", "Poker"]);
+  expect(DOCK_GAMES.map(game => game.label)).toEqual(["Blocks", "Stack", "Pac-man", "Poker", "Sort", "Solitaire", "Chess"]);
   expect(imported).not.toHaveBeenCalled();
   width = 0;
   await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
@@ -239,4 +258,36 @@ it("keeps arrow navigation in the chip row until a game is activated", async () 
   expect(button("Blocks").getAttribute("aria-selected")).toBe("true");
   act(() => button("Pac-man").click());
   expect(document.activeElement?.getAttribute("role")).toBe("tabpanel");
+});
+
+it("reveals and imports only a shown table, keeping previously opened tables paused", async () => {
+  localStorage.setItem("monocode.games.last", "sort");
+  imported.mockClear();
+  await act(async () => root.render(<GamesArea active={false} />));
+  await act(async () => vi.dynamicImportSettled());
+  expect(imported).not.toHaveBeenCalled();
+  const reveal = vi.fn();
+  button("Sort").scrollIntoView = reveal;
+  await act(async () => root.render(<GamesArea active />));
+  await act(async () => vi.dynamicImportSettled());
+  expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+  reveal.mockClear();
+  resizeTabs();
+  expect(reveal).toHaveBeenCalledOnce();
+  expect(container.textContent).toContain("Sort is active");
+  button("Sort").focus();
+  key("keydown", "ArrowRight");
+  key("keydown", "ArrowRight");
+  expect(document.activeElement).toBe(button("Chess"));
+  expect(imported.mock.calls).toEqual([["sort"]]);
+  key("keydown", "ArrowRight");
+  expect(document.activeElement).toBe(button("Blocks"));
+  key("keydown", "ArrowLeft");
+  await act(async () => button("Chess").click());
+  await act(async () => vi.dynamicImportSettled());
+  expect(container.textContent).toContain("Sort is paused");
+  expect(imported.mock.calls).toEqual([["sort"], ["chess"]]);
+  await act(async () => button("Solitaire").click());
+  await act(async () => vi.dynamicImportSettled());
+  expect(imported.mock.calls).toEqual([["sort"], ["chess"], ["solitaire"]]);
 });

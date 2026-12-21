@@ -130,6 +130,45 @@
       "name": "05-poker"
     },
     {
+      "do": "click",
+      "selector": "#game-sort"
+    },
+    {
+      "do": "waitFor",
+      "selector": "#panel-sort [data-table-board]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "06-sort"
+    },
+    {
+      "do": "click",
+      "selector": "#game-solitaire"
+    },
+    {
+      "do": "waitFor",
+      "selector": "#panel-solitaire [data-table-board]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "07-solitaire"
+    },
+    {
+      "do": "click",
+      "selector": "#game-chess"
+    },
+    {
+      "do": "waitFor",
+      "selector": "#panel-chess [data-table-board]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "08-chess"
+    },
+    {
       "do": "press",
       "key": "Escape"
     },
@@ -159,7 +198,7 @@
     },
     {
       "do": "snapshot",
-      "name": "06-play-page"
+      "name": "09-play-page"
     },
     {
       "do": "quit"

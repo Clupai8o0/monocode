@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from "react";
 import { seeded } from "../seeded";
-import { AGENTS, AGENT_IDS, pickLine, type AgentId, type ChatterEvent } from "./agents";
+import { AGENTS, AGENT_IDS, pickLine, type AgentId, type ChatterEvent, type TableMode } from "./agents";
 import { cardLabel, type Card } from "./cards";
 import {
   AVATARS,
@@ -30,10 +30,81 @@ import {
 import { BUMP_TOKENS, formatTokens, rivalLine, tokenStore } from "./tokens";
 import "./table.css";
 
-/** Fork: what the three tables share: sprites, seats, chatter, keys, motion. */
+/** Fork: what the tables share: sprites, seats, chatter, keys, motion. */
 
 const SEATS_KEY = "monocode.games.seats";
 const EASE_OUT = "cubic-bezier(0.23, 1, 0.32, 1)";
+
+export type { TableMode };
+
+export function readSave<T>(key: string): T | null {
+  try {
+    return JSON.parse(localStorage.getItem(key) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+export function save(key: string, value: unknown) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Play continues in memory when storage is full or disabled.
+  }
+}
+
+const tableKeys = {
+  sort: ["mode", "low", "mid", "hard"],
+  solitaire: ["mode", "state"],
+  chess: ["mode", "match"],
+};
+
+// Play stays mounted behind the dock. Only remount a resumed table when
+// another surface changed its save. A normal tab switch keeps even a selection.
+export function useTableKey(game: keyof typeof tableKeys, active: boolean) {
+  const [parked, setParked] = useState<(string | null)[] | null>(null);
+  const [key, setKey] = useState(0);
+  function snapshot() {
+    try {
+      return tableKeys[game].map(name => localStorage.getItem(`monocode.games.${game}.${name}`));
+    } catch {
+      return [];
+    }
+  }
+  if (!active && !parked) {
+    setParked(snapshot());
+  } else if (active && parked) {
+    if (snapshot().some((value, i) => value !== parked[i])) {
+      setKey(key + 1);
+    }
+    setParked(null);
+  }
+  return key;
+}
+
+export function useDifficulty(game: keyof typeof tableKeys) {
+  const key = `monocode.games.${game}.mode`;
+  const [mode, setMode] = useState<TableMode>(() => {
+    const saved = readSave<unknown>(key);
+    return saved === "low" || saved === "hard" ? saved : "mid";
+  });
+
+  const chip = (
+    <select aria-label="Difficulty" value={mode}
+      className="h-7 cursor-pointer rounded-full bg-selection-strong px-2 font-sans text-xs font-medium text-content hover:bg-selection-emphasis"
+      onChange={event => {
+        const value = event.target.value as TableMode;
+        setMode(value);
+        save(key, value);
+        event.target.closest<HTMLElement>("[data-table-board]")?.focus({ preventScroll: true });
+      }}>
+      <option value="low">Easy</option>
+      <option value="mid">Mid</option>
+      <option value="hard">Hard</option>
+    </select>
+  );
+  return { mode, chip };
+}
 
 export function reducedMotion() {
   return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;

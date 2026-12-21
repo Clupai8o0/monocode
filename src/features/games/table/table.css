@@ -126,3 +126,7 @@ html.theme-light [data-table-board] {
     transition: none;
   }
 }
+
+[data-table-board][inert] * {
+  animation-play-state: paused;
+}

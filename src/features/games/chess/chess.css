@@ -1,0 +1,126 @@
+[data-table-board="Chess table"] {
+  --table-sq-light: #96958d;
+  --table-sq-dark: #62646c;
+  --table-piece-white: #f7f4ea;
+  --table-piece-black: #16171b;
+  --table-sq-from: #c9b25a;
+  --table-sq-to: #b09a46;
+  --table-sq-check: #c45b52;
+  --table-dot: rgb(20 20 24 / 0.45);
+  container: chess / size;
+}
+
+.chess-layout {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  padding: 8px;
+  gap: 12px;
+}
+
+.chess-info {
+  display: flex;
+  flex-direction: column;
+  width: 204px;
+  gap: 8px;
+  font: 11px/16px var(--font-mono);
+  color: color-mix(in srgb, var(--color-content) 75%, transparent);
+}
+
+.chess-header {
+  display: grid;
+  grid-template-columns: auto 1fr;
+}
+
+.chess-header select {
+  order: -1;
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.chess-speech {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-height: 46px;
+}
+
+.chess-moves {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  flex: 1;
+}
+
+.chess-moves span {
+  flex: none;
+}
+
+.chess-picker {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+/* Stack the board and controls in the dock. Short games still need all four rows. */
+@container chess (width < 520px) {
+  .chess-layout {
+    flex-direction: column;
+    padding: 6px 10px;
+    gap: 4px;
+  }
+
+  .chess-info {
+    display: contents;
+  }
+
+  .chess-header {
+    display: flex;
+    order: -1;
+    min-height: 48px;
+  }
+
+  .chess-header select {
+    order: 1;
+    margin: 0 0 0 auto;
+  }
+
+  .chess-header:has(.table-bubble) .chess-name,
+  .chess-speech:empty,
+  [data-chess-record] {
+    display: none;
+  }
+
+  .chess-speech {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .chess-picker {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  [data-table-status],
+  .chess-moves {
+    text-align: center;
+  }
+
+  .chess-moves {
+    flex: none;
+    max-height: 28px;
+  }
+}
+
+@container chess (width < 520px) and (height < 490px) {
+  .chess-moves {
+    display: none;
+  }
+}
+
+@container chess (height < 420px) {
+  [data-chess-record] {
+    display: none;
+  }
+}

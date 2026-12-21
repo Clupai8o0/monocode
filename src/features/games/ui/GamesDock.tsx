@@ -14,6 +14,9 @@ export const DOCK_GAMES: readonly DockGame[] = [
   ...GRID_GAMES.slice(1),
   GRID_GAMES[0],
   { id: "poker", label: "Poker", load: () => import("../poker/PokerGame") },
+  { id: "sort", label: "Sort", load: () => import("../sort/SortGame") },
+  { id: "solitaire", label: "Solitaire", load: () => import("../solitaire/SolitaireGame") },
+  { id: "chess", label: "Chess", load: () => import("../chess/ChessGame") },
 ];
 
 const panels = DOCK_GAMES.map(game => "idleDim" in game
@@ -89,12 +92,27 @@ function ArcadePanel({ game, controls, active }: { game: GridGame; controls: Ref
 export function GamesArea({ active = true, trailing }: { active?: boolean; trailing?: ReactNode })
 {
   const [selected, setSelected] = useState(lastGame);
-  const [opened, setOpened] = useState(() => new Set([selected]));
+  const [opened, setOpened] = useState(() => new Set(active ? [selected] : []));
   const panel = useRef<HTMLDivElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
 
+  function revealSelection()
+  {
+    tabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }
+
+  useEffect(() => {
+    if (active && tabs.current && typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(revealSelection);
+      observer.observe(tabs.current);
+      return () => observer.disconnect();
+    }
+  }, [active]);
+
   useEffect(() => {
     if (active) {
+      setOpened(previous => previous.has(selected) ? previous : new Set(previous).add(selected));
+      revealSelection();
       panel.current?.focus();
     }
   }, [selected, active]);
@@ -102,9 +120,9 @@ export function GamesArea({ active = true, trailing }: { active?: boolean; trail
   function pick(id: string)
   {
     remember(LAST_KEY, id);
-    setOpened(previous => new Set(previous).add(id));
     setSelected(id);
     if (id === selected) {
+      revealSelection();
       panel.current?.focus();
     }
   }
@@ -112,11 +130,11 @@ export function GamesArea({ active = true, trailing }: { active?: boolean; trail
   return (
     <>
       <header className="flex items-center gap-2 px-3 pt-4">
-        <div ref={tabs} role="tablist" aria-label="Games" className="flex min-w-0 flex-1 rounded-lg bg-selection-subtle p-1">
+        <div ref={tabs} role="tablist" aria-label="Games" className="flex min-w-0 flex-1 scroll-px-1 overflow-x-auto rounded-lg bg-selection-subtle p-1">
           {DOCK_GAMES.map(({ id, label }, index) => (
             <button key={id} type="button" role="tab" id={`game-${id}`} aria-controls={`panel-${id}`}
               aria-selected={selected === id} tabIndex={selected === id ? 0 : -1}
-              className="h-8 flex-1 rounded-md text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
+              className="h-8 grow shrink-0 rounded-md px-3 text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
               onClick={() => pick(id)}
               onKeyDown={event => {
                 if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -139,7 +157,7 @@ export function GamesArea({ active = true, trailing }: { active?: boolean; trail
             ref={shown ? panel : null} tabIndex={shown ? 0 : -1}
             className={shown ? "flex min-h-0 flex-1 flex-col outline-none" : "hidden"}>
             {shown && arcade && <ArcadePanel game={arcade} controls={panel} active={active} />}
-            {Component && opened.has(id) && (
+            {Component && (opened.has(id) || (shown && active)) && (
               <Suspense fallback={null}>
                 <Component active={active && shown} />
               </Suspense>
