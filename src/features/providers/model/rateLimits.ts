@@ -69,10 +69,12 @@ export function idleRateLimits(
 }
 
 /** Usage can also be unavailable for a signed-in account without metering. */
+export function signedOutText(message: string): boolean {
+  return /not signed in|signed out|sign-in expired|not authenticated|authentication required|not logged in|log in again|login required|unauthenticated/i.test(message);
+}
+
 export function providerSignedOut(limits: ProviderRateLimits): boolean {
-  return /not signed in|signed out|sign-in expired|not authenticated|authentication required/i.test(
-    limits.error ?? "",
-  );
+  return signedOutText(limits.error ?? "");
 }
 
 export function fetchingRateLimits(

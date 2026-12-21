@@ -573,6 +573,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "default provider remember previous recent model new chat",
   },
   {
+    id: "account-reminders",
+    section: "providers",
+    label: "Account reminders",
+    keywords: "sign in signed out expires warning banners mute",
+  },
+  {
     id: "provider-accounts",
     section: "providers",
     label: "Provider accounts",

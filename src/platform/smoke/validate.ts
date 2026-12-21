@@ -1,4 +1,5 @@
 import type {
+  HealthCheckStep,
   MeasureActionStep,
   PasteStep,
   ScreenTarget,
@@ -8,6 +9,7 @@ import type {
 } from "./types";
 
 const STEP_KINDS = new Set<SmokeStep["do"]>([
+  "healthCheck",
   "waitFor",
   "expect",
   "expectNot",
@@ -34,6 +36,7 @@ const STEP_KINDS = new Set<SmokeStep["do"]>([
 ]);
 
 const MEASURE_ACTION_KINDS = new Set<MeasureActionStep["do"]>([
+  "healthCheck",
   "click",
   "type",
   "paste",
@@ -166,6 +169,21 @@ function parseClickStep(
     : { do: "click", selector: selector!, nth };
 }
 
+function parseHealthCheck(record: Record<string, unknown>, index: number): HealthCheckStep {
+  const { harness, signInEndsAt } = record;
+  if (harness !== "claude" && harness !== "codex") {
+    throw new Error(`step ${index}: healthCheck needs a Claude or Codex account`);
+  }
+  if (signInEndsAt !== undefined && signInEndsAt !== "+2h") {
+    throw new Error(`step ${index}: healthCheck signInEndsAt must be +2h`);
+  }
+  return {
+    do: "healthCheck", harness, signInEndsAt,
+    accountId: requireString(record.accountId, "accountId", index),
+    signedOut: optionalBoolean(record.signedOut, "signedOut", index),
+  };
+}
+
 function parseLowPowerStep(
   record: Record<string, unknown>,
   index: number,
@@ -273,6 +291,8 @@ function parseMeasureAction(raw: unknown, index: number): MeasureActionStep {
             ? undefined
             : requireString(record.selector, "selector", index),
       };
+    case "healthCheck":
+      return parseHealthCheck(record, index);
     case "lowPower":
       return parseLowPowerStep(record, index);
     case "windowHide":
@@ -330,6 +350,8 @@ function parseStep(raw: unknown, index: number): SmokeStep {
             ? undefined
             : requireString(record.selector, "selector", index),
       };
+    case "healthCheck":
+      return parseHealthCheck(record, index);
     case "lowPower":
       return parseLowPowerStep(record, index);
     case "windowHide":

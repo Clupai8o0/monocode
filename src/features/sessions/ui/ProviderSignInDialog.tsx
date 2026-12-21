@@ -9,23 +9,30 @@ import {
 
 type Props = {
   harness: HarnessId;
+  accountId?: string;
+  onSignedIn?: () => void;
+  onRunningChange?: (running: boolean) => void;
   onClose: () => void;
 };
 
-export function ProviderSignInDialog({ harness, onClose }: Props) {
+export function ProviderSignInDialog({ harness, accountId, onSignedIn, onRunningChange, onClose }: Props) {
   const [state, setState] = useState<ProviderSignInState>("idle");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setState("idle");
     setError(null);
-  }, [harness]);
+  }, [harness, accountId]);
 
   const signIn = useCallback(() => {
     setState("running");
     setError(null);
-    void loginHarness(harness).then(
-      () => setState("complete"),
+    onRunningChange?.(true);
+    void loginHarness(harness, accountId).then(
+      () => {
+        setState("complete");
+        onSignedIn?.();
+      },
       (reason: unknown) => {
         setState("error");
         setError(
@@ -34,8 +41,8 @@ export function ProviderSignInDialog({ harness, onClose }: Props) {
             : `Could not sign in to ${HARNESS_TITLE[harness]}.`,
         );
       },
-    );
-  }, [harness]);
+    ).finally(() => onRunningChange?.(false));
+  }, [harness, accountId, onSignedIn, onRunningChange]);
 
   return (
     <Modal

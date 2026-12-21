@@ -12,6 +12,7 @@ export type SmokeScript = {
 };
 
 export type MeasureActionStep =
+  | HealthCheckStep
   | { do: "click"; text?: string; selector?: string; nth?: number }
   | { do: "type"; text: string; selector?: string }
   | PasteStep
@@ -22,6 +23,15 @@ export type MeasureActionStep =
   | { do: "windowShow" }
   /** Writes or deletes a file from outside the app, like a terminal or agent. */
   | WriteFileStep;
+
+/** Replace one fake login and run the same forced check as a successful login. */
+export type HealthCheckStep = {
+  do: "healthCheck";
+  harness: "claude" | "codex";
+  accountId: string;
+  signedOut?: boolean;
+  signInEndsAt?: "+2h";
+};
 
 /** Node runner writes `text` by temp file + rename (how agents save), or deletes it. */
 export type WriteFileStep = {
@@ -60,6 +70,7 @@ export type ScreenTarget =
   | { message: string; text?: undefined; in?: undefined; selector?: undefined };
 
 export type SmokeStep =
+  | HealthCheckStep
   | ({ do: "waitFor"; timeout?: number } & ScreenTarget)
   | ({ do: "expect"; timeout?: number } & ScreenTarget)
   | ({ do: "expectNot"; timeout?: number } & ScreenTarget)

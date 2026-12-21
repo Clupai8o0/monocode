@@ -11,6 +11,9 @@ import { SyncSettings } from "../../sync/ui/SyncSettings";
 import { PREFERENCES_APPLIED } from "../../sync/model/settings";
 import { MobileSettings } from "../../mobile/ui/MobileSettings";
 import { LearnSettingsSection } from "../../learning/ui/LearnSettingsSection";
+import { recheckHealth } from "../../accountHealth/model/healthStore";
+import { AccountHealthSettings } from "../../accountHealth/ui/AccountHealthSettings";
+import type { HealthSection } from "../../accountHealth/ui/HealthActions";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
   ArrowDownCircle,
@@ -734,6 +737,10 @@ export function SettingsView({
                   recents={recents}
                   scope={providerScope}
                   setScope={setProviderScope}
+                  onOpenSettings={(target) => onReveal(
+                    target === "agents" ? "operator" : target,
+                    target === "providers" ? "provider-accounts" : null,
+                  )}
                 />
               ) : null}
               {section === "worktrees" ? (
@@ -3614,11 +3621,13 @@ function ProvidersPage({
   recents,
   scope,
   setScope,
+  onOpenSettings,
 }: {
   cwd?: string;
   recents?: RecentProject[];
   scope: string;
   setScope: (scope: string) => void;
+  onOpenSettings: (section: HealthSection) => void;
 }) {
   useSyncExternalStore(subscribeModels, getModelSnapshot, getModelSnapshot);
   useSyncExternalStore(
@@ -3752,6 +3761,7 @@ function ProvidersPage({
 
   return (
     <>
+      <AccountHealthSettings {...accountHealthControls} onOpenSettings={onOpenSettings} />
       <ProviderAccountsSettings />
 
       <UsageDisplaySettings />
@@ -3950,6 +3960,7 @@ function ProviderAccountsSettings() {
         const account = newProviderAccount(editor.provider, editor.label);
         await loginHarness(editor.provider, account.id);
         saveProviderAccount(account);
+        void recheckHealth({ force: true, login: { harness: editor.provider, accountId: account.id } });
       }
       setEditor(null);
     } catch (caught) {
@@ -3982,6 +3993,7 @@ function ProviderAccountsSettings() {
       await removeProviderAccountCredentials(account.provider, account.id);
       removeProviderAccount(account.provider, account.id);
       clearCachedRateLimits(account.provider, account.id);
+      void recheckHealth();
       if (
         editor?.provider === account.provider &&
         editor.accountId === account.id
@@ -4683,6 +4695,8 @@ function PageHeader({
  */
 const learnSettingsControls = { Group, Row, Toggle, Segmented };
 export type LearnSettingsControls = typeof learnSettingsControls;
+export const accountHealthControls = { Group, Row, Toggle, Select };
+export type AccountHealthControls = typeof accountHealthControls;
 
 function Group({
   id,

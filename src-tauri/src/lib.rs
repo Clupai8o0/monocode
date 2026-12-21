@@ -1,5 +1,6 @@
 use tauri::Manager;
 
+mod account_health;
 mod account_identity;
 mod artifacts;
 mod automations;
@@ -616,6 +617,8 @@ pub fn run() {
             harness_updates::harness_update_check_claim,
             harness_updates::harness_update,
             harness::provider_account_remove,
+            account_health::provider_credential_status,
+            account_health::provider_account_folders,
             account_identity::provider_account_identity,
             pi_usage::fetch_pi_usage,
             meter_accounts::meter_accounts,

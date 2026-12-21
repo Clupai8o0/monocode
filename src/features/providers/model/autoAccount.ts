@@ -28,6 +28,7 @@ import {
 import { getCachedRateLimits, loadRateLimits } from "./rateLimitsCache";
 import { exhaustedWindowResetAt, providerSignedOut } from "./rateLimits";
 import { lastCursorUsage } from "./cursorUsage";
+import { loadMeterAccounts } from "./meterAccounts";
 import { harnessUsageQuotaUntil } from "./harnessUsage";
 import { inPanopticFolder as panopticFolder, meterOnlyAccount } from "./harnessQuotaSnapshot";
 
@@ -37,6 +38,11 @@ export const SMOKE_ACCOUNTS_KEY = "monocode.smoke.accounts";
 
 const listeners = new Set<() => void>();
 const identities = new Map<string, ProviderAccountIdentity | null>();
+let meterIds: string[] | undefined;
+
+export function cachedMeterIds() {
+  return meterIds;
+}
 
 function readAuto(): Partial<Record<ProviderAccountProvider, boolean>> {
   try {
@@ -77,7 +83,9 @@ export function useAutoAccount(provider: ProviderAccountProvider): boolean {
   );
 }
 
-type SmokeAccount = {
+export type SmokeAccount = {
+  signedOut?: boolean;
+  signInEndsAt?: number | "+2h";
   plan?: string;
   email?: string;
   headroom?: number | null;
@@ -87,7 +95,7 @@ type SmokeAccount = {
   resetsAt?: number | string;
 };
 
-function smokeAccounts(): Record<string, SmokeAccount> | null {
+export function smokeAccounts(): Record<string, SmokeAccount> | null {
   try {
     const raw = localStorage.getItem(SMOKE_ACCOUNTS_KEY);
     if (!raw) return null;
@@ -158,6 +166,7 @@ export function accountReadings(
         seed?.headroom !== undefined ? seed.headroom : usedPercent == null ? null : 100 - usedPercent)
       : accountHeadroom(limits, now);
     const blocked =
+      seed?.signedOut ||
       (limits && providerSignedOut(limits)) ||
       (meterOnlyAccount(provider, account) && !panopticFolder(cwd));
     return {
@@ -368,6 +377,14 @@ function resolveAccountChoice(
   );
 }
 
+export async function refreshAccountIdentity(provider: ProviderAccountProvider, accountId: string) {
+  const key = `${provider}:${accountId}`;
+  const identity = await readProviderAccountIdentity(provider, accountId);
+  const changed = identities.get(key)?.plan !== identity?.plan;
+  identities.set(key, identity);
+  if (changed) for (const listener of listeners) listener();
+}
+
 /**
  * Fill the plan cache and usage for every account, so the next pick is
  * instant. `force` refetches usage (the periodic refresh), so an account
@@ -378,20 +395,15 @@ export async function primeAccountCandidates(
   force = false,
 ): Promise<void> {
   if (smokeAccounts()) return;
-  await Promise.all(
-    providers.flatMap((provider) =>
-      providerAccounts(provider).map(async (account) => {
-        const key = `${provider}:${account.id}`;
-        const [identity] = await Promise.all([
-          readProviderAccountIdentity(provider, account.id),
-          loadRateLimits(provider, account.id, force).catch(() => undefined),
-        ]);
-        const changed = identities.get(key)?.plan !== identity?.plan;
-        identities.set(key, identity);
-        if (changed) for (const listener of listeners) listener();
-      }),
-    ),
-  );
+  // Discover meter-only seats alongside the normal account read, without making them candidates.
+  const meters = providers.includes("codex") ? loadMeterAccounts() : undefined;
+  await Promise.all(providers.flatMap((provider) =>
+    providerAccounts(provider).flatMap(({ id }) => [
+      refreshAccountIdentity(provider, id),
+      loadRateLimits(provider, id, force).catch(() => undefined),
+    ]),
+  ));
+  if (meters) meterIds = (await meters).map(({ id }) => id);
 }
 
 export function subscribeAccountPlans(listener: () => void) {

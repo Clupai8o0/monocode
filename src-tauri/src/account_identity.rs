@@ -96,24 +96,29 @@ fn parse_claude_identity(config: &Value) -> Option<ProviderAccountIdentity> {
     })
 }
 
+pub(crate) fn codex_auth_path(dir: Option<PathBuf>) -> Option<PathBuf> {
+    let dir = dir
+        .or_else(|| std::env::var_os("CODEX_HOME").map(PathBuf::from))
+        .or_else(|| home().map(|home| home.join(".codex")))?;
+    Some(dir.join("auth.json"))
+}
+
 fn codex_identity(dir: Option<PathBuf>) -> Option<ProviderAccountIdentity> {
-    let dir = match dir {
-        Some(dir) => dir,
-        None => std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home().map(|home| home.join(".codex")))?,
-    };
-    parse_codex_identity(&read_json(&dir.join("auth.json"))?)
+    parse_codex_identity(&read_json(&codex_auth_path(dir)?)?)
+}
+
+pub(crate) fn jwt_claims(token: &str) -> Option<Value> {
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload.trim_end_matches('='))
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 /// Parse the claims of the `id_token` in Codex's `auth.json`.
 fn parse_codex_identity(auth: &Value) -> Option<ProviderAccountIdentity> {
     let id_token = auth.get("tokens")?.get("id_token")?.as_str()?;
-    let payload = id_token.split('.').nth(1)?;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(payload.trim_end_matches('='))
-        .ok()?;
-    let claims: Value = serde_json::from_slice(&bytes).ok()?;
+    let claims = jwt_claims(id_token)?;
     let openai = claims.get("https://api.openai.com/auth");
     let organization = openai
         .and_then(|auth| auth.get("organizations"))

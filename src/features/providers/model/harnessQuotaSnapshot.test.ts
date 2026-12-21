@@ -11,6 +11,22 @@ const NOW = 1_000_000;
 const PANOPTIC = "/Users/test/Documents/projects/upwork/panoptic-app";
 
 describe("usage routing snapshot", () => {
+  it("distinguishes older snapshots from empty health and drops invalid rows", () => {
+    const parse = (health?: unknown) => parseQuotaSnapshot(JSON.stringify({ v: 1, savedAt: NOW, health }));
+    expect(parse()).not.toHaveProperty("health");
+    expect(parse([])?.health).toEqual([]);
+    const row = {
+      id: "expiring:claude:default", harness: "claude", accountId: "default", title: "Ends soon",
+      kind: "expiring", severity: 1, until: NOW + 5000, muted: true,
+    };
+    const parsed = parse([
+      { ...row, detail: "private" }, null, { ...row, severity: 3 }, { ...row, kind: "new" },
+      { ...row, harness: "other" }, { ...row, until: "bad" }, { ...row, muted: "no" }, {},
+    ]);
+    expect(parsed?.health).toEqual([row]);
+    expect(snapshotRouting(parsed, NOW).health).toEqual([row]);
+  });
+
   const meter = {
     id: "default", plan: "Ultra", usedPercent: 57, resetsAt: NOW + 14 * 3_600_000,
     headroom: 43, updatedAt: NOW, windowMinutes: 10_080,

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { verificationTail } from "../../../shared/lib/redactSecrets";
+import { redactSecrets, verificationTail } from "../../../shared/lib/redactSecrets";
 import type { VerifyOutcome } from "../../orchestration/model/orchestrationVerify";
 import { DEFAULT_ROUTING } from "../../orchestration/model/routingPolicy";
 import {
@@ -42,6 +42,32 @@ export async function runVerify(
 }
 
 let cache: Promise<OperatorPolicy> | undefined;
+let lastPolicy: OperatorPolicy | undefined;
+let loadError: { path: string; message: string } | undefined;
+const errorListeners = new Set<() => void>();
+
+export function cachedOperatorPolicy() {
+  return lastPolicy;
+}
+
+export function operatorPolicyError() {
+  return loadError;
+}
+
+export function subscribeOperatorPolicyError(listener: () => void) {
+  errorListeners.add(listener);
+  return () => { errorListeners.delete(listener); };
+}
+
+function rememberError(error?: unknown) {
+  const text = error == null ? "" : redactSecrets(error instanceof Error ? error.message : String(error));
+  const match = /^(.*operator-policy\.json): (.*)$/.exec(text);
+  const next = text ? { path: match?.[1] ?? "operator-policy.json", message: match?.[2] ?? text } : undefined;
+  if (next?.message === loadError?.message && next?.path === loadError?.path) return;
+  loadError = next;
+  for (const listener of errorListeners) listener();
+}
+
 let routing = DEFAULT_ROUTING;
 const routingListeners = new Set<() => void>();
 
@@ -56,6 +82,8 @@ export function subscribeRoutingSettings(listener: () => void) {
 }
 
 function rememberRouting(policy: OperatorPolicy) {
+  lastPolicy = policy;
+  rememberError();
   const next = policy.routing ?? DEFAULT_ROUTING;
   if (JSON.stringify(next) === JSON.stringify(routing)) return;
   routing = next;
@@ -97,7 +125,7 @@ export function loadOperatorPolicy(
           rememberRouting(policy);
         }
       },
-      () => {},
+      (error) => { if (generation === seen) rememberError(error); },
     );
     return pending;
   }
@@ -106,7 +134,12 @@ export function loadOperatorPolicy(
     cache = pending;
     void pending.then(
       (policy) => { if (cache === pending) rememberRouting(policy); },
-      () => { if (cache === pending) cache = undefined; },
+      (error) => {
+        if (cache === pending) {
+          cache = undefined;
+          rememberError(error);
+        }
+      },
     );
   }
   return cache;

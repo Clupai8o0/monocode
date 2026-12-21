@@ -321,11 +321,12 @@ pub(crate) fn extract_opencode_go_api_key(raw: &str) -> Option<String> {
     }
 }
 
-struct ClaudeCredentials {
+pub(crate) struct ClaudeCredentials {
     access_token: String,
-    expires_at_ms: Option<i64>,
+    pub(crate) expires_at_ms: Option<i64>,
+    pub(crate) refresh_token_expires_at_ms: Option<i64>,
     /// The CLI can renew an expired access token by itself on its next run.
-    refreshable: bool,
+    pub(crate) refreshable: bool,
 }
 
 fn usage_result(
@@ -440,7 +441,9 @@ fn usage_error(status: u16) -> ClaudeUsageFetch {
     usage_result("error", Some(status), None, Some(message))
 }
 
-fn read_claude_credentials(config_dir: Option<&std::path::Path>) -> Option<ClaudeCredentials> {
+pub(crate) fn read_claude_credentials(
+    config_dir: Option<&std::path::Path>,
+) -> Option<ClaudeCredentials> {
     #[cfg(target_os = "macos")]
     {
         // A Keychain item that is present but blank (the CLI clears it when a
@@ -454,7 +457,9 @@ fn read_claude_credentials(config_dir: Option<&std::path::Path>) -> Option<Claud
     read_credentials_file(config_dir)
 }
 
-fn read_credentials_file(config_dir: Option<&std::path::Path>) -> Option<ClaudeCredentials> {
+pub(crate) fn read_credentials_file(
+    config_dir: Option<&std::path::Path>,
+) -> Option<ClaudeCredentials> {
     let path = claude_credentials_path(config_dir)?;
     let raw = std::fs::read_to_string(&path).ok()?;
     credentials_from_blob(&raw)
@@ -481,7 +486,8 @@ fn credentials_from_blob(raw: &str) -> Option<ClaudeCredentials> {
         .is_some_and(|token| !token.trim().is_empty());
     Some(ClaudeCredentials {
         access_token,
-        expires_at_ms: oauth_expires_at_ms(&blob),
+        expires_at_ms: oauth_expires_at_ms(&blob, "expiresAt"),
+        refresh_token_expires_at_ms: oauth_expires_at_ms(&blob, "refreshTokenExpiresAt"),
         refreshable,
     })
 }
@@ -501,11 +507,11 @@ pub(crate) fn extract_access_token(raw: &str) -> Option<String> {
     }
 }
 
-fn oauth_expires_at_ms(blob: &Value) -> Option<i64> {
+fn oauth_expires_at_ms(blob: &Value, field: &str) -> Option<i64> {
     let value = blob
         .get("claudeAiOauth")
-        .and_then(|oauth| oauth.get("expiresAt"))
-        .or_else(|| blob.get("expiresAt"))?;
+        .and_then(|oauth| oauth.get(field))
+        .or_else(|| blob.get(field))?;
     match value {
         Value::Number(number) => number.as_i64().or_else(|| {
             number.as_f64().and_then(|float| {

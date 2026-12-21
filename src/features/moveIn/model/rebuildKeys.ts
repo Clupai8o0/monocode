@@ -18,6 +18,7 @@
 
 export const REBUILD_KEYS = [
   "monocode.accentColor",
+  "monocode.accountHealth.v1",
   "monocode.accounts.auto.v1",
   "monocode.archivedProjects",
   "monocode.automation-inbox-retries.v1",
@@ -147,6 +148,7 @@ export const REBUILD_KEYS = [
   "monocode.sidebarTabOrder",
   "monocode.smoke.accounts",
   "monocode.smoke.cursorUsage",
+  "monocode.smoke.health",
   "monocode.smoke.meterAccounts",
   "monocode.smoke.needsLedger",
   "monocode.smoke.openrouterKey",

@@ -1658,6 +1658,41 @@ describe("agent app commands", () => {
     });
   });
 
+  it("reports the same sign-ins and private health rows in the window and background engine", async () => {
+    const { recheckHealth, muteIssue } = await import("../../accountHealth/model/healthStore");
+    const { buildQuotaSnapshot } = await import("../../providers/model/harnessQuotaWriter");
+    const { parseQuotaSnapshot, snapshotRouting } = await import("../../providers/model/harnessQuotaSnapshot");
+    const { source, host } = fixture();
+    const end = Date.now() + 3_600_000;
+    saveProviderAccount({ id: "work", provider: "claude", label: "Work" });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
+      "claude:default": { email: "same@example.org", signInEndsAt: end },
+      "claude:work": { email: "same@example.org" }, "codex:default": { signedOut: true },
+    }));
+    await recheckHealth();
+    muteIssue("signedOut:codex:default", true);
+    const snapshot = parseQuotaSnapshot(JSON.stringify(buildQuotaSnapshot()));
+    const check = async () => {
+      const listed = await handleAgentApp(source, "health", "models.list", {}, host);
+      expect(listed).toMatchObject({
+        health: snapshot?.health,
+        harnesses: expect.arrayContaining([
+          expect.objectContaining({ id: "codex", accounts: [expect.objectContaining({ signIn: "out" })] }),
+          expect.objectContaining({ id: "claude", accounts: [
+            expect.objectContaining({ signIn: "in", signInEndsAt: end }), expect.objectContaining({ signIn: "in" }),
+          ] }),
+        ]),
+      });
+      expect(JSON.stringify(listed)).not.toContain("same@example.org");
+    };
+    expect(snapshot?.health?.[0]).toMatchObject({ id: "signedOut:codex:default", muted: true });
+    await check();
+    host.modelUsage = () => ({ routing: snapshotRouting(snapshot, Date.now()) });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, "{}");
+    await recheckHealth();
+    await check();
+  });
+
   it("scores models.list on the asking session's login when Auto account is off", async () => {
     const { source, host } = fixture();
     saveProviderAccount({ id: "account-work-1", provider: "claude", label: "work" });
@@ -1703,7 +1738,7 @@ describe("agent app commands", () => {
     )) as {
       harnesses: Array<{
         id: string;
-        accounts?: Array<{ id: string; label: string; isDefault: boolean; plan?: string; email?: string; headroom?: number }>;
+        accounts?: Array<{ id: string; label: string; isDefault: boolean; plan?: string; signIn: string; headroom?: number }>;
       }>;
     };
     const codex = listed.harnesses.find((entry) => entry.id === "codex");
@@ -1713,7 +1748,7 @@ describe("agent app commands", () => {
         label: "Default account",
         isDefault: true,
         plan: "Pro Lite",
-        email: "main@example.com",
+        signIn: "in",
         headroom: 50,
       },
       {
@@ -1721,7 +1756,7 @@ describe("agent app commands", () => {
         label: "Plus",
         isDefault: false,
         plan: "Free",
-        email: "plus@example.com",
+        signIn: "in",
         headroom: 90,
       },
     ]);
