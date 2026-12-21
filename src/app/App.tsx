@@ -205,11 +205,13 @@ import {
   type MonoOverviewTab,
 } from "../features/monos/ui/MonoOverview";
 import {
+  isLearnAction,
   mcpSource,
   mcpWallDenial,
   resolveMcpCall,
   type McpCaller,
 } from "../features/agent-app/model/mcpAccess";
+import { runMcpLearnCall } from "../features/agent-app/model/mcpLearn";
 import {
   forgetPastChat,
   forgetPastChatEverywhere,
@@ -14258,6 +14260,28 @@ function Workspace({
             payload.action,
             payload.input,
           );
+        }
+        // Learning has no project, so an outside agent's Learn call skips
+        // the made-up session below. Rust already checked its switch, token
+        // and Learning setting; runMcpLearnCall checks the setting again.
+        if (
+          payload.namespace === "mcp" &&
+          payload.mcpCaller &&
+          isLearnAction(payload.action)
+        ) {
+          return runMcpLearnCall(payload.mcpCaller, payload, {
+            policy: () => loadOperatorPolicy({ fresh: true }),
+            canonical: (path) =>
+              invoke<string>("operator_path_canonical", { path }),
+            receipts: appReceipts.current,
+            receiptLimit: 256,
+            run: async (action, input) => {
+              const { handleLearnAction, appLearnDeps } = await import(
+                "../features/learning/model/learnAgent"
+              );
+              return handleLearnAction(action, input, appLearnDeps);
+            },
+          });
         }
         // An outside agent over MCP: Rust already checked its switch, token
         // and level. No session stands behind it, so one is made up for this
