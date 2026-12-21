@@ -401,11 +401,12 @@ fn discover_git(folder: &Path) -> Option<Git> {
     }
     let link = fs::read_to_string(&dot).ok()?;
     let dir = dot.parent()?.join(link.strip_prefix("gitdir:")?.trim());
-    let common = fs::read_to_string(dir.join("commondir")).ok()?;
-    Some(Git {
-        common: canonical(&dir.join(common.trim())),
-        dir,
-    })
+    // Submodules and `--separate-git-dir` repos have no commondir: the dir is the common dir.
+    let common = match fs::read_to_string(dir.join("commondir")) {
+        Ok(common) => canonical(&dir.join(common.trim())),
+        Err(_) => canonical(&dir),
+    };
+    Some(Git { common, dir })
 }
 
 fn git(folder: &Path) -> Option<Git> {
@@ -583,12 +584,19 @@ fn add_handoffs(env: &Env, project: &Project<'_>, rows: &mut Vec<ElsewhereSessio
     }
 }
 
-fn find_transcript(home: &Path, row: &ElsewhereSession) -> Option<(PathBuf, &'static str)> {
-    let key: String = row
-        .cwd
-        .chars()
+fn transcript_key(path: &str) -> String {
+    path.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
+        .collect()
+}
+
+/// `blocked` holds the transcript folder names of client folders this row may not read.
+fn find_transcript(
+    home: &Path,
+    row: &ElsewhereSession,
+    blocked: &[String],
+) -> Option<(PathBuf, &'static str)> {
+    let key = transcript_key(&row.cwd);
     let file = format!("{}.jsonl", row.id);
     let mut accounts = [
         (".claude", "main"),
@@ -607,6 +615,10 @@ fn find_transcript(home: &Path, row: &ElsewhereSession) -> Option<(PathBuf, &'st
         if let Ok(dirs) = fs::read_dir(base) {
             if let Some(path) = dirs
                 .flatten()
+                .filter(|d| {
+                    let name = d.file_name().to_string_lossy().into_owned();
+                    !blocked.iter().any(|b| name.starts_with(b.as_str()))
+                })
                 .map(|d| d.path().join(&file))
                 .find(|p| p.is_file())
             {
@@ -699,7 +711,12 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| fallback.source.cwd.clone());
             let path = canonical(Path::new(&cwd));
-            let Some(project) = owner(env, &projects, &path) else {
+            let Some(project) = owner(env, &projects, &path).or_else(|| {
+                // The worktree may be gone; its note still came from this history.
+                (!path.exists()).then_some(fallback).filter(|p| {
+                    p.wanted && (!env.client(&path) || env.client(&p.root))
+                })
+            }) else {
                 continue;
             };
             rows.push(ElsewhereSession {
@@ -730,9 +747,19 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
         *count += 1;
         *count <= 20
     });
+    let blocked: Vec<String> = env
+        .clients
+        .iter()
+        .map(|c| transcript_key(&c.to_string_lossy()))
+        .collect();
     for row in &mut rows {
         if row.agent == "claude" && valid_id(&row.id) {
-            if let Some((path, account)) = find_transcript(&env.home, row) {
+            let root = projects
+                .iter()
+                .find(|p| p.source.project_id == row.project_id)
+                .map(|p| p.root.as_path());
+            let blocked = if root.is_some_and(|r| env.client(r)) { &[][..] } else { &blocked[..] };
+            if let Some((path, account)) = find_transcript(&env.home, row, blocked) {
                 row.account.get_or_insert(account);
                 row.has_transcript = true;
                 row.transcript = Some(path);
@@ -794,6 +821,9 @@ fn read_page(path: &Path, before: Option<u64>, limit: usize) -> io::Result<Trans
     let mut page = TranscriptPage::default();
     let mut bytes = 0;
     let mut skip_fragment = pos < len;
+    let start = pos;
+    // Start of the earliest whole line read, so a scan-limit cursor lands on a line start.
+    let mut line_start = None;
     'chunks: while pos > floor {
         let size = (pos - floor).min(CHUNK as u64) as usize;
         let mut end = pos;
@@ -823,6 +853,7 @@ fn read_page(path: &Path, before: Option<u64>, limit: usize) -> io::Result<Trans
             let mut truncated = false;
             let turns = parse_line(line, &mut truncated);
             partial.clear();
+            line_start = Some(offset);
             if turns.is_empty() {
                 continue;
             }
@@ -836,23 +867,24 @@ fn read_page(path: &Path, before: Option<u64>, limit: usize) -> io::Result<Trans
             if truncated {
                 page.truncated = Some(true);
             }
-            // Only a line too large for a page by itself can be split.
+            // A record is never split by turn count; only one too large for a page by bytes is.
             for turn in turns.into_iter().rev() {
-                if page.turns.len() == limit || bytes + turn.text.len() > PAGE_MAX {
+                if bytes + turn.text.len() > PAGE_MAX {
                     page.truncated = Some(true);
                     break 'chunks;
                 }
                 bytes += turn.text.len();
                 page.turns.push(turn);
             }
-            if page.turns.len() == limit || bytes == PAGE_MAX {
+            if page.turns.len() >= limit || bytes == PAGE_MAX {
                 break 'chunks;
             }
         }
         if pos == 0 {
             page.before = None;
         } else if pos == floor && page.turns.is_empty() {
-            page.before = Some(pos);
+            // Resume at the line that crosses the scan limit, unless it is the only line.
+            page.before = Some(line_start.filter(|&s| s < start && s > floor).unwrap_or(pos));
             page.truncated = Some(true);
         }
     }

@@ -603,9 +603,10 @@ fn page_cap_whole_assistant_lines_and_long_unicode_turn() {
     assert_eq!(page.turns.len(), 2);
     assert_eq!(page.before, Some(group.len() as u64));
     assert_eq!(f.page(ID, page.before, Some(3)).unwrap().turns.len(), 2);
+    // A record is kept whole even when it holds more turns than the page limit.
     let page = f.page(ID, None, Some(1)).unwrap();
-    assert_eq!(page.turns[0].text, "b");
-    assert_eq!(page.truncated, Some(true));
+    assert_eq!(page.turns.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(page.truncated, None);
     f.transcript(&user(&"x".repeat(4000)).repeat(60));
     let page = f.page(ID, None, None).unwrap();
     assert_eq!(page.turns.len(), 200 * 1024 / 4000);
@@ -635,6 +636,52 @@ fn scan_limit_still_makes_progress_over_an_oversize_line() {
     let first = f.page(ID, cut.before, None).unwrap();
     assert_eq!(first.turns[0].text, "first");
     assert!(first.before.is_none());
+}
+
+#[test]
+fn a_line_crossing_the_scan_limit_is_read_on_the_next_page() {
+    let mut f = Fixture::new();
+    f.register(MAIN, 10, ID, json!({}));
+    let ignored = format!("{}\n", json!({"type":"ignored","body":"y".repeat(SCAN_MAX - 1000)}));
+    let crossing = user(&format!("crossing {}", "z".repeat(3000)));
+    f.transcript(&(user("first") + &crossing + &ignored + &user("last")));
+    let last = f.page(ID, None, None).unwrap();
+    assert_eq!(last.turns[0].text, "last");
+    let empty = f.page(ID, last.before, None).unwrap();
+    assert!(empty.turns.is_empty());
+    let next = f.page(ID, empty.before, None).unwrap();
+    assert!(next.turns.iter().any(|t| t.text.starts_with("crossing")));
+    assert_eq!(next.turns[0].text, "first");
+}
+
+#[test]
+fn git_without_commondir_and_a_removed_worktree_keep_their_rows() {
+    let mut f = Fixture::new();
+    let sub = f.root.join("sub");
+    write(sub.join(".git"), "gitdir: ../.git/modules/sub\n");
+    write(f.root.join(".git/modules/sub/HEAD"), "ref: refs/heads/sub-branch\n");
+    f.projects = vec![project(&sub)];
+    f.register(MAIN, 10, ID, json!({"cwd":sub}));
+    assert_eq!(f.rows()[0].branch.as_deref(), Some("sub-branch"));
+
+    let mut f = Fixture::new();
+    let mut gone = note("gone-worktree-1", 5, "handed over");
+    gone["worktree"] = json!(f.root.parent().unwrap().join("removed-wt"));
+    f.notes(&[gone]);
+    let rows = f.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, "handed-over");
+}
+
+#[test]
+fn transcript_search_skips_client_folders() {
+    let mut f = Fixture::new();
+    f.env.clients = vec![PathBuf::from("/x/acme")];
+    f.register(MAIN, 10, ID, json!({}));
+    write(f.env.home.join(format!(".claude/projects/-x-acme-sub/{ID}.jsonl")), user("private"));
+    assert!(!f.rows()[0].has_transcript);
+    f.transcript(&user("fine"));
+    assert!(f.rows()[0].has_transcript);
 }
 
 #[test]

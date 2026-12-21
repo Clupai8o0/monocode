@@ -101,6 +101,14 @@ function status(a) {
 
 function stop(a) {
   const { pid } = record(a.home, a.id);
+  // The pid may have been reused: only stop it while it still runs our fake agent.
+  let args = "";
+  try {
+    args = execFileSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
+  } catch {
+    return;
+  }
+  if (!args.includes(join(a.home, "bin", "claude"))) return;
   try {
     process.kill(pid, "SIGTERM");
   } catch {
