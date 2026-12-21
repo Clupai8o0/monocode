@@ -1107,6 +1107,11 @@ describe("files sent with SendUserFile", () => {
         path.replace(/^~/, "/Users/me"),
       );
     }
+    const bare = sentFilesMarkdown("", [{ path: "README", name: "README" }]);
+    expect(bare).toBe("- [README](./README)");
+    expect(resolveWorkspaceFileReference("./README", "/repo")?.path).toBe(
+      "/repo/README",
+    );
     expect(
       sentFilesMarkdown("", [{ path: "/repo/a_b[1].txt", name: "a_b[1].txt" }]),
     ).toBe("- [a\\_b\\[1\\].txt](/repo/a_b%5B1%5D.txt)");

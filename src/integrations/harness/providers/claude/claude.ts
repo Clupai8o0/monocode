@@ -1277,21 +1277,33 @@ const SENT_IMAGE_HOLD_MS = 4000;
 function showSentFiles(live: Live, tool: InFlightTool): void {
   const sent = sentFilesFromTool(tool.input);
   if (!sent) return;
-  emitSentNote(live, sentFilesMarkdown(sent.caption, sent.others));
-  if (!sent.images.length) return;
-  const work = (live.sentImages ?? Promise.resolve()).then(() =>
-    showSentImages(live, tool.id, sent.images, sent.caption),
-  );
+  const note = sentFilesMarkdown(sent.caption, sent.others);
+  // Behind an earlier send that is still copying, this one waits whole, so
+  // its caption cannot land above that send's picture.
+  const before = live.sentImages;
+  if (!before) {
+    emitSentNote(live, note);
+    if (!sent.images.length) return;
+  }
+  const work = (before ?? Promise.resolve()).then(() => {
+    if (before) emitSentNote(live, note);
+    return showSentImages(live, tool.id, sent.images, sent.caption);
+  });
   live.sentImages = work;
   live.held ??= [];
-  // A read that hangs, say on a machine that dropped off, must not stall the
-  // chat: the lines go ahead and the picture lands when it is ready.
-  const timer = setTimeout(() => releaseHeld(live), SENT_IMAGE_HOLD_MS);
-  void work.finally(() => {
-    clearTimeout(timer);
+  const done = () => {
+    // A later send queued behind this one holds the lines until it is done.
     if (live.sentImages !== work) return;
     live.sentImages = null;
     releaseHeld(live);
+  };
+  // A read that hangs, say on a machine that dropped off, must not stall the
+  // chat or the sends after it: the lines go ahead, the next send starts
+  // fresh, and this picture lands when it is ready.
+  const timer = setTimeout(done, SENT_IMAGE_HOLD_MS);
+  void work.finally(() => {
+    clearTimeout(timer);
+    done();
   });
 }
 
@@ -1333,7 +1345,12 @@ async function showSentImages(
 
 function emitSentNote(live: Live, text: string): void {
   if (!text) return;
-  closePendingAssistantMessage(live);
+  // Close what the agent was saying, so a note that lands late, in the middle
+  // of a reply, is a message of its own and not glued to the sentence.
+  if (live.pendingAssistantBoundary || live.emittedAssistant) {
+    live.pendingAssistantBoundary = false;
+    live.onEvent({ type: "message.completed" });
+  }
   live.onEvent({ type: "message.delta", text });
   live.onEvent({ type: "message.completed" });
 }

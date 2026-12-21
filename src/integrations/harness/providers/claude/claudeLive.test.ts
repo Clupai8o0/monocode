@@ -2064,6 +2064,92 @@ describe("files the agent sends", () => {
     ]);
   });
 
+  it("keeps two sends answered in one message in order", async () => {
+    const { events, turn } = await startTurn("s1");
+    const use = (id: string, input: Record<string, unknown>) => ({
+      type: "tool_use",
+      id,
+      name: "SendUserFile",
+      input,
+    });
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: {
+        content: [
+          use("toolu_a", { files: ["/repo/a.png"], caption: "First" }),
+          use("toolu_b", { files: ["/repo/notes.md"], caption: "Second" }),
+        ],
+      },
+    });
+    emit({
+      type: "user",
+      session_id: "sess_1",
+      message: {
+        content: ["toolu_a", "toolu_b"].map((id) => ({
+          type: "tool_result",
+          tool_use_id: id,
+          content: "delivered",
+        })),
+      },
+    });
+    say("Done.");
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    expect(shown(events)).toEqual([
+      "First",
+      "image:/store/a.png",
+      "Second\n\n- [notes.md](/repo/notes.md)",
+      "Done.",
+    ]);
+  });
+
+  it("still shows a later picture after one copy hung", async () => {
+    saveGeneratedImage.mockImplementationOnce(() => new Promise(() => undefined));
+    const { events, turn } = await startTurn("s1");
+    vi.useFakeTimers();
+    try {
+      sendFiles({ files: ["/repo/stuck.png"], status: "normal" }, "toolu_1");
+      await vi.advanceTimersByTimeAsync(4000);
+      sendFiles({ files: ["/repo/fine.png"], status: "normal" }, "toolu_2");
+      emit({ type: "result", subtype: "success", session_id: "sess_1" });
+      await vi.advanceTimersByTimeAsync(0);
+      await turn;
+      expect(shown(events)).toEqual(["image:/store/fine.png"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("makes a late link a message of its own, not part of the reply", async () => {
+    let fail: (() => void) | undefined;
+    readFileBase64.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(new Error("gone"));
+        }),
+    );
+    const { events, turn } = await startTurn("s1");
+    vi.useFakeTimers();
+    try {
+      sendFiles({ files: ["/repo/gone.png"], status: "normal" });
+      await vi.advanceTimersByTimeAsync(4000);
+      say("Half a sen");
+      fail!();
+      await vi.advanceTimersByTimeAsync(0);
+      say("tence.");
+      emit({ type: "result", subtype: "success", session_id: "sess_1" });
+      await turn;
+      expect(shown(events)).toEqual([
+        "Half a sen",
+        "- [gone.png](/repo/gone.png)",
+        "tence.",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets the chat go on when a copy hangs, and adds the picture late", async () => {
     let saved: (() => void) | undefined;
     saveGeneratedImage.mockImplementationOnce(

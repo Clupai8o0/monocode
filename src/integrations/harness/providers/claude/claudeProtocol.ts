@@ -1097,7 +1097,9 @@ export function sentFilesMarkdown(caption: string, files: SentFile[]): string {
 function sentFileLink(file: SentFile): string {
   const label = file.name.replace(/[\\`*_[\]<>]/g, "\\$&");
   // Encoded, so a space, bracket or `:12` in a name survives as part of it.
-  const href = file.path
+  // A bare name such as `README` only reads as a file with a folder in front.
+  const bare = !/[\\/]/.test(file.path) && !file.path.startsWith("~");
+  const href = (bare ? `./${file.path}` : file.path)
     .split("/")
     .map((part) =>
       encodeURIComponent(part).replace(
