@@ -188,7 +188,6 @@ fn chat_unmerged_index_is_blocked_before_staging() {
 fn chat_unfinished_operations_are_blocked_before_staging() {
     for operation in [
         "MERGE_HEAD",
-        "REBASE_HEAD",
         "rebase-merge",
         "rebase-apply",
         "CHERRY_PICK_HEAD",
@@ -213,6 +212,20 @@ fn chat_unfinished_operations_are_blocked_before_staging() {
         assert_eq!(git_out(&wt, &["rev-parse", "HEAD"]), head);
         assert!(marker.exists());
     }
+}
+
+#[test]
+fn leftover_rebase_head_does_not_block_merge_back() {
+    let repo = TempRepo::new();
+    let wt = repo.add_worktree("mc/leftover", "main");
+    std::fs::write(wt.join("done.txt"), "done\n").unwrap();
+    git_out(&wt, &["add", "-A"]);
+    git_out(&wt, &["commit", "-m", "done"]);
+    // A finished rebase can leave REBASE_HEAD with no rebase folder.
+    let git_path = git_out(&wt, &["rev-parse", "--git-path", "REBASE_HEAD"]);
+    std::fs::write(wt.join(git_path.trim()), git_out(&wt, &["rev-parse", "HEAD"])).unwrap();
+    let result = merge_back(&repo.root, &wt, "main", "merge").unwrap();
+    assert_eq!(result.status, MergeOutcome::Merged, "{:?}", result.reason);
 }
 
 #[cfg(unix)]
