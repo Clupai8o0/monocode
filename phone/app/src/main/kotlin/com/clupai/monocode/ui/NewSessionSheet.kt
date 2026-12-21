@@ -80,211 +80,225 @@ fun NewSessionSheet(model: PhoneModel, state: NewSessionState)
                 // The sheet is its own window, so AppRoot's setting doesn't reach it; Maestro needs the ids.
                 .semantics { testTagsAsResourceId = true }
                 .testTag("new-session-sheet")
-                // Above the scroll, so the viewport itself stops at the keyboard and Start stays reachable.
+                // Stops the sheet at the keyboard. The pickers scroll on their own, so a host with many models
+                // can't push the message and Start under the keyboard.
                 .imePadding()
                 .navigationBarsPadding()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Text(
-                text = "New session",
-                style = MaterialTheme.typography.titleLarge.copy(
-                    color = Mono.Text,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-            )
-
             val catalog = state.catalog
             val pick = state.pick
             val showPickers = catalog != null && !(state.harnesses.isEmpty() && !state.loading)
 
-            when {
-                catalog == null && state.loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            strokeWidth = 2.dp,
-                            color = Mono.Accent,
-                        )
-                        Text(
-                            text = "Loading models…",
-                            color = Mono.TextMuted,
-                            fontSize = 15.sp,
-                            modifier = Modifier.padding(start = 12.dp),
-                        )
-                    }
-                }
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                Text(
+                    text = "New session",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        color = Mono.Text,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                )
 
-                catalog == null && state.loadError != null -> Unit
-
-                state.harnesses.isEmpty() && !state.loading -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "This host has no harness with models.",
-                            color = Mono.TextMuted,
-                            fontSize = 15.sp,
-                            lineHeight = 22.sp,
-                        )
-                        // Why each harness came back empty, e.g. its CLI isn't installed or signed in.
-                        for ((harness, why) in catalog?.errors.orEmpty()) {
+                when {
+                    catalog == null && state.loading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.dp,
+                                color = Mono.Accent,
+                            )
                             Text(
-                                text = "${HARNESS_LABELS[harness] ?: harness}: $why",
-                                color = Mono.TextFaint,
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
+                                text = "Loading models…",
+                                color = Mono.TextMuted,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(start = 12.dp),
                             )
                         }
                     }
-                }
 
-                catalog != null && pick != null -> {
-                    NewSessionPickers(
-                        model = model,
-                        catalog = catalog,
-                        harnesses = state.harnesses,
-                        pick = pick,
-                    )
-                    // A harness that failed to list its models (not installed, signed out) says why instead of
-                    // just being missing.
-                    val missing = catalog.errors.filterKeys { it !in state.harnesses }
-                    if (missing.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for ((harness, why) in missing) {
+                    catalog == null && state.loadError != null -> Unit
+
+                    state.harnesses.isEmpty() && !state.loading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "This host has no harness with models.",
+                                color = Mono.TextMuted,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                            )
+                            // Why each harness came back empty, e.g. its CLI isn't installed or signed in.
+                            for ((harness, why) in catalog?.errors.orEmpty()) {
                                 Text(
                                     text = "${HARNESS_LABELS[harness] ?: harness}: $why",
                                     color = Mono.TextFaint,
                                     fontSize = 13.sp,
                                     lineHeight = 18.sp,
-                                    maxLines = 2,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
                     }
+
+                    catalog != null && pick != null -> {
+                        NewSessionPickers(
+                            model = model,
+                            catalog = catalog,
+                            harnesses = state.harnesses,
+                            pick = pick,
+                        )
+                        // A harness that failed to list its models (not installed, signed out) says why instead of
+                        // just being missing.
+                        val missing = catalog.errors.filterKeys { it !in state.harnesses }
+                        if (missing.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                for ((harness, why) in missing) {
+                                    Text(
+                                        text = "${HARNESS_LABELS[harness] ?: harness}: $why",
+                                        color = Mono.TextFaint,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (catalog != null && state.loading) {
+                    Text(
+                        text = "Refreshing…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Mono.TextFaint,
+                    )
                 }
             }
 
-            if (catalog != null && state.loading) {
-                Text(
-                    text = "Refreshing…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Mono.TextFaint,
-                )
-            }
+            // Its own scroll: when the keyboard leaves little room (landscape), the message stays in view while
+            // typing and Start is a scroll away instead of clipped.
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                if (showPickers || catalog != null) {
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Mono.Text,
+                        unfocusedTextColor = Mono.Text,
+                        focusedContainerColor = Mono.SurfaceRaised,
+                        unfocusedContainerColor = Mono.SurfaceRaised,
+                        focusedBorderColor = Mono.Accent,
+                        unfocusedBorderColor = Color.Transparent,
+                        cursorColor = Mono.Accent,
+                        focusedLabelColor = Mono.TextMuted,
+                        unfocusedLabelColor = Mono.TextMuted,
+                        focusedPlaceholderColor = Mono.TextFaint,
+                        unfocusedPlaceholderColor = Mono.TextFaint,
+                    )
+                    OutlinedTextField(
+                        value = firstMessage,
+                        onValueChange = {
+                            firstMessage = it
+                            model.saveDraft(state.draftKey, it)
+                        },
+                        // The start call already holds the text; edits now would be dropped.
+                        readOnly = state.starting,
+                        label = { Text("First message (optional)") },
+                        textStyle = TextStyle(
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp,
+                            color = Mono.Text,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = fieldColors,
+                        minLines = 1,
+                        maxLines = 5,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("new-session-message"),
+                    )
+                }
 
-            if (showPickers || catalog != null) {
-                val fieldColors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = Mono.Text,
-                    unfocusedTextColor = Mono.Text,
-                    focusedContainerColor = Mono.SurfaceRaised,
-                    unfocusedContainerColor = Mono.SurfaceRaised,
-                    focusedBorderColor = Mono.Accent,
-                    unfocusedBorderColor = Color.Transparent,
-                    cursorColor = Mono.Accent,
-                    focusedLabelColor = Mono.TextMuted,
-                    unfocusedLabelColor = Mono.TextMuted,
-                    focusedPlaceholderColor = Mono.TextFaint,
-                    unfocusedPlaceholderColor = Mono.TextFaint,
-                )
-                OutlinedTextField(
-                    value = firstMessage,
-                    onValueChange = {
-                        firstMessage = it
-                        model.saveDraft(state.draftKey, it)
-                    },
-                    // The start call already holds the text; edits now would be dropped.
-                    readOnly = state.starting,
-                    label = { Text("First message (optional)") },
-                    textStyle = TextStyle(
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                        color = Mono.Text,
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = fieldColors,
-                    minLines = 1,
-                    maxLines = 5,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("new-session-message"),
-                )
-            }
+                state.loadError?.let { message ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = message,
+                            color = Mono.Error,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { model.openNewSession() },
+                            modifier = Modifier.testTag("new-session-retry"),
+                        ) {
+                            Text("Try again", color = Mono.Accent)
+                        }
+                    }
+                }
 
-            state.loadError?.let { message ->
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                state.error?.let { message ->
                     Text(
                         text = message,
                         color = Mono.Error,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
-                        modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        onClick = { model.openNewSession() },
-                        modifier = Modifier.testTag("new-session-retry"),
-                    ) {
-                        Text("Try again", color = Mono.Accent)
-                    }
                 }
-            }
 
-            state.error?.let { message ->
-                Text(
-                    text = message,
-                    color = Mono.Error,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                )
-            }
-
-            val canStart = pick != null && !state.starting
-            Button(
-                onClick = {
-                    // Back may already be closing the sheet; a start now would have nowhere to show its result.
-                    if (sheetState.targetValue != SheetValue.Hidden) {
-                        model.startNewSession(firstMessage)
+                val canStart = pick != null && !state.starting
+                Button(
+                    onClick = {
+                        // Back may already be closing the sheet; a start now would have nowhere to show its result.
+                        if (sheetState.targetValue != SheetValue.Hidden) {
+                            model.startNewSession(firstMessage)
+                        }
+                    },
+                    enabled = canStart,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Mono.Accent,
+                        contentColor = Mono.Background,
+                        disabledContainerColor = Mono.SurfaceRaised,
+                        disabledContentColor = Mono.TextFaint,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .testTag("new-session-start"),
+                ) {
+                    if (state.starting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .semantics { contentDescription = "Starting session" },
+                            strokeWidth = 2.dp,
+                            color = Mono.Background,
+                        )
+                    } else {
+                        Text(
+                            text = "Start",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
-                },
-                enabled = canStart,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = Mono.Accent,
-                    contentColor = Mono.Background,
-                    disabledContainerColor = Mono.SurfaceRaised,
-                    disabledContentColor = Mono.TextFaint,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 50.dp)
-                    .testTag("new-session-start"),
-            ) {
-                if (state.starting) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .size(18.dp)
-                            .semantics { contentDescription = "Starting session" },
-                        strokeWidth = 2.dp,
-                        color = Mono.Background,
-                    )
-                } else {
-                    Text(
-                        text = "Start",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
                 }
             }
         }
