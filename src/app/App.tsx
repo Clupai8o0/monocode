@@ -796,6 +796,8 @@ import { hiddenApprovalNotices } from "../features/notifications/model/approvalT
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
+import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
+import { publishProjectWork } from "../features/sessions/model/projectWork";
 import { useUnseenReplyCounts } from "../features/sessions/hooks/useUnseenReplyCounts";
 import {
   loadNotificationsEnabled,
@@ -2985,13 +2987,23 @@ function Workspace({
     // The roster is read through its snapshot.
     [monosSnap],
   );
+  const projectWorkAgents = useMemo(
+    () =>
+      liveAgentsFromSessions(
+        activitySessions.filter((session) => !session.ephemeral),
+        unseenFinishedIds,
+        monoSessionIds,
+      ),
+    [activitySessions, unseenFinishedIds, monoSessionIds],
+  );
+  useEffect(() => publishProjectWork(projectWorkAgents), [projectWorkAgents]);
+
   // How many replies each Mono has that the user has not read, for the rail.
   const monoReplies = useUnseenReplyCounts(
     monoSessionIds,
     busyTurnIds,
     activeSessionId,
   );
-
 
   const hiddenApprovalToasts = useMemo(
     () =>

@@ -17,8 +17,82 @@ import {
   saveProjectRailOrder,
 } from "../../features/projects/model/recents";
 import { pickerProjects } from "../../features/projects/ui/SearchableProjectPicker";
+import type { LiveAgent } from "../../features/sessions/model/liveAgents";
+import { publishProjectWork } from "../../features/sessions/model/projectWork";
+import { publishProjectNeeds } from "../../features/needsYou/model/projectNeeds";
 import { ProjectRail } from "./ProjectRail";
 import { useProjectSpaces } from "./ProjectSpaces";
+
+it("shows one work mark per project and describes the chats on the row", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const working: LiveAgent = {
+    id: "a", cwd: "/repo", title: "Fix", harness: "claude",
+    activity: "Editing", needsApproval: false, done: false,
+  };
+  const needs = { ...working, id: "b", title: "Ship", activity: "Which tag?", needsApproval: true };
+  const done = { ...working, id: "c", title: "Test", done: true, durationMs: 12_000 };
+  try {
+    await act(async () => root.render(createElement(ProjectRail, {
+      cwd: "/repo",
+      recents: [{ path: "/repo", openedAt: 1 }, { path: "/workers", openedAt: 2 }],
+      busyPaths: ["/workers"],
+      onOpenProject: vi.fn(),
+      onSelectProject: vi.fn(),
+    })));
+    const button = (path: string) =>
+      container.querySelector<HTMLButtonElement>(`[data-project-path="${path}"] > button`)!;
+    const row = button("/repo");
+    const worker = button("/workers");
+    expect(worker.title).toBe("workers\n/workers\nWorking");
+    expect(worker.getAttribute("aria-label")).toBe("workers, working");
+    expect(worker.querySelector('[data-project-working="1"]')).not.toBeNull();
+
+    act(() => {
+      publishProjectNeeds(new Map([["/repo", 1]]));
+      publishProjectWork([needs, working, done]);
+    });
+    expect(row.title).toBe(
+      "repo\n/repo\nNeeds you: Ship · Which tag?\nWorking: Fix · Editing\nDone: Test · 12s",
+    );
+    expect(row.getAttribute("aria-label")).toBe("repo, 1 working, 1 needs you, 1 done");
+    const spinner = row.querySelector('[data-project-working="1"]')!;
+    expect(spinner.getAttribute("aria-hidden")).toBe("true");
+    expect(spinner.textContent).not.toMatch(/\d/);
+    expect(spinner.nextElementSibling?.getAttribute("data-project-needs")).toBe("1");
+    expect(row.querySelector("[data-project-done]")).toBeNull();
+    act(() => publishProjectWork([working, { ...working, id: "d" }]));
+    expect(row.querySelector('[data-project-working="2"]')?.textContent).toMatch(/2$/);
+
+    act(() => publishProjectWork([done]));
+    expect(row.querySelector("[data-project-working]")).toBeNull();
+    const check = row.querySelector('[data-project-done="1"]')!;
+    expect(check.getAttribute("aria-hidden")).toBe("true");
+    expect(check.querySelector("svg")).not.toBeNull();
+    expect(check.textContent).toBe("");
+    expect(row.getAttribute("aria-label")).toBe("repo, 1 done");
+    act(() => publishProjectWork([done, { ...done, id: "e" }]));
+    expect(row.querySelector('[data-project-done="2"]')?.textContent).toBe("2");
+
+    act(() => publishProjectWork([needs]));
+    expect(row.querySelector("[data-project-working], [data-project-done]")).toBeNull();
+    expect(row.getAttribute("aria-label")).toBe("repo, 1 needs you");
+    act(() => {
+      publishProjectNeeds(new Map());
+      publishProjectWork([]);
+    });
+    expect(row.querySelector("[data-project-working], [data-project-done]")).toBeNull();
+    expect(row.title).toBe("repo\n/repo");
+    expect(row.getAttribute("aria-label")).toBe("repo");
+  } finally {
+    act(() => root.unmount());
+    publishProjectWork([]);
+    publishProjectNeeds(new Map());
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("keeps project spaces and the picker in last-used order while browsing", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
