@@ -1,7 +1,7 @@
-import type { Random } from "./seeded";
+import type { Random } from "../seeded";
 
 /**
- * Playing cards as small numbers, which keeps the hand evaluator and the
+ * Fork: playing cards as small numbers, which keeps the hand evaluator and the
  * thousands of simulated deals cheap. A card is rank * 4 + suit, rank 2-14.
  */
 export type Card = number;

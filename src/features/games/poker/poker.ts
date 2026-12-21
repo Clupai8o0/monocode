@@ -1,5 +1,5 @@
-import type { Random } from "./seeded";
-import { freshDecks, shuffle, type Card } from "./cards";
+import type { Random } from "../seeded";
+import { freshDecks, shuffle, type Card } from "../table/cards";
 import { evaluate } from "./pokerEval";
 
 /**

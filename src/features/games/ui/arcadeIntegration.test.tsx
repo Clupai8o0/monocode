@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { GridArcade } from "../../terminal/arcade/gridArcade";
 import { GRID_GAMES } from "../../terminal/arcade/gridGames";
+import { createArcadePainter } from "../../terminal/ui/arcadePainter";
 import { TerminalGridBackground } from "../../terminal/ui/TerminalGridBackground";
 import { DOCK_GAMES, GamesDock } from "./GamesDock";
 
@@ -11,10 +12,6 @@ const imported = vi.hoisted(() => vi.fn());
 vi.mock("../arcade/blocksArcade", () => {
   imported("blocks");
   return { createBlocksArcade: () => board };
-});
-vi.mock("../arcade/runnerArcade", () => {
-  imported("runner");
-  return { createRunnerArcade: () => board };
 });
 vi.mock("../arcade/stackArcade", () => {
   imported("stack");
@@ -93,8 +90,37 @@ function key(type: string, value: string, repeat = false)
   return event;
 }
 
+it("paints only indexed cells in colour and refreshes the palette on a theme change", () => {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d")!;
+  const fills: (string | CanvasGradient | CanvasPattern)[] = [];
+  vi.mocked(ctx.fillRect).mockImplementation(() => { fills.push(ctx.fillStyle); });
+  board.palette = light => light ? ["#007aaa"] : ["#46c6f2"];
+  board.stamp = (out, _cols, _rows, colours) => {
+    out[0] = out[1] = 1;
+    colours![0] = 1;
+  };
+  const html = document.documentElement;
+  const wasLight = html.classList.contains("theme-light");
+  try {
+    html.classList.remove("theme-light");
+    const painter = createArcadePainter(canvas, ctx, board, 0.5);
+    painter.resize(14, 7);
+    painter.paint();
+    expect(fills[0]).toBe("#46c6f2");
+    expect(fills[1]).toMatch(/^rgba\(.*0\.36\)$/);
+    html.classList.add("theme-light");
+    painter.updateTheme();
+    painter.paint();
+    expect(fills[2]).toBe("#007aaa");
+    expect(ctx.globalAlpha).toBe(1);
+  } finally {
+    html.classList.toggle("theme-light", wasLight);
+  }
+});
+
 it("imports no game for the registry or a hidden dock, then only the selected chip", async () => {
-  expect(DOCK_GAMES.map(game => game.label)).toEqual(["Blocks", "Runner", "Stack", "Pac-man", "Poker"]);
+  expect(DOCK_GAMES.map(game => game.label)).toEqual(["Blocks", "Stack", "Pac-man", "Poker"]);
   expect(imported).not.toHaveBeenCalled();
   width = 0;
   await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
@@ -106,16 +132,16 @@ it("imports no game for the registry or a hidden dock, then only the selected ch
   });
   expect(imported.mock.calls).toEqual([["blocks"]]);
   expect(board.takeControl).toHaveBeenCalledOnce();
-  await act(async () => button("Runner").click());
+  await act(async () => button("Stack").click());
   await act(async () => vi.dynamicImportSettled());
-  expect(imported.mock.calls).toEqual([["blocks"], ["runner"]]);
-  expect(localStorage.getItem("monocode.games.last")).toBe("runner");
+  expect(imported.mock.calls).toEqual([["blocks"], ["stack"]]);
+  expect(localStorage.getItem("monocode.games.last")).toBe("stack");
   expect(container.querySelectorAll("canvas")).toHaveLength(1);
 });
 
 it("routes dock keys only with focus and keeps high scores separate through retries and switches", async () => {
-  localStorage.setItem("monocode.games.last", "runner");
-  localStorage.setItem("monocode.games.best.runner", "16");
+  localStorage.setItem("monocode.games.last", "stack");
+  localStorage.setItem("monocode.games.best.stack", "16");
   await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
   await act(async () => vi.dynamicImportSettled());
   expect(container.textContent).toContain("Best 16");
@@ -123,24 +149,24 @@ it("routes dock keys only with focus and keeps high scores separate through retr
   key("keydown", " ", true);
   key("keyup", " ");
   expect(board.action).toHaveBeenCalledOnce();
-  expect(board.steerEnd).toHaveBeenCalledWith(0, -1);
+  expect(board.steerEnd).toHaveBeenCalledWith(0, -1, " ");
   key("keydown", "a");
-  expect(board.steer).toHaveBeenCalledWith(-1, 0);
+  expect(board.steer).toHaveBeenCalledWith(-1, 0, "a");
   button("Close play panel").focus();
-  expect(board.steerEnd).toHaveBeenCalledWith(-1, 0);
+  expect(board.steerEnd).toHaveBeenCalledWith(-1, 0, "a");
   expect(key("keydown", " ").defaultPrevented).toBe(false);
   expect(board.action).toHaveBeenCalledOnce();
 
   vi.mocked(board.score).mockReturnValue(27);
   act(() => frame(50));
-  expect(localStorage.getItem("monocode.games.best.runner")).toBe("27");
+  expect(localStorage.getItem("monocode.games.best.stack")).toBe("27");
   expect(container.textContent).toContain("Score 27");
   vi.mocked(board.score).mockReturnValue(0);
   act(() => frame(100));
   expect(container.textContent).toContain("Best 27");
-  await act(async () => button("Stack").click());
+  await act(async () => button("Blocks").click());
   expect(container.textContent).toContain("Best 0");
-  expect(localStorage.getItem("monocode.games.best.runner")).toBe("27");
+  expect(localStorage.getItem("monocode.games.best.stack")).toBe("27");
 });
 
 it("draws nothing until the current slider board loads and releases held directions", async () => {
@@ -148,7 +174,7 @@ it("draws nothing until the current slider board loads and releases held directi
   let finish!: (create: () => GridArcade) => void;
   const blocks = GRID_GAMES.find(game => game.id === "blocks")!;
   vi.spyOn(blocks, "load").mockReturnValue(new Promise(resolve => { finish = resolve; }));
-  const other = vi.spyOn(GRID_GAMES.find(game => game.id === "runner")!, "load");
+  const other = vi.spyOn(GRID_GAMES.find(game => game.id === "stack")!, "load");
   await act(async () => root.render(<TerminalGridBackground />));
   await act(async () => vi.dynamicImportSettled());
   vi.mocked(requestAnimationFrame).mockClear();
@@ -159,12 +185,12 @@ it("draws nothing until the current slider board loads and releases held directi
   key("keydown", "ArrowRight");
   await act(async () => finish(pending));
   expect(pending).toHaveBeenCalledOnce();
-  expect(board.steer).toHaveBeenCalledWith(1, 0);
+  expect(board.steer).toHaveBeenCalledWith(1, 0, "ArrowRight");
   key("keyup", "ArrowRight");
-  expect(board.steerEnd).toHaveBeenCalledWith(1, 0);
+  expect(board.steerEnd).toHaveBeenCalledWith(1, 0, "ArrowRight");
   key("keydown", "W");
   key("keyup", "w");
-  expect(board.steerEnd).toHaveBeenCalledWith(0, -1);
+  expect(board.steerEnd).toHaveBeenCalledWith(0, -1, "w");
   key("keydown", " ");
   expect(board.action).toHaveBeenCalledOnce();
   act(() => frame(50));
@@ -173,6 +199,22 @@ it("draws nothing until the current slider board loads and releases held directi
   key("keydown", "Escape");
   expect(board.releaseControl).toHaveBeenCalledOnce();
   expect(key("keydown", " ").defaultPrevented).toBe(false);
+});
+
+it("ignores key repeats after focus leaves the board and returns", async () => {
+  localStorage.setItem("monocode.games.last", "stack");
+  await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
+  await act(async () => vi.dynamicImportSettled());
+  const panel = document.activeElement as HTMLElement;
+  key("keydown", "ArrowDown");
+  button("Close play panel").focus();
+  expect(board.steerEnd).toHaveBeenCalledWith(0, 1, "ArrowDown");
+  panel.focus();
+  key("keydown", "ArrowDown", true);
+  expect(board.steer).toHaveBeenCalledOnce();
+  key("keyup", "ArrowDown");
+  key("keydown", "ArrowDown");
+  expect(board.steer).toHaveBeenCalledTimes(2);
 });
 
 it("resumes from a hidden board without advancing by the time spent away", async () => {
@@ -191,10 +233,10 @@ it("keeps arrow navigation in the chip row until a game is activated", async () 
   await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
   button("Blocks").focus();
   key("keydown", "ArrowRight");
-  expect(document.activeElement).toBe(button("Runner"));
-  key("keydown", "ArrowRight");
   expect(document.activeElement).toBe(button("Stack"));
+  key("keydown", "ArrowRight");
+  expect(document.activeElement).toBe(button("Pac-man"));
   expect(button("Blocks").getAttribute("aria-selected")).toBe("true");
-  act(() => button("Stack").click());
+  act(() => button("Pac-man").click());
   expect(document.activeElement?.getAttribute("role")).toBe("tabpanel");
 });

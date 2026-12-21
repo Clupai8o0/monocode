@@ -56,10 +56,11 @@ export type GridArcade = {
   resize(nextCols: number, nextRows: number): void;
   takeControl(): void;
   releaseControl(): void;
-  steer(x: number, y: number): void;
+  /** Key distinguishes aliases such as S and ArrowDown held together. */
+  steer(x: number, y: number, key?: string): void;
   /** Release a held direction. */
-  steerEnd?(x: number, y: number): void;
-  /** Space to hard drop, jump, or retry after game over. */
+  steerEnd?(x: number, y: number, key?: string): void;
+  /** Space to drop or retry after game over. */
   action?(): void;
   setMode(next: ArcadeMode): void;
   mode(): ArcadeMode;
@@ -72,5 +73,7 @@ export type GridArcade = {
   logoPickup(): LogoPickup | null;
   sprites(): ArcadeSprite[];
   fade(): number;
-  stamp(out: Float32Array, stampCols: number, stampRows: number): void;
+  /** Optional CSS colours. Write 1-based indices to colours, leaving 0 for the theme ink. */
+  palette?(light: boolean): readonly string[];
+  stamp(out: Float32Array, stampCols: number, stampRows: number, colours?: Uint8Array): void;
 };

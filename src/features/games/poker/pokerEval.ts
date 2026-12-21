@@ -1,4 +1,4 @@
-import { rankOf, suitOf, type Card } from "./cards";
+import { rankOf, suitOf, type Card } from "../table/cards";
 
 /**
  * Best five cards out of five to seven. The score is a plain number: a

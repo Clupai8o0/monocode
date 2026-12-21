@@ -74,22 +74,6 @@
     },
     {
       "do": "click",
-      "selector": "#game-runner"
-    },
-    {
-      "do": "press",
-      "key": "Space"
-    },
-    {
-      "do": "wait",
-      "ms": 1500
-    },
-    {
-      "do": "snapshot",
-      "name": "03-runner"
-    },
-    {
-      "do": "click",
       "selector": "#game-stack"
     },
     {
@@ -110,7 +94,7 @@
     },
     {
       "do": "snapshot",
-      "name": "04-stack"
+      "name": "03-stack"
     },
     {
       "do": "click",
@@ -131,7 +115,7 @@
     },
     {
       "do": "snapshot",
-      "name": "05-pacman"
+      "name": "04-pacman"
     },
     {
       "do": "click",
@@ -143,7 +127,7 @@
     },
     {
       "do": "snapshot",
-      "name": "06-poker"
+      "name": "05-poker"
     },
     {
       "do": "press",
@@ -175,7 +159,7 @@
     },
     {
       "do": "snapshot",
-      "name": "07-play-page"
+      "name": "06-play-page"
     },
     {
       "do": "quit"

@@ -12,7 +12,7 @@ import {
   movePiece,
   rotatePiece,
 } from "./blocksArcade";
-import { seeded } from "./seeded";
+import { seeded } from "../seeded";
 
 function play(arcade: ReturnType<typeof createBlocksArcade>, ms: number) {
   for (let t = 0; t < ms; t += 33) arcade.step(33);

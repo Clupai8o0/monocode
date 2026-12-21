@@ -35,6 +35,18 @@ const TOP_VALUE = 0.75;
 const FLASH_VALUE = 1;
 const DEBRIS_VALUE = 0.3;
 
+// Matching hues with deeper ink on light backgrounds. Use sRGB throughout
+// so native and web canvases render the same ramp.
+const DARK_RAMP = [
+  "#43dbcd", "#46c6f2", "#72aaff", "#9892ff", "#c68aff", "#ee86e1", "#ff80ab", "#ff8c80",
+  "#ffa262", "#ffc354", "#e3db52", "#b5df60", "#7fde85", "#51dca5",
+];
+const LIGHT_RAMP = [
+  "#00857d", "#007aaa", "#3065c5", "#5a51c4", "#9142ba", "#b1309c", "#c12d67", "#c63e37",
+  "#b54e10", "#9f6700", "#817700", "#588009", "#22833b", "#008657",
+];
+const layerColour = (level: number) => 1 + level % DARK_RAMP.length;
+
 const IDLE_SPEED = 24;
 const IDLE_RESET_LEVELS = 30;
 /** The idle player only fumbles a drop while the block is still wide. */
@@ -57,6 +69,7 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
   let cols = 0;
   let rows = 0;
   let player = false;
+  const downHeld = new Set<string>();
   let mode: ArcadeMode = "mid";
   let booted = 0;
 
@@ -222,12 +235,22 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
 
     releaseControl() {
       if (!player) return;
+      downHeld.clear();
       player = false;
       reset();
     },
 
-    steer(x: number, y: number) {
-      if (player && !over && x === 0 && y > 0) drop();
+    steer(x, y, key = "ArrowDown") {
+      if (player && !downHeld.has(key) && x === 0 && y > 0) {
+        downHeld.add(key);
+        drop();
+      }
+    },
+
+    steerEnd(x, y, key = "ArrowDown") {
+      if (x === 0 && y > 0) {
+        downHeld.delete(key);
+      }
     },
 
     action() {
@@ -294,7 +317,11 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
       return bootAlpha();
     },
 
-    stamp(out: Float32Array, stampCols: number, stampRows: number) {
+    palette(light) {
+      return light ? LIGHT_RAMP : DARK_RAMP;
+    },
+
+    stamp(out, stampCols, stampRows, colours) {
       if (!levels.length) return;
       const bh = blockHeight();
       const clip = Math.min(stampRows, boardRows());
@@ -308,7 +335,7 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
             ? FLASH_VALUE
             : TOP_VALUE
           : TOWER_VALUE;
-        lightRect(out, stampCols, clip, it.x, rowOf(index), it.w, bh, value);
+        lightRect(out, stampCols, clip, it.x, rowOf(index), it.w, bh, value, colours, layerColour(index));
       });
 
       for (const piece of debris) {
@@ -321,6 +348,8 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
           piece.w,
           bh,
           DEBRIS_VALUE,
+          colours,
+          layerColour(piece.level),
         );
       }
 
@@ -334,6 +363,8 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
           width,
           bh,
           MOVER_VALUE,
+          colours,
+          layerColour(levels.length),
         );
       }
 

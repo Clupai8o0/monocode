@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import {
-  AGENTS, POKER_STAKES, fillSeats, pickLine,
-  type AgentId, type ChatterEvent, type TableMode,
-} from "./agents";
+  AGENTS, POKER_STAKES, fillSeats,
+  type AgentId, type TableMode,
+} from "../table/agents";
+import { useChatter, useRandom } from "../table/kit";
+import { BUMP_TOKENS } from "../table/tokens";
 import {
   blindsForHand, finishedStacks, gameOver, nextHandPlayers, startGame,
 } from "./match";
@@ -10,10 +12,10 @@ import {
   advance, applyAction, legalActions, startHand, type PokerAction, type PokerState,
 } from "./poker";
 import { decidePoker, equityRuns } from "./pokerAi";
-import { seeded } from "./seeded";
+import { logAction, logBlinds } from "./pokerRecap";
 import {
-  BUMP_TOKENS, MAX_AGENTS, loadSession, saveSession, updateBankroll, type PokerSession, type Table,
-} from "./tokens";
+  MAX_AGENTS, loadSession, saveSession, updateBankroll, type PokerSession, type Table,
+} from "./session";
 
 const EQUITY_RUNS = 300;
 const STREET_MS = 700;
@@ -48,40 +50,12 @@ function setSession(session: PokerSession)
   }
 }
 
-function randomStreams()
-{
-  // Talk and simulations must never affect the cards dealt.
-  const seed = Math.floor(Math.random() * 2 ** 31);
-  return { deal: seeded(seed + 11), talk: seeded(seed + 23), ai: seeded(seed + 37) };
-}
-
-function useChatter(random: () => number)
-{
-  const [line, setLine] = useState<{ id: AgentId; text: string } | null>(null);
-  const last = useRef<Partial<Record<AgentId, string>>>({});
-  const say = useCallback((id: AgentId, event: ChatterEvent, chance = 1) => {
-    if (chance < 1 && random() > chance) {
-      return;
-    }
-    const text = pickLine(AGENTS[id], event, random, last.current[id]);
-    last.current[id] = text;
-    setLine({ id, text });
-  }, [random]);
-
-  useEffect(() => {
-    if (line) {
-      const timer = setTimeout(() => setLine(null), 2800);
-      return () => clearTimeout(timer);
-    }
-  }, [line]);
-
-  return { line, setLine, say };
-}
-
 export function usePoker(active: boolean)
 {
-  const [random] = useState(randomStreams);
-  const { line, setLine, say } = useChatter(random.talk);
+  // Talk and simulations must never affect the cards dealt.
+  const dealRandom = useRandom(11);
+  const aiRandom = useRandom(37);
+  const { bubbles, say, clear } = useChatter(useRandom(23));
   const { bankroll, table } = useSyncExternalStore(subscribe, getSession);
   const tilt = useRef(new Map<AgentId, number>());
   const bluffs = useRef(new Set<AgentId>());
@@ -106,27 +80,29 @@ export function usePoker(active: boolean)
     const hands = game.hands + 1;
     const blinds = blindsForHand(hands, game.stakes);
     const players = nextHandPlayers("you", ids, game.stacks);
-    const hand = startHand(players, running ? table.hand.button : -1, blinds.small, blinds.big, random.deal);
+    const hand = startHand(players, running ? table.hand.button : -1, blinds.small, blinds.big, dealRandom);
     if (!running) {
       tilt.current.clear();
     }
     bluffs.current.clear();
-    setLine(null);
+    clear();
     setSession({
       bankroll: updateBankroll(bankroll, hand.seats[0].stack - players[0].stack),
-      table: { ids, mode: running ? table.mode : mode, game: { ...game, hands }, hand },
+      table: { ids, mode: running ? table.mode : mode, game: { ...game, hands }, hand, log: logBlinds(hand) },
     });
   }
 
   // Charge each bet as it happens. The final step includes the payout, even
   // when the hand ended by folding without a showdown.
-  const commit = useCallback((current: Table, hand: PokerState) => {
+  const commit = useCallback((current: Table, hand: PokerState, action?: PokerAction) => {
+    const entry = action && logAction(current.hand, action);
+    const log = entry ? [...current.log, entry] : current.log;
     const { ids, game } = current;
     const delta = hand.seats[0].stack - current.hand.seats[0].stack;
     const { result, bigBlind } = hand;
     const nextBankroll = updateBankroll(bankroll, delta, result, ids);
     if (!result) {
-      setSession({ bankroll: nextBankroll, table: { ...current, hand } });
+      setSession({ bankroll: nextBankroll, table: { ...current, hand, log } });
       return;
     }
 
@@ -154,7 +130,7 @@ export function usePoker(active: boolean)
     setSession({
       bankroll: nextBankroll,
       table: {
-        ...current, hand,
+        ...current, hand, log,
         game: { ...game, stacks, result: !end.over ? "playing" : end.winner === "you" ? "won" : "lost" },
       },
     });
@@ -178,9 +154,9 @@ export function usePoker(active: boolean)
 
     const id = ids[toAct - 1];
     const opponents = seats.filter((seat, i) => i !== toAct && !seat.out && !seat.folded).length;
-    const delay = (400 + random.ai() * 1000) * (seats[0].folded ? 0.4 : 1);
+    const delay = (400 + aiRandom() * 1000) * (seats[0].folded ? 0.4 : 1);
     const started = performance.now();
-    const walk = equityRuns(seats[toAct].hole, board, opponents, EQUITY_RUNS, random.ai);
+    const walk = equityRuns(seats[toAct].hole, board, opponents, EQUITY_RUNS, aiRandom);
     if (!seats[0].folded) {
       say(id, "thinking", 0.15);
     }
@@ -188,7 +164,7 @@ export function usePoker(active: boolean)
     function decide(equity: number)
     {
       const { action, bluffing } = decidePoker(
-        hand, AGENTS[id].poker, game.stakes, equity, tilt.current.get(id) ?? 0, random.ai,
+        hand, AGENTS[id].poker, game.stakes, equity, tilt.current.get(id) ?? 0, aiRandom,
       );
       if (bluffing) {
         bluffs.current.add(id);
@@ -199,7 +175,7 @@ export function usePoker(active: boolean)
       } else {
         say(id, action.type, action.type === "check" ? 0.3 : 0.6);
       }
-      commit(table!, applyAction(hand, action));
+      commit(table!, applyAction(hand, action), action);
     }
 
     function pump()
@@ -214,12 +190,12 @@ export function usePoker(active: boolean)
     }
     let timer = setTimeout(pump, 0);
     return () => clearTimeout(timer);
-  }, [active, table, random, commit, say]);
+  }, [active, table, aiRandom, commit, say]);
 
   function play(action: PokerAction)
   {
     if (active && table?.hand.toAct === 0) {
-      commit(table, applyAction(table.hand, action));
+      commit(table, applyAction(table.hand, action), action);
     }
   }
 
@@ -237,5 +213,5 @@ export function usePoker(active: boolean)
     }
   }
 
-  return { table, bankroll, line, running, deal, play, leave, refill };
+  return { table, bankroll, bubbles, running, deal, play, leave, refill };
 }

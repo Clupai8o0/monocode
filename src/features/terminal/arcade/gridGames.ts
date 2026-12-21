@@ -8,7 +8,6 @@ type ArcadeFactory = () => GridArcade;
 const LOADERS: Record<GridGameMeta["id"], () => Promise<ArcadeFactory>> = {
   pacman: () => import("./pacmanArcade").then((m) => m.createPacmanArcade),
   blocks: () => import("../../games/arcade/blocksArcade").then((m) => m.createBlocksArcade),
-  runner: () => import("../../games/arcade/runnerArcade").then((m) => m.createRunnerArcade),
   stack: () => import("../../games/arcade/stackArcade").then((m) => m.createStackArcade),
 };
 

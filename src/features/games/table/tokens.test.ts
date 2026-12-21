@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { formatTokens, rivalLine, rivalShares } from "./tokens";
+import { chipsInPlay, formatTokens, rivalLine, rivalShares } from "./tokens";
 
 describe("tokens", () => {
+  it("lets one card game at a time have chips in play", () => {
+    expect(chipsInPlay.claim("poker")).toBe(true);
+    expect(chipsInPlay.claim("poker")).toBe(true);
+    expect(chipsInPlay.claim("blackjack")).toBe(false);
+    chipsInPlay.release("blackjack");
+    expect(chipsInPlay.claim("blackjack")).toBe(false);
+    chipsInPlay.release("poker");
+    expect(chipsInPlay.claim("blackjack")).toBe(true);
+    chipsInPlay.release("blackjack");
+  });
+
   it("formats amounts", () => {
     expect(formatTokens(950)).toBe("950");
     expect(formatTokens(12400)).toBe("12.4k");
@@ -12,7 +23,7 @@ describe("tokens", () => {
   it("says how you stand", () => {
     expect(rivalLine("Codex", 3200)).toBe("you're up 3.2k on Codex");
     expect(rivalLine("Grok", -500)).toBe("you're down 500 to Grok");
-    expect(rivalLine("Muse", 0)).toBe("even with Muse");
+    expect(rivalLine("Kimi", 0)).toBe("even with Kimi");
   });
 
   it("splits your result across who paid for it", () => {

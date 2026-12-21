@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { seeded } from "./seeded";
-import { AGENTS, AGENT_IDS } from "./agents";
-import { parseCards } from "./cards";
+import { seeded } from "../seeded";
+import { AGENTS, AGENT_IDS } from "../table/agents";
+import { parseCards } from "../table/cards";
 import {
   advance,
   applyAction,

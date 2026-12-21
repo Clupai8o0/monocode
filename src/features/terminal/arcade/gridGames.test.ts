@@ -4,7 +4,7 @@ import { GRID_GAMES, stepSlider } from "./gridGames";
 describe("grid game slider", () => {
   it("lists each game once, under a stable id", () => {
     const ids = GRID_GAMES.map((game) => game.id);
-    expect(ids).toEqual(["pacman", "blocks", "runner", "stack"]);
+    expect(ids).toEqual(["pacman", "blocks", "stack"]);
   });
 
   it("walks to the end and back instead of wrapping", () => {

@@ -11,8 +11,6 @@ const HEADING: Record<string, { x: number; y: number }> = {
   d: { x: 1, y: 0 },
 };
 
-const jump = HEADING.ArrowUp;
-
 /** Bind only while playing. A key held through a lazy import still counts. */
 export function listenForArcadeKeys(root: HTMLElement) {
   let arcade: GridArcade | undefined;
@@ -22,7 +20,7 @@ export function listenForArcadeKeys(root: HTMLElement) {
     if (key === " ") {
       arcade?.action?.();
     } else {
-      arcade?.steer(heading.x, heading.y);
+      arcade?.steer(heading.x, heading.y, key);
     }
   }
 
@@ -32,11 +30,12 @@ export function listenForArcadeKeys(root: HTMLElement) {
       return;
     }
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    const heading = key === " " ? jump : HEADING[key];
+    const heading = key === " " ? HEADING.ArrowUp : HEADING[key];
     if (!heading) return;
     event.preventDefault();
     event.stopPropagation();
-    if (key === " " && event.repeat) return;
+    // A press that started in another pane (or before blur) isn't ours.
+    if (event.repeat && (key === " " || !held.has(key))) return;
     held.set(key, heading);
     press(key, heading);
   }
@@ -48,12 +47,12 @@ export function listenForArcadeKeys(root: HTMLElement) {
     held.delete(key);
     event.preventDefault();
     event.stopPropagation();
-    arcade?.steerEnd?.(heading.x, heading.y);
+    arcade?.steerEnd?.(heading.x, heading.y, key);
   }
 
   function release() {
-    for (const { x, y } of held.values()) {
-      arcade?.steerEnd?.(x, y);
+    for (const [key, { x, y }] of held) {
+      arcade?.steerEnd?.(x, y, key);
     }
     held.clear();
   }

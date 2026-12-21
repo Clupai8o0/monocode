@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { seeded } from "./seeded";
-import { freshDecks, parseCards, shuffle } from "./cards";
+import { seeded } from "../seeded";
+import { freshDecks, parseCards, shuffle } from "../table/cards";
 import { evaluate, handName } from "./pokerEval";
 
 const score = (text: string) => evaluate(parseCards(text));

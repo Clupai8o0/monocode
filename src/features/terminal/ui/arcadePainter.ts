@@ -146,6 +146,9 @@ export function createArcadePainter(
   let width = 0;
   let height = 0;
   let stamp = new Float32Array(0);
+  const getPalette = () => arcade.palette?.(document.documentElement.classList.contains("theme-light"));
+  let palette = getPalette();
+  let colours: Uint8Array | undefined;
   let rgb = parseContentRgb();
   let surfaceRgb = parseSurfaceRgb();
 
@@ -183,6 +186,7 @@ export function createArcadePainter(
   };
 
   const updateTheme = () => {
+    palette = getPalette();
     rgb = parseContentRgb();
     surfaceRgb = parseSurfaceRgb();
     drawGrid();
@@ -192,7 +196,11 @@ export function createArcadePainter(
     const dim = arcade.controlled() ? 1 : idleDim;
     if (stamp.length === cols * rows) stamp.fill(0);
     else stamp = new Float32Array(cols * rows);
-    arcade.stamp(stamp, cols, rows);
+    if (palette) {
+      if (colours?.length === stamp.length) colours.fill(0);
+      else colours = new Uint8Array(stamp.length);
+    }
+    arcade.stamp(stamp, cols, rows, colours);
 
     const fade = arcade.fade();
     ctx.clearRect(0, 0, width, height);
@@ -200,10 +208,18 @@ export function createArcadePainter(
     const peak = PEAK_OPACITY * dim;
     for (let y = 0; y < rows; y++) {
       for (let x = 0; x < cols; x++) {
-        const fillOpacity = (stamp[y * cols + x] ?? 0) * peak;
+        const index = y * cols + x;
+        const fillOpacity = stamp[index] * peak;
         if (fillOpacity > 0.02) {
-          ctx.fillStyle = `rgba(${rgb}, ${fillOpacity})`;
+          const colour = colours && palette?.[colours[index] - 1];
+          if (colour) {
+            ctx.fillStyle = colour;
+            ctx.globalAlpha = stamp[index] * dim;
+          } else {
+            ctx.fillStyle = `rgba(${rgb}, ${fillOpacity})`;
+          }
           ctx.fillRect(x * PITCH, y * PITCH, CELL, CELL);
+          if (colour) ctx.globalAlpha = 1;
         }
       }
     }

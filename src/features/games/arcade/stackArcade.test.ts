@@ -5,7 +5,7 @@ import {
   SLIDE_SPEED,
   createStackArcade,
 } from "./stackArcade";
-import { seeded } from "./seeded";
+import { seeded } from "../seeded";
 
 const COLS = 60;
 const ROWS = 30;
@@ -34,17 +34,20 @@ function start() {
   return arcade;
 }
 
-/** Steps until the sliding block sits at `x`, then drops it. */
-function dropAt(arcade: ReturnType<typeof createStackArcade>, x: number) {
+function slideTo(arcade: ReturnType<typeof createStackArcade>, x: number) {
   for (let i = 0; i < 2000; i++) {
     const m = mover(arcade);
     if (m && m.x === x) {
-      arcade.action?.();
       return;
     }
     arcade.step(16);
   }
   throw new Error(`block never reached ${x}`);
+}
+
+function dropAt(arcade: ReturnType<typeof createStackArcade>, x: number) {
+  slideTo(arcade, x);
+  arcade.action?.();
 }
 
 describe("stack tower", () => {
@@ -99,10 +102,61 @@ describe("stack tower", () => {
     expect(arcade.score()).toBe(0);
   });
 
-  it("drops on the down key too", () => {
+  it("drops once per Down/S press, even through repeats and unrelated key releases", () => {
     const arcade = start();
+    const base = Math.floor((COLS - mover(arcade)!.w) / 2);
+    slideTo(arcade, base);
     arcade.steer(0, 1);
-    expect(arcade.gameOver() || arcade.score() > 0).toBe(true);
+    expect(arcade.score()).toBe(1 + PERFECT_BONUS);
+    arcade.steerEnd?.(1, 0);
+    for (let i = 0; i < 12; i++) {
+      arcade.step(32);
+      arcade.steer(0, 1);
+    }
+    expect(arcade.gameOver()).toBe(false);
+    expect(arcade.score()).toBe(1 + PERFECT_BONUS);
+    arcade.steerEnd?.(0, 1);
+    arcade.steer(0, 1);
+    expect(arcade.score()).toBe(2 + PERFECT_BONUS);
+  });
+
+  it("releasing S does not release a held Down arrow", () => {
+    const arcade = start();
+    const base = Math.floor((COLS - mover(arcade)!.w) / 2);
+    slideTo(arcade, base);
+    arcade.steer(0, 1, "ArrowDown");
+    slideTo(arcade, base);
+    arcade.steer(0, 1, "s");
+    arcade.steerEnd?.(0, 1, "s");
+    arcade.steer(0, 1, "ArrowDown");
+    expect(arcade.score()).toBe(2 * (1 + PERFECT_BONUS));
+    expect(arcade.gameOver()).toBe(false);
+  });
+
+  it("carries a layer's colour from the slider to the tower and falling pieces", () => {
+    const arcade = start();
+    const colours = new Uint8Array(COLS * ROWS);
+    const stamp = () => {
+      colours.fill(0);
+      arcade.stamp(new Float32Array(colours.length), COLS, ROWS, colours);
+    };
+    const at = (x: number, y: number) => colours[y * COLS + x];
+    stamp();
+    const base = at(30, 26);
+    const moving = at(mover(arcade)!.x, 23);
+    dropAt(arcade, 25);
+    arcade.step(120);
+    arcade.step(120);
+    stamp();
+    const next = at(mover(arcade)!.x, 20);
+    expect(new Set([0, base, moving, next]).size).toBe(4);
+    expect(at(30, 26)).toBe(base);
+    expect(at(30, 23)).toBe(moving);
+    expect(at(41, 26)).toBe(moving);
+    for (const light of [true, false]) {
+      const palette = arcade.palette!(light);
+      expect(new Set([base, moving, next].map(i => palette[i - 1])).size).toBe(3);
+    }
   });
 
   it("slides faster on harder modes", () => {

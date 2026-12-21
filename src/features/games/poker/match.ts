@@ -1,4 +1,4 @@
-import { formatTokens } from "./tokens";
+import { formatTokens } from "../table/tokens";
 
 /**
  * The rules of a whole poker game, above a single hand. One buy-in starts

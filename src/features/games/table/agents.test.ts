@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { seeded } from "./seeded";
+import { seeded } from "../seeded";
 import { AGENTS, AGENT_IDS, defaultSeats, fillSeats, pickLine, type ChatterEvent } from "./agents";
 
 const EVENTS: ChatterEvent[] = [
@@ -13,6 +13,19 @@ const EVENTS: ChatterEvent[] = [
   "lose",
   "bluffCaught",
   "bust",
+  "blackjack",
+  "hit",
+  "stand",
+  "double",
+  "split",
+  "chessCheck",
+  "chessMove",
+  "chessWin",
+  "chessLose",
+  "blunder",
+  "resign",
+  "drawOffer",
+  "coworker",
 ];
 
 describe("agents", () => {

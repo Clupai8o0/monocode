@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { seeded } from "./seeded";
-import { parseCards } from "./cards";
+import { seeded } from "../seeded";
+import { parseCards } from "../table/cards";
 import { advance, applyAction, startHand, type PokerAction, type PokerState } from "./poker";
 import { cardText, handScores, logAction, logBlinds, recapHand, type LoggedAction } from "./pokerRecap";
 

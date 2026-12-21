@@ -69,9 +69,9 @@ it("opens from the busy title bar, switches games and gives Escape back to the t
   expect(trigger.querySelector('[class*="animate-pulse"]')).toBeTruthy();
   await act(async () => trigger.click());
   expect(button("Blocks").getAttribute("aria-selected")).toBe("true");
-  act(() => button("Runner").click());
-  expect(button("Runner").getAttribute("aria-selected")).toBe("true");
-  expect(container.textContent).toContain("Hold to jump higher");
+  act(() => button("Stack").click());
+  expect(button("Stack").getAttribute("aria-selected")).toBe("true");
+  expect(container.textContent).toContain("Line up the edges");
   act(() => button("Close play panel").focus());
   const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
   act(() => { button("Close play panel").dispatchEvent(space); });
@@ -83,7 +83,7 @@ it("opens from the busy title bar, switches games and gives Escape back to the t
   expect(document.activeElement).toBe(trigger);
   expect(button("Play while agents work")).toBe(trigger);
   await act(async () => trigger.click());
-  expect(button("Runner").getAttribute("aria-selected")).toBe("true");
+  expect(button("Stack").getAttribute("aria-selected")).toBe("true");
   act(() => button("Close play panel").click());
   expect(document.activeElement).toBe(trigger);
   localStorage.setItem("monocode.features", JSON.stringify({ learn: false }));

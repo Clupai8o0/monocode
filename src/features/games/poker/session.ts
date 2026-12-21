@@ -1,11 +1,11 @@
-import { AGENT_IDS, POKER_STAKES, type AgentId, type TableMode } from "./agents";
+import { AGENT_IDS, POKER_STAKES, type AgentId, type TableMode } from "../table/agents";
+import { START_TOKENS, rivalShares } from "../table/tokens";
 import type { PokerGame } from "./match";
+import type { LoggedAction } from "./pokerRecap";
 import type { PokerResult, PokerState } from "./poker";
 
 /** Tokens are play money. Only the chips you put in the pot leave your balance. */
 const PREFIX = "monocode.games.poker.";
-export const START_TOKENS = 10_000;
-export const BUMP_TOKENS = 5_000;
 export const MAX_AGENTS = 5;
 
 export type Bankroll = {
@@ -23,7 +23,7 @@ function read(key: string): unknown
   }
 }
 
-export type Table = { ids: AgentId[]; mode: TableMode; game: PokerGame; hand: PokerState };
+export type Table = { ids: AgentId[]; mode: TableMode; game: PokerGame; hand: PokerState; log: LoggedAction[] };
 export type PokerSession = { bankroll: Bankroll; table: Table | null };
 type Saved = {
   bankroll: Bankroll & { beforeHand?: number; table?: Table };
@@ -136,7 +136,13 @@ export function loadSession(): PokerSession
     return { bankroll, table: null };
   }
   if (table && chips(beforeHand) && playable(table, beforeHand - bankroll.tokens)) {
-    return { bankroll, table };
+    // Older hands have no log. Never discard a playable hand for a damaged recap.
+    const log = Array.isArray(table.log) ? table.log.filter(entry =>
+      entry && chips(entry.seat) && entry.seat < table.hand.seats.length && chips(entry.amount) &&
+      ["blind", "check", "call", "fold", "bet", "raise"].includes(entry.kind) &&
+      ["preflop", "flop", "turn", "river"].includes(entry.street) && typeof entry.allIn === "boolean",
+    ) : [];
+    return { bankroll, table: { ...table, log } };
   }
   // Restore an absolute balance so repeated reads (including Strict Mode) can't add twice.
   const recovery = read("recovery") as Partial<Bankroll> | null;
@@ -183,55 +189,4 @@ export function updateBankroll(
     }
   }
   return { tokens, peak: Math.max(before.peak, tokens), rivals };
-}
-
-/** 950, 12.4k, 3k. */
-export function formatTokens(value: number) {
-  const size = Math.abs(value);
-  if (size < 1000) {
-    return String(Math.round(value));
-  }
-  const thousands = (Math.round(size / 100) / 10).toString();
-  return `${value < 0 ? "-" : ""}${thousands}k`;
-}
-
-export function rivalLine(name: string, net: number) {
-  if (net === 0) {
-    return `even with ${name}`;
-  }
-  return net > 0
-    ? `you're up ${formatTokens(net)} on ${name}`
-    : `you're down ${formatTokens(-net)} to ${name}`;
-}
-
-/**
- * Who your result for a hand came from, or went to. If you won, the losers paid
- * in proportion to what they lost; if you lost, the winners took it the same way.
- */
-export function rivalShares(mine: number, others: Record<string, number>) {
-  const shares: Record<string, number> = {};
-  if (mine === 0) {
-    return shares;
-  }
-  const side = Object.entries(others).filter(([, net]) =>
-    mine > 0 ? net < 0 : net > 0,
-  );
-  const total = side.reduce((sum, [, net]) => sum + Math.abs(net), 0);
-  if (total === 0) {
-    return shares;
-  }
-  // Whole tokens that add up exactly: the first in line takes what rounding left.
-  const size = Math.abs(mine);
-  let left = size;
-  for (const [id, net] of side) {
-    const share = Math.floor((size * Math.abs(net)) / total);
-    shares[id] = share;
-    left -= share;
-  }
-  const first = side[0]![0];
-  shares[first]! += left;
-  for (const [id] of side) {
-    shares[id] = Math.sign(mine) * shares[id]!;
-  }
-  return shares;
 }

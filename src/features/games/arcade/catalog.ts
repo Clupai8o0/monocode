@@ -19,15 +19,6 @@ export const GRID_CATALOG = [
     hasAction: true,
   },
   {
-    id: "runner",
-    label: "Runner",
-    playLabel: "Agent run. Space or up to jump, hold to jump higher. Escape to release.",
-    idleDim: 0.55,
-    lives: false,
-    hint: "Space or ↑ to jump · Hold to jump higher",
-    hasAction: true,
-  },
-  {
     id: "stack",
     label: "Stack",
     playLabel: "Stack tower. Space or down drops the block. Line it up to keep its width. Escape to release.",

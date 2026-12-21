@@ -3,7 +3,7 @@ import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PokerGame from "./PokerGame";
-import { loadBankroll, loadSession, save } from "./tokens";
+import { loadBankroll, loadSession, save } from "./session";
 
 let panel: HTMLDivElement;
 let root: Root;
@@ -64,6 +64,69 @@ const status = () => panel.querySelector('[role="status"]')?.textContent;
 const cards = () => [...panel.querySelectorAll('[aria-label="Your cards"] svg')].map(el => el.getAttribute("aria-label"));
 const phase = () => panel.querySelector("[data-table-phase]")?.getAttribute("data-table-phase");
 
+it("keeps focus at the table when a shortcut removes the raise slider", () => {
+  show();
+  click("Deal");
+  const slider = panel.querySelector("input")!;
+  slider.focus();
+  expect(key("r", slider)).toBe(true);
+  expect(slider.isConnected).toBe(false);
+  expect(document.activeElement).toBe(panel.querySelector("[data-table-board]"));
+});
+
+it("deals from the shoe, flips cards in place, moves chips both ways and clears them", async () => {
+  const animate = vi.spyOn(Element.prototype, "animate");
+  const durations = () => animate.mock.calls.map(([, options]) =>
+    typeof options === "object" ? options.duration : options);
+  const coins = () => panel.querySelectorAll("[data-table-phase] > svg");
+  show();
+  expect(animate).not.toHaveBeenCalled();
+  click("Deal");
+  expect(durations()).toContain(220);
+  expect(coins()).toHaveLength(4);
+  const hidden = panel.querySelector('[data-seat="claude"] [data-card]')!;
+  expect(hidden.getAttribute("data-card")).toBe("back");
+  click("Fold");
+  expect(panel.querySelector('[data-seat="claude"] .table-hop')).toBeTruthy();
+  act(() => { vi.advanceTimersByTime(60); });
+  expect(status()).toBe("Claude · thinking · 229 tokens");
+  let chatted = false;
+  for (let i = 0; i < 100 && phase() !== "done"; i++) {
+    animate.mockClear();
+    tick();
+    chatted ||= !!panel.querySelector(".table-bubble");
+  }
+  expect(chatted).toBe(true);
+  expect(phase()).toBe("done");
+  expect(hidden.isConnected).toBe(true);
+  expect(hidden.getAttribute("data-card")).not.toBe("back");
+  expect(durations()).toContain(130);
+  expect(durations().filter(duration => duration === 260).length).toBeGreaterThanOrEqual(4);
+  // happy-dom schedules Web Animations outside Vitest's fake clock.
+  for (const coin of coins()) {
+    coin.getAnimations().forEach(animation => animation.finish());
+  }
+  await Promise.resolve();
+  expect(coins()).toHaveLength(0);
+  expect(panel.querySelector(".poker-recap")?.textContent).toContain("you fold");
+  click("Next hand");
+  expect(panel.querySelector(".poker-recap")).toBeNull();
+});
+
+it("still deals and reveals hands with reduced motion and no web animations", () => {
+  vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+  const animate = vi.spyOn(Element.prototype, "animate");
+  show();
+  click("Deal");
+  click("Fold");
+  for (let i = 0; i < 100 && phase() !== "done"; i++) {
+    tick();
+  }
+  expect(phase()).toBe("done");
+  expect(panel.querySelectorAll('[data-seat] [data-card="back"]')).toHaveLength(0);
+  expect(animate).not.toHaveBeenCalled();
+});
+
 it("deals, folds, pauses the pending AI turn, then reveals every hand until the next deal", () => {
   show();
   click("Deal");
@@ -74,7 +137,7 @@ it("deals, folds, pauses the pending AI turn, then reveals every hand until the 
   expect(status()).toBe("Your turn");
   click("Fold");
   expect(panel.querySelector('[data-seat="you"]')?.textContent).toContain("Folded");
-  expect(status()).toBe("Claude is thinking…");
+  expect(status()).toBe("Claude · thinking · 180 tokens");
 
   act(() => { vi.advanceTimersByTime(10); });
   show(false);
@@ -84,14 +147,14 @@ it("deals, folds, pauses the pending AI turn, then reveals every hand until the 
   expect(cards()).toEqual(dealt);
   expect(key("a")).toBe(false);
   show();
-  expect(status()).toBe("Claude is thinking…");
+  expect(status()).toBe("Claude · thinking · 180 tokens");
   expect(cards()).toEqual(dealt);
   for (let i = 0; i < 100 && phase() !== "done"; i++) {
     tick();
   }
   expect(phase()).toBe("done");
   expect(panel.querySelectorAll('[aria-label="Face-down card"]')).toHaveLength(0);
-  expect(panel.querySelectorAll('[data-seat] svg[role="img"]')).toHaveLength(6);
+  expect(panel.querySelectorAll('[data-seat] svg[data-card]')).toHaveLength(6);
   tick();
   expect(cards()).toEqual(dealt);
   click("Next hand");
@@ -114,7 +177,7 @@ it("respects the dock's focus and ignores repeats, modifiers, inactive controls 
   show();
   expect(status()).toBe("Your turn");
   expect(key("F")).toBe(true);
-  expect(status()).toBe("Claude is thinking…");
+  expect(status()).toBe("Claude · thinking · 180 tokens");
 });
 
 it.each([
@@ -127,7 +190,7 @@ it.each([
   expect(key(shortcut)).toBe(true);
   expect(loadBankroll().tokens).toBe(10000 - paid);
   expect(button("Fold").disabled).toBe(true);
-  expect(status()).toBe("Claude is thinking…");
+  expect(status()).toBe("Claude · thinking · 180 tokens");
 });
 
 it("resumes an all-in hand after unmount and settles it just once", () => {
@@ -141,13 +204,14 @@ it("resumes an all-in hand after unmount and settles it just once", () => {
   vi.mocked(Math.random).mockReturnValue(0.7);
   show();
   expect(cards()).toEqual(dealt);
-  expect(status()).toBe("Claude is thinking…");
+  expect(status()).toBe("Claude · thinking · 180 tokens");
   expect(panel.querySelector('[data-seat="you"]')?.textContent).toContain("All in");
   expect(loadBankroll().tokens).toBe(0);
   for (let i = 0; i < 100 && phase() !== "done"; i++) {
     tick();
   }
   expect(phase()).toBe("done");
+  expect(panel.querySelector(".poker-recap")?.textContent).toContain("blinds Claude 25, Codex 50, you call 50 (all in)");
   const settled = loadBankroll();
   expect(localStorage.getItem("monocode.games.poker.recovery")).toBeNull();
   expect(Object.values(settled.rivals).reduce((a, b) => a + b, 0)).toBe(settled.tokens - 50);
@@ -178,6 +242,24 @@ it("keeps the flop and the remaining deck across a second mount", () => {
   expect(phase()).toBe("turn");
   expect(loadSession().table!.hand.board).toEqual([...flop.board, flop.deck[flop.deck.length - 2]]);
   expect(loadBankroll().tokens).toBe(0);
+});
+
+it("resumes a hand saved before action logs were introduced", () => {
+  show();
+  click("Deal");
+  const dealt = cards();
+  act(() => root.render(null));
+  const slot = "monocode.games.poker.bankroll";
+  const saved = JSON.parse(localStorage.getItem(slot)!);
+  delete saved.table.log;
+  localStorage.setItem(slot, JSON.stringify(saved));
+  show();
+  expect(cards()).toEqual(dealt);
+  click("Fold");
+  for (let i = 0; i < 100 && phase() !== "done"; i++) {
+    tick();
+  }
+  expect(panel.querySelector(".poker-recap")?.textContent).toContain("you fold");
 });
 
 it.each([
@@ -250,7 +332,7 @@ it("resumes the dock's latest wager when the paused Play page becomes active aga
     act(() => dockRoot.unmount());
   }
   show();
-  expect(status()).toBe("Claude is thinking…");
+  expect(status()).toBe("Claude · thinking · 180 tokens");
   expect(loadBankroll().tokens).toBe(5000);
 });
 
@@ -361,14 +443,14 @@ it("seats up to five agents and keeps a full table stopped when hidden", () => {
   expect(button("Kimi").disabled).toBe(true);
   click("Deal");
   expect(panel.querySelectorAll('[aria-label="Face-down card"]')).toHaveLength(10);
-  expect(status()).toBe("Gemini is thinking…");
+  expect(status()).toBe("Gemini · thinking · 180 tokens");
   show(false);
   tick();
   tick();
   show();
-  expect(status()).toBe("Gemini is thinking…");
+  expect(status()).toBe("Gemini · thinking · 180 tokens");
   tick();
-  expect(status()).toBe("DeepSeek is thinking…");
+  expect(status()).toBe("DeepSeek · thinking · 180 tokens");
 });
 
 it("loads only valid poker records and leaves other games' keys alone", () => {

@@ -1,7 +1,7 @@
-import { rankName, suitOf, type Card } from "./cards";
+import { rankName, suitOf, type Card } from "../table/cards";
 import { legalActions, type PokerAction, type PokerState, type Street } from "./poker";
 import { evaluate, handCategory, handName } from "./pokerEval";
-import { formatTokens } from "./tokens";
+import { formatTokens } from "../table/tokens";
 
 /**
  * What happened in a poker hand, in words. The table logs each action as
