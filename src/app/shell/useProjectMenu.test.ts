@@ -7,6 +7,10 @@ import {
   type OperatorPolicy,
 } from "../../features/agent-app/model/operatorPolicy";
 import { saveOperatorPolicy } from "../../features/agent-app/data/operatorPolicyStore";
+import {
+  clearProjectProviders,
+  projectChatsUseWorktrees,
+} from "../../features/sessions/model/projectProviders";
 import { useProjectMenu } from "./useProjectMenu";
 
 const store = vi.hoisted(() => ({
@@ -180,6 +184,19 @@ describe("project menu Operator items", () => {
     await act(async () => item("Client project").click());
     await flush();
     expect(lastSaved().projects[PERSONAL_APP]?.client).toBe(true);
+  });
+
+  it("switches worktrees per chat off and on for one project", async () => {
+    clearProjectProviders(PERSONAL_APP);
+    await openMenu(PERSONAL_APP);
+    expect(item("Worktree per chat").getAttribute("aria-checked")).toBe("true");
+    await act(async () => item("Worktree per chat").click());
+    expect(projectChatsUseWorktrees(PERSONAL_APP)).toBe(false);
+    expect(projectChatsUseWorktrees(CLIENT_APP)).toBe(true);
+    // The menu stays open and shows the new state.
+    expect(item("Worktree per chat").getAttribute("aria-checked")).toBe("false");
+    await act(async () => item("Worktree per chat").click());
+    expect(projectChatsUseWorktrees(PERSONAL_APP)).toBe(true);
   });
 
   it("switches Operator off, and back on by removing the field", async () => {

@@ -532,7 +532,10 @@ import {
   useContinueElsewhereAuto,
 } from "../features/sessions/model/continueElsewhere";
 import { registerContinueHost } from "../features/sessions/model/continueHost";
-import { isProviderHidden } from "../features/sessions/model/projectProviders";
+import {
+  isProviderHidden,
+  projectChatsUseWorktrees,
+} from "../features/sessions/model/projectProviders";
 import {
   blockedText,
   CLIENT_HARNESSES,
@@ -8425,7 +8428,8 @@ function Workspace({
       saveRecentModelChoice(current.harness, current.model);
       const initialWorkCwd = sessionWorkCwd(current);
       // Slot 3: a chat's first send gets its own worktree unless the user
-      // picked the project folder; folders without git or a commit fall back.
+      // picked the project folder or the project turned "Worktree per chat"
+      // off; folders without git or a commit fall back.
       const autoWorktree =
         !current.worktreeCwd &&
         current.workspaceMode === undefined &&
@@ -8435,7 +8439,8 @@ function Workspace({
         !options?.managed &&
         !isMonoSession(sessionId) &&
         !orchestrator.forSession(sessionId) &&
-        !remoteProjectFor(current.cwd);
+        !remoteProjectFor(current.cwd) &&
+        projectChatsUseWorktrees(current.cwd);
       const createDraftWorktree =
         !current.worktreeCwd &&
         (current.workspaceMode === "worktree" || autoWorktree);

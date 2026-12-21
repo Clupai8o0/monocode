@@ -2,8 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearProjectProviders,
   loadProjectProviderSettings,
+  projectChatsUseWorktrees,
   projectProvidersRevision,
   rebaseProjectProviders,
+  setProjectChatsUseWorktrees,
   setProjectDefaultModel,
   setProjectDefaultProvider,
   setProjectProviderHidden,
@@ -29,6 +31,22 @@ describe("project provider settings", () => {
   it("is empty by default and falls back to global", () => {
     expect(loadProjectProviderSettings("/repo/a")).toEqual({});
     expect(loadProjectProviderSettings(undefined)).toEqual({});
+  });
+
+  it("gives chats their own worktree unless the project turned it off", () => {
+    expect(projectChatsUseWorktrees("/repo/a")).toBe(true);
+    expect(projectChatsUseWorktrees(undefined)).toBe(true);
+
+    setProjectChatsUseWorktrees("/repo/a", false);
+    expect(projectChatsUseWorktrees("/repo/a")).toBe(false);
+    expect(projectChatsUseWorktrees("/repo/b")).toBe(true);
+
+    rebaseProjectProviders("/repo/a", "/repo/moved");
+    expect(projectChatsUseWorktrees("/repo/a")).toBe(true);
+    expect(projectChatsUseWorktrees("/repo/moved")).toBe(false);
+
+    setProjectChatsUseWorktrees("/repo/moved", true);
+    expect(loadProjectProviderSettings("/repo/moved")).toEqual({});
   });
 
   it("stores a project default provider and model", () => {
