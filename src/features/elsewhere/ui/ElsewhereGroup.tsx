@@ -97,8 +97,8 @@ export function ElsewhereGroup({ cwd, ownSessionIds, inset }: Props) {
       })}
       {current && (
         <ElsewhereTranscript
-          // Reopen once a transcript turns up for a row opened before it existed.
-          key={`${rowKey(current)}:${current.hasTranscript}`}
+          // Reopen once a transcript or handoff turns up for a row opened before it existed.
+          key={`${rowKey(current)}:${current.hasTranscript}:${current.handoffPath ?? ""}`}
           row={current}
           ownSessionIds={ownSessionIds}
           onClose={() => setSelected(null)}

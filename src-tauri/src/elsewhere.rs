@@ -823,9 +823,11 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
 
 /// Every cwd a transcript records. Transcripts only grow, so each is scanned once
 /// and then only from where the last scan stopped.
-fn recorded_cwds(path: &Path) -> io::Result<HashSet<String>> {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, (u64, HashSet<String>)>>> =
-        LazyLock::new(Default::default);
+/// Scans `file` up to `len` only, so the caller can read exactly what was checked.
+fn recorded_cwds(path: &Path, file: &mut File, len: u64) -> io::Result<HashSet<String>> {
+    // Keyed by path, and only reused while the file is the same one with the same start.
+    type Entry = (Vec<u8>, u64, HashSet<String>);
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Entry>>> = LazyLock::new(Default::default);
     static CWD: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
         regex::bytes::Regex::new(r#""cwd"\s*:\s*"((?:[^"\\]|\\.)*)""#).expect("cwd pattern")
     });
@@ -838,20 +840,25 @@ fn recorded_cwds(path: &Path) -> io::Result<HashSet<String>> {
             );
         }
     }
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    // Scan without the lock held, so one big transcript never stalls another read.
-    let (mut done, mut cwds) = CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(path)
-        .cloned()
-        .unwrap_or_default();
-    if done > len {
-        done = 0;
-        cwds.clear();
+    let meta = file.metadata()?;
+    let mut identity = Vec::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        identity.extend(meta.dev().to_le_bytes());
+        identity.extend(meta.ino().to_le_bytes());
     }
+    file.seek(SeekFrom::Start(0))?;
+    let mut head = vec![0; 4096.min(len as usize)];
+    file.read_exact(&mut head)?;
+    identity.extend(&head);
+    // Scan without the lock held, so one big transcript never stalls another read.
+    let (mut done, mut cwds) = match CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+        Some((id, done, cwds)) if *id == identity && *done <= len => (*done, cwds.clone()),
+        _ => (0, HashSet::new()),
+    };
     file.seek(SeekFrom::Start(done))?;
+    let mut file = (&*file).take(len - done);
     let mut buf = Vec::new();
     let mut chunk = vec![0; 4 << 20];
     loop {
@@ -874,7 +881,7 @@ fn recorded_cwds(path: &Path) -> io::Result<HashSet<String>> {
     CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(path.to_owned(), (done, cwds));
+        .insert(path.to_owned(), (identity, done, cwds));
     // The line being written now is read by the page too.
     collect(&buf, &mut all);
     Ok(all)
@@ -896,16 +903,22 @@ fn read(
         .iter()
         .find(|p| p.project_id == project_id)
         .is_some_and(|p| env.client(&canonical(Path::new(&p.cwd))));
-    if let (Some(path), false) = (&row.transcript, client_project) {
-        // The list only checks the start; a session may have moved into a client folder later.
-        let cwds = recorded_cwds(path).map_err(|e| e.to_string())?;
-        if cwds.iter().any(|c| env.client(&canonical(Path::new(c)))) {
-            return Err("Session not found".into());
-        }
-    }
     let mut page = match row.transcript {
-        Some(path) => read_page(&path, before, limit.unwrap_or(60).clamp(1, 200) as usize)
-            .map_err(|e| e.to_string())?,
+        Some(path) => {
+            // Check and read one open file up to one length, so nothing appended or
+            // swapped in between is shown unchecked.
+            let mut file = File::open(&path).map_err(|e| e.to_string())?;
+            let len = file.metadata().map_err(|e| e.to_string())?.len();
+            if !client_project {
+                // The list only checks the start; a session may have moved into a client folder later.
+                let cwds = recorded_cwds(&path, &mut file, len).map_err(|e| e.to_string())?;
+                if cwds.iter().any(|c| env.client(&canonical(Path::new(c)))) {
+                    return Err("Session not found".into());
+                }
+            }
+            read_page(&mut file, len, before, limit.unwrap_or(60).clamp(1, 200) as usize)
+                .map_err(|e| e.to_string())?
+        }
         None => TranscriptPage::default(),
     };
     if before.is_none() {
@@ -937,9 +950,7 @@ fn read(
 
 // Process lines newest first. A line crossing chunks accumulates in reverse so a
 // very long line costs one pass, without repeatedly copying or scanning its tail.
-fn read_page(path: &Path, before: Option<u64>, limit: usize) -> io::Result<TranscriptPage> {
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
+fn read_page(file: &mut File, len: u64, before: Option<u64>, limit: usize) -> io::Result<TranscriptPage> {
     let mut pos = before.unwrap_or(len).min(len);
     let floor = pos.saturating_sub(SCAN_MAX as u64);
     let mut buf = vec![0; CHUNK];
@@ -995,7 +1006,7 @@ fn read_page(path: &Path, before: Option<u64>, limit: usize) -> io::Result<Trans
             }
             // A record is never split by turn count; only one too large for a page by bytes is.
             for turn in turns.into_iter().rev() {
-                if bytes + turn.text.len() > PAGE_MAX {
+                if bytes + turn.text.len() > PAGE_MAX || page.turns.len() >= 200 {
                     page.truncated = Some(true);
                     break 'chunks;
                 }
