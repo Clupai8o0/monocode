@@ -168,25 +168,53 @@ fn check_files(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn linked_git_dir(root: &Path, path: &Path) -> Result<PathBuf, String> {
-    // A stale registration alone doesn't prove that status will inspect this
-    // project's checkout. Check the on-disk Git link in both directions.
-    let main = git(
+fn parse_common_dir(output: &str) -> Result<&Path, String> {
+    // Before Git 2.31 rev-parse echoes --path-format=absolute as a line.
+    let mut lines = output.lines();
+    let path = Path::new(lines.next().unwrap_or_default());
+    if !path.is_absolute() || lines.next().is_some() {
+        return Err(could_not_check("Git is too old"));
+    }
+    Ok(path)
+}
+
+fn worktree_records(root: &Path) -> Result<PathBuf, String> {
+    let common = git(
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .map_err(could_not_check)?;
+    Ok(parse_common_dir(&common)?.join("worktrees"))
+}
+
+fn worktree_backlink(dir: &Path) -> Result<PathBuf, String> {
+    let target = fs::read_to_string(dir.join("gitdir")).map_err(could_not_check)?;
+    Ok(dir.join(target.trim_end_matches(['\r', '\n'])))
+}
+
+fn linked_git_dir(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    // A stale registration alone doesn't prove that status will inspect this
+    // project's checkout. Check the on-disk Git link in both directions.
+    let expected = worktree_records(root)?;
     let linked = git(path, &["rev-parse", "--absolute-git-dir"]).map_err(could_not_check)?;
     let dir = Path::new(linked.trim_end_matches(['\r', '\n']));
-    let expected = Path::new(main.trim_end_matches(['\r', '\n'])).join("worktrees");
-    let target = fs::read_to_string(dir.join("gitdir")).map_err(could_not_check)?;
-    let backlink = dir.join(target.trim_end_matches(['\r', '\n']));
+    let backlink = worktree_backlink(dir)?;
     if !dir.parent().is_some_and(|p| same_path(p, &expected))
         || !same_path(&backlink, &path.join(".git"))
     {
         return Err("not a worktree of this project".into());
     }
     Ok(dir.to_path_buf())
+}
+
+fn has_private_refs(refs: &Path) -> std::io::Result<bool> {
+    for entry in fs::read_dir(refs)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || has_private_refs(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
@@ -208,6 +236,22 @@ fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
         {
             return Err("a merge or rebase is in progress".into());
         }
+    }
+    check_private_git_state(&dir)
+}
+
+fn check_private_git_state(dir: &Path) -> Result<(), String> {
+    let refs = dir.join("refs");
+    let private_refs = match metadata_if_present(&refs).map_err(could_not_check)? {
+        Some(meta) => !meta.is_dir() || has_private_refs(&refs).map_err(could_not_check)?,
+        None => false,
+    };
+    if private_refs
+        || metadata_if_present(&dir.join("config.worktree"))
+            .map_err(could_not_check)?
+            .is_some()
+    {
+        return Err(could_not_check("Git keeps private refs or settings here"));
     }
     Ok(())
 }
@@ -530,6 +574,36 @@ pub fn worktree_remove_if_safe(
     .remove(&app.state::<SessionStore>(), |p| in_use(&app, p, false))
 }
 
+fn check_stale_record(root: &Path, path: &Path) -> Result<(), String> {
+    // The checkout's .git file is gone. Git can suffix the record name,
+    // so identify it by its backlink rather than the folder name.
+    let link = resolve_prefix(&path.join(".git"));
+    let mut record = None;
+    for entry in fs::read_dir(worktree_records(root)?).map_err(could_not_check)? {
+        let entry = entry.map_err(could_not_check)?;
+        if !entry.file_type().map_err(could_not_check)?.is_dir() {
+            continue;
+        }
+        let dir = entry.path();
+        if same_path(&resolve_prefix(&worktree_backlink(&dir)?), &link) {
+            if record.is_some() {
+                return Err(could_not_check("multiple working copies registered here"));
+            }
+            record = Some(dir);
+        }
+    }
+    let dir = record.ok_or_else(|| could_not_check("missing working copy registration"))?;
+    // A forced add deletes the private Git directory just like removal does.
+    check_private_git_state(&dir)?;
+    // Run in the record itself. The trailing -- disambiguates its HEAD file.
+    git_listing(
+        &dir,
+        &["--git-dir=.", "diff", "--cached", "--quiet", "HEAD", "--"],
+    )
+    .map_err(|_| format!("Cannot rule out staged changes in {}", path.display()))?;
+    Ok(())
+}
+
 fn restore(
     store: &SessionStore,
     root: &Path,
@@ -557,6 +631,12 @@ fn restore(
         .iter()
         .position(|tree| !tree.is_main && tree.prunable && at_path(tree));
     if let Some(index) = stale {
+        if trees[index].branch.as_deref() != Some(branch) {
+            return Err(format!(
+                "A different working copy is registered at {}",
+                path.display()
+            ));
+        }
         trees.remove(index);
     }
     let valid =
@@ -597,6 +677,7 @@ fn restore(
         }
         let mut args = vec!["worktree", "add"];
         if stale.is_some() {
+            check_stale_record(root, path)?;
             args.push("-f");
         }
         let destination = path_to_js(path);

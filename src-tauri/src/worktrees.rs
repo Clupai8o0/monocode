@@ -795,19 +795,13 @@ fn finish_removal(
 fn still_registered(
     project_cwd: &str,
     path: &str,
-    saved: &[SessionBeforeRemoval],
+    matches_branch: impl Fn(&Worktree) -> bool,
 ) -> Result<bool, String> {
     // Both paths come from Git. A leftover .git file proves nothing, and a
     // locked checkout is still registered even though removal_target rejects it.
-    Ok(list(&expand_home(project_cwd))?.iter().any(|tree| {
-        !tree.is_main
-            && !tree.prunable
-            && tree.path == path
-            && saved.iter().all(|session| {
-                let branch = session.worktree_branch.as_ref().or(session.branch.as_ref());
-                branch.is_none() || branch == tree.branch.as_ref()
-            })
-    }))
+    Ok(list(&expand_home(project_cwd))?
+        .iter()
+        .any(|tree| !tree.is_main && !tree.prunable && tree.path == path && matches_branch(tree)))
 }
 
 pub(crate) fn reconcile_removals(conn: &rusqlite::Connection) -> Result<(), String> {
@@ -837,7 +831,13 @@ fn reconcile_pending(
             None => retry.map(|(_, root)| root),
         };
         if let Some(root) = root {
-            match still_registered(root, &path, &restore) {
+            let matches_branch = |tree: &Worktree| {
+                restore.iter().all(|session| {
+                    let branch = session.worktree_branch.as_ref().or(session.branch.as_ref());
+                    branch.is_none() || branch == tree.branch.as_ref()
+                })
+            };
+            match still_registered(root, &path, matches_branch) {
                 Ok(true) => {}
                 Ok(false) => restore.clear(),
                 Err(error) if retry.is_some() => return Err(error),
@@ -899,8 +899,11 @@ impl Drop for TidyRemovalGuard<'_> {
     fn drop(&mut self) {
         let mut restore = &[][..];
         if let Err(error) = &*self.outcome {
-            // Check Git outside the store lock, still under the reservation.
-            match still_registered(self.project_cwd, self.path, self.saved) {
+            // A rename during the live reservation leaves the checkout intact.
+            // Only later recovery needs the old name.
+            match still_registered(self.project_cwd, self.path, |tree| {
+                tree.branch.is_some() || self.saved.is_empty()
+            }) {
                 Ok(true) => restore = self.saved,
                 Ok(false) => {
                     let first = error.lines().next().unwrap_or("Git failed");

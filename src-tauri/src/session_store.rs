@@ -1287,6 +1287,11 @@ pub(crate) fn upsert_session(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
+    let incoming_branch = session
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
     let cwd = crate::fs::expand_home(worktree_cwd.unwrap_or(&session.cwd));
     if !session.worktree_removed {
         check_worktree_attachment(conn, &cwd)?;
@@ -1306,12 +1311,16 @@ pub(crate) fn upsert_session(
             return false;
         }
         // Git may have unregistered the checkout but left some files behind.
+        let project = crate::fs::expand_home(project);
         !cwd.is_dir()
-            || !crate::worktrees::list(&crate::fs::expand_home(project)).is_ok_and(|trees| {
+            || !crate::worktrees::list(&project).is_ok_and(|trees| {
                 trees.iter().any(|tree| {
+                    let root = Path::new(&tree.path);
                     !tree.is_main
                         && !tree.prunable
-                        && crate::worktrees::contains_working_dir(Path::new(&tree.path), &cwd)
+                        && (incoming_branch.is_none() || tree.branch.as_deref() == incoming_branch)
+                        && crate::worktrees::contains_working_dir(root, &cwd)
+                        && !crate::worktrees::contains_working_dir(root, &project)
                 })
             })
     });
@@ -1337,13 +1346,7 @@ pub(crate) fn upsert_session(
         git.branch
             .as_deref()
             .filter(|value| !value.is_empty())
-            .or_else(|| {
-                session
-                    .branch
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            })
+            .or(incoming_branch)
     };
     let has_user_message = has_user_block(&session.blocks);
     let is_draft = has_draft_block(&session.blocks);
@@ -3459,6 +3462,12 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir(&path).unwrap();
+        assert!(upsert_session(&conn, &session).unwrap().worktree_removed);
+        let saved = get_session(&conn, "s1").unwrap().unwrap();
+        assert!(saved.provider_session_id.is_none());
+        assert!(saved.branch.is_none());
+
+        session.branch = Some("topic".into());
         assert!(!upsert_session(&conn, &session).unwrap().worktree_removed);
         session.worktree_removed = true;
         upsert_session(&conn, &session).unwrap();

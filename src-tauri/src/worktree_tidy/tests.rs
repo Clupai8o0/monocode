@@ -149,6 +149,56 @@ fn locked_precedes_dirty() {
 }
 
 #[test]
+fn rejects_old_git_output_instead_of_reporting_a_foreign_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let absolute = path_to_js(dir.path());
+    for output in [
+        format!("--path-format=absolute\n{absolute}\n"),
+        format!("{absolute}\nextra\n"),
+        ".git\n".into(),
+    ] {
+        assert_eq!(
+            parse_common_dir(&output).unwrap_err(),
+            "could not check: Git is too old"
+        );
+    }
+}
+
+#[test]
+fn refuses_private_git_refs_but_allows_empty_ref_directories() {
+    let repo = Repo::new();
+    let dir = linked_git_dir(&repo.root, &repo.path).unwrap();
+    let file = dir.join("refs/worktree/saved/topic");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    assert!(repo.check().removable);
+    git_checked(
+        &repo.path,
+        &["update-ref", "refs/worktree/saved/topic", "HEAD"],
+    )
+    .unwrap();
+    repo.refused("could not check: Git keeps private refs or settings here");
+    assert!(repo.remove().is_err());
+    assert!(file.is_file());
+}
+
+#[test]
+fn removal_rechecks_private_git_settings_after_the_process_scan() {
+    let repo = Repo::new();
+    let file = linked_git_dir(&repo.root, &repo.path)
+        .unwrap()
+        .join("config.worktree");
+    let result = repo.removal().remove(&repo.store, |_| {
+        fs::write(&file, "[core]\n\tfilemode = false\n").unwrap();
+        Ok(false)
+    });
+    assert_eq!(
+        result.err().as_deref(),
+        Some("could not check: Git keeps private refs or settings here")
+    );
+    assert!(file.is_file());
+}
+
+#[test]
 fn refuses_operations_in_the_linked_git_directory() {
     let repo = Repo::new();
     let dir = git(&repo.path, &["rev-parse", "--absolute-git-dir"]).unwrap();
@@ -488,16 +538,29 @@ fn removal_refuses_a_branch_change_during_the_process_scan() {
 }
 
 #[test]
-fn guard_checks_the_checkout_branch_even_if_the_chat_had_none() {
+fn guard_restores_the_chat_when_the_checkout_branch_is_renamed() {
     let repo = Repo::new();
     repo.session("chat", true);
+    repo.store
+        .lock_conn()
+        .unwrap()
+        .execute("UPDATE sessions SET provider_session_id = 'provider'", [])
+        .unwrap();
     let result = repo.removal().remove(&repo.store, |path| {
         git_checked(path, &["branch", "-m", "replacement"])?;
         Ok(false)
     });
     assert!(repo.path.is_dir());
-    assert_eq!(repo.removed_sessions(), 1);
-    assert!(result.is_ok());
+    assert_eq!(
+        result.err().as_deref(),
+        Some("could not check: the working copy changed")
+    );
+    let chat = crate::session_store::get_session(&repo.store.lock_conn().unwrap(), "chat")
+        .unwrap()
+        .unwrap();
+    assert!(!chat.worktree_removed);
+    assert_eq!(chat.provider_session_id.as_deref(), Some("provider"));
+    assert!(chat.branch.is_none());
 }
 
 #[test]
@@ -664,6 +727,30 @@ fn removal_refuses_a_path_redirected_after_the_git_checks() {
     assert!(result.is_err());
     assert!(repo.path.is_dir());
     assert_eq!(fs::read_to_string(other.join(".env")).unwrap(), "private");
+}
+
+#[test]
+fn stale_save_cannot_reattach_to_leftovers_in_the_linked_project() {
+    use crate::session_store::{get_session, upsert_session, SessionUpsert};
+
+    let repo = Repo::new();
+    let leftover = repo.path.join("src/leftover");
+    fs::create_dir(&leftover).unwrap();
+    let conn = repo.store.lock_conn().unwrap();
+    for project in [&repo.path, &repo.path.join("src")] {
+        let mut chat: SessionUpsert = serde_json::from_value(serde_json::json!({
+            "id": "chat", "cwd": path_to_js(project), "worktreeCwd": path_to_js(&leftover),
+            "worktreeRemoved": true, "harness": "codex", "model": "test", "modelSettings": {},
+            "runtimeMode": "supervised", "title": "Test", "blocks": []
+        }))
+        .unwrap();
+        upsert_session(&conn, &chat).unwrap();
+        chat.worktree_removed = false;
+        chat.provider_session_id = Some("stale".into());
+        assert!(upsert_session(&conn, &chat).unwrap().worktree_removed);
+        let saved = get_session(&conn, "chat").unwrap().unwrap();
+        assert!(saved.provider_session_id.is_none());
+    }
 }
 
 #[test]
@@ -844,6 +931,62 @@ fn restore_replaces_only_its_own_stale_registration() {
     );
     fs::rename(offline, &sibling).unwrap();
     assert_eq!(git(&sibling, &["show", ":tracked"]).unwrap(), "staged");
+}
+
+#[test]
+fn restore_keeps_a_stale_registration_for_a_different_branch() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    repo.remove().unwrap();
+    let path = path_to_js(&repo.path);
+    git_checked(&repo.root, &["worktree", "add", "-b", "other", "--", &path]).unwrap();
+    let dir = linked_git_dir(&repo.root, &repo.path).unwrap();
+    fs::remove_dir_all(&repo.path).unwrap();
+    let error = repo.restore(&["chat".into()]).unwrap_err();
+    assert!(error.contains("different working copy"), "{error}");
+    assert!(!repo.path.exists());
+    assert!(dir.join("index").exists());
+    assert_eq!(repo.removed_sessions(), 1);
+}
+
+#[test]
+fn restore_keeps_a_clean_stale_registration_with_private_refs() {
+    let repo = Repo::new();
+    let dir = linked_git_dir(&repo.root, &repo.path).unwrap();
+    git_checked(&repo.path, &["update-ref", "refs/worktree/saved", "HEAD"]).unwrap();
+    fs::remove_dir_all(&repo.path).unwrap();
+    assert_eq!(
+        repo.restore(&[]).unwrap_err(),
+        "could not check: Git keeps private refs or settings here"
+    );
+    assert!(dir.join("refs/worktree/saved").is_file());
+    assert!(!repo.path.exists());
+}
+
+#[test]
+fn restore_keeps_a_stale_registration_with_staged_content() {
+    let repo = Repo::new();
+    fs::write(repo.path.join("tracked"), "staged").unwrap();
+    git_checked(&repo.path, &["add", "tracked"]).unwrap();
+    let offline = repo.path.with_file_name("offline");
+    fs::rename(&repo.path, &offline).unwrap();
+    assert!(repo.restore(&[]).is_err());
+    assert!(!repo.path.exists());
+    fs::rename(offline, &repo.path).unwrap();
+    assert_eq!(git(&repo.path, &["show", ":tracked"]).unwrap(), "staged");
+}
+
+#[test]
+fn restore_refuses_when_it_cannot_read_the_stale_index() {
+    let repo = Repo::new();
+    let index = linked_git_dir(&repo.root, &repo.path)
+        .unwrap()
+        .join("index");
+    fs::write(&index, "broken").unwrap();
+    fs::remove_dir_all(&repo.path).unwrap();
+    assert!(repo.restore(&[]).is_err());
+    assert!(!repo.path.exists());
+    assert_eq!(fs::read(index).unwrap(), b"broken");
 }
 
 #[test]
