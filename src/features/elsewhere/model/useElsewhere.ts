@@ -9,10 +9,14 @@ function local(path: string) {
   return !!path && path !== "~" && !isRemoteProjectPath(path);
 }
 
-/** List and read must give Rust the same set of candidates for nested projects. */
+/** List and read must give Rust the same set of candidates for nested projects.
+ * Keep a stable order: Rust gives an unregistered worktree to the first project
+ * of its repository, so it shows under one project, not whichever is open. */
 export function elsewhereProjects(cwd: string): ProjectRef[] {
-  return [...new Set([cwd, ...knownProjectPaths()])]
+  return [...new Set([...knownProjectPaths(), cwd])]
     .filter(local)
+    // Recents reorder on every switch; sort so the owner does not move with them.
+    .sort()
     .map((path) => ({ projectId: path, cwd: path }));
 }
 

@@ -30,7 +30,7 @@ export function ElsewhereGroup({ cwd, ownSessionIds, inset }: Props) {
   const { rows, tookMs } = useElsewhere(cwd, ownSessionIds, on);
   const [folded, setFolded] = useState(readFolded);
   const [selected, setSelected] = useState<ElsewhereSession | null>(null);
-  if (selected && (selected.projectId !== cwd || !rows.length || ownSessionIds.includes(selected.id))) {
+  if (selected && (selected.projectId !== cwd || !rows.some((row) => row.id === selected.id) || ownSessionIds.includes(selected.id))) {
     setSelected(null);
   }
   if (!rows.length) return null;

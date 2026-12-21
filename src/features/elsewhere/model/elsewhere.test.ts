@@ -50,10 +50,10 @@ it("keys the same handoff path separately across projects and keeps keys stable 
   expect(rowKey(row)).toBe(rowKey({ ...row, state: "idle" }));
 });
 
-it("removes a multi-turn overlap only at the page boundary", () => {
+it("keeps identical turns at a page boundary, since pages never overlap", () => {
   const a: Turn = { role: "user", text: "go" };
   const b: Turn = { role: "assistant", text: "done", at: 5 };
-  expect(prependTurns([a, b, a], [{ ...b }, a, b])).toEqual([a, b, a, b]);
+  expect(prependTurns([a, b, a], [{ ...b }, a, b])).toEqual([a, b, a, b, a, b]);
   expect(prependTurns([b], [{ ...b, at: 8 }])).toHaveLength(2);
   expect(prependTurns([a], [{ ...a }])).toHaveLength(2);
 });

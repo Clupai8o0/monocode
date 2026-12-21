@@ -35,18 +35,7 @@ export function rowKey(row: ElsewhereSession): string {
   return `${row.projectId}\0${row.id}`;
 }
 
-/** Rust's cursor is exclusive. Only collapse an overlap with a matching timestamp:
- * adjacent messages can have identical text, especially tool calls. */
+/** Rust's cursor is exclusive, so pages never overlap: identical adjacent turns are real. */
 export function prependTurns(older: Turn[], current: Turn[]): Turn[] {
-  for (let n = Math.min(older.length, current.length); n > 0; n--) {
-    const tail = older.slice(-n);
-    const matches = tail.every((turn, i) => {
-      const other = current[i];
-      return turn.role === other.role && turn.at === other.at && turn.text === other.text;
-    });
-    if (matches && tail.some((turn) => turn.at != null)) {
-      return [...older.slice(0, -n), ...current];
-    }
-  }
   return [...older, ...current];
 }

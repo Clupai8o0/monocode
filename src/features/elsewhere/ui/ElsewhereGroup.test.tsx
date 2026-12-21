@@ -123,7 +123,7 @@ describe("ElsewhereTranscript", () => {
     expect(transcript()).toBeNull();
   });
 
-  it("coalesces top scrolls, prepends an overlapping page once and preserves the viewport", async () => {
+  it("coalesces top scrolls, prepends the older page once and preserves the viewport", async () => {
     const shared = { role: "user", text: "middle", at: 42 } as const;
     read.mockResolvedValueOnce({
       turns: [shared, { role: "assistant", text: "latest" }], before: 321, tookMs: 16,
@@ -152,7 +152,7 @@ describe("ElsewhereTranscript", () => {
       [{ cwd: "/app", projectId: "/app" }], "/app", running.id, 321, 60, ["ours"],
     );
     await act(async () => finish({
-      turns: [{ role: "assistant", text: "oldest" }, { ...shared }], truncated: true, tookMs: 28,
+      turns: [{ role: "assistant", text: "oldest" }], truncated: true, tookMs: 28,
     }));
     expect(turns().map((turn) => turn.textContent)).toEqual(["oldest", "middle", "latest"]);
     expect(el.scrollTop).toBe(100);
