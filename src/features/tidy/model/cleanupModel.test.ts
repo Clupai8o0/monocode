@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../sessions/data/sessionStore";
 import {
   cleanupAge,
+  cleanupAction,
   cleanupCandidates,
   cleanupResult,
+  diskRows,
   firstFilledFilter,
   groupByProject,
   handoverLocation,
@@ -86,6 +88,66 @@ describe("inCleanupFilter", () => {
 
   it("shows every row under Everything", () => {
     expect(inCleanupFilter(now, "unsafe", "all", now)).toBe(true);
+  });
+
+  it("separates unsafe chats from Idle at exactly seven days and never ticks Stale", () => {
+    const old = now - IDLE_AFTER_MS;
+    expect(inCleanupFilter(old, "unsafe", "stale", now)).toBe(true);
+    expect(inCleanupFilter(old, "unsafe", "idle", now)).toBe(false);
+    expect(inCleanupFilter(old + 1, "unsafe", "stale", now)).toBe(false);
+    expect(inCleanupFilter(old, "safe", "stale", now)).toBe(false);
+    expect(tickedByDefault("unsafe", "stale", false, true)).toBe(false);
+  });
+});
+
+describe("folder rows", () => {
+  const clean = { path: "/small", bytes: 400_000_000, removable: true, reason: null };
+  const large = { ...clean, path: "/large", bytes: 9_000_000_000 };
+  const kept = { ...large, removable: false, reason: "locked" };
+  const archived = (id: string, path: string) =>
+    row(id, { archived: true, worktreeCwd: path });
+
+  it("shows only archived folders still present, once each, largest first", () => {
+    const rows = [
+      archived("a", "/small"), archived("b", "/large"), archived("c", "/small/"),
+      archived("d", "/missing"), row("e", { worktreeCwd: "/open" }),
+      { ...archived("f", "/gone"), worktreeRemoved: true }, row("g", { archived: true }),
+    ];
+    const folders = new Map([
+      ["a", clean], ["b", kept], ["c", clean], ["d", { ...clean, bytes: null }],
+      ["e", { ...clean, path: "/open" }], ["f", { ...clean, path: "/gone" }],
+    ]);
+    expect(diskRows(rows, folders).map((r) => r.id)).toEqual(["b", "a"]);
+    expect(tickedByDefault(undefined, "disk", false, true, clean.removable)).toBe(true);
+    expect(tickedByDefault(undefined, "disk", false, true, kept.removable)).toBe(false);
+    expect(tickedByDefault(undefined, "disk", false, true)).toBe(false);
+  });
+
+  it("counts selected chats but sums only known removable folders, once each", () => {
+    const selection = [clean, clean, large, { ...kept, path: "/locked" },
+      ...Array(8).fill(undefined)];
+    expect(cleanupAction("safe", selection)).toBe("Archive 12 · frees 9.4 GB");
+    expect(cleanupAction("safe", [kept, undefined])).toBe("Archive 2");
+    expect(cleanupAction("disk", [clean])).toBe("Remove 1 · frees 400 MB");
+  });
+
+  it("builds the model for 200 sessions in under 2 ms", () => {
+    const rows = Array.from({ length: 200 }, (_, i) =>
+      row(String(i), { archived: i % 2 === 0, worktreeCwd: "/tree/" + i }));
+    const folders = new Map(rows.map((r, i) => [r.id, {
+      ...clean, path: r.worktreeCwd!, bytes: (i * 73) % 200,
+    }]));
+    const samples = Array.from({ length: 31 }, () => {
+      const start = performance.now();
+      const active = cleanupCandidates(rows, nothingHeld);
+      const disk = diskRows(rows, folders);
+      const label = cleanupAction("disk", disk.map((r) => folders.get(r.id)));
+      const elapsed = performance.now() - start;
+      expect(active.length).toBe(100);
+      expect(label).toContain("Remove 100");
+      return elapsed;
+    });
+    expect(samples.sort((a, b) => a - b)[15]).toBeLessThan(2);
   });
 });
 

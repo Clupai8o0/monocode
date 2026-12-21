@@ -1,0 +1,126 @@
+import { pathKey } from "../../../shared/lib/paths";
+import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
+import { listWorktrees } from "../../source-control/model/worktrees";
+import {
+  removeWorktreeIfSafe,
+  restoreWorktree,
+  worktreeRemovalCheck,
+} from "../../../platform/tauri/worktreeTidy";
+
+export const UNDO_MS = 8_000;
+
+/** The timer belongs to the batch, so closing the panel never shortens Undo. */
+export function deferFolderCleanup(expire: () => void) {
+  const timer = setTimeout(expire, UNDO_MS);
+  return () => clearTimeout(timer);
+}
+
+export function hasFolder(row: SessionSummary): row is SessionSummary & { worktreeCwd: string } {
+  return !!row.worktreeCwd && !row.worktreeRemoved &&
+    pathKey(row.worktreeCwd) !== pathKey(row.cwd);
+}
+
+// The project list omits mergeTarget. Never substitute the main branch for a
+// chat's actual target if the saved record is unavailable or has moved.
+async function readFolder(row: SessionSummary) {
+  const chat = await peekSession(row.id);
+  if (!chat || !hasFolder(row) || chat.worktreeRemoved || !chat.worktreeCwd ||
+      pathKey(chat.worktreeCwd) !== pathKey(row.worktreeCwd) ||
+      pathKey(chat.cwd) !== pathKey(row.cwd)) {
+    throw new Error("the chat’s folder changed");
+  }
+  return { cwd: chat.cwd, path: chat.worktreeCwd, mergeTarget: chat.mergeTarget ?? null };
+}
+
+export type CheckFolderUse = (path: string, exceptId?: string, ids?: string[]) => void;
+
+export async function checkFolder(row: SessionSummary, checkUse: CheckFolderUse) {
+  if (hasFolder(row)) checkUse(row.worktreeCwd, row.archived ? undefined : row.id);
+  return worktreeRemovalCheck(await readFolder(row), row.archived ? [] : [row.id]);
+}
+
+// Detaching clears sessions.branch. Record the actual checked-out branch
+// before removal, including for archived chats sharing this folder.
+const restoreKey = (id: string) => "monocode.tidy.restore." + id;
+const removing = new Map<string, Promise<unknown>>();
+const restoring = new Map<string, ReturnType<typeof restoreWorktree>>();
+
+async function removeFolder(row: SessionSummary, isOpen: (id: string) => boolean, checkUse?: CheckFolderUse) {
+  const folder = await readFolder(row);
+  const { worktrees } = await listWorktrees(folder.cwd);
+  const tree = worktrees.find((item) => pathKey(item.path) === pathKey(folder.path));
+  if (!tree?.branch || tree.isMain || !tree.sessionIds.includes(row.id) ||
+      (row.branch && row.branch !== tree.branch)) {
+    throw new Error("the chat’s folder changed");
+  }
+  if (tree.sessionIds.some(isOpen)) throw new Error("another open chat uses it");
+  checkUse?.(folder.path, undefined, tree.sessionIds);
+  const marker = JSON.stringify({ path: folder.path, branch: tree.branch });
+  try {
+    for (const id of tree.sessionIds) localStorage.setItem(restoreKey(id), marker);
+    const pending = removeWorktreeIfSafe(folder);
+    for (const id of tree.sessionIds) removing.set(id, pending);
+    await pending;
+  } catch (error) {
+    for (const id of tree.sessionIds) localStorage.removeItem(restoreKey(id));
+    throw error;
+  } finally {
+    for (const id of tree.sessionIds) removing.delete(id);
+  }
+}
+
+export async function removeFolders(
+  rows: readonly SessionSummary[],
+  isOpen: (id: string) => boolean = () => false,
+  checkUse?: CheckFolderUse,
+) {
+  const reasons: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!hasFolder(row)) continue;
+    const key = pathKey(row.worktreeCwd);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      await removeFolder(row, isOpen, checkUse);
+    } catch (error) {
+      reasons[row.id] = error instanceof Error ? error.message : String(error);
+    }
+  }
+  return reasons;
+}
+
+/** Consult storage before taking a possibly pre-removal transcript from cache. */
+export async function restoreTidyFolder(id: string, invalidate: (id: string) => void) {
+  const pending = removing.get(id);
+  if (pending) {
+    try {
+      await pending;
+    } catch {
+      return; // A refused removal leaves the original folder.
+    }
+  }
+  const raw = localStorage.getItem(restoreKey(id));
+  if (!raw) return;
+  const chat = await peekSession(id);
+  const { path, branch } = JSON.parse(raw);
+  if (!chat) throw new Error("Could not read the saved chat.");
+  if (!chat.worktreeRemoved || !chat.worktreeCwd || pathKey(chat.worktreeCwd) !== pathKey(path)) {
+    localStorage.removeItem(restoreKey(id));
+    invalidate(id);
+    return;
+  }
+  const key = pathKey(path);
+  let restoringTree = restoring.get(key);
+  if (!restoringTree) {
+    // A concurrent open may already have restored this chat during peekSession.
+    if (localStorage.getItem(restoreKey(id)) !== raw) return;
+    restoringTree = restoreWorktree(chat.cwd, path, branch).finally(() => restoring.delete(key));
+    restoring.set(key, restoringTree);
+  }
+  const tree = await restoringTree;
+  for (const sessionId of tree.sessionIds) {
+    invalidate(sessionId);
+    localStorage.removeItem(restoreKey(sessionId));
+  }
+}

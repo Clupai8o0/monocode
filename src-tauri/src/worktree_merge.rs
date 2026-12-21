@@ -565,7 +565,7 @@ fn merge_back_with_env(
     message: &str,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<MergeResult, String> {
-    merge_back_core(cwd, path, target, message, extra_env, &|| false)
+    merge_back_core(cwd, path, target, message, extra_env, &|| false, false)
 }
 
 fn merge_back_core(
@@ -575,6 +575,7 @@ fn merge_back_core(
     message: &str,
     extra_env: &[EnvOverride<'_>],
     in_use: &dyn Fn() -> bool,
+    keep_worktree: bool,
 ) -> Result<MergeResult, String> {
     let _reservation = crate::worktree_lifecycle::reserve_removal(path)?;
     let resolved = resolve_inputs(cwd, path, target, extra_env)?;
@@ -627,6 +628,9 @@ fn merge_back_core(
             reason: Some(reason),
             removed: false,
         };
+        if keep_worktree {
+            return Ok(kept("cleanup deferred until after Undo".into()));
+        }
         if in_use() {
             return Ok(kept(
                 "a terminal or agent is still using it; close it, then remove it in Settings → Worktrees".into(),
@@ -676,6 +680,12 @@ fn merge_back_core(
 
     match merge_outcome {
         CheckoutMerge::Merged(commit) => {
+            if keep_worktree {
+                return Ok(kept_after_merge(
+                    Some(commit),
+                    "cleanup deferred until after Undo".into(),
+                ));
+            }
             if in_use() {
                 return Ok(kept_in_use(Some(commit)));
             }
@@ -732,6 +742,7 @@ pub async fn git_worktree_merge_back(
     path: String,
     target: String,
     message: String,
+    keep_worktree: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<MergeResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -742,7 +753,15 @@ pub async fn git_worktree_merge_back(
                     .state::<crate::harness::HarnessHost>()
                     .has_working_dir(&path)
         };
-        merge_back_core(&expand_home(&cwd), &path, &target, &message, &[], &in_use)
+        merge_back_core(
+            &expand_home(&cwd),
+            &path,
+            &target,
+            &message,
+            &[],
+            &in_use,
+            keep_worktree.unwrap_or(false),
+        )
     })
     .await
     .map_err(|error| error.to_string())?
