@@ -257,7 +257,7 @@ export function useMonoSuggestion(input: Input) {
     const stopGit = subscribeGitChanged(() => {
       clearTimeout(gitTimer);
       gitTimer = setTimeout(() => void load(true), 1000);
-    });
+    }, checkout);
     const stopPolicy = subscribeOperatorPolicy(() => {
       allowed = false;
       refresh();

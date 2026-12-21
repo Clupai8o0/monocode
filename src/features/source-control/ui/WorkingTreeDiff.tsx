@@ -170,7 +170,7 @@ export function WorkingTreeDiff({
         run();
       });
     };
-    const unsub = subscribeGitChanged(scheduleRun);
+    const unsub = subscribeGitChanged(scheduleRun, cwd);
     const onFocus = () => {
       if (!document.hidden) scheduleRun();
     };

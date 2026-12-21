@@ -45,3 +45,32 @@ it("shares reads within each status mode and keeps their results separate", asyn
   await act(async () => mocks.listeners.forEach((listener) => listener()));
   expect(mocks.listWorktrees).toHaveBeenCalledTimes(4);
 });
+
+it("retains a Git invalidation while hidden if focus returns before the read finishes", async () => {
+  function Worktrees() {
+    const data = useProjectWorktrees("/hidden").data;
+    return String(data?.worktrees[0].dirty);
+  }
+  let finish!: (value: ReturnType<typeof list>) => void;
+  mocks.listWorktrees.mockReset()
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve;
+    }))
+    .mockResolvedValue(list(true));
+  const container = document.createElement("div");
+  root = createRoot(container);
+  await act(async () => root!.render(createElement(Worktrees)));
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  try {
+    await act(async () => {
+      mocks.listeners.forEach((listener) => listener());
+      hidden.mockReturnValue(false);
+      window.dispatchEvent(new Event("focus"));
+      finish(list(false));
+    });
+    expect(container.textContent).toBe("true");
+    expect(mocks.listWorktrees).toHaveBeenCalledTimes(2);
+  } finally {
+    hidden.mockRestore();
+  }
+});

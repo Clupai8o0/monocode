@@ -1,6 +1,13 @@
 // @vitest-environment happy-dom
 import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it, vi } from "vitest";
+import {
+  gitLocateFiles,
+  notifyGitChanged,
+  sameGitCheckout,
+  subscribeGitChanged,
+} from "../../../platform/tauri/fs";
+import { forgetProject, rememberProject, savePinnedProjects } from "../../projects/model/recents";
 import { newFileTab, newTerminalFile } from "../../workspace/model/layout";
 import { newSession, sessionWorkCwd } from "../../sessions/model/session";
 import {
@@ -8,6 +15,7 @@ import {
   detachSessionWorktree,
   assertWorktreeFilesClosed,
   listWorktrees,
+  removeWorktree,
   worktreeDeletedExternally,
   worktreeSessionIds,
   type Worktree,
@@ -43,6 +51,93 @@ const tree: Worktree = {
   unpushed: 0,
   sessionIds: [],
 };
+
+it("refreshes siblings in a listed checkout without crossing into a nested worktree", async () => {
+  vi.mocked(invoke).mockClear().mockResolvedValueOnce({
+    worktrees: [
+      { ...tree, path: "/repo", isMain: true },
+      { ...tree, path: "/repo/linked" },
+    ],
+  });
+  await listWorktrees("/repo/src");
+  const sibling = vi.fn();
+  const nested = vi.fn();
+  const stopSibling = subscribeGitChanged(sibling, "/repo/tests");
+  const stopNested = subscribeGitChanged(nested, "/repo/linked/src");
+  vi.useFakeTimers();
+  try {
+    notifyGitChanged({ cwd: "/repo/src" });
+    vi.advanceTimersByTime(400);
+    expect(sibling).toHaveBeenCalledTimes(1);
+    expect(nested).not.toHaveBeenCalled();
+    expect(sameGitCheckout("/repo/linked/src", "/repo/linked/tests")).toBe(true);
+    expect(sameGitCheckout("/repo", "/repo/linked")).toBe(false);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally {
+    stopSibling();
+    stopNested();
+    vi.useRealTimers();
+  }
+});
+
+it("only groups unknown siblings under a registered project folder", () => {
+  const siblings = () => sameGitCheckout("/app/src", "/app/tests");
+  expect(siblings()).toBe(false);
+  rememberProject("/app");
+  try {
+    expect(siblings()).toBe(true);
+    expect(sameGitCheckout("/app/src", "/app-other/tests")).toBe(false);
+  } finally {
+    forgetProject("/app");
+  }
+  expect(siblings()).toBe(false);
+});
+
+it("uses a pinned parent when only the listener's checkout is known", async () => {
+  vi.mocked(invoke).mockResolvedValueOnce({
+    worktrees: [{ ...tree, path: "/pinned/tests", isMain: true }],
+  });
+  await listWorktrees("/pinned/tests");
+  savePinnedProjects(["/pinned"]);
+  try {
+    expect(sameGitCheckout("/pinned/tests", "/pinned/src")).toBe(true);
+    expect(sameGitCheckout("/pinned/src", "/pinned/tests")).toBe(false);
+  } finally {
+    savePinnedProjects([]);
+  }
+});
+
+it("ignores removed checkouts in pending results but still learns unrelated roots", async () => {
+  const main = { ...tree, path: "/slow", isMain: true };
+  const nested = { ...tree, path: "/slow/nested" };
+  const listing = { worktrees: [main, nested] };
+  let finish!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(listing)
+    .mockImplementationOnce(() => wait.then(() => listing))
+    .mockImplementationOnce(() => wait.then(() => ({
+      worktrees: [{ ...main, path: "/unrelated" }],
+    })))
+    .mockImplementationOnce(() => wait.then(() => [
+      { root: nested.path, relative: "old.ts" },
+      { root: "/other", relative: "file.ts" },
+    ]))
+    .mockResolvedValueOnce({ projectCwd: main.path, sessionIds: [] });
+  await listWorktrees(main.path);
+  expect(sameGitCheckout(main.path, nested.path)).toBe(false);
+  const slow = listWorktrees(main.path);
+  const unrelated = listWorktrees("/unrelated/src");
+  const files = gitLocateFiles([`${nested.path}/old.ts`, "/other/file.ts"]);
+  await removeWorktree(main.path, nested.path, false);
+  finish();
+  await Promise.all([slow, unrelated, files]);
+  expect(sameGitCheckout(main.path, nested.path)).toBe(true);
+  expect(sameGitCheckout("/unrelated/src", "/unrelated/tests")).toBe(true);
+  expect(sameGitCheckout("/other/src", "/other/tests")).toBe(true);
+});
 
 describe("worktree deletion preflight", () => {
   it("blocks open files and terminals, including nested working folders", () => {
