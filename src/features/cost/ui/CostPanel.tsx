@@ -14,13 +14,14 @@ import {
 } from "../model/costModel";
 import { refreshCostIfStale, useCostReport } from "../model/costStore";
 
+// Colours the app already uses elsewhere, so the chart adds no new palette.
 const FAMILY_COLOR: Record<CostFamily, string> = {
-  fable: "bg-[#bc7a00] dark:bg-[#e2a322]",
-  opus: "bg-[#2a78d6] dark:bg-[#529cf0]",
-  sonnet: "bg-[#cf5022] dark:bg-[#ed7545]",
-  haiku: "bg-[#12835b] dark:bg-[#26b382]",
-  gpt: "bg-[#7852c8] dark:bg-[#ac91ee]",
-  other: "bg-[#737982] dark:bg-[#929aa6]",
+  fable: "bg-amber-400",
+  opus: "bg-sky-400",
+  sonnet: "bg-orange-300",
+  haiku: "bg-emerald-400",
+  gpt: "bg-violet-400",
+  other: "bg-content/45",
 };
 
 function Swatch({ family }: { family: CostFamily }) {
@@ -179,7 +180,7 @@ function ScanNotes({
           title="Refresh cost"
           aria-label="Refresh cost"
           disabled={loading}
-          onClick={() => void refreshCostIfStale(0)}
+          onClick={() => void refreshCostIfStale(0, true)}
           className="grid size-6 shrink-0 place-items-center rounded-md hover:bg-content/10 hover:text-content focus-visible:outline-2 focus-visible:outline-accent"
         >
           <RefreshCw
@@ -309,7 +310,7 @@ function CostView({ report }: { report: CostReport }) {
 export function CostPanel() {
   const { report, loading, error } = useCostReport();
   useEffect(() => {
-    void refreshCostIfStale(60_000);
+    void refreshCostIfStale(60_000, true);
   }, []);
   return (
     <div data-cost-panel="" className="flex flex-col gap-3 tabular-nums">
@@ -324,7 +325,7 @@ export function CostPanel() {
             <button
               type="button"
               className="rounded-md bg-content/10 px-2 py-1 hover:bg-content/15"
-              onClick={() => void refreshCostIfStale(0)}
+              onClick={() => void refreshCostIfStale(0, true)}
             >
               Try again
             </button>

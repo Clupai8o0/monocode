@@ -37,10 +37,19 @@ export type CostReport = {
   };
 };
 
-export function loadCostReport(): Promise<CostReport> {
+export async function loadCostReport(): Promise<CostReport> {
   const days = 28;
-  return invoke<CostReport>("cost_report", {
+  const report = await invoke<CostReport>("cost_report", {
     days,
     offsets: zoneOffsets(Date.now(), days),
   });
+  // An older build without the command, or a test double, answers something else.
+  if (
+    !report ||
+    !Array.isArray(report.rows) ||
+    !Array.isArray(report.accounts)
+  ) {
+    throw new Error("Cost report is not available");
+  }
+  return report;
 }

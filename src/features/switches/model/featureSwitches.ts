@@ -21,6 +21,7 @@ export type FeatureId =
   | "automations"
   | "learn"
   | "games"
+  | "cost"
   | "inbox"
   | "notes";
 
@@ -137,6 +138,14 @@ export const FEATURES: readonly FeatureDef[] = [
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
+  },
+  {
+    id: "cost",
+    label: "Cost",
+    description: "Footer chip with what agents cost today and this week.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: false,
   },
   {
     id: "inbox",
@@ -313,7 +322,9 @@ export function setFeatureOn(id: FeatureId, on: boolean): void {
   notify();
 }
 
-export function replaceFeatureOverrides(next: Partial<Record<FeatureId, boolean>>) {
+export function replaceFeatureOverrides(
+  next: Partial<Record<FeatureId, boolean>>,
+) {
   writeStoredOverrides(next);
   afterStorageWrite(refreshFeatureOverrides);
 }

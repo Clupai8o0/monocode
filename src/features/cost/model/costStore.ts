@@ -44,15 +44,18 @@ function publish(next: CostSnapshot) {
   }
 }
 
-export function refreshCostIfStale(maxAgeMs = 60_000): Promise<void> {
+/** `asked`: the user opened the panel or pressed refresh, so skip the start-up delay. */
+export function refreshCostIfStale(
+  maxAgeMs = 60_000,
+  asked = false,
+): Promise<void> {
   if (pending) {
     return pending;
   }
   const now = Date.now();
   if (
-    firstScanAt === undefined ||
-    now < firstScanAt ||
-    document.hidden ||
+    (!asked &&
+      (firstScanAt === undefined || now < firstScanAt || document.hidden)) ||
     (snapshot.report && now - snapshot.loadedAt < maxAgeMs)
   ) {
     return Promise.resolve();
