@@ -955,6 +955,8 @@ function ProjectCard({
   const fallbackName = basename(item.path);
   const needsCount = useProjectNeeds(item.path);
   const work = useProjectWork(item.path);
+  // The tooltip's elapsed times are read on hover, not when a chat last moved.
+  const [, refreshTitle] = useState(0);
   const key = projectKey(item.path);
   const seed = projectName(item.path);
   const name = resolveTabGroupLabel(key, groupLabels, fallbackName);
@@ -1034,6 +1036,9 @@ function ProjectCard({
           muteStatus ? `${cardAriaLabel}, ${muteStatus}` : cardAriaLabel
         }
         aria-current={selected ? "true" : undefined}
+        onPointerEnter={() => {
+          if (work.working) refreshTitle((n) => n + 1);
+        }}
         className="flex min-w-0 flex-1 cursor-default items-center gap-2 text-left transition-[padding] duration-150 motion-reduce:transition-none group-hover:pr-6 group-has-[button:focus-visible]:pr-6"
       >
         <div className="project-card-logo grid size-4 shrink-0 place-items-center transition-opacity group-hover:opacity-0">
@@ -1165,7 +1170,9 @@ function projectCardTitle(
   work: ProjectWork,
 ): string {
   const parts = [name, path];
-  if (work.chats.length) parts.push(...projectWorkLines(work, Date.now()));
+  if (work.chats.length || work.hidden) {
+    parts.push(...projectWorkLines(work, Date.now()));
+  }
   else if (busy) parts.push("Working");
   return parts.join("\n");
 }

@@ -2,6 +2,8 @@ import { useCallback, useSyncExternalStore } from "react";
 import { pathKey } from "../../../shared/lib/paths";
 import { sameProjectPath } from "../../projects/model/recents";
 import { formatLiveElapsed, type LiveAgent } from "./liveAgents";
+import { sessionWorking } from "./modelRuns";
+import type { Session } from "./session";
 
 export type ProjectWork = {
   /** Chats working right now (not done, not waiting on the user). */
@@ -10,6 +12,8 @@ export type ProjectWork = {
   needs: number;
   /** Chats that finished and have not been opened. */
   done: number;
+  /** Work with no chat row of its own, such as orchestration workers. */
+  hidden: number;
   /** In publication order: needs first, then working, then done. */
   chats: readonly LiveAgent[];
 };
@@ -18,22 +22,47 @@ export const NO_PROJECT_WORK: ProjectWork = Object.freeze({
   working: 0,
   needs: 0,
   done: 0,
+  hidden: 0,
   chats: Object.freeze([]),
 });
 
-export function projectWork(agents: readonly LiveAgent[], path: string): ProjectWork {
+/** Folders of sessions that are working but are not in the chat list. */
+export function hiddenWorkPaths(
+  sessions: readonly Session[],
+  agents: readonly LiveAgent[],
+  now: number,
+): string[] {
+  const listed = new Set(agents.map((agent) => agent.id));
+  const paths: string[] = [];
+  for (const session of sessions) {
+    if (session.ephemeral || !session.cwd || listed.has(session.id)) continue;
+    if (sessionWorking(session, now)) paths.push(session.cwd);
+  }
+  return paths;
+}
+
+export function projectWork(
+  agents: readonly LiveAgent[],
+  path: string,
+  hiddenPaths: readonly string[] = [],
+): ProjectWork {
   const chats = agents.filter((agent) => sameProjectPath(path, agent.cwd));
-  if (!chats.length) return NO_PROJECT_WORK;
+  let hidden = 0;
+  for (const other of hiddenPaths) {
+    if (sameProjectPath(path, other)) hidden++;
+  }
+  if (!chats.length && !hidden) return NO_PROJECT_WORK;
   let needs = 0;
   let done = 0;
   for (const chat of chats) {
     if (chat.done) done++;
     else if (chat.needsApproval) needs++;
   }
-  return { working: chats.length - needs - done, needs, done, chats };
+  return { working: chats.length - needs - done, needs, done, hidden, chats };
 }
 
 let agents: readonly LiveAgent[] = [];
+let hiddenPaths: readonly string[] = [];
 const snapshots = new Map<string, ProjectWork>();
 const listeners = new Set<() => void>();
 
@@ -45,6 +74,8 @@ function subscribe(listener: () => void) {
 function sameChat(a: LiveAgent, b: LiveAgent) {
   return (
     a.id === b.id &&
+    a.cwd === b.cwd &&
+    a.harness === b.harness &&
     a.title === b.title &&
     a.activity === b.activity &&
     a.startedAt === b.startedAt &&
@@ -55,14 +86,15 @@ function sameChat(a: LiveAgent, b: LiveAgent) {
 }
 
 function refreshProject(key: string): ProjectWork {
-  const next = projectWork(agents, key);
+  const next = projectWork(agents, key, hiddenPaths);
   if (next === NO_PROJECT_WORK) {
     snapshots.delete(key);
     return next;
   }
   const previous = snapshots.get(key);
   if (
-    previous?.chats.length === next.chats.length &&
+    previous?.hidden === next.hidden &&
+    previous.chats.length === next.chats.length &&
     next.chats.every((chat, index) => sameChat(chat, previous.chats[index]))
   ) {
     return previous;
@@ -71,17 +103,21 @@ function refreshProject(key: string): ProjectWork {
   return next;
 }
 
-export function publishProjectWork(next: readonly LiveAgent[]): void {
-  // A streamed batch can rebuild the entire list without changing any row.
+export function publishProjectWork(
+  next: readonly LiveAgent[],
+  nextHidden: readonly string[] = [],
+): void {
+  // A streamed batch can rebuild both lists without changing any row.
   if (
-    next === agents ||
-    (next.length === agents.length &&
-      next.every((chat, index) => {
-        const prev = agents[index];
-        return chat.cwd === prev.cwd && chat.harness === prev.harness && sameChat(chat, prev);
-      }))
-  ) return;
+    next.length === agents.length &&
+    nextHidden.length === hiddenPaths.length &&
+    next.every((chat, index) => sameChat(chat, agents[index])) &&
+    nextHidden.every((path, index) => path === hiddenPaths[index])
+  ) {
+    return;
+  }
   agents = next;
+  hiddenPaths = nextHidden;
   for (const key of snapshots.keys()) refreshProject(key);
   for (const listener of [...listeners]) listener();
 }
@@ -112,12 +148,14 @@ export function projectWorkLines(work: ProjectWork, now: number, limit = 6): str
   });
   const more = work.chats.length - lines.length;
   if (more) lines.push(`${more} more`);
+  if (work.hidden && !work.working) lines.push("Working");
   return lines;
 }
 
-export function projectWorkLabel({ working, needs, done }: ProjectWork): string {
+export function projectWorkLabel({ working, needs, done, hidden }: ProjectWork): string {
   const parts = [];
   if (working) parts.push(`${working} working`);
+  else if (hidden) parts.push("working");
   if (needs) parts.push(`${needs} ${needs === 1 ? "needs" : "need"} you`);
   if (done) parts.push(`${done} done`);
   return parts.join(", ");

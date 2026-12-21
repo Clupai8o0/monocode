@@ -2,9 +2,11 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import type { LiveAgent } from "./liveAgents";
+import { liveAgentsFromSessions, type LiveAgent } from "./liveAgents";
+import { newSession } from "./session";
 import {
   NO_PROJECT_WORK,
+  hiddenWorkPaths,
   projectWork,
   projectWorkLabel,
   projectWorkLines,
@@ -38,10 +40,10 @@ it("counts each chat once and keeps the published order within its project", () 
   const done = chat("test", { done: true });
   const agents = [needs, other, working, done];
   expect(projectWork(agents, "/repo")).toEqual({
-    working: 1, needs: 1, done: 1, chats: [needs, working, done],
+    working: 1, needs: 1, done: 1, hidden: 0, chats: [needs, working, done],
   });
   expect(projectWork(agents, "/repo-worktrees/feature")).toEqual({
-    working: 1, needs: 0, done: 0, chats: [other],
+    working: 1, needs: 0, done: 0, hidden: 0, chats: [other],
   });
   expect(projectWork(agents, "/repo-worktrees")).toBe(NO_PROJECT_WORK);
   expect(projectWork([chat("win", { cwd: "C:\\Repo" })], "c:/repo/").working).toBe(1);
@@ -113,4 +115,36 @@ it("names only nonzero counts, with the right verb for approvals", () => {
   expect(projectWorkLabel({ ...NO_PROJECT_WORK, needs: 2 })).toBe("2 need you");
   expect(projectWorkLabel({ ...NO_PROJECT_WORK, working: 2, needs: 1, done: 1 }))
     .toBe("2 working, 1 needs you, 1 done");
+});
+
+it("counts work that has no chat row, such as an orchestration worker", () => {
+  const lead = { ...newSession("claude", "/repo"), id: "lead" };
+  const worker = {
+    ...newSession("claude", "/repo/"),
+    id: "worker",
+    busy: true,
+    orchestrationLeadId: "lead",
+  };
+  const asking = { ...newSession("claude", "/repo"), id: "ask", busy: true };
+  const scratch = { ...newSession("claude", "/tmp/x"), id: "s", busy: true, ephemeral: true };
+  const sessions = [lead, worker, asking, scratch];
+  const agents = liveAgentsFromSessions(
+    sessions.filter((session) => !session.ephemeral),
+    new Set(["lead"]),
+  );
+  expect(agents.map((agent) => agent.id)).toEqual(["ask", "lead"]);
+  const hidden = hiddenWorkPaths(sessions, agents, Date.now());
+  expect(hidden).toEqual(["/repo/"]);
+
+  const done = chat("lead", { done: true });
+  const work = projectWork([done], "/repo", hidden);
+  expect(work).toMatchObject({ working: 0, done: 1, hidden: 1 });
+  expect(projectWorkLabel(work)).toBe("working, 1 done");
+  expect(projectWorkLines(work, 0)).toEqual(["Done: lead", "Working"]);
+  expect(projectWork([], "/repo", hidden)).toMatchObject({ hidden: 1, chats: [] });
+  expect(projectWork([], "/other", hidden)).toBe(NO_PROJECT_WORK);
+  // A working chat already says so.
+  const both = projectWork([chat("edit")], "/repo", hidden);
+  expect(projectWorkLabel(both)).toBe("1 working");
+  expect(projectWorkLines(both, 0)).toEqual(["Working: edit"]);
 });
