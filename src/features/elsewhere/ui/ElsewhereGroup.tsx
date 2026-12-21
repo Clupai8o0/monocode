@@ -34,6 +34,7 @@ export function ElsewhereGroup({ cwd, ownSessionIds, inset }: Props) {
     setSelected(null);
   }
   if (!rows.length) return null;
+  const current = selected && rows.find((row) => row.id === selected.id);
 
   function toggle() {
     setFolded(!folded);
@@ -94,10 +95,11 @@ export function ElsewhereGroup({ cwd, ownSessionIds, inset }: Props) {
           </button>
         );
       })}
-      {selected && (
+      {current && (
         <ElsewhereTranscript
-          key={rowKey(selected)}
-          row={selected}
+          // Reopen once a transcript turns up for a row opened before it existed.
+          key={`${rowKey(current)}:${current.hasTranscript}`}
+          row={current}
           ownSessionIds={ownSessionIds}
           onClose={() => setSelected(null)}
         />

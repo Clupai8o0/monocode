@@ -699,6 +699,13 @@ fn transcript_wall_checks_resolved_path_and_recorded_cwd() {
     let line = json!({"type":"user","cwd":client,"message":{"content":"private"}});
     f.transcript(&format!("{line}\n"));
     assert!(!f.rows()[0].has_transcript);
+    // Moved into the client folder after the first 64 KB: listed, but never read.
+    let filler = user(&"f".repeat(70 * 1024));
+    f.transcript(&format!("{}{filler}{line}\n", user("start")));
+    assert!(f.rows()[0].has_transcript);
+    assert_eq!(f.page(ID, None, None).err().as_deref(), Some("Session not found"));
+    f.transcript(&format!("{}{filler}", user("start")));
+    assert!(f.page(ID, None, None).is_ok());
     // A symlink out of the projects folder is refused even without a client cwd.
     let outside = f.root.join("outside.jsonl");
     write(&outside, user("outside"));

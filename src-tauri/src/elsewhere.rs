@@ -821,6 +821,65 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
     rows
 }
 
+/// Every cwd a transcript records. Transcripts only grow, so each is scanned once
+/// and then only from where the last scan stopped.
+fn recorded_cwds(path: &Path) -> io::Result<HashSet<String>> {
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, (u64, HashSet<String>)>>> =
+        LazyLock::new(Default::default);
+    static CWD: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+        regex::bytes::Regex::new(r#""cwd"\s*:\s*"((?:[^"\\]|\\.)*)""#).expect("cwd pattern")
+    });
+    fn collect(bytes: &[u8], into: &mut HashSet<String>) {
+        for m in CWD.captures_iter(bytes) {
+            let quoted = [&b"\""[..], &m[1], &b"\""[..]].concat();
+            into.insert(
+                serde_json::from_slice(&quoted)
+                    .unwrap_or_else(|_| String::from_utf8_lossy(&m[1]).into_owned()),
+            );
+        }
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    // Scan without the lock held, so one big transcript never stalls another read.
+    let (mut done, mut cwds) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(path)
+        .cloned()
+        .unwrap_or_default();
+    if done > len {
+        done = 0;
+        cwds.clear();
+    }
+    file.seek(SeekFrom::Start(done))?;
+    let mut buf = Vec::new();
+    let mut chunk = vec![0; 4 << 20];
+    loop {
+        let n = file.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        // Cache whole lines only; a huge line is scanned in slices that overlap a little.
+        let cut = match buf.iter().rposition(|&b| b == b'\n') {
+            Some(i) => i + 1,
+            None if buf.len() > 32 << 20 => buf.len() - 4096,
+            None => continue,
+        };
+        collect(&buf[..cut], &mut cwds);
+        done += cut as u64;
+        buf.drain(..cut);
+    }
+    let mut all = cwds.clone();
+    CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_owned(), (done, cwds));
+    // The line being written now is read by the page too.
+    collect(&buf, &mut all);
+    Ok(all)
+}
+
 fn read(
     env: &Env,
     projects: &[ProjectRef],
@@ -833,6 +892,17 @@ fn read(
         .into_iter()
         .find(|row| row.id == session_id)
         .ok_or("Session not found")?;
+    let client_project = projects
+        .iter()
+        .find(|p| p.project_id == project_id)
+        .is_some_and(|p| env.client(&canonical(Path::new(&p.cwd))));
+    if let (Some(path), false) = (&row.transcript, client_project) {
+        // The list only checks the start; a session may have moved into a client folder later.
+        let cwds = recorded_cwds(path).map_err(|e| e.to_string())?;
+        if cwds.iter().any(|c| env.client(&canonical(Path::new(c)))) {
+            return Err("Session not found".into());
+        }
+    }
     let mut page = match row.transcript {
         Some(path) => read_page(&path, before, limit.unwrap_or(60).clamp(1, 200) as usize)
             .map_err(|e| e.to_string())?,
