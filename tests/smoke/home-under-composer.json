@@ -1,0 +1,128 @@
+{
+  "name": "home-under-composer",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "docs/plan.md": "# Roadmap\n\n| Phase | What | Done when | Status |\n|---|---|---|---|\n| 1 Setup | Repo and CI | ✓ CI green | Done (lead, 1 Dec) |\n| 2 Login | Sign-in page | ✓ form shows; ✓ errors show | Done (lead, 2 Dec) |\n| 3 Roadmap home | Show the plan under the composer | ✓ phases show; edits show in 2 s | In progress (lead, 21 Dec) |\n| 4 Search | Find chats | results in 100 ms | Not started |\n| 5 Export | Save as markdown | file opens | Not started |\n",
+      ".claude/handoff.md": "# handoff\n\n## 21 Dec, 20:00 (lead): Roadmap home half done\n\n- **Done:** sections render under the composer.\n- **Left:** handoff age and the smoke.\n\n## 20 Dec: older entry\n\n- old line\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "measure",
+      "name": "new-chat-to-roadmap",
+      "action": {
+        "do": "press",
+        "key": "Meta+t"
+      },
+      "selector": "[data-project-home-sections=\"inline\"] [data-home-section=\"roadmap\"] [data-plan-phase=\"3\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home-sections=\"inline\"]",
+      "text": "Edits show in 2 s",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home-sections=\"inline\"]",
+      "text": "Search",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-project-home-sections=\"inline\"]",
+      "text": "Repo and CI",
+      "timeout": 500
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home-sections=\"inline\"] [data-home-section=\"handoff\"]",
+      "text": "Roadmap home half done",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-project-home-sections=\"inline\"]",
+      "text": "older entry",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "01-sections-under-composer"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/docs/plan.md",
+      "text": "# Roadmap\n\n| Phase | What | Done when | Status |\n|---|---|---|---|\n| 1 Setup | Repo and CI | ✓ CI green | Done (lead, 1 Dec) |\n| 2 Login | Sign-in page | ✓ form shows; ✓ errors show | Done (lead, 2 Dec) |\n| 3 Roadmap home | Show the plan under the composer | ✓ phases show; edits show in 2 s | In progress (lead, 21 Dec) |\n| 4 Search all | Find chats fast | results in 100 ms | Not started |\n| 5 Export | Save as markdown | file opens | Not started |\n"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-project-home-sections=\"inline\"]",
+      "text": "Search all",
+      "timeout": 2500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-agent-edit-shown"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "hello"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-transcript-content]",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-project-home-sections=\"inline\"]",
+      "timeout": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "03-gone-after-send"
+    },
+    {
+      "do": "press",
+      "key": "Meta+d"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-split-header] ~ * [data-project-home-sections=\"inline\"] [data-home-section=\"roadmap\"] [data-plan-phase=\"3\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-split-pane-home"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

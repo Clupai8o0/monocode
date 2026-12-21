@@ -7,6 +7,10 @@ vi.mock("../model/usePlan", () => ({
   usePlan: vi.fn(),
 }));
 
+vi.mock("../model/handoff", () => ({
+  useHandoff: () => ({ status: "none" }),
+}));
+
 vi.mock("../model/readyList", () => ({
   useReadyItems: vi.fn(),
   clearReadyItems: vi.fn(),
@@ -62,7 +66,7 @@ function renderDialog() {
 }
 
 describe("ProjectHomeDialog", () => {
-  it("counts only unstarted items above Plan and opens started sessions from the host", () => {
+  it("counts only unstarted items and opens started sessions from the host", () => {
     mockedPlan.mockReturnValue({ status: "none" });
     const item = {
       id: "r1",
@@ -86,10 +90,12 @@ describe("ProjectHomeDialog", () => {
     openProjectHome("/p");
     act(() => root.render(<ProjectHomeHost onOpenSession={onOpenSession} />));
     const home = document.querySelector("[data-project-home]")!;
-    expect([...home.querySelectorAll("h3")].map((h) => h.textContent)).toEqual([
-      "Ready to start (1)",
-      "Plan",
-    ]);
+    expect(
+      home.querySelector("[data-project-home-ready] h3 small")?.textContent,
+    ).toBe("1");
+    expect(home.querySelector("[data-project-home-plan] h3")?.textContent).toBe(
+      "Roadmap",
+    );
     const started = home.querySelector<HTMLButtonElement>(
       "[data-ready-item][data-started] button",
     )!;
@@ -108,6 +114,10 @@ describe("ProjectHomeDialog", () => {
 | 1 Phase 1 | Work for phase 1 | ✓ check 1a | ${status} |`),
     });
     renderDialog();
+    const done = buttonByText("Done (1)")!;
+    expect(done.getAttribute("aria-expanded")).toBe("false");
+    act(() => done.click());
+    expect(done.getAttribute("aria-expanded")).toBe("true");
     const phase = document.querySelector('[data-plan-phase="1"]')!;
     expect(phase.textContent).toContain("Phase 1");
     expect(phase.textContent).toContain(status);
@@ -127,11 +137,36 @@ describe("ProjectHomeDialog", () => {
     mockedPlan.mockReturnValue({ status: "none" });
     renderDialog();
     const home = document.querySelector("[data-project-home]")!;
-    expect(home.textContent).toContain("Ready to start (0)");
+    expect(
+      home.querySelector("[data-project-home-ready] small")?.textContent,
+    ).toBe("0");
     expect(home.textContent).toContain("No plan yet");
     expect(home.textContent).not.toContain("sessions.suggest");
     expect(buttonByText("Ask an agent to suggest tasks")).toBeUndefined();
     expect(buttonByText("Create a plan")).toBeUndefined();
+  });
+
+  it("keeps direct phase activation working across a watched plan update", () => {
+    const plan = (what: string) =>
+      parsePlan(`| Phase | What | Done when | Status |
+|---|---|---|---|
+| 1 Setup | ${what} | ✓ check 1a | Done |`);
+    const ready = { status: "ready", path: "/p/docs/plan.md" } as const;
+    mockedPlan.mockReturnValue({ ...ready, plan: plan("Set up") });
+    renderDialog();
+    const selector =
+      '[data-project-home] [data-plan-phase="1"] button[aria-expanded]';
+    act(() => document.querySelector<HTMLButtonElement>(selector)!.click());
+    expect(buttonByText("Done (1)")?.getAttribute("aria-expanded")).toBe(
+      "true",
+    );
+    expect(document.body.textContent).toContain("Check 1a");
+    mockedPlan.mockReturnValue({
+      ...ready,
+      plan: plan("Edited outside the app"),
+    });
+    renderDialog();
+    expect(document.body.textContent).toContain("Edited outside the app");
   });
 
   it("still offers suggestions when every Ready item has started, and keeps the started rows", () => {
@@ -155,9 +190,13 @@ describe("ProjectHomeDialog", () => {
       ),
     );
     const home = document.querySelector("[data-project-home]")!;
-    expect(home.textContent).toContain("Ready to start (0)");
+    expect(
+      home.querySelector("[data-project-home-ready] small")?.textContent,
+    ).toBe("0");
     expect(buttonByText("Ask an agent to suggest tasks")).toBeDefined();
-    expect(home.querySelector("[data-ready-item][data-started]")).not.toBeNull();
+    expect(
+      home.querySelector("[data-ready-item][data-started]"),
+    ).not.toBeNull();
   });
 
   it("empty states open a new chat with a starter prompt and close", () => {
@@ -174,7 +213,7 @@ describe("ProjectHomeDialog", () => {
     expect(SUGGEST_TASKS_PROMPT).toContain("sessions.suggest");
     expect(document.querySelector("[data-project-home]")).toBeNull();
 
-    openProjectHome("/p");
+    act(() => openProjectHome("/p"));
     act(() =>
       root.render(
         <ProjectHomeHost onOpenSession={vi.fn()} onNewChat={onNewChat} />,
@@ -215,16 +254,22 @@ describe("ProjectHomeDialog", () => {
     expect(prompt).not.toContain("docs/plan.md");
   });
 
-  it("puts Ready first and the plan beside it in its own scrolling column", () => {
+  it("uses the shared dialog layout with separately scrolling columns", () => {
     mockedPlan.mockReturnValue({ status: "none" });
     renderDialog();
     const home = document.querySelector("[data-project-home]")!;
-    const columns = [...home.children];
-    expect(columns[0]?.hasAttribute("data-project-home-ready")).toBe(true);
+    const sections = home.querySelector(
+      '[data-project-home-sections="dialog"]',
+    )!;
+    const grid = sections.firstElementChild!;
+    const columns = [...grid.children];
+    expect(
+      columns[0]?.querySelector("[data-project-home-ready]"),
+    ).not.toBeNull();
     expect(columns[1]?.hasAttribute("data-project-home-plan")).toBe(true);
-    expect(home.className).toContain("sm:grid-cols-");
+    expect(grid.className).toContain("@[640px]:grid-cols-");
     for (const column of columns) {
-      expect(column.className).toContain("sm:overflow-y-auto");
+      expect(column.className).toContain("@[640px]:overflow-y-auto");
     }
   });
 
@@ -252,9 +297,9 @@ describe("ProjectHomeDialog", () => {
     expect(phase.textContent).toContain("Phase one");
     expect(phase.textContent).toContain("In progress");
     expect(phase.textContent).toContain("Tests green");
-    const pathLine = document.querySelector("[data-project-home] p[title]");
+    const pathLine = document.querySelector("[data-project-home] h3 [title]");
     expect(pathLine?.getAttribute("title")).toBe("/p/docs/plan.md");
-    expect(pathLine?.textContent).toBe("docs/plan.md");
+    expect(pathLine?.textContent).toBe("from docs/plan.md");
   });
 
   it("calls onOpenModels from the footer", () => {

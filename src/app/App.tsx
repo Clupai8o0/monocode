@@ -147,6 +147,10 @@ import { flushSync } from "react-dom";
 import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
 import { checkedReadyLaunch, readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
+import {
+  notifyProjectHomeSessionsChanged,
+  registerProjectHomeActions,
+} from "../features/projectHome/model/homeActions";
 import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -17290,6 +17294,20 @@ function Workspace({
       sessionsRef.current.find((session) => session.id === sessionId),
     [],
   );
+  // Slot 13b: project home's sections (under a new chat's composer and in
+  // the dialog) open sessions and start chats through these.
+  useEffect(
+    () =>
+      registerProjectHomeActions({
+        openSession: onOpenApprovalSession,
+        newChat: onNewChatWithPrompt,
+        lookupSession,
+      }),
+    [lookupSession, onNewChatWithPrompt, onOpenApprovalSession],
+  );
+  useEffect(() => {
+    notifyProjectHomeSessionsChanged();
+  }, [sessions]);
   const needsSessionIds = useMemo(
     () => new Set(needs.bySession.keys()),
     [needs.bySession],
