@@ -99,3 +99,16 @@ it("checks the project wall on real paths right before sending", async () => {
   ).rejects.toThrow("walls");
   expect(submit).not.toHaveBeenCalled();
 });
+
+it("checks the chat again after the wall check, in case it changed meanwhile", async () => {
+  const submit = vi.fn(() => true);
+  let current = chat("c");
+  const blocked = vi.fn(async () => {
+    current = chat("c", { busy: true });
+    return undefined;
+  });
+  await expect(
+    submitToSession({ session: () => current, submit, blocked }, "c", "hello", "r"),
+  ).rejects.toThrow("Busy");
+  expect(submit).not.toHaveBeenCalled();
+});

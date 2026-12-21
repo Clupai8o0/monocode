@@ -70,12 +70,29 @@ export async function submitToSession(
   requestId: string,
 ): Promise<boolean>
 {
+  const first = readyTarget(deps, id, requestId);
+  if (first === "sent") {
+    return true;
+  }
+  const blocked = await deps.blocked?.(first);
+  if (blocked) {
+    throw new Error(blocked);
+  }
+  // The wall check is async: the chat may have changed meanwhile, so check again.
+  if (readyTarget(deps, id, requestId) === "sent") {
+    return true;
+  }
+  return deps.submit(id, text, requestId);
+}
+
+function readyTarget(deps: SendSubmitDeps, id: string, requestId: string): Session | "sent"
+{
   const target = deps.session(id);
   if (!target) {
     throw new Error("That chat is no longer open");
   }
   if (target.blocks.some((block) => block.appRequestId === requestId)) {
-    return true;
+    return "sent";
   }
   if (target.busy) {
     throw new Error("Busy; try again when it finishes");
@@ -86,11 +103,7 @@ export async function submitToSession(
   if (sessionDraftBlock(target) || getComposerDraft(id)?.trim()) {
     throw new Error("It has an unsent draft");
   }
-  const blocked = await deps.blocked?.(target);
-  if (blocked) {
-    throw new Error(blocked);
-  }
-  return deps.submit(id, text, requestId);
+  return target;
 }
 
 /** What the Messages chip needs for Send to all, built from App's own parts. */
