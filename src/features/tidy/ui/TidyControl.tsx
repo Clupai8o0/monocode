@@ -20,6 +20,14 @@ import {
   restoreCleanupRows,
   subscribeCleanupRows,
 } from "../model/cleanupRows";
+import {
+  expectArchiveRefusal,
+  KEPT_CHANGED,
+  KEPT_NOT_TRIED,
+  KEPT_UNKNOWN,
+  KEPT_UNREADABLE,
+  takeArchiveRefusal,
+} from "../model/archiveRefusals";
 import { TidyButton } from "./TidyButton";
 import { TidyPanel, type TidyRow } from "./TidyPanel";
 
@@ -124,17 +132,41 @@ export const TidyControl = memo(function TidyControl({
   const onArchiveIds = async (ids: string[]) => {
     const byId = new Map(latest.current.map((row) => [row.id, row]));
     const archived: string[] = [];
+    const reasons: Record<string, string> = {};
+    let stopped = false;
     for (const id of ids) {
+      if (stopped) {
+        reasons[id] = KEPT_NOT_TRIED;
+        continue;
+      }
       const selected = byId.get(id);
-      if (!selected) continue;
-      const row = await freshCleanupCandidate(selected, () => guard.current);
-      if (!row) continue;
-      if (!(await onArchive(id, true))) break;
+      let unreadable = false;
+      const row = selected
+        ? await freshCleanupCandidate(
+            selected,
+            () => guard.current,
+            () => {
+              unreadable = true;
+            },
+          )
+        : undefined;
+      if (!row) {
+        reasons[id] = unreadable ? KEPT_UNREADABLE : KEPT_CHANGED;
+        continue;
+      }
+      expectArchiveRefusal(id);
+      const done = await onArchive(id, true).catch(() => false);
+      const refusal = takeArchiveRefusal(id);
+      if (!done) {
+        reasons[id] = refusal?.trim() || KEPT_UNKNOWN;
+        stopped = true;
+        continue;
+      }
       archived.push(id);
       archivedRows.current.set(id, row);
     }
     forgetCleanupRows(archived);
-    return { archived, kept: ids.length - archived.length };
+    return { archived, kept: ids.length - archived.length, reasons };
   };
   /** Returns the ids that could not be restored. */
   const onUndo = async (ids: string[]) => {
