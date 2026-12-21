@@ -33,6 +33,7 @@ import {
 import {
   getModelSnapshot,
   subscribeModels,
+  firstEnabledHarness,
   mergeModelSettings,
   loadLastModelSettings,
   saveLastModelSettings,
@@ -331,7 +332,18 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       const path = projectOptions[index];
       if (!path) return;
       setCwd(path);
-      if (!pickedModel.current) setChoice(initialQuickChoice(path));
+      // An own pick stays unless the new project hides its provider.
+      if (
+        !pickedModel.current ||
+        firstEnabledHarness(path, choice.harness) !== choice.harness
+      ) {
+        const next = initialQuickChoice(path);
+        pickedModel.current = false;
+        setChoice(next);
+        if (next.harness !== choice.harness) {
+          void emit(QUICK_COMPOSER_CATALOG_REQUEST_EVENT, next.harness);
+        }
+      }
       setWorkspaceChoice({ cwd: path, mode: "current" });
     }
     closePicker();
