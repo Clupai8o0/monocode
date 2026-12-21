@@ -91,6 +91,7 @@ import {
   deleteGeneratedImages,
   readFileBase64,
   saveGeneratedImage,
+  type GeneratedImageAsset,
 } from "../../../../platform/tauri/fs";
 import { resolveWorkspacePath } from "../../../../shared/lib/paths";
 import { joinStreamText, snapshotRemainder } from "../../core/streamText";
@@ -800,10 +801,14 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     (code) => {
       const current = liveRef.current;
       const ended = () => {
-        if (liveByThread.get(input.sessionId) === current) {
+        const other = liveByThread.get(input.sessionId);
+        if (other === current) {
           liveByThread.delete(input.sessionId);
         }
-        remoteControlEnded(input.sessionId);
+        // An exit that waited may find the chat already running again.
+        if (!other || other === current) {
+          remoteControlEnded(input.sessionId);
+        }
         if (!current?.muteUpdates) {
           (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
         }
@@ -1264,6 +1269,8 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
 
 /** How long the process's lines wait on a sent picture before going ahead. */
 const SENT_IMAGE_HOLD_MS = 4000;
+/** How long one picture may take to copy before it is linked instead. */
+const SENT_IMAGE_COPY_MS = 20_000;
 
 /**
  * Files the agent sent with SendUserFile. Claude Code draws them as cards; here
@@ -1318,10 +1325,7 @@ async function showSentImages(
     try {
       const path = resolveWorkspacePath(file.path, live.cwd);
       if (!path) throw new Error(`Cannot find ${file.path}`);
-      const asset = await saveGeneratedImage({
-        data: await readFileBase64(path),
-        name: file.name,
-      });
+      const asset = await copySentImage(path, file.name);
       if (live.muteUpdates) {
         void deleteGeneratedImages([asset.path]).catch(() => undefined);
         continue;
@@ -1341,6 +1345,37 @@ async function showSentImages(
     }
   }
   emitSentNote(live, sentFilesMarkdown("", failed));
+}
+
+/**
+ * One picture into the image store. A copy that takes too long counts as
+ * failed, so the pictures queued behind it are not lost with it.
+ */
+async function copySentImage(
+  path: string,
+  name: string,
+): Promise<GeneratedImageAsset> {
+  const copy = readFileBase64(path).then((data) =>
+    saveGeneratedImage({ data, name }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Copying ${name} took too long`)),
+      SENT_IMAGE_COPY_MS,
+    );
+  });
+  try {
+    return await Promise.race([copy, late]);
+  } catch (error) {
+    // A copy that does finish after all has nothing pointing at it.
+    void copy
+      .then((asset) => deleteGeneratedImages([asset.path]))
+      .catch(() => undefined);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function emitSentNote(live: Live, text: string): void {

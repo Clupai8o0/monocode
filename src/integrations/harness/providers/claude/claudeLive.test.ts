@@ -2121,6 +2121,34 @@ describe("files the agent sends", () => {
     }
   });
 
+  it("links a picture whose copy never ends, and shows the one queued behind it", async () => {
+    let stuck: ((asset: { path: string; mimeType: string; size: number }) => void) | undefined;
+    saveGeneratedImage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          stuck = resolve;
+        }),
+    );
+    const { events, turn } = await startTurn("s1");
+    vi.useFakeTimers();
+    try {
+      sendFiles({ files: ["/repo/stuck.png", "/repo/next.png"], status: "normal" });
+      emit({ type: "result", subtype: "success", session_id: "sess_1" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      await turn;
+      expect(shown(events)).toEqual([
+        "image:/store/next.png",
+        "- [stuck.png](/repo/stuck.png)",
+      ]);
+      // The copy that turns up after all is not left behind in the store.
+      stuck!({ path: "/store/stuck.png", mimeType: "image/png", size: 2 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deleteGeneratedImages).toHaveBeenCalledWith(["/store/stuck.png"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("makes a late link a message of its own, not part of the reply", async () => {
     let fail: (() => void) | undefined;
     readFileBase64.mockImplementationOnce(

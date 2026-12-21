@@ -1075,8 +1075,8 @@ export function sentFilesFromTool(
   const images: SentFile[] = [];
   const others: SentFile[] = [];
   for (const value of Array.isArray(input.files) ? input.files : []) {
-    const path = typeof value === "string" ? value.trim() : "";
-    if (!path || seen.has(path)) continue;
+    const path = typeof value === "string" ? value : "";
+    if (!path.trim() || seen.has(path)) continue;
     seen.add(path);
     const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
     (SENT_IMAGE_NAME.test(name) ? images : others).push({ path, name });
