@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { saveSidebarDensity } from "../../features/settings/model/appearance";
+import { saveProjectRailSort } from "../../features/settings/model/settings";
 import { Gamepad, GraduationCap } from "../../shared/ui/icons";
 import {
   saveProjectGroupAssignments,
@@ -40,10 +41,53 @@ it("keeps project spaces and the picker in last-used order while browsing", () =
         current === "/a" ? ["/a", "/c", "/b"] : ["/b", "/c", "/a"],
       );
     }
+    act(() => saveProjectRailSort("manual"));
+    expect(container.textContent).toBe("/c,/a,/b");
+    expect(pickerProjects(recents, "/b").map((item) => item.path))
+      .toEqual(["/b", "/c", "/a"]);
+    act(() => saveProjectRailSort("lastUsed"));
+    expect(container.textContent).toBe("/c,/b,/a");
     act(() => markProjectsUsed(["/a"], 10));
     expect(container.textContent).toBe("/c,/a,/b");
     expect(pickerProjects(recents, "/other", "/b").map((item) => item.path))
       .toEqual(["/other", "/c", "/a", "/b"]);
+  } finally {
+    act(() => root.unmount());
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the rail and spaces in sync after a manual reorder in either window", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const recents = ["/a", "/b"].map((path, openedAt) => ({ path, openedAt }));
+  function Spaces() {
+    return createElement("output", null, useProjectSpaces(recents, "/a").join(","));
+  }
+  function checkOrder(paths: string[]) {
+    const rows = container.querySelectorAll<HTMLElement>("[data-project-path]");
+    expect([...rows].map((row) => row.dataset.projectPath)).toEqual(paths);
+    expect(container.querySelector("output")?.textContent).toBe(paths.join(","));
+  }
+  try {
+    saveProjectRailSort("manual");
+    saveProjectRailOrder(["/a", "/b"]);
+    await act(async () => root.render([
+      createElement(ProjectRail, {
+        key: "rail", cwd: "/a", recents,
+        onOpenProject: vi.fn(), onSelectProject: vi.fn(),
+      }),
+      createElement(Spaces, { key: "spaces" }),
+    ]));
+    checkOrder(["/a", "/b"]);
+    const key = "monocode.projectRailOrder";
+    localStorage.setItem(key, JSON.stringify(["/b", "/a"]));
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key })));
+    checkOrder(["/b", "/a"]);
+    act(() => saveProjectRailOrder(["/a", "/b"]));
+    checkOrder(["/a", "/b"]);
   } finally {
     act(() => root.unmount());
     localStorage.clear();
@@ -93,6 +137,75 @@ it("holds grouped and ungrouped rows under the pointer, then applies the latest 
     act(() => markProjectsUsed(["/d"], 11));
     expect(paths()).toEqual(["/a", "/b", "/d", "/c"]);
     expect(loadProjectRailOrder()).toEqual(["/a", "/b", "/c", "/d"]);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("switches live and saves manual drags within grouped and ungrouped rows", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const recents = ["/a", "/b", "/c", "/d"].map((path, i) => ({ path, openedAt: i + 1 }));
+  const rows = () => [...container.querySelectorAll<HTMLElement>("[data-project-path]")];
+  const paths = () => rows().map((row) => row.dataset.projectPath);
+  function dragDown(index: number) {
+    const items = rows();
+    items.forEach((row, i) => {
+      row.getBoundingClientRect = () => new DOMRect(0, i * 32, 100, 32);
+    });
+    const row = items[index];
+    const clientY = index * 32 + 16;
+    act(() => {
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientY }));
+      window.dispatchEvent(new PointerEvent("pointermove", { clientY: clientY + 32 }));
+    });
+    expect(row.dataset.dragging).toBe("true");
+    act(() => window.dispatchEvent(new PointerEvent("pointerup", { clientY: clientY + 32 })));
+  }
+  try {
+    saveProjectGroups([{ id: "work", name: "Work", collapsed: false }]);
+    saveProjectGroupAssignments({ "/a": "work", "/b": "work" });
+    saveProjectRailOrder(["/a", "/c", "/b", "/d"]);
+    seedProjectUse(recents);
+    await act(async () => root.render(createElement(ProjectRail, {
+      cwd: "/b",
+      recents,
+      onOpenProject: vi.fn(),
+      onSelectProject: vi.fn(),
+    })));
+    expect(paths()).toEqual(["/b", "/a", "/d", "/c"]);
+    act(() => rows()[0].dispatchEvent(new PointerEvent("pointerover", { bubbles: true })));
+    act(() => saveProjectRailSort("manual"));
+    expect(paths()).toEqual(["/a", "/b", "/c", "/d"]);
+
+    dragDown(0);
+    expect(loadProjectRailOrder()).toEqual(["/b", "/c", "/a", "/d"]);
+    dragDown(2);
+    expect(loadProjectRailOrder()).toEqual(["/b", "/d", "/a", "/c"]);
+    act(() => markProjectsUsed(["/a", "/c"], 10));
+    expect(paths()).toEqual(["/b", "/a", "/d", "/c"]);
+
+    // A different window switches back while the pointer is still inside.
+    const key = "monocode.projectRailSort";
+    localStorage.setItem(key, "lastUsed");
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key })));
+    expect(paths()).toEqual(["/a", "/b", "/c", "/d"]);
+    expect(loadProjectRailOrder()).toEqual(["/b", "/d", "/a", "/c"]);
+
+    // A stale window must not drag an archived project back into storage.
+    act(() => saveProjectRailSort("manual"));
+    const orderKey = "monocode.projectRailOrder";
+    localStorage.setItem(orderKey, JSON.stringify(["/b", "/d", "/a"]));
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: orderKey })));
+    dragDown(0);
+    expect(loadProjectRailOrder()).toEqual(["/a", "/d", "/b"]);
+    dragDown(2);
+    expect(loadProjectRailOrder()).toEqual(["/a", "/d", "/b"]);
   } finally {
     act(() => root.unmount());
     container.remove();

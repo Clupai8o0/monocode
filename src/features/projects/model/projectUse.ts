@@ -1,5 +1,9 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { pathKey } from "../../../shared/lib/paths";
+import {
+  loadProjectRailSort,
+  subscribeProjectRailSort,
+} from "../../settings/model/settings";
 import type { RecentProject } from "./recents";
 
 const KEY = "monocode.projectLastUsed";
@@ -121,6 +125,17 @@ export function useProjectUse(): ProjectUse {
     loadProjectUse,
     loadProjectUse,
   );
+}
+
+/** A null snapshot leaves the saved rail order intact. */
+export function useRailProjectUse(): ProjectUse | null {
+  const sort = useSyncExternalStore(
+    subscribeProjectRailSort,
+    loadProjectRailSort,
+    loadProjectRailSort,
+  );
+  const liveUse = useProjectUse();
+  return sort === "manual" ? null : liveUse;
 }
 
 export function useProjectUseTracking(

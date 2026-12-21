@@ -786,6 +786,44 @@ describe("settings pages", () => {
     expect(hidden?.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("switches project order and restores last used with the defaults", async () => {
+    const onProjectRailSortChange = vi.fn();
+    await render("appearance", { onProjectRailSortChange });
+    const lastUsed = container.querySelector<HTMLButtonElement>(
+      "#project-rail-sort-lastused",
+    )!;
+    const manual = container.querySelector<HTMLButtonElement>(
+      "#project-rail-sort-manual",
+    )!;
+    expect(lastUsed.getAttribute("aria-checked")).toBe("true");
+    await act(async () => manual.click());
+    expect(manual.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("monocode.projectRailSort")).toBe("manual");
+    expect(onProjectRailSortChange).toHaveBeenCalledWith("manual");
+
+    const restore = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Restore defaults",
+    )!;
+    await act(async () => restore.click());
+    expect(lastUsed.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem("monocode.projectRailSort")).toBe("lastUsed");
+    expect(onProjectRailSortChange).toHaveBeenLastCalledWith("lastUsed");
+  });
+
+  it("keeps the app and rail on the saved order when storage is full", async () => {
+    const onProjectRailSortChange = vi.fn();
+    await render("appearance", { onProjectRailSortChange });
+    vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {
+      throw new DOMException("Full", "QuotaExceededError");
+    });
+    const manual = container.querySelector<HTMLButtonElement>(
+      "#project-rail-sort-manual",
+    )!;
+    await act(async () => manual.click());
+    expect(manual.getAttribute("aria-checked")).toBe("false");
+    expect(onProjectRailSortChange).not.toHaveBeenCalledWith("manual");
+  });
+
   it("finds Solid by its panel and opacity keywords", () => {
     for (const query of ["solid", "opaque", "flat", "panels"]) {
       expect(searchSettings(query)).toContainEqual(

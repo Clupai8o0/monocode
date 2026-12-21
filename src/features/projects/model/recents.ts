@@ -1,6 +1,7 @@
 import { pathKey, prettyCwd, slash } from "../../../shared/lib/paths";
 import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
+import { loadProjectRailSort } from "../../settings/model/settings";
 import {
   dropProjectUse,
   loadProjectUse,
@@ -324,6 +325,28 @@ export function loadProjectRailOrder(): string[] {
   return readPathList(RAIL_ORDER_KEY);
 }
 
+/** Stable until a drag changes the saved order, even if recents stay put. */
+export function projectRailOrderSnapshot(): string | null {
+  try {
+    return localStorage.getItem(RAIL_ORDER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeProjectRailOrder(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const unsubscribe = subscribeProjectPathsChanged(onChange);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === RAIL_ORDER_KEY || event.key === null) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    unsubscribe();
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
 export function saveProjectRailOrder(order: string[]) {
   savePathList(RAIL_ORDER_KEY, order.map(normalize));
   notifyProjectPathsChanged();
@@ -437,7 +460,9 @@ export function projectRailSections(
   currentCwd: string,
   order: string[],
   pinnedPaths: string[],
-  use: ProjectUse = loadProjectUse(),
+  use: ProjectUse | null = loadProjectRailSort() === "manual"
+    ? null
+    : loadProjectUse(),
 ): ProjectRailSections {
   const projects = collectRailProjects(recents, currentCwd, pinnedPaths);
   const syncedOrder = syncProjectRailOrder(order, projects);
@@ -451,10 +476,12 @@ export function projectRailSections(
     if (pinnedSet.has(key)) pinned.push(item);
     else unpinned.push(item);
   }
-  // Stable sort keeps the saved rail order for equal timestamps.
-  const lastUsed = (item: RecentProject) =>
-    use[pathKey(item.path)] ?? item.openedAt;
-  unpinned.sort((a, b) => lastUsed(b) - lastUsed(a));
+  if (use !== null) {
+    // Stable sort keeps the saved rail order for equal timestamps.
+    const lastUsed = (item: RecentProject) =>
+      use[pathKey(item.path)] ?? item.openedAt;
+    unpinned.sort((a, b) => lastUsed(b) - lastUsed(a));
+  }
   return { pinned, projects: unpinned };
 }
 
@@ -462,7 +489,7 @@ export function projectRailSections(
 export function projectRailItems(
   recents: RecentProject[],
   currentCwd: string,
-  use: ProjectUse = loadProjectUse(),
+  use?: ProjectUse | null,
 ): RecentProject[] {
   const { pinned, projects: unpinned } = projectRailSections(
     recents,

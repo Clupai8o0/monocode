@@ -3,6 +3,7 @@ import {
   COMPOSER_RUNNER_DEFAULT,
   AUTOSAVE_DEFAULT,
   COLLAPSED_PROJECT_RAIL_MODE_DEFAULT,
+  PROJECT_RAIL_SORT_DEFAULT,
   searchSettings,
   CLASSIC_LAYOUT_HIDDEN_SETTINGS,
   INSET_LAYOUT_HIDDEN_SETTINGS,
@@ -20,6 +21,7 @@ import {
   loadComposerRunner,
   loadAutosave,
   loadCollapsedProjectRailMode,
+  loadProjectRailSort,
   loadModelControls,
   loadDiffViewer,
   loadKeybindingOverrides,
@@ -37,6 +39,7 @@ import {
   saveComposerRunner,
   saveAutosave,
   saveCollapsedProjectRailMode,
+  saveProjectRailSort,
   saveModelControls,
   saveDiffViewer,
   saveFormatOnSave,
@@ -68,6 +71,7 @@ const FILE_TAB_MODE_KEY = "monocode.fileTabMode";
 const FOLLOW_UP_BEHAVIOR_KEY = "monocode.followUpBehavior";
 const TAB_ANIMATIONS_KEY = "monocode.tabAnimationsEnabled";
 const COLLAPSED_PROJECT_RAIL_MODE_KEY = "monocode.collapsedProjectRailMode";
+const PROJECT_RAIL_SORT_KEY = "monocode.projectRailSort";
 
 describe("follow-up behavior setting", () => {
   beforeEach(mockLocalStorage);
@@ -609,6 +613,28 @@ describe("collapsed project rail setting", () => {
 
     localStorage.setItem(COLLAPSED_PROJECT_RAIL_MODE_KEY, "floating");
     expect(loadCollapsedProjectRailMode()).toBe("compact");
+  });
+});
+
+describe("project order setting", () => {
+  beforeEach(mockLocalStorage);
+  afterEach(() => {
+    localStorage.removeItem(PROJECT_RAIL_SORT_KEY);
+  });
+
+  it("uses last used for missing or invalid values", () => {
+    expect(PROJECT_RAIL_SORT_DEFAULT).toBe("lastUsed");
+    expect(loadProjectRailSort()).toBe("lastUsed");
+    localStorage.setItem(PROJECT_RAIL_SORT_KEY, "alphabetical");
+    expect(loadProjectRailSort()).toBe("lastUsed");
+  });
+
+  it("persists both choices", () => {
+    for (const sort of ["manual", "lastUsed"] as const) {
+      saveProjectRailSort(sort);
+      expect(localStorage.getItem(PROJECT_RAIL_SORT_KEY)).toBe(sort);
+      expect(loadProjectRailSort()).toBe(sort);
+    }
   });
 });
 

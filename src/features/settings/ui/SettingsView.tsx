@@ -376,6 +376,8 @@ import {
   loadIdleAgentLimit,
   loadCloseToTray,
   loadCollapsedProjectRailMode,
+  loadProjectRailSort,
+  subscribeProjectRailSort,
   loadComposerRunner,
   loadDiffViewer,
   loadFileTabMode,
@@ -399,6 +401,7 @@ import {
   type IdleAgentLimit,
   saveCloseToTray,
   saveCollapsedProjectRailMode,
+  saveProjectRailSort,
   saveComposerRunner,
   saveDiffViewer,
   saveFileTabMode,
@@ -424,6 +427,8 @@ import {
   settingsSectionLabel,
   COLLAPSED_PROJECT_RAIL_MODE_DEFAULT,
   type CollapsedProjectRailMode,
+  PROJECT_RAIL_SORT_DEFAULT,
+  type ProjectRailSort,
   type DiffViewer,
   type FileTabMode,
   type FollowUpBehavior,
@@ -516,6 +521,8 @@ type Props = {
   onOpenWhatsNew: (version: string) => void;
   collapsedProjectRailMode?: CollapsedProjectRailMode;
   onCollapsedProjectRailModeChange?: (mode: CollapsedProjectRailMode) => void;
+  projectRailSort?: ProjectRailSort;
+  onProjectRailSortChange?: (sort: ProjectRailSort) => void;
 };
 
 export function SettingsView({
@@ -543,6 +550,8 @@ export function SettingsView({
   onOpenWhatsNew,
   collapsedProjectRailMode,
   onCollapsedProjectRailModeChange,
+  projectRailSort,
+  onProjectRailSortChange,
 }: Props) {
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const [revealed, setRevealed] = useState<string | null>(anchor);
@@ -552,6 +561,8 @@ export function SettingsView({
   const appearance = useAppearanceSettings(
     collapsedProjectRailMode,
     onCollapsedProjectRailModeChange,
+    projectRailSort,
+    onProjectRailSortChange,
   );
 
   useEffect(() => setRevealed(anchor), [anchor, notificationSettingsRequest]);
@@ -2064,6 +2075,8 @@ function useAppearanceSettings(
   onControlledCollapsedProjectRailModeChange?: (
     mode: CollapsedProjectRailMode,
   ) => void,
+  controlledProjectRailSort?: ProjectRailSort,
+  onControlledProjectRailSortChange?: (sort: ProjectRailSort) => void,
 ) {
   const [themePreference, setThemePreference] =
     useState<ThemePreference>(loadThemePreference);
@@ -2111,6 +2124,12 @@ function useAppearanceSettings(
     useState<CollapsedProjectRailMode>(loadCollapsedProjectRailMode);
   const collapsedProjectRailMode =
     controlledCollapsedProjectRailMode ?? storedCollapsedProjectRailMode;
+  const storedProjectRailSort = useSyncExternalStore(
+    subscribeProjectRailSort,
+    loadProjectRailSort,
+    () => PROJECT_RAIL_SORT_DEFAULT,
+  );
+  const projectRailSort = controlledProjectRailSort ?? storedProjectRailSort;
 
   useEffect(() => subscribeUiScale(() => setUiScale(loadUiScale())), []);
   useSyncedPreferences(() => {
@@ -2298,6 +2317,14 @@ function useAppearanceSettings(
     [onControlledCollapsedProjectRailModeChange],
   );
 
+  const onProjectRailSort = useCallback(
+    (next: ProjectRailSort) => {
+      const saved = saveProjectRailSort(next);
+      onControlledProjectRailSortChange?.(saved);
+    },
+    [onControlledProjectRailSortChange],
+  );
+
   const restoreDefaults = useCallback(() => {
     onThemePreference(THEME_PREFERENCE_DEFAULT);
     onAccentColor(ACCENT_COLOR_DEFAULT);
@@ -2328,6 +2355,7 @@ function useAppearanceSettings(
     if (chatBackgroundPath) void onClearChatBackground();
     onUiScale(Math.round(UI_SCALE_DEFAULT * 100));
     onCollapsedProjectRailMode(COLLAPSED_PROJECT_RAIL_MODE_DEFAULT);
+    onProjectRailSort(PROJECT_RAIL_SORT_DEFAULT);
   }, [
     chatBackgroundPath,
     onBlur,
@@ -2350,6 +2378,7 @@ function useAppearanceSettings(
     onDarkLightness,
     onUiScale,
     onCollapsedProjectRailMode,
+    onProjectRailSort,
   ]);
 
   return {
@@ -2377,6 +2406,7 @@ function useAppearanceSettings(
     chatBackgroundError,
     uiScale,
     collapsedProjectRailMode,
+    projectRailSort,
     onThemePreference,
     onAccentColor,
     onWorkspaceTheme,
@@ -2399,6 +2429,7 @@ function useAppearanceSettings(
     onNewThreadBackgroundEffect,
     onUiScale,
     onCollapsedProjectRailMode,
+    onProjectRailSort,
     restoreDefaults,
   };
 }
@@ -2708,6 +2739,22 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
               { value: "hidden", label: "Hidden" },
             ]}
             onChange={appearance.onCollapsedProjectRailMode}
+          />
+        </Row>
+        <Row
+          id="project-rail-sort"
+          label="Project order"
+          description="Last used moves a project up when a chat runs there. Manual keeps the order you drag."
+        >
+          <Segmented
+            label="Project order"
+            optionIdPrefix="project-rail-sort"
+            value={appearance.projectRailSort}
+            options={[
+              { value: "lastUsed", label: "Last used" },
+              { value: "manual", label: "Manual" },
+            ]}
+            onChange={appearance.onProjectRailSort}
           />
         </Row>
         <Row

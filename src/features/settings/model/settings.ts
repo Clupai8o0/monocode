@@ -487,6 +487,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     keywords: "sidebar compact icons hidden navigation layout",
   },
   {
+    id: "project-rail-sort",
+    section: "appearance",
+    label: "Project order",
+    keywords: "sidebar rail sort last used manual drag reorder",
+  },
+  {
     id: "show-excluded-files",
     section: "appearance",
     label: "Show excluded files",
@@ -794,6 +800,7 @@ const FILE_TAB_MODE_KEY = "monocode.fileTabMode";
 const TAB_ANIMATIONS_ENABLED_KEY = "monocode.tabAnimationsEnabled";
 
 const COLLAPSED_PROJECT_RAIL_MODE_KEY = "monocode.collapsedProjectRailMode";
+const PROJECT_RAIL_SORT_KEY = "monocode.projectRailSort";
 
 export type FollowUpBehavior = "steer" | "queue";
 
@@ -900,6 +907,53 @@ export function subscribeCollapsedProjectRailMode(onStoreChange: () => void) {
       COLLAPSED_PROJECT_RAIL_MODE_CHANGE_EVENT,
       onStoreChange,
     );
+}
+
+export type ProjectRailSort = "lastUsed" | "manual";
+
+export const PROJECT_RAIL_SORT_DEFAULT: ProjectRailSort = "lastUsed";
+const PROJECT_RAIL_SORT_CHANGE_EVENT = "monocode:project-rail-sort-change";
+
+export function loadProjectRailSort(): ProjectRailSort {
+  try {
+    const raw = localStorage.getItem(PROJECT_RAIL_SORT_KEY);
+    return raw === "lastUsed" || raw === "manual"
+      ? raw
+      : PROJECT_RAIL_SORT_DEFAULT;
+  } catch {
+    return PROJECT_RAIL_SORT_DEFAULT;
+  }
+}
+
+export function saveProjectRailSort(value: ProjectRailSort): ProjectRailSort {
+  try {
+    writePreference(PROJECT_RAIL_SORT_KEY, value);
+  } catch {
+    return loadProjectRailSort();
+  }
+  if (typeof window !== "undefined") {
+    dispatchStoreEvent(
+      new CustomEvent<ProjectRailSort>(PROJECT_RAIL_SORT_CHANGE_EVENT, {
+        detail: value,
+      }),
+    );
+  }
+  return value;
+}
+
+export function subscribeProjectRailSort(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === PROJECT_RAIL_SORT_KEY || event.key === null) {
+      onStoreChange();
+    }
+  };
+  window.addEventListener(PROJECT_RAIL_SORT_CHANGE_EVENT, onStoreChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(PROJECT_RAIL_SORT_CHANGE_EVENT, onStoreChange);
+    window.removeEventListener("storage", onStorage);
+  };
 }
 
 export type ModelControls = "menu" | "beside";

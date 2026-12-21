@@ -1,11 +1,19 @@
-import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { basename } from "../../platform/tauri/fs";
 import { MOD } from "../../platform/tauri/platform";
 import { useProjectAppearance } from "../../features/projects/hooks/useProjectAppearance";
-import { useProjectUse } from "../../features/projects/model/projectUse";
+import { useRailProjectUse } from "../../features/projects/model/projectUse";
 import {
   projectRailItems,
+  projectRailOrderSnapshot,
   sameProjectPath,
+  subscribeProjectRailOrder,
   type RecentProject,
 } from "../../features/projects/model/recents";
 import { resolveTabGroupLabel } from "../../features/workspace/model/tabGroups";
@@ -22,12 +30,23 @@ const SLIDE_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
  * The projects in the order `Project: Previous` / `Project: Next` step
  * through, so the dots and the shortcut agree on what is next.
  */
-export function useProjectSpaces(recents: RecentProject[], cwd: string) {
-  const projectUse = useProjectUse();
+export function useProjectSpaces(
+  recents: RecentProject[],
+  cwd: string,
+  enabled = true,
+) {
+  const projectUse = useRailProjectUse();
+  const order = useSyncExternalStore(
+    subscribeProjectRailOrder,
+    projectRailOrderSnapshot,
+    projectRailOrderSnapshot,
+  );
   return useMemo(
     () =>
-      projectRailItems(recents, cwd, projectUse).map((project) => project.path),
-    [recents, cwd, projectUse],
+      enabled
+        ? projectRailItems(recents, cwd, projectUse).map((project) => project.path)
+        : [],
+    [enabled, recents, cwd, projectUse, order],
   );
 }
 

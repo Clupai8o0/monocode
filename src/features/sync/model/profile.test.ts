@@ -66,6 +66,18 @@ it("round-trips only supported sidebar densities", () => {
   expect(validSettings({ "monocode.sidebarDensity": "hidden" })).toBe(false);
 });
 
+it("round-trips only supported project orders", () => {
+  for (const sort of ["manual", "lastUsed"]) {
+    const settings = { "monocode.projectRailSort": sort };
+    expect(validSettings(settings)).toBe(true);
+    applySettings(settings);
+    expect(readSettings()).toEqual(settings);
+  }
+  for (const sort of ["lastused", "compact", null, true, 1]) {
+    expect(validSettings({ "monocode.projectRailSort": sort })).toBe(false);
+  }
+});
+
 const mono = { name: "A", color: "red", mascot: "ghost", projects: ["name:repo"] };
 const original: Sections = {
   monos: { a: mono }, souls: { a: "old" },
