@@ -93,6 +93,14 @@ export function EmptySession({ cwd, composer, hasChatBackground }: Props) {
           ) : null}
           <div aria-hidden className="flex-[1_1_1.125rem] @max-4xl:hidden" />
         </div>
+      ) : project ? (
+        // In a split the composer is docked below this view, so project home
+        // gets the pane on its own.
+        <div className="pointer-events-none relative z-10 mx-auto w-full max-w-4xl self-start px-4 pt-6 pb-10">
+          <div className="pointer-events-auto">
+            <ProjectHomeSections project={cwd} variant="inline" />
+          </div>
+        </div>
       ) : null}
     </div>
   );
