@@ -5885,17 +5885,15 @@ fn save_generated_image_sync(
             MAX_GENERATED_IMAGE_BYTES / 1024 / 1024
         ));
     }
-    if !is_png(&bytes) {
-        return Err("Generated image data is not a PNG image.".into());
-    }
+    let (ext, mime_type) = generated_image_kind(&bytes)
+        .ok_or("Generated image data is not a supported image (PNG, JPEG, GIF or WebP).")?;
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join(GENERATED_IMAGE_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let safe_name = safe_attachment_name(name);
-    let destination = dir.join(format!("{}-{}.png", Uuid::new_v4(), safe_name));
+    let destination = dir.join(generated_image_file_name(Uuid::new_v4(), name, ext));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -5907,7 +5905,7 @@ fn save_generated_image_sync(
     }
     Ok(GeneratedImageAsset {
         path: destination.to_string_lossy().into_owned(),
-        mime_type: "image/png".into(),
+        mime_type: mime_type.into(),
         size: bytes.len() as u64,
     })
 }
@@ -5944,17 +5942,45 @@ pub(crate) fn delete_generated_images_sync(
     Ok(())
 }
 
-fn is_png(bytes: &[u8]) -> bool {
-    bytes.len() >= 8 && bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+fn generated_image_kind(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some(("png", "image/png"))
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some(("jpg", "image/jpeg"))
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(("gif", "image/gif"))
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some(("webp", "image/webp"))
+    } else {
+        None
+    }
+}
+
+fn generated_image_file_name(id: Uuid, name: &str, ext: &str) -> String {
+    let cleaned = cleaned_attachment_leaf(name);
+    let leaf = cleaned.trim_end_matches(['.', '-']);
+    let stem = leaf
+        .rsplit_once('.')
+        .filter(|(_, suffix)| {
+            ["png", "jpg", "jpeg", "gif", "webp"]
+                .iter()
+                .any(|kind| suffix.eq_ignore_ascii_case(kind))
+        })
+        .map_or(leaf, |(stem, _)| stem);
+    let stem = trimmed_attachment_name(stem, "image");
+    format!("{id}-{stem}.{ext}")
 }
 
 fn safe_attachment_name(name: &str) -> String {
+    trimmed_attachment_name(&cleaned_attachment_leaf(name), "attachment")
+}
+
+fn cleaned_attachment_leaf(name: &str) -> String {
     let leaf = Path::new(name)
         .file_name()
         .and_then(|value| value.to_str())
-        .unwrap_or("attachment");
-    let cleaned: String = leaf
-        .chars()
+        .unwrap_or_default();
+    leaf.chars()
         .map(|ch| {
             if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
                 ch
@@ -5962,10 +5988,13 @@ fn safe_attachment_name(name: &str) -> String {
                 '-'
             }
         })
-        .collect();
+        .collect()
+}
+
+fn trimmed_attachment_name(cleaned: &str, fallback: &str) -> String {
     let trimmed = cleaned.trim_matches('.').trim_matches('-');
     if trimmed.is_empty() {
-        "attachment".into()
+        fallback.into()
     } else {
         trimmed.chars().take(80).collect()
     }
@@ -6791,11 +6820,54 @@ mod tests {
     }
 
     #[test]
-    fn generated_image_validation_accepts_png_only() {
-        assert!(is_png(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-        assert!(!is_png(&[0xff, 0xd8, 0xff, 0x00]));
-        assert!(!is_png(b"<html>"));
-        assert!(!is_png(&[]));
+    fn generated_image_kind_checks_signatures() {
+        assert_eq!(
+            generated_image_kind(b"\x89PNG\r\n\x1a\n"),
+            Some(("png", "image/png"))
+        );
+        assert_eq!(
+            generated_image_kind(b"\xff\xd8\xff\xe0"),
+            Some(("jpg", "image/jpeg"))
+        );
+        for gif in [b"GIF87a", b"GIF89a"] {
+            assert_eq!(generated_image_kind(gif), Some(("gif", "image/gif")));
+        }
+        assert_eq!(
+            generated_image_kind(b"RIFF\x10\0\0\0WEBPVP8 "),
+            Some(("webp", "image/webp"))
+        );
+        for bytes in [
+            b"<html>".as_slice(),
+            b"",
+            b"\x89PNG\r\n\x1a",
+            b"RIFF....WEB",
+            b"RIFF....WAVE",
+            b"<svg></svg>",
+        ] {
+            assert_eq!(generated_image_kind(bytes), None, "{bytes:?}");
+        }
+    }
+
+    #[test]
+    fn generated_image_file_name_uses_detected_extension() {
+        let id = Uuid::nil();
+        for (name, ext, expected) in [
+            ("shot.png", "png", "shot.png"),
+            ("shot.png ", "png", "shot.png"),
+            ("photo.jpeg", "jpg", "photo.jpg"),
+            ("../../my photo.JpG", "webp", "my-photo.webp"),
+            ("clip.png.GIF", "jpg", "clip.png.jpg"),
+            ("photo.WeBp", "gif", "photo.gif"),
+            ("draft.txt", "png", "draft.txt.png"),
+            ("", "png", "image.png"),
+            (".png", "jpg", "image.jpg"),
+            ("---.gif", "gif", "image.gif"),
+        ] {
+            assert_eq!(
+                generated_image_file_name(id, name, ext),
+                format!("{id}-{expected}")
+            );
+        }
     }
 
     #[test]
