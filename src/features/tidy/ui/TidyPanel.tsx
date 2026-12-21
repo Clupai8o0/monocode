@@ -232,7 +232,7 @@ export function TidyPanelContent({
       )}
 
       {keptOffList.length > 0 ? (
-        <ul data-tidy-kept-off-list="" className="flex shrink-0 flex-col gap-0.5 text-[11px] text-amber-400">
+        <ul data-tidy-kept-off-list="" className="flex max-h-24 shrink-0 flex-col gap-0.5 overflow-y-auto overscroll-contain text-[11px] text-amber-400">
           {keptOffList.map(([id, why]) => (
             <li key={id} className="truncate" title={why}>
               Kept {keptTitles.get(id) ?? "a chat"}: {why}

@@ -21,7 +21,7 @@ import {
   subscribeCleanupRows,
 } from "../model/cleanupRows";
 import {
-  clearArchiveRefusal,
+  expectArchiveRefusal,
   KEPT_CHANGED,
   KEPT_NOT_TRIED,
   KEPT_UNKNOWN,
@@ -154,9 +154,11 @@ export const TidyControl = memo(function TidyControl({
         reasons[id] = unreadable ? KEPT_UNREADABLE : KEPT_CHANGED;
         continue;
       }
-      clearArchiveRefusal(id);
-      if (!(await onArchive(id, true))) {
-        reasons[id] = takeArchiveRefusal(id) ?? KEPT_UNKNOWN;
+      expectArchiveRefusal(id);
+      const done = await onArchive(id, true).catch(() => false);
+      const refusal = takeArchiveRefusal(id);
+      if (!done) {
+        reasons[id] = refusal ?? KEPT_UNKNOWN;
         stopped = true;
         continue;
       }
