@@ -3,7 +3,7 @@ import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import {
   listExternalEditors, openInExternalEditor, openPathWithDefaultApp, readTextFile, textVersion,
 } from "../../../platform/tauri/fs";
-import { Check, LoaderCircle, X } from "../../../shared/ui/icons";
+import { Check, ExternalLink, LoaderCircle, X } from "../../../shared/ui/icons";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { AgentMarkdown } from "../../sessions/ui/AgentMarkdown";
 import { cancelExercise, exerciseRunnable, openExercise, runExercise } from "../model/exercise";
@@ -11,7 +11,7 @@ import { resolveNotePath } from "../model/packs";
 import { recordStepDone, recordStepUndone } from "../model/progress";
 import { isRecord, jsonStore } from "../model/storage";
 import { requestLearnChat, teachPrompt } from "../model/tutor";
-import { EXERCISE_XP, type LoadedPack, type PackStep, type PackUnit } from "../model/types";
+import { EXERCISE_XP, type LoadedPack, type PackLink, type PackStep, type PackUnit } from "../model/types";
 
 type Props = {
   pack: LoadedPack;
@@ -28,6 +28,39 @@ const trust = jsonStore("monocode.learn.trust", value => isRecord(value) ? value
 function openNote(path: string)
 {
   return /\.(md|markdown|txt)$/i.test(path) ? openPathWithDefaultApp(path) : revealItemInDir(path);
+}
+
+export function LearnLinks({ links, collapse = false }: { links?: PackLink[]; collapse?: boolean })
+{
+  const [expanded, setExpanded] = useState(false);
+  const [error, setError] = useState("");
+  if (!links?.length) {
+    return null;
+  }
+  async function open(url: string)
+  {
+    setError("");
+    try {
+      await openUrl(url);
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+  const grouped = collapse && links.length > 3;
+  return (
+    <div className="learn-links">
+      {grouped && (
+        <SecondaryButton aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>Links</SecondaryButton>
+      )}
+      {(!grouped || expanded) && links.map(({ url, label }, index) => (
+        <SecondaryButton key={index} title={url} onClick={() => open(url)}>
+          <span>{label?.trim() || new URL(url).hostname}</span>
+          <ExternalLink className="size-3 shrink-0" aria-hidden />
+        </SecondaryButton>
+      ))}
+      {error && <p role="alert" className="break-words text-diff-del-fg">{error}</p>}
+    </div>
+  );
 }
 
 export function StepPanel({ pack, unit, selected, done, exercisesPassed, onSelect, onClose }: Props)
@@ -121,6 +154,7 @@ function StepActions({ pack, unit, step, complete, passed }: Pick<Props, "pack" 
           <SecondaryButton title={step.exercise?.title} onClick={() => run(() => openUrl(exercise))}>Exercise</SecondaryButton>
         )}
       </div>
+      <LearnLinks links={step.links} />
       {runnable && <Exercise key={commands} commands={commands} pack={pack} step={step} passed={passed} />}
       {complete ? (
         <button className="min-h-8 rounded-md px-2 text-xs text-content/60 hover:bg-selection hover:text-content"

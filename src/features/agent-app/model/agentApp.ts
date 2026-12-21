@@ -330,6 +330,9 @@ function readyItemFor(
 const FIELDS = new Map<string, readonly string[]>([
   ["models.list", []],
   ["monos.list", []],
+  ["learn.status", []],
+  ["learn.pack.read", ["pack", "cards"]],
+  ["learn.roadmap.save", ["pack", "mode"]],
   [
     "monos.configure",
     ["id", "name", "instructions", "expectedSoulHash", "habit"],
@@ -1520,6 +1523,15 @@ export async function handleAgentApp(
   if (isChatAction(action)) return handleAgentAppChats(source, action, input, host);
   // A process may report its own session's status after its turn ends.
   if (action !== "runs.report") await requireOperatorOn(source, host);
+  if (action.startsWith("learn.")) {
+    if (await clientProject(host, await operatorPolicy(host), source.cwd, source.worktreeCwd))
+      throw new Error("Learn is unavailable in a client project.");
+    // The app listener keeps a receipt per source and request ID for retries.
+    if (action === "learn.roadmap.save" && !/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
+      throw new Error("Invalid request ID");
+    const { handleLearnAction, appLearnDeps } = await import("../../learning/model/learnAgent");
+    return handleLearnAction(action, input, appLearnDeps);
+  }
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {
       throw new Error(`${action} is only for ordinary project sessions`);

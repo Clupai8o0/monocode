@@ -1,10 +1,10 @@
 /**
  * Outside agents (Codex CLI, Claude Code) reaching MonoCode through
  * `monocode mcp`. Rust checks the switch, the token and the level before the
- * app sees a call (`mcp_access.rs`); this side checks the level again, pins
- * the call to one of the client's projects, applies slot 8's client walls and
- * the stop ceiling. No session stands behind an outside agent, so each call
- * runs as a made-up session in the project it named, with id `mcp-<client>`.
+ * app sees a call (`mcp_access.rs`); this side checks permissions again.
+ * Learning has no project. Each session call is pinned to an allowed project,
+ * with slot 8's client walls and the stop ceiling. It runs as a made-up
+ * session with id `mcp-<client>`.
  */
 import {
   RUNTIME_MODES,
@@ -25,6 +25,7 @@ export type McpCaller = {
   id: string;
   name: string;
   level: McpLevel;
+  learn: "off" | "read" | "edit";
   projects: string[];
 };
 
@@ -32,6 +33,35 @@ export const MCP_SOURCE_PREFIX = "mcp-";
 
 const READ_ACTIONS = ["sessions.list", "sessions.read"];
 const ACT_ACTIONS = ["sessions.start", "sessions.send", "sessions.stop"];
+
+const LEARN_FIELDS = {
+  "learn.status": [],
+  "learn.pack.read": ["pack", "cards"],
+  "learn.roadmap.save": ["pack", "mode"],
+};
+
+export function isLearnAction(
+  action: string,
+): action is keyof typeof LEARN_FIELDS {
+  return Object.prototype.hasOwnProperty.call(LEARN_FIELDS, action);
+}
+
+/** requestId travels separately. The Learn action validates the pack itself. */
+export function resolveMcpLearnCall(
+  caller: McpCaller,
+  action: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const canRead = caller.learn === "read" &&
+    (action === "learn.status" || action === "learn.pack.read");
+  if (!isLearnAction(action) || (caller.learn !== "edit" && !canRead))
+    throw new Error(`${action} is not allowed for ${caller.name}`);
+  const allowed: readonly string[] = LEARN_FIELDS[action];
+  for (const key of Object.keys(input)) {
+    if (!allowed.includes(key)) throw new Error(`Unknown argument ${key}`);
+  }
+  return { ...input };
+}
 
 /** The fields each outside-agent tool declares; anything else is refused. */
 const MCP_FIELDS: Record<string, readonly string[]> = {
@@ -102,15 +132,34 @@ export async function mcpWallDenial(
     const project = operatorProject(expanded, path);
     if (!project.operator) return `Operator is off in ${project.name}.`;
   }
+  const client = await firstClientProject(policy, caller, canonical);
+  if (client && caller.projects.length > 1)
+    return `${projectName(client)} is a client project, so an outside agent that reaches it can reach nothing else. Give it its own MCP client.`;
+  return null;
+}
+
+async function firstClientProject(
+  policy: OperatorPolicy,
+  caller: Pick<McpCaller, "projects">,
+  canonical: (path: string) => Promise<string>,
+) {
   const clients = await Promise.all(
     caller.projects.map((path) =>
       operatorProjectClient(policy, path, canonical),
     ),
   );
-  const client = caller.projects.find((_, index) => clients[index]);
-  if (client && caller.projects.length > 1)
-    return `${projectName(client)} is a client project, so an outside agent that reaches it can reach nothing else. Give it its own MCP client.`;
-  return null;
+  return caller.projects.find((_, index) => clients[index]);
+}
+
+export async function mcpLearnWallDenial(
+  policy: OperatorPolicy,
+  caller: Pick<McpCaller, "projects">,
+  canonical: (path: string) => Promise<string>,
+): Promise<string | null> {
+  const client = await firstClientProject(policy, caller, canonical);
+  return client
+    ? `${projectName(client)} is a client project, so this agent cannot use Learning.`
+    : null;
 }
 
 /** The made-up session an outside agent's call runs as. */

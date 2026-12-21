@@ -133,13 +133,11 @@ function rowPatch(
   key: string, row: SyncRow | undefined, step: StepEvent | undefined, run: ExerciseEvent | undefined, misses: number,
 ): NotionPatch | undefined
 {
-  if (!row && step?.type !== "step-done") {
-    return;
-  }
   const patch: NotionPatch = { key, pageId: row?.pageId };
   const marker = parseMarker(row?.synced);
   const marked = marker && marker.status === row?.status;
-  let next = marker;
+  // New steps get the same initial marker as setup, even before any local activity.
+  let next: Marker | undefined = row ? marker : { status: "To do", at: 0 };
   if (step && (!row || step.at > (marked ? marker.at : row.editedAt))) {
     patch.status = step.type === "step-done" ? "Done" : "To do";
     patch.doneOn = patch.status === "Done" ? step.at : null;
@@ -203,7 +201,7 @@ function patchPlanner(packs: readonly LoadedPack[], events: readonly LearnEvent[
   };
 }
 
-/** Plan writes after importing edits. Only a completed step in a loaded pack can create a row. */
+/** Plan writes after importing edits, including missing rows for all loaded steps. */
 export function notionPatches(
   rows: readonly SyncRow[],
   packs: readonly LoadedPack[],

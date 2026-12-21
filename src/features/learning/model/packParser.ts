@@ -1,6 +1,6 @@
 import { isRecord } from "./storage";
 import {
-  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackStep, type PackUnit,
+  CARD_KIND_LABELS, type CardKind, type Pack, type PackCard, type PackExercise, type PackLink, type PackStep, type PackUnit,
 } from "./types";
 
 function record(value: unknown, name: string)
@@ -44,6 +44,28 @@ function webUrl(value: unknown, name: string): string
     throw new Error(`Invalid ${name}. Use an HTTP or HTTPS link.`);
   }
   return url;
+}
+
+function readLinks(value: unknown): PackLink[]
+{
+  const links = list(value, "links");
+  if (links.length > 12) {
+    throw new Error("Use at most 12 links per pack or step.");
+  }
+  return links.map(raw => {
+    const item = record(raw, "link");
+    const url = webUrl(item.url, "link URL");
+    if (url.length > 2000) {
+      throw new Error("Keep each link URL to 2,000 characters or fewer.");
+    }
+    if (item.label === undefined) {
+      return { url };
+    }
+    if (typeof item.label !== "string" || item.label.length > 80) {
+      throw new Error("Use a link label of at most 80 characters.");
+    }
+    return { url, label: item.label };
+  });
 }
 
 export function relativeNote(value: unknown): string
@@ -131,6 +153,7 @@ function readExercise(raw: unknown): PackExercise
 }
 
 const runnerId = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+export const packSlug = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export function checkedPack(raw: unknown): Pack
 {
@@ -140,7 +163,7 @@ export function checkedPack(raw: unknown): Pack
   }
   const slug = text(value.slug, "pack slug");
   // Stricter than the runner's id rule, so every slug is also a valid runner id.
-  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug)) {
+  if (!packSlug.test(slug)) {
     throw new Error("Invalid pack slug.");
   }
   const unitIds = new Set<string>();
@@ -193,6 +216,9 @@ export function checkedPack(raw: unknown): Pack
     if (item.note !== undefined) {
       step.note = relativeNote(item.note);
     }
+    if (item.links !== undefined) {
+      step.links = readLinks(item.links);
+    }
     if (item.video !== undefined) {
       const video = record(item.video, "video");
       step.video = { url: webUrl(video.url, "video URL") };
@@ -227,6 +253,9 @@ export function checkedPack(raw: unknown): Pack
   };
   if (value.tutor !== undefined) {
     pack.tutor = text(value.tutor, "tutor prompt");
+  }
+  if (value.links !== undefined) {
+    pack.links = readLinks(value.links);
   }
   return pack;
 }
