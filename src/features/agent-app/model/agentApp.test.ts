@@ -1658,6 +1658,27 @@ describe("agent app commands", () => {
     });
   });
 
+  it("scores models.list on the asking session's login when Auto account is off", async () => {
+    const { source, host } = fixture();
+    saveProviderAccount({ id: "account-work-1", provider: "claude", label: "work" });
+    setAutoAccount("claude", false);
+    const hour = 3_600_000;
+    const long = (hours: number) => ({ usedPercent: 57, resetsAt: Date.now() + hours * hour, windowMinutes: 10_080 });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
+      "claude:default": long(100), "claude:account-work-1": long(14),
+    }));
+    const state = async (providerAccountId?: string) => {
+      const asking = { ...source, harness: "claude" as const, providerAccountId };
+      const listed = await handleAgentApp(asking, "usage", "models.list", {}, host) as {
+        harnesses: { id: string; routing: { state: string } }[];
+      };
+      return listed.harnesses.find((h) => h.id === "claude")?.routing.state;
+    };
+    // The project's login resets in four days; the asking session's own login resets tonight.
+    expect(await state()).toBe("normal");
+    expect(await state("account-work-1")).toBe("burn");
+  });
+
   it("lists configured accounts in models.list and targets them in sessions.start", async () => {
     const { source, host } = fixture();
     saveProviderAccount({

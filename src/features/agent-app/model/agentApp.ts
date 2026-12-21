@@ -1646,7 +1646,10 @@ export async function handleAgentApp(
   switch (action) {
     case "models.list": {
       const routing = host.modelUsage?.(source.cwd).routing ??
-        windowRouting(source.cwd, Date.now(), (await operatorPolicy(host)).routing ?? DEFAULT_ROUTING);
+        // Scored on the asking session's login, like the pick `sessions.start` makes next.
+        windowRouting(
+          source.cwd, Date.now(), (await operatorPolicy(host)).routing ?? DEFAULT_ROUTING, undefined, { source },
+        );
       const catalog = host.modelCatalog?.() ?? windowCatalog(source.cwd, routing);
       const limits = habitDelegation(source, !!host.isHabitRun?.(source.id));
       const modes = limits
