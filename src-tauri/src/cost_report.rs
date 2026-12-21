@@ -407,7 +407,10 @@ fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
         let (Some(ended), Some(models)) = (turn.ended_at, turn.model_usage) else {
             continue;
         };
-        let utc = parse_timestamp(&ended)?;
+        // The stamp is kept once per model, so an absurdly long one is not a stamp.
+        let Some(utc) = parse_timestamp(&ended).filter(|_| ended.len() <= 64) else {
+            continue;
+        };
         for (model, tokens) in models {
             let read = tokens.cached_read_tokens;
             let write = tokens.cache_creation_tokens;
@@ -439,13 +442,14 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
 fn open_db(path: &Path) -> Option<Connection> {
     // A writer can start or close while a changed database waits in the queue.
     let has_wal = match fs::symlink_metadata(sidecar(path, "-wal")) {
-        Ok(meta) if meta.is_file() => true,
+        Ok(meta) if meta.is_file() => meta.len() > 0,
         Err(err) if err.kind() == io::ErrorKind::NotFound => false,
         _ => return None,
     };
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
     let db = if has_wal {
-        if sidecar(path, "-shm").is_symlink() {
+        // Without its -shm, even a read-only open would write one here.
+        if !fs::symlink_metadata(sidecar(path, "-shm")).is_ok_and(|m| m.is_file()) {
             return None;
         }
         Connection::open_with_flags(path, flags).ok()?
@@ -774,12 +778,12 @@ fn subdirs(path: &Path, errors: &mut u32) -> Vec<PathBuf> {
         .collect()
 }
 
-fn grok_files(sessions: &Path, errors: &mut u32) -> Vec<(PathBuf, Stamp)> {
+fn grok_files(sessions: &Path, cutoff: SystemTime, errors: &mut u32) -> Vec<(PathBuf, Stamp)> {
     let mut files = Vec::new();
     for project in subdirs(sessions, errors) {
         for session in subdirs(&project, errors) {
             let path = session.join("usage.json");
-            if let Some(main) = regular_file(&path, errors) {
+            if let Some(main) = regular_file(&path, errors).filter(|s| s.modified >= cutoff) {
                 files.push((path, Stamp { main, wal: None }));
             }
         }
@@ -920,7 +924,7 @@ fn discover(
             if let Some(dir) = source {
                 let dir = root.join(dir);
                 files = if harness == "grok" {
-                    grok_files(&dir, errors)
+                    grok_files(&dir, cutoff, errors)
                 } else {
                     conversations(&dir, cutoff, errors)
                 };
@@ -1416,10 +1420,12 @@ mod tests {
             "modelUsage":{"grok-4.7-build":{"inputTokens":7}}});
         let empty =
             json!({"endedAt": WHEN, "contextTokensUsed":9999, "_meta":{"totalTokens":9999}});
+        // A turn without a usable time is skipped; the turns around it still count.
+        let broken = json!({"endedAt":"","totalTokens":5,"modelUsage":{"bad":{"inputTokens":5}}});
         put(
             &h,
             GROK,
-            &json!({"turns":[yesterday,turn,empty]}).to_string(),
+            &json!({"turns":[broken,yesterday,turn,empty]}).to_string(),
         );
         put(
             &h,
