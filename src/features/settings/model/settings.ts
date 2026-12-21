@@ -554,6 +554,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
   },
   {
+    id: "new-chat-last-used-model",
+    section: "providers",
+    label: "Start new chats with the last used model",
+    keywords: "default provider remember previous recent model new chat",
+  },
+  {
     id: "provider-accounts",
     section: "providers",
     label: "Provider accounts",

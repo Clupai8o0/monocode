@@ -13,6 +13,8 @@ import {
   loadHiddenPickerProviders,
   loadLastModelChoice,
   loadLastModelSettings,
+  loadLastUsedModel,
+  loadNewChatModelMode,
   loadRecentModelChoices,
   keepModelSettings,
   mergeModelSettings,
@@ -26,6 +28,8 @@ import {
   saveDefaultModel,
   saveLastModelChoice,
   saveLastModelSettings,
+  saveLastUsedModel,
+  saveNewChatModelMode,
   savePickerProviderVisible,
   saveRecentModelChoice,
   setHarnessModels,
@@ -34,6 +38,7 @@ import {
   type AgentModel,
 } from "./models";
 import {
+  setProjectDefaultModel,
   setProjectDefaultProvider,
   setProjectProviderHidden,
 } from "./projectProviders";
@@ -364,6 +369,97 @@ describe("provider defaults", () => {
       { harness: "opencode", model: "opencode:glm-5" },
       { harness: "grok", model: "grok:grok-4.6" },
     ]);
+  });
+});
+
+describe("last used model", () => {
+  // Codex models come from the live catalog, so there is no bundled id.
+  const codexModel = "codex:gpt-5.6-sol";
+
+  beforeEach(mockLocalStorage);
+  afterEach(mockLocalStorage);
+
+  it("keeps the catalog default when nothing is saved", () => {
+    expect(defaultSessionChoice()).toEqual({
+      harness: "cursor",
+      model: defaultModelId("cursor"),
+    });
+  });
+
+  it("defaults to last-used for missing or invalid modes", () => {
+    expect(loadNewChatModelMode()).toBe("last-used");
+    localStorage.setItem("monocode.newChatModel", "unknown");
+    expect(loadNewChatModelMode()).toBe("last-used");
+  });
+
+  it("starts with the last pick without replacing the Settings default", () => {
+    saveLastModelChoice("claude", "claude:opus-5");
+    saveLastUsedModel("codex", codexModel);
+    expect(defaultSessionChoice()).toEqual({
+      harness: "codex",
+      model: codexModel,
+    });
+
+    saveNewChatModelMode("default");
+    expect(defaultSessionChoice()).toEqual({
+      harness: "claude",
+      model: "claude:opus-5",
+    });
+
+    saveNewChatModelMode("last-used");
+    expect(defaultSessionChoice()).toEqual({
+      harness: "codex",
+      model: codexModel,
+    });
+  });
+
+  it("honors a project's default provider only in that project", () => {
+    saveLastUsedModel("codex", codexModel);
+    setProjectDefaultProvider("/repo/a", "cursor", "cursor:composer-2.5");
+    expect(defaultSessionChoice("/repo/a")).toEqual({
+      harness: "cursor",
+      model: "cursor:composer-2.5",
+    });
+    expect(defaultSessionChoice("/repo/b")).toEqual({
+      harness: "codex",
+      model: codexModel,
+    });
+  });
+
+  it("uses the project's model for the last picked provider", () => {
+    localStorage.setItem(
+      "monocode.lastUsedModel",
+      JSON.stringify({ harness: "claude", model: "claude:sonnet-5" }),
+    );
+    setProjectDefaultModel("/repo/a", "claude", "claude:opus-5");
+    expect(defaultSessionChoice("/repo/a")).toEqual({
+      harness: "claude",
+      model: "claude:opus-5",
+    });
+  });
+
+  it("uses the first enabled provider's preference when the last pick is hidden", () => {
+    saveDefaultModel("claude", "claude:opus-5");
+    saveLastUsedModel("codex", codexModel);
+    setProjectProviderHidden("/repo/a", "codex", true);
+    expect(defaultSessionChoice("/repo/a")).toEqual({
+      harness: "claude",
+      model: "claude:opus-5",
+    });
+  });
+
+  it.each([
+    "{",
+    JSON.stringify({ harness: "unknown", model: codexModel }),
+    JSON.stringify({ harness: "codex", model: "" }),
+  ])("ignores an invalid stored choice %s", (raw) => {
+    saveLastModelChoice("claude", "claude:opus-5");
+    localStorage.setItem("monocode.lastUsedModel", raw);
+    expect(loadLastUsedModel()).toBeNull();
+    expect(defaultSessionChoice()).toEqual({
+      harness: "claude",
+      model: "claude:opus-5",
+    });
   });
 });
 
