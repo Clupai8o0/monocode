@@ -1,6 +1,13 @@
 import { pathKey, prettyCwd, slash } from "../../../shared/lib/paths";
 import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
+import {
+  dropProjectUse,
+  loadProjectUse,
+  markProjectsUsed,
+  moveProjectUse,
+  type ProjectUse,
+} from "./projectUse";
 
 const KEY = "monocode.recentProjects";
 const RAIL_ORDER_KEY = "monocode.projectRailOrder";
@@ -67,7 +74,11 @@ export function rememberProject(path: string): RecentProject[] {
   const normalized = normalize(path);
   if (normalized === "~") return loadRecents();
   dropArchived(normalized);
-  const prev = loadRecents().filter((p) => !sameProjectPath(p.path, normalized));
+  const known = loadRecents();
+  const prev = known.filter((p) => !sameProjectPath(p.path, normalized));
+  // New or back from the archive: it counts as just added, whatever an old
+  // run left behind.
+  if (prev.length === known.length) dropProjectUse(normalized);
   const pinned = new Set(loadPinnedProjects().map(pathKey));
   const recent = [{ path: normalized, openedAt: Date.now() }, ...prev];
   const next = recent.filter(
@@ -77,6 +88,7 @@ export function rememberProject(path: string): RecentProject[] {
   if (next.length < recent.length) {
     const evicted = new Set(recent.slice(MAX).map((item) => pathKey(item.path)));
     for (const item of next) evicted.delete(pathKey(item.path));
+    for (const key of evicted) dropProjectUse(key);
     saveProjectRailOrder(
       loadProjectRailOrder().filter((path) => !evicted.has(pathKey(path))),
     );
@@ -113,6 +125,7 @@ export function replaceProjectPath(from: string, to: string): RecentProject[] {
     recents.push({ ...item, path });
   }
   save(recents);
+  moveProjectUse(previous, nextPath);
   saveProjectRailOrder(replacePath(loadProjectRailOrder(), previous, nextPath));
   savePinnedProjects(replacePath(loadPinnedProjects(), previous, nextPath));
 
@@ -146,11 +159,12 @@ export function subscribeProjectPathsChanged(onChange: () => void): () => void {
   return () => window.removeEventListener(PROJECT_PATHS_CHANGED, onChange);
 }
 
-/** Drops a project from the rail: its recent entry, saved order slot, and pin. */
+/** Drops a project's recent entry, last use, saved order slot, and pin. */
 function dropFromRail(path: string): RecentProject[] {
   const normalized = normalize(path);
   const next = loadRecents().filter((item) => !sameProjectPath(item.path, normalized));
   save(next);
+  dropProjectUse(normalized);
   saveProjectRailOrder(
     loadProjectRailOrder().filter((entry) => !sameProjectPath(entry, normalized)),
   );
@@ -226,17 +240,31 @@ function saveArchived(next: ArchivedProject[]) {
 /** Keep the rail and archive consistent when another desktop archived or restored a project. */
 export function replaceArchivedProjects(next: ArchivedProject[]) {
   const archived = new Set(next.map(item => pathKey(item.path)));
-  const recents = loadRecents().filter(item => !archived.has(pathKey(item.path)));
+  const recents: RecentProject[] = [];
+  const leaving: string[] = [];
+  for (const item of loadRecents()) {
+    if (archived.has(pathKey(item.path))) {
+      leaving.push(item.path);
+    } else {
+      recents.push(item);
+    }
+  }
   const known = new Set(recents.map(item => pathKey(item.path)));
+  const restored: string[] = [];
   for (const { path, archivedAt } of loadArchivedProjects()) {
     if (!archived.has(pathKey(path)) && !known.has(pathKey(path))) {
       recents.push({ path, openedAt: archivedAt });
+      restored.push(path);
     }
   }
   save(recents);
   if (JSON.stringify(loadRecents()) !== JSON.stringify(recents)) {
     throw new Error("Could not save recent projects");
   }
+  // Like Archive here: a project that comes back later counts as just added.
+  for (const path of leaving) dropProjectUse(path);
+  // Restored elsewhere: just added here too, not as old as its archive date.
+  markProjectsUsed(restored);
   saveArchived(next);
   notifyProjectPathsChanged();
 }
@@ -409,6 +437,7 @@ export function projectRailSections(
   currentCwd: string,
   order: string[],
   pinnedPaths: string[],
+  use: ProjectUse = loadProjectUse(),
 ): ProjectRailSections {
   const projects = collectRailProjects(recents, currentCwd, pinnedPaths);
   const syncedOrder = syncProjectRailOrder(order, projects);
@@ -422,6 +451,10 @@ export function projectRailSections(
     if (pinnedSet.has(key)) pinned.push(item);
     else unpinned.push(item);
   }
+  // Stable sort keeps the saved rail order for equal timestamps.
+  const lastUsed = (item: RecentProject) =>
+    use[pathKey(item.path)] ?? item.openedAt;
+  unpinned.sort((a, b) => lastUsed(b) - lastUsed(a));
   return { pinned, projects: unpinned };
 }
 
@@ -429,14 +462,14 @@ export function projectRailSections(
 export function projectRailItems(
   recents: RecentProject[],
   currentCwd: string,
+  use: ProjectUse = loadProjectUse(),
 ): RecentProject[] {
-  const projects = collectRailProjects(recents, currentCwd);
-  const order = syncProjectRailOrder(loadProjectRailOrder(), projects);
   const { pinned, projects: unpinned } = projectRailSections(
     recents,
     currentCwd,
-    order,
+    loadProjectRailOrder(),
     loadPinnedProjects(),
+    use,
   );
   return [...pinned, ...unpinned];
 }

@@ -660,6 +660,7 @@ import {
   replaceProjectPath,
   sameProjectPath,
 } from "../features/projects/model/recents";
+import { useProjectUseTracking } from "../features/projects/model/projectUse";
 import {
   applyDetachPaneToTab,
   applyPlaceTabOnPane,
@@ -17062,6 +17063,7 @@ function Workspace({
   }, [monosSnap, sessions, monoReplies.counts]);
   const monoRail = useStableValue(monoRailState);
   const busyProjectPaths = useStableValue(activity.projectPaths);
+  useProjectUseTracking(busyProjectPaths, recents);
   const onOpenRailMono = useCallback(
     (monoId: string) => void onOpenMono(monoId),
     [onOpenMono],

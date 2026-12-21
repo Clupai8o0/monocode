@@ -2,6 +2,7 @@ import { useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 import { basename } from "../../platform/tauri/fs";
 import { MOD } from "../../platform/tauri/platform";
 import { useProjectAppearance } from "../../features/projects/hooks/useProjectAppearance";
+import { useProjectUse } from "../../features/projects/model/projectUse";
 import {
   projectRailItems,
   sameProjectPath,
@@ -22,9 +23,11 @@ const SLIDE_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
  * through, so the dots and the shortcut agree on what is next.
  */
 export function useProjectSpaces(recents: RecentProject[], cwd: string) {
+  const projectUse = useProjectUse();
   return useMemo(
-    () => projectRailItems(recents, cwd).map((project) => project.path),
-    [recents, cwd],
+    () =>
+      projectRailItems(recents, cwd, projectUse).map((project) => project.path),
+    [recents, cwd, projectUse],
   );
 }
 

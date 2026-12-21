@@ -178,6 +178,7 @@ import {
   sameProjectPath,
   type RecentProject,
 } from "../../features/projects/model/recents";
+import { useProjectUse } from "../../features/projects/model/projectUse";
 import {
   ColorPickerPopover,
   ColorSwatchRow,
@@ -2234,10 +2235,13 @@ function SidebarComponent({
     : undefined;
   // The inset sidebar's spaces: the projects in the rail's order, the same
   // one Project: Previous / Next steps through.
+  const projectUse = useProjectUse();
   const spaceProjects = useMemo(
     () =>
-      inset ? projectRailItems(recents, cwd).map((item) => item.path) : [],
-    [inset, recents, cwd],
+      inset
+        ? projectRailItems(recents, cwd, projectUse).map((item) => item.path)
+        : [],
+    [inset, recents, cwd, projectUse],
   );
   const swipeDestination = useRef<{ from: string; to: string } | null>(null);
   const onSwipeProject = useCallback(
@@ -2259,9 +2263,7 @@ function SidebarComponent({
     },
     [resize.setPaneRef, projectSwipeRef],
   );
-  // Projects the rail never placed fall back to most-recent-first, which
-  // reshuffles the spaces on every switch. The rail is not mounted in this
-  // layout to save its order, so the spaces pin down whatever they show.
+  // The rail isn't mounted here. Save new slots for pins and last-use ties.
   useEffect(() => {
     if (!inset || !spaceProjects.length) return;
     placeNewRailProjects(spaceProjects);
