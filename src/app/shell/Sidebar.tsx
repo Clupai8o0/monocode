@@ -5369,6 +5369,7 @@ export const SessionCard = memo(function SessionCard({
           ref={previewAnchor}
           title={dense ? undefined : title}
           data-session-card={session.id}
+          data-session-working={busy ? "true" : undefined}
           data-orchestration-card={orchestration ? "true" : undefined}
           data-session-selected={isSelected ? "true" : undefined}
           data-tauri-drag-region="false"
