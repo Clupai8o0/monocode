@@ -203,9 +203,15 @@
       "timeout": 15000
     },
     {
-      "do": "file",
-      "path": "{{project}}/.ring/places.json",
-      "timeout": 5000
+      "do": "node",
+      "name": "file-saved-cafe",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--has-place",
+        "Cafe"
+      ],
+      "timeout": 15000
     },
     {
       "do": "click",

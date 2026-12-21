@@ -4,7 +4,7 @@
 // shared alerts hook (alerts.py ring_here) reads it the same way.
 //
 //   node tests/smoke/ring-places-check.mjs <dir> [--ring true|false] [--reason R]
-//        [--place NAME|null] [--save-at] [--advanced]
+//        [--place NAME|null] [--save-at] [--advanced] [--has-place NAME]
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -53,6 +53,14 @@ if (opts.reason !== undefined && data.reason !== opts.reason) {
 }
 if (opts.place !== undefined && String(data.place) !== opts.place) {
   fail(`place is ${data.place}, wanted ${opts.place} (${text})`);
+}
+
+if (opts["has-place"] !== undefined) {
+  const saved = JSON.parse(readFileSync(join(dir, "places.json"), "utf8"));
+  const names = (saved.places ?? []).map((place) => place.name);
+  if (!names.includes(opts["has-place"])) {
+    fail(`places.json has ${names.join(", ")}, wanted ${opts["has-place"]}`);
+  }
 }
 
 const atFile = join(dir, "smoke-at.txt");
