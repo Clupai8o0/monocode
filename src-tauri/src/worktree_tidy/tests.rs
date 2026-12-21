@@ -16,11 +16,15 @@ impl Repo {
     }
 
     fn named(name: &str) -> Self {
+        Self::init(name, &["init", "-b", "main"])
+    }
+
+    fn init(name: &str, init: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("main");
         let path = dir.path().join(name);
         fs::create_dir(&root).unwrap();
-        git_checked(&root, &["init", "-b", "main"]).unwrap();
+        git_checked(&root, init).unwrap();
         git_checked(&root, &["config", "user.name", "Test"]).unwrap();
         git_checked(&root, &["config", "user.email", "test@example.com"]).unwrap();
         git_checked(&root, &["config", "commit.gpgsign", "false"]).unwrap();
@@ -182,6 +186,52 @@ fn refuses_private_git_refs_but_allows_empty_ref_directories() {
 }
 
 #[test]
+fn reftable_checks_real_private_refs_in_live_and_stale_worktrees() {
+    let help = std::process::Command::new("git")
+        .args(["init", "-h"])
+        .output()
+        .unwrap();
+    if !String::from_utf8_lossy(&help.stdout).contains("ref-format") {
+        return; // Older Git cannot create a reftable repository.
+    }
+    let repo = Repo::init("chat", &["init", "--ref-format=reftable", "-b", "main"]);
+    assert!(repo.check().removable);
+    let reason = "could not check: Git keeps private refs or settings here";
+    git_checked(&repo.path, &["update-ref", "refs/worktree/saved", "HEAD"]).unwrap();
+    repo.refused(reason);
+    let dir = linked_git_dir(&repo.root, &repo.path).unwrap();
+    fs::remove_dir_all(&repo.path).unwrap();
+    assert_eq!(repo.restore(&[]).unwrap_err(), reason);
+    git_checked(
+        &dir,
+        &["--git-dir=.", "update-ref", "-d", "refs/worktree/saved"],
+    )
+    .unwrap();
+    repo.restore(&[]).unwrap();
+}
+
+#[test]
+fn copied_worktree_config_is_safe_only_while_identical_even_on_restore() {
+    let repo = Repo::new();
+    git_checked(&repo.root, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+    let main = repo.root.join(".git/config.worktree");
+    let local = linked_git_dir(&repo.root, &repo.path)
+        .unwrap()
+        .join("config.worktree");
+    fs::write(&main, "[core]\n\tfilemode = false\n").unwrap();
+    fs::copy(&main, &local).unwrap();
+    assert!(repo.check().removable);
+    fs::write(&local, "[core]\n\tfilemode = false\n\n").unwrap();
+    let reason = "could not check: Git keeps private refs or settings here";
+    repo.refused(reason);
+    fs::remove_dir_all(&repo.path).unwrap();
+    assert_eq!(repo.restore(&[]).unwrap_err(), reason);
+    fs::copy(&main, &local).unwrap();
+    repo.restore(&[]).unwrap();
+    repo.remove().unwrap();
+}
+
+#[test]
 fn removal_rechecks_private_git_settings_after_the_process_scan() {
     let repo = Repo::new();
     let file = linked_git_dir(&repo.root, &repo.path)
@@ -295,6 +345,47 @@ fn refuses_unmerged_commits_and_honours_an_explicit_target() {
         .err()
         .unwrap()
         .starts_with("could not check: "));
+}
+
+#[test]
+fn protects_a_commit_only_in_the_head_reflog_even_after_the_process_scan() {
+    let repo = Repo::new();
+    let result = repo.removal().remove(&repo.store, |path| {
+        git_checked(path, &["switch", "--detach"])?;
+        git_checked(path, &["commit", "--allow-empty", "-m", "detached"])?;
+        git_checked(path, &["switch", "topic"])?;
+        Ok(false)
+    });
+    assert_eq!(result.err().as_deref(), Some("commits not on any branch"));
+    repo.refused("commits not on any branch");
+    git_checked(&repo.path, &["tag", "saved", "HEAD@{1}"]).unwrap();
+    repo.remove().unwrap();
+}
+
+#[test]
+fn branch_reflog_preserves_amended_and_rebased_commits_after_merge() {
+    let repo = Repo::new();
+    fs::write(repo.path.join("tracked"), "topic").unwrap();
+    git_checked(&repo.path, &["commit", "-am", "topic"]).unwrap();
+    git_checked(&repo.path, &["commit", "--amend", "-m", "amended"]).unwrap();
+    git_checked(&repo.root, &["commit", "--allow-empty", "-m", "upstream"]).unwrap();
+    git_checked(&repo.path, &["rebase", "main"]).unwrap();
+    fs::write(repo.root.join("src/file"), "main").unwrap();
+    git_checked(&repo.root, &["commit", "-am", "main"]).unwrap();
+    git_checked(&repo.path, &["merge", "--no-edit", "main"]).unwrap();
+    git_checked(&repo.root, &["merge", "--ff-only", "topic"]).unwrap();
+    repo.remove().unwrap();
+}
+
+#[test]
+fn allows_empty_or_missing_reflogs() {
+    let repo = Repo::new();
+    git_checked(&repo.root, &["reflog", "expire", "--expire=all", "--all"]).unwrap();
+    assert!(repo.check().removable);
+    let dir = linked_git_dir(&repo.root, &repo.path).unwrap();
+    fs::remove_file(dir.join("logs/HEAD")).unwrap();
+    fs::remove_file(repo.root.join(".git/logs/refs/heads/topic")).unwrap();
+    repo.remove().unwrap();
 }
 
 #[test]
@@ -561,6 +652,19 @@ fn guard_restores_the_chat_when_the_checkout_branch_is_renamed() {
     assert!(!chat.worktree_removed);
     assert_eq!(chat.provider_session_id.as_deref(), Some("provider"));
     assert!(chat.branch.is_none());
+}
+
+#[test]
+fn guard_restores_the_chat_when_head_detaches_during_removal() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let result = repo.removal().remove(&repo.store, |path| {
+        git_checked(path, &["switch", "--detach"])?;
+        Ok(false)
+    });
+    assert!(repo.path.is_dir());
+    assert_eq!(repo.removed_sessions(), 0);
+    assert!(result.err().unwrap().contains("detached worktree"));
 }
 
 #[test]

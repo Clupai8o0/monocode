@@ -37,17 +37,22 @@ pub enum WorktreeStatus {
     All,
 }
 
-pub(crate) fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+pub(crate) fn git_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     crate::hide_window_console(&mut command);
-    let output = command
+    command
         .arg("-C")
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         // `status` runs git-lfs on LFS files; see `fs::git_cmd`.
-        .env("PATH", crate::harness::cached_gui_search_path())
+        .env("PATH", crate::harness::cached_gui_search_path());
+    command
+}
+
+pub(crate) fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let output = git_command(root, args)
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
@@ -899,11 +904,9 @@ impl Drop for TidyRemovalGuard<'_> {
     fn drop(&mut self) {
         let mut restore = &[][..];
         if let Err(error) = &*self.outcome {
-            // A rename during the live reservation leaves the checkout intact.
-            // Only later recovery needs the old name.
-            match still_registered(self.project_cwd, self.path, |tree| {
-                tree.branch.is_some() || self.saved.is_empty()
-            }) {
+            // A rename or detached HEAD can leave the live checkout intact.
+            // Only later recovery needs the old branch.
+            match still_registered(self.project_cwd, self.path, |_| true) {
                 Ok(true) => restore = self.saved,
                 Ok(false) => {
                     let first = error.lines().next().unwrap_or("Git failed");

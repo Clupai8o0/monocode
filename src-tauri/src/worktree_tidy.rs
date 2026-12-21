@@ -1,5 +1,7 @@
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -9,7 +11,7 @@ use crate::fs::{expand_home, git_checked, path_to_js};
 use crate::session_store::{resolve_prefix, SessionStore};
 use crate::worktree_lifecycle::reserve_removal;
 use crate::worktrees::{
-    contains_working_dir, git, git_output, list, matching_session_ids, removal_target,
+    contains_working_dir, git, git_command, git_output, list, matching_session_ids, removal_target,
     remove_tidy_with_sessions, same_path, SessionScope, Worktree, WorktreeRemoval,
 };
 
@@ -207,17 +209,23 @@ fn linked_git_dir(root: &Path, path: &Path) -> Result<PathBuf, String> {
     Ok(dir.to_path_buf())
 }
 
-fn has_private_refs(refs: &Path) -> std::io::Result<bool> {
-    for entry in fs::read_dir(refs)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir() || has_private_refs(&entry.path())? {
-            return Ok(true);
-        }
+fn has_private_refs(dir: &Path, worktree: Option<&Path>) -> Result<bool, String> {
+    let mut args = Vec::new();
+    if worktree.is_none() {
+        // A stale registration has no checkout. Run inside the record itself.
+        args.push("--git-dir=.");
     }
-    Ok(false)
+    args.extend([
+        "for-each-ref",
+        "--format=%(refname)",
+        "refs/worktree",
+        "refs/bisect",
+        "refs/rewritten",
+    ]);
+    Ok(!git_listing(worktree.unwrap_or(dir), &args)?.is_empty())
 }
 
-fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
+fn check_operation(root: &Path, path: &Path, branch: Option<&str>) -> Result<(), String> {
     let dir = linked_git_dir(root, path)?;
     // REBASE_HEAD can outlive a completed rebase. Git uses the two folders.
     for marker in [
@@ -237,21 +245,88 @@ fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
             return Err("a merge or rebase is in progress".into());
         }
     }
-    check_private_git_state(&dir)
+    check_private_git_state(&dir, Some(path))?;
+    if let Some(branch) = branch {
+        check_head_reflog(path, branch)?;
+    }
+    Ok(())
 }
 
-fn check_private_git_state(dir: &Path) -> Result<(), String> {
-    let refs = dir.join("refs");
-    let private_refs = match metadata_if_present(&refs).map_err(could_not_check)? {
-        Some(meta) => !meta.is_dir() || has_private_refs(&refs).map_err(could_not_check)?,
-        None => false,
+fn has_private_config(dir: &Path) -> Result<bool, String> {
+    let local = dir.join("config.worktree");
+    let Some(meta) = metadata_if_present(&local).map_err(could_not_check)? else {
+        return Ok(false);
     };
-    if private_refs
-        || metadata_if_present(&dir.join("config.worktree"))
+    // Git can copy the main config into <common>/worktrees/<name> on add.
+    let common = dir
+        .ancestors()
+        .nth(2)
+        .ok_or_else(|| could_not_check("invalid Git directory"))?;
+    let main = common.join("config.worktree");
+    if !meta.is_file()
+        || !metadata_if_present(&main)
             .map_err(could_not_check)?
-            .is_some()
+            .is_some_and(|m| m.is_file())
     {
+        return Ok(true);
+    }
+    Ok(fs::read(local).map_err(could_not_check)? != fs::read(main).map_err(could_not_check)?)
+}
+
+fn check_private_git_state(dir: &Path, worktree: Option<&Path>) -> Result<(), String> {
+    if has_private_refs(dir, worktree)? || has_private_config(dir)? {
         return Err(could_not_check("Git keeps private refs or settings here"));
+    }
+    Ok(())
+}
+
+fn check_head_reflog(path: &Path, branch: &str) -> Result<(), String> {
+    let mut revisions = git_listing(path, &["log", "-g", "--format=%H", "HEAD", "--"])?;
+    if revisions.is_empty() {
+        return Ok(());
+    }
+    // Only the HEAD reflog disappears. Exclude shared refs and the branch
+    // reflog, which retains the old tips after an amend or rebase.
+    let branch_ref = format!("refs/heads/{branch}");
+    revisions.extend(git_listing(
+        path,
+        &["log", "-g", "--format=^%H", &branch_ref, "--"],
+    )?);
+    let mut child = git_command(
+        path,
+        &[
+            "rev-list",
+            "--max-count=1",
+            "--single-worktree",
+            "--not",
+            "--all",
+            "--not",
+            "--stdin",
+        ],
+    )
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .map_err(could_not_check)?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| could_not_check("rev-list stdin unavailable"))?;
+    // Drain diagnostics while writing even when the reflogs exceed a pipe buffer.
+    let (output, written) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(&revisions));
+        (child.wait_with_output(), writer.join())
+    });
+    let output = output.map_err(could_not_check)?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Err(could_not_check(String::from_utf8_lossy(&output.stderr)));
+    }
+    written
+        .map_err(|_| could_not_check("rev-list writer panicked"))?
+        .map_err(could_not_check)?;
+    if !output.stdout.is_empty() {
+        return Err("commits not on any branch".into());
     }
     Ok(())
 }
@@ -285,7 +360,7 @@ impl Removal<'_> {
         {
             return Err(could_not_check("missing or invalid worktree folder"));
         }
-        check_operation(self.root, path)?;
+        check_operation(self.root, path, tree.branch.as_deref())?;
         check_files(path)?;
         let branch = tree.branch.as_deref().ok_or("no branch")?;
         let target = self
@@ -377,7 +452,7 @@ impl Removal<'_> {
                 }
                 // An external writer can still race the last few milliseconds before Git removes it.
                 check_files(&path)?;
-                check_operation(main, &path)?;
+                check_operation(main, &path, current.branch.as_deref())?;
                 git_checked(main, &["worktree", "remove", "--", &tree.path])
             },
         )?;
@@ -594,7 +669,7 @@ fn check_stale_record(root: &Path, path: &Path) -> Result<(), String> {
     }
     let dir = record.ok_or_else(|| could_not_check("missing working copy registration"))?;
     // A forced add deletes the private Git directory just like removal does.
-    check_private_git_state(&dir)?;
+    check_private_git_state(&dir, None)?;
     // Run in the record itself. The trailing -- disambiguates its HEAD file.
     git_listing(
         &dir,
