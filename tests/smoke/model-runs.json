@@ -1,0 +1,61 @@
+{
+  "name": "model-runs",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 800 },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=runs.report json='{\"action\":\"start\",\"id\":\"r1\",\"route\":\"codex:gpt-6.3-astra\",\"task\":\"review\"}']] start Astra"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    { "do": "waitFor", "in": "[data-jobs-strip]", "text": "GPT-6.3 Astra", "timeout": 30000 },
+    { "do": "waitFor", "text": "App CLI runs.report exit 0", "timeout": 10000 },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=runs.report json='{\"action\":\"start\",\"id\":\"r2\",\"route\":\"grok:grok-4.7\",\"task\":\"review\"}']] start Grok"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    { "do": "waitFor", "in": "[data-jobs-strip]", "text": "Grok 4.7", "timeout": 30000 },
+    { "do": "expect", "in": "[data-jobs-strip]", "text": "GPT-6.3 Astra" },
+    { "do": "snapshot", "name": "01-both-reviewing" },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=runs.report json='{\"action\":\"end\",\"id\":\"r1\"}']] finish Astra"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    { "do": "expectNot", "in": "[data-jobs-strip]", "text": "GPT-6.3 Astra", "timeout": 30000 },
+    { "do": "expect", "in": "[data-jobs-strip]", "text": "Grok 4.7" },
+    { "do": "snapshot", "name": "02-grok-reviewing" },
+    { "do": "quit" }
+  ]
+}

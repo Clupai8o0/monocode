@@ -1,10 +1,63 @@
 import type { Session } from "../model/session";
+import { liveModelRuns } from "../model/modelRuns";
 
 /** Closed chats stay here so clicking a session card can paint without disk. */
 export const SESSION_LOAD_CACHE_LIMIT = 6;
 export const SESSION_LOAD_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 
 const estimatedBytes = new WeakMap<object, number>();
+
+/**
+ * A window can release an idle chat and evict its transcript before a model
+ * finishes. Keep just enough to receive another report for that session.
+ */
+export class WindowModelRuns {
+  private readonly sessions = new Map<string, Session>();
+
+  get(id: string) {
+    return this.sessions.get(id);
+  }
+
+  forget(id: string) {
+    this.sessions.delete(id);
+  }
+
+  forgetProject(matches: (cwd: string) => boolean) {
+    for (const [id, session] of this.sessions) {
+      if (matches(session.cwd)) this.forget(id);
+    }
+  }
+
+  remember(session: Session, now = Date.now()) {
+    for (const [id, saved] of this.sessions) {
+      if (!saved.modelRuns?.some((run) => run.expiresAt > now)) this.forget(id);
+    }
+    const { id, cwd, harness, model, runtimeMode, title, modelRuns } = session;
+    if (!modelRuns?.some((run) => run.expiresAt > now)) {
+      this.forget(id);
+      return;
+    }
+    this.sessions.set(id, {
+      id,
+      cwd,
+      harness,
+      model,
+      runtimeMode,
+      title,
+      modelRuns,
+      blocks: [],
+      modelSettings: {},
+    });
+  }
+
+  restore(session: Session, now = Date.now()): Session {
+    const saved = this.get(session.id);
+    if (!saved && !session.modelRuns) return session;
+    const runs = liveModelRuns(saved?.modelRuns, now);
+    if (!runs.length) this.forget(session.id);
+    return { ...session, modelRuns: runs.length ? runs : undefined };
+  }
+}
 
 /** Conservative retained-size estimate without allocating a serialized copy. */
 export function estimateSessionCacheBytes(session: Session): number {
@@ -57,6 +110,8 @@ export function rememberLoadedSession(
   maxBytes = SESSION_LOAD_CACHE_MAX_BYTES,
 ) {
   cache.delete(session.id);
+  // A cached transcript must never restore a run that ended while detached.
+  if (session.modelRuns) session = { ...session, modelRuns: undefined };
   const sessionBytes = estimateSessionCacheBytes(session);
   if (limit <= 0 || sessionBytes > maxBytes) return;
 

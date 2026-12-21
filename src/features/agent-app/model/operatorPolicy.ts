@@ -9,8 +9,8 @@
  * - Sessions in the same project always reach each other.
  * - A client project is walled off: its sessions reach only their own
  *   project, and no other project's session reaches into it.
- * - A project with Operator switched off is walled off the same way, and its
- *   own sessions get no app access at all.
+ * - A project with Operator switched off is walled off the same way. A desktop
+ *   session can still report its own model runs without project access.
  * - Personal projects reach each other.
  */
 import {

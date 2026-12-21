@@ -1561,6 +1561,21 @@ describe("applyHarnessEvent jobs", () => {
     session = applyHarnessEvent(session, { type: "jobs.updated", jobs: [job] });
     expect(stopStreaming(session).jobs).toEqual([job]);
   });
+
+  it("keeps model reports separate from provider jobs and turn state", () => {
+    const original = newSession("claude", "/repo");
+    let session = applyHarnessEvent(original, {
+      type: "modelRuns.op",
+      op: { action: "start", id: job.id, route: "codex", task: "review" },
+    });
+    expect(session.modelRuns).toMatchObject([{ id: job.id, task: "review" }]);
+    expect(session).toEqual({ ...original, modelRuns: session.modelRuns });
+    session = applyHarnessEvent(session, { type: "jobs.updated", jobs: [job] });
+    session = applyHarnessEvent(session, { type: "jobs.updated", jobs: [] });
+    expect(session.modelRuns).toHaveLength(1);
+    session = applyHarnessEvent(session, { type: "modelRuns.op", op: { action: "end", id: job.id } });
+    expect(session.modelRuns ?? []).toHaveLength(0);
+  });
 });
 
 describe("tool enrichment", () => {

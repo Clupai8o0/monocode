@@ -46,7 +46,7 @@ struct Inner {
 }
 impl Inner {
     // Provider processes can stay alive between turns, so install the token
-    // before their first spawn. request_grant still requires an opted-in turn.
+    // before their first spawn. Only run status can be reported between turns.
     fn prepare_app_grant(&mut self, session: &str, window: &str, cwd: &str) -> bool {
         if self.workers.contains_key(session) || self.grants.contains_key(session) {
             return false;
@@ -166,7 +166,12 @@ struct Event {
     mcp_caller: Option<crate::mcp_access::Caller>,
 }
 
-fn request_grant(host: &Inner, namespace: &str, token: &str) -> Result<Grant, String> {
+fn request_grant(
+    host: &Inner,
+    namespace: &str,
+    token: &str,
+    action: &str,
+) -> Result<Grant, String> {
     let grant = match namespace {
         "control" => host.grants.values().find(|grant| grant.token == token),
         "app" => host.app_grants.values().find(|grant| grant.token == token),
@@ -177,10 +182,13 @@ fn request_grant(host: &Inner, namespace: &str, token: &str) -> Result<Grant, St
     if namespace == "app"
         && (host.grants.contains_key(&grant.session)
             || host.workers.contains_key(&grant.session)
-            || !host
-                .active
-                .get(&grant.session)
-                .is_some_and(|turn| turn.window == grant.window && turn.app_allowed))
+            // A background process can finish after the turn. Its report is
+            // confined to this grant's session and close_window revokes it.
+            || (action != "runs.report"
+                && !host
+                    .active
+                    .get(&grant.session)
+                    .is_some_and(|turn| turn.window == grant.window && turn.app_allowed)))
     {
         return Err(APP_TURN_INACTIVE.into());
     }
@@ -277,7 +285,7 @@ fn serve(
         let (tx, rx) = mpsc::channel();
         let grant = {
             let mut host = inner.lock().map_err(|_| "Control service unavailable")?;
-            let grant = request_grant(&host, &request.namespace, &request.token)?;
+            let grant = request_grant(&host, &request.namespace, &request.token, &request.action)?;
             if host.pending.len() >= 24 {
                 return Err("Too many pending control requests".into());
             }
@@ -678,7 +686,7 @@ mod tests {
             },
         );
         assert!(matches!(
-            request_grant(&inner, "app", "app-token"),
+            request_grant(&inner, "app", "app-token", "sessions.list"),
             Err(error) if error == APP_TURN_INACTIVE
         ));
         inner.active.insert(
@@ -689,12 +697,41 @@ mod tests {
                 app_allowed: true,
             },
         );
-        assert!(request_grant(&inner, "app", "app-token").is_ok());
-        assert!(request_grant(&inner, "control", "app-token").is_err());
+        assert!(request_grant(&inner, "app", "app-token", "sessions.list").is_ok());
+        assert!(request_grant(&inner, "control", "app-token", "list").is_err());
         inner.active.get_mut("ordinary").unwrap().app_allowed = false;
-        assert!(request_grant(&inner, "app", "app-token").is_err());
+        assert!(request_grant(&inner, "app", "app-token", "sessions.list").is_err());
         inner.active.remove("ordinary");
-        assert!(request_grant(&inner, "app", "app-token").is_err());
+        assert!(request_grant(&inner, "app", "app-token", "sessions.list").is_err());
+    }
+    #[test]
+    fn only_run_reports_work_between_turns_and_with_operator_off() {
+        let mut inner = Inner::default();
+        assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
+        let token = inner.app_grants["ordinary"].token.clone();
+        assert_eq!(
+            request_grant(&inner, "app", &token, "runs.report")
+                .unwrap()
+                .session,
+            "ordinary"
+        );
+        assert!(matches!(
+            request_grant(&inner, "app", &token, "sessions.list"),
+            Err(error) if error == APP_TURN_INACTIVE
+        ));
+        assert!(request_grant(&inner, "app", "wrong", "runs.report").is_err());
+        inner.active.insert(
+            "ordinary".into(),
+            ActiveTurn {
+                window: "main".into(),
+                cwd: "/repo".into(),
+                app_allowed: false,
+            },
+        );
+        assert!(request_grant(&inner, "app", &token, "runs.report").is_ok());
+        assert!(request_grant(&inner, "app", &token, "sessions.list").is_err());
+        inner.close_window("main");
+        assert!(request_grant(&inner, "app", &token, "runs.report").is_err());
     }
     #[test]
     fn app_token_survives_normal_turns_but_only_works_when_opted_in() {
@@ -709,7 +746,7 @@ mod tests {
                 app_allowed: false,
             },
         );
-        assert!(request_grant(&inner, "app", &token).is_err());
+        assert!(request_grant(&inner, "app", &token, "sessions.list").is_err());
         assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
         assert_eq!(inner.app_grants["ordinary"].token, token);
         inner.grants.insert(
@@ -723,14 +760,15 @@ mod tests {
         );
         assert!(!inner.prepare_app_grant("ordinary", "main", "/repo"));
         inner.active.get_mut("ordinary").unwrap().app_allowed = true;
-        assert!(request_grant(&inner, "app", &token).is_err());
+        assert!(request_grant(&inner, "app", &token, "sessions.list").is_err());
+        assert!(request_grant(&inner, "app", &token, "runs.report").is_err());
         inner.grants.remove("ordinary");
         assert!(inner.prepare_app_grant("ordinary", "main", "/repo"));
         assert_eq!(inner.app_grants["ordinary"].token, token);
         inner.active.get_mut("ordinary").unwrap().app_allowed = true;
-        assert!(request_grant(&inner, "app", &token).is_ok());
+        assert!(request_grant(&inner, "app", &token, "sessions.list").is_ok());
         inner.active.remove("ordinary");
-        assert!(request_grant(&inner, "app", &token).is_err());
+        assert!(request_grant(&inner, "app", &token, "sessions.list").is_err());
     }
     #[cfg(not(windows))]
     #[test]

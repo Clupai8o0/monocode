@@ -82,7 +82,7 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 43] = [
+const APP_ACTIONS: [&str; 44] = [
     "models.list",
     "monos.list",
     "monos.configure",
@@ -100,6 +100,7 @@ const APP_ACTIONS: [&str; 43] = [
     "sessions.start",
     "sessions.suggest",
     "checklist",
+    "runs.report",
     "sessions.stop",
     "sessions.archive",
     "sessions.delete",
@@ -128,7 +129,7 @@ const APP_ACTIONS: [&str; 43] = [
     "chat.card",
 ];
 const APP_USAGE: &str = r#"MonoCode app access — on in every project session unless the project's
-Operator switch is off.
+Operator switch is off. Only runs.report also works with Operator off or between turns.
 
 Usage: {exe} app ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -272,6 +273,12 @@ Actions:
                   Steps for the user, shown in a pane beside this chat; the
                   user can tick them. Actions: set (replace), add, check,
                   uncheck, remove ({"numbers":[1,2]}, 1-based), clear.
+  runs.report    {"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}
+                  Show an outside model in this session's background strip.
+                  Repeat start with the same id to update it. End it with
+                  {"action":"end","id":"r1"}. Returns this session's live runs.
+                  id is 1-128 characters, route 1-120. Optional task is review,
+                  build or ask (default). ttlSec is 30-14400 (default 1800).
   sessions.stop {"sessionId":"..."}
                   Stop a session's current turn and pause its queued messages.
                   The conversation and checkout are kept. Idle sessions are
@@ -708,6 +715,10 @@ mod tests {
         }
         assert!(!text.contains("{exe}"));
         assert!(text.contains("--request-id"));
+        let app_text = app_help();
+        for action in APP_ACTIONS {
+            assert!(app_text.contains(action), "app help omits {action}");
+        }
     }
     #[test]
     fn quotes_the_control_path_only_when_the_shell_needs_it() {
@@ -755,6 +766,8 @@ mod tests {
         assert!(app_help().contains("notes.read"));
         assert!(app_help().contains("notes.write"));
         for action in [
+            "checklist",
+            "runs.report",
             "worktrees.list",
             "worktrees.create",
             "projects.look",

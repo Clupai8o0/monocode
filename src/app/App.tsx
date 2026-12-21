@@ -775,7 +775,7 @@ import {
   flushSessionWrites,
   type SessionSummary,
 } from "../features/sessions/data/sessionStore";
-import { rememberLoadedSession } from "../features/sessions/data/sessionCache";
+import { rememberLoadedSession, WindowModelRuns } from "../features/sessions/data/sessionCache";
 import {
   TranscriptPool,
   TranscriptPoolOutlet,
@@ -1881,6 +1881,8 @@ function Workspace({
     () => new Map(),
   );
   const [history, setHistory] = useState<SessionSummary[]>(() => bootHistory);
+  const historyRef = useRef(history);
+  historyRef.current = history;
   const [, refreshRemoteTabTitles] = useState(0);
   useEffect(() => {
     const updated = () => refreshRemoteTabTitles((value) => value + 1);
@@ -2224,6 +2226,16 @@ function Workspace({
   const pendingPersist = useRef(new Map<string, Session>());
   const removingSessionIds = useRef(new Set<string>());
   const loadedSessionCache = useRef(new Map<string, Session>());
+  const [windowRuns] = useState(() => new WindowModelRuns());
+  // A shell can report after its idle chat has left the pane or even after
+  // its transcript was evicted. Only runs.report can use this fallback.
+  const runReportSource = (id: string): Session | undefined => {
+    const row = historyRef.current.find((entry) => entry.id === id);
+    if (row?.archived) return undefined;
+    return sessionState.session(id) ?? windowRuns.get(id) ??
+      loadedSessionCache.current.get(id) ??
+      (row && { ...row, blocks: [], modelSettings: {} });
+  };
   const sessionLoads = useRef(new Map<string, Promise<Session | null>>());
   const sessionLoadEpochs = useRef(new Map<string, number>());
   const openingSessionIds = useRef(new Set<string>());
@@ -2259,6 +2271,15 @@ function Workspace({
               (event) => event.type === "message.delta" || event.type === "reasoning.delta",
             ),
           );
+          if (!textOnly) {
+            for (const [id, events] of batches) {
+              if (sessionState.session(id)) continue;
+              const reports = events.filter((event) => event.type === "modelRuns.op");
+              if (!reports.length) continue;
+              const detached = runReportSource(id);
+              if (detached) windowRuns.remember(applyHarnessEvents(detached, reports));
+            }
+          }
           sessionState.update(
             (current) => {
               const updated = current.map((session) => {
@@ -5404,8 +5425,8 @@ function Workspace({
       if (open) return open;
 
       openingSessionIds.current.add(sessionId);
-      const restored = await loadStoredSession(sessionId);
-      if (!restored || removingSessionIds.current.has(sessionId)) {
+      const loaded = await loadStoredSession(sessionId);
+      if (!loaded || removingSessionIds.current.has(sessionId)) {
         openingSessionIds.current.delete(sessionId);
         void refreshHistory(sidebarCwd);
         return null;
@@ -5415,6 +5436,7 @@ function Workspace({
         (session) => session.id === sessionId,
       );
       if (appeared) return appeared;
+      const restored = windowRuns.restore(loaded);
       if (
         !restored.worktreeRemoved &&
         restored.providerSessionId &&
@@ -5459,7 +5481,7 @@ function Workspace({
       }
       return restored;
     },
-    [loadStoredSession, refreshHistory, sidebarCwd],
+    [loadStoredSession, refreshHistory, sidebarCwd, windowRuns],
   );
 
   const onPrefetchHistorySession = useCallback(
@@ -5844,6 +5866,7 @@ function Workspace({
             );
           },
           replace: (fresh) => {
+            windowRuns.forget(sessionId);
             pendingPersist.current.delete(sessionId);
             lastPersisted.current.delete(sessionId);
             lastPersistedUserBlock.current.delete(sessionId);
@@ -6541,6 +6564,7 @@ function Workspace({
               }
 
               const { removal } = change;
+              windowRuns.forget(sessionId);
               lastPersisted.current.delete(sessionId);
               pendingPersist.current.delete(sessionId);
               const closingFiles = filesInWorkspaceTabs(removal.closedTabs);
@@ -7424,6 +7448,7 @@ function Workspace({
       );
 
       if (options.purgeData) {
+        windowRuns.forgetProject((cwd) => sameProjectPath(cwd, normalized));
         const cachedOrLoading = new Set([
           ...loadedSessionCache.current.keys(),
           ...sessionLoads.current.keys(),
@@ -8281,8 +8306,8 @@ function Workspace({
       // A set-aside Mono chat keeps its Codex context in the Mono store.
       const monoStore = mono || isPastMonoChat(sessionId);
       // A project's Operator switch wins over /operator for normal sessions.
-      // An unread policy leaves Operator on here; the CLI handler refuses
-      // every call until the policy file parses.
+      // An unread policy leaves Operator on here. The CLI handler checks the
+      // policy for project actions, while run status is local to the caller.
       const projectOperatorOn =
         !operatorPolicyRef.current ||
         operatorProject(operatorPolicyRef.current, current.cwd).operator;
@@ -14147,15 +14172,18 @@ function Workspace({
           if (denial) throw new Error(denial);
           payload.input = mcpCall.input;
         }
+        const runReport = payload.namespace === "app" && payload.action === "runs.report";
         const source =
           mcpCall && payload.mcpCaller
             ? {
                 ...newDefaultSession(mcpCall.cwd, mcpCall.runtimeMode),
                 ...mcpSource(payload.mcpCaller, mcpCall.cwd, mcpCall.runtimeMode),
               }
-            : sessionsRef.current.find(
-                (session) => session.id === payload.sessionId,
-              );
+            : runReport
+              ? runReportSource(payload.sessionId)
+              : sessionsRef.current.find(
+                  (session) => session.id === payload.sessionId,
+                );
         if (
           !source ||
           source.inboxAsk ||
@@ -14328,6 +14356,13 @@ function Workspace({
             suggest: (item) => addReadyItem(
               sourceMono ? { ...item, fromMonoId: sourceMono.id } : item,
             ),
+            reportRun: (sessionId, op) => {
+              enqueueHarnessEvent(sessionId, { type: "modelRuns.op", op });
+              harnessEvents.flushSession(sessionId);
+              const updated = sessionState.session(sessionId);
+              if (updated) windowRuns.remember(updated);
+              return windowRuns.get(sessionId)?.modelRuns ?? [];
+            },
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush
               // so back-to-back calls each see the list the last one left.

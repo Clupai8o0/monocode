@@ -9,6 +9,7 @@ import type {
   UsageLimit,
 } from "../../../features/sessions/model/session";
 import { applyChecklistOp, EMPTY_CHECKLIST } from "../../../features/checklist/model/checklist";
+import { applyModelRunOp } from "../../../features/sessions/model/modelRuns";
 import { mergeContextUsage } from "../../../features/sessions/model/contextUsage";
 import { displayPath } from "../../../shared/lib/paths";
 import {
@@ -265,6 +266,10 @@ export function applyHarnessEvent(
           ...(event.severity ? { severity: event.severity } : {}),
         },
       });
+    case "modelRuns.op": {
+      const modelRuns = applyModelRunOp(session.modelRuns, event.op, Date.now());
+      return { ...session, modelRuns: modelRuns.length ? modelRuns : undefined };
+    }
     case "checklist.op":
       // Slot 13: the Claude side-checklist tool's steps, shown beside the chat.
       return {
