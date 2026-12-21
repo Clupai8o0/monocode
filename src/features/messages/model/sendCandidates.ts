@@ -37,6 +37,7 @@ export function sendCandidatesFrom(
     id: session.id,
     title: session.title,
     cwd: session.cwd,
+    checkout: session.worktreeCwd,
     busy: !!session.busy,
     hidden: !!(
       session.sidebarHidden ||
@@ -86,7 +87,7 @@ export async function submitToSession(
   if (now === "sent") {
     return true;
   }
-  if (now.cwd !== first.cwd) {
+  if (now.cwd !== first.cwd || now.worktreeCwd !== first.worktreeCwd) {
     throw new Error("It moved to another project");
   }
   return deps.submit(id, text, requestId);

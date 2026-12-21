@@ -140,3 +140,16 @@ it("refuses a chat that joined an orchestration after the plan was made", async 
   await expect(adapter.submit("c", "hello", "r")).rejects.toThrow("orchestration");
   expect(submit).not.toHaveBeenCalled();
 });
+
+it("refuses a chat that switched checkout during the wall check", async () => {
+  const submit = vi.fn(() => true);
+  let current = chat("c", { worktreeCwd: "/p/wt-a" });
+  const blocked = vi.fn(async () => {
+    current = chat("c", { worktreeCwd: "/clients/wt-b" });
+    return undefined;
+  });
+  await expect(
+    submitToSession({ session: () => current, submit, blocked }, "c", "hello", "r"),
+  ).rejects.toThrow("another project");
+  expect(submit).not.toHaveBeenCalled();
+});
