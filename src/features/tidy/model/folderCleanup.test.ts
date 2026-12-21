@@ -55,6 +55,21 @@ it.each(["locked", "3 uncommitted files", "branch not merged into main",
   },
 );
 
+it("reports a partial removal and keeps both restore markers through a refused restore", async () => {
+  const partialReason = "partly removed: permission denied";
+  vi.mocked(invoke).mockResolvedValueOnce({ sessionIds: tree.sessionIds, projectCwd: row.cwd, partialReason });
+  expect(await removeFolders([row])).toEqual({ a: partialReason });
+  vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
+  vi.mocked(invoke).mockRejectedValueOnce("The folder /tree was only partly removed");
+  await expect(restoreTidyFolder("a", vi.fn())).rejects.toContain("partly removed");
+  expect(localStorage.length).toBe(2);
+  await restoreTidyFolder("b", vi.fn());
+  expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a", "b"],
+  });
+  expect(localStorage.length).toBe(0);
+});
+
 it("restores from the kept branch even though detaching cleared it from both chats", async () => {
   expect(await removeFolders([row])).toEqual({});
   vi.mocked(peekSession).mockResolvedValue({ ...row, id: "b", branch: undefined, worktreeRemoved: true } as never);

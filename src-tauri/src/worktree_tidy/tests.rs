@@ -12,9 +12,13 @@ struct Repo {
 
 impl Repo {
     fn new() -> Self {
+        Self::named("chat folder")
+    }
+
+    fn named(name: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("main");
-        let path = dir.path().join("chat folder");
+        let path = dir.path().join(name);
         fs::create_dir(&root).unwrap();
         git_checked(&root, &["init", "-b", "main"]).unwrap();
         git_checked(&root, &["config", "user.name", "Test"]).unwrap();
@@ -282,16 +286,39 @@ fn lsof_accepts_exit_one_only_with_usable_output() {
 
 #[cfg(unix)]
 #[test]
-fn process_check_fails_closed_for_escaped_worktree_names() {
+fn lsof_decodes_escaped_bytes_before_matching() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let output = b"p23\nn/tmp/caf\\xc3\\xa9/\\\\x31\\n\\t\\b\\f\\r\\e^[^A^?\\xff\n";
+    let dirs = processes::parse(Some(0), output).unwrap();
+    assert_eq!(
+        dirs[0].as_os_str().as_bytes(),
+        b"/tmp/caf\xc3\xa9/\\x31\n\t\x08\x0c\r\x1b\x1b\x01\x7f\xff"
+    );
     let root = Path::new("/tmp/line\nbreak");
     let listing = || processes::parse(Some(0), b"p23\nn/tmp/line\\nbreak\n");
-    assert!(processes::in_use(root, false, listing).is_err());
+    assert!(processes::in_use(root, false, listing).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn lsof_refuses_unknown_or_incomplete_escapes() {
+    for escape in ["\\", "\\x", "\\x1", "\\xz3", "\\q", "\\x00"] {
+        let output = format!("p23\nn/tmp/{escape}\n");
+        assert!(
+            processes::parse(Some(0), output.as_bytes()).is_err(),
+            "{escape}"
+        );
+    }
+    let literal = Path::new("/tmp/name^A");
+    let listing = || processes::parse(Some(0), b"p23\nn/tmp/name^A\n");
+    assert!(processes::in_use(literal, false, listing).is_err());
 }
 
 #[cfg(unix)]
 #[test]
 fn removal_detects_an_external_child_inside_the_worktree() {
-    let repo = Repo::new();
+    let repo = Repo::named("café");
     let subdir = repo.path.join("child");
     fs::create_dir(&subdir).unwrap();
     let mut child = std::process::Command::new("sleep")
@@ -379,6 +406,24 @@ fn removal_rechecks_ignored_files_after_the_last_process_check() {
 }
 
 #[test]
+fn removal_rechecks_operations_after_the_process_scan() {
+    let repo = Repo::new();
+    repo.session("archived", true);
+    let result = repo.removal().remove(&repo.store, |path| {
+        let dir = git(path, &["rev-parse", "--absolute-git-dir"])?;
+        let head = git(path, &["rev-parse", "HEAD"])?;
+        fs::write(Path::new(dir.trim_end()).join("CHERRY_PICK_HEAD"), head).unwrap();
+        Ok(false)
+    });
+    assert_eq!(
+        result.err().as_deref(),
+        Some("a merge or rebase is in progress")
+    );
+    assert_eq!(repo.removed_sessions(), 0);
+    assert!(repo.path.is_dir());
+}
+
+#[test]
 fn removal_releases_the_store_with_sessions_prepared_and_prevents_new_attachments() {
     let repo = Repo::new();
     repo.session("archived", true);
@@ -456,6 +501,68 @@ fn git_refusal_after_preparation_restores_sessions() {
     assert!(result.is_err());
     assert_eq!(repo.removed_sessions(), 0);
     assert!(repo.path.is_dir());
+}
+
+#[test]
+fn partial_removal_keeps_chats_detached_and_reports_leftovers() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let (tree, main) = repo.removal().check_git().unwrap();
+    let result = remove_tidy_with_sessions(
+        &repo.store,
+        &tree,
+        main,
+        |_, _| Ok(()),
+        || {
+            let link = fs::read(repo.path.join(".git")).unwrap();
+            git_checked(&repo.root, &["worktree", "remove", "--", &tree.path])?;
+            fs::create_dir(&repo.path).unwrap();
+            fs::write(repo.path.join(".git"), link).unwrap();
+            fs::write(repo.path.join("leftover"), "keep").unwrap();
+            Err("permission denied\nmore details".into())
+        },
+    );
+    assert_eq!(repo.removed_sessions(), 1);
+    let result = serde_json::to_value(result.unwrap()).unwrap();
+    assert_eq!(result["partialReason"], "partly removed: permission denied");
+    let error = repo.restore(&["chat".into()]).unwrap_err();
+    assert!(error.contains("partly removed") && error.contains(&path_to_js(&repo.path)));
+    assert_eq!(fs::read(repo.path.join("leftover")).unwrap(), b"keep");
+    assert_eq!(repo.removed_sessions(), 1);
+}
+
+#[test]
+fn panic_during_removal_finishes_the_journal_based_on_registration() {
+    for removed in [false, true] {
+        let repo = Repo::new();
+        repo.session("chat", true);
+        let result = repo.removal().remove(&repo.store, |path| {
+            if removed {
+                git_checked(&repo.root, &["worktree", "remove", "--", &path_to_js(path)])?;
+            }
+            panic!("interrupted delete");
+        });
+        if removed {
+            let reply = serde_json::to_value(result.unwrap()).unwrap();
+            assert_eq!(
+                reply["partialReason"],
+                "partly removed: Worktree removal interrupted"
+            );
+        } else {
+            assert_eq!(
+                result.err().as_deref(),
+                Some("Worktree removal interrupted")
+            );
+        }
+        assert_eq!(repo.removed_sessions(), i64::from(removed));
+        let conn = repo.store.lock_conn().unwrap();
+        let pending: i64 = conn
+            .query_row("SELECT COUNT(*) FROM worktree_removals", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(pending, 0);
+    }
 }
 
 #[test]
@@ -646,6 +753,112 @@ fn restore_accepts_an_empty_folder() {
     fs::create_dir(&repo.path).unwrap();
     repo.restore(&[]).unwrap();
     assert!(repo.path.join("tracked").exists());
+}
+
+#[test]
+fn restore_prunes_a_stale_registration_before_adding() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    repo.remove().unwrap();
+    git_checked(
+        &repo.root,
+        &["worktree", "add", "--", &path_to_js(&repo.path), "topic"],
+    )
+    .unwrap();
+    fs::remove_dir_all(&repo.path).unwrap();
+    assert_eq!(
+        repo.restore(&["chat".into()]).unwrap().session_ids,
+        ["chat"]
+    );
+}
+
+#[test]
+fn restore_refuses_a_replacement_checkout_on_another_branch() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    repo.remove().unwrap();
+    let path = path_to_js(&repo.path);
+    git_checked(&repo.root, &["worktree", "add", "-b", "other", "--", &path]).unwrap();
+    let error = repo.restore(&["chat".into()]).unwrap_err();
+    assert!(error.contains("different working copy"), "{error}");
+    assert_eq!(repo.removed_sessions(), 1);
+    assert_eq!(
+        git(&repo.path, &["branch", "--show-current"])
+            .unwrap()
+            .trim(),
+        "other"
+    );
+}
+
+#[test]
+fn restore_retries_attachment_after_sql_failure_without_replacing_files() {
+    let mut repo = Repo::new();
+    // A second chat can use another linked checkout as its project.
+    let sibling = repo.path.with_file_name("sibling");
+    git_checked(
+        &repo.root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "other",
+            "--",
+            &path_to_js(&sibling),
+        ],
+    )
+    .unwrap();
+    repo.session("chat", true);
+    repo.remove().unwrap();
+    repo.root = sibling;
+    let sql = |statement| {
+        repo.store
+            .lock_conn()
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap()
+    };
+    sql("CREATE TRIGGER fail_attach BEFORE UPDATE ON sessions
+         BEGIN SELECT RAISE(ABORT, 'cannot attach'); END;");
+    let ids = ["chat".into()];
+    assert!(repo.restore(&ids).unwrap_err().contains("cannot attach"));
+    assert_eq!(repo.removed_sessions(), 1);
+    fs::write(repo.path.join("tracked"), "edited").unwrap();
+    sql("DROP TRIGGER fail_attach");
+    assert_eq!(repo.restore(&ids).unwrap().session_ids, ids);
+    assert_eq!(fs::read(repo.path.join("tracked")).unwrap(), b"edited");
+    assert_eq!(repo.removed_sessions(), 0);
+}
+
+#[test]
+fn restore_clears_only_its_own_unfinished_removal() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    repo.store
+        .lock_conn()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_cleanup BEFORE DELETE ON worktree_removals
+         BEGIN SELECT RAISE(ABORT, 'cannot finish'); END;",
+        )
+        .unwrap();
+    repo.remove().unwrap();
+    let other = path_to_js(&repo.path.join("nested"));
+    {
+        let conn = repo.store.lock_conn().unwrap();
+        conn.execute_batch("DROP TRIGGER fail_cleanup").unwrap();
+        conn.execute("INSERT INTO worktree_removals VALUES (?1, '[]')", [&other])
+            .unwrap();
+    }
+    repo.restore(&["chat".into()]).unwrap();
+    let conn = repo.store.lock_conn().unwrap();
+    let remaining: String = conn
+        .query_row(
+            "SELECT group_concat(path) FROM worktree_removals",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, other);
 }
 
 #[test]

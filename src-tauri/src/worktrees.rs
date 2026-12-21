@@ -646,6 +646,8 @@ fn remove(root: &Path, path: &Path, force: bool) -> Result<(), String> {
 pub struct WorktreeRemoval {
     session_ids: Vec<String>,
     project_cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial_reason: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -662,6 +664,8 @@ struct SessionBeforeRemoval {
     in_flight_cwd: Option<String>,
     in_flight_sort_index: Option<i64>,
     detached_cwd: String,
+    #[serde(default)]
+    project_cwd: Option<String>,
 }
 
 /// Make sessions safe to reopen *before* touching Git. A small metadata journal
@@ -696,6 +700,7 @@ fn prepare_removal(
                         in_flight_cwd: row.get(6)?,
                         in_flight_sort_index: row.get(7)?,
                         detached_cwd: String::new(),
+                        project_cwd: Some(project_cwd.to_owned()),
                     })
                 },
             )
@@ -777,6 +782,14 @@ fn finish_removal(
     tx.commit().map_err(|e| e.to_string())
 }
 
+fn still_registered(project_cwd: &str, path: &str) -> Result<bool, String> {
+    // Both paths come from Git. A leftover .git file proves nothing, and a
+    // locked checkout is still registered even though removal_target rejects it.
+    Ok(list(&expand_home(project_cwd))?
+        .iter()
+        .any(|tree| !tree.is_main && tree.path == path))
+}
+
 pub(crate) fn reconcile_removals(conn: &rusqlite::Connection) -> Result<(), String> {
     let pending = conn
         .prepare("SELECT path, sessions_json FROM worktree_removals")
@@ -788,17 +801,24 @@ pub(crate) fn reconcile_removals(conn: &rusqlite::Connection) -> Result<(), Stri
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
     for (path, json) in pending {
-        // A surviving Git link means removal did not finish. If the link/folder
-        // is gone, the already-persisted detached sessions are the final state.
-        let restore = if Path::new(&path)
-            .join(".git")
-            .try_exists()
-            .map_err(|e| e.to_string())?
-        {
-            serde_json::from_str::<Vec<SessionBeforeRemoval>>(&json).map_err(|e| e.to_string())?
-        } else {
-            Vec::new()
-        };
+        let mut restore: Vec<SessionBeforeRemoval> =
+            serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if let Some(session) = restore.first() {
+            // Older journals only have the chat's project directory.
+            let root = session
+                .project_cwd
+                .as_deref()
+                .unwrap_or(&session.detached_cwd);
+            match still_registered(root, &path) {
+                Ok(true) => {}
+                Ok(false) => restore.clear(),
+                Err(error) => {
+                    // An offline project must not prevent the app from opening.
+                    eprintln!("Could not check worktree {path}, keeping recovery journal: {error}");
+                    continue;
+                }
+            }
+        }
         finish_removal(conn, &path, &restore)?;
     }
     Ok(())
@@ -833,7 +853,50 @@ pub(crate) fn remove_with_sessions(
     Ok(WorktreeRemoval {
         session_ids: ids,
         project_cwd: main.path.clone(),
+        partial_reason: None,
     })
+}
+
+struct TidyRemovalGuard<'a> {
+    store: &'a SessionStore,
+    project_cwd: &'a str,
+    path: &'a str,
+    saved: &'a [SessionBeforeRemoval],
+    outcome: &'a mut Result<Option<String>, String>,
+}
+
+impl Drop for TidyRemovalGuard<'_> {
+    fn drop(&mut self) {
+        let mut restore = &[][..];
+        if let Err(error) = &*self.outcome {
+            // Check Git outside the store lock, still under the reservation.
+            match still_registered(self.project_cwd, self.path) {
+                Ok(true) => restore = self.saved,
+                Ok(false) => {
+                    let first = error.lines().next().unwrap_or("Git failed");
+                    *self.outcome = Ok(Some(format!("partly removed: {first}")));
+                }
+                // Leave the journal for startup and the restore markers in the app.
+                Err(reason) => {
+                    *self.outcome = Ok(Some(format!("could not check removal: {reason}")));
+                    return;
+                }
+            }
+        }
+        let cleanup = self
+            .store
+            .lock_conn()
+            .and_then(|conn| finish_removal(&conn, self.path, restore));
+        if let Err(reason) = cleanup {
+            if let Err(error) = &*self.outcome {
+                *self.outcome = Ok(Some(format!("{error}. Chats remain detached: {reason}")));
+            } else {
+                eprintln!(
+                    "Worktree removed; recovery journal cleanup will retry on restart: {reason}"
+                );
+            }
+        }
+    }
 }
 
 // Tidy keeps the lifecycle reservation while the journal guards session writes.
@@ -852,19 +915,25 @@ pub(crate) fn remove_tidy_with_sessions(
         let saved = prepare_removal(&conn, path, &project_cwd, &ids)?;
         (ids, saved)
     };
-    let result = delete();
-    let restore = if result.is_err() {
-        saved.as_slice()
-    } else {
-        &[]
-    };
-    let cleanup = store
-        .lock_conn()
-        .and_then(|conn| finish_removal(&conn, &tree.path, restore));
-    removal_result(result, cleanup)?;
+    // Even a panicking delete must settle the IPC promise. The guard uses
+    // the interruption error unless the closure returns a normal result.
+    let mut outcome = Err("Worktree removal interrupted".into());
+    {
+        let guard = TidyRemovalGuard {
+            store,
+            project_cwd: &project_cwd,
+            path: &tree.path,
+            saved: &saved,
+            outcome: &mut outcome,
+        };
+        if let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(delete)) {
+            *guard.outcome = result.map(|()| None);
+        }
+    }
     Ok(WorktreeRemoval {
         session_ids: ids,
         project_cwd,
+        partial_reason: outcome?,
     })
 }
 
@@ -1404,7 +1473,7 @@ mod tests {
             Option<i64>,
             Option<i64>,
         );
-        for git_removed in [false, true] {
+        for (git_removed, leftover) in [(false, false), (true, false), (true, true)] {
             let repo = repo();
             let root = repo.0.join("repo");
             let tree = create(&root, "feature", "main", false).unwrap();
@@ -1435,7 +1504,13 @@ mod tests {
                     "{\"turns\":2,\"costUsd\":0.1}"
                 );
                 if git_removed {
+                    let link = std::fs::read(Path::new(&tree.path).join(".git")).unwrap();
                     remove(&root, Path::new(&tree.path), true).unwrap();
+                    // Git may have unregistered a worktree but left its link behind.
+                    if leftover {
+                        std::fs::create_dir(&tree.path).unwrap();
+                        std::fs::write(Path::new(&tree.path).join(".git"), link).unwrap();
+                    }
                 }
                 // Drop the connection without finalizing, as on process exit.
             }

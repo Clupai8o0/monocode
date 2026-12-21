@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -168,7 +168,7 @@ fn check_files(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
+fn linked_git_dir(root: &Path, path: &Path) -> Result<PathBuf, String> {
     // A stale registration alone doesn't prove that status will inspect this
     // project's checkout. Check the on-disk Git link in both directions.
     let main = git(root, &["rev-parse", "--absolute-git-dir"]).map_err(could_not_check)?;
@@ -182,6 +182,11 @@ fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
     {
         return Err("not a worktree of this project".into());
     }
+    Ok(dir.to_path_buf())
+}
+
+fn check_operation(root: &Path, path: &Path) -> Result<(), String> {
+    let dir = linked_git_dir(root, path)?;
     // REBASE_HEAD can outlive a completed rebase. Git uses the two folders.
     for marker in [
         "MERGE_HEAD",
@@ -324,6 +329,7 @@ impl Removal<'_> {
                 }
                 // An external writer can still race the last few milliseconds before Git removes it.
                 check_files(&path)?;
+                check_operation(main, &path)?;
                 git_checked(main, &["worktree", "remove", "--", &tree.path])
             },
         )?;
@@ -336,6 +342,8 @@ impl Removal<'_> {
 #[cfg(unix)]
 mod processes {
     use crate::worktrees::contains_working_dir;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
@@ -348,10 +356,48 @@ mod processes {
         let output = std::process::Command::new("lsof")
             .args(["-w", "-n", "-P", "-d", "cwd", "-F", "pn", "-a", "-u"])
             .arg(uid.to_string())
+            .env("LC_ALL", "C")
             .env("PATH", crate::harness::cached_gui_search_path())
             .output()
             .map_err(|e| format!("lsof: {e}"))?;
         parse(output.status.code(), &output.stdout)
+    }
+
+    fn decode_path(path: &str) -> Result<PathBuf, String> {
+        let mut input = path.bytes().peekable();
+        let mut bytes = Vec::with_capacity(path.len());
+        while let Some(byte) = input.next() {
+            let decoded = match byte {
+                b'\\' => match input.next() {
+                    Some(b'\\') => b'\\',
+                    Some(b'n') => b'\n',
+                    Some(b't') => b'\t',
+                    Some(b'b') => 8,
+                    Some(b'f') => 12,
+                    Some(b'r') => b'\r',
+                    Some(b'e') => 27,
+                    Some(b'a') => 7,
+                    Some(b'v') => 11,
+                    Some(b'x') => {
+                        let mut hex = || {
+                            input
+                                .next()
+                                .and_then(|b| (b as char).to_digit(16))
+                                .ok_or("invalid lsof hex escape")
+                        };
+                        (hex()? * 16 + hex()?) as u8
+                    }
+                    _ => return Err("unknown lsof escape".into()),
+                },
+                b'^' if matches!(input.peek(), Some(b'?'..=b'_')) => input.next().unwrap() ^ 64,
+                other => other,
+            };
+            if decoded == 0 {
+                return Err("invalid lsof path".into());
+            }
+            bytes.push(decoded);
+        }
+        Ok(OsString::from_vec(bytes).into())
     }
 
     pub(super) fn parse(code: Option<i32>, stdout: &[u8]) -> Result<Vec<PathBuf>, String> {
@@ -378,7 +424,7 @@ mod processes {
                 .and_then(|line| line.strip_prefix('n'))
                 .filter(|path| path.starts_with('/'))
                 .ok_or("incomplete lsof output")?;
-            dirs.push(PathBuf::from(path));
+            dirs.push(decode_path(path)?);
         }
         if dirs.is_empty() {
             return Err("lsof returned no working directories".into());
@@ -393,13 +439,11 @@ mod processes {
         preview: bool,
         list: impl FnOnce() -> Result<Vec<PathBuf>, String>,
     ) -> Result<bool, String> {
-        // lsof escapes these characters, making a literal path comparison unreliable.
-        if path
-            .as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .any(|b| b.is_ascii_control() || *b == b'\\')
-        {
+        // lsof prints a literal ^A and byte 1 identically. Refuse names
+        // where a literal caret could start an escape in the encoded path.
+        if path.as_os_str().as_encoded_bytes().windows(2).any(|pair| {
+            pair[0] == b'^' && (!pair[1].is_ascii_graphic() || matches!(pair[1], b'?'..=b'_'))
+        }) {
             return Err("lsof cannot reliably identify this folder name".into());
         }
         let busy = |dirs: &[PathBuf]| dirs.iter().any(|cwd| contains_working_dir(path, cwd));
@@ -493,43 +537,68 @@ fn restore(
     if !path.is_absolute() {
         return Err("Choose an absolute worktree path".into());
     }
-    if let Some(meta) = metadata_if_present(path)? {
-        if !meta.is_dir()
-            || fs::read_dir(path)
-                .map_err(|e| e.to_string())?
-                .next()
-                .transpose()
-                .map_err(|e| e.to_string())?
-                .is_some()
-        {
-            return Err("The worktree folder is not empty".into());
-        }
-    }
     if branch.starts_with(['-', '@']) || branch.is_empty() {
         return Err("Enter a valid branch name".into());
     }
     git(root, &["check-ref-format", "--branch", branch])?;
+    git_checked(root, &["worktree", "prune"])?;
     git(
         root,
         &["show-ref", "--verify", &format!("refs/heads/{branch}")],
     )?;
-    if list(root)?
-        .iter()
-        .any(|tree| tree.branch.as_deref() == Some(branch))
-    {
-        return Err("This branch already has a working copy".into());
-    }
-
-    git_checked(root, &["worktree", "add", "--", &path_to_js(path), branch])?;
+    let trees = list(root)?;
+    let at_path = |tree: &Worktree| same_path(Path::new(&tree.path), path);
+    let valid =
+        |tree: &Worktree| !tree.is_main && !tree.prunable && tree.branch.as_deref() == Some(branch);
+    // Git may have succeeded just before a crash or a failed SQLite commit.
+    let mut tree = if let Some(tree) = trees.iter().find(|tree| at_path(tree)) {
+        if !valid(tree)
+            || !fs::symlink_metadata(path)
+                .map_err(could_not_check)?
+                .is_dir()
+        {
+            return Err(format!("A different working copy uses {}", path.display()));
+        }
+        // The restoring chat's project may itself be a linked checkout.
+        linked_git_dir(Path::new(&trees[0].path), path)?;
+        tree.clone()
+    } else {
+        if let Some(meta) = metadata_if_present(path)? {
+            if !meta.is_dir()
+                || fs::read_dir(path)
+                    .map_err(|e| e.to_string())?
+                    .next()
+                    .transpose()
+                    .map_err(|e| e.to_string())?
+                    .is_some()
+            {
+                return Err(format!(
+                    "The folder {} was only partly removed. Check the remaining files before retrying.",
+                    path.display()
+                ));
+            }
+        }
+        if trees
+            .iter()
+            .any(|tree| tree.branch.as_deref() == Some(branch))
+        {
+            return Err("This branch already has a working copy".into());
+        }
+        git_checked(root, &["worktree", "add", "--", &path_to_js(path), branch])?;
+        list(root)?
+            .into_iter()
+            .find(|tree| valid(tree) && at_path(tree))
+            .ok_or("Could not find the restored working copy")?
+    };
     sizes::invalidate(path);
-    let mut tree = list(root)?
-        .into_iter()
-        .find(|tree| {
-            same_path(Path::new(&tree.path), path) && tree.branch.as_deref() == Some(branch)
-        })
-        .ok_or("Could not find the restored working copy")?;
     let conn = store.lock_conn()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    // Use Git's path, as prepare_removal did, even for a /var alias.
+    tx.execute(
+        "DELETE FROM worktree_removals WHERE path = ?1",
+        [&tree.path],
+    )
+    .map_err(|e| e.to_string())?;
     for id in session_ids {
         let saved: Option<String> = tx
             .query_row(

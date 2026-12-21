@@ -70,7 +70,9 @@ async function removeFolder(row: SessionSummary, isOpen: (id: string) => boolean
     for (const id of tree.sessionIds) localStorage.setItem(restoreKey(id), marker);
     const pending = removeWorktreeIfSafe(folder, tree.branch, tree.sessionIds);
     for (const id of tree.sessionIds) removing.set(id, pending);
-    await pending;
+    // Git can unregister the checkout and still leave files behind. Those
+    // chats are detached and need their restore markers even on a warning.
+    return (await pending).partialReason;
   } catch (error) {
     for (const id of tree.sessionIds) localStorage.removeItem(restoreKey(id));
     throw error;
@@ -93,7 +95,8 @@ export async function removeFolders(
     if (seen.has(key)) continue;
     seen.add(key);
     try {
-      await removeFolder(row, isOpen, checkUse);
+      const reason = await removeFolder(row, isOpen, checkUse);
+      if (reason) reasons[row.id] = reason;
     } catch (error) {
       reasons[row.id] = error instanceof Error ? error.message : String(error);
     }

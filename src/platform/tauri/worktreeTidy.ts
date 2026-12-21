@@ -18,7 +18,7 @@ export function worktreeRemovalCheck(folder: Folder, exceptSessionIds: string[])
 
 export async function removeWorktreeIfSafe(folder: Folder, branch: string, sessionIds: string[]) {
   // Every selected chat should now be archived. Never exempt a reopened chat.
-  const result = await invoke<{ sessionIds: string[]; projectCwd: string }>(
+  const result = await invoke<{ sessionIds: string[]; projectCwd: string; partialReason?: string }>(
     "worktree_remove_if_safe", { ...folder, branch, sessionIds, exceptSessionIds: [] },
   );
   recordWorktreeChange(folder.path, "removed");
