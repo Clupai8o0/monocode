@@ -4,12 +4,15 @@ import {
   type OperatorPolicy,
 } from "./operatorPolicy";
 import {
+  isLearnAction,
   isMcpSource,
   mcpCeiling,
   mcpConfig,
+  mcpLearnWallDenial,
   mcpSource,
   mcpWallDenial,
   resolveMcpCall,
+  resolveMcpLearnCall,
   type McpCaller,
 } from "./mcpAccess";
 
@@ -17,6 +20,7 @@ const caller = (over: Partial<McpCaller> = {}): McpCaller => ({
   id: "c1",
   name: "codex",
   level: "supervised",
+  learn: "off",
   projects: ["/work/repo", "/work/other"],
   ...over,
 });
@@ -27,6 +31,53 @@ const policy = (over: Partial<OperatorPolicy> = {}): OperatorPolicy => ({
 });
 
 const same = async (path: string) => path;
+
+describe("MCP Learning", () => {
+  const read = caller({ projects: [], learn: "read" });
+  const edit = caller({ projects: [], level: "read", learn: "edit" });
+  const save = { pack: { slug: "demo", units: [] }, mode: "create" };
+
+  it("keeps the three actions separate from project and session access", () => {
+    for (const action of ["learn.status", "learn.pack.read", "learn.roadmap.save"]) {
+      expect(isLearnAction(action)).toBe(true);
+      expect(() => resolveMcpLearnCall(caller({ level: "full" }), action, {})).toThrow("not allowed");
+      expect(() =>
+        resolveMcpCall(caller({ learn: "edit" }), action, { project: "repo" }),
+      ).toThrow("not allowed");
+    }
+    for (const action of ["learn.delete", "sessions.list", "toString"]) {
+      expect(isLearnAction(action)).toBe(false);
+      expect(() => resolveMcpLearnCall(edit, action, {})).toThrow("not allowed");
+    }
+  });
+
+  it("allows reads without projects and requires Edit for a save", () => {
+    const input = { pack: "demo", cards: true };
+    for (const client of [read, edit]) {
+      expect(resolveMcpLearnCall(client, "learn.status", {})).toEqual({});
+      expect(resolveMcpLearnCall(client, "learn.pack.read", input)).toEqual(input);
+    }
+    expect(() => resolveMcpLearnCall(read, "learn.roadmap.save", save)).toThrow("not allowed");
+    expect(resolveMcpLearnCall(edit, "learn.roadmap.save", save)).toEqual(save);
+  });
+
+  it("refuses extra arguments including a project or a transport id", () => {
+    expect(() => resolveMcpLearnCall(edit, "learn.status", { project: "repo" })).toThrow("Unknown argument");
+    expect(() => resolveMcpLearnCall(read, "learn.pack.read", { pack: "demo", note: true })).toThrow("Unknown argument");
+    expect(() => resolveMcpLearnCall(edit, "learn.roadmap.save", { ...save, requestId: "x" })).toThrow("Unknown argument");
+    expect(() => resolveMcpLearnCall(edit, "learn.status", { "": 1 })).toThrow("Unknown argument");
+  });
+
+  it("blocks even one client project, including a linked path in a mixed list", async () => {
+    const wall = policy({ clientFolders: ["/clients"] });
+    const canonical = async (path: string) => path.replace("/link", "/clients");
+    expect(await mcpLearnWallDenial(wall, read, same)).toBeNull();
+    expect(await mcpLearnWallDenial(wall, caller(), same)).toBeNull();
+    for (const projects of [["/clients/acme"], ["/work/repo", "/link/acme"]]) {
+      expect(await mcpLearnWallDenial(wall, caller({ projects }), canonical)).toMatch("client project");
+    }
+  });
+});
 
 describe("resolveMcpCall", () => {
   it("pins a call to a project on its list and takes project out of the input", () => {

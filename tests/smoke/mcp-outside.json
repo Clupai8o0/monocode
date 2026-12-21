@@ -68,12 +68,38 @@
     {
       "do": "write",
       "path": "{{appData}}/mcp-access.json",
-      "text": "{\"enabled\": true, \"clients\": [{\"id\": \"c1\", \"name\": \"codex\", \"level\": \"full\", \"projects\": [\"{{project}}\"], \"tokenHash\": \"e447b1e3b72cf326bfdc956c32c5bc52c1e4e4ba25eed5b5993bf0294644513b\", \"createdAt\": 1}, {\"id\": \"c2\", \"name\": \"mixed\", \"level\": \"supervised\", \"projects\": [\"{{project}}\", \"{{project}}-client\"], \"tokenHash\": \"ed0d27bdfa6da6dad304af1da2e3b93a324fc9bcf5c2a4b47ba2a4f7acf018b6\", \"createdAt\": 1}, {\"id\": \"c3\", \"name\": \"careful\", \"level\": \"supervised\", \"projects\": [\"{{project}}\"], \"tokenHash\": \"61163c6b79574fffc59a45c255ff14b34fe61abefca1d8e210a30019d862c9fc\", \"createdAt\": 1}]}"
+      "text": "{\"enabled\": true, \"clients\": [{\"id\": \"c1\", \"name\": \"codex\", \"level\": \"full\", \"projects\": [\"{{project}}\"], \"tokenHash\": \"e447b1e3b72cf326bfdc956c32c5bc52c1e4e4ba25eed5b5993bf0294644513b\", \"createdAt\": 1}, {\"id\": \"c2\", \"name\": \"mixed\", \"learn\": \"edit\", \"level\": \"supervised\", \"projects\": [\"{{project}}\", \"{{project}}-client\"], \"tokenHash\": \"ed0d27bdfa6da6dad304af1da2e3b93a324fc9bcf5c2a4b47ba2a4f7acf018b6\", \"createdAt\": 1}, {\"id\": \"c3\", \"name\": \"careful\", \"learn\": \"read\", \"level\": \"supervised\", \"projects\": [\"{{project}}\"], \"tokenHash\": \"61163c6b79574fffc59a45c255ff14b34fe61abefca1d8e210a30019d862c9fc\", \"createdAt\": 1}]}"
     },
     {
       "do": "write",
       "path": "{{appData}}/operator-policy.json",
       "text": "{\"version\":1,\"clientFolders\":[],\"projects\":{\"{{project}}-client\":{\"client\":true}}}"
+    },
+    {
+      "do": "mcp",
+      "name": "mcp-learn-off",
+      "token": "mcm_5555555555555555555555555555555555555555555555555555555555555555",
+      "calls": [
+        {
+          "tool": "monocode_learn_status",
+          "arguments": {},
+          "expect": "Learning setting",
+          "expectError": true
+        }
+      ]
+    },
+    {
+      "do": "mcp",
+      "name": "mcp-learn-read",
+      "token": "mcm_8888888888888888888888888888888888888888888888888888888888888888",
+      "calls": [
+        {
+          "tool": "monocode_learn_roadmap_save",
+          "arguments": { "pack": { "slug": "demo", "units": [] } },
+          "expect": "Learning setting",
+          "expectError": true
+        }
+      ]
     },
     {
       "do": "mcp",
@@ -160,6 +186,12 @@
       "name": "mcp-wall",
       "token": "mcm_6666666666666666666666666666666666666666666666666666666666666666",
       "calls": [
+        {
+          "tool": "monocode_learn_pack_read",
+          "arguments": { "pack": "demo" },
+          "expect": "client project",
+          "expectError": true
+        },
         {
           "tool": "monocode_sessions_list",
           "arguments": {

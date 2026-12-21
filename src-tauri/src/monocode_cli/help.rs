@@ -98,6 +98,9 @@ Commands:
 
 In a desktop agent turn with Operator enabled:
   app monos.list           List Monos exclusive to this local project
+  app learn.status         Show courses, progress and this week's steps
+  app learn.pack.read      Read a course's steps, links and optional cards
+  app learn.roadmap.save   Add or update a roadmap, steps, cards and links
   app monos.configure      Create or edit a project Mono and its habits
   app --help               Show all app actions and JSON fields
 

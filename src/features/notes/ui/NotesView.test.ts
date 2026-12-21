@@ -269,12 +269,12 @@ it("uses the searchable rail project picker when moving a note", async () => {
   expect(items.map((item) => item.title)).toEqual([
     "/work/Edefyn",
     "/work/Seventh",
+    "/work/Active",
+    "/work/Sixth",
+    "/work/Fifth",
     "/work/Fourth",
     "/work/Third",
     "/work/portognjeeen",
-    "/work/Fifth",
-    "/work/Sixth",
-    "/work/Active",
   ]);
   const search = menu.querySelector<HTMLInputElement>(
     'input[placeholder="Search projects..."]',

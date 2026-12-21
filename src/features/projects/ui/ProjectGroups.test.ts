@@ -70,19 +70,10 @@ async function renderRail(
   );
 }
 
-it("suspends project Git stats while the rail is hidden", async () => {
+it("shows no changed-line counts on project rows", async () => {
   await renderRail();
-  expect(
-    vi.mocked(useProjectDiffStats).mock.calls.some(([, enabled]) => enabled),
-  ).toBe(true);
-
-  vi.mocked(useProjectDiffStats).mockClear();
-  await renderRail(false);
-  expect(vi.mocked(useProjectDiffStats).mock.calls.length).toBeGreaterThan(0);
-  expect(
-    vi.mocked(useProjectDiffStats).mock.calls.every(([, enabled]) => !enabled),
-  ).toBe(true);
-  expect(container.querySelector('nav[aria-label="Projects"]')).not.toBeNull();
+  expect(vi.mocked(useProjectDiffStats)).not.toHaveBeenCalled();
+  expect(container.querySelector(".project-card-stats")).toBeNull();
 });
 
 function button(label: string): HTMLButtonElement {

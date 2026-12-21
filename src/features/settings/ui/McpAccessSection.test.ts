@@ -31,6 +31,7 @@ type MockState = {
     id: string;
     name: string;
     level: "read" | "supervised" | "full";
+    learn: "off" | "read" | "edit";
     projects: string[];
     createdAt: number;
   }[];
@@ -91,6 +92,7 @@ beforeEach(() => {
         id: "c1",
         name: "Codex",
         level: "read",
+        learn: "off",
         projects: ["/Users/me/repo"],
         createdAt: 1000,
       },
@@ -123,6 +125,7 @@ beforeEach(() => {
           id: "c2",
           name: String(payload.name),
           level: payload.level as "read" | "supervised" | "full",
+          learn: payload.learn as "off" | "read" | "edit",
           projects: payload.projects as string[],
           createdAt: 2000,
         };
@@ -216,6 +219,7 @@ it("creates a client, shows config once with token, and forgets the token on clo
   expect(invoke).toHaveBeenCalledWith("mcp_client_create", {
     name: "Claude CLI",
     level: "supervised",
+    learn: "off",
     projects: ["/Users/me/repo"],
   });
 
@@ -227,6 +231,45 @@ it("creates a client, shows config once with token, and forgets the token on clo
   await act(async () => button("Close").click());
   expect(container.textContent).not.toContain("secret-one-time-token-xyz");
   expect(container.querySelector("[data-mcp-created]")).toBeNull();
+});
+
+it.each([
+  ["Read", "read"],
+  ["Edit roadmaps", "edit"],
+])("allows Learning alone and shows %s on the client row", async (label, learn) => {
+  await act(async () => root.render(createElement(McpAccessSection)));
+  await flush();
+  expect(container.querySelector("li")?.textContent).not.toContain("Learning");
+  await act(async () => button("Add client").click());
+  expect(button("Off").getAttribute("aria-checked")).toBe("true");
+  const input = container.querySelector("input")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Study");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(button("Create client").disabled).toBe(true);
+  await act(async () => button(label).click());
+  expect(button("Create client").disabled).toBe(false);
+  await act(async () => button("Create client").click());
+  await flush();
+  expect(invoke).toHaveBeenCalledWith("mcp_client_create", {
+    name: "Study", level: "read", learn, projects: [],
+  });
+  const row = container.querySelector("ul li:last-child")!;
+  expect(row.textContent).toContain("Learning");
+  expect(row.textContent).toContain(label);
+  await act(async () => button("Add client").click());
+  expect(button("Off").getAttribute("aria-checked")).toBe("true");
+});
+
+it("warns that a single client project blocks Learning", async () => {
+  await act(async () => root.render(createElement(McpAccessSection)));
+  await flush();
+  await act(async () => button("Add client").click());
+  await act(async () => button("Read").click());
+  await act(async () => button("acme").click());
+  await flush();
+  expect(container.querySelector("[role=alert]")?.textContent).toMatch(/client project.*Learning/);
 });
 
 it("confirms before revoking a client", async () => {

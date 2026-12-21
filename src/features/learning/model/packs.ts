@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listDir, readTextFile } from "../../../platform/tauri/fs";
 import { joinPath, parentPath, pathKey } from "../../../shared/lib/paths";
 import { loadLearnSettings, subscribeLearnSettings } from "./learnSettings";
@@ -38,7 +39,24 @@ export function parsePack(raw: unknown): { pack: Pack } | { error: string } {
 
 function isMissingFile(error: unknown): boolean
 {
-  return /ENOENT|os error 2|no such file|not found/i.test(message(error));
+  return /ENOENT|os error [23]\b|no such file|not found/i.test(message(error));
+}
+
+export async function readPackText(file: string): Promise<string | null> {
+  try {
+    return await readTextFile(file);
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+export function writePack(args: {
+  folder: string; slug: string; expected: string | null; text: string;
+}): Promise<{ backup: string | null }> {
+  return invoke("learn_pack_write", args);
 }
 
 async function readFolder(folder: string, fs: PackFs) {
@@ -200,13 +218,18 @@ async function refresh(folder: string, fs: PackFs): Promise<void> {
 }
 
 /** Read the disk now. Concurrent calls share one read. */
-export async function refreshPacks(fs?: PackFs): Promise<void> {
+export async function refreshPacks(fs?: PackFs, afterWrite = false): Promise<void> {
   const { folder } = packsSnapshot();
   if (!folder) {
     return;
   }
   const ongoing = pending.get(folder);
   if (ongoing) {
+    if (afterWrite) {
+      // An earlier scan may already have passed the newly saved pack.
+      await ongoing;
+      return refreshPacks(fs);
+    }
     return ongoing;
   }
   const read = refresh(folder, fs ?? disk);

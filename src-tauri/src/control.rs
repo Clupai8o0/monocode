@@ -241,6 +241,25 @@ pub fn init(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// A full-size Learn input still needs room for the token, action and receipt.
+// All other calls keep the original limit on the whole request.
+const MAX_CONTROL_REQUEST: usize = crate::mcp_access::MAX_LEARN_INPUT + 1024;
+
+fn parse_control_request(raw: &str) -> Result<Request, String> {
+    if raw.len() > MAX_CONTROL_REQUEST {
+        return Err("Request exceeds 256 KiB".into());
+    }
+    let request: Request = serde_json::from_str(raw).map_err(|_| "Invalid control request")?;
+    if raw.len() > 262_144
+        && (!matches!(request.namespace.as_str(), "mcp" | "app")
+            || !request.action.starts_with("learn.")
+            || request.input.to_string().len() > crate::mcp_access::MAX_LEARN_INPUT)
+    {
+        return Err("Request exceeds 256 KiB".into());
+    }
+    Ok(request)
+}
+
 fn serve(
     mut stream: TcpStream,
     app: &AppHandle,
@@ -253,7 +272,7 @@ fn serve(
         let mut raw = String::new();
         let mut reader = BufReader::new(&stream);
         (&mut reader)
-            .take(262_145)
+            .take(MAX_CONTROL_REQUEST as u64 + 1)
             .read_line(&mut raw)
             .map_err(|e| e.to_string())?;
         if raw.starts_with(mcp_endpoint::HELLO) && raw.len() <= 64 {
@@ -264,14 +283,11 @@ fn serve(
                 .map_err(|e| e.to_string())?;
             raw.clear();
             reader
-                .take(262_145)
+                .take(MAX_CONTROL_REQUEST as u64 + 1)
                 .read_line(&mut raw)
                 .map_err(|e| e.to_string())?;
         }
-        if raw.len() > 262_144 {
-            return Err("Request exceeds 256 KiB".into());
-        }
-        let request: Request = serde_json::from_str(&raw).map_err(|_| "Invalid control request")?;
+        let request = parse_control_request(&raw)?;
         if !request.input.is_object()
             || request.request_id.is_empty()
             || request.request_id.len() > 128
@@ -673,6 +689,23 @@ pub fn control_scopes(cwd: String, files: Vec<String>) -> Result<Vec<String>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mcp_access_allows_256_kib_of_learn_input_plus_the_envelope() {
+        let bytes = 256 * 1024 - json!({"pack":""}).to_string().len();
+        let mut request = json!({
+            "token":"a".repeat(68), "requestId":"b".repeat(64), "namespace":"mcp",
+            "action":"learn.pack.read", "input":{"pack":"x".repeat(bytes)}
+        });
+        assert!(parse_control_request(&request.to_string()).is_ok());
+        request["input"]["pack"] = json!("x".repeat(bytes + 1));
+        assert!(parse_control_request(&request.to_string()).is_err());
+        request["input"]["pack"] = json!("x".repeat(bytes));
+        request["namespace"] = json!("app");
+        assert!(parse_control_request(&request.to_string()).is_ok());
+        request["action"] = json!("sessions.list");
+        assert!(parse_control_request(&request.to_string()).is_err());
+    }
+
     #[test]
     fn app_tokens_are_bound_to_active_turns_and_cannot_control_orchestration() {
         let mut inner = Inner::default();

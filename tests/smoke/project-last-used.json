@@ -1,0 +1,39 @@
+{
+  "name": "project-last-used",
+  "timeoutMs": 120000,
+  "project": {
+    "files": {
+      "a/README.md": "Project A\n",
+      "b/README.md": "Project B\n",
+      "c/README.md": "Project C\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.recentProjects": "[{\"path\":\"{{project}}/a\",\"openedAt\":300},{\"path\":\"{{project}}/b\",\"openedAt\":200},{\"path\":\"{{project}}/c\",\"openedAt\":100}]",
+      "monocode.projectRailOrder": "[\"{{project}}/c\",\"{{project}}/b\",\"{{project}}/a\"]",
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "expect", "selector": "[data-project-path$=\"/a\"] ~ [data-project-path$=\"/b\"] ~ [data-project-path$=\"/c\"]", "timeout": 15000 },
+    { "do": "expectNot", "selector": ".project-card-stats", "timeout": 2000 },
+    { "do": "snapshot", "name": "01-opened-order" },
+    { "do": "click", "selector": "[data-project-path$=\"/c\"]" },
+    { "do": "waitFor", "selector": "[data-project-path$=\"/c\"][data-selected=\"true\"]", "timeout": 10000 },
+    { "do": "expect", "selector": "[data-project-path$=\"/a\"] ~ [data-project-path$=\"/b\"] ~ [data-project-path$=\"/c\"]" },
+    { "do": "snapshot", "name": "02-browsing-keeps-order" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "waitFor", "selector": "textarea[placeholder^=\"Ask, build\"]", "timeout": 10000 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "rail-last-used" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "in": "[data-transcript-content]", "text": "You said: rail-last-used", "timeout": 15000 },
+    { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "expect", "selector": "[data-project-path$=\"/c\"]:first-child ~ [data-project-path$=\"/a\"] ~ [data-project-path$=\"/b\"]" },
+    { "do": "snapshot", "name": "03-used-project-first" },
+    { "do": "quit" }
+  ]
+}

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { report } from "../../../platform/errors/report";
 import { openPathWithDefaultApp } from "../../../platform/tauri/fs";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
@@ -10,6 +10,7 @@ import { useHandoff } from "../model/handoff";
 import {
   projectHomeActions,
   type ProjectHomeActions,
+  subscribeProjectHomeSessions,
 } from "../model/homeActions";
 import { createPlanPrompt, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { useReadyItems } from "../model/readyList";
@@ -125,6 +126,17 @@ function HomeColumns({
   const readyItems = useReadyItems(project);
   const handoff = useHandoff(project);
   const plan = usePlan(project);
+
+  // Re-render when a shown session's title changes (a rename), not on every
+  // session list change.
+  const readTitles = () =>
+    needs
+      .map(({ sessionId }) => {
+        const session = currentActions()?.lookupSession?.(sessionId);
+        return session ? sessionDisplayTitle(session.title, session.harness) : "";
+      })
+      .join("\u0000");
+  useSyncExternalStore(subscribeProjectHomeSessions, readTitles, readTitles);
 
   const seen = new Set<string>();
   const rows = needs.flatMap(({ sessionId, kind }) => {

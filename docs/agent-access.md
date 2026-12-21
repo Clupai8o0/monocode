@@ -13,6 +13,9 @@ independent of navigation: `reveal` defaults to `false`, so a background launch
 can stay visible in history without switching the user's current conversation.
 
 - `models.list` shows available providers, models, settings, and permission modes.
+- `learn.status` lists courses, progress, cards due and this week's steps. All three Learn actions are unavailable in client projects.
+- `learn.pack.read` takes `{"pack":"slug"}` and returns steps, links and progress. Add `"cards":true` for full cards.
+- `learn.roadmap.save` takes `{"pack":{"slug":"demo","title":"Demo","units":[]}}`. It merges units, steps and cards by ID. Supply the full list of links to replace it, or `[]` to clear it. Set `"mode":"create"` to refuse an existing pack. Leave out notes, tutor prompts, exercise files, commands and earned XP.
 - `runs.report` shows an outside model in **Running in background** for the calling desktop session only. Send `{"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}` and then `{"action":"end","id":"r1"}`. A valid session token works between turns and with Operator off while the window is open. Runs expire after 30 minutes by default and disappear on restart.
 - `monos.list` shows only Monos assigned exclusively to the chat's local project, including their instructions, `soulHash` and habits.
 - `monos.configure` creates a Mono by name or reuses a matching one. Pass an `id` from `monos.list` to edit or rename it. Changing standing `instructions` requires Full access and, for an existing file, its current `soulHash` as `expectedSoulHash`.
@@ -29,6 +32,26 @@ can stay visible in history without switching the user's current conversation.
 
 Retry an uncertain mutation with the same request ID and identical input.
 Unknown fields and invalid options produce errors instead of being ignored.
+
+## Outside agents over MCP
+
+In **Settings > MCP access**, turn on **Allow outside agents**, add a client and copy its one-time config into the agent. Keep MonoCode open.
+
+**Learning** starts at **Off**, including for existing clients. It is separate from session access. Choose **Read** or **Edit roadmaps** and leave projects empty for a learning-only agent. If any selected project is a client project, MonoCode hides and refuses all three learning tools.
+
+| Tool | Learning | What to send |
+|---|---|---|
+| `monocode_learn_status` | Read or Edit roadmaps | Send `{}` for packs, progress, due cards and this week's steps. |
+| `monocode_learn_pack_read` | Read or Edit roadmaps | Send `{"pack":"demo"}` for steps and links. Add `"cards":true` for the full cards. |
+| `monocode_learn_roadmap_save` | Edit roadmaps | Send a `pack` object with `slug`, `units` and their `steps`. Include titles for new items. |
+
+A learning-only agent (no projects) sees these three tools and nothing else. It gets paths inside the Courses folder only, never where the folder sits on this Mac, and no machine names or file error text.
+
+Learning limits these three tools. A client with Supervised or Full access can still ask a session it starts to use Learn, as it can ask that session to do anything else. Give a learning agent Read only and no projects.
+
+These tools take no `project`. Saves merge by ID unless you set `mode` to `"create"` to require a new pack. Omitted fields stay unchanged. Use `links: []` to clear links. Keep each call within 256 KB, 60 units and 400 steps. For retries, reuse the same `requestId` and arguments.
+
+Agents can update roadmaps, links and cards. They cannot mark steps done, change progress, read note text or set commands or tutor prompts.
 
 ## Orchestration workers
 

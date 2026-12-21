@@ -1,18 +1,21 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listDir, readTextFile } from "../../../platform/tauri/fs";
 import demo from "./__fixtures__/demo-pack.json";
+import { appLearnDeps, handleLearnAction } from "./learnAgent";
 import { saveLearnSettings } from "./learnSettings";
 import {
-  loadPacks, packsSnapshot, parsePack, refreshPacks, resolveNotePath, subscribePacks, usePacks,
+  loadPacks, packsSnapshot, parsePack, readPackText, refreshPacks, resolveNotePath, subscribePacks, usePacks,
 } from "./packs";
 import type { Pack, PacksSnapshot } from "./types";
 
 vi.mock("../../../platform/tauri/fs", () => ({
   listDir: vi.fn(), readTextFile: vi.fn(),
 }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const loaded = { dir: "/packs/demo", pack: demo as Pack };
 const unit = demo.units[0];
@@ -181,6 +184,13 @@ it.each([
   expect(packsSnapshot()).toMatchObject({ status: "loading", packs: [] });
 });
 
+it("treats a missing Windows pack folder as new, but propagates read failures", async () => {
+  vi.mocked(readTextFile).mockRejectedValueOnce("The system cannot find the path specified. (os error 3)");
+  expect(await readPackText("C:/packs/demo/pack.json")).toBeNull();
+  vi.mocked(readTextFile).mockRejectedValueOnce("A directory is not a file (os error 21)");
+  await expect(readPackText("/packs/demo/pack.json")).rejects.toMatch(/directory/);
+});
+
 it("starts empty, shares concurrent reads and restores cached packs synchronously before refreshing", async () => {
   expect(packsSnapshot().status).toBe("empty");
   saveLearnSettings({ folder: "/packs" });
@@ -205,6 +215,40 @@ it("starts empty, shares concurrent reads and restores cached packs synchronousl
     expect(renders[0]).toMatchObject({ packs: [loaded], status: "cached" });
     expect(renders.at(-1)).toMatchObject({ status: "ready", packs: [{ pack: { title: "Changed" } }] });
     expect(listDir).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("publishes a saved pack to a mounted Learn view even with an older folder read in flight", async () => {
+  saveLearnSettings({ folder: "/packs" });
+  await refreshPacks({ listDir: async () => [], readText: readTextFile });
+  let finish!: (entries: ReturnType<typeof entry>[]) => void;
+  const pending = refreshPacks({ listDir: () => new Promise(resolve => { finish = resolve; }), readText: readTextFile });
+  vi.mocked(readTextFile).mockRejectedValueOnce("No such file (os error 2)");
+  vi.mocked(invoke).mockImplementationOnce(async (command, args) => {
+    expect(command).toBe("learn_pack_write");
+    expect(args).toMatchObject({ folder: "/packs", slug: "demo", expected: null });
+    vi.mocked(readTextFile).mockResolvedValue((args as { text: string }).text);
+    setTimeout(() => finish([]), 0);
+    return { backup: null };
+  });
+  function Courses()
+  {
+    return usePacks().packs.map(item => item.pack.title).join();
+  }
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(createElement(Courses)));
+    expect(node.textContent).toBe("");
+    await act(async () => {
+      await handleLearnAction("learn.roadmap.save", {
+        pack: { slug: "demo", title: "New tiles", units: [] },
+      }, appLearnDeps);
+      await pending;
+    });
+    expect(node.textContent).toBe("New tiles");
   } finally {
     await act(async () => root.unmount());
   }

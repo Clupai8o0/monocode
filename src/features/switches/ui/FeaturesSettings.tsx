@@ -62,7 +62,7 @@ function Toggle({
       }`}
     >
       <span
-        className={`absolute top-0.5 size-4 rounded-full bg-white shadow transition-transform ${
+        className={`absolute left-0 top-0.5 size-4 rounded-full bg-white shadow transition-transform ${
           on ? "translate-x-[18px]" : "translate-x-0.5"
         }`}
       />

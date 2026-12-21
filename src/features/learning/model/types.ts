@@ -1,7 +1,7 @@
 // Learn & Play: the shapes shared by the model, the art and the views.
 //
 // Course content never lives in this repo. A pack is a pack.json file in a
-// folder the user picks (one sub-folder per course); the app only reads it.
+// folder the user picks (one sub-folder per course).
 
 /** The five card kinds. Each step carries at most one card of each kind. */
 export type CardKind = "pattern" | "plan" | "trace" | "cost" | "watch";
@@ -50,6 +50,8 @@ export type PackExercise = {
 /** XP for a step's first passed exercise when the pack sets none. */
 export const EXERCISE_XP = 10;
 
+export type PackLink = { url: string; label?: string };
+
 export type PackStep = {
   /** Unique within the pack. Progress is keyed by `<pack slug>/<step id>`. */
   id: string;
@@ -57,6 +59,7 @@ export type PackStep = {
   /** About how long the step takes, video plus exercise. */
   minutes?: number;
   video?: { url: string; label?: string };
+  links?: PackLink[];
   /** A markdown note, relative to the pack's folder. */
   note?: string;
   cards: PackCard[];
@@ -77,6 +80,7 @@ export type Pack = {
   /** Folder-safe id, e.g. "js-algorithms". Must match ^[a-z0-9][a-z0-9-]{0,63}$. */
   slug: string;
   title: string;
+  links?: PackLink[];
   /** Optional tutor prompt for "Teach me". Placeholders: {pack} {unit} {step} {note} {exercise}. */
   tutor?: string;
   units: PackUnit[];

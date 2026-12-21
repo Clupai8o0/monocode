@@ -6,7 +6,10 @@ import { openPathWithDefaultApp } from "../../../platform/tauri/fs";
 import { publishNeedsItems } from "../../needsYou/model/projectNeeds";
 import { newSession } from "../../sessions/model/session";
 import { useHandoff } from "../model/handoff";
-import { registerProjectHomeActions } from "../model/homeActions";
+import {
+  notifyProjectHomeSessionsChanged,
+  registerProjectHomeActions,
+} from "../model/homeActions";
 import { createPlanPrompt, SUGGEST_TASKS_PROMPT } from "../model/homePrompts";
 import { parsePlan } from "../model/planModel";
 import { useReadyItems } from "../model/readyList";
@@ -103,6 +106,27 @@ it("shows only the first case per known session and opens the session before clo
   act(() => rows[0].click());
   expect(openSession).toHaveBeenCalledWith("s");
   expect(openSession).toHaveBeenCalledBefore(after);
+});
+
+it("shows a renamed session's new title in Needs you", () => {
+  let session = { ...newSession("codex", "/p"), id: "r", title: "codex · Old name" };
+  const restore = registerProjectHomeActions({
+    openSession,
+    newChat,
+    lookupSession: (id) => (id === session.id ? session : undefined),
+  });
+  renderInline();
+  act(() =>
+    publishNeedsItems([
+      { key: "1", sessionId: "r", kind: "question", projectPath: "/p" },
+    ]),
+  );
+  expect(container.textContent).toContain("Old name");
+  session = { ...session, title: "codex · New name" };
+  act(() => notifyProjectHomeSessionsChanged());
+  expect(container.textContent).toContain("New name");
+  expect(container.textContent).not.toContain("Old name");
+  restore();
 });
 
 it("keeps started tasks inline and shows the latest handoff with its age", () => {
