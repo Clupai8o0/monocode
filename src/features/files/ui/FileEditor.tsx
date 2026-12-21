@@ -198,6 +198,7 @@ export function FileEditor({
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
   const [reloadKey, setReloadKey] = useState(0);
   const [draft, setDraft] = useState("");
+  const reloadGitDiff = useRef<(() => void) | null>(null);
   const [gitBase, setGitBase] = useState<{
     path: string;
     original: string;
@@ -427,27 +428,18 @@ export function FileEditor({
     const onGit = () => {
       if (!document.hidden) load();
     };
-    let timer = 0;
-    const onDisk = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        load();
-        void reloadFromDisk();
-      }, 50);
-    };
+    reloadGitDiff.current = load;
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
-    const unsubGit = subscribeGitChanged(onGit);
-    const unsubWatch = watchFile(path, onDisk);
+    const unsubGit = subscribeGitChanged(onGit, cwd);
     return () => {
       cancelled = true;
-      window.clearTimeout(timer);
+      reloadGitDiff.current = null;
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
       unsubGit();
-      unsubWatch();
     };
-  }, [cwd, path, reloadFromDisk, showDiff]);
+  }, [cwd, path, showDiff]);
 
   const gitDiff = gitBase?.path === path ? gitBase : null;
   const gitOriginal = gitDiff?.original ?? null;
@@ -465,7 +457,14 @@ export function FileEditor({
     const stop = watchFile(path, () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        void reloadFromDisk();
+        // A tool with no reported paths nudges every editor. Only refresh
+        // this diff if its actual disk version changed.
+        const before = keepMineExpected(syncRef.current);
+        void reloadFromDisk().then(() => {
+          if (pathRef.current === path && before !== keepMineExpected(syncRef.current)) {
+            reloadGitDiff.current?.();
+          }
+        });
       }, 50);
     });
     return () => {

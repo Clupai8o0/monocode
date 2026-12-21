@@ -533,7 +533,7 @@ function useSessionProjects(
     const unsubscribeReview = subscribeReviewChanged((changed) => {
       if (!changed || changed === sessionId) load();
     });
-    const unsubscribeGit = subscribeGitChanged(load);
+    const unsubscribeGit = subscribeGitChanged(load, cwd);
     return () => {
       disposed = true;
       unsubscribeReview();
