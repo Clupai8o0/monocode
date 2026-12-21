@@ -12,6 +12,12 @@ import { MessagesChip } from "./MessagesChip";
 const policy = { version: 1, clientFolders: ["/clients"], projects: {} };
 const operator = vi.hoisted(() => vi.fn());
 vi.mock("../../agent-app/hooks/useOperatorPolicy", () => ({ useOperatorPolicy: operator }));
+// Real locations: /work/linked is a symlink into the client folder.
+const realPath = vi.hoisted(() => (path: string) => path.replace(/^\/work\/linked/, "/clients/linked"));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (_command: string, args: { path: string }) => realPath(args.path)),
+}));
+const settle = () => act(async () => {});
 
 let container: HTMLDivElement;
 let root: Root;
@@ -237,6 +243,7 @@ describe("Send to all", () => {
     click(button("Send to all"));
     candidates.mockReturnValue(sessions);
     click(button("All projects"));
+    await settle();
     expect(panel().textContent).toContain("Gets it (3): Alpha, Beta, Extra");
     expect(panel().textContent).not.toMatch(/Private|Upwork/);
     candidates.mockReturnValue([idle, { ...sessions[2], busy: true }]);
@@ -259,5 +266,27 @@ describe("Send to all", () => {
     click(button("This project"));
     typeMessage("Hello");
     expect(button("Send to 0 sessions").disabled).toBe(true);
+  });
+
+  it("leaves out a client project reached through a symlink, in the feed and in Send to all", async () => {
+    const linked = { sessionId: "l", name: "Linked", cwd: "/work/linked/app" };
+    recordMessage({ ...app, from: linked, text: "linked-secret" });
+    recordMessage({ ...app, text: "plain" });
+    candidates.mockReturnValue([
+      { id: "a", title: "Alpha", cwd: "/home", busy: false, hidden: false, mono: false,
+        orchestration: false, needsInput: false, draft: false, started: true },
+      { id: "l", title: "Linked", cwd: "/work/linked/app", busy: false, hidden: false, mono: false,
+        orchestration: false, needsInput: false, draft: false, started: true },
+    ]);
+    render();
+    await settle();
+    click(chip());
+    expect(panel().textContent).toContain("plain");
+    expect(panel().textContent).not.toContain("linked-secret");
+    click(button("Send to all"));
+    click(button("All projects"));
+    await settle();
+    expect(panel().textContent).toContain("Gets it (1): Alpha");
+    expect(panel().textContent).not.toContain("Linked");
   });
 });

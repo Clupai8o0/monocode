@@ -1,3 +1,4 @@
+import { useClientCheck } from "../hooks/useClientCheck";
 import { useMemo, useState } from "react";
 import { openSessionRef } from "../../sessions/model/sessionRefs";
 import { recordMessage, type MessageEntry, type MessageParty } from "../model/messageLog";
@@ -81,7 +82,7 @@ export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: Messag
   );
 }
 
-function SendHeader({ project, sendToAll: adapter, isClient }: SendProps)
+function SendHeader({ project, sendToAll: adapter }: SendProps)
 {
   const [expanded, setExpanded] = useState(false);
   const [scope, setScope] = useState<SendScope>("project");
@@ -89,8 +90,13 @@ function SendHeader({ project, sendToAll: adapter, isClient }: SendProps)
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [summary, setSummary] = useState("");
-  const plan = useMemo(() => planSendToAll(candidates, scope, project, isClient),
-    [candidates, scope, project, isClient]);
+  // Recipients are checked at their real location; until known, a folder is left out.
+  const recipientPaths = useMemo(() => [project, ...candidates.map((candidate) => candidate.cwd)]
+    .filter((path): path is string => !!path), [project, candidates]);
+  const recipientCheck = useClientCheck(recipientPaths);
+  const planClient = useMemo(() => recipientCheck ?? (() => true), [recipientCheck]);
+  const plan = useMemo(() => planSendToAll(candidates, scope, project, planClient),
+    [candidates, scope, project, planClient]);
   const count = plan.reach.length;
   // Built once per plan, so typing the message never redoes the list.
   const preview = useMemo(() => (
@@ -112,7 +118,7 @@ function SendHeader({ project, sendToAll: adapter, isClient }: SendProps)
     }
     const fresh = adapter.candidates();
     setCandidates(fresh);
-    const current = planSendToAll(fresh, scope, project, isClient);
+    const current = planSendToAll(fresh, scope, project, planClient);
     if (!current.reach.length) {
       return;
     }

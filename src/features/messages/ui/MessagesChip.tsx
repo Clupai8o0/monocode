@@ -3,9 +3,8 @@ import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "../../../app/shell/Us
 import { MessageMultiple } from "../../../shared/ui/icons";
 import { Popover, type PopoverDismissReason } from "../../../shared/ui/Popover";
 import { useOperatorPolicy } from "../../agent-app/hooks/useOperatorPolicy";
-import { operatorProject } from "../../agent-app/model/operatorPolicy";
+import { useClientCheck } from "../hooks/useClientCheck";
 import { useFeature } from "../../switches/model/featureSwitches";
-import { isClientPath } from "../../sync/model/projectKeys";
 import { useMessageLog } from "../hooks/useMessageLog";
 import {
   markMessagesSeen, messagesSeenAt, subscribeMessageLog, unseenCount, visibleMessages, type MessageEntry,
@@ -40,12 +39,13 @@ function EnabledChip({ variant = "footer", project, sendToAll, nameOf }: Message
 {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const { policy, error } = useOperatorPolicy();
+  const { error } = useOperatorPolicy();
   const log = useMessageLog();
+  // Every folder the feed could show, checked at its real location (Send to all checks its own).
+  const paths = useMemo(() => [project, ...log.flatMap(({ from, to }) => [from.cwd, to.cwd])]
+    .filter((path): path is string => !!path), [log, project]);
   // A custom client folder could be anywhere. Wait for policy before showing names or counts.
-  const isClient = useMemo(() => policy && !error
-    ? (path: string) => isClientPath(path) || operatorProject(policy, path).client
-    : null, [policy, error]);
+  const isClient = useClientCheck(paths);
   const entries = useMemo(() => isClient ? visibleMessages(log, project, isClient) : [], [log, project, isClient]);
   const showingMessages = open && !!isClient;
   useEffect(() => {
