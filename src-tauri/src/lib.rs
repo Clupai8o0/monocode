@@ -14,6 +14,7 @@ pub mod control_cli;
 mod cost_report;
 mod cursor_store;
 mod cursor_usage;
+mod default_app;
 mod openrouter_usage;
 mod devin_config;
 mod devin_usage;
@@ -451,6 +452,7 @@ pub fn run() {
             external_editor::open_in_external_editor,
             fs::resolve_project_location,
             fs::open_path_with_default_app,
+            default_app::default_app_name,
             fs::list_dir,
             fs::list_project_files,
             fs::git_diff_stats,

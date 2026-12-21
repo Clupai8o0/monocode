@@ -19,6 +19,7 @@ import {
   type FilePaneTab,
 } from "../../workspace/model/layout";
 import { isImagePath, isPdfPath, isVideoPath } from "../model/filePreview";
+import { isOpenInAppBinaryPath } from "../model/openInApp";
 import type { TerminalMetaPatch } from "../../terminal/model/terminalTab";
 import type { EditorNavigationTarget } from "../../search/model/search";
 import { editorPathsEqual } from "../../search/model/search";
@@ -32,6 +33,7 @@ import {
 import { AgentTabView } from "../../sessions/ui/AgentTabView";
 import { MarkdownPreview } from "../../sessions/ui/AgentMarkdown";
 import { BinaryFileView } from "./BinaryFileView";
+import { OpenInAppCard } from "./OpenInApp";
 import { ReleaseNotesSurface } from "../../../app/ui/ReleaseNotesSurface";
 import { WorkingTreeDiffSurface as WorkingTreeDiff } from "../../source-control/ui/workingTreeDiffSurface";
 import { isRemoteProjectPath } from "../../projects/model/recents";
@@ -216,6 +218,8 @@ function FilePaneComponent({
                   cwd={file.cwd}
                   visible={visible && file.id === pane.activeFileId}
                 />
+              ) : isOpenInAppBinaryPath(file.path) ? (
+                <OpenInAppCard path={file.path} />
               ) : (
                 <FileEditor
                   path={file.path}
