@@ -146,6 +146,33 @@ function fixture() {
 }
 
 describe("agent app commands", () => {
+  it.each(["learn.status", "learn.pack.read", "learn.roadmap.save"])(
+    "keeps %s out of client projects and linked checkouts",
+    async (action) => {
+      const { source, host } = fixture();
+      host.policy = async () => ({ version: 1, clientFolders: ["/clients"], projects: {} });
+      host.canonical = async (path) => path.replace("/alias", "/clients");
+      source.cwd = "/clients/app";
+      await expect(handleAgentApp(source, "id", action, {}, host)).rejects.toThrow(/client project/);
+      source.cwd = "/personal";
+      source.worktreeCwd = "/alias/app";
+      host.isMono = () => true;
+      await expect(handleAgentApp(source, "id", action, {}, host)).rejects.toThrow(/client project/);
+    },
+  );
+
+  it("offers Learn to ordinary sessions and Monos, without project overrides or invalid write IDs", async () => {
+    const { source, host } = fixture();
+    const call = () => handleAgentApp(source, "ok", "learn.status", {}, host);
+    expect(await call()).toMatchObject({ folder: null, packs: [] });
+    host.isMono = () => true;
+    expect(await call()).toMatchObject({ folder: null, packs: [] });
+    await expect(handleAgentApp(source, "id", "learn.status", { project: "/other" }, host))
+      .rejects.toThrow(/project/);
+    await expect(handleAgentApp(source, "bad/id", "learn.roadmap.save", {}, host))
+      .rejects.toThrow(/request ID/i);
+  });
+
   it.each(
     RUNTIME_MODES.flatMap((sourceMode) =>
       RUNTIME_MODES.map((targetMode) => [sourceMode, targetMode] as const),

@@ -82,8 +82,11 @@ const ACTIONS: [&str; 12] = [
     "list", "delegate", "get", "steer", "message", "retry", "cancel", "wait", "review", "finish",
     "respond", "answer",
 ];
-const APP_ACTIONS: [&str; 44] = [
+const APP_ACTIONS: [&str; 47] = [
     "models.list",
+    "learn.status",
+    "learn.pack.read",
+    "learn.roadmap.save",
     "monos.list",
     "monos.configure",
     "monos.all",
@@ -145,6 +148,11 @@ one. It may be left out when the Mono has a single project.
 
 Actions:
   models.list    {}  Available providers, configured accounts, models, settings and permission modes.
+  learn.status   {}  Courses, progress, cards due and this week's steps. Learn is off in client projects.
+  learn.pack.read {"pack":"slug","cards":false}  Steps and links. Set cards:true for full cards.
+  learn.roadmap.save {"pack":{"slug":"demo","title":"Demo","units":[]},"mode":"merge"}
+                  Add or update units, steps, cards and links by id. Use create for new packs only.
+                  Leave out notes, tutor prompts, exercise files and commands.
   monos.list     {}  List Monos assigned exclusively to this local project,
                   including id, name, instructions, soulHash and habits.
                   Returns enabled:false and an empty list when Monos are off.
@@ -775,6 +783,9 @@ mod tests {
             "projects.create",
             "monos.list",
             "monos.configure",
+            "learn.status",
+            "learn.pack.read",
+            "learn.roadmap.save",
             "monos.all",
             "chats.recent",
             "chats.read",

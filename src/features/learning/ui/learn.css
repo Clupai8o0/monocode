@@ -25,6 +25,20 @@
 .learn-secondary:hover { background: var(--color-selection-emphasis); }
 .learn-primary[aria-keyshortcuts], .learn-secondary[aria-keyshortcuts] { min-height: 44px; }
 
+.learn-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+}
+
+.learn-links button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
 .learn-task {
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr) 120px;

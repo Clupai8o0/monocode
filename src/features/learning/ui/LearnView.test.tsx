@@ -179,6 +179,36 @@ it("shows the cached path, chooses packs, hides the room and handles an empty qu
   expect(container.querySelector("aside")).toBeTruthy();
 });
 
+it("opens step links in the browser by label or hostname", async () => {
+  const links = [{ url: "https://example.org/one", label: "First" }, { url: "http://two.example.org/path" }];
+  render(<StepPanel pack={pack} unit={{ ...unit, steps: [{ ...steps[0], links }] }}
+    done={new Set()} onSelect={vi.fn()} onClose={vi.fn()} />);
+  await click("First");
+  await click("two.example.org");
+  expect(openUrl).toHaveBeenNthCalledWith(1, links[0].url);
+  expect(openUrl).toHaveBeenNthCalledWith(2, links[1].url);
+});
+
+it("shows up to three pack links directly and groups longer lists under Links", async () => {
+  const links = [1, 2, 3, 4].map(i => ({ url: `https://example.org/${i}`, label: `Page ${i}` }));
+  const show = (count: number) => {
+    const loaded = { ...pack, pack: { ...pack.pack, links: links.slice(0, count) } };
+    vi.mocked(usePacks).mockReturnValue({ ...snapshot, packs: [loaded] });
+    render();
+  };
+  show(3);
+  expect(button("Page 3")).toBeTruthy();
+  expect(button("Links")).toBeUndefined();
+  show(4);
+  expect(button("Page 3")).toBeUndefined();
+  await click("Links");
+  expect(button("Links")?.getAttribute("aria-expanded")).toBe("true");
+  await click("Page 4");
+  expect(openUrl).toHaveBeenCalledWith(links[3].url);
+  await click("Links");
+  expect(button("Page 4")).toBeUndefined();
+});
+
 it("opens a step, reads the note and starts a tutor draft without sending it", async () => {
   vi.mocked(readTextFile).mockResolvedValue("Demo text");
   render();

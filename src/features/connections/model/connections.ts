@@ -247,6 +247,10 @@ export async function loadRemoteSession(
     (params) => remoteRequest(machineId, "attachments.read", params));
 }
 
+export function cachedMachineName(machineId: string): string | undefined {
+  return cachedMachines.find((entry) => entry.id === machineId)?.name;
+}
+
 /** The connected machine for an environment, from the last machine list read. */
 export function knownRemoteMachine(
   environmentId: string,

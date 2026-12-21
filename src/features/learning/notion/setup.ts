@@ -273,7 +273,8 @@ async function setupDatabase(transport: NotionTransport, options: SetupOptions):
 
 export function pageKey(page: NotionPage): string
 {
-  return plainText(page.properties[PROP.key]?.rich_text).trim();
+  // A step id can end in spaces. Keep the exact suffix used by orderedSteps.
+  return plainText(page.properties[PROP.key]?.rich_text).trimStart();
 }
 
 /** Two laptops can create the same key. Always use the oldest page, without deleting the rest. */
