@@ -12,13 +12,14 @@ import {
 } from "../model/mono";
 import { findMascot } from "../../projects/model/projectMascots";
 import { mapLocalStorage } from "../../moveIn/model/mapLocalStorage";
-import { AUDITOR_MONO, AUDITOR_SOUL } from "./auditorMono";
-import { DOJO_FOLDER, DOJO_MONO, DOJO_SOUL } from "./dojoMono";
-import { GRAFT_MONO, GRAFT_SOUL } from "./graftMono";
+import { AUDITOR_MONO } from "./auditorMono";
+import { COACH_MONO, COACH_SOUL } from "./coachMono";
+import { DOJO_FOLDER, DOJO_MONO } from "./dojoMono";
+import { FIXER_MONO, FIXER_SOUL } from "./fixerMono";
 import { KICKOFF_MONO, KICKOFF_SOUL } from "./kickoffMono";
-import { MONO_MAKER, MONO_MAKER_SOUL } from "./makerMono";
+import { MONO_MAKER } from "./makerMono";
 import { SWEEP_MONO, SWEEP_SOUL } from "./sweepMono";
-import { WORKFLOW_COACH_MONO, WORKFLOW_COACH_SOUL } from "./workflowCoachMono";
+import { WORKFLOW_COACH_MONO } from "./workflowCoachMono";
 import { isStarterMono, STARTER_MONOS } from "./allStarterMonos";
 import { monoShowsIn } from "./monoShowsIn";
 import { DEFAULT_PROJECTS_PARENT } from "./projectFolders";
@@ -46,7 +47,9 @@ afterEach(() => vi.unstubAllGlobals());
 describe("starter Monos", () => {
   async function moveIn(old: Record<string, string>) {
     const current: Record<string, string> = {};
-    for (const key of [ROSTER_KEY, ...STARTER_MONOS.flatMap((s) => s.legacyKey ? [s.key, s.legacyKey] : [s.key])]) {
+    const specs = [...STARTER_MONOS, MONO_MAKER];
+    const keys = specs.flatMap((s) => s.legacyKey ? [s.key, s.legacyKey] : [s.key]);
+    for (const key of [ROSTER_KEY, ...keys]) {
       const value = localStorage.getItem(key);
       if (value !== null) current[key] = value;
     }
@@ -69,7 +72,7 @@ describe("starter Monos", () => {
     await moveIn(old);
     await moveIn(old);
     expect(listMonos().map((m) => m.name)).toEqual([
-      "Kickoff", "Mono Maker", "Coding Coach", "Git Fixer", "Code Audit", "Workflow Coach",
+      "Kickoff", "Mono Maker", "Coach", "Fixer",
     ]);
     expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
     expect(starterMonoId(MONO_MAKER)).toBe("old-maker");
@@ -79,7 +82,7 @@ describe("starter Monos", () => {
   it("keeps edited and chatted-with starters when moving in", async () => {
     await seedStarterMonos();
     const kickoff = starterMonoId(KICKOFF_MONO)!;
-    const maker = starterMonoId(MONO_MAKER)!;
+    const maker = ensureStarterMono(MONO_MAKER)!;
     updateMono(kickoff, (mono) => ({ ...mono, sessionId: "mine" }));
     updateMono(maker, (mono) => ({ ...mono, color: "#abcdef" }));
     await moveIn({
@@ -92,7 +95,7 @@ describe("starter Monos", () => {
     expect(starterMonoId(KICKOFF_MONO)).toBe("old-kickoff");
   });
 
-  it("seeds all seven once in rail order, with their new keys, looks, souls and no projects", async () => {
+  it("seeds all four once in rail order, with their new keys, looks, souls and no projects", async () => {
     expect(DEFAULT_PROJECTS_PARENT).toBe("~/Documents/projects");
     expect(DOJO_FOLDER).toBe("~/Documents/projects/dojo");
 
@@ -100,22 +103,21 @@ describe("starter Monos", () => {
     await seedStarterMonos();
 
     const roster = listMonos();
-    expect(roster).toHaveLength(7);
+    expect(roster).toHaveLength(4);
     expect(roster.map((mono) => mono.name)).toEqual([
       "New Project",
-      "Mono Builder",
+      "Coach",
       "Mac Cleanup",
-      "Coding Coach",
-      "Git Fixer",
-      "Code Audit",
-      "Workflow Coach",
+      "Fixer",
     ]);
 
     expect(KICKOFF_MONO.key).toBe("monocode.starter.kickoff");
     expect(MONO_MAKER.key).toBe("monocode.starter.maker");
     expect(SWEEP_MONO.key).toBe("monocode.starter.sweep");
     expect(DOJO_MONO.key).toBe("monocode.starter.dojo");
-    expect(GRAFT_MONO.key).toBe("monocode.starter.graft");
+    expect(FIXER_MONO.key).toBe(AUDITOR_MONO.key);
+    expect(FIXER_MONO.legacyKey).toBe(AUDITOR_MONO.legacyKey);
+    expect(COACH_MONO.key).toBe(WORKFLOW_COACH_MONO.key);
     expect(AUDITOR_MONO.key).toBe("monocode.starter.auditor");
     expect(WORKFLOW_COACH_MONO.key).toBe("monocode.starter.workflowCoach");
 
@@ -128,12 +130,13 @@ describe("starter Monos", () => {
       projects: [],
       instructions: KICKOFF_SOUL,
     });
-    expect(findMono(starterMonoId(MONO_MAKER)!)).toMatchObject({
-      name: "Mono Builder",
-      mascot: "hammer",
-      color: MONO_COLORS[6],
+    expect(findMono(starterMonoId(COACH_MONO)!)).toMatchObject({
+      name: "Coach",
+      job: "Coaching, workflows and new Monos",
+      mascot: "cap",
+      color: MONO_COLORS[7],
       projects: [],
-      instructions: MONO_MAKER_SOUL,
+      instructions: COACH_SOUL,
     });
     expect(findMono(starterMonoId(SWEEP_MONO)!)).toMatchObject({
       name: "Mac Cleanup",
@@ -142,34 +145,16 @@ describe("starter Monos", () => {
       projects: [],
       instructions: SWEEP_SOUL,
     });
-    expect(findMono(starterMonoId(DOJO_MONO)!)).toMatchObject({
-      name: "Coding Coach",
-      mascot: "cap",
-      color: MONO_COLORS[0],
-      projects: [],
-      instructions: DOJO_SOUL,
-    });
-    expect(findMono(starterMonoId(GRAFT_MONO)!)).toMatchObject({
-      name: "Git Fixer",
-      mascot: "branch",
-      color: MONO_COLORS[4],
-      projects: [],
-      instructions: GRAFT_SOUL,
-    });
-    expect(findMono(starterMonoId(AUDITOR_MONO)!)).toMatchObject({
-      name: "Code Audit",
+    expect(findMono(starterMonoId(FIXER_MONO)!)).toMatchObject({
+      name: "Fixer",
+      job: "Fixes bugs and merge conflicts",
       mascot: "lens",
       color: MONO_COLORS[8],
       projects: [],
-      instructions: AUDITOR_SOUL,
+      instructions: FIXER_SOUL,
     });
-    expect(findMono(starterMonoId(WORKFLOW_COACH_MONO)!)).toMatchObject({
-      name: "Workflow Coach",
-      mascot: "gear",
-      color: MONO_COLORS[7],
-      projects: [],
-      instructions: WORKFLOW_COACH_SOUL,
-    });
+    for (const soul of [COACH_SOUL, FIXER_SOUL])
+      expect(new TextEncoder().encode(soul).length).toBeLessThan(7_000);
 
     for (const spec of STARTER_MONOS) {
       const id = starterMonoId(spec)!;
@@ -194,27 +179,27 @@ describe("starter Monos", () => {
 
   it("preserves user edits on re-seeding and keeps deleted starters deleted", async () => {
     await seedStarterMonos(STARTER_MONOS);
-    const graftId = starterMonoId(GRAFT_MONO)!;
-    updateMono(graftId, (current) => ({
+    const fixerId = starterMonoId(FIXER_MONO)!;
+    updateMono(fixerId, (current) => ({
       ...current,
-      name: "My Graft",
+      name: "My Fixer",
       instructions: "My rules",
       projects: [APP],
     }));
 
     await seedStarterMonos(STARTER_MONOS);
-    expect(findMono(graftId)).toMatchObject({
-      name: "My Graft",
+    expect(findMono(fixerId)).toMatchObject({
+      name: "My Fixer",
       instructions: "My rules",
       projects: [APP],
     });
-    expect(monoShowsIn(findMono(graftId)!, SITE)).toBe(true);
+    expect(monoShowsIn(findMono(fixerId)!, SITE)).toBe(true);
 
-    removeMono(graftId);
+    removeMono(fixerId);
     await seedStarterMonos(STARTER_MONOS);
-    expect(starterMonoId(GRAFT_MONO)).toBeUndefined();
-    expect(ensureStarterMono(GRAFT_MONO)).toBeUndefined();
-    expect(listMonos()).toHaveLength(6);
+    expect(starterMonoId(FIXER_MONO)).toBeUndefined();
+    expect(ensureStarterMono(FIXER_MONO)).toBeUndefined();
+    expect(listMonos()).toHaveLength(3);
   });
 
   it("honours old monocode.fork.* keys so imported profiles are neither doubled nor resurrected", async () => {
@@ -252,8 +237,8 @@ describe("starter Monos", () => {
 
     await seedStarterMonos(STARTER_MONOS);
 
-    // Two imported and four fresh. Deleted Sweep stays deleted.
-    expect(listMonos()).toHaveLength(6);
+    // Two imported and two fresh. Deleted Sweep stays deleted.
+    expect(listMonos()).toHaveLength(4);
     expect(starterMonoId(KICKOFF_MONO)).toBe(importedKickoff.id);
     expect(starterMonoId(MONO_MAKER)).toBe(importedMaker.id);
     expect(starterMonoId(SWEEP_MONO)).toBeUndefined();
@@ -261,9 +246,7 @@ describe("starter Monos", () => {
     expect(JSON.parse(localStorage.getItem(KICKOFF_MONO.key)!)).toEqual({
       id: importedKickoff.id,
     });
-    expect(JSON.parse(localStorage.getItem(MONO_MAKER.key)!)).toEqual({
-      id: importedMaker.id,
-    });
+    expect(isStarterMono(importedMaker.id)).toBe(false);
   });
 
   it("never creates a duplicate when a starter storage key holds corrupt JSON", () => {

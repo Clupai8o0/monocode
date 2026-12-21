@@ -2,9 +2,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { removeMono } from "../../monos/model/mono";
 import { rememberPastChat } from "../../monos/model/monoPastChats";
-import { GRAFT_MONO } from "../../monos/starters/graftMono";
+import { FIXER_MONO } from "../../monos/starters/fixerMono";
 import { ensureStarterMono } from "../../monos/starters/starterMono";
-import { WORKFLOW_COACH_MONO } from "../../monos/starters/workflowCoachMono";
+import { COACH_MONO } from "../../monos/starters/coachMono";
 import { savePinnedProjects } from "../../projects/model/recents";
 import { newSession } from "../../sessions/model/session";
 import { resetHarnessModelOverlays, setHarnessModels } from "../../sessions/model/models";
@@ -32,7 +32,7 @@ function row(id: string, cwd = "/work/app", worktreeCwd?: string): ChatSummary {
 }
 
 function fixture(rows = [row("normal")]) {
-  const coach = ensureStarterMono(WORKFLOW_COACH_MONO)!;
+  const coach = ensureStarterMono(COACH_MONO)!;
   const source = newSession("codex", "~", "codex:test", "supervised");
   const rules: OperatorPolicy = {
     version: 1, clientFolders: ["/clients"],
@@ -69,10 +69,10 @@ it.each(["chats.recent", "chats.read"])("reserves %s for the starter identity, e
   const { host, call, coach } = fixture();
   for (const caller of [undefined, { id: "other", projects: [] }]) {
     host.monoOf.mockReturnValueOnce(caller);
-    await expect(call(action)).rejects.toThrow(`${action} is only for the Workflow Coach`);
+    await expect(call(action)).rejects.toThrow(`${action} is only for the Coach`);
   }
   removeMono(coach);
-  await expect(call(action)).rejects.toThrow("only for the Workflow Coach");
+  await expect(call(action)).rejects.toThrow("only for the Coach");
   expect(host.chatSummaries).not.toHaveBeenCalled();
 });
 
@@ -180,9 +180,9 @@ it("extends only Ready suggestions to known local projects with Operator on", as
   expect(host.start).not.toHaveBeenCalled();
 });
 
-it("shows only permitted rail paths to an unassigned Git Fixer habit", async () => {
+it("shows only permitted rail paths to an unassigned Fixer habit", async () => {
   const { source, host, call } = fixture();
-  const id = ensureStarterMono(GRAFT_MONO)!;
+  const id = ensureStarterMono(FIXER_MONO)!;
   host.monoOf.mockReturnValue({ id, projects: [] });
   savePinnedProjects(await host.projects());
   await expect(call("projects.look")).rejects.toThrow();

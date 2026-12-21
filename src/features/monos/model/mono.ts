@@ -319,8 +319,7 @@ export function updateMono(
   if (!next.instructions?.trim()) delete next.instructions;
   next.projects = uniqueProjects(next.projects);
   roster[index] = next;
-  saveRoster(roster);
-  return next;
+  return saveRoster(roster) ? next : undefined;
 }
 
 /** Forgets the Mono and its background. Its folder of files stays on disk. */

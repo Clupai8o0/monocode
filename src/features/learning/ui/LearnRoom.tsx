@@ -12,10 +12,10 @@ function Tiles({ x, y, rows }: { x: number; y: number; rows: string[] })
   return <PixelArt x={x} y={y} rows={rows} palette={palette} raised />;
 }
 
-function Dojo()
+function Coach()
 {
   return (
-    <g className="learn-dojo">
+    <g className="learn-coach">
       <PixelArt x={0} y={0} raised palette={{ X: "#dcb983" }} rows={[
         "..XXXX..", ".XXXXXX.", "XXXXXXXX", "XXXXXXXX",
         "XXXXXXXX", "X.XXXX.X", "X.X..X.X", "...XX...",
@@ -25,7 +25,7 @@ function Dojo()
       {[2, 5].map((x) => (
         <g key={x} transform={`translate(${x} 2)`}>
           <rect y=".55" width="1" height=".25" fill="#231f1c" />
-          <g className="learn-dojo-eyes">
+          <g className="learn-coach-eyes">
             <rect width="1" height="1" fill="#231f1c" />
             <rect x=".15" y=".15" width=".3" height=".3" fill="#fff" />
           </g>
@@ -76,7 +76,7 @@ function Desk()
   return (
     <g>
       <polygon className="learn-cone" points="44.5,23 47.5,23 46,28 34,28" fill="rgba(255,210,74,.09)" />
-      <g transform="translate(36 21)"><Dojo /></g>
+      <g transform="translate(36 21)"><Coach /></g>
       <Tiles x={24} y={28} rows={["W".repeat(30), "w".repeat(30)]} />
       <Tiles x={26} y={30} rows={["ww", "ww", "ww", "ww"]} />
       <Tiles x={51} y={30} rows={["ww", "ww", "ww", "ww"]} />

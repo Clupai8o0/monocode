@@ -60,12 +60,10 @@ function normalizeList(raw: unknown, ids: Set<string>): PastChat[] {
       deduped.set(parsed.id, parsed);
     }
   }
-  return [...deduped.values()]
-    .sort((a, b) => b.at - a.at)
-    .slice(0, MAX_PER_MONO);
+  return [...deduped.values()].sort((a, b) => b.at - a.at);
 }
 
-function parseRecord(raw: string | null, ids: Set<string>): Record<string, PastChat[]> {
+function parseRecord(raw: string | null, ids: Set<string>, legacy = false): Record<string, PastChat[]> {
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -77,7 +75,7 @@ function parseRecord(raw: string | null, ids: Set<string>): Record<string, PastC
       parsed as Record<string, unknown>,
     )) {
       const list = normalizeList(value, ids);
-      if (list.length > 0) result[monoId] = list;
+      if (list.length > 0) result[monoId] = legacy ? list.slice(0, MAX_PER_MONO) : list;
     }
     return result;
   } catch {
@@ -93,7 +91,7 @@ function readAll(): Record<string, PastChat[]> {
   const before = ids.size;
   // Older migrations capped the visible list without indexing its transcripts.
   // Recover their ids too, but never put removed rows back on a current list.
-  const legacy = parseRecord(legacyRaw, ids);
+  const legacy = parseRecord(legacyRaw, ids, true);
   const all = raw === null ? legacy : parseRecord(raw, ids);
   if (ids.size !== before) safeSet(IDS_KEY, JSON.stringify([...ids]));
   if (raw === null) safeSet(KEY, JSON.stringify(all));
@@ -112,9 +110,10 @@ function rebuildCache(): void {
   cachedByMono = new Map(Object.entries(all));
 }
 
-function writeAll(all: Record<string, PastChat[]>): void {
+function writeAll(all: Record<string, PastChat[]>, required = false): void {
   const serialized = JSON.stringify(all);
-  safeSet(KEY, serialized);
+  if (required) localStorage.setItem(KEY, serialized);
+  else safeSet(KEY, serialized);
   cachedRaw = safeGet(KEY) ?? serialized;
   cachedLegacyRaw = null;
   cachedByMono = new Map(Object.entries(all));
@@ -124,7 +123,16 @@ function writeAll(all: Record<string, PastChat[]>): void {
 }
 
 /** Past chats for a Mono, newest first. */
-export function pastChats(monoId: string): PastChat[] {
+export function pastChats(monoId: string, { strict = false } = {}): PastChat[] {
+  if (strict) {
+    // A migration must not overwrite unreadable history with an empty list.
+    const raw = localStorage.getItem(KEY) ?? localStorage.getItem(LEGACY_KEY) ?? "{}";
+    const lists: unknown = JSON.parse(raw);
+    if (!lists || typeof lists !== "object" || Array.isArray(lists) ||
+        Object.values(lists).some((list) =>
+          !Array.isArray(list) || list.some((chat) => !parseEntry(chat))))
+      throw new Error("Could not read every past chat");
+  }
   rebuildCache();
   return [...(cachedByMono.get(monoId) ?? EMPTY)];
 }
@@ -171,16 +179,22 @@ export function pastChatsSnapshot(monoId: string): readonly PastChat[] {
   return cachedByMono.get(monoId) ?? EMPTY;
 }
 
-export function rememberPastChat(monoId: string, chat: PastChat): void {
-  const ids = pastChatIds();
-  if (!ids.has(chat.id)) {
-    safeSet(IDS_KEY, JSON.stringify([...ids, chat.id]));
-  }
+/** A merge imports a whole list at once and must not evict either Mono's chats. */
+export function rememberPastChat(monoId: string, chat: PastChat | PastChat[]): void {
   const all = readAll();
-  const rest = (all[monoId] ?? []).filter((entry) => entry.id !== chat.id);
+  const current = all[monoId] ?? [];
+  const ids = new Set(pastChatIds());
+  if (Array.isArray(chat)) {
+    all[monoId] = normalizeList([...current, ...chat], ids);
+    localStorage.setItem(IDS_KEY, JSON.stringify([...ids]));
+    writeAll(all, true);
+    return;
+  }
+  if (!ids.has(chat.id)) safeSet(IDS_KEY, JSON.stringify([...ids, chat.id]));
+  const rest = current.filter((entry) => entry.id !== chat.id);
   all[monoId] = [chat, ...rest]
     .sort((a, b) => b.at - a.at)
-    .slice(0, MAX_PER_MONO);
+    .slice(0, Math.max(MAX_PER_MONO, current.length));
   writeAll(all);
 }
 

@@ -187,6 +187,7 @@ const MAX_WORKERS = 2000;
 export function rememberMonoWorkers(
   monoId: string,
   sessionIds: readonly string[],
+  { merging = false } = {},
 ): string[] {
   let all: Record<string, string[]> = {};
   try {
@@ -196,7 +197,8 @@ export function rememberMonoWorkers(
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       all = parsed as Record<string, string[]>;
     }
-  } catch {
+  } catch (error) {
+    if (merging) throw error;
     all = {};
   }
   const known = Array.isArray(all[monoId])
@@ -204,11 +206,13 @@ export function rememberMonoWorkers(
     : [];
   const added = sessionIds.filter((id) => !known.includes(id));
   if (added.length === 0) return known;
-  const next = [...known, ...added].slice(-MAX_WORKERS);
+  const combined = [...known, ...added];
+  const next = merging ? combined : combined.slice(-Math.max(MAX_WORKERS, known.length));
   all[monoId] = next;
   try {
     localStorage.setItem(WORKER_KEY, JSON.stringify(all));
-  } catch {
+  } catch (error) {
+    if (merging) throw error;
     // Storage full or blocked: the loaded page still counts.
   }
   return next;
