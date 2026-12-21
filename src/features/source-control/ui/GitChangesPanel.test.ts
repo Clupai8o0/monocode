@@ -47,7 +47,7 @@ vi.mock("../../inbox/model/inboxSelfActivity", () => ({
   recordInboxSelfActivity: vi.fn(),
 }));
 
-import { GitChangesPanel, rememberIndex } from "./GitChangesPanel";
+import { cachedIndex, GitChangesPanel, rememberIndex } from "./GitChangesPanel";
 import {
   gitDiffIndex,
   gitPrCreate,
@@ -59,6 +59,7 @@ import {
   notifyGitChanged,
   subscribeGitChanged,
 } from "../../../platform/tauri/fs";
+import { recordGitChange, recordGitRead } from "../../../platform/tauri/gitReadVersions";
 import {
   generateCommitMessage,
   generatePrContent,
@@ -210,16 +211,18 @@ it("publishes a newly discovered index only in its checkout and never echoes a G
     .mockResolvedValueOnce(index({ head: "second" }))
     .mockResolvedValueOnce(index({ head: "third" }));
   await renderPanel(cwd);
+  const [listener] = vi.mocked(subscribeGitChanged).mock.lastCall!;
+  vi.mocked(notifyGitChanged).mockImplementationOnce(() => listener({ cwd }));
   await act(async () => window.dispatchEvent(new Event("focus")));
   expect(notifyGitChanged).toHaveBeenCalledWith({ cwd, invalidatePending: false });
+  expect(gitDiffIndex).toHaveBeenCalledTimes(2);
   vi.mocked(notifyGitChanged).mockClear();
-  const [listener] = vi.mocked(subscribeGitChanged).mock.lastCall!;
   await act(async () => listener({ cwd }));
   expect(gitDiffIndex).toHaveBeenCalledTimes(3);
   expect(notifyGitChanged).not.toHaveBeenCalled();
 });
 
-it("does not broadcast a child folder's change from a poll already in flight", async () => {
+it("queues one refresh without broadcasting a child folder's change during a poll", async () => {
   let finish!: (value: GitDiffIndex) => void;
   vi.mocked(gitDiffIndex)
     .mockResolvedValueOnce(index())
@@ -227,16 +230,56 @@ it("does not broadcast a child folder's change from a poll already in flight", a
       () => new Promise((resolve) => {
         finish = resolve;
       }),
-    );
+    )
+    .mockResolvedValueOnce(index({ head: "fresh" }));
   await renderPanel("/parent");
   await act(async () => window.dispatchEvent(new Event("focus")));
   const [listener] = vi.mocked(subscribeGitChanged).mock.lastCall!;
   await act(async () => {
     listener({ cwd: "/parent/child" });
-    finish(index({ head: "updated" }));
+    listener({ cwd: "/parent/child" });
   });
-  expect(notifyGitChanged).not.toHaveBeenCalled();
   expect(gitDiffIndex).toHaveBeenCalledTimes(2);
+  await act(async () => finish(index({ head: "outdated" })));
+  expect(notifyGitChanged).not.toHaveBeenCalled();
+  expect(gitDiffIndex).toHaveBeenCalledTimes(3);
+  expect(cachedIndex("/parent")?.head).toBe("fresh");
+});
+
+it("keeps a slow Git refresh when focus returns during the read", async () => {
+  const cwd = "/slow-refresh";
+  let finish!: (value: GitDiffIndex) => void;
+  vi.mocked(gitDiffIndex)
+    .mockResolvedValueOnce(index())
+    .mockImplementationOnce(() => new Promise((resolve) => {
+      finish = resolve;
+    }));
+  await renderPanel(cwd);
+  const [listener] = vi.mocked(subscribeGitChanged).mock.lastCall!;
+  await act(async () => {
+    listener({ cwd });
+    window.dispatchEvent(new Event("focus"));
+    finish(index({ head: "fresh" }));
+  });
+  expect(cachedIndex(cwd)?.head).toBe("fresh");
+  expect(gitDiffIndex).toHaveBeenCalledTimes(2);
+  expect(notifyGitChanged).not.toHaveBeenCalled();
+});
+
+it("does not broadcast a parent poll that retried before the child's event", async () => {
+  const cwd = "/early-parent";
+  vi.mocked(gitDiffIndex)
+    .mockResolvedValueOnce(index())
+    .mockImplementationOnce(() => {
+      const request = Promise.resolve(index({ head: "retry" }));
+      recordGitChange(`${cwd}/child`);
+      recordGitRead(request);
+      return request;
+    });
+  await renderPanel(cwd);
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(cachedIndex(cwd)?.head).toBe("retry");
+  expect(notifyGitChanged).not.toHaveBeenCalled();
 });
 
 async function openBranchMenu() {

@@ -14,6 +14,7 @@ import {
   listSkills,
   pickFolders,
   resolveProjectLocation,
+  sameGitCheckout,
   subscribeGitChanged,
 } from "./fs";
 
@@ -217,6 +218,43 @@ describe("agent Git changes", () => {
     expect(parent).toHaveBeenCalledTimes(2);
   });
 
+  it("normalizes Windows paths within a remote host and coalesces their changes", () => {
+    const cwd = "remote://host/C:/Repo";
+    expect(sameGitCheckout(cwd, "remote://host/c:/repo")).toBe(true);
+    expect(sameGitCheckout(cwd, "remote://host/c:/repo/src")).toBe(true);
+    expect(sameGitCheckout(cwd, "remote://other/c:/repo")).toBe(false);
+    expect(sameGitCheckout(cwd, "C:/Repo")).toBe(false);
+    expect(sameGitCheckout("remote://host/home/Repo", "remote://host/home/repo")).toBe(false);
+    expect(sameGitCheckout("remote://host//Server/Share", "remote://host//server/share")).toBe(true);
+
+    const refresh = vi.fn();
+    subscribeGitChanged(refresh, cwd);
+    notifyGitChanged({ cwd });
+    notifyGitChanged({ cwd: "remote://host/c:/repo/" });
+    vi.advanceTimersByTime(400);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a stale read before dispatch and keeps the new read at dispatch", async () => {
+    const refresh = vi.fn();
+    subscribeGitChanged(refresh, "/early");
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce({ head: "old" })
+      .mockResolvedValueOnce({ head: "new" })
+      .mockResolvedValue({ head: "later" });
+    const before = gitDiffIndex("/early");
+    notifyGitChanged({ cwd: "/early/src" });
+    await expect(before).resolves.toEqual({ head: "new" });
+    expect(refresh).not.toHaveBeenCalled();
+
+    const after = gitDiffIndex("/early");
+    vi.advanceTimersByTime(400);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(gitDiffIndex("/early")).toBe(after);
+    await after;
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
   it("replaces a branch list that was in flight when the user switched branches", async () => {
     vi.mocked(invoke).mockReset()
       .mockResolvedValueOnce({ current: "old" })
@@ -235,6 +273,18 @@ describe("agent Git changes", () => {
     await Promise.all([root, child]);
     expect(invoke).toHaveBeenCalledTimes(3);
     expect(invoke).toHaveBeenLastCalledWith("git_diff_index", { cwd: "/project/src" });
+  });
+
+  it("does not reuse an older file list when the panel publishes an index", async () => {
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce({ files: ["old"] })
+      .mockResolvedValue({ files: ["fresh"] });
+    const first = gitDiffFiles("/working-tree");
+    notifyGitChanged({ cwd: "/working-tree", invalidatePending: false });
+    const refresh = gitDiffFiles("/working-tree");
+    await expect(refresh).resolves.toEqual({ files: ["fresh"] });
+    await expect(first).resolves.toEqual({ files: ["fresh"] });
+    expect(invoke).toHaveBeenCalledTimes(2);
   });
 
   it("retries only the affected in-flight reads and preserves B's pending promise", async () => {

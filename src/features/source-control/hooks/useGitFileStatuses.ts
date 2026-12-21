@@ -4,6 +4,8 @@ import {
   subscribeGitChanged,
   type GitDiffIndex,
 } from "../../../platform/tauri/fs";
+import type { GitChange } from "../../../platform/tauri/gitReadVersions";
+import { loadGitSnapshot, type GitSnapshotEntry } from "./loadGitSnapshot";
 import { powerTimer } from "../../power/model/powerTimers";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
 import { parentPath } from "../../../shared/lib/paths";
@@ -22,12 +24,8 @@ const STATUS_PRIORITY: Record<string, number> = {
 
 const EMPTY: GitStatusMap = { files: new Map(), dirs: new Map() };
 
-type Entry = {
-  cwd: string;
+type Entry = GitSnapshotEntry & {
   data: GitStatusMap;
-  listeners: Set<() => void>;
-  inFlight: boolean;
-  pending: boolean;
   unsubscribeGit: (() => void) | null;
   stopPoll: (() => void) | null;
   onResume: (() => void) | null;
@@ -42,8 +40,6 @@ function entryFor(cwd: string): Entry {
     cwd,
     data: EMPTY,
     listeners: new Set(),
-    inFlight: false,
-    pending: false,
     unsubscribeGit: null,
     stopPoll: null,
     onResume: null,
@@ -95,43 +91,29 @@ function publish(entry: Entry, data: GitStatusMap) {
   for (const listener of entry.listeners) listener();
 }
 
-async function load(entry: Entry, force = false) {
-  if (entry.inFlight) {
-    entry.pending = true;
-    return;
-  }
-  if (!force && document.hidden) return;
-  entry.inFlight = true;
-  try {
-    const index = await gitDiffIndex(entry.cwd);
-    publish(entry, buildStatusMaps(index, entry.cwd));
-  } catch {
-    publish(entry, EMPTY);
-  } finally {
-    entry.inFlight = false;
-    if (entry.pending) {
-      entry.pending = false;
-      void load(entry, true);
-    }
-  }
+function load(entry: Entry, change?: GitChange) {
+  return loadGitSnapshot(entry, gitDiffIndex, (index) => {
+    publish(entry, index ? buildStatusMaps(index, entry.cwd) : EMPTY);
+  }, change);
 }
 
 function start(entry: Entry) {
   if (entry.onResume) return;
-  void load(entry, true);
+  void load(entry);
   entry.onResume = () => {
-    if (!document.hidden) void load(entry, true);
+    if (!document.hidden) void load(entry);
   };
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(() => {
-    // gitDiffIndex already retries an in-flight read on mutation.
-    if (!entry.inFlight) entry.onResume?.();
+  entry.unsubscribeGit = subscribeGitChanged((change) => {
+    if (!document.hidden || entry.inFlight) void load(entry, change);
   }, entry.cwd);
   // Directory refreshes are app-wide. Keep the remote explorer's polling cadence
   // without reading Git whenever an unrelated chat nudges the file tree.
   if (entry.cwd.startsWith(REMOTE_PATH_PREFIX)) {
-    entry.stopPoll = powerTimer(entry.onResume, 5000, "poll");
+    entry.stopPoll = powerTimer(() => {
+      if (!entry.inFlight) entry.onResume?.();
+    }, 5000, "poll");
   }
 }
 

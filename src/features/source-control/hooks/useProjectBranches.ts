@@ -1,5 +1,11 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { gitBranches, subscribeGitChanged, type GitBranches } from "../../../platform/tauri/fs";
+import {
+  gitBranches,
+  subscribeGitChanged,
+  type GitBranches,
+} from "../../../platform/tauri/fs";
+import type { GitChange } from "../../../platform/tauri/gitReadVersions";
+import { loadGitSnapshot, type GitSnapshotEntry } from "./loadGitSnapshot";
 
 export type ProjectBranchesState = {
   branches: GitBranches | null;
@@ -9,11 +15,8 @@ export type ProjectBranchesState = {
 
 const PENDING: ProjectBranchesState = { branches: null, settled: false };
 
-type Entry = {
-  cwd: string;
+type Entry = GitSnapshotEntry & {
   state: ProjectBranchesState;
-  listeners: Set<() => void>;
-  inFlight: boolean;
   unsubscribeGit: (() => void) | null;
   onResume: (() => void) | null;
 };
@@ -48,7 +51,6 @@ function entryFor(cwd: string): Entry {
     cwd,
     state: PENDING,
     listeners: new Set(),
-    inFlight: false,
     unsubscribeGit: null,
     onResume: null,
   };
@@ -72,27 +74,21 @@ export function seedProjectBranches(cwd: string, branches: GitBranches) {
   if (cwd && cwd !== "~") publish(entryFor(cwd), branches);
 }
 
-async function load(entry: Entry, force = false) {
-  if (entry.inFlight || (!force && document.hidden)) return;
-  entry.inFlight = true;
-  try {
-    publish(entry, await gitBranches(entry.cwd));
-  } catch {
-    publish(entry, null);
-  } finally {
-    entry.inFlight = false;
-  }
+function load(entry: Entry, change?: GitChange) {
+  return loadGitSnapshot(entry, gitBranches, (branches) => publish(entry, branches), change);
 }
 
 function start(entry: Entry) {
   if (entry.onResume) return;
-  void load(entry, true);
+  void load(entry);
   entry.onResume = () => {
-    if (!document.hidden) void load(entry, true);
+    if (!document.hidden && !entry.inFlight) void load(entry);
   };
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(entry.onResume, entry.cwd);
+  entry.unsubscribeGit = subscribeGitChanged((change) => {
+    if (!document.hidden || entry.inFlight) void load(entry, change);
+  }, entry.cwd);
 }
 
 function stop(entry: Entry) {

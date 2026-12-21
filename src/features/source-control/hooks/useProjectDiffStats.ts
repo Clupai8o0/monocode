@@ -1,17 +1,17 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { gitDiffStats, subscribeGitChanged, type GitDiffStats } from "../../../platform/tauri/fs";
+import {
+  gitDiffStats,
+  subscribeGitChanged,
+  type GitDiffStats,
+} from "../../../platform/tauri/fs";
+import { gitChangeVersion, type GitChange } from "../../../platform/tauri/gitReadVersions";
+import { loadGitSnapshot, type GitSnapshotEntry } from "./loadGitSnapshot";
 
-type Entry = {
-  cwd: string;
+type Entry = GitSnapshotEntry & {
   stats: GitDiffStats | null;
-  listeners: Set<() => void>;
-  inFlight: boolean;
-  pending: boolean;
-  epoch: number;
   loadedAt: number;
   unsubscribeGit: (() => void) | null;
   onResume: (() => void) | null;
-  onGitChanged: (() => void) | null;
 };
 
 const entries = new Map<string, Entry>();
@@ -24,13 +24,9 @@ function entryFor(cwd: string): Entry {
     cwd,
     stats: null,
     listeners: new Set(),
-    inFlight: false,
-    pending: false,
-    epoch: 0,
     loadedAt: 0,
     unsubscribeGit: null,
     onResume: null,
-    onGitChanged: null,
   };
   entries.set(cwd, entry);
   return entry;
@@ -48,42 +44,21 @@ function publish(entry: Entry, stats: GitDiffStats | null) {
   for (const listener of entry.listeners) listener();
 }
 
-async function load(entry: Entry, force = false) {
-  if (entry.inFlight) {
-    entry.pending = true;
-    return;
-  }
-  if (!force && document.hidden) return;
-  entry.inFlight = true;
-  const epoch = entry.epoch;
-  try {
-    const stats = await gitDiffStats(entry.cwd);
-    if (epoch === entry.epoch) {
-      entry.loadedAt = Date.now();
-      publish(entry, stats);
-    }
-  } catch {
-    if (epoch === entry.epoch) {
-      entry.loadedAt = Date.now();
-      publish(entry, null);
-    }
-  } finally {
-    entry.inFlight = false;
-    if (entry.pending) {
-      entry.pending = false;
-      // gitDiffStats already retries mutations. Only read again if a fuller
-      // index superseded this request and prevented its result from publishing.
-      if (epoch !== entry.epoch) void load(entry, true);
-    }
-  }
+function load(entry: Entry, change?: GitChange) {
+  return loadGitSnapshot(entry, gitDiffStats, (stats) => {
+    entry.loadedAt = Date.now();
+    publish(entry, stats);
+  }, change);
 }
 
 /** Push stats from a fuller git index (diff pane) so the title-bar badge cannot lag behind. */
 export function applyProjectDiffStats(cwd: string, stats: GitDiffStats) {
   if (!cwd || cwd === "~") return;
   const entry = entryFor(cwd);
-  entry.epoch += 1;
-  entry.pending = false;
+  if (entry.inFlight) {
+    entry.pending = undefined;
+    entry.supersededAt = gitChangeVersion();
+  }
   entry.loadedAt = Date.now();
   publish(entry, stats);
 }
@@ -91,7 +66,7 @@ export function applyProjectDiffStats(cwd: string, stats: GitDiffStats) {
 function start(entry: Entry) {
   if (entry.onResume) return;
   if (!entry.inFlight && Date.now() - entry.loadedAt >= RESUME_TTL_MS) {
-    void load(entry, true);
+    void load(entry);
   }
   entry.onResume = () => {
     if (
@@ -99,13 +74,12 @@ function start(entry: Entry) {
       !entry.inFlight &&
       Date.now() - entry.loadedAt >= RESUME_TTL_MS
     ) {
-      void load(entry, true);
+      void load(entry);
     }
   };
-  entry.onGitChanged = () => void load(entry, true);
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(entry.onGitChanged, entry.cwd);
+  entry.unsubscribeGit = subscribeGitChanged((change) => void load(entry, change), entry.cwd);
 }
 
 function stop(entry: Entry) {
@@ -115,7 +89,6 @@ function stop(entry: Entry) {
   }
   entry.unsubscribeGit?.();
   entry.onResume = null;
-  entry.onGitChanged = null;
   entry.unsubscribeGit = null;
 }
 
