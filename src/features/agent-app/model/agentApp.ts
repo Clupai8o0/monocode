@@ -31,8 +31,10 @@ import {
   RUNTIME_MODE_LABEL,
   RUNTIME_MODES,
   type HarnessId,
+  type ModelRun,
   type Session,
 } from "../../sessions/model/session";
+import type { ModelRunOp } from "../../sessions/model/modelRuns";
 import {
   addSessionToFolder,
   createFolderWithSessions,
@@ -264,6 +266,7 @@ export type AgentAppHost = {
   suggest?(item: ReadyItem): boolean;
   /** Slot 13: applies a checklist call to the session's steps; returns them. */
   checklist?(sessionId: string, op: ChecklistOp): Checklist;
+  reportRun?(sessionId: string, op: ModelRunOp): readonly ModelRun[];
 };
 
 /** Slot 13: sessions.start runs at most this many sessions per turn; the rest go to the Ready list. */
@@ -401,6 +404,7 @@ const FIELDS = new Map<string, readonly string[]>([
     ],
   ],
   ["checklist", ["action", "title", "items", "numbers", "number"]],
+  ["runs.report", ["action", "id", "route", "task", "ttlSec"]],
   ["worktrees.list", ["project"]],
   ["worktrees.create", ["branch", "base", "existing", "project"]],
   ["folders.list", ["project"]],
@@ -1487,6 +1491,23 @@ async function handleArtifacts(
   return { ...card, saved: true, attached: true };
 }
 
+function modelRunOp(input: Record<string, unknown>): ModelRunOp {
+  const { action, task, ttlSec } = input;
+  if (action !== "start" && action !== "end")
+    throw new Error("action must be start or end");
+  const id = requiredString(input.id, "id", 128);
+  const route = optionalString(input.route, "route", 120);
+  if (task !== undefined && task !== "review" && task !== "build" && task !== "ask")
+    throw new Error("task must be review, build or ask");
+  if (ttlSec !== undefined && (
+    typeof ttlSec !== "number" || !Number.isFinite(ttlSec) || ttlSec < 30 || ttlSec > 14_400
+  ))
+    throw new Error("ttlSec must be a number from 30 to 14400");
+  if (action === "end") return { action, id };
+  if (!route) throw new Error("route is required for start");
+  return { action, id, route, task, ttlSec };
+}
+
 export async function handleAgentApp(
   source: Session,
   requestId: string,
@@ -1497,7 +1518,8 @@ export async function handleAgentApp(
   fields(action, input);
   const host = withRequestPolicy(appHost);
   if (isChatAction(action)) return handleAgentAppChats(source, action, input, host);
-  await requireOperatorOn(source, host);
+  // A process may report its own session's status after its turn ends.
+  if (action !== "runs.report") await requireOperatorOn(source, host);
   if (action === "monos.list" || action === "monos.configure") {
     if (!normalSession(source, host) || hiddenAcrossProjects(source, host)) {
       throw new Error(`${action} is only for ordinary project sessions`);
@@ -1820,6 +1842,14 @@ export async function handleAgentApp(
         title: item.title,
         project: item.project,
         ...(added ? {} : { alreadyListed: true }),
+      };
+    }
+    case "runs.report": {
+      if (!host.reportRun || isMcpSource(source.id))
+        throw new Error("runs.report is not available here");
+      const runs = host.reportRun(source.id, modelRunOp(input));
+      return {
+        runs: runs.map(({ id, route, task, startedAt }) => ({ id, route, task, startedAt })),
       };
     }
     case "checklist": {

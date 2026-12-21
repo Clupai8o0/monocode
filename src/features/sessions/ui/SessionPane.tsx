@@ -766,6 +766,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   const jobsStrip = (
     <JobsStrip
       jobs={session.jobs}
+      runs={session.modelRuns}
       onStopJob={
         onStopJob && !remoteSession
           ? (jobId) => onStopJob(session.id, jobId)

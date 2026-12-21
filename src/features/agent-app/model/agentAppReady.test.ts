@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { newSession, type Session } from "../../sessions/model/session";
+import { applyModelRunOp } from "../../sessions/model/modelRuns";
 import {
   resetHarnessModelOverlays,
   setHarnessModels,
@@ -185,5 +186,60 @@ describe("slot 13: checklist", () => {
   it("rejects an unknown action", async () => {
     const { source, host } = fixture();
     await expect(handleAgentApp(source, "c", "checklist", { action: "explode" }, host)).rejects.toThrow(/action must be/);
+  });
+});
+
+describe("runs.report", () => {
+  const start = { action: "start", id: "r1", route: "codex:gpt-6.3-astra" };
+
+  it("reports only the caller's runs between turns with Operator off", async () => {
+    const { source, host } = fixture();
+    source.blocks = [];
+    host.policy = async () => ({
+      version: 1, projects: { [source.cwd]: { operator: false } }, clientFolders: [],
+    });
+    host.reportRun = (sessionId, op) => {
+      expect(sessionId).toBe(source.id);
+      return (source.modelRuns = applyModelRunOp(source.modelRuns, op, 1000));
+    };
+    await expect(handleAgentApp(source, "a", "runs.report", start, host)).resolves.toEqual({
+      runs: [{ id: "r1", route: start.route, task: "ask", startedAt: 1000 }],
+    });
+    await expect(handleAgentApp(source, "b", "sessions.list", {}, host)).rejects.toThrow(/Operator is off/);
+    await expect(handleAgentApp(source, "c", "runs.report", {
+      ...start, task: "review", ttlSec: 30, route: "grok",
+    }, host)).resolves.toEqual({
+      runs: [{ id: "r1", route: "grok", task: "review", startedAt: 1000 }],
+    });
+    expect(source.modelRuns?.[0].expiresAt).toBe(31_000);
+    await expect(handleAgentApp(source, "d", "runs.report", { action: "end", id: "r1" }, host))
+      .resolves.toEqual({ runs: [] });
+  });
+
+  it.each([
+    [{ action: "stop" }, /action/],
+    [{ action: "prune" }, /action/],
+    [{ id: undefined }, /id/],
+    [{ id: "x".repeat(129) }, /id/],
+    [{ route: undefined }, /route/],
+    [{ route: "x".repeat(121) }, /route/],
+    [{ task: "delete" }, /task/],
+    [{ ttlSec: 29 }, /ttlSec/],
+    [{ ttlSec: 14_401 }, /ttlSec/],
+    [{ ttlSec: "30" }, /ttlSec/],
+    [{ project: "/other" }, /Unknown/],
+    [{ sessionId: "other" }, /Unknown/],
+  ] as const)("rejects invalid fields %j", async (fields, error) => {
+    const { source, host } = fixture();
+    host.reportRun = vi.fn(() => []);
+    await expect(handleAgentApp(source, "a", "runs.report", { ...start, ...fields }, host))
+      .rejects.toThrow(error);
+    expect(host.reportRun).not.toHaveBeenCalled();
+  });
+
+  it("reports an unavailable host", async () => {
+    const { source, host } = fixture();
+    await expect(handleAgentApp(source, "a", "runs.report", start, host))
+      .rejects.toThrow("runs.report is not available here");
   });
 });

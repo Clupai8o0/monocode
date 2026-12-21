@@ -101,6 +101,21 @@ it("shows live cards, updates their status and opens the selected session", asyn
   expect(onOpenSession).toHaveBeenCalledWith(launch.sessionId);
 });
 
+it("keeps a detached card's saved title and working mark until the last run ends", async () => {
+  vi.mocked(listSessionsByProject).mockResolvedValue([{
+    ...newSession("codex", launch.cwd),
+    id: launch.sessionId,
+    title: "Saved title",
+    createdAt: 1,
+    updatedAt: 2,
+  }]);
+  await render([], [launch], { workingIds: new Set([launch.sessionId]) });
+  expect(container.textContent).toContain("Saved title");
+  expect(container.textContent).toContain("Working...");
+  await render([], [launch], { workingIds: new Set() });
+  expect(container.textContent).not.toContain("Working...");
+});
+
 it("loads closed sessions across projects", async () => {
   vi.mocked(listSessionsByProject).mockImplementation(async (cwd) => [
     {
@@ -108,7 +123,7 @@ it("loads closed sessions across projects", async () => {
       cwd,
       harness: "codex",
       model: "gpt-6",
-      runtimeMode: "default",
+      runtimeMode: "auto",
       title: cwd === "/repo" ? "Saved review" : "Another project",
       archived: cwd === "/repo",
       createdAt: 1,
@@ -246,7 +261,7 @@ it("narrows its cards by search, project and the sidebar's filters", async () =>
       cwd,
       harness: cwd === "/repo" ? "codex" : "claude",
       model: "gpt-6",
-      runtimeMode: "default",
+      runtimeMode: "auto",
       title: cwd === "/repo" ? "Saved review" : "Fix login",
       archived: cwd === "/repo",
       createdAt: 1,
@@ -320,7 +335,7 @@ it("mounts a page of cards at a time and the next as the list nears its end", as
           cwd: entry.cwd,
           harness: entry.harness,
           model: entry.model,
-          runtimeMode: "default",
+          runtimeMode: "auto",
           title: entry.title,
           createdAt: 1,
           updatedAt: 2,

@@ -1,8 +1,15 @@
-import { useEffect, useState } from "react";
-import type { AgentJob } from "../model/session";
+import { useEffect, useReducer, useState } from "react";
+import type { AgentJob, ModelRun } from "../model/session";
+import { liveModelRuns, modelRunLabel } from "../model/modelRuns";
 import { formatJobElapsed } from "../model/usageMeters";
 import { powerTimer } from "../../power/model/powerTimers";
-import { Bot, CircleDot, Square, Terminal } from "../../../shared/ui/icons";
+import {
+  Bot,
+  CircleDot,
+  Sparkles,
+  Square,
+  Terminal,
+} from "../../../shared/ui/icons";
 
 const KIND_ICON = {
   shell: Terminal,
@@ -19,30 +26,40 @@ const KIND_LABEL = {
   other: "Job",
 } as const;
 
-/**
- * Background jobs the agent still runs, just above the composer. Jobs belong
- * to the session, so the chat stays free while they run; each has its own
- * Stop. Renders nothing without jobs, so the clock only runs while it shows.
- */
+const TASK_LABEL = {
+  review: "reviewing",
+  build: "building",
+  ask: "working",
+} as const;
+
+/** Provider jobs can be stopped. Outside models only report their status. */
 export function JobsStrip({
-  jobs,
+  jobs = [],
+  runs,
   onStopJob,
 }: {
   jobs?: readonly AgentJob[];
+  runs?: readonly ModelRun[];
   onStopJob?: (jobId: string) => void;
 }) {
-  if (!jobs || jobs.length === 0) return null;
-  return <JobsList jobs={jobs} onStopJob={onStopJob} />;
+  if (!jobs.length && !runs?.length) return null;
+  return <JobsList jobs={jobs} runs={runs} onStopJob={onStopJob} />;
 }
 
 function JobsList({
   jobs,
+  runs,
   onStopJob,
 }: {
   jobs: readonly AgentJob[];
+  runs?: readonly ModelRun[];
   onStopJob?: (jobId: string) => void;
 }) {
-  const [now, setNow] = useState(() => Date.now());
+  const [, tick] = useReducer((value: number) => value + 1, 0);
+  const now = Date.now();
+  const liveRuns = liveModelRuns(runs, now);
+  const count = jobs.length + liveRuns.length;
+  const visible = count > 0;
   // When each Stop was pressed. A job that outlives JOB_STOP_RETRY_MS after
   // it (a refused or lost stop) gets its Stop button back.
   const [stopping, setStopping] = useState<ReadonlyMap<string, number>>(
@@ -50,7 +67,9 @@ function JobsList({
   );
 
   // One clock for every row; power saving stretches the gap (powerClock).
-  useEffect(() => powerTimer(() => setNow(Date.now()), 1000, "clock"), []);
+  useEffect(() => {
+    if (visible) return powerTimer(tick, 1000, "clock");
+  }, [visible]);
 
   // A job that left the list is done stopping; forget it so the set stays small.
   useEffect(() => {
@@ -62,9 +81,10 @@ function JobsList({
     });
   }, [jobs]);
 
+  if (!visible) return null;
+
   const stop = (jobId: string) => {
     const at = Date.now();
-    setNow(at);
     setStopping((current) => new Map(current).set(jobId, at));
     onStopJob?.(jobId);
   };
@@ -75,10 +95,10 @@ function JobsList({
       data-jobs-strip
       className="px-2 pb-1.5 text-content/55"
     >
-      <div className="rounded-[10px] border border-content/10 bg-content/3 px-2.5 py-1">
+      <div className="max-h-[min(200px,30vh)] overflow-y-auto overscroll-contain rounded-[10px] border border-content/10 bg-content/3 px-2.5 py-1">
         <div className="flex h-6 items-center gap-1.5 text-[11px] text-content/50">
           <span>Running in background</span>
-          <span className="text-content/35 tabular-nums">{jobs.length}</span>
+          <span className="text-content/35 tabular-nums">{count}</span>
         </div>
         {jobs.map((job) => {
           const Icon = KIND_ICON[job.kind] ?? CircleDot;
@@ -126,6 +146,34 @@ function JobsList({
             </div>
           );
         })}
+        {liveRuns.map((run) => (
+          <div
+            key={run.id}
+            data-model-run={run.id}
+            className="flex min-h-7 items-center gap-2.5 text-[12px]"
+          >
+            <span
+              role="img"
+              aria-label="Model"
+              className="grid shrink-0 text-content/35"
+            >
+              <Sparkles className="size-3.5" />
+            </span>
+            <span
+              className="min-w-0 flex-1 truncate text-content/75"
+              title={run.route}
+            >
+              {modelRunLabel(run.route)}
+              <span className="text-content/40"> · {TASK_LABEL[run.task]}</span>
+            </span>
+            <span
+              data-job-elapsed
+              className="shrink-0 text-[11px] text-content/40 tabular-nums"
+            >
+              {formatJobElapsed(now - run.startedAt)}
+            </span>
+          </div>
+        ))}
       </div>
     </section>
   );

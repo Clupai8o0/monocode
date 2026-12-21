@@ -229,6 +229,7 @@ it("reads a launched session's state for its card", () => {
     launchedSessionState({ ...session, blocks, ...extra });
   const prompt: Block = { id: "u", role: "user", text: "Fix it" };
   expect(ran([prompt], { busy: true })).toBe("working");
+  expect(ran([prompt], { busy: false, jobs: [{ id: "j" }] })).toBe("working");
   // Waiting on the user outranks working, so the card asks for attention.
   expect(
     ran(

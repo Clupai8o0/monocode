@@ -1,17 +1,20 @@
 import { expect, it } from "vitest";
-import {
-  defaultMonoName,
-  monoMessagePage,
-  monoMessages,
-  monoReply,
-  monoState,
-} from "./mono";
-import type { Block } from "../../sessions/model/session";
+import { defaultMonoName, monoDisplayState, monoState } from "./mono";
 
 it("is idle between turns", () => {
   expect(monoState({ blocks: [], busy: false })).toEqual({
     status: "idle",
   });
+});
+
+it("shows background work on a Mono without extending the turn", () => {
+  const mono = {
+    blocks: [],
+    busy: false,
+    jobs: [{ id: "j", description: "Build", kind: "shell" as const, startedAt: 0 }],
+  };
+  expect(monoDisplayState(mono)).toEqual({ status: "working" });
+  expect(monoState(mono)).toEqual({ status: "idle" });
 });
 
 it("needs the user when a provider usage limit stops the conversation", () => {

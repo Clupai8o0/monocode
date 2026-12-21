@@ -212,7 +212,7 @@ it("offers selection actions for a whole last paragraph above the turn actions",
   }
 });
 
-it("saves worker prompts and responses with their source session and project", async () => {
+it("keeps both worker note actions available when a job outlasts the turn", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   localStorage.clear();
   const container = document.createElement("div");
@@ -222,6 +222,7 @@ it("saves worker prompts and responses with their source session and project", a
     ...newSession("codex", "/project"),
     title: "Inspect notifications",
     busy: false,
+    jobs: [{ id: "j", description: "Build", kind: "shell" as const, startedAt: 0 }],
     blocks: [
       {
         id: "prompt",

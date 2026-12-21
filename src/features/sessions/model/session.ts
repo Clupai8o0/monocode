@@ -350,6 +350,15 @@ export type AgentJob = {
   startedAt: number;
 };
 
+/** An outside model reported by a process in this session. Times are epoch ms. */
+export type ModelRun = {
+  id: string;
+  route: string;
+  task: "review" | "build" | "ask";
+  startedAt: number;
+  expiresAt: number;
+};
+
 /**
  * Running totals for the whole session (slot 2 meters). Every `turn.metrics`
  * event adds to them, provider-started turns included; they are saved with the
@@ -579,6 +588,8 @@ export type Session = {
   backgroundTasks?: string[];
   /** Background jobs the agent still runs (slot 2); empty or missing when none. */
   jobs?: AgentJob[];
+  /** Display only, in memory. These runs do not hold a turn open. */
+  modelRuns?: readonly ModelRun[];
   /** Session-wide usage for the meters (slot 2). */
   usageTotals?: SessionUsageTotals;
   /** Follow-ups retained until they have been delivered. */

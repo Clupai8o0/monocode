@@ -1,10 +1,78 @@
 import type { Session } from "../model/session";
+import { liveModelRuns } from "../model/modelRuns";
 
 /** Closed chats stay here so clicking a session card can paint without disk. */
 export const SESSION_LOAD_CACHE_LIMIT = 6;
 export const SESSION_LOAD_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 
 const estimatedBytes = new WeakMap<object, number>();
+
+/**
+ * A window can release an idle chat and evict its transcript before a model
+ * finishes. Keep just enough to receive another report for that session.
+ */
+export class WindowModelRuns {
+  private readonly sessions = new Map<string, Session>();
+
+  constructor(private readonly onChange?: (sessions: Session[]) => void) {}
+
+  get(id: string) {
+    return this.sessions.get(id);
+  }
+
+  values() {
+    return this.sessions.values();
+  }
+
+  forget(id: string) {
+    if (this.sessions.delete(id)) this.onChange?.([...this.sessions.values()]);
+  }
+
+  prune(id: string, now: number) {
+    const session = this.get(id);
+    if (!session) return;
+    const modelRuns = liveModelRuns(session.modelRuns, now);
+    if (modelRuns.length !== session.modelRuns?.length) {
+      this.remember({ ...session, modelRuns }, now);
+    }
+  }
+
+  forgetProject(matches: (cwd: string) => boolean) {
+    for (const [id, session] of this.sessions) {
+      if (matches(session.cwd)) this.forget(id);
+    }
+  }
+
+  remember(session: Session, now = Date.now()) {
+    const { id, cwd, harness, model, runtimeMode, title, modelRuns } = session;
+    if (!modelRuns?.some((run) => run.expiresAt > now)) {
+      this.forget(id);
+      return;
+    }
+    this.sessions.set(id, {
+      id,
+      cwd,
+      harness,
+      model,
+      runtimeMode,
+      title,
+      modelRuns,
+      orchestrationLeadId: session.orchestrationLeadId,
+      ephemeral: session.ephemeral,
+      blocks: [],
+      modelSettings: {},
+    });
+    this.onChange?.([...this.sessions.values()]);
+  }
+
+  restore(session: Session, now = Date.now()): Session {
+    const saved = this.get(session.id);
+    if (!saved && !session.modelRuns) return session;
+    const runs = liveModelRuns(saved?.modelRuns, now);
+    if (!runs.length) this.forget(session.id);
+    return { ...session, modelRuns: runs.length ? runs : undefined };
+  }
+}
 
 /** Conservative retained-size estimate without allocating a serialized copy. */
 export function estimateSessionCacheBytes(session: Session): number {
@@ -57,6 +125,10 @@ export function rememberLoadedSession(
   maxBytes = SESSION_LOAD_CACHE_MAX_BYTES,
 ) {
   cache.delete(session.id);
+  // The runtime and window own live work. A released transcript can outlast both.
+  if (session.modelRuns || session.jobs) {
+    session = { ...session, modelRuns: undefined, jobs: undefined };
+  }
   const sessionBytes = estimateSessionCacheBytes(session);
   if (limit <= 0 || sessionBytes > maxBytes) return;
 

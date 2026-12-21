@@ -30,6 +30,16 @@ it("persists sidebar visibility without making the session ephemeral", () => {
   expect(persistFingerprint(hidden)).not.toBe(persistFingerprint(session));
 });
 
+it("keeps model run reports out of session saves and fingerprints", () => {
+  const session = newSession("codex", "/tmp");
+  const reporting: Session = {
+    ...session,
+    modelRuns: [{ id: "r1", route: "codex", task: "review", startedAt: 1, expiresAt: 30_001 }],
+  };
+  expect(persistFingerprint(reporting)).toBe(persistFingerprint(session));
+  expect(sanitizeSessionForPersist(reporting)).toEqual(sanitizeSessionForPersist(session));
+});
+
 it("fingerprints queued message edits, ordering, errors and pause state", () => {
   const session = newSession("codex", "/tmp");
   const first = { id: "first", text: "One", attachments: [] };

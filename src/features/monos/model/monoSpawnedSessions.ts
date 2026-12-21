@@ -1,5 +1,6 @@
 import { unwrapShellCommand } from "../../../integrations/harness/core/shellIntent";
 import { monoCodeToolCall } from "../../sessions/model/monocodeToolCall";
+import { sessionWorking } from "../../sessions/model/modelRuns";
 import {
   isProseBlock,
   type TurnItem,
@@ -193,7 +194,7 @@ export type LaunchedSessionView = {
 
 export function launchedSessionState(session: Session): LaunchedSessionState {
   if (sessionNeedsInput(session)) return "input";
-  if (session.busy) return "working";
+  if (sessionWorking(session, Date.now())) return "working";
   if (sessionDraftBlock(session)) return "draft";
   const notice = session.blocks[session.blocks.length - 1]?.notice;
   if (notice === "error") return "failed";
