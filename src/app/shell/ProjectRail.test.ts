@@ -152,6 +152,31 @@ it("holds grouped and ungrouped rows under the pointer, then applies the latest 
   }
 });
 
+it("does not restore a slot when another window archives a pinned project", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const recents = ["/a", "/b"].map((path, i) => ({ path, openedAt: i + 1 }));
+  try {
+    saveProjectRailOrder(["/a", "/b"]);
+    savePinnedProjects(["/b"]);
+    await act(async () => root.render(createElement(ProjectRail, {
+      cwd: "/a", recents, onOpenProject: vi.fn(), onSelectProject: vi.fn(),
+    })));
+    // The other window drops the slot and the pin; these recents are stale.
+    localStorage.setItem("monocode.projectRailOrder", JSON.stringify(["/a"]));
+    localStorage.setItem("monocode.projectRailPinned", JSON.stringify([]));
+    act(() => window.dispatchEvent(
+      new StorageEvent("storage", { key: "monocode.projectRailPinned" }),
+    ));
+    expect(loadProjectRailOrder()).toEqual(["/a"]);
+  } finally {
+    act(() => root.unmount());
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("holds the order when Last used is switched on under a resting pointer", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

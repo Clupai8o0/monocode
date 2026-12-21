@@ -16,6 +16,7 @@ import {
 } from "../../shared/ui/icons";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -327,10 +328,15 @@ export function ProjectRail({
     return set;
   }, [busyPaths]);
 
-  useEffect(() => {
+  // Only local project changes add slots. A pin from another window can arrive
+  // while these recents still hold a project that window removed.
+  const placeNewProjects = useEffectEvent(() => {
     const next = placeNewRailProjects(syncProjectRailOrder([], allProjects));
     setRailOrder((prev) => next.join("\0") === prev.join("\0") ? prev : next);
-  }, [allProjects]);
+  });
+  useEffect(() => {
+    placeNewProjects();
+  }, [recents, cwd]);
 
   useEffect(() => {
     if (!projectMenu.isOpen) return;
