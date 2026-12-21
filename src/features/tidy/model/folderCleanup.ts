@@ -44,7 +44,11 @@ export async function checkFolder(row: SessionSummary, checkUse: CheckFolderUse)
 const restoreKey = (id: string) => "monocode.tidy.restore." + id;
 const removing = new Map<string, Promise<unknown>>();
 const removingPaths = new Set<string>();
-const restoring = new Map<string, ReturnType<typeof restoreWorktree>>();
+const restoring = new Map<string, {
+  id: string;
+  marker: string;
+  promise: ReturnType<typeof restoreWorktree>;
+}>();
 
 export function folderBeingRemoved(path: string) {
   for (const root of removingPaths) {
@@ -108,7 +112,6 @@ export async function removeFolders(
 export async function restoreTidyFolder(
   id: string,
   invalidate: (id: string) => void,
-  isOpen: (id: string) => boolean = () => false,
 ) {
   const pending = removing.get(id);
   if (pending) {
@@ -121,31 +124,38 @@ export async function restoreTidyFolder(
   const raw = localStorage.getItem(restoreKey(id));
   if (!raw) return;
   const chat = await peekSession(id);
-  const { path, branch, sessionIds = [id] } = JSON.parse(raw);
+  const { path, branch } = JSON.parse(raw);
   // A concurrent open may already have restored this chat during peekSession.
-  const sameMarker = (sessionId: string) => localStorage.getItem(restoreKey(sessionId)) === raw;
-  if (!sameMarker(id)) return;
+  const sameMarker = () => localStorage.getItem(restoreKey(id)) === raw;
+  if (!sameMarker()) return;
   if (!chat) throw new Error("Could not read the saved chat.");
   if (!chat.worktreeRemoved || !chat.worktreeCwd || !isEqualOrInside(chat.worktreeCwd, path)) {
     localStorage.removeItem(restoreKey(id));
     invalidate(id);
     return;
   }
-  // A formerly shared chat can have moved and been removed again at this path.
-  // After a failed restore a sibling can be open with detached state. Keep
-  // its marker until it can reload and bind the conversation on its own open.
-  const ids: string[] = sessionIds.filter((other: string) =>
-    sameMarker(other) && (other === id || !isOpen(other)));
-  const key = JSON.stringify([pathKey(path), branch, ids]);
-  let restoringTree = restoring.get(key);
-  if (!restoringTree) {
-    restoringTree = restoreWorktree(chat.cwd, path, branch, ids).finally(() => restoring.delete(key));
-    restoring.set(key, restoringTree);
+  // Git reserves the whole folder, but a sibling may still be detached in
+  // another window. Serialize opens here and consume only this chat's marker.
+  const key = pathKey(path);
+  for (;;) {
+    const active = restoring.get(key);
+    if (!active) break;
+    if (active.id === id && active.marker === raw) {
+      await active.promise;
+      return;
+    }
+    // A different chat can still succeed, for example on a newer branch.
+    await active.promise.catch(() => {});
+    if (!sameMarker()) return;
   }
-  const tree = await restoringTree;
-  for (const sessionId of tree.sessionIds) {
-    if (!sameMarker(sessionId)) continue;
-    invalidate(sessionId);
-    localStorage.removeItem(restoreKey(sessionId));
+  const restoringTree = restoreWorktree(chat.cwd, path, branch, [id]);
+  restoring.set(key, { id, marker: raw, promise: restoringTree });
+  try {
+    const tree = await restoringTree;
+    if (!tree.sessionIds.includes(id) || !sameMarker()) return;
+    invalidate(id);
+    localStorage.removeItem(restoreKey(id));
+  } finally {
+    restoring.delete(key);
   }
 }

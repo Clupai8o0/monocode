@@ -65,25 +65,25 @@ it("reports a partial removal and keeps both restore markers through a refused r
   expect(localStorage.length).toBe(2);
   await restoreTidyFolder("b", vi.fn());
   expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
-    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a", "b"],
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["b"],
   });
-  expect(localStorage.length).toBe(0);
+  expect(localStorage.length).toBe(1);
+  expect(localStorage.getItem("monocode.tidy.restore.a")).not.toBeNull();
 });
 
-it("restores from the kept branch even though detaching cleared it from both chats", async () => {
+it("uses the kept branch only for the chat being opened, even with a shared marker", async () => {
   expect(await removeFolders([row])).toEqual({});
   vi.mocked(peekSession).mockResolvedValue({ ...row, id: "b", branch: undefined, worktreeRemoved: true } as never);
   const invalidate = vi.fn();
   await restoreTidyFolder("b", invalidate);
   expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
-    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a", "b"],
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["b"],
   });
-  expect(invalidate).toHaveBeenCalledWith("a");
-  expect(invalidate).toHaveBeenCalledWith("b");
-  expect(localStorage.length).toBe(0);
+  expect(invalidate).toHaveBeenCalledExactlyOnceWith("b");
+  expect(localStorage.length).toBe(1);
 });
 
-it("leaves an open detached chat for its own reopen after a shared restore failed", async () => {
+it("leaves a chat detached in another window for its own reopen after a failed restore", async () => {
   await removeFolders([row]);
   vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
   vi.mocked(invoke).mockRejectedValueOnce("branch in use");
@@ -91,11 +91,12 @@ it("leaves an open detached chat for its own reopen after a shared restore faile
   await expect(restoreTidyFolder("a", invalidate)).rejects.toBe("branch in use");
 
   vi.mocked(invoke).mockResolvedValueOnce({ ...tree, sessionIds: ["b"] });
-  await restoreTidyFolder("b", invalidate, (id) => id === "a");
+  await restoreTidyFolder("b", invalidate);
   expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
     cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["b"],
   });
   expect(invalidate).not.toHaveBeenCalledWith("a");
+  expect(localStorage.getItem("monocode.tidy.restore.a")).not.toBeNull();
   await restoreTidyFolder("a", invalidate);
   expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
     cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a"],
@@ -154,11 +155,38 @@ it("never removes a replacement worktree on a different branch", async () => {
   expect(invoke).not.toHaveBeenCalled();
 });
 
-it("shares a restore between simultaneous opens and keeps the branch for a retry", async () => {
+it("restores simultaneous siblings separately and shares a retry for the same chat", async () => {
   await removeFolders([row]);
   vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
   vi.mocked(invoke).mockRejectedValueOnce("branch in use");
   await expect(restoreTidyFolder("a", vi.fn())).rejects.toBe("branch in use");
-  await Promise.all(["a", "b"].map((id) => restoreTidyFolder(id, vi.fn())));
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve) => {
+    finish = () => resolve({ ...tree, sessionIds: ["a"] });
+  }));
+  const pending = Promise.all(["a", "b", "a"].map((id) => restoreTidyFolder(id, vi.fn())));
+  await vi.advanceTimersByTimeAsync(0);
   expect(invoke).toHaveBeenCalledTimes(3);
+  finish();
+  await pending;
+  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["b"],
+  });
+  expect(localStorage.length).toBe(0);
+});
+
+it("tries a sibling's newer branch even if a simultaneous restore fails", async () => {
+  await removeFolders([row]);
+  localStorage.setItem("monocode.tidy.restore.b", JSON.stringify({ path: "/tree", branch: "mc/y" }));
+  vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
+  vi.mocked(invoke).mockRejectedValueOnce("branch in use");
+  const results = await Promise.allSettled(["a", "a", "b"].map((id) => restoreTidyFolder(id, vi.fn())));
+  expect(results.map((result) => result.status)).toEqual(["rejected", "rejected", "fulfilled"]);
+  expect(invoke).toHaveBeenCalledTimes(3);
+  expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/y", sessionIds: ["b"],
+  });
+  expect(localStorage.getItem("monocode.tidy.restore.a")).not.toBeNull();
+  expect(localStorage.getItem("monocode.tidy.restore.b")).toBeNull();
 });

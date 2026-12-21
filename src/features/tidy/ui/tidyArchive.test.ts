@@ -48,9 +48,10 @@ it("blocks file and working-copy opens during cleanup, then opens a restored cha
         resolve();
       });
       if (cmd === "git_worktree_restore") {
-        expect(args).toEqual({ cwd: active.cwd, ...tree });
+        const restored = { ...tree, sessionIds: [nested.id] };
+        expect(args).toEqual({ cwd: active.cwd, ...restored });
         nested.worktreeRemoved = false;
-        return tree;
+        return restored;
       }
       return new Promise(() => {});
     }, { shouldMockEvents: true });
@@ -77,6 +78,7 @@ it("blocks file and working-copy opens during cleanup, then opens a restored cha
     const reopened = pane.sessions.find((s) => s.id === nested.id)!;
     expect(reopened.worktreeRemoved).toBeFalsy();
     expect(sessionWorkCwd(reopened)).toBe("/tree/src");
+    expect(localStorage.getItem("monocode.tidy.restore." + row.id)).not.toBeNull();
   } finally {
     finish?.();
     await act(async () => root.unmount());

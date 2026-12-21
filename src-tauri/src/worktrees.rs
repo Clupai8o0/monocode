@@ -661,6 +661,11 @@ struct SessionBeforeRemoval {
     cwd: String,
     worktree_cwd: Option<String>,
     branch: Option<String>,
+    // Only older journals lack the owner. New ones name even the default account.
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    provider_account_id: Option<String>,
     provider_session_id: Option<String>,
     context_used: Option<i64>,
     context_window: Option<i64>,
@@ -697,7 +702,7 @@ fn prepare_removal(
             .query_row(
                 "SELECT s.cwd, s.worktree_cwd, s.branch, s.provider_session_id,
                     s.context_used, s.context_window, f.cwd, f.sort_index,
-                    s.usage_totals_json
+                    s.usage_totals_json, s.harness, COALESCE(s.provider_account_id, 'default')
              FROM sessions s LEFT JOIN in_flight_sessions f ON f.session_id = s.id
              WHERE s.id = ?1",
                 [id],
@@ -707,6 +712,8 @@ fn prepare_removal(
                         cwd: row.get(0)?,
                         worktree_cwd: row.get(1)?,
                         branch: row.get(2)?,
+                        harness: row.get(9)?,
+                        provider_account_id: row.get(10)?,
                         provider_session_id: row.get(3)?,
                         context_used: row.get(4)?,
                         context_window: row.get(5)?,
@@ -761,17 +768,13 @@ fn finish_removal(
         let changed = tx
             .execute(
                 "UPDATE sessions SET cwd = ?2, worktree_cwd = ?3, branch = ?4,
-               provider_session_id = ?5, context_used = ?6, context_window = ?7,
-               worktree_removed = 0, usage_totals_json = ?10
-             WHERE id = ?1 AND worktree_removed = 1 AND cwd = ?8 AND worktree_cwd = ?9",
+               worktree_removed = 0, usage_totals_json = ?7
+             WHERE id = ?1 AND worktree_removed = 1 AND cwd = ?5 AND worktree_cwd = ?6",
                 rusqlite::params![
                     session.id,
                     session.cwd,
                     session.worktree_cwd,
                     session.branch,
-                    session.provider_session_id,
-                    session.context_used,
-                    session.context_window,
                     session.detached_cwd,
                     session
                         .worktree_cwd
@@ -783,6 +786,21 @@ fn finish_removal(
             )
             .map_err(|e| e.to_string())?;
         if changed > 0 {
+            // Recovery can reattach an intact checkout after the chat switched agents.
+            tx.execute(
+                "UPDATE sessions SET provider_session_id = ?2, context_used = ?3, context_window = ?4
+                 WHERE id = ?1 AND harness = COALESCE(?5, harness)
+                   AND COALESCE(provider_account_id, 'default') = COALESCE(?6, provider_account_id, 'default')",
+                rusqlite::params![
+                    session.id,
+                    session.provider_session_id,
+                    session.context_used,
+                    session.context_window,
+                    session.harness,
+                    session.provider_account_id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
             if let (Some(cwd), Some(index)) = (&session.in_flight_cwd, session.in_flight_sort_index)
             {
                 tx.execute(
@@ -805,12 +823,16 @@ pub(crate) fn close_removal_journal(
 ) -> Result<(), String> {
     tx.execute(
         "INSERT OR REPLACE INTO worktree_resumes
-           (session_id, path, cwd, provider_session_id, context_used, context_window)
-         SELECT s.id, r.path, s.worktree_cwd, chat.value ->> 'provider_session_id',
+           (session_id, path, cwd, harness, provider_account_id, provider_session_id, context_used, context_window)
+         SELECT s.id, r.path, s.worktree_cwd, s.harness, COALESCE(s.provider_account_id, 'default'),
+                chat.value ->> 'provider_session_id',
                 chat.value ->> 'context_used', chat.value ->> 'context_window'
          FROM worktree_removals r JOIN json_each(r.sessions_json) chat
          JOIN sessions s ON s.id = chat.value ->> 'id'
          WHERE r.path = ?1 AND s.worktree_removed = 1
+           AND s.harness = COALESCE(chat.value ->> 'harness', s.harness)
+           AND COALESCE(s.provider_account_id, 'default') =
+               COALESCE(chat.value ->> 'provider_account_id', s.provider_account_id, 'default')
            AND s.worktree_cwd = COALESCE(NULLIF(chat.value ->> 'worktree_cwd', ''), chat.value ->> 'cwd')
            AND trim(chat.value ->> 'provider_session_id') <> ''",
         [path],

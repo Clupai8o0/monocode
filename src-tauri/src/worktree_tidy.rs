@@ -814,7 +814,9 @@ fn restore(
         // the user started another conversation while detached.
         let resume: Option<(String, String)> = tx
             .query_row(
-                "SELECT path, cwd FROM worktree_resumes WHERE session_id = ?1",
+                "SELECT r.path, r.cwd FROM worktree_resumes r JOIN sessions s ON s.id = r.session_id
+                 WHERE r.session_id = ?1 AND r.harness = s.harness
+                   AND r.provider_account_id = COALESCE(s.provider_account_id, 'default')",
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )

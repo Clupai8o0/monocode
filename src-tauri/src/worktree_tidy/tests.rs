@@ -732,7 +732,7 @@ fn refuses_a_stale_restore_marker_before_detaching() {
 #[test]
 fn git_refusal_after_preparation_restores_sessions() {
     let repo = Repo::new();
-    repo.session("chat", true);
+    repo.conversation("chat");
     let (tree, main) = repo.removal().check_git().unwrap();
     let result = remove_tidy_with_sessions(
         &repo.store,
@@ -746,6 +746,11 @@ fn git_refusal_after_preparation_restores_sessions() {
     );
     assert!(result.is_err());
     assert_eq!(repo.removed_sessions(), 0);
+    assert_eq!(
+        repo.chat("chat").provider_session_id.unwrap(),
+        "thread-chat"
+    );
+    assert_eq!(repo.resumes(), 0);
     assert!(repo.path.is_dir());
 }
 
@@ -973,6 +978,115 @@ fn restore_resumes_the_conversation_across_restart_and_stale_saves() {
 }
 
 #[test]
+fn restore_discards_the_conversation_after_a_detached_harness_switch() {
+    use crate::session_store::{upsert_session, SessionUpsert};
+
+    let repo = Repo::new();
+    repo.conversation("chat");
+    repo.remove().unwrap();
+    git_checked(&repo.root, &["switch", "topic"]).unwrap();
+    assert!(repo.restore(&["chat".into()]).is_err());
+    assert_eq!(repo.resumes(), 1);
+
+    let mut chat: SessionUpsert =
+        serde_json::from_value(serde_json::to_value(repo.chat("chat")).unwrap()).unwrap();
+    chat.harness = "claude".into();
+    upsert_session(&repo.store.lock_conn().unwrap(), &chat).unwrap();
+    assert_eq!(repo.resumes(), 0);
+    git_checked(&repo.root, &["switch", "main"]).unwrap();
+    repo.restore(&["chat".into()]).unwrap();
+    let chat = repo.chat("chat");
+    assert_eq!(chat.harness, "claude");
+    assert!(!chat.worktree_removed);
+    assert!(chat.provider_session_id.is_none());
+    assert_eq!((chat.context_used, chat.context_window), (None, None));
+}
+
+#[test]
+fn restore_distinguishes_a_new_account_from_an_explicit_default() {
+    let repo = Repo::new();
+    repo.conversation("changed");
+    repo.conversation("same");
+    repo.remove().unwrap();
+    repo.store
+        .lock_conn()
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET provider_account_id = CASE id WHEN 'same' THEN 'default' ELSE 'work' END",
+            [],
+        )
+        .unwrap();
+    assert_eq!(repo.resumes(), 1);
+    repo.restore(&["changed".into(), "same".into()]).unwrap();
+    assert!(repo.chat("changed").provider_session_id.is_none());
+    assert_eq!(
+        repo.chat("same").provider_session_id.unwrap(),
+        "thread-same"
+    );
+    assert_eq!(repo.resumes(), 0);
+}
+
+#[test]
+fn closing_an_interrupted_removal_skips_changed_harnesses_and_accounts() {
+    let repo = Repo::new();
+    repo.conversation("agent");
+    repo.conversation("account");
+    repo.remove_with_unfinished_journal();
+    let conn = repo.store.lock_conn().unwrap();
+    conn.execute_batch(
+        "UPDATE sessions SET harness = 'claude' WHERE id = 'agent';
+         UPDATE sessions SET provider_account_id = 'work' WHERE id = 'account';",
+    )
+    .unwrap();
+    crate::worktrees::reconcile_removals(&conn).unwrap();
+    drop(conn);
+    assert_eq!(repo.resumes(), 0);
+}
+
+#[test]
+fn recovery_reattaches_an_intact_checkout_without_restoring_a_different_harness() {
+    let repo = Repo::new();
+    repo.conversation("chat");
+    repo.remove_with_unfinished_journal();
+    git_checked(
+        &repo.root,
+        &["worktree", "add", "--", &path_to_js(&repo.path), "topic"],
+    )
+    .unwrap();
+    let conn = repo.store.lock_conn().unwrap();
+    conn.execute("UPDATE sessions SET harness = 'claude'", [])
+        .unwrap();
+    crate::worktrees::reconcile_removals(&conn).unwrap();
+    drop(conn);
+    let chat = repo.chat("chat");
+    assert!(!chat.worktree_removed);
+    assert!(chat.provider_session_id.is_none());
+    assert_eq!((chat.context_used, chat.context_window), (None, None));
+}
+
+#[test]
+fn restore_accepts_a_journal_from_before_harness_tracking() {
+    let repo = Repo::new();
+    repo.conversation("chat");
+    repo.remove_with_unfinished_journal();
+    let conn = repo.store.lock_conn().unwrap();
+    conn.execute_batch(
+        "UPDATE sessions SET harness = 'claude', provider_account_id = 'work';
+         UPDATE worktree_removals SET sessions_json =
+         json_remove(sessions_json, '$[0].harness', '$[0].provider_account_id')",
+    )
+    .unwrap();
+    crate::worktrees::reconcile_removals(&conn).unwrap();
+    drop(conn);
+    repo.restore(&["chat".into()]).unwrap();
+    assert_eq!(
+        repo.chat("chat").provider_session_id.unwrap(),
+        "thread-chat"
+    );
+    assert_eq!(repo.resumes(), 0);
+}
+
+#[test]
 fn restore_keeps_a_new_conversation_started_while_detached() {
     let repo = Repo::new();
     repo.conversation("chat");
@@ -1020,20 +1134,25 @@ fn restore_resumes_only_the_requested_chats_in_a_shared_folder() {
     repo.conversation("one");
     repo.conversation("two");
     repo.remove().unwrap();
-    repo.restore(&["one".into()]).unwrap();
+    assert_eq!(repo.restore(&["one".into()]).unwrap().session_ids, ["one"]);
     assert_eq!(repo.chat("one").provider_session_id.unwrap(), "thread-one");
     assert!(repo.chat("two").provider_session_id.is_none());
     assert_eq!(repo.resumes(), 1);
-    repo.restore(&["two".into()]).unwrap();
+    fs::write(repo.path.join("tracked"), "edited").unwrap();
+    assert_eq!(repo.restore(&["two".into()]).unwrap().session_ids, ["two"]);
+    assert_eq!(fs::read(repo.path.join("tracked")).unwrap(), b"edited");
+    assert_eq!(repo.chat("one").provider_session_id.unwrap(), "thread-one");
     assert_eq!(repo.chat("two").provider_session_id.unwrap(), "thread-two");
     assert_eq!(repo.resumes(), 0);
 }
 
 #[test]
-fn restore_discards_a_different_root_or_working_folder() {
+fn restore_discards_a_different_root_working_folder_harness_or_account() {
     let repo = Repo::new();
     repo.conversation("root");
     repo.conversation("cwd");
+    repo.conversation("agent");
+    repo.conversation("account");
     repo.remove().unwrap();
     let conn = repo.store.lock_conn().unwrap();
     conn.execute(
@@ -1046,10 +1165,17 @@ fn restore_discards_a_different_root_or_working_folder() {
         [path_to_js(&repo.path.join("src"))],
     )
     .unwrap();
+    conn.execute_batch(
+        "UPDATE worktree_resumes SET harness = 'claude' WHERE session_id = 'agent';
+         UPDATE worktree_resumes SET provider_account_id = 'work' WHERE session_id = 'account';",
+    )
+    .unwrap();
     drop(conn);
-    repo.restore(&["root".into(), "cwd".into()]).unwrap();
-    assert!(repo.chat("root").provider_session_id.is_none());
-    assert!(repo.chat("cwd").provider_session_id.is_none());
+    let ids = ["root", "cwd", "agent", "account"].map(String::from);
+    repo.restore(&ids).unwrap();
+    for id in ids {
+        assert!(repo.chat(&id).provider_session_id.is_none());
+    }
     assert_eq!(repo.resumes(), 0);
 }
 
@@ -1102,8 +1228,8 @@ fn worktree_resumes_are_removed_on_delete_reattachment_and_startup() {
     assert_eq!(repo.resumes(), 0);
     let conn = repo.store.lock_conn().unwrap();
     conn.execute(
-        "INSERT INTO worktree_resumes (session_id, path, cwd, provider_session_id)
-         VALUES ('moved', 'old', 'old', 'orphan')",
+        "INSERT INTO worktree_resumes (session_id, path, cwd, harness, provider_account_id, provider_session_id)
+         VALUES ('moved', 'old', 'old', 'codex', 'default', 'orphan')",
         [],
     )
     .unwrap();

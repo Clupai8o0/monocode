@@ -5529,9 +5529,7 @@ function Workspace({
       if (open) return open;
 
       try {
-        await restoreTidyFolder(sessionId, invalidateLoadedSession, (id) =>
-          openingSessionIds.current.has(id) || sessionsRef.current.some((s) => s.id === id),
-        );
+        await restoreTidyFolder(sessionId, invalidateLoadedSession);
       } catch (error) {
         // Keep the saved transcript accessible with the working copy picker.
         invalidateLoadedSession(sessionId);
