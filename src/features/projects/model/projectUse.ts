@@ -152,14 +152,31 @@ export function useProjectUseTracking(
     const removed = (key: string, wasListed: boolean) =>
       wasListed && !listed.has(key) && loadProjectUse()[key] == null;
     const changed: string[] = [];
+    // Run counts of projects that left the rail with their runs: an archive
+    // whose last run ended, or the old path of a rename.
+    const gone: number[] = [];
+    for (const [key, { runs, listed: wasListed }] of before) {
+      if (busy.has(key)) continue;
+      if (removed(key, wasListed)) {
+        gone.push(runs);
+      } else {
+        changed.push(key);
+      }
+    }
     for (const [key, { runs }] of busy) {
       const was = before.get(key);
-      // A second run starting or ending in a busy project is a use too.
-      if (was?.runs === runs || (was && removed(key, was.listed))) continue;
+      if (was) {
+        // A second run starting or ending in a busy project is a use too.
+        if (was.runs !== runs && !removed(key, was.listed)) changed.push(key);
+        continue;
+      }
+      // A rename carries the stamp and the runs to the new path: not a use.
+      const renamed = gone.indexOf(runs);
+      if (renamed >= 0 && loadProjectUse()[key] != null) {
+        gone.splice(renamed, 1);
+        continue;
+      }
       changed.push(key);
-    }
-    for (const [key, { listed: wasListed }] of before) {
-      if (!busy.has(key) && !removed(key, wasListed)) changed.push(key);
     }
     markProjectsUsed(changed);
   }, [busyPaths, recents]);
