@@ -491,7 +491,7 @@ pub(crate) fn claude_sign_in(
             if secret.is_empty() {
                 return Ok(None);
             }
-            return credentials_from_blob(&secret).map(Some).ok_or(());
+            return sign_in_from_blob(&secret);
         }
     }
     claude_file_sign_in(config_dir)
@@ -507,7 +507,13 @@ pub(crate) fn claude_file_sign_in(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
-    if let Some(credentials) = credentials_from_blob(&raw) {
+    sign_in_from_blob(&raw)
+}
+
+/// What a stored blob that could be read holds. `Ok(None)`: whole JSON with no sign-in in it, which is a
+/// sign-out. `Err`: damaged, which says nothing.
+fn sign_in_from_blob(raw: &str) -> Result<Option<ClaudeCredentials>, ()> {
+    if let Some(credentials) = credentials_from_blob(raw) {
         return Ok(Some(credentials));
     }
     match serde_json::from_str::<Value>(raw.trim()) {
@@ -820,6 +826,17 @@ mod tests {
         assert!(!["expired", "sign-in", "not signed in", "authentication"]
             .iter()
             .any(|word| message.contains(word)));
+    }
+
+    #[test]
+    fn a_stored_blob_with_no_sign_in_is_signed_out_and_a_damaged_one_says_nothing() {
+        let found = sign_in_from_blob(r#"{"claudeAiOauth":{"accessToken":"a"}}"#);
+        assert!(matches!(found, Ok(Some(_))));
+        assert!(matches!(sign_in_from_blob(r#"{"claudeAiOauth":{}}"#), Ok(None)));
+        assert!(matches!(sign_in_from_blob("{}"), Ok(None)));
+        for damaged in ["", "{", "[]", "\"text\"", "not json"] {
+            assert!(sign_in_from_blob(damaged).is_err(), "{damaged}");
+        }
     }
 
     #[test]
