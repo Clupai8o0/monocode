@@ -83,6 +83,26 @@ it("restores from the kept branch even though detaching cleared it from both cha
   expect(localStorage.length).toBe(0);
 });
 
+it("leaves an open detached chat for its own reopen after a shared restore failed", async () => {
+  await removeFolders([row]);
+  vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
+  vi.mocked(invoke).mockRejectedValueOnce("branch in use");
+  const invalidate = vi.fn();
+  await expect(restoreTidyFolder("a", invalidate)).rejects.toBe("branch in use");
+
+  vi.mocked(invoke).mockResolvedValueOnce({ ...tree, sessionIds: ["b"] });
+  await restoreTidyFolder("b", invalidate, (id) => id === "a");
+  expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["b"],
+  });
+  expect(invalidate).not.toHaveBeenCalledWith("a");
+  await restoreTidyFolder("a", invalidate);
+  expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a"],
+  });
+  expect(localStorage.length).toBe(0);
+});
+
 it("leaves a formerly shared chat with a newer marker on a different branch alone", async () => {
   await removeFolders([row]);
   const newer = JSON.stringify({ path: "/tree", branch: "mc/y", sessionIds: ["b"] });

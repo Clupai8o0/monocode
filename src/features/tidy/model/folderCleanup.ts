@@ -105,7 +105,11 @@ export async function removeFolders(
 }
 
 /** Consult storage before taking a possibly pre-removal transcript from cache. */
-export async function restoreTidyFolder(id: string, invalidate: (id: string) => void) {
+export async function restoreTidyFolder(
+  id: string,
+  invalidate: (id: string) => void,
+  isOpen: (id: string) => boolean = () => false,
+) {
   const pending = removing.get(id);
   if (pending) {
     try {
@@ -128,7 +132,10 @@ export async function restoreTidyFolder(id: string, invalidate: (id: string) => 
     return;
   }
   // A formerly shared chat can have moved and been removed again at this path.
-  const ids: string[] = sessionIds.filter(sameMarker);
+  // After a failed restore a sibling can be open with detached state. Keep
+  // its marker until it can reload and bind the conversation on its own open.
+  const ids: string[] = sessionIds.filter((other: string) =>
+    sameMarker(other) && (other === id || !isOpen(other)));
   const key = JSON.stringify([pathKey(path), branch, ids]);
   let restoringTree = restoring.get(key);
   if (!restoringTree) {

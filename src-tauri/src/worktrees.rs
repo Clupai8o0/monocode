@@ -792,9 +792,33 @@ fn finish_removal(
             }
         }
     }
+    close_removal_journal(&tx, path)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+// A restore can also finish a journal left by interrupted cleanup. Keep only
+// conversations still detached from this folder. A chat may have moved and
+// been removed again while an older journal was waiting for recovery.
+pub(crate) fn close_removal_journal(
+    tx: &rusqlite::Transaction<'_>,
+    path: &str,
+) -> Result<(), String> {
+    tx.execute(
+        "INSERT OR REPLACE INTO worktree_resumes
+           (session_id, path, cwd, provider_session_id, context_used, context_window)
+         SELECT s.id, r.path, s.worktree_cwd, chat.value ->> 'provider_session_id',
+                chat.value ->> 'context_used', chat.value ->> 'context_window'
+         FROM worktree_removals r JOIN json_each(r.sessions_json) chat
+         JOIN sessions s ON s.id = chat.value ->> 'id'
+         WHERE r.path = ?1 AND s.worktree_removed = 1
+           AND s.worktree_cwd = COALESCE(NULLIF(chat.value ->> 'worktree_cwd', ''), chat.value ->> 'cwd')
+           AND trim(chat.value ->> 'provider_session_id') <> ''",
+        [path],
+    )
+    .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM worktree_removals WHERE path = ?1", [path])
         .map_err(|e| e.to_string())?;
-    tx.commit().map_err(|e| e.to_string())
+    Ok(())
 }
 
 fn still_registered(
@@ -810,7 +834,15 @@ fn still_registered(
 }
 
 pub(crate) fn reconcile_removals(conn: &rusqlite::Connection) -> Result<(), String> {
-    reconcile_pending(conn, None)
+    reconcile_pending(conn, None)?;
+    conn.execute(
+        "DELETE FROM worktree_resumes WHERE NOT EXISTS (
+           SELECT 1 FROM sessions WHERE id = worktree_resumes.session_id AND worktree_removed = 1
+         )",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 fn reconcile_pending(
