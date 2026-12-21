@@ -1,9 +1,7 @@
 /**
  * Shared types for the empty-session grid games.
  *
- * Pac-man, snake, and anything that joins later all speak `GridArcade` so the
- * idle slider can host them. Each game lives in its own module and plugs into
- * `GRID_GAMES`.
+ * The idle slider and games dock both host boards through `GridArcade`.
  */
 import type { HarnessId } from "../../sessions/model/session";
 
@@ -53,15 +51,17 @@ export type ArcadeSprite = {
   eyes?: boolean;
 };
 
-/**
- * One idle-or-playable board on the empty-session grid. Pac-man, snake, and
- * anything that joins later all speak this so the slider can host them.
- */
+/** One idle or playable board. */
 export type GridArcade = {
   resize(nextCols: number, nextRows: number): void;
   takeControl(): void;
   releaseControl(): void;
-  steer(x: number, y: number): void;
+  /** Key distinguishes aliases such as S and ArrowDown held together. */
+  steer(x: number, y: number, key?: string): void;
+  /** Release a held direction. */
+  steerEnd?(x: number, y: number, key?: string): void;
+  /** Space to drop or retry after game over. */
+  action?(): void;
   setMode(next: ArcadeMode): void;
   mode(): ArcadeMode;
   controlled(): boolean;
@@ -73,5 +73,7 @@ export type GridArcade = {
   logoPickup(): LogoPickup | null;
   sprites(): ArcadeSprite[];
   fade(): number;
-  stamp(out: Float32Array, stampCols: number, stampRows: number): void;
+  /** Optional CSS colours. Write 1-based indices to colours, leaving 0 for the theme ink. */
+  palette?(light: boolean): readonly string[];
+  stamp(out: Float32Array, stampCols: number, stampRows: number, colours?: Uint8Array): void;
 };

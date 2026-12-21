@@ -557,7 +557,7 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     id: "empty-session-games",
     section: "chat",
     label: "Empty session games",
-    keywords: "pacman snake arcade grid fun",
+    keywords: "pacman blocks runner stack arcade grid fun",
   },
   {
     id: "agent-clis",

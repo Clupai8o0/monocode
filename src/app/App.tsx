@@ -1139,14 +1139,14 @@ const LearnView = lazySurface(
 );
 const PlayView = lazySurface(
   async () => {
-    const module = await import("../features/learning/ui/PlayView");
-    return { default: module.PlayView };
+    const module = await import("../features/games/ui/GamesView");
+    return { default: module.GamesView };
   },
   { suspense: false },
 );
-const PlayDock = lazySurface(async () => {
-  const module = await import("../features/learning/ui/PlayDock");
-  return { default: module.PlayDock };
+const GamesDock = lazySurface(async () => {
+  const module = await import("../features/games/ui/GamesDock");
+  return { default: module.GamesDock };
 });
 
 // Keep the pack subscription out of App and off entirely when disabled.
@@ -1718,6 +1718,7 @@ function Workspace({
   const notesFeatureOn = useFeature("notes");
   const automationsFeatureOn = useFeature("automations");
   const learnFeatureOn = useFeature("learn");
+  const gamesFeatureOn = useFeature("games");
   const remindersFeatureOn = useFeature("reminders");
   const notesUiEnabled = notesFeatureOn && notesEnabled;
   const liveAgentsEnabled = useSyncExternalStore(
@@ -2151,10 +2152,15 @@ function Workspace({
   }, [notesUiEnabled]);
 
   useEffect(() => {
+    if (!gamesFeatureOn) {
+      setPlayDockOpen(false);
+      setPlayViewOpen(false);
+    }
+  }, [gamesFeatureOn]);
+
+  useEffect(() => {
     if (!learnFeatureOn) {
       setLearnViewOpen(false);
-      setPlayViewOpen(false);
-      setPlayDockOpen(false);
       return;
     }
     // Each service can be unavailable independently. Learn still works offline.
@@ -2181,9 +2187,10 @@ function Workspace({
         AutomationsView.preload,
         listAutomations,
         ...(notesUiEnabled ? [NotesView.preload, loadNotes] : []),
-        ...(learnFeatureOn ? [LearnView.preload, PlayView.preload] : []),
+        ...(learnFeatureOn ? [LearnView.preload] : []),
+        ...(gamesFeatureOn ? [PlayView.preload] : []),
       ]),
-    [notesUiEnabled, learnFeatureOn],
+    [notesUiEnabled, learnFeatureOn, gamesFeatureOn],
   );
 
   const projectReturnRef = useRef<ProjectReturnMemory>(
@@ -15116,7 +15123,8 @@ function Workspace({
             .filter((view) => view !== "notes" || notesUiEnabled)
             .filter((view) => view !== "inbox" || inboxFeatureOn)
             .filter((view) => view !== "automations" || automationsFeatureOn)
-            .filter((view) => learnFeatureOn || (view !== "learn" && view !== "play"))
+            .filter((view) => view !== "learn" || learnFeatureOn)
+            .filter((view) => view !== "play" || gamesFeatureOn)
             .map((view): TitleTab => ({
               id: appViewTabId(view),
               appView: view,
@@ -15566,7 +15574,7 @@ function Workspace({
   }, []);
 
   const openLearningView = useCallback((view: "learn" | "play") => {
-    if (!learnFeatureOn) return;
+    if (!(view === "learn" ? learnFeatureOn : gamesFeatureOn)) return;
     workspaceNavigation.cancel();
     startTransition(() => {
       closeMonoView();
@@ -15580,7 +15588,7 @@ function Workspace({
       setLearnViewOpen(view === "learn");
       setPlayViewOpen(view === "play");
     });
-  }, [learnFeatureOn, workspaceNavigation.cancel, closeMonoView, rememberAppView]);
+  }, [learnFeatureOn, gamesFeatureOn, workspaceNavigation.cancel, closeMonoView, rememberAppView]);
 
   const onOpenLearn = useCallback(() => openLearningView("learn"), [openLearningView]);
   const onOpenPlay = useCallback(() => openLearningView("play"), [openLearningView]);
@@ -15684,7 +15692,7 @@ function Workspace({
     setNotesViewOpen(returnView.notes && loadNotesEnabled());
     setAutomationsViewOpen(returnView.automations);
     setLearnViewOpen(returnView.learn && isFeatureOn("learn"));
-    setPlayViewOpen(returnView.play && isFeatureOn("learn"));
+    setPlayViewOpen(returnView.play && isFeatureOn("games"));
     setSettingsOpen(false);
   }, []);
 
@@ -17211,9 +17219,9 @@ function Workspace({
   const workspaceTitleBar = (
     <TitleBar
       needsCount={needs.count}
-      onTogglePlayDock={learnFeatureOn ? togglePlayDock : undefined}
+      onTogglePlayDock={gamesFeatureOn ? togglePlayDock : undefined}
       playDockOpen={playDockOpen}
-      agentsBusy={learnFeatureOn && busySessionIds.size > 0}
+      agentsBusy={gamesFeatureOn && busySessionIds.size > 0}
       // A Mono in full view stands apart from the project's tabs, except
       // in the inset layout, where it is one of them.
       tabs={monoCovers && !insetLayout ? NO_TITLE_TABS : titleTabs}
@@ -17458,7 +17466,7 @@ function Workspace({
         automationsFeatureOn ? onOpenAutomations : undefined
       }
       onOpenLearn={learnFeatureOn ? onOpenLearn : undefined}
-      onOpenPlay={learnFeatureOn ? onOpenPlay : undefined}
+      onOpenPlay={gamesFeatureOn ? onOpenPlay : undefined}
       onGoToFile={onGoToFile}
       searchActive={searchViewOpen}
       inboxActive={inboxViewOpen}
@@ -17538,7 +17546,7 @@ function Workspace({
           {/* The Play dock pushes the app over, so the composer stays usable beside it. */}
           <div
             className={`flex min-h-0 min-w-0 flex-1 ${
-              learnFeatureOn && playDockOpen ? "min-[900px]:pr-[360px]" : ""
+              gamesFeatureOn && playDockOpen ? "min-[900px]:pr-[360px]" : ""
             }`}
           >
             {insetLayout ? (
@@ -18011,7 +18019,7 @@ function Workspace({
                       />
                     </AppViewSurface>
                   ) : null}
-                  {learnFeatureOn &&
+                  {gamesFeatureOn &&
                   (playViewOpen ||
                     (insetLayout && openAppViews.includes("play"))) ? (
                     <AppViewSurface active={playViewOpen}>
@@ -18107,8 +18115,8 @@ function Workspace({
             </div>
           </div>
 
-          {learnFeatureOn && playDockOpen && (
-            <PlayDock
+          {gamesFeatureOn && playDockOpen && (
+            <GamesDock
               busy={busyTurnIds.size > 0}
               belowMenu={!IS_MAC && titleBarInBody && !chromeSurfaceOpen}
               onClose={closePlayDock}

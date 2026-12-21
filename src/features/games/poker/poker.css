@@ -1,0 +1,190 @@
+.poker-game {
+  container-type: size;
+}
+
+.poker-table {
+  --controls: 122px;
+  height: calc(100% - 36px);
+  min-height: 348px;
+}
+
+.poker-felt {
+  top: 86px;
+  bottom: var(--controls);
+}
+
+.poker-seats {
+  height: 96px;
+}
+
+.poker-seats [data-seat] {
+  max-width: 126px;
+}
+
+.poker-seats .table-bubble {
+  max-width: calc(100% - 2px);
+}
+
+.poker-chat {
+  display: none;
+}
+
+.poker-middle [data-shoe] {
+  right: 64px;
+  top: 12px;
+}
+
+.poker-controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 1fr auto auto;
+  align-items: end;
+  gap: 6px 12px;
+  height: var(--controls);
+  flex-shrink: 0;
+  padding: 6px 12px 10px;
+}
+
+.poker-you {
+  grid-area: 1 / 1 / 4 / 2;
+}
+
+.poker-options {
+  grid-area: 2 / 2 / 4 / 3;
+}
+
+.poker-recap {
+  grid-area: 1 / 2;
+  justify-self: end;
+}
+
+.poker-recap [role="region"] {
+  bottom: var(--controls);
+}
+
+.poker-sizing {
+  grid-area: 2 / 2;
+  width: min(100%, 420px);
+  justify-self: end;
+}
+
+.poker-actions {
+  grid-area: 3 / 2;
+}
+
+/* When the seats are close together, reserve one line of conversation
+   above the pot. All five hands remain readable, even during a showdown. */
+@container (width < 620px) or (height < 540px) {
+  .poker-table {
+    --controls: 110px;
+  }
+
+  .poker-middle {
+    gap: 3px;
+  }
+
+  .poker-seats .table-bubble {
+    display: none;
+  }
+
+  .poker-chat {
+    display: grid;
+    place-items: center;
+    height: 36px;
+    width: 100%;
+  }
+
+  .poker-chat .table-bubble {
+    max-width: calc(100% - 48px);
+    text-align: center;
+  }
+
+  .poker-middle [data-shoe] {
+    top: calc(50% - 2px);
+    right: 16px;
+  }
+
+  .poker-middle [data-board] svg {
+    width: 45px;
+    height: 63px;
+  }
+
+  .poker-controls {
+    padding-block: 4px 6px;
+    gap: 4px 8px;
+  }
+}
+
+@container (width < 600px) {
+  .poker-seat-info {
+    gap: 3px;
+  }
+
+  .poker-seat-info > span:first-child svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .poker-seat-info > span:last-child {
+    font-size: 9px;
+  }
+
+  .poker-seat-status {
+    font-size: 9px;
+  }
+
+  .poker-controls {
+    grid-template-columns: 114px minmax(0, 1fr);
+    font-size: 10px;
+  }
+
+  .poker-controls .table-button {
+    padding-inline: 6px;
+    gap: 4px;
+    font-size: 10px;
+  }
+
+  .poker-options .table-hint {
+    display: none;
+  }
+
+  .poker-controls:has(.poker-actions) {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 28px;
+  }
+
+  .poker-controls:has(.poker-actions) .poker-you {
+    grid-area: 1 / 1;
+    flex-direction: row-reverse;
+    justify-content: end;
+    align-items: center;
+  }
+
+  .poker-controls:has(.poker-actions) .poker-you > :first-child {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .poker-sizing {
+    grid-area: 1 / 2;
+    flex-wrap: wrap;
+    align-self: center;
+  }
+
+  .poker-sizing input {
+    flex-basis: 100%;
+  }
+
+  .poker-actions {
+    grid-area: 2 / 1 / 3 / 3;
+    justify-content: space-between;
+    gap: 3px;
+  }
+
+  .poker-actions .table-button {
+    flex: auto;
+    justify-content: center;
+    padding-inline: 4px;
+    gap: 3px;
+  }
+}
