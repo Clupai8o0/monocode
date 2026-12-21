@@ -180,6 +180,10 @@ async function absorb(
     const latest = findMono(source.id);
     if (!latest || latest.sessionId !== source.sessionId || !findMono(id))
       throw new Error("Starter changed while saving habits");
+    // An edit while the copy was written undoes the copy and retries next launch.
+    const after = await loadHabits(source.id, { strict: true });
+    if (JSON.stringify(after) !== JSON.stringify(incoming))
+      throw new Error("Habits changed while saving");
     localStorage.setItem(MERGED_MONOS_KEY, JSON.stringify([...done, source.id]));
     marked = true;
     removeMono(source.id);

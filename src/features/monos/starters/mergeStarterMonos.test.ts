@@ -435,3 +435,27 @@ it("waits for the next launch when a donor habit is paused during the copy", asy
   expect(findMono(from)).toBeUndefined();
   expect((await loadHabits(id)).map((entry) => entry.enabled)).toEqual([false]);
 });
+
+it("undoes the copy when a donor habit is paused while the copy is saved", async () => {
+  const id = ensureStarterMono(AUDITOR_MONO)!;
+  const from = ensureStarterMono(GRAFT_MONO)!;
+  const check = { ...habit("Worktree check"), enabled: true };
+  put(from, "habits.json", serializeHabits([check]));
+  const base = invoke.getMockImplementation()!;
+  let paused = false;
+  invoke.mockImplementation(async (command, args) => {
+    const result = await base(command, args);
+    if (!paused && command === "mono_save" && args.mono === id && args.path === "habits.json") {
+      paused = true;
+      put(from, "habits.json", serializeHabits([{ ...check, enabled: false }]));
+    }
+    return result;
+  });
+  await mergeStarterMonos(prepare);
+  expect(paused).toBe(true);
+  expect(findMono(from)).toBeDefined();
+  expect(await loadHabits(id)).toEqual([]);
+  await mergeStarterMonos(prepare);
+  expect(findMono(from)).toBeUndefined();
+  expect((await loadHabits(id)).map((entry) => entry.enabled)).toEqual([false]);
+});
