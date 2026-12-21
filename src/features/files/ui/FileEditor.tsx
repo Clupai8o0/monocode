@@ -197,11 +197,13 @@ export function FileEditor(props: Props) {
 }
 
 function EditorWithOpenInApp(props: Props) {
-  const [dirty, setDirty] = useState(false);
+  // Keyed by path: a reused editor showing another file starts clean.
+  const [dirtyPath, setDirtyPath] = useState<string | null>(null);
+  const dirty = dirtyPath === props.path;
   const { onDirtyChange } = props;
   const dirtyChange = useCallback(
     (path: string, next: boolean) => {
-      setDirty(next);
+      setDirtyPath((shown) => (next ? path : shown === path ? null : shown));
       onDirtyChange(path, next);
     },
     [onDirtyChange],

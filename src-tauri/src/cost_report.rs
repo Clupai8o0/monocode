@@ -204,9 +204,19 @@ fn claude(event: &Value) -> Option<Call> {
     })
 }
 
+fn tail_before(file: &mut File, offset: u64) -> io::Result<Vec<u8>> {
+    let start = offset.saturating_sub(64);
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = Vec::new();
+    file.take(offset - start).read_to_end(&mut tail)?;
+    Ok(tail)
+}
+
 #[derive(Default)]
 struct Codex {
     model: Option<String>,
+    /// The last event, so an exact repeat in the same file is skipped.
+    last: Option<(String, u64)>,
     // Running total, input (including cached), output, cached.
     previous: [u64; 4],
 }
@@ -227,6 +237,11 @@ impl Codex {
         let utc = parse_timestamp(timestamp)?;
         let u = &payload["info"]["total_token_usage"];
         let total = u["total_tokens"].as_u64()?;
+        let id = (timestamp.to_string(), total);
+        if self.last.as_ref() == Some(&id) {
+            return None;
+        }
+        self.last = Some(id);
         let current = [
             total,
             count(&u["input_tokens"]),
@@ -262,11 +277,17 @@ struct Log {
     offset: u64,
     calls: Vec<Call>,
     codex: Codex,
+    /// The bytes just before `offset`, to spot a file rewritten in place.
+    tail: Vec<u8>,
 }
 
 impl Log {
     fn read(&mut self, path: &Path, len: u64, claude_log: bool) -> io::Result<u64> {
         let mut file = File::open(path)?;
+        if self.offset > 0 && tail_before(&mut file, self.offset)? != self.tail {
+            // Rewritten in place (truncated, then grown): start over.
+            *self = Log::default();
+        }
         file.seek(SeekFrom::Start(self.offset))?;
         // Stop at the stat snapshot, even if the agent is still writing.
         let bytes = len - self.offset;
@@ -305,7 +326,9 @@ impl Log {
                 }
             }
         }
-        Ok(bytes - reader.into_inner().limit())
+        let unread = reader.into_inner().limit();
+        self.tail = tail_before(&mut File::open(path)?, self.offset)?;
+        Ok(bytes - unread)
     }
 
     fn query(&mut self, path: &Path, since: i64) -> rusqlite::Result<u64> {
@@ -818,6 +841,17 @@ mod tests {
         fs::rename(&swap, &path).unwrap();
         let r = scan(&h, &mut cache);
         assert_eq!((r.rows[0].calls, r.rows[0].output_tokens), (2, 18));
+        // Truncated and rewritten in place, longer than before.
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(format!("{third}{first}{next}").as_bytes())
+            .unwrap();
+        drop(file);
+        let r = scan(&h, &mut cache);
+        assert_eq!((r.rows[0].calls, r.rows[0].output_tokens), (3, 19));
         fs::remove_file(path).unwrap();
         assert!(scan(&h, &mut cache).rows.is_empty());
     }
@@ -902,6 +936,20 @@ mod tests {
         put(&h, ".codex/sessions/p/b.jsonl", &at(t2, 2));
         let r = scan(&h, &mut CostCache::default());
         assert_eq!(r.rows.len(), 1);
+        assert_eq!((r.rows[0].calls, r.rows[0].input_tokens), (1, 20));
+    }
+
+    #[test]
+    fn codex_exact_repeat_in_one_file_keeps_its_usage() {
+        let h = home();
+        let event = json!({"type":"event_msg","timestamp":WHEN,
+        "payload":{"type":"token_count","info":{"total_token_usage":{
+            "input_tokens":20,"cached_input_tokens":0,"output_tokens":10,"total_tokens":30
+        }}}})
+        .to_string()
+            + "\n";
+        put(&h, ".codex/sessions/p/a.jsonl", &(event.clone() + &event));
+        let r = scan(&h, &mut CostCache::default());
         assert_eq!((r.rows[0].calls, r.rows[0].input_tokens), (1, 20));
     }
 
