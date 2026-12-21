@@ -36,7 +36,7 @@ import {
   seenFailures,
   subscribeSeenFailures,
 } from "../model/seenFailures";
-import { publishProjectNeeds } from "../model/projectNeeds";
+import { publishNeedsItems, publishProjectNeeds } from "../model/projectNeeds";
 import { runtimeViews, subscribeRuntimeViews } from "./runtimeViews";
 
 /** A failed turn or limit older than this at launch is not news: no banner. */
@@ -339,7 +339,8 @@ export function useNeedsYou(
   );
   useEffect(() => {
     publishProjectNeeds(byProject);
-  }, [byProject]);
+    publishNeedsItems(items);
+  }, [byProject, items]);
 
   return {
     items,
