@@ -22,7 +22,8 @@ export type FeatureId =
   | "learn"
   | "games"
   | "inbox"
-  | "notes";
+  | "notes"
+  | "elsewhere";
 
 export type FeatureDef = {
   id: FeatureId;
@@ -153,6 +154,14 @@ export const FEATURES: readonly FeatureDef[] = [
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,
+  },
+  {
+    id: "elsewhere",
+    label: "Elsewhere",
+    description: "Agent sessions on this project that MonoCode didn't start, read-only.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: false,
   },
 ];
 
