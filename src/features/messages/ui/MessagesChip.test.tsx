@@ -13,8 +13,11 @@ const policy = { version: 1, clientFolders: ["/clients"], projects: {} };
 const operator = vi.hoisted(() => vi.fn());
 vi.mock("../../agent-app/hooks/useOperatorPolicy", () => ({ useOperatorPolicy: operator }));
 // Real locations: /work/linked is a symlink into the client folder.
-// /gone has no real location at all.
-const realPath = vi.hoisted(() => (path: string) => {
+// /gone has no real location at all; /slow never answers.
+const realPath = vi.hoisted(() => (path: string): string | Promise<string> => {
+  if (path.startsWith("/slow")) {
+    return new Promise<string>(() => {});
+  }
   if (path.startsWith("/gone")) {
     throw new Error("No such folder");
   }
@@ -320,5 +323,18 @@ describe("Send to all", () => {
     await settle();
     expect(panel().textContent).toContain("Gets it (1): Alpha");
     expect(panel().textContent).not.toContain("Walled");
+  });
+
+  it("leaves out another project's chat while its checkout's folder check is still pending", async () => {
+    candidates.mockReturnValue([
+      { id: "w", title: "Pending", cwd: "/home2", checkout: "/slow/wt", busy: false, hidden: false,
+        mono: false, orchestration: false, needsInput: false, draft: false, started: true },
+    ]);
+    render();
+    click(chip());
+    click(button("Send to all"));
+    click(button("All projects"));
+    await settle();
+    expect(panel().textContent).not.toContain("Pending");
   });
 });
