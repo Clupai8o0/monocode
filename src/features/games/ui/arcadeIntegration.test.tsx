@@ -94,7 +94,7 @@ function key(type: string, value: string, repeat = false)
 }
 
 it("imports no game for the registry or a hidden dock, then only the selected chip", async () => {
-  expect(DOCK_GAMES.map(game => game.label)).toEqual(["Blocks", "Runner", "Stack", "Pac-man"]);
+  expect(DOCK_GAMES.map(game => game.label)).toEqual(["Blocks", "Runner", "Stack", "Pac-man", "Poker"]);
   expect(imported).not.toHaveBeenCalled();
   width = 0;
   await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));

@@ -13,6 +13,7 @@ type DockGame = GridGame | {
 export const DOCK_GAMES: readonly DockGame[] = [
   ...GRID_GAMES.slice(1),
   GRID_GAMES[0],
+  { id: "poker", label: "Poker", load: () => import("../poker/PokerGame") },
 ];
 
 const panels = DOCK_GAMES.map(game => "idleDim" in game
