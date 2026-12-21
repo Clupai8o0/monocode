@@ -14,12 +14,14 @@ const estimatedBytes = new WeakMap<object, number>();
 export class WindowModelRuns {
   private readonly sessions = new Map<string, Session>();
 
+  constructor(private readonly onChange?: (sessions: Session[]) => void) {}
+
   get(id: string) {
     return this.sessions.get(id);
   }
 
   forget(id: string) {
-    this.sessions.delete(id);
+    if (this.sessions.delete(id)) this.onChange?.([...this.sessions.values()]);
   }
 
   forgetProject(matches: (cwd: string) => boolean) {
@@ -29,9 +31,6 @@ export class WindowModelRuns {
   }
 
   remember(session: Session, now = Date.now()) {
-    for (const [id, saved] of this.sessions) {
-      if (!saved.modelRuns?.some((run) => run.expiresAt > now)) this.forget(id);
-    }
     const { id, cwd, harness, model, runtimeMode, title, modelRuns } = session;
     if (!modelRuns?.some((run) => run.expiresAt > now)) {
       this.forget(id);
@@ -45,9 +44,12 @@ export class WindowModelRuns {
       runtimeMode,
       title,
       modelRuns,
+      orchestrationLeadId: session.orchestrationLeadId,
+      ephemeral: session.ephemeral,
       blocks: [],
       modelSettings: {},
     });
+    this.onChange?.([...this.sessions.values()]);
   }
 
   restore(session: Session, now = Date.now()): Session {

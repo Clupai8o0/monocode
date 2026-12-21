@@ -2,7 +2,7 @@ import type { ApprovalDecision } from "../../../integrations/harness";
 import type { Attachment, Session } from "../../sessions/model/session";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { displayAttachments } from "../../sessions/model/attachments";
-import { listMonos, monoLook, monoState, type MonoStatus } from "./mono";
+import { listMonos, monoLook, monoDisplayState, type MonoStatus } from "./mono";
 import { pixelLayers } from "../../projects/model/pixelMascots";
 
 export const FLOATING_MONO_CHANGED = "mono_chat_changed";
@@ -50,7 +50,7 @@ export function floatingMonoRoster(
           id: mono.id,
           ...monoLook(mono),
           sessionId: mono.sessionId ?? null,
-          status: session ? monoState(session).status : "idle",
+          status: session ? monoDisplayState(session).status : "idle",
         };
       })
     : [];

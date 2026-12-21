@@ -218,6 +218,7 @@ describe("runs.report", () => {
 
   it.each([
     [{ action: "stop" }, /action/],
+    [{ action: "prune" }, /action/],
     [{ id: undefined }, /id/],
     [{ id: "x".repeat(129) }, /id/],
     [{ route: undefined }, /route/],

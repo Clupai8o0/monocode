@@ -1,5 +1,6 @@
 import { projectKey, projectName } from "../../../shared/lib/paths";
 import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
+import { sessionWorking } from "../../sessions/model/modelRuns";
 import {
   loadTabGroupColors,
   loadTabGroupCustomColors,
@@ -477,13 +478,23 @@ export const MONO_STATUS_LABEL: Record<MonoStatus, string> = {
   idle: "Idle",
 };
 
-/** The agent's state, with the step it is on or the call it is waiting for. */
-export function monoState(
-  session: Pick<
-    Session,
-    "blocks" | "busy" | "pendingQuestion" | "worktreeRemoved" | "usageLimit"
-  >,
+type MonoTurn = Pick<
+  Session,
+  "blocks" | "busy" | "pendingQuestion" | "worktreeRemoved" | "usageLimit"
+>;
+
+/** A mascot can stay active after the turn that triggered a file refresh. */
+export function monoDisplayState(
+  session: MonoTurn & Pick<Session, "jobs" | "modelRuns">,
 ): MonoState {
+  const state = monoState(session);
+  return state.status === "idle" && sessionWorking(session, Date.now())
+    ? { status: "working" }
+    : state;
+}
+
+/** The agent's state, with the step it is on or the call it is waiting for. */
+export function monoState(session: MonoTurn): MonoState {
   const { blocks, pendingQuestion: question } = session;
   if (!session.worktreeRemoved && question) {
     return {

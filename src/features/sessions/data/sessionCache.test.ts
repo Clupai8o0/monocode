@@ -21,6 +21,16 @@ describe("WindowModelRuns", () => {
     expiresAt: 30_001,
   } as const;
 
+  it("publishes the identities of chats with runs even when detached", () => {
+    let reported: ReturnType<typeof chat>[] = [];
+    const runs = new WindowModelRuns((sessions) => { reported = sessions; });
+    const session = { ...chat("a"), orchestrationLeadId: "lead", modelRuns: [run] };
+    runs.remember(session, 1);
+    expect(reported).toMatchObject([{ id: "a", orchestrationLeadId: "lead", modelRuns: [run] }]);
+    runs.forget(session.id);
+    expect(reported).toEqual([]);
+  });
+
   it("keeps only the run and caller identity when the transcript is evicted", () => {
     const runs = new WindowModelRuns();
     const session = chat("detached");

@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { applyModelRunOp, liveModelRuns, modelRunLabel } from "./modelRuns";
+import { applyModelRunOp, liveModelRuns, modelRunLabel, sessionWorking } from "./modelRuns";
 import type { ModelRun } from "./session";
+
+describe("sessionWorking", () => {
+  const jobs = [{ id: "j", description: "Build", kind: "shell" as const, startedAt: 0 }];
+  const modelRuns = applyModelRunOp(undefined, {
+    action: "start", id: "r", route: "codex", ttlSec: 30,
+  }, 0);
+
+  it("includes a running turn", () => {
+    expect(sessionWorking({ busy: true }, 0)).toBe(true);
+  });
+
+  it("includes a job left after a turn", () => {
+    expect(sessionWorking({ busy: false, jobs }, 0)).toBe(true);
+  });
+
+  it("includes a live model run", () => {
+    expect(sessionWorking({ modelRuns }, 29_999)).toBe(true);
+  });
+
+  it("ignores a run at its expiry even before pruning", () => {
+    expect(sessionWorking({ modelRuns }, 30_000)).toBe(false);
+  });
+
+  it("excludes an idle session", () => {
+    expect(sessionWorking({}, 0)).toBe(false);
+    expect(sessionWorking({ jobs: [], modelRuns: [] }, 0)).toBe(false);
+  });
+});
 
 describe("modelRunLabel", () => {
   it.each([
@@ -87,7 +115,7 @@ describe("model runs", () => {
     runs = applyModelRunOp(runs, { ...start, id: "r21" }, 22);
     expect(runs).toHaveLength(20);
     expect(runs[0].id).toBe("r2");
-    expect(runs.at(-1)?.id).toBe("r21");
+    expect(runs[runs.length - 1].id).toBe("r21");
   });
 
   it("prunes at expiry on both operations and starts expired ids anew", () => {
@@ -98,5 +126,11 @@ describe("model runs", () => {
       applyModelRunOp(runs, { action: "end", id: "other" }, 30_000),
     ).toEqual([]);
     expect(applyModelRunOp(runs, start, 30_000)[0].startedAt).toBe(30_000);
+  });
+
+  it("prunes without starting, ending or refreshing another run", () => {
+    const runs = applyModelRunOp(undefined, { ...start, ttlSec: 30 }, 0);
+    const both = applyModelRunOp(runs, { ...start, id: "r2" }, 1);
+    expect(applyModelRunOp(both, { action: "prune" }, 30_000)).toEqual([both[1]]);
   });
 });

@@ -14,7 +14,7 @@ import { AgentTranscript } from "../../sessions/ui/AgentTranscript";
 import { QuestionForm } from "../../sessions/ui/QuestionForm";
 import { revokeAttachment } from "../../sessions/model/attachments";
 import { useMonoTranscript } from "../hooks/useMonoTranscript";
-import { monoState } from "../model/mono";
+import { monoDisplayState } from "../model/mono";
 import {
   monoMessageDeliveries,
   monoPendingTranscriptBlocks,
@@ -144,7 +144,7 @@ export function FloatingMonoChat({ onShown }: { onShown: () => void }) {
     [view.monoId],
   );
   const state = view.session
-    ? monoState(view.session)
+    ? monoDisplayState(view.session)
     : { status: "idle" as const };
   const failure = error ?? view.error;
   const loading = !mono || !view.session;

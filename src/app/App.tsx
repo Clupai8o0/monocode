@@ -40,6 +40,8 @@ import {
 import { acceptQuickLaunch } from "./model/quickLaunchSession";
 import { useWorkspaceNavigation } from "./hooks/useWorkspaceNavigation";
 import { useIdleSessionDetach } from "./hooks/useIdleSessionDetach";
+import { useModelRunExpiry } from "./hooks/useModelRunExpiry";
+import { sessionActivity, workingHarnesses } from "./model/sessionActivity";
 import { HarnessEventQueue } from "./model/harnessFlush";
 import { noteStreamApplied } from "../features/sessions/model/streamingPerformance";
 import { updateSessionState } from "./model/sessionState";
@@ -781,6 +783,7 @@ import {
   TranscriptPoolOutlet,
 } from "../features/sessions/ui/TranscriptPool";
 import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
+import type { ModelRunOp } from "../features/sessions/model/modelRuns";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
@@ -839,6 +842,7 @@ import {
   loadOpenMono,
   monoForSession,
   monoLook,
+  monoDisplayState,
   monosSnapshot,
   monoState,
   removeMono,
@@ -2226,7 +2230,8 @@ function Workspace({
   const pendingPersist = useRef(new Map<string, Session>());
   const removingSessionIds = useRef(new Set<string>());
   const loadedSessionCache = useRef(new Map<string, Session>());
-  const [windowRuns] = useState(() => new WindowModelRuns());
+  const [reportedSessions, setReportedSessions] = useState<Session[]>([]);
+  const [windowRuns] = useState(() => new WindowModelRuns(setReportedSessions));
   // A shell can report after its idle chat has left the pane or even after
   // its transcript was evicted. Only runs.report can use this fallback.
   const runReportSource = (id: string): Session | undefined => {
@@ -2391,6 +2396,24 @@ function Workspace({
   );
 
   const enqueueHarnessEvent = harnessEvents.enqueue;
+  const reportRun = useCallback(
+    (sessionId: string, op: ModelRunOp) => {
+      enqueueHarnessEvent(sessionId, { type: "modelRuns.op", op });
+      harnessEvents.flushSession(sessionId);
+      const updated = sessionState.session(sessionId);
+      if (updated) windowRuns.remember(updated);
+      return windowRuns.get(sessionId)?.modelRuns ?? [];
+    },
+    [enqueueHarnessEvent, harnessEvents, sessionState, windowRuns],
+  );
+  // Detaching an idle transcript must not hide its runs or cancel their expiry.
+  const activitySessions = useMemo(() => {
+    if (!reportedSessions.length) return sessions;
+    const attached = new Set(sessions.map((session) => session.id));
+    return [...sessions, ...reportedSessions.filter((s) => !attached.has(s.id))];
+  }, [sessions, reportedSessions]);
+  useModelRunExpiry(activitySessions, reportRun);
+
   const enqueueTurnEvent = useCallback(
     (started: Session, event: HarnessEvent) => {
       const fallback =
@@ -2764,21 +2787,12 @@ function Workspace({
     Boolean(sidebarCwd) && sidebarCwd !== "~",
   );
 
-  const nextBusySessionIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of sessions) {
-      if (session.busy) {
-        ids.add(session.id);
-        if (session.orchestrationLeadId) ids.add(session.orchestrationLeadId);
-      }
-    }
-    return ids;
-  }, [sessions]);
-  const busySessionIdsRef = useRef(nextBusySessionIds);
-  if (!setsEqual(busySessionIdsRef.current, nextBusySessionIds)) {
-    busySessionIdsRef.current = nextBusySessionIds;
-  }
-  const busySessionIds = busySessionIdsRef.current;
+  const activity = useMemo(
+    () => sessionActivity(activitySessions, Date.now()),
+    [activitySessions],
+  );
+  const busySessionIds = useStableValue(activity.workingIds, setsEqual);
+  const busyTurnIds = useStableValue(activity.turnIds, setsEqual);
 
   /** Probe the active session's harness for its live model catalog whenever
    * the active harness changes. Catalogs load lazily (probing spawns a CLI
@@ -2947,7 +2961,7 @@ function Workspace({
   // How many replies each Mono has that the user has not read, for the rail.
   const monoReplies = useUnseenReplyCounts(
     monoSessionIds,
-    busySessionIds,
+    busyTurnIds,
     activeSessionId,
   );
 
@@ -2955,7 +2969,7 @@ function Workspace({
     () =>
       liveAgentsEnabled
         ? liveAgentsFromSessions(
-            promptableSessions,
+            activitySessions.filter((session) => !session.ephemeral),
             unseenFinishedIds,
             new Set(
               listMonos().flatMap((mono) =>
@@ -2964,7 +2978,7 @@ function Workspace({
             ),
           )
         : [],
-    [liveAgentsEnabled, promptableSessions, unseenFinishedIds, monosSnap],
+    [liveAgentsEnabled, activitySessions, unseenFinishedIds, monosSnap],
   );
   // Rebuilt for every streamed batch; identity only moves when a row does.
   const liveAgents = useStableValue(liveAgentRows);
@@ -4946,13 +4960,11 @@ function Workspace({
       const key = pathKey(workspace);
       const entry = stats.get(key) ?? { tabs: 0, busy: false };
       entry.tabs += 1;
-      entry.busy ||= leafIds(tab.layout).some(
-        (id) => sessions.find((session) => session.id === id)?.busy,
-      );
+      entry.busy ||= leafIds(tab.layout).some((id) => busySessionIds.has(id));
       stats.set(key, entry);
     }
     return stats;
-  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision]);
+  }, [tabs, sessions, sidebarCwd, tabWorkspace, workspaceNavigation.revision, busySessionIds]);
   const deckProjectTabs = useMemo(() => {
     // A projectless session belongs to no project, so it stands on its own
     // rather than trailing the last project's tabs.
@@ -14356,13 +14368,7 @@ function Workspace({
             suggest: (item) => addReadyItem(
               sourceMono ? { ...item, fromMonoId: sourceMono.id } : item,
             ),
-            reportRun: (sessionId, op) => {
-              enqueueHarnessEvent(sessionId, { type: "modelRuns.op", op });
-              harnessEvents.flushSession(sessionId);
-              const updated = sessionState.session(sessionId);
-              if (updated) windowRuns.remember(updated);
-              return windowRuns.get(sessionId)?.modelRuns ?? [];
-            },
+            reportRun,
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush
               // so back-to-back calls each see the list the last one left.
@@ -15006,7 +15012,7 @@ function Workspace({
             mono: {
               mascot: look.mascot,
               color: look.color,
-              status: session ? monoState(session).status : "idle",
+              status: session ? monoDisplayState(session).status : "idle",
             },
             project: "",
             title: look.name,
@@ -16729,8 +16735,7 @@ function Workspace({
       />
     ) : null;
   // Status for the cards of the sessions the open Mono launched, rebuilt only
-  // when one changes state or title rather than on every streamed token. One
-  // that is no longer open cannot be running, so it reads as done.
+  // when one changes state or title. A detached chat can still have a run.
   // A card names its session as the sidebar does. One that is not open has
   // its saved title fetched, rather than the prompt it was launched with, so
   // opening it does not rename the card.
@@ -16772,7 +16777,7 @@ function Workspace({
         ? [launch.sessionId, launchedSessionState(live), live.title]
         : [
             launch.sessionId,
-            "done",
+            busySessionIds.has(launch.sessionId) ? "working" : "done",
             storedLaunchTitles.get(launch.sessionId) || launch.title,
           ];
     }),
@@ -16838,6 +16843,7 @@ function Workspace({
         state={monoState(monoViewSession)}
         launches={monoLaunches}
         sessions={sessions}
+        workingIds={busySessionIds}
         history={history}
         documents={monoDocuments}
         activity={monoActivityView}
@@ -16914,7 +16920,7 @@ function Workspace({
       const session = mono.sessionId
         ? sessions.find((entry) => entry.id === mono.sessionId)
         : undefined;
-      if (session) states.set(mono.id, monoState(session));
+      if (session) states.set(mono.id, monoDisplayState(session));
       const count = mono.sessionId
         ? monoReplies.counts.get(mono.sessionId)
         : undefined;
@@ -16924,11 +16930,7 @@ function Workspace({
     // The roster is read through its snapshot.
   }, [monosSnap, sessions, monoReplies.counts]);
   const monoRail = useStableValue(monoRailState);
-  const busyProjectPaths = useStableValue(
-    promptableSessions.flatMap((session) =>
-      session.busy && session.cwd ? [session.cwd] : [],
-    ),
-  );
+  const busyProjectPaths = useStableValue(activity.projectPaths);
   const onOpenRailMono = useCallback(
     (monoId: string) => void onOpenMono(monoId),
     [onOpenMono],
@@ -17093,7 +17095,7 @@ function Workspace({
       }
       mono={
         monoCovers && monoViewMono && monoViewSession
-          ? { look: monoLook(monoViewMono), state: monoState(monoViewSession) }
+          ? { look: monoLook(monoViewMono), state: monoDisplayState(monoViewSession) }
           : undefined
       }
       // The inset layout keeps these in the Mono's pane, under its tab.
@@ -18177,8 +18179,6 @@ function toTitleTab(
 
   const seen = new Set<HarnessId>();
   const harnesses: HarnessId[] = [];
-  const busySeen = new Set<HarnessId>();
-  const busyHarnesses: HarnessId[] = [];
   const doneSeen = new Set<HarnessId>();
   const doneHarnesses: HarnessId[] = [];
   const ordered = focused
@@ -18192,14 +18192,6 @@ function toTitleTab(
       (!needs || NEEDS_KINDS.indexOf(kind) < NEEDS_KINDS.indexOf(needs))
     ) {
       needs = kind;
-    }
-    if (
-      session.busy &&
-      !kind &&
-      !busySeen.has(session.harness)
-    ) {
-      busySeen.add(session.harness);
-      busyHarnesses.push(session.harness);
     }
     if (unseenFinishedIds.has(session.id) && !doneSeen.has(session.harness)) {
       doneSeen.add(session.harness);
@@ -18268,7 +18260,7 @@ function toTitleTab(
     more,
     sessionCount: tabSessions.length,
     harnesses,
-    busyHarnesses,
+    busyHarnesses: workingHarnesses(ordered, needsBySession, Date.now()),
     doneHarnesses,
     needs,
     files,

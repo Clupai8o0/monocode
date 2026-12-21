@@ -1,4 +1,4 @@
-import type { ModelRun } from "./session";
+import type { ModelRun, Session } from "./session";
 
 export type ModelRunOp =
   | {
@@ -8,7 +8,8 @@ export type ModelRunOp =
       task?: ModelRun["task"];
       ttlSec?: number;
     }
-  | { action: "end"; id: string };
+  | { action: "end"; id: string }
+  | { action: "prune" };
 
 const MAX_RUNS = 20;
 
@@ -19,12 +20,25 @@ export function liveModelRuns(
   return runs?.filter((run) => run.expiresAt > now) ?? [];
 }
 
+/** Display state only. Turn controls still use session.busy. */
+export function sessionWorking(
+  session: Pick<Session, "busy" | "jobs" | "modelRuns">,
+  now: number,
+): boolean {
+  return (
+    !!session.busy ||
+    !!session.jobs?.length ||
+    (!!session.modelRuns && liveModelRuns(session.modelRuns, now).length > 0)
+  );
+}
+
 export function applyModelRunOp(
   runs: readonly ModelRun[] | undefined,
   op: ModelRunOp,
   now: number,
 ): ModelRun[] {
   const live = liveModelRuns(runs, now);
+  if (op.action === "prune") return live;
   if (op.action === "end") return live.filter((run) => run.id !== op.id);
 
   // Keep insertion order on a refresh so the oldest run stays first.

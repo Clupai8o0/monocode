@@ -6,10 +6,7 @@ import {
   newSession,
   type Session,
 } from "../../features/sessions/model/session";
-import type {
-  FloatingMonoHost,
-  FloatingMonoRequest,
-} from "../../features/monos/model/floatingMono";
+import type { FloatingMonoRequest } from "../../features/monos/model/floatingMono";
 import { useFloatingMono } from "./useFloatingMono";
 import { saveMonoMenuBarIcon } from "../../features/settings/model/settings";
 
@@ -25,21 +22,19 @@ vi.mock("../../platform/tauri/platform", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   IS_MAC: true,
 }));
-vi.mock("../../features/monos/model/mono", () => ({
+vi.mock("../../features/monos/model/mono", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   findMono: (id: string) => ({ id, sessionId: `chat-${id}` }),
   listMonos: () =>
     ["first", "second"].map((id) => ({ id, sessionId: `chat-${id}` })),
   monoLook: () => ({ name: "Mono", mascot: "crab", color: "#aaf" }),
-  monoState: (session: Session) => ({
-    status: session.busy ? "working" : "idle",
-  }),
 }));
 
 let container: HTMLDivElement;
 let root: Root;
 let requests: FloatingMonoRequest[];
 let sessions: Session[];
-let host: FloatingMonoHost;
+let host: Parameters<typeof useFloatingMono>[3];
 
 function Harness({
   sessions,
@@ -65,6 +60,7 @@ beforeEach(() => {
     action: { kind: "open" },
   }));
   host = {
+    create: vi.fn(),
     open: vi.fn(async (id) => sessions.find((s) => s.id === `chat-${id}`)),
     submit: vi.fn(),
     stop: vi.fn(),
@@ -182,6 +178,17 @@ it("resyncs the roster with each Mono's status for the rail", async () => {
     ["first", "idle"],
     ["second", "working"],
   ]);
+});
+
+it("shows a working mascot but leaves the native turn idle for background jobs", async () => {
+  sessions[0].busy = false;
+  sessions[0].jobs = [{ id: "j", description: "Build", kind: "shell", startedAt: 0 }];
+  await act(async () => root.render(createElement(Harness, { sessions })));
+  const sync = native.invoke.mock.calls.find(
+    ([command]) => command === "mono_chat_sync",
+  )?.[1];
+  expect(sync.monos[0].status).toBe("working");
+  expect(sync.hosted[0].busy).toBe(false);
 });
 
 it("shows or hides the menu bar icon to match the setting", async () => {

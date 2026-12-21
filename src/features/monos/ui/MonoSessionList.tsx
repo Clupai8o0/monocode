@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { LIST_PAGE_SIZE, listWindowSize } from "../../../shared/lib/listWindow";
 import { projectName } from "../../../shared/lib/paths";
+import { sessionWorking } from "../../sessions/model/modelRuns";
 import { IconButton } from "../../../app/shell/TitleBar";
 import {
   ExternalLink,
@@ -55,6 +56,7 @@ export function MonoSessionList({
   agent,
   launches,
   sessions,
+  workingIds,
   history = [],
   query = "",
   filters = DEFAULT_SESSION_SIDEBAR_FILTERS,
@@ -63,6 +65,7 @@ export function MonoSessionList({
   agent: MonoLook;
   launches: readonly MonoSpawnedSession[];
   sessions: readonly Session[];
+  workingIds?: ReadonlySet<string>;
   history?: readonly SessionSummary[];
   /** Narrows the cards as the sidebar's session search does. */
   query?: string;
@@ -197,9 +200,11 @@ export function MonoSessionList({
   const busyIds = new Set<string>();
   const approvalIds = new Set<string>();
   const doneIds = new Set<string>();
+  const now = Date.now();
   for (const row of rows) {
     const live = sessions.find((entry) => entry.id === row.id);
-    if (live?.busy) busyIds.add(row.id);
+    if (workingIds?.has(row.id) ?? (live && sessionWorking(live, now)))
+      busyIds.add(row.id);
     else if (live && (hasPendingApproval(live.blocks) || live.pendingQuestion))
       approvalIds.add(row.id);
     else if (live || row.createdAt) doneIds.add(row.id);
@@ -218,7 +223,7 @@ export function MonoSessionList({
         filters.hiddenHarnesses,
       ),
       filters.time,
-      Date.now(),
+      now,
     ),
     filters.status,
     busyIds,
@@ -303,7 +308,7 @@ export function MonoSessionList({
                   modelInFooter
                   isActive={false}
                   isSelected={false}
-                  busy={!!live?.busy}
+                  busy={busyIds.has(summary.id)}
                   done={false}
                   linkedUpdate={false}
                   needsApproval={
@@ -315,7 +320,7 @@ export function MonoSessionList({
                       (project) => project.path === summary.cwd,
                     )?.name ?? projectName(summary.cwd)
                   }
-                  now={Date.now()}
+                  now={now}
                   onSelect={(id) => {
                     if (!opening) void open(id);
                   }}

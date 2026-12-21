@@ -60,6 +60,15 @@ describe("liveAgentsFromSessions", () => {
     expect(liveAgentsFromSessions([chat("/tmp/a")])).toEqual([]);
   });
 
+  it("keeps a background job in the live list until it finishes", () => {
+    const session = chat("/repo", {
+      busy: false,
+      jobs: [{ id: "j", description: "Build", kind: "shell", startedAt: 1 }],
+    });
+    expect(liveAgentsFromSessions([session])[0]?.done).toBe(false);
+    expect(liveAgentsFromSessions([{ ...session, jobs: [] }])).toEqual([]);
+  });
+
   it("maps a busy turn into a live agent", () => {
     const session = chat("/tmp/agent-terminal", {
       busy: true,

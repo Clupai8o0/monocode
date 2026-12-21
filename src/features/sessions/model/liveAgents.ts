@@ -1,8 +1,9 @@
 import { composeToolTitle } from "../../../integrations/harness/core/preview";
-import { isInFlightSession } from "./inFlight";
+import { sessionWorking } from "./modelRuns";
 import { displayPath } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
+  sessionNeedsInput,
   type Block,
   type HarnessId,
   type Session,
@@ -33,17 +34,17 @@ export function liveAgentsFromSessions(
   unseenFinishedIds: ReadonlySet<string> = new Set(),
   excludedIds: ReadonlySet<string> = new Set(),
 ): LiveAgent[] {
-  return sessions
-    .filter(
-      (session) =>
-        !excludedIds.has(session.id) &&
-        isLiveAgentSession(session) &&
-        (isInFlightSession(session) || unseenFinishedIds.has(session.id)),
-    )
-    .map((session) =>
-      toLiveAgent(session, unseenFinishedIds.has(session.id)),
-    )
-    .sort(compareLiveAgents);
+  const now = Date.now();
+  const agents: LiveAgent[] = [];
+  for (const session of sessions) {
+    if (excludedIds.has(session.id) || !isLiveAgentSession(session)) continue;
+    const live = !session.worktreeRemoved &&
+      (sessionWorking(session, now) || sessionNeedsInput(session));
+    if (live || unseenFinishedIds.has(session.id)) {
+      agents.push(toLiveAgent(session, !live));
+    }
+  }
+  return agents.sort(compareLiveAgents);
 }
 
 export function formatLiveElapsed(startedAt: number, now: number): string {
@@ -57,12 +58,11 @@ export function formatLiveElapsed(startedAt: number, now: number): string {
   return minRest ? `${hours}h ${minRest}m` : `${hours}h`;
 }
 
-function toLiveAgent(session: Session, unseenFinished: boolean): LiveAgent {
+function toLiveAgent(session: Session, done: boolean): LiveAgent {
   const pending = session.blocks.find(
     (block) => block.approval && !block.approval.decided,
   );
   const pendingQuestion = session.pendingQuestion;
-  const done = unseenFinished && !isInFlightSession(session);
   const activityBlock = pending ?? lastActivityBlock(session.blocks);
   return {
     id: session.id,
