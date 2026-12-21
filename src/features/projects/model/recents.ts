@@ -4,6 +4,7 @@ import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
 import {
   dropProjectUse,
   loadProjectUse,
+  markProjectsUsed,
   moveProjectUse,
   type ProjectUse,
 } from "./projectUse";
@@ -73,7 +74,11 @@ export function rememberProject(path: string): RecentProject[] {
   const normalized = normalize(path);
   if (normalized === "~") return loadRecents();
   dropArchived(normalized);
-  const prev = loadRecents().filter((p) => !sameProjectPath(p.path, normalized));
+  const known = loadRecents();
+  const prev = known.filter((p) => !sameProjectPath(p.path, normalized));
+  // New or back from the archive: it counts as just added, whatever an old
+  // run left behind.
+  if (prev.length === known.length) dropProjectUse(normalized);
   const pinned = new Set(loadPinnedProjects().map(pathKey));
   const recent = [{ path: normalized, openedAt: Date.now() }, ...prev];
   const next = recent.filter(
@@ -245,9 +250,11 @@ export function replaceArchivedProjects(next: ArchivedProject[]) {
     }
   }
   const known = new Set(recents.map(item => pathKey(item.path)));
+  const restored: string[] = [];
   for (const { path, archivedAt } of loadArchivedProjects()) {
     if (!archived.has(pathKey(path)) && !known.has(pathKey(path))) {
       recents.push({ path, openedAt: archivedAt });
+      restored.push(path);
     }
   }
   save(recents);
@@ -256,6 +263,8 @@ export function replaceArchivedProjects(next: ArchivedProject[]) {
   }
   // Like Archive here: a project that comes back later counts as just added.
   for (const path of leaving) dropProjectUse(path);
+  // Restored elsewhere: just added here too, not as old as its archive date.
+  markProjectsUsed(restored);
   saveArchived(next);
   notifyProjectPathsChanged();
 }

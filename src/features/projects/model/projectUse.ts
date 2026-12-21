@@ -148,16 +148,18 @@ export function useProjectUseTracking(
     previous.current = busy;
     // A run already active when the window opened isn't a new start.
     if (!before) return;
+    // Don't undo an archive, deletion or eviction when one of its runs moves.
+    const removed = (key: string, wasListed: boolean) =>
+      wasListed && !listed.has(key) && loadProjectUse()[key] == null;
     const changed: string[] = [];
     for (const [key, { runs }] of busy) {
+      const was = before.get(key);
       // A second run starting or ending in a busy project is a use too.
-      if (before.get(key)?.runs !== runs) changed.push(key);
+      if (was?.runs === runs || (was && removed(key, was.listed))) continue;
+      changed.push(key);
     }
     for (const [key, { listed: wasListed }] of before) {
-      if (busy.has(key)) continue;
-      // Don't undo an archive, deletion or eviction when a run finishes.
-      if (wasListed && !listed.has(key) && loadProjectUse()[key] == null) continue;
-      changed.push(key);
+      if (!busy.has(key) && !removed(key, wasListed)) changed.push(key);
     }
     markProjectsUsed(changed);
   }, [busyPaths, recents]);

@@ -317,6 +317,23 @@ describe("archiveProject", () => {
     replaceArchivedProjects([{ path: "/tmp/gone", archivedAt: 3 }]);
     expect(loadRecents().map((item) => item.path)).toEqual(["/tmp/keep"]);
     expect(loadProjectUse()).toEqual({ "/tmp/keep": 2 });
+
+    // Restored on the other desktop: back on the rail as just added.
+    const before = Date.now();
+    replaceArchivedProjects([]);
+    expect(loadRecents().map((item) => item.path)).toContain("/tmp/gone");
+    expect(loadProjectUse()["/tmp/gone"]).toBeGreaterThanOrEqual(before);
+  });
+
+  it("a stale stamp does not survive adding the project again", () => {
+    markProjectsUsed(["/tmp/back"], 1);
+    const added = rememberProject("/tmp/back");
+    seedProjectUse(added);
+    expect(loadProjectUse()["/tmp/back"]).toBe(added[0].openedAt);
+    // Opening it again is navigation: the stamp stays.
+    markProjectsUsed(["/tmp/back"], 5);
+    rememberProject("/tmp/back");
+    expect(loadProjectUse()["/tmp/back"]).toBe(5);
   });
 
   it("delete drops an archived project instead of restoring it", () => {

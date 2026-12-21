@@ -204,6 +204,13 @@ it("does not recreate a removed project's stamp when a background run ends", () 
     render(["/a"], false);
     render([], false);
     expect(loadProjectUse()).toEqual({});
+    // Two runs, archived, then one of them ends: still no stamp.
+    render(["/a", "/a"], true);
+    dropProjectUse("/a");
+    render(["/a", "/a"], false);
+    render(["/a"], false);
+    render([], false);
+    expect(loadProjectUse()).toEqual({});
     seedProjectUse([{ path: "/a", openedAt: 50 }]);
     expect(loadProjectUse()).toEqual({ "/a": 50 });
   } finally {
