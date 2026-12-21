@@ -51,12 +51,12 @@ function load(entry: Entry, invalidated = false): Promise<boolean> {
       const data = entry.status
         ? await listWorktrees(entry.cwd, entry.status)
         : await listWorktrees(entry.cwd);
-      publish(entry, { data });
+      if (!entry.invalidated) publish(entry, { data });
       loaded = true;
     } catch (error) {
       // A background failure must not replace a usable list with a loading or
       // error screen. The caller can still surface the error beside the list.
-      publish(entry, { ...entry.snapshot, error: String(error) });
+      if (!entry.invalidated) publish(entry, { ...entry.snapshot, error: String(error) });
     }
     entry.inFlight = undefined;
     if (entry.invalidated) {
@@ -74,8 +74,8 @@ function start(entry: Entry) {
     if (!document.hidden) void load(entry);
   };
   const unsubscribe = subscribeGitChanged(() => {
-    if (!document.hidden) void load(entry, true);
-  });
+    if (!document.hidden || entry.inFlight) void load(entry, true);
+  }, entry.cwd);
   window.addEventListener("focus", resume);
   document.addEventListener("visibilitychange", resume);
   entry.stop = () => {

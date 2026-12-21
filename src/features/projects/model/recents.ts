@@ -1,6 +1,8 @@
+import { setGitProjectFolders } from "../../../shared/lib/gitCheckouts";
 import { pathKey, prettyCwd, slash } from "../../../shared/lib/paths";
 import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
+import { loadProjectRailSort } from "../../settings/model/settings";
 import {
   dropProjectUse,
   loadProjectUse,
@@ -39,7 +41,7 @@ export function sameProjectPath(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b);
 }
 
-export function loadRecents(): RecentProject[] {
+function readRecents(): RecentProject[] {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return [];
@@ -62,7 +64,14 @@ export function loadRecents(): RecentProject[] {
   }
 }
 
+export function loadRecents(): RecentProject[] {
+  const recent = readRecents();
+  setGitProjectFolders("recent", recent.map((item) => item.path));
+  return recent;
+}
+
 function save(next: RecentProject[]) {
+  setGitProjectFolders("recent", next.map((item) => item.path));
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
@@ -324,6 +333,36 @@ export function loadProjectRailOrder(): string[] {
   return readPathList(RAIL_ORDER_KEY);
 }
 
+/** Stable until a drag or a pin changes the rail's layout, even if recents stay put. */
+export function projectRailOrderSnapshot(): string | null {
+  try {
+    const order = localStorage.getItem(RAIL_ORDER_KEY);
+    const pinned = localStorage.getItem(RAIL_PINNED_KEY);
+    return pinned ? `${order ?? ""}\n${pinned}` : order;
+  } catch {
+    return null;
+  }
+}
+
+export function subscribeProjectRailOrder(onChange: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  const unsubscribe = subscribeProjectPathsChanged(onChange);
+  const onStorage = (event: StorageEvent) => {
+    if (
+      event.key === RAIL_ORDER_KEY ||
+      event.key === RAIL_PINNED_KEY ||
+      event.key === null
+    ) {
+      onChange();
+    }
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    unsubscribe();
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
 export function saveProjectRailOrder(order: string[]) {
   savePathList(RAIL_ORDER_KEY, order.map(normalize));
   notifyProjectPathsChanged();
@@ -346,10 +385,13 @@ export function placeNewRailProjects(paths: string[]): string[] {
 }
 
 export function loadPinnedProjects(): string[] {
-  return readPathList(RAIL_PINNED_KEY);
+  const paths = readPathList(RAIL_PINNED_KEY);
+  setGitProjectFolders("pinned", paths);
+  return paths;
 }
 
 export function savePinnedProjects(pinned: string[]) {
+  setGitProjectFolders("pinned", pinned);
   savePathList(RAIL_PINNED_KEY, pinned.map(normalize));
   notifyProjectPathsChanged();
 }
@@ -437,7 +479,9 @@ export function projectRailSections(
   currentCwd: string,
   order: string[],
   pinnedPaths: string[],
-  use: ProjectUse = loadProjectUse(),
+  use: ProjectUse | null = loadProjectRailSort() === "manual"
+    ? null
+    : loadProjectUse(),
 ): ProjectRailSections {
   const projects = collectRailProjects(recents, currentCwd, pinnedPaths);
   const syncedOrder = syncProjectRailOrder(order, projects);
@@ -451,10 +495,12 @@ export function projectRailSections(
     if (pinnedSet.has(key)) pinned.push(item);
     else unpinned.push(item);
   }
-  // Stable sort keeps the saved rail order for equal timestamps.
-  const lastUsed = (item: RecentProject) =>
-    use[pathKey(item.path)] ?? item.openedAt;
-  unpinned.sort((a, b) => lastUsed(b) - lastUsed(a));
+  if (use !== null) {
+    // Stable sort keeps the saved rail order for equal timestamps.
+    const lastUsed = (item: RecentProject) =>
+      use[pathKey(item.path)] ?? item.openedAt;
+    unpinned.sort((a, b) => lastUsed(b) - lastUsed(a));
+  }
   return { pinned, projects: unpinned };
 }
 
@@ -462,7 +508,7 @@ export function projectRailSections(
 export function projectRailItems(
   recents: RecentProject[],
   currentCwd: string,
-  use: ProjectUse = loadProjectUse(),
+  use?: ProjectUse | null,
 ): RecentProject[] {
   const { pinned, projects: unpinned } = projectRailSections(
     recents,

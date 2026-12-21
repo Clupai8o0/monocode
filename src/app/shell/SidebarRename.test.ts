@@ -154,6 +154,22 @@ afterEach(() => {
 });
 
 describe("project swipe navigation", () => {
+  it("does not put a removed order slot back when another window updates the rail", async () => {
+    const paths = ["/workspace/project", "/workspace/other"];
+    saveProjectRailOrder(paths);
+    props = {
+      ...props,
+      inset: true,
+      recents: paths.map((path) => ({ path, openedAt: 1 })),
+    };
+    await act(async () => render());
+    const key = "monocode.projectRailOrder";
+    const remaining = JSON.stringify([paths[0]]);
+    localStorage.setItem(key, remaining);
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key })));
+    expect(localStorage.getItem(key)).toBe(remaining);
+  });
+
   it("starts a short swipe transition immediately while the destination is loading", () => {
     const animate = vi
       .spyOn(HTMLElement.prototype, "animate")

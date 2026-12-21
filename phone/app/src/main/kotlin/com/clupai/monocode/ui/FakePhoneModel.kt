@@ -26,8 +26,12 @@ import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
 import com.clupai.monocode.core.learn.Card
 import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.CourseOutline
+import com.clupai.monocode.core.learn.DeckLink
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
+import com.clupai.monocode.core.learn.StepOutline
+import com.clupai.monocode.core.learn.UnitOutline
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -369,19 +373,35 @@ class FakePhoneModel(
 
     override val discardRecall = MutableStateFlow<((Boolean) -> Unit)?>(null)
     override val pairingConfirmation = MutableStateFlow<PairingConfirmation?>(null)
+    private val windowLinks = listOf(
+        DeckLink("https://example.com/sliding-window", "Sliding window guide"),
+        DeckLink("https://www.example.org/arrays"),
+    )
     override val recall = MutableStateFlow(RecallState(
         queue = ReviewQueue(listOf(
             ReviewItem(
                 "arrays",
                 Card("window", "pattern", "Find the largest sum of three adjacent numbers.",
                     "Sliding window", "[2, 3, 5, 1]  →  10", "Add the next number and subtract the one leaving the window."),
-                "Working with arrays", true,
+                "Fixed-size windows", true, links = windowLinks,
             ),
             ReviewItem(
                 "arrays",
                 Card("sum", "watch", "How does the running sum change?", "Read 3\nAdd 5 to reach 8", "[3, 5]"),
                 "Running totals", false, "Sum a list",
             ),
+        )),
+        courses = listOf(CourseOutline(
+            slug = "arrays",
+            title = "Working with arrays",
+            links = emptyList(),
+            units = listOf(UnitOutline("sums", "Array sums", listOf(
+                StepOutline("totals", "Running totals", done = true, current = false, links = emptyList()),
+                StepOutline("window", "Fixed-size windows", done = false, current = true, links = windowLinks),
+                StepOutline("prefix", "Prefix sums", done = false, current = false, links = emptyList()),
+            ))),
+            done = 1,
+            total = 3,
         )),
         offline = initialLink is Link.Offline,
     ))
@@ -610,6 +630,11 @@ class FakePhoneModel(
         if (current.meta.pendingQuestion?.requestId == requestId) {
             _session.value = current.copy(meta = current.meta.copy(pendingQuestion = null))
         }
+    }
+
+    override fun showNotice(message: String)
+    {
+        _notice.value = message
     }
 
     override fun dismissNotice()

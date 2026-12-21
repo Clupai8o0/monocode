@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
+  gitBranches,
   gitCommit,
   gitDiffIndex,
   gitDiffStats,
@@ -9,10 +10,13 @@ import {
   notifyGitChanged,
   type GitDiffIndex,
   gitHeadMessage,
+  gitLocateFiles,
   isCheckoutBlockedByChanges,
   listSkills,
   pickFolders,
   resolveProjectLocation,
+  sameGitCheckout,
+  subscribeGitChanged,
 } from "./fs";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -149,6 +153,191 @@ describe("gitHeadMessage", () => {
     vi.mocked(invoke).mockResolvedValueOnce("Subject\n\nBody");
     await expect(gitHeadMessage("/repo")).resolves.toBe("Subject\n\nBody");
     expect(invoke).toHaveBeenCalledWith("git_head_message", { cwd: "/repo" });
+  });
+});
+
+describe("agent Git changes", () => {
+  beforeEach(() => {
+    vi.stubGlobal("window", new EventTarget());
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("coalesces ten calls and waits 400 ms from the last call independently per folder", () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    subscribeGitChanged(a, "/a");
+    subscribeGitChanged(b, "/b");
+    notifyGitChanged({ cwd: "/b" });
+    for (let i = 0; i < 10; i++) {
+      notifyGitChanged({ cwd: i % 2 ? "/a/" : "/a" });
+      vi.advanceTimersByTime(100);
+    }
+    expect(b).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(299);
+    expect(a).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(a).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes at 2 seconds even when tools keep finishing", () => {
+    const refresh = vi.fn();
+    subscribeGitChanged(refresh, "/a");
+    for (let i = 0; i < 8; i++) {
+      notifyGitChanged({ cwd: "/a" });
+      vi.advanceTimersByTime(249);
+    }
+    expect(refresh).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(8);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(400);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches parent and child folders and immediately broadcasts a user change", () => {
+    const parent = vi.fn();
+    const child = vi.fn();
+    const other = vi.fn();
+    subscribeGitChanged(parent, "C:\\Repo");
+    subscribeGitChanged(child, "c:/repo/sub/src");
+    subscribeGitChanged(other, "c:/repo/sub-other");
+    notifyGitChanged({ cwd: "C:/repo/sub/" });
+    vi.advanceTimersByTime(400);
+    expect(parent).toHaveBeenCalledTimes(1);
+    expect(child).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    notifyGitChanged({ cwd: "c:/repo/sub" });
+    notifyGitChanged();
+    expect(parent).toHaveBeenCalledTimes(2);
+    expect(child).toHaveBeenCalledTimes(2);
+    expect(other).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(400);
+    expect(parent).toHaveBeenCalledTimes(2);
+  });
+
+  it("normalizes Windows paths within a remote host and coalesces their changes", () => {
+    const cwd = "remote://host/C:/Repo";
+    expect(sameGitCheckout(cwd, "remote://host/c:/repo")).toBe(true);
+    expect(sameGitCheckout(cwd, "remote://host/c:/repo/src")).toBe(true);
+    expect(sameGitCheckout(cwd, "remote://other/c:/repo")).toBe(false);
+    expect(sameGitCheckout(cwd, "C:/Repo")).toBe(false);
+    expect(sameGitCheckout("remote://host/home/Repo", "remote://host/home/repo")).toBe(false);
+    expect(sameGitCheckout("remote://host//Server/Share", "remote://host//server/share")).toBe(true);
+
+    const refresh = vi.fn();
+    subscribeGitChanged(refresh, cwd);
+    notifyGitChanged({ cwd });
+    notifyGitChanged({ cwd: "remote://host/c:/repo/" });
+    vi.advanceTimersByTime(400);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a stale read before dispatch and keeps the new read at dispatch", async () => {
+    const refresh = vi.fn();
+    subscribeGitChanged(refresh, "/early");
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce({ head: "old" })
+      .mockResolvedValueOnce({ head: "new" })
+      .mockResolvedValue({ head: "later" });
+    const before = gitDiffIndex("/early");
+    notifyGitChanged({ cwd: "/early/src" });
+    await expect(before).resolves.toEqual({ head: "new" });
+    expect(refresh).not.toHaveBeenCalled();
+
+    const after = gitDiffIndex("/early");
+    vi.advanceTimersByTime(400);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(gitDiffIndex("/early")).toBe(after);
+    await after;
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("replaces a branch list that was in flight when the user switched branches", async () => {
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce({ current: "old" })
+      .mockResolvedValueOnce({ current: "new" });
+    const branches = gitBranches("/repo");
+    notifyGitChanged();
+    await expect(branches).resolves.toEqual({ current: "new" });
+  });
+
+  it("invalidates a sibling's pending branches using an already located file", async () => {
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce([{ root: "/located", relative: "src/file.ts" }])
+      .mockResolvedValueOnce({ current: "old" })
+      .mockResolvedValue({ current: "new" });
+    await gitLocateFiles(["/located/src/file.ts"]);
+    const branches = gitBranches("/located/tests");
+    notifyGitChanged({ cwd: "/located/src" });
+    await expect(branches).resolves.toEqual({ current: "new" });
+    vi.advanceTimersByTime(400);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps exact index paths while invalidating every spelling of one folder", async () => {
+    vi.mocked(invoke).mockReset().mockImplementation(async (_command, args) => ({
+      files: [{ path: `${(args as { cwd: string }).cwd}/file.ts` }],
+    }));
+    const upper = gitDiffIndex("C:/Repo");
+    const lower = gitDiffIndex("c:/repo");
+    expect(gitDiffIndex("c:/repo")).toBe(lower);
+    notifyGitChanged({ cwd: "C:\\REPO" });
+    const [first, second] = await Promise.all([upper, lower]);
+    expect(first.files[0].path).toBe("C:/Repo/file.ts");
+    expect(second.files[0].path).toBe("c:/repo/file.ts");
+    vi.advanceTimersByTime(400);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops file lists for all cwd spellings when publishing an index", async () => {
+    vi.mocked(invoke).mockReset().mockResolvedValue({ files: [] });
+    const upper = gitDiffFiles("D:/Repo");
+    const lower = gitDiffFiles("d:/repo");
+    const index = gitDiffIndex("D:/Repo");
+    notifyGitChanged({ cwd: "d:/repo", invalidatePending: false });
+    expect(gitDiffIndex("D:/Repo")).toBe(index);
+    await Promise.all([upper, lower, index]);
+    expect(invoke).toHaveBeenCalledTimes(5);
+  });
+
+  it("keeps a published index but retries older reads for a nested folder", async () => {
+    vi.mocked(invoke).mockReset().mockResolvedValue({ files: [] });
+    const root = gitDiffIndex("/project");
+    const child = gitDiffIndex("/project/src");
+    notifyGitChanged({ cwd: "/project/", invalidatePending: false });
+    expect(gitDiffIndex("/project")).toBe(root);
+    await Promise.all([root, child]);
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(invoke).toHaveBeenLastCalledWith("git_diff_index", { cwd: "/project/src" });
+  });
+
+  it("does not reuse an older file list when the panel publishes an index", async () => {
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce({ files: ["old"] })
+      .mockResolvedValue({ files: ["fresh"] });
+    const first = gitDiffFiles("/working-tree");
+    notifyGitChanged({ cwd: "/working-tree", invalidatePending: false });
+    const refresh = gitDiffFiles("/working-tree");
+    await expect(refresh).resolves.toEqual({ files: ["fresh"] });
+    await expect(first).resolves.toEqual({ files: ["fresh"] });
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries only the affected in-flight reads and preserves B's pending promise", async () => {
+    vi.mocked(invoke).mockReset().mockResolvedValue({ files: ["new"] });
+    const a = gitDiffIndex("/a");
+    const b = gitDiffIndex("/b");
+    notifyGitChanged({ cwd: "/a/src" });
+    vi.advanceTimersByTime(400);
+    expect(gitDiffIndex("/b")).toBe(b);
+    const fresh = gitDiffIndex("/a");
+    expect(fresh).not.toBe(a);
+    await Promise.all([a, b, fresh]);
+    expect(invoke).toHaveBeenCalledTimes(3);
   });
 });
 

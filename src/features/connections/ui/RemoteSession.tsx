@@ -18,6 +18,7 @@ import {
   type ModelSource,
 } from "../../sessions/ui/modelSource";
 import { notifyGitChanged } from "../../../platform/tauri/fs";
+import { isEditTool } from "../../../integrations/harness/core/preview";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
 import { registerRemoteSessionActions } from "../model/remoteSessionActions";
@@ -207,6 +208,19 @@ export function RemoteSession({
       render={render}
     />
   );
+}
+
+// Host sessions deliver snapshots instead of individual tool events.
+function remoteGitChanged(previous: HostSession, next: HostSession): boolean {
+  if (previous.status === "running" && next.status !== "running") return true;
+  return next.session.blocks.some((block, index) => {
+    const tool = block.tool;
+    if (tool?.status !== "completed" && tool?.status !== "success") return false;
+    const before = previous.session.blocks[index];
+    if (before?.id === block.id && before.tool?.status === tool.status) return false;
+    return tool.kind?.trim().toLowerCase() === "execute" || tool.preview?.kind === "shell" ||
+      isEditTool(tool.kind, tool.title, tool.preview);
+  });
 }
 
 function ConnectedRemoteSession({
@@ -457,6 +471,9 @@ function ConnectedRemoteSession({
           failures = 0;
           clearTimeout(retryTimer);
           if (next && sessionId) {
+            if (known && next.revision !== known.revision && remoteGitChanged(known, next)) {
+              notifyGitChanged({ cwd: remotePath(machine.environmentId, next.session.cwd) });
+            }
             rememberSessionSnapshot(snapshotKey(machine.id, sessionId), next);
             link.setKnown(sessionId, next.revision);
           }
@@ -1471,9 +1488,8 @@ function ConnectedRemoteSession({
     onOpenDiff: (path) => onOpenDiff(path ? hostFilePath(path) : undefined),
     // This computer's features do not apply to a host session.
     onCwdChange: noop,
-    onBranchChange: () => {
-      notifyGitChanged();
-    },
+    // BranchPicker already broadcasts the user's switch immediately.
+    onBranchChange: noop,
     onWorktreeChange: (_, tree) => selectWorktree(tree),
     onWorkspaceModeChange: (_, mode, base) => {
       setDraftWorkspaceMode(mode);

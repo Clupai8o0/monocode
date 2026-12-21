@@ -188,6 +188,32 @@ it("counts a second run starting or ending in a busy project as use", () => {
   }
 });
 
+it("keeps a busy project's stamp when it is renamed", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const now = vi.spyOn(Date, "now").mockReturnValue(10);
+  const root = createRoot(document.createElement("div"));
+  function Tracker({ busy, path }: { busy: string[]; path: string }) {
+    useProjectUseTracking(busy, [{ path, openedAt: 1 }]);
+    return null;
+  }
+  const render = (busy: string[], path: string) =>
+    act(() => root.render(createElement(Tracker, { busy, path })));
+  try {
+    render([], "/old");
+    render(["/old"], "/old");
+    expect(loadProjectUse()).toEqual({ "/old": 10 });
+    now.mockReturnValue(20);
+    moveProjectUse("/old", "/new");
+    render(["/new"], "/new");
+    expect(loadProjectUse()).toEqual({ "/new": 10 });
+    now.mockReturnValue(30);
+    render([], "/new");
+    expect(loadProjectUse()).toEqual({ "/new": 30 });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it("does not recreate a removed project's stamp when a background run ends", () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));

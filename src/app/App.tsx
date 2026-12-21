@@ -1018,6 +1018,8 @@ import {
   loadCloseToTray,
   loadAutosave,
   loadCollapsedProjectRailMode,
+  loadProjectRailSort,
+  subscribeProjectRailSort,
   loadFileTabMode,
   loadLiveAgentsEnabled,
   loadNotesEnabled,
@@ -1036,6 +1038,7 @@ import {
   subscribeLiveAgentsEnabled,
   subscribeNotesEnabled,
   type CollapsedProjectRailMode,
+  type ProjectRailSort,
   type SettingsSectionId,
   type FollowUpBehavior,
 } from "../features/settings/model/settings";
@@ -1728,7 +1731,14 @@ function Workspace({
   );
   const [collapsedProjectRailMode, setCollapsedProjectRailMode] =
     useState<CollapsedProjectRailMode>(loadCollapsedProjectRailMode);
-  useSettingsSync(setRecents, setCollapsedProjectRailMode);
+  const [projectRailSort, setProjectRailSort] =
+    useState<ProjectRailSort>(loadProjectRailSort);
+  useSettingsSync(setRecents, setCollapsedProjectRailMode, setProjectRailSort);
+  useEffect(
+    () =>
+      subscribeProjectRailSort(() => setProjectRailSort(loadProjectRailSort())),
+    [],
+  );
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,
@@ -9933,7 +9943,7 @@ function Workspace({
               void checkLeadNudgeRef.current(sessionId).catch(console.error);
           }, 0);
           notifyReviewChanged(sessionId);
-          notifyGitChanged();
+          notifyGitChanged({ cwd: workCwd });
           nudgeWorkspace(workCwd);
           nudgeWatchedFiles();
           window.setTimeout(() => nudgeWatchedFiles(), 150);
@@ -13053,7 +13063,7 @@ function Workspace({
       if (session) {
         notifyReviewChanged(sessionId);
         nudgeWorkspace(sessionWorkCwd(session));
-        notifyGitChanged();
+        notifyGitChanged({ cwd: sessionWorkCwd(session) });
         nudgeWatchedFiles();
         window.setTimeout(() => nudgeWatchedFiles(), 150);
       } else {
@@ -13773,7 +13783,7 @@ function Workspace({
               );
           }, 0);
           notifyReviewChanged(sessionId);
-          notifyGitChanged();
+          notifyGitChanged({ cwd });
           nudgeWorkspace(cwd);
           nudgeWatchedFiles();
         },
@@ -18068,6 +18078,8 @@ function Workspace({
                       onCollapsedProjectRailModeChange={
                         setCollapsedProjectRailMode
                       }
+                      projectRailSort={projectRailSort}
+                      onProjectRailSortChange={setProjectRailSort}
                     />
                   ) : null}
                   {insetLayout ? null : usageFooter}
@@ -18506,7 +18518,7 @@ function nudgeOpenEditors(event: HarnessEvent, cwd: string) {
     if (!completed) return;
     nudgeWatchedFiles();
     window.setTimeout(() => nudgeWatchedFiles(), 150);
-    notifyGitChanged();
+    notifyGitChanged({ cwd });
     nudgeWorkspace(cwd);
     window.setTimeout(() => nudgeWorkspace(cwd), 150);
     return;
@@ -18531,7 +18543,7 @@ function nudgeOpenEditors(event: HarnessEvent, cwd: string) {
       () => nudgeWatchedFiles(resolved.length > 0 ? resolved : undefined),
       150,
     );
-    notifyGitChanged();
+    notifyGitChanged({ cwd });
     nudgeWorkspace(cwd);
   }
 }

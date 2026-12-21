@@ -34,6 +34,15 @@
     { "do": "expectNot", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
     { "do": "expect", "selector": "[data-project-path$=\"/c\"]:first-child ~ [data-project-path$=\"/a\"] ~ [data-project-path$=\"/b\"]" },
     { "do": "snapshot", "name": "03-used-project-first" },
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "Appearance", "timeout": 5000 },
+    { "do": "click", "text": "Appearance" },
+    { "do": "waitFor", "selector": "#project-rail-sort-lastused[aria-checked=\"true\"]", "timeout": 5000 },
+    { "do": "click", "selector": "#project-rail-sort-manual" },
+    { "do": "expect", "selector": "#project-rail-sort-manual[aria-checked=\"true\"]" },
+    { "do": "press", "key": "Escape" },
+    { "do": "expect", "selector": "[data-project-path$=\"/c\"]:first-child ~ [data-project-path$=\"/b\"] ~ [data-project-path$=\"/a\"]" },
+    { "do": "snapshot", "name": "04-manual-order" },
     { "do": "quit" }
   ]
 }

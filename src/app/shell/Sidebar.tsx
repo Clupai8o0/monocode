@@ -50,6 +50,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -173,12 +174,10 @@ import {
   collectRailProjects,
   placeNewRailProjects,
   looksLikeProject,
-  projectRailItems,
   isRemoteProjectPath,
   sameProjectPath,
   type RecentProject,
 } from "../../features/projects/model/recents";
-import { useProjectUse } from "../../features/projects/model/projectUse";
 import {
   ColorPickerPopover,
   ColorSwatchRow,
@@ -192,6 +191,7 @@ import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { SessionCardPreview } from "../../features/sessions/ui/SessionCardPreview";
 import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
 import { ProjectRail } from "./ProjectRail";
+import { useProjectSpaces } from "./ProjectSpaces";
 import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotificationMenu";
 import { RailAction, RailSearch } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
@@ -2235,14 +2235,7 @@ function SidebarComponent({
     : undefined;
   // The inset sidebar's spaces: the projects in the rail's order, the same
   // one Project: Previous / Next steps through.
-  const projectUse = useProjectUse();
-  const spaceProjects = useMemo(
-    () =>
-      inset
-        ? projectRailItems(recents, cwd, projectUse).map((item) => item.path)
-        : [],
-    [inset, recents, cwd, projectUse],
-  );
+  const spaceProjects = useProjectSpaces(recents, cwd, inset);
   const swipeDestination = useRef<{ from: string; to: string } | null>(null);
   const onSwipeProject = useCallback(
     (path: string) => {
@@ -2263,11 +2256,14 @@ function SidebarComponent({
     },
     [resize.setPaneRef, projectSwipeRef],
   );
-  // The rail isn't mounted here. Save new slots for pins and last-use ties.
+  // Only local project changes should add slots. Another window may have
+  // removed a project that this sidebar's recents still contain.
+  const placeNewSpaces = useEffectEvent(() => {
+    if (spaceProjects.length) placeNewRailProjects(spaceProjects);
+  });
   useEffect(() => {
-    if (!inset || !spaceProjects.length) return;
-    placeNewRailProjects(spaceProjects);
-  }, [inset, spaceProjects]);
+    if (inset) placeNewSpaces();
+  }, [inset, recents, cwd]);
   const slideRefs = useRef<(HTMLElement | null)[]>([]);
   const previousSpace = useRef(cwd);
   // The outgoing project's header and list, copied while they are still on

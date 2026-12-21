@@ -459,6 +459,11 @@ class RealPhoneModel(context: Context) : PhoneModel
         command("Couldn't skip the question") { it.skipQuestion(id, runId, requestId) }
     }
 
+    override fun showNotice(message: String)
+    {
+        notice.value = message
+    }
+
     override fun dismissNotice()
     {
         notice.value = null

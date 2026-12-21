@@ -1,8 +1,10 @@
 package com.clupai.monocode.core.learn
 
+import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.parseObject
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.system.measureNanoTime
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +29,81 @@ class ReviewTest
 
     private fun stepEvent(id: String, type: String, step: String, at: Long = now) =
         parseObject("""{"id":"$id","at":$at,"type":"$type","pack":"p","step":"$step","result":"failed"}""")
+
+    @Test fun decodesOriginalLinkedAndExtendedDecks()
+    {
+        fun decode(course: String = "", step: String = "") = HostJson.decodeFromString<LearnDeck>(
+            """{"schema":1,"updatedAt":1,"newPerDay":1,"packs":[{"slug":"p","title":"Pack",$course
+            "units":[{"id":"u","title":"Unit","steps":[{"id":"s","title":"Step",$step"cards":[]}]}]}]}""",
+        ).packs.single()
+        val original = decode()
+        assertTrue(original.links.isEmpty())
+        assertTrue(original.units.single().steps.single().links.isEmpty())
+        val course = """"links":[{"url":"https://example.org"}],"""
+        val step = """"links":[{"url":"https://example.org/s","label":"Guide"}],"""
+        val linked = decode(course, step)
+        assertEquals(listOf(DeckLink("https://example.org")), linked.links)
+        assertEquals(listOf(DeckLink("https://example.org/s", "Guide")), linked.units.single().steps.single().links)
+        assertEquals(linked, decode("""$course"future":true,""", """$step"other":42,"""))
+    }
+
+    @Test fun onlyUsableLinksReachNewAndDueCardsAndTheOutline()
+    {
+        val guide = DeckLink("HTTPS://example.org/guide", "Guide")
+        val arrays = DeckLink("http://WwW.example.org:8080/arrays", " ")
+        val longest = DeckLink("https://" + "x".repeat(1_992))
+        val unsafe = listOf(
+            "javascript:alert(1)", "file:///tmp/file", "intent://host", "", " ", " https://host",
+            "https://host/a b", "https://host/\n", "https://host/\u0000", "http://host/\u007f", longest.url + "x",
+        ).map { DeckLink(it) }
+        val valid = listOf(guide, arrays, longest) + List(12) { DeckLink("https://example.org/$it") }
+        val links = unsafe + valid
+        val step = step("a", "1", "2").copy(links = links)
+        val course = pack.copy(links = links, units = listOf(DeckUnit("u", "Unit", listOf(step))))
+        val linked = deck.copy(packs = listOf(course))
+        val events = listOf(answer("a", now - day, "missed"))
+        val items = linked.review(events, now, zone).items
+        assertEquals(listOf(false, true), items.map { it.isNew })
+        for (item in items) {
+            assertEquals(valid.take(13), item.links)
+        }
+        val outline = linked.outline(events, now, zone).single()
+        assertEquals(valid.take(12), outline.links)
+        assertEquals(valid.take(13), outline.units.single().steps.single().links)
+        assertEquals("Guide", guide.title)
+        assertEquals("example.org", arrays.title)
+        assertEquals("https://bad[", DeckLink("https://bad[").title)
+    }
+
+    @Test fun outlineCountsOnlyCourseStepsAndFindsTheFirstUnfinishedAcrossUnits()
+    {
+        val events = listOf(
+            stepEvent("1", "step-done", "a"), stepEvent("2", "step-done", "b"),
+            stepEvent("3", "step-undone", "b"), stepEvent("4", "step-done", "missing"),
+        )
+        val (first, second) = deck.outline(events, now, zone)
+        assertEquals(1, first.done)
+        assertEquals(3, first.total)
+        val steps = first.units.flatMap { it.steps }
+        assertEquals(listOf("a"), steps.filter { it.done }.map { it.id })
+        assertEquals("b", steps.single { it.current }.id)
+        assertEquals(0, second.done)
+        assertEquals("a", second.units.flatMap { it.steps }.single { it.current }.id)
+        val finished = events + listOf(stepEvent("5", "step-done", "b"), stepEvent("6", "step-done", "c"))
+        val complete = deck.outline(finished, now, zone).first()
+        assertEquals(complete.total, complete.done)
+        assertTrue(complete.units.flatMap { it.steps }.none { it.current })
+    }
+
+    @Test fun outlineFor400StepsAnd5000EventsTakesUnder50ms()
+    {
+        val steps = List(400) { step("s$it", "c$it").copy(links = listOf(DeckLink("https://example.org/$it"))) }
+        val large = deck.copy(packs = listOf(pack.copy(units = listOf(DeckUnit("u", "Unit", steps)))))
+        val events = List(5_000) { answer("e$it", now - it, card = "c${it % steps.size}") }
+        assertEquals(400, large.outline(events, now, zone).single().total)
+        val elapsed = measureNanoTime { large.outline(events, now, zone) }
+        assertTrue("Outline took ${elapsed / 1_000_000.0} ms", elapsed < 50_000_000L)
+    }
 
     @Test fun unionAndStagesAreIndependentOfArrivalOrder()
     {

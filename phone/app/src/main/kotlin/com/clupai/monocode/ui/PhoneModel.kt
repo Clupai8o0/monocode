@@ -11,6 +11,7 @@ import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.CourseOutline
 import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
 import kotlinx.coroutines.flow.StateFlow
@@ -84,6 +85,7 @@ interface PhoneModel
     /** [answers]: question id -> chosen option ids; [custom]: question id -> typed text. */
     fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
     fun skipQuestion(runId: String, requestId: Int)
+    fun showNotice(message: String)
     fun dismissNotice()
 
     /** The New session sheet; null when it is closed. Only opens from Screen.Sessions. */
@@ -129,4 +131,5 @@ data class RecallState(
     val pending: Int = 0,
     val offline: Boolean = false,
     val refreshing: Boolean = false,
+    val courses: List<CourseOutline> = emptyList(),
 )

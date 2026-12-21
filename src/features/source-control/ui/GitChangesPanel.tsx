@@ -66,6 +66,7 @@ import {
   type GitHistoryCommit,
   type GitPr,
 } from "../../../platform/tauri/fs";
+import { gitChangeVersion, gitReadVersion } from "../../../platform/tauri/gitReadVersions";
 import type { HarnessId } from "../../sessions/model/session";
 import { recordInboxSelfActivity } from "../../inbox/model/inboxSelfActivity";
 import {
@@ -1642,20 +1643,18 @@ function useDiffIndex(
     indexRef.current = cached;
     setSnapshot({ cwd, index: cached });
     let cancelled = false;
-    let inFlight = false;
-    let pending = false;
+    let inFlight: Promise<GitDiffIndex> | undefined;
+    let pending = 0;
     let publishing = false;
 
-    const load = async () => {
-      if (inFlight) {
-        pending = true;
-        return;
-      }
-      if (document.hidden && nonce === 0) return;
-      inFlight = true;
+    const load = async (fromGit = false) => {
+      if (inFlight || (document.hidden && nonce === 0)) return;
+      const startedAt = gitChangeVersion();
       try {
-        const next = await gitDiffIndex(cwd);
-        if (cancelled) return;
+        inFlight = gitDiffIndex(cwd);
+        const next = await inFlight;
+        const version = gitReadVersion(inFlight);
+        if (cancelled || pending > version) return;
         rememberIndex(cwd, next);
         const prev = indexRef.current;
         if (sameIndex(prev, next)) return;
@@ -1669,35 +1668,42 @@ function useDiffIndex(
         if (prev) {
           const paths = changedFilePaths(prev, next);
           invalidateWatchedFiles(paths);
-          // Our own publication is not a new disk change requiring a second
-          // index immediately after the one we just read.
-          publishing = true;
-          try {
-            notifyGitChanged({ invalidatePending: false });
-          } finally {
-            publishing = false;
+          // A retry can finish before the child's debounced event arrives.
+          // Don't rebroadcast that change from the wider checkout.
+          if (!fromGit && !pending && version <= startedAt) {
+            publishing = true;
+            notifyGitChanged({ cwd, invalidatePending: false });
           }
         }
       } catch {
         // A slow/unavailable checkout keeps its last useful snapshot.
         // Never replace it with another checkout's data.
+        return;
       } finally {
-        inFlight = false;
-        if (pending && !cancelled) {
-          pending = false;
-          void load();
-        }
+        const refresh = inFlight && pending > gitReadVersion(inFlight);
+        inFlight = undefined;
+        pending = 0;
+        publishing = false;
+        if (refresh && !cancelled) void load(true);
       }
     };
 
     void load();
     const onResume = () => {
-      if (!publishing && !document.hidden) void load();
+      if (!document.hidden) void load();
     };
     const stopTimer = powerTimer(onResume, GIT_POLL_MS, "poll");
     window.addEventListener("focus", onResume);
     document.addEventListener("visibilitychange", onResume);
-    const unsubGit = subscribeGitChanged(onResume);
+    const unsubGit = subscribeGitChanged((change) => {
+      // Ignore our own synchronous publication.
+      if (publishing) return;
+      if (inFlight) {
+        pending = Math.max(pending, gitChangeVersion(change));
+      } else if (!document.hidden) {
+        void load(true);
+      }
+    }, cwd);
     return () => {
       cancelled = true;
       stopTimer();

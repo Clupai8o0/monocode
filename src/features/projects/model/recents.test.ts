@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { saveProjectRailSort } from "../../settings/model/settings";
 import { loadProjectUse, markProjectsUsed, seedProjectUse } from "./projectUse";
 import {
   archiveProject,
@@ -75,6 +76,18 @@ describe("looksLikeProject", () => {
 describe("projectRailSections", () => {
   beforeEach(mockLocalStorage);
 
+  it("keeps saved order for null and follows the setting when omitted", () => {
+    const recents = ["/a", "/b", "/c"].map((path, openedAt) => ({ path, openedAt }));
+    const order = ["/b", "/a", "/c"];
+    markProjectsUsed(["/a"], 10);
+    const paths = (use?: null) =>
+      projectRailSections(recents, "/c", order, [], use).projects.map((p) => p.path);
+    expect(paths(null)).toEqual(order);
+    expect(paths()).toEqual(["/a", "/c", "/b"]);
+    saveProjectRailSort("manual");
+    expect(paths()).toEqual(order);
+  });
+
   it("keeps saved order on ties and does not move the current project first", () => {
     const recents = [
       { path: "/tmp/current", openedAt: 2 },
@@ -142,6 +155,20 @@ describe("projectRailSections", () => {
 });
 
 describe("projectRailItems", () => {
+  it("uses saved order for null or manual while keeping pins first", () => {
+    mockLocalStorage();
+    const recents = ["/a", "/b", "/c"].map((path, openedAt) => ({ path, openedAt }));
+    saveProjectRailOrder(["/b", "/a", "/c"]);
+    savePinnedProjects(["/c"]);
+    markProjectsUsed(["/a"], 10);
+    const paths = (use?: null) => projectRailItems(recents, "/a", use).map((p) => p.path);
+    expect(paths(null)).toEqual(["/c", "/b", "/a"]);
+    saveProjectRailSort("manual");
+    expect(paths()).toEqual(["/c", "/b", "/a"]);
+    saveProjectRailSort("lastUsed");
+    expect(paths()).toEqual(["/c", "/a", "/b"]);
+  });
+
   it("returns pins in saved order followed by projects in last-used order", () => {
     mockLocalStorage();
     const recents = ["/a", "/b", "/c", "/d"].map((path, openedAt) => ({ path, openedAt }));

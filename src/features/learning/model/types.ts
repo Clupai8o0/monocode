@@ -285,11 +285,12 @@ export type HubLog = {
   events: LearnEvent[];
 };
 
-/** What the phone needs of a pack: no notes, videos, tutor text or exercise files. */
+/** The phone gets recall cards and links, with the step's video first when present. */
 export type DeckStep = {
   id: string;
   title: string;
   cards: PackCard[];
+  links?: PackLink[];
   /** Only the title, so the phone can say which laptop problem came back. */
   exercise?: { title: string };
 };
@@ -297,6 +298,7 @@ export type DeckStep = {
 export type DeckPack = {
   slug: string;
   title: string;
+  links?: PackLink[];
   units: { id: string; title: string; steps: DeckStep[] }[];
 };
 

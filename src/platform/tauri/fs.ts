@@ -1,10 +1,18 @@
 import { invoke as invokeLocal } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import {
+  gitPathKey,
+  rememberGitRoot,
+  sameGitCheckout,
+  worktreeVersion,
+} from "../../shared/lib/gitCheckouts";
 import { joinPath, slash } from "../../shared/lib/paths";
 import { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
+import { recordGitChange, recordGitRead, type GitChange } from "./gitReadVersions";
 import type { InterjectionMeta } from "../../features/sessions/model/session";
 
 export { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
+export { sameGitCheckout };
 
 type RemoteCommandRunner = (
   command: string,
@@ -208,27 +216,40 @@ export type GitDiffIndex = {
   headPushed: boolean;
 };
 
-const pendingGitReads = new Map<string, Promise<unknown>>();
-let gitReadEpoch = 0;
+// Removing a request invalidates it. The original promise adopts the retry.
+const pendingGitReads = new Map<string, Map<string, Promise<unknown>>>();
 
 /** Share concurrent reads, and never resolve with a pre-mutation snapshot. */
 function readGit<T>(command: string, cwd: string): Promise<T> {
-  const key = `${command}\0${cwd}`;
-  const pending = pendingGitReads.get(key);
+  const key = gitPathKey(cwd);
+  let epoch = pendingGitReads.get(key);
+  if (!epoch) {
+    epoch = new Map();
+    pendingGitReads.set(key, epoch);
+  }
+  // Invalidate aliases together, but absolute file paths keep the caller's casing.
+  const requestKey = `${command}\0${cwd}`;
+  const pending = epoch.get(requestKey);
   if (pending) return pending as Promise<T>;
-  const epoch = gitReadEpoch;
-  const request = invoke<T>(command, { cwd })
-    .then(
-      (result) => (epoch === gitReadEpoch ? result : readGit<T>(command, cwd)),
-      (error) => {
-        if (epoch !== gitReadEpoch) return readGit<T>(command, cwd);
-        throw error;
-      },
-    )
-    .finally(() => {
-      if (pendingGitReads.get(key) === request) pendingGitReads.delete(key);
-    });
-  pendingGitReads.set(key, request);
+  const finish = (): boolean => {
+    if (epoch.get(requestKey) !== request) return false;
+    epoch.delete(requestKey);
+    if (!epoch.size) pendingGitReads.delete(key);
+    return true;
+  };
+  const retry = () => {
+    const next = readGit<T>(command, cwd);
+    return next.finally(() => recordGitRead(request, next));
+  };
+  const request: Promise<T> = invoke<T>(command, { cwd }).then(
+    (result) => (finish() ? result : retry()),
+    (error) => {
+      if (!finish()) return retry();
+      throw error;
+    },
+  );
+  recordGitRead(request);
+  epoch.set(requestKey, request);
   return request;
 }
 
@@ -340,10 +361,15 @@ export function gitUnstageAll(cwd: string): Promise<void> {
 export type GitFileLocation = { root: string; relative: string };
 
 /** Each path's repository root and repo-relative path, or null outside git. */
-export function gitLocateFiles(
+export async function gitLocateFiles(
   paths: string[],
 ): Promise<(GitFileLocation | null)[]> {
-  return invoke<(GitFileLocation | null)[]>("git_locate_files", { paths });
+  const version = worktreeVersion();
+  const locations = await invoke<(GitFileLocation | null)[]>("git_locate_files", { paths });
+  for (const location of locations) {
+    if (location) rememberGitRoot(location.root, version);
+  }
+  return locations;
 }
 
 /** Commit the index, or only `paths` (staging them first) when given. */
@@ -432,7 +458,7 @@ export type GitBranches = {
 };
 
 export function gitBranches(cwd: string): Promise<GitBranches> {
-  return invoke<GitBranches>("git_branches", { cwd });
+  return readGit<GitBranches>("git_branches", cwd);
 }
 
 export function gitCheckout(
@@ -462,21 +488,70 @@ export function isCheckoutBlockedByChanges(message: string): boolean {
 }
 
 const GIT_CHANGED = "monocode-git-changed";
+const GIT_DEBOUNCE_MS = 400;
+const GIT_MAX_WAIT_MS = 2000;
+const pendingGitChanges = new Map<string, {
+  timer: ReturnType<typeof setTimeout>;
+  deadline: number;
+}>();
 
-/** Tell git UIs (diff pane, branch picker) to reload after a local git mutation. */
-export function notifyGitChanged({ invalidatePending = true } = {}) {
-  // Publishing an already-read index is not a mutation. All actual mutations
-  // invalidate both new readers and original callers still awaiting old data.
-  if (invalidatePending) {
-    gitReadEpoch++;
-    pendingGitReads.clear();
-  }
-  window.dispatchEvent(new Event(GIT_CHANGED));
+function publishGitChange(change: GitChange) {
+  window.dispatchEvent(new CustomEvent<GitChange>(GIT_CHANGED, { detail: change }));
 }
 
-export function subscribeGitChanged(listener: () => void): () => void {
-  window.addEventListener(GIT_CHANGED, listener);
-  return () => window.removeEventListener(GIT_CHANGED, listener);
+/** Agent changes carry a cwd. User actions and already-read indexes publish immediately. */
+export function notifyGitChanged({
+  cwd,
+  invalidatePending = true,
+}: GitChange & { invalidatePending?: boolean } = {}) {
+  const key = cwd ? gitPathKey(cwd) : "";
+  const change = recordGitChange(cwd);
+  // Invalidate before the debounce window. An index publication keeps its
+  // own index, but the working-tree diff needs a fresh file list too.
+  if (cwd || invalidatePending) {
+    for (const [folder, reads] of pendingGitReads) {
+      if (cwd && !sameGitCheckout(folder, cwd)) continue;
+      if (!invalidatePending && folder === key) {
+        for (const requestKey of reads.keys()) {
+          if (requestKey.startsWith("git_diff_files\0")) reads.delete(requestKey);
+        }
+      } else {
+        reads.clear();
+      }
+      if (!reads.size) pendingGitReads.delete(folder);
+    }
+  }
+  if (!cwd || !invalidatePending) {
+    if (invalidatePending) {
+      // A user mutation already refreshes every folder, including queued changes.
+      for (const { timer } of pendingGitChanges.values()) clearTimeout(timer);
+      pendingGitChanges.clear();
+    }
+    publishGitChange(change);
+    return;
+  }
+
+  const previous = pendingGitChanges.get(key);
+  if (previous) clearTimeout(previous.timer);
+  const now = Date.now();
+  const deadline = previous?.deadline ?? now + GIT_MAX_WAIT_MS;
+  const timer = setTimeout(() => {
+    pendingGitChanges.delete(key);
+    publishGitChange(change);
+  }, Math.min(GIT_DEBOUNCE_MS, deadline - now));
+  pendingGitChanges.set(key, { timer, deadline });
+}
+
+export function subscribeGitChanged(
+  listener: (change: GitChange) => void,
+  cwd?: string,
+): () => void {
+  const handle = (event: Event) => {
+    const change = (event as CustomEvent<GitChange>).detail ?? {};
+    if (!cwd || !change.cwd || sameGitCheckout(cwd, change.cwd)) listener(change);
+  };
+  window.addEventListener(GIT_CHANGED, handle);
+  return () => window.removeEventListener(GIT_CHANGED, handle);
 }
 
 export function createPath(

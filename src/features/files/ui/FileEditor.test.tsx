@@ -2,13 +2,20 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readTextFileVersioned, revealPath } from "../../../platform/tauri/fs";
+import {
+  gitDiffFiles,
+  notifyGitChanged,
+  readTextFileVersioned,
+  revealPath,
+} from "../../../platform/tauri/fs";
 import { invalidateWatchedFiles } from "../model/fileWatch";
 import { FileEditor } from "./FileEditor";
 
 vi.mock("../../../platform/tauri/fs", async (original) => ({
   ...(await original<typeof import("../../../platform/tauri/fs")>()),
   readTextFileVersioned: vi.fn(),
+  gitDiffFiles: vi.fn(async () => ({ files: [] })),
+  gitFileDiff: vi.fn(async () => ({ original: "start", current: "start" })),
   statFiles: vi.fn(async (paths: string[]) =>
     paths.map((path) => ({ path, mtimeMs: null })),
   ),
@@ -51,6 +58,37 @@ async function openWithError(error: unknown, file = path) {
   );
   return container.querySelector("button");
 }
+
+it("skips Git for an unchanged diff editor when an edit in another folder reports no paths", async () => {
+  vi.mocked(readTextFileVersioned).mockResolvedValue({
+    content: "start", version: "v1", size: 5,
+  });
+  await act(async () => {
+    root.render(
+      <FileEditor path={path} cwd="/repo" active showDiff onDirtyChange={vi.fn()} />,
+    );
+  });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(gitDiffFiles).toHaveBeenCalledWith("/repo");
+  vi.mocked(gitDiffFiles).mockClear();
+  await act(async () => {
+    invalidateWatchedFiles();
+    notifyGitChanged({ cwd: "/other" });
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(gitDiffFiles).not.toHaveBeenCalled();
+
+  vi.mocked(readTextFileVersioned).mockResolvedValue({
+    content: "new", version: "v2", size: 3,
+  });
+  await act(async () => {
+    invalidateWatchedFiles([path]);
+    await vi.advanceTimersByTimeAsync(100);
+  });
+  expect(gitDiffFiles).toHaveBeenCalledOnce();
+});
 
 it("reveals an oversized file in Finder instead of reading it again", async () => {
   const button = await openWithError(tooLarge);
