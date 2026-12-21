@@ -1,3 +1,9 @@
+import type { Session } from "../../sessions/model/session";
+
+export type ArchiveMode =
+  | { quiet: true; saved: Session | null }
+  | { quiet: false; keepFolder: () => void };
+
 /**
  * Why the app last refused to archive or delete a session, so Tidy can say so
  * beside the row instead of only in that chat. Read once, then forgotten.
@@ -38,5 +44,27 @@ export const KEPT_CHANGED =
   "It changed, started working or needs you since this list was read.";
 export const KEPT_UNREADABLE =
   "Its project could not be read just now, so it was left alone.";
-export const KEPT_NOT_TRIED = "Not tried: Tidy stops at the first refusal.";
 export const KEPT_UNKNOWN = "The app did not archive it.";
+export const NEEDS_ANSWER = "Needs your answer: ";
+
+/** Keep each refusal with its own chat, even when an individual save throws. */
+export async function archiveSelected(
+  ids: readonly string[],
+  archive: (id: string) => Promise<boolean>,
+) {
+  const archived: string[] = [];
+  const reasons: Record<string, string> = {};
+  for (const id of ids) {
+    expectArchiveRefusal(id);
+    let done = false;
+    try {
+      done = await archive(id);
+    } catch (error) {
+      noteArchiveRefusalIfNone(id, error instanceof Error ? error.message : String(error));
+    }
+    const refusal = takeArchiveRefusal(id);
+    if (done) archived.push(id);
+    else reasons[id] = refusal?.trim() || KEPT_UNKNOWN;
+  }
+  return { archived, kept: ids.length - archived.length, reasons };
+}

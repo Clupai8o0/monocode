@@ -2,6 +2,7 @@ import type { SessionSummary } from "../../sessions/data/sessionStore";
 import { isMonoSession } from "../../monos/model/mono";
 import { isHabitRun } from "../../monos/model/monoHabits";
 import type { CloseKind } from "./closeState";
+import { pathKey } from "../../../shared/lib/paths";
 
 /**
  * Slot 5 (tidy sessions): the rules behind the Tidy panel, which archives
@@ -9,14 +10,16 @@ import type { CloseKind } from "./closeState";
  * rules can be tested on their own.
  */
 
-export type CleanupFilter = "safe" | "handover" | "idle" | "all";
+export type CleanupFilter = "safe" | "handover" | "idle" | "stale" | "all" | "disk";
 
 export const CLEANUP_FILTERS: readonly { id: CleanupFilter; label: string }[] =
   [
     { id: "safe", label: "Safe to close" },
     { id: "handover", label: "Handover" },
     { id: "idle", label: "Idle 7+ days" },
+    { id: "stale", label: "Stale" },
     { id: "all", label: "Everything" },
+    { id: "disk", label: "Disk" },
   ];
 
 export const IDLE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
@@ -75,7 +78,11 @@ export function inCleanupFilter(
     case "handover":
       return kind === "handover";
     case "idle":
-      return now - updatedAt >= IDLE_AFTER_MS;
+      return kind !== "unsafe" && now - updatedAt >= IDLE_AFTER_MS;
+    case "stale":
+      return kind === "unsafe" && now - updatedAt >= IDLE_AFTER_MS;
+    case "disk":
+      return false; // Only archived folders, supplied by diskRows.
     case "all":
       return true;
   }
@@ -91,8 +98,53 @@ export function tickedByDefault(
   filter: CleanupFilter,
   open: boolean,
   checked: boolean,
+  removable = false,
 ): boolean {
+  if (filter === "disk") return removable;
+  if (filter === "stale") return false;
   return checked && filter !== "all" && !open && kind !== "unsafe";
+}
+
+export type FolderInfo = {
+  path: string;
+  bytes: number | null;
+  removable?: boolean;
+  reason?: string | null;
+};
+
+/** A successful size read confirms that the folder is still there. */
+export function diskRows(
+  rows: readonly SessionSummary[],
+  folders: ReadonlyMap<string, FolderInfo>,
+): SessionSummary[] {
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    if (!row.archived || row.worktreeRemoved || !row.worktreeCwd) return false;
+    const path = pathKey(row.worktreeCwd);
+    if (seen.has(path) || folders.get(row.id)?.bytes == null) return false;
+    seen.add(path);
+    return true;
+  }).sort((a, b) => folders.get(b.id)!.bytes! - folders.get(a.id)!.bytes!);
+}
+
+/** Decimal units, like Finder. */
+export function folderSize(bytes: number): string {
+  const unit = bytes >= 1e9 ? 3 : bytes >= 1e6 ? 2 : bytes >= 1e3 ? 1 : 0;
+  return `${Number((bytes / 1000 ** unit).toFixed(1))} ${["B", "KB", "MB", "GB"][unit]}`;
+}
+
+export function cleanupAction(filter: CleanupFilter, selected: readonly (FolderInfo | undefined)[]) {
+  const paths = new Set<string>();
+  let total = 0;
+  for (const folder of selected) {
+    if (!folder?.removable || folder.bytes == null) continue;
+    const key = pathKey(folder.path);
+    if (paths.has(key)) continue;
+    paths.add(key);
+    total += folder.bytes;
+  }
+  const label = `${filter === "disk" ? "Remove" : "Archive"} ${selected.length}`;
+  return total ? `${label} · frees ${folderSize(total)}` : label;
 }
 
 /** The tab the panel opens on: the first with something in it. */

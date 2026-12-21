@@ -37,22 +37,32 @@ pub enum WorktreeStatus {
     All,
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     crate::hide_window_console(&mut command);
-    let output = command
+    command
         .arg("-C")
         .arg(root)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         // `status` runs git-lfs on LFS files; see `fs::git_cmd`.
-        .env("PATH", crate::harness::cached_gui_search_path())
+        .env("PATH", crate::harness::cached_gui_search_path());
+    command
+}
+
+pub(crate) fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+    let output = git_command(root, args)
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
+    Ok(output)
+}
+
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = git_output(root, args)?;
     String::from_utf8(output.stdout).map_err(|_| "Git returned a non-UTF-8 path".into())
 }
 
@@ -87,7 +97,7 @@ pub(crate) fn list(root: &Path) -> Result<Vec<Worktree>, String> {
     )?))
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let a = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
     let b = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
     if cfg!(windows) {
@@ -111,8 +121,27 @@ pub(crate) fn contains_working_dir(root: &Path, cwd: &Path) -> bool {
 }
 
 fn session_ids(conn: &rusqlite::Connection, path: &Path) -> Result<Vec<String>, String> {
+    matching_session_ids(conn, path, SessionScope::Attached)
+}
+
+pub(crate) enum SessionScope {
+    Attached,
+    Open,
+}
+
+pub(crate) fn matching_session_ids(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    scope: SessionScope,
+) -> Result<Vec<String>, String> {
+    let filter = match scope {
+        SessionScope::Attached => "worktree_removed = 0",
+        SessionScope::Open => "archived = 0",
+    };
     let mut query = conn
-        .prepare("SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions WHERE worktree_removed = 0")
+        .prepare(&format!(
+            "SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions WHERE {filter}"
+        ))
         .map_err(|e| e.to_string())?;
     let rows = query
         .query_map([], |row| {
@@ -554,7 +583,7 @@ pub async fn git_worktree_rename_branch(
     .map_err(|error| error.to_string())?
 }
 
-fn removal_target(root: &Path, path: &Path) -> Result<Worktree, String> {
+pub(crate) fn removal_target(root: &Path, path: &Path) -> Result<Worktree, String> {
     let tree = list(root)?
         .into_iter()
         .find(|tree| same_path(Path::new(&tree.path), path))
@@ -622,6 +651,8 @@ fn remove(root: &Path, path: &Path, force: bool) -> Result<(), String> {
 pub struct WorktreeRemoval {
     session_ids: Vec<String>,
     project_cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    partial_reason: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -638,19 +669,30 @@ struct SessionBeforeRemoval {
     in_flight_cwd: Option<String>,
     in_flight_sort_index: Option<i64>,
     detached_cwd: String,
+    #[serde(default)]
+    project_cwd: Option<String>,
+    // The chat's own branch can be unset even on a named checkout.
+    #[serde(default)]
+    worktree_branch: Option<String>,
 }
 
 /// Make sessions safe to reopen *before* touching Git. A small metadata journal
 /// lets a failed/interrupted deletion restore their original working context.
 fn prepare_removal(
     conn: &rusqlite::Connection,
-    path: &Path,
+    tree: &Worktree,
     project_cwd: &str,
-    ids: &[String],
-) -> Result<Vec<SessionBeforeRemoval>, String> {
+    check: impl FnOnce(&[String]) -> Result<(), String>,
+) -> Result<(Vec<String>, Vec<SessionBeforeRemoval>), String> {
+    // A previous failed check may have left these chats detached. Recover
+    // them before collecting and validating the IDs for this removal.
+    reconcile_pending(conn, Some((&tree.path, project_cwd)))?;
+    let path = Path::new(&tree.path);
+    let ids = session_ids(conn, path)?;
+    check(&ids)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let mut saved = Vec::new();
-    for id in ids {
+    for id in &ids {
         let mut session = tx
             .query_row(
                 "SELECT s.cwd, s.worktree_cwd, s.branch, s.provider_session_id,
@@ -672,6 +714,8 @@ fn prepare_removal(
                         in_flight_cwd: row.get(6)?,
                         in_flight_sort_index: row.get(7)?,
                         detached_cwd: String::new(),
+                        project_cwd: Some(project_cwd.to_owned()),
+                        worktree_branch: tree.branch.clone(),
                     })
                 },
             )
@@ -696,13 +740,13 @@ fn prepare_removal(
     tx.execute(
         "INSERT INTO worktree_removals (path, sessions_json) VALUES (?1, ?2)",
         rusqlite::params![
-            path_to_js(path),
+            tree.path,
             serde_json::to_string(&saved).map_err(|e| e.to_string())?
         ],
     )
     .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(saved)
+    Ok((ids, saved))
 }
 
 fn finish_removal(
@@ -753,34 +797,68 @@ fn finish_removal(
     tx.commit().map_err(|e| e.to_string())
 }
 
+fn still_registered(
+    project_cwd: &str,
+    path: &str,
+    matches_branch: impl Fn(&Worktree) -> bool,
+) -> Result<bool, String> {
+    // Both paths come from Git. A leftover .git file proves nothing, and a
+    // locked checkout is still registered even though removal_target rejects it.
+    Ok(list(&expand_home(project_cwd))?
+        .iter()
+        .any(|tree| !tree.is_main && !tree.prunable && tree.path == path && matches_branch(tree)))
+}
+
 pub(crate) fn reconcile_removals(conn: &rusqlite::Connection) -> Result<(), String> {
+    reconcile_pending(conn, None)
+}
+
+fn reconcile_pending(
+    conn: &rusqlite::Connection,
+    retry: Option<(&str, &str)>,
+) -> Result<(), String> {
     let pending = conn
-        .prepare("SELECT path, sessions_json FROM worktree_removals")
+        .prepare("SELECT path, sessions_json FROM worktree_removals WHERE ?1 IS NULL OR path = ?1")
         .map_err(|e| e.to_string())?
-        .query_map([], |row| {
+        .query_map([retry.map(|(path, _)| path)], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
     for (path, json) in pending {
-        // A surviving Git link means removal did not finish. If the link/folder
-        // is gone, the already-persisted detached sessions are the final state.
-        let restore = if Path::new(&path)
-            .join(".git")
-            .try_exists()
-            .map_err(|e| e.to_string())?
-        {
-            serde_json::from_str::<Vec<SessionBeforeRemoval>>(&json).map_err(|e| e.to_string())?
-        } else {
-            Vec::new()
+        let mut restore: Vec<SessionBeforeRemoval> =
+            serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        // Older journals only have the chat's project directory. An empty
+        // journal has no saved root, so use the retrying project if available.
+        let root = match restore.first() {
+            Some(s) => Some(s.project_cwd.as_deref().unwrap_or(&s.detached_cwd)),
+            None => retry.map(|(_, root)| root),
         };
+        if let Some(root) = root {
+            let matches_branch = |tree: &Worktree| {
+                restore.iter().all(|session| {
+                    let branch = session.worktree_branch.as_ref().or(session.branch.as_ref());
+                    branch.is_none() || branch == tree.branch.as_ref()
+                })
+            };
+            match still_registered(root, &path, matches_branch) {
+                Ok(true) => {}
+                Ok(false) => restore.clear(),
+                Err(error) if retry.is_some() => return Err(error),
+                Err(error) => {
+                    // An offline project must not prevent the app from opening.
+                    eprintln!("Could not check worktree {path}, keeping recovery journal: {error}");
+                    continue;
+                }
+            }
+        }
         finish_removal(conn, &path, &restore)?;
     }
     Ok(())
 }
 
-fn remove_with_sessions(
+pub(crate) fn remove_with_sessions(
     conn: &rusqlite::Connection,
     root: &Path,
     path: &Path,
@@ -793,27 +871,117 @@ fn remove_with_sessions(
         .iter()
         .find(|tree| tree.is_main)
         .ok_or("No main working copy found")?;
-    let ids = session_ids(conn, path)?;
-    if !keep_sessions && !ids.is_empty() {
-        return Err("Sessions still use this worktree. Move or delete those sessions first (including archived sessions).".into());
-    }
-    let saved = prepare_removal(conn, Path::new(&tree.path), &main.path, &ids)?;
+    let (ids, saved) = prepare_removal(conn, &tree, &main.path, |ids| {
+        if !keep_sessions && !ids.is_empty() {
+            return Err("Sessions still use this worktree. Move or delete those sessions first (including archived sessions).".into());
+        }
+        Ok(())
+    })?;
     // Use the main copy even if Settings was opened directly on the target.
-    if let Err(error) = remove(Path::new(&main.path), path, force) {
-        finish_removal(conn, &tree.path, &saved).map_err(|restore| {
+    let result = remove(Path::new(&main.path), path, force);
+    let restore = if result.is_err() {
+        saved.as_slice()
+    } else {
+        &[]
+    };
+    removal_result(result, finish_removal(conn, &tree.path, restore))?;
+    Ok(WorktreeRemoval {
+        session_ids: ids,
+        project_cwd: main.path.clone(),
+        partial_reason: None,
+    })
+}
+
+struct TidyRemovalGuard<'a> {
+    store: &'a SessionStore,
+    project_cwd: &'a str,
+    path: &'a str,
+    saved: &'a [SessionBeforeRemoval],
+    outcome: &'a mut Result<Option<String>, String>,
+}
+
+impl Drop for TidyRemovalGuard<'_> {
+    fn drop(&mut self) {
+        let mut restore = &[][..];
+        if let Err(error) = &*self.outcome {
+            // A rename or detached HEAD can leave the live checkout intact.
+            // Only later recovery needs the old branch.
+            match still_registered(self.project_cwd, self.path, |_| true) {
+                Ok(true) => restore = self.saved,
+                Ok(false) => {
+                    let first = error.lines().next().unwrap_or("Git failed");
+                    *self.outcome = Ok(Some(format!("partly removed: {first}")));
+                }
+                // Leave the journal for startup and the restore markers in the app.
+                Err(reason) => {
+                    *self.outcome = Ok(Some(format!("could not check removal: {reason}")));
+                    return;
+                }
+            }
+        }
+        let cleanup = self
+            .store
+            .lock_conn()
+            .and_then(|conn| finish_removal(&conn, self.path, restore));
+        if let Err(reason) = cleanup {
+            if let Err(error) = &*self.outcome {
+                *self.outcome = Ok(Some(format!("{error}. Chats remain detached: {reason}")));
+            } else {
+                eprintln!(
+                    "Worktree removed; recovery journal cleanup will retry on restart: {reason}"
+                );
+            }
+        }
+    }
+}
+
+// Tidy keeps the lifecycle reservation while the journal guards session writes.
+pub(crate) fn remove_tidy_with_sessions(
+    store: &SessionStore,
+    tree: &Worktree,
+    project_cwd: String,
+    check: impl FnOnce(&rusqlite::Connection, &[String]) -> Result<(), String>,
+    delete: impl FnOnce() -> Result<(), String>,
+) -> Result<WorktreeRemoval, String> {
+    let (ids, saved) = {
+        let conn = store.lock_conn()?;
+        prepare_removal(&conn, tree, &project_cwd, |ids| check(&conn, ids))?
+    };
+    // Even a panicking delete must settle the IPC promise. The guard uses
+    // the interruption error unless the closure returns a normal result.
+    let mut outcome = Err("Worktree removal interrupted".into());
+    {
+        let guard = TidyRemovalGuard {
+            store,
+            project_cwd: &project_cwd,
+            path: &tree.path,
+            saved: &saved,
+            outcome: &mut outcome,
+        };
+        if let Ok(result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(delete)) {
+            *guard.outcome = result.map(|()| None);
+        }
+    }
+    Ok(WorktreeRemoval {
+        session_ids: ids,
+        project_cwd,
+        partial_reason: outcome?,
+    })
+}
+
+fn removal_result(result: Result<(), String>, cleanup: Result<(), String>) -> Result<(), String> {
+    if let Err(error) = result {
+        cleanup.map_err(|restore| {
             format!("{error}. Sessions remain detached until recovery on restart: {restore}")
         })?;
         return Err(error);
     }
     // Git has succeeded and the sessions are already durably detached. A
     // cleanup failure must not tell the UI to resume them in the deleted path.
-    if let Err(error) = finish_removal(conn, &tree.path, &[]) {
+    if let Err(error) = cleanup {
         eprintln!("Worktree removed; recovery journal cleanup will retry on restart: {error}");
     }
-    Ok(WorktreeRemoval {
-        session_ids: ids,
-        project_cwd: main.path.clone(),
-    })
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -1337,7 +1505,7 @@ mod tests {
             Option<i64>,
             Option<i64>,
         );
-        for git_removed in [false, true] {
+        for (git_removed, leftover) in [(false, false), (true, false), (true, true)] {
             let repo = repo();
             let root = repo.0.join("repo");
             let tree = create(&root, "feature", "main", false).unwrap();
@@ -1356,7 +1524,7 @@ mod tests {
                     [&tree.path],
                 )
                 .unwrap();
-                prepare_removal(&conn, Path::new(&tree.path), &main, &["s1".into()]).unwrap();
+                prepare_removal(&conn, &tree, &main, |_| Ok(())).unwrap();
                 let journal: String = conn
                     .query_row("SELECT sessions_json FROM worktree_removals", [], |row| {
                         row.get(0)
@@ -1368,7 +1536,13 @@ mod tests {
                     "{\"turns\":2,\"costUsd\":0.1}"
                 );
                 if git_removed {
+                    let link = std::fs::read(Path::new(&tree.path).join(".git")).unwrap();
                     remove(&root, Path::new(&tree.path), true).unwrap();
+                    // Git may have unregistered a worktree but left its link behind.
+                    if leftover {
+                        std::fs::create_dir(&tree.path).unwrap();
+                        std::fs::write(Path::new(&tree.path).join(".git"), link).unwrap();
+                    }
                 }
                 // Drop the connection without finalizing, as on process exit.
             }
@@ -1417,6 +1591,32 @@ mod tests {
                 .unwrap();
             assert_eq!(count, 0);
         }
+    }
+
+    #[test]
+    fn recovery_keeps_chats_detached_if_another_branch_reuses_the_path() {
+        let repo = repo();
+        let root = repo.0.join("repo");
+        let tree = create(&root, "feature", "main", false).unwrap();
+        let path = Path::new(&tree.path);
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+        conn.execute(
+            "INSERT INTO sessions (id, cwd, harness, model, runtime_mode, title, created_at, updated_at, branch, provider_session_id)
+             VALUES ('s1', ?1, 'codex', 'test', 'supervised', 'Test', 10, 20, 'feature', 'provider')",
+            [&tree.path],
+        ).unwrap();
+        prepare_removal(&conn, &tree, &path_to_js(&root), |_| Ok(())).unwrap();
+        remove(&root, path, false).unwrap();
+        git_checked(&root, &["worktree", "add", "-b", "other", "--", &tree.path]).unwrap();
+
+        reconcile_removals(&conn).unwrap();
+        let chat = crate::session_store::get_session(&conn, "s1")
+            .unwrap()
+            .unwrap();
+        assert!(chat.worktree_removed);
+        assert!(chat.branch.is_none());
+        assert!(chat.provider_session_id.is_none());
     }
 
     #[test]

@@ -323,6 +323,23 @@ fn target_checkout_switch_during_leftover_commit_is_blocked() {
 }
 
 #[test]
+fn tidy_merge_keeps_the_branch_and_folder_until_safe_cleanup() {
+    for ahead in [false, true] {
+        let repo = TempRepo::new();
+        let wt = repo.add_worktree("mc/tidy", "main");
+        if ahead {
+            commit_file(&wt, "feature.txt", "feature\n", "feature");
+        }
+        let result =
+            merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| false, true).unwrap();
+        assert!(!result.removed);
+        assert!(wt.exists());
+        assert!(branch_exists(&repo.root, "mc/tidy"));
+        assert_eq!(merge_status(&repo.root, &wt, "main").unwrap().ahead, 0);
+    }
+}
+
+#[test]
 fn live_terminal_or_agent_keeps_merged_worktree_and_branch() {
     for ahead in [false, true] {
         let repo = TempRepo::new();
@@ -330,7 +347,8 @@ fn live_terminal_or_agent_keeps_merged_worktree_and_branch() {
         if ahead {
             commit_file(&wt, "feature.txt", "feature\n", "feature");
         }
-        let result = merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| true).unwrap();
+        let result =
+            merge_back_core(&repo.root, &wt, "main", "merge", &[], &|| true, false).unwrap();
         assert!(!result.removed);
         if ahead {
             assert_eq!(result.status, MergeOutcome::Merged);

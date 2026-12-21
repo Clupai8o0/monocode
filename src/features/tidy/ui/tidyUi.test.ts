@@ -281,16 +281,30 @@ describe("TidyPanelContent", () => {
     expect(html).toMatch(/data-tidy-archive=""[^>]*>Archive 1<\/button>/);
   });
 
-  it("leaves the not-safe row unticked in the idle tab", () => {
+  it("moves the not-safe row out of the idle tab", () => {
     const old = NOW - 10 * 24 * HOUR;
     const html = panel([
       row({ id: "u", close: { kind: "unsafe", detail: "x" }, updatedAt: old }),
       row({ id: "n", updatedAt: old }),
     ]);
     expect(selectedTab(html)).toBe("idle");
-    expect(ticked(html, "u")).toBe(false);
+    expect(html).not.toContain('data-tidy-row="u"');
     expect(ticked(html, "n")).toBe(true);
     expect(html).toMatch(/data-tidy-archive=""[^>]*>Archive 1<\/button>/);
+  });
+
+  it("shows the age, reason and Open for each unticked Stale row", () => {
+    const html = panel(["a", "b", "c"].map((id) => row({
+      id, updatedAt: NOW - 8 * 24 * HOUR,
+      close: { kind: "unsafe", detail: "waiting for " + id },
+    })));
+    expect(selectedTab(html)).toBe("stale");
+    for (const id of ["a", "b", "c"]) {
+      expect(ticked(html, id)).toBe(false);
+      expect(rowHtml(html, id)).toContain(">8d<");
+      expect(rowHtml(html, id)).toContain(">waiting for " + id + "<");
+      expect(rowHtml(html, id)).toContain(">Open<");
+    }
   });
 
   it("disables Archive at 0", () => {

@@ -322,6 +322,7 @@ pub fn session_rebase_project(
 }
 
 fn rebase_project(conn: &Connection, from_cwd: &str, to_cwd: &str) -> rusqlite::Result<()> {
+    check_worktree_attachment(conn, &crate::fs::expand_home(to_cwd))?;
     conn.execute(
         "UPDATE sessions SET cwd = ?2 WHERE cwd = ?1",
         params![from_cwd, to_cwd],
@@ -1171,6 +1172,39 @@ fn orchestration_summary(conn: &Connection, id: &str) -> rusqlite::Result<Option
     ))
 }
 
+// Git can already have unlinked the last components of either path.
+// Resolve the remaining prefix so aliases such as /var still match.
+pub(crate) fn resolve_prefix(path: &Path) -> PathBuf {
+    for dir in path.ancestors() {
+        if let Ok(mut resolved) = dir.canonicalize() {
+            if let Ok(tail) = path.strip_prefix(dir) {
+                resolved.push(tail);
+            }
+            return resolved;
+        }
+    }
+    path.to_path_buf()
+}
+
+// Checked under the same store lock as the write. Tidy commits this journal
+// before releasing the lock for Git, including when no sessions were attached.
+fn check_worktree_attachment(conn: &Connection, cwd: &Path) -> rusqlite::Result<()> {
+    let mut query = conn.prepare("SELECT path FROM worktree_removals")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let root: String = row.get(0)?;
+        if crate::worktrees::contains_working_dir(
+            &resolve_prefix(Path::new(&root)),
+            &resolve_prefix(cwd),
+        ) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(
+                "This worktree is being deleted. Try again when it finishes.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn upsert_session(
     conn: &Connection,
     session: &SessionUpsert,
@@ -1178,11 +1212,25 @@ pub(crate) fn upsert_session(
     let now = now_millis();
     let model_settings = serde_json::to_string(&session.model_settings)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    let mut removed: Option<(String, Option<String>, Option<String>)> = None;
     let existing: Option<(i64, i64, String, i64, i64, String)> = conn
         .query_row(
-            "SELECT created_at, updated_at, blocks_json, archived, pinned, queued_messages_json FROM sessions WHERE id = ?1",
+            "SELECT created_at, updated_at, blocks_json, archived, pinned, queued_messages_json,
+                    worktree_removed, cwd, worktree_cwd, branch FROM sessions WHERE id = ?1",
             params![session.id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            |row| {
+                if !session.worktree_removed && row.get::<_, bool>(6)? {
+                    removed = Some((row.get(7)?, row.get(8)?, row.get(9)?));
+                }
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
         )
         .optional()?;
     let previous_blocks: Option<Value> = existing
@@ -1234,33 +1282,72 @@ pub(crate) fn upsert_session(
         .as_ref()
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
-    let git = crate::fs::git_info_for(&crate::fs::expand_home(
-        session
-            .worktree_cwd
-            .as_deref()
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or(&session.cwd),
-    ));
-    let branch = if session.worktree_removed {
-        None
-    } else {
-        git.branch
-            .as_deref()
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                session
-                    .branch
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-            })
-    };
     let worktree_cwd = session
         .worktree_cwd
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-
+    let incoming_branch = session
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let cwd = crate::fs::expand_home(worktree_cwd.unwrap_or(&session.cwd));
+    if !session.worktree_removed {
+        check_worktree_attachment(conn, &cwd)?;
+    }
+    // A rename or autosave may still carry the pre-removal working context.
+    // Keep the detached paths too: a chat originally opened directly in the
+    // worktree now needs the main checkout as its project for restore.
+    let detached = removed.filter(|(project, folder, _)| {
+        let saved = folder
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(project);
+        let saved = crate::fs::expand_home(saved);
+        if saved != cwd
+            && !crate::worktrees::same_path(&resolve_prefix(&saved), &resolve_prefix(&cwd))
+        {
+            return false;
+        }
+        // Git may have unregistered the checkout but left some files behind.
+        let project = crate::fs::expand_home(project);
+        !cwd.is_dir()
+            || !crate::worktrees::list(&project).is_ok_and(|trees| {
+                trees.iter().any(|tree| {
+                    let root = Path::new(&tree.path);
+                    !tree.is_main
+                        && !tree.prunable
+                        && (incoming_branch.is_none() || tree.branch.as_deref() == incoming_branch)
+                        && crate::worktrees::contains_working_dir(root, &cwd)
+                        && !crate::worktrees::contains_working_dir(root, &project)
+                })
+            })
+    });
+    let worktree_removed = session.worktree_removed || detached.is_some();
+    let git = crate::fs::git_info_for(&cwd);
+    let (project_cwd, worktree_cwd, provider_session_id, context_used, context_window) =
+        if let Some((project, folder, _)) = &detached {
+            (project, folder.as_deref(), None, None, None)
+        } else {
+            (
+                &session.cwd,
+                worktree_cwd,
+                provider_session_id,
+                session.context_used,
+                session.context_window,
+            )
+        };
+    let branch = if let Some((_, _, branch)) = &detached {
+        branch.as_deref()
+    } else if session.worktree_removed {
+        None
+    } else {
+        git.branch
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .or(incoming_branch)
+    };
     let has_user_message = has_user_block(&session.blocks);
     let is_draft = has_draft_block(&session.blocks);
 
@@ -1328,7 +1415,7 @@ pub(crate) fn upsert_session(
            worktree_meta_json = excluded.worktree_meta_json",
         params![
             session.id,
-            session.cwd,
+            project_cwd,
             session.harness,
             session.model,
             model_settings,
@@ -1339,13 +1426,13 @@ pub(crate) fn upsert_session(
             created_at,
             updated_at,
             branch,
-            session.context_used,
-            session.context_window,
+            context_used,
+            context_window,
             worktree_cwd,
             i64::from(has_user_message),
             linked_work_item_json,
             provider_account_id,
-            i64::from(session.worktree_removed),
+            i64::from(worktree_removed),
             i64::from(is_draft),
             automation_id,
             queued_messages_json,
@@ -1366,7 +1453,7 @@ pub(crate) fn upsert_session(
         id: session.id.clone(),
         orchestration_lead_id: worker_parent(conn, &session.id)?,
         orchestration: orchestration_summary(conn, &session.id)?,
-        cwd: session.cwd.clone(),
+        cwd: project_cwd.clone(),
         harness: session.harness.clone(),
         model: session.model.clone(),
         runtime_mode: session.runtime_mode.clone(),
@@ -1374,7 +1461,7 @@ pub(crate) fn upsert_session(
         provider_session_id: provider_session_id.map(str::to_owned),
         branch: branch.map(str::to_owned),
         worktree_cwd: worktree_cwd.map(str::to_owned),
-        worktree_removed: session.worktree_removed,
+        worktree_removed,
         repo: git.repo,
         additions: 0,
         deletions: 0,
@@ -3314,6 +3401,79 @@ mod tests {
             )
             .unwrap();
         assert_eq!(column, 1);
+    }
+
+    #[test]
+    fn stale_save_preserves_removed_worktree_until_registered_or_moved() {
+        use crate::fs::{git_checked, path_to_js};
+
+        let store = SessionStore::open_in_memory().unwrap();
+        let conn = store.lock_conn().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let tree = dir.path().join("checkout");
+        let path = tree.join("src");
+        std::fs::create_dir(&project).unwrap();
+        git_checked(&project, &["init", "-b", "main"]).unwrap();
+        let mut session = sample("s1", &path_to_js(&project), "First");
+        session.worktree_cwd = Some(path_to_js(&path));
+        session.worktree_removed = true;
+        session.provider_session_id = None;
+        upsert_session(&conn, &session).unwrap();
+        session.worktree_removed = false;
+        session.title = "Renamed".into();
+        session.branch = Some("stale".into());
+        session.provider_session_id = Some("stale".into());
+        let summary = upsert_session(&conn, &session).unwrap();
+        assert!(summary.worktree_removed);
+        assert!(summary.branch.is_none());
+        let saved = get_session(&conn, "s1").unwrap().unwrap();
+        assert!(saved.worktree_removed);
+        assert!(saved.branch.is_none());
+        assert!(saved.provider_session_id.is_none());
+        assert_eq!(saved.title, "Renamed");
+
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(upsert_session(&conn, &session).unwrap().worktree_removed);
+        let saved = get_session(&conn, "s1").unwrap().unwrap();
+        assert!(saved.provider_session_id.is_none());
+        assert!(saved.branch.is_none());
+
+        std::fs::remove_dir(&path).unwrap();
+        git_checked(
+            &project,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        )
+        .unwrap();
+        git_checked(
+            &project,
+            &["worktree", "add", "-b", "topic", "--", &path_to_js(&tree)],
+        )
+        .unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(upsert_session(&conn, &session).unwrap().worktree_removed);
+        let saved = get_session(&conn, "s1").unwrap().unwrap();
+        assert!(saved.provider_session_id.is_none());
+        assert!(saved.branch.is_none());
+
+        session.branch = Some("topic".into());
+        assert!(!upsert_session(&conn, &session).unwrap().worktree_removed);
+        session.worktree_removed = true;
+        upsert_session(&conn, &session).unwrap();
+        session.worktree_removed = false;
+        session.worktree_cwd = Some(crate::fs::path_to_js(&dir.path().join("moved")));
+        assert!(!upsert_session(&conn, &session).unwrap().worktree_removed);
     }
 
     #[test]

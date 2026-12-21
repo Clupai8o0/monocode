@@ -1,0 +1,47 @@
+{
+  "name": "tidy-2",
+  "timeoutMs": 180000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "git", "args": ["worktree", "add", "-b", "mc/tidy-clean", "{{project}}-worktrees/clean", "main"], "expect": "HEAD is now at" },
+    { "do": "node", "name": "seed-tidy", "script": "tests/smoke/tidy-2-seed.mjs", "args": ["{{appData}}", "{{project}}"] },
+    { "do": "measure", "name": "tidy-open", "selector": "[data-tidy-panel]", "timeout": 2000,
+      "action": { "do": "click", "selector": "[data-tidy-button]" } },
+    { "do": "click", "selector": "[data-tidy-filter=stale]" },
+    { "do": "waitFor", "in": "[data-tidy-row=stale-a]", "text": "waiting for stale-a", "timeout": 15000 },
+    { "do": "waitFor", "in": "[data-tidy-row=stale-b]", "text": "waiting for stale-b" },
+    { "do": "waitFor", "in": "[data-tidy-row=stale-c]", "text": "waiting for stale-c" },
+    { "do": "expect", "in": "[data-tidy-row=stale-a]", "text": "8d" },
+    { "do": "expectNot", "selector": "[data-tidy-row] input:checked" },
+    { "do": "snapshot", "name": "01-stale" },
+    { "do": "click", "selector": "[data-tidy-filter=idle]" },
+    { "do": "expectNot", "selector": "[data-tidy-row^=stale-]" },
+    { "do": "click", "selector": "[data-tidy-filter=safe]" },
+    { "do": "waitFor", "in": "[data-tidy-archive]", "text": "Archive 1 · frees", "timeout": 15000 },
+    { "do": "snapshot", "name": "02-clean-merged" },
+    { "do": "click", "selector": "[data-tidy-archive]" },
+    { "do": "waitFor", "selector": "[data-tidy-undo]", "timeout": 10000 },
+    { "do": "file", "path": "{{project}}-worktrees/clean/a.txt", "equals": "one\n" },
+    { "do": "snapshot", "name": "03-undo-window" },
+    { "do": "click", "selector": "[data-tidy-undo]" },
+    { "do": "waitFor", "selector": "[data-tidy-row=clean] input:checked" },
+    { "do": "wait", "ms": 8500 },
+    { "do": "file", "path": "{{project}}-worktrees/clean/a.txt", "equals": "one\n" },
+    { "do": "click", "selector": "[data-tidy-archive]" },
+    { "do": "waitFor", "selector": "[data-tidy-undo]", "timeout": 10000 },
+    { "do": "expectNot", "selector": "[data-tidy-undo]", "timeout": 15000 },
+    { "do": "file", "path": "{{project}}-worktrees/clean", "missing": true, "timeout": 15000 },
+    { "do": "git", "args": ["worktree", "list"], "expectNot": "mc/tidy-clean" },
+    { "do": "git", "args": ["branch", "--list", "mc/tidy-clean"], "expect": "mc/tidy-clean" },
+    { "do": "snapshot", "name": "04-folder-removed" },
+    { "do": "quit" }
+  ]
+}

@@ -826,9 +826,13 @@ import {
   needsSmokeLedgerOn,
 } from "../features/needsYou/ui/NeedsSmokeLedger";
 import {
+  type ArchiveMode,
+  NEEDS_ANSWER,
   noteArchiveRefusal,
   noteArchiveRefusalIfNone,
 } from "../features/tidy/model/archiveRefusals";
+import { folderBeingRemoved, restoreTidyFolder } from "../features/tidy/model/folderCleanup";
+import { mergeForTidy } from "../platform/tauri/worktreeTidy";
 import { TidyControl } from "../features/tidy/ui/TidyControl";
 import {
   NEEDS_KINDS,
@@ -5175,6 +5179,7 @@ function Workspace({
             ? path
             : ((await resolveOpenablePath(diffCwd, path)) ?? path)
           : undefined;
+        if (resolved && folderBeingRemoved(resolved)) return;
         if (resolved) rememberOpenedFile(diffCwd, resolved);
         setTabs((prev) =>
           prev.map((tab) => {
@@ -5520,6 +5525,13 @@ function Workspace({
       );
       if (open) return open;
 
+      try {
+        await restoreTidyFolder(sessionId, invalidateLoadedSession);
+      } catch (error) {
+        // Keep the saved transcript accessible with the working copy picker.
+        invalidateLoadedSession(sessionId);
+        void message(`Could not restore this chat’s folder.\n\n${String(error)}`, { kind: "error" });
+      }
       openingSessionIds.current.add(sessionId);
       const loaded = await loadStoredSession(sessionId);
       if (!loaded || removingSessionIds.current.has(sessionId)) {
@@ -5581,7 +5593,7 @@ function Workspace({
       }
       return restored;
     },
-    [loadStoredSession, refreshHistory, sidebarCwd, windowRuns],
+    [invalidateLoadedSession, loadStoredSession, refreshHistory, sidebarCwd, windowRuns],
   );
 
   const onPrefetchHistorySession = useCallback(
@@ -6482,6 +6494,7 @@ function Workspace({
       mode: "archive" | "delete",
       skipDeleteConfirm = false,
       origin: "ui" | "cli" = "ui",
+      tidy?: ArchiveMode,
     ): Promise<boolean> => {
       if (
         removingSessionIds.current.has(sessionId) ||
@@ -6509,16 +6522,27 @@ function Workspace({
       let discardWorktree = false;
       let offerWorktreeCleanup = mode === "delete" && !skipDeleteConfirm;
       // Slot 3: never lose a chat's unmerged branch work silently.
-      if (!skipDeleteConfirm && origin === "ui" && open && canMergeBack(open)) {
+      const quiet = tidy?.quiet ? tidy : undefined;
+      const mergeChat = open ?? quiet?.saved;
+      if (!skipDeleteConfirm && origin === "ui" && mergeChat && canMergeBack(mergeChat)) {
         const status = await worktreeMergeStatus(
-          open.cwd,
-          open.worktreeCwd!,
-          open.mergeTarget!,
+          mergeChat.cwd,
+          mergeChat.worktreeCwd!,
+          mergeChat.mergeTarget!,
         ).catch((error: unknown) => {
           report(error, "slot3.closeMergeStatus");
           return null;
         });
+        if (tidy && !status) {
+          removingSessionIds.current.delete(sessionId);
+          throw new Error("Could not check for unmerged work.");
+        }
         if (status && hasUnmergedWork(status)) {
+          if (quiet || !open) {
+            removingSessionIds.current.delete(sessionId);
+            noteArchiveRefusal(sessionId, `${NEEDS_ANSWER}unmerged work on ${status.branch}`);
+            return false;
+          }
           deleteConfirmationPending.current = true;
           const choice = await new Promise<
             "merge" | "keep" | "discard" | "cancel"
@@ -6537,7 +6561,7 @@ function Workspace({
             return false;
           }
           if (choice === "merge") {
-            const result = await onMergeBack(sessionId).catch(
+            const result = await onMergeBack(sessionId, { tidy: !!tidy }).catch(
               (error: unknown): MergeResult => ({
                 status: "blocked",
                 commit: null,
@@ -6565,7 +6589,12 @@ function Workspace({
           if (choice === "keep" || choice === "discard") {
             offerWorktreeCleanup = false;
           }
+          if (choice === "keep" && tidy && !tidy.quiet) tidy.keepFolder();
           if (choice === "discard") {
+            if (tidy) {
+              removingSessionIds.current.delete(sessionId);
+              throw new Error("Tidy keeps unmerged work. Open the chat to discard it.");
+            }
             // The worktree and its uncommitted files go; the branch is kept.
             deleteWorktreePath = open.worktreeCwd;
             discardWorktree = true;
@@ -6733,6 +6762,10 @@ function Workspace({
               (file) =>
                 isFilesystemTab(file) && dirtyFilesRef.current.has(file.id),
             );
+            if (quiet && (unsaved || files.some((file) => file.terminal))) {
+              noteArchiveRefusal(sessionId, NEEDS_ANSWER + (unsaved ? "unsaved files" : "open terminals"));
+              return false;
+            }
             if (
               unsaved &&
               !(await confirmDiscardUnsaved(
@@ -6778,6 +6811,7 @@ function Workspace({
         if (origin === "cli") throw error;
         const detail = error instanceof Error ? error.message : String(error);
         noteArchiveRefusal(sessionId, detail);
+        if (quiet) return false;
         void message(`Could not ${mode} this conversation.\n\n${detail}`, {
           title: "MonoCode",
           kind: "error",
@@ -6801,8 +6835,15 @@ function Workspace({
   );
 
   const onArchiveHistorySession = useCallback(
-    async (sessionId: string, archived: boolean) => {
-      if (archived) return onRemoveHistorySession(sessionId, "archive");
+    async (sessionId: string, archived: boolean, mode?: ArchiveMode) => {
+      if (archived) {
+        if (mode && !mode.quiet) {
+          if (!(await ensureOpenSession(sessionId))) return false;
+          return onRemoveHistorySession(sessionId, "archive", false, "ui", mode)
+            .finally(() => openingSessionIds.current.delete(sessionId));
+        }
+        return onRemoveHistorySession(sessionId, "archive", false, "ui", mode);
+      }
       if (removingSessionIds.current.has(sessionId)) return false;
       try {
         await setSessionArchived(sessionId, false);
@@ -6824,7 +6865,7 @@ function Workspace({
         return false;
       }
     },
-    [onRemoveHistorySession],
+    [ensureOpenSession, onRemoveHistorySession],
   );
 
   const onArchiveFocusedSession = useCallback(
@@ -7296,6 +7337,7 @@ function Workspace({
       )
         return;
       if (
+        folderBeingRemoved(tree.path) ||
         [...removingWorktreePaths.current].some((path) =>
           isEqualOrInside(tree.path, path),
         )
@@ -7801,6 +7843,7 @@ function Workspace({
         const fileCwd = gitCwdRef.current;
         const fileProjectCwd = sidebarCwdRef.current;
         const resolved = await resolveFileOpenRequest(fileCwd, path, options);
+        if (folderBeingRemoved(resolved)) return;
         rememberOpenedFile(fileCwd, resolved);
         const tab = tabsRef.current.find(
           (entry) => entry.id === activeTabIdRef.current,
@@ -10099,7 +10142,7 @@ function Workspace({
   const onMergeBack = useCallback(
     async (
       sessionId: string,
-      options?: { waitForTurn?: boolean },
+      options?: { waitForTurn?: boolean; tidy?: boolean },
     ): Promise<MergeResult> => {
       const findSession = () =>
         sessionsRef.current.find((entry) => entry.id === sessionId);
@@ -10133,7 +10176,8 @@ function Workspace({
           stopHarnessSession(harness, sessionId).catch(() => undefined),
         ),
       );
-      const result = await mergeWorktreeBack(
+      const merge = options?.tidy ? mergeForTidy : mergeWorktreeBack;
+      const result = await merge(
         session.cwd,
         session.worktreeCwd,
         session.mergeTarget,
@@ -17372,6 +17416,15 @@ function Workspace({
           busySessionIds={busySessionIds}
           needsSessionIds={needsSessionIds}
           openSessionIds={tidyOpenIds}
+          checkFolderUse={(path, exceptId, ids) => {
+            checkOpenWorktreeFiles(path);
+            if (ids?.some((id) => openingSessionIds.current.has(id)) ||
+                sessionsRef.current.some((s) => s.id !== exceptId && !s.worktreeRemoved &&
+                isEqualOrInside(sessionWorkCwd(s), path)) ||
+                [...switchingWorktrees.current.values()].some((cwd) => isEqualOrInside(cwd, path))) {
+              throw new Error("another open chat uses it");
+            }
+          }}
           onArchive={onArchiveHistorySession}
           onOpenSession={onOpenApprovalSession}
         />
@@ -17388,6 +17441,7 @@ function Workspace({
       busySessionIds,
       needsSessionIds,
       tidyOpenIds,
+      checkOpenWorktreeFiles,
       onArchiveHistorySession,
     ],
   );
