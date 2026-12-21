@@ -14,6 +14,7 @@ import {
   type SettingsSectionId,
 } from "../model/settings";
 import { loadInsetLayout } from "../model/appearance";
+import { PREFERENCES_APPLIED } from "../../sync/model/settings";
 import {
   providerAccounts,
   saveProviderAccount,
@@ -760,6 +761,54 @@ describe("settings pages", () => {
     );
     expect(iconRail?.getAttribute("aria-checked")).toBe("false");
     expect(hidden?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("shows Crayon colors that sync brought in, and resets them with the defaults", async () => {
+    await render("appearance");
+    const toggle = () =>
+      container.querySelector<HTMLButtonElement>(
+        '[data-setting-id="crayon-theme"] [role="switch"]',
+      )!;
+    const chat = () =>
+      container
+        .querySelector('[data-setting-id="crayon-colors"]')
+        ?.querySelector('button[aria-label^="Chat color"]')
+        ?.getAttribute("aria-label");
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+
+    localStorage.setItem("monocode.crayonTheme", "1");
+    localStorage.setItem(
+      "monocode.crayonPalette",
+      JSON.stringify({
+        rail: "#ff2e88",
+        sidebar: "#3a1c9c",
+        bar: "#00c2ff",
+        pane: "#170b3b",
+        composer: "#2b1670",
+        footer: "#ffd400",
+        accent: "#00f0a0",
+      }),
+    );
+    await act(async () => {
+      window.dispatchEvent(new Event(PREFERENCES_APPLIED));
+    });
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(chat()).toBe("Chat color, #170b3b");
+
+    const restore = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((button) => button.textContent?.trim() === "Restore defaults")!;
+    await act(async () => restore.click());
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(localStorage.getItem("monocode.crayonPalette")).toBeNull();
+
+    await act(async () => toggle().click());
+    expect(chat()).toBe("Chat color, #fff6dc");
+    await act(async () => toggle().click());
+    expect(document.documentElement.classList.contains("theme-crayon")).toBe(
+      false,
+    );
+    document.documentElement.style.removeProperty("zoom");
   });
 
   it("sets interface scale from a menu instead of a live slider", async () => {

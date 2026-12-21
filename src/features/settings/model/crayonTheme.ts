@@ -232,9 +232,11 @@ export function crayonVariables(
     variables[`--crayon-${area}`] = normalized[area];
     variables[`--crayon-${area}-ink`] = crayonInk(normalized[area]);
   }
-  const ink = variables["--crayon-pane-ink"];
-  variables["--crayon-menu"] = mix(normalized.pane, ink, 0.08);
-  variables["--crayon-menu-ink"] = ink;
+  // Menus sit a step off the chat colour. A mid-tone chat colour can move far
+  // enough that its ink stops reading, so the menu picks its own.
+  const menu = mix(normalized.pane, variables["--crayon-pane-ink"], 0.08);
+  variables["--crayon-menu"] = menu;
+  variables["--crayon-menu-ink"] = crayonInk(menu);
   return variables;
 }
 

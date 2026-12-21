@@ -199,7 +199,14 @@ describe("Crayon text and surfaces", () => {
       expect(vars[`--crayon-${area}-ink`]).toBe(crayonInk(fill));
     }
     expect(vars["--crayon-menu"]).toBe("#ede5cc");
-    expect(vars["--crayon-menu-ink"]).toBe(vars["--crayon-pane-ink"]);
+    expect(vars["--crayon-menu-ink"]).toBe(crayonInk("#ede5cc"));
+  });
+
+  it("keeps menu text readable on a mid-tone chat colour", () => {
+    const vars = crayonVariables({ ...defaults, pane: "#777777" });
+    expect(
+      crayonContrast(vars["--crayon-menu"], vars["--crayon-menu-ink"]),
+    ).toBeGreaterThanOrEqual(4.5);
   });
 });
 

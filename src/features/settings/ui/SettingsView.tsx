@@ -67,7 +67,10 @@ import {
   type WorkspacePalette,
   type WorkspaceThemeId,
 } from "../model/workspaceThemes";
-import type { CrayonPalette } from "../model/crayonTheme";
+import {
+  CRAYON_DEFAULT_PALETTE,
+  type CrayonPalette,
+} from "../model/crayonTheme";
 import { CrayonPaletteEditor } from "./CrayonPaletteEditor";
 import {
   applyChatBackground,
@@ -2102,6 +2105,8 @@ function useAppearanceSettings(
     setThemeDarkLightness(loadThemeDarkLightness());
     setBodyGlass(loadBodyGlass());
     setInsetGlass(loadInsetGlass());
+    setCrayonTheme(loadCrayonTheme());
+    setCrayonPalette(loadCrayonPalette());
     setShowExcludedFiles(loadShowExcludedFiles());
     setChatBackgroundEmptyOpacity(loadChatBackgroundEmptyOpacity());
     setChatBackgroundSessionOpacity(loadChatBackgroundSessionOpacity());
@@ -2285,7 +2290,10 @@ function useAppearanceSettings(
     onBodyGlass(BODY_GLASS_DEFAULT);
     onInsetLayout(INSET_LAYOUT_DEFAULT);
     onInsetGlass(INSET_GLASS_DEFAULT);
-    // After the accent: turning Crayon off repaints the saved one.
+    // After the accent: turning Crayon off repaints the saved one. Its
+    // colours go back to the first palette too.
+    saveCrayonPalette(CRAYON_DEFAULT_PALETTE);
+    setCrayonPalette(loadCrayonPalette());
     onCrayonTheme(CRAYON_THEME_DEFAULT);
     onShowExcludedFiles(SHOW_EXCLUDED_FILES_DEFAULT);
     onChatBackgroundEmptyOpacity(
