@@ -11,8 +11,10 @@ mod checkpoint;
 mod codex_mono_store;
 mod control;
 pub mod control_cli;
+mod cost_report;
 mod cursor_store;
 mod cursor_usage;
+mod default_app;
 mod openrouter_usage;
 mod devin_config;
 mod devin_usage;
@@ -459,6 +461,7 @@ pub fn run() {
             external_editor::open_in_external_editor,
             fs::resolve_project_location,
             fs::open_path_with_default_app,
+            default_app::default_app_name,
             fs::list_dir,
             fs::list_project_files,
             fs::git_diff_stats,
@@ -628,6 +631,7 @@ pub fn run() {
             account_identity::provider_account_identity,
             pi_usage::fetch_pi_usage,
             meter_accounts::meter_accounts,
+            cost_report::cost_report,
             cursor_usage::cursor_usage,
             openrouter_usage::openrouter_key_status,
             rate_limits::fetch_claude_usage,

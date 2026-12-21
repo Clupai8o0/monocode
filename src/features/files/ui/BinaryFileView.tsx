@@ -645,7 +645,7 @@ function FileCard({
   );
 }
 
-function CardButton({
+export function CardButton({
   onClick,
   children,
 }: {

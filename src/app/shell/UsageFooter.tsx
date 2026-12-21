@@ -43,6 +43,7 @@ import {
 } from "./UsageProviderChip";
 import { PiUsage } from "./PiUsage";
 import { AllUsageChip } from "./AllUsage";
+import { CostChip } from "../../features/cost/ui/CostChip";
 import { CursorUsageChip } from "./CursorUsageChip";
 import { HarnessUsageChip } from "./HarnessUsageChip";
 import { loadHarnessUsage } from "../../features/providers/model/harnessUsage";
@@ -50,7 +51,10 @@ import {
   ProviderSignInPanel,
   type ProviderSignInState,
 } from "../../features/sessions/ui/ProviderSignInPanel";
-import { isHarnessFeatureEnabled } from "../../features/switches/model/featureSwitches";
+import {
+  isHarnessFeatureEnabled,
+  useFeature,
+} from "../../features/switches/model/featureSwitches";
 import {
   newProviderAccount,
   providerAccountExists,
@@ -110,13 +114,12 @@ export function UsageFooter({
   pressureSlot?: (element: HTMLSpanElement | null) => void;
 }) {
   const opencode = useCachedRateLimits("opencode");
+  const costOn = useFeature("cost");
   const showUsage =
     providers.some((provider) => provider !== "opencode") ||
     (providers.includes("opencode") && opencode.status !== "unavailable");
   const showTerminals = terminals.length > 0;
-  const showTerminalButton = Boolean(
-    onNewTerminal || onToggleProjectTerminal,
-  );
+  const showTerminalButton = Boolean(onNewTerminal || onToggleProjectTerminal);
   const terminalLabel = projectTerminalActive
     ? "Terminal"
     : `New Terminal (${MOD}\`)`;
@@ -153,6 +156,7 @@ export function UsageFooter({
       }`}
     >
       <AllUsageChip variant={inset ? "inset" : "footer"} />
+      {costOn ? <CostChip variant={inset ? "inset" : "footer"} /> : null}
       <UsageChips
         providers={providers}
         session={session}

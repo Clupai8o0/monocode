@@ -42,7 +42,12 @@ import {
 } from "../../sessions/ui/MarkdownModeToggle";
 import { loadFileViewMode, saveFileViewMode } from "../model/fileViewMode";
 import { isHtmlPath } from "../model/filePreview";
+import {
+  isOpenInAppBinaryPath,
+  isOpenInAppReadError,
+} from "../model/openInApp";
 import { HtmlPreview } from "./HtmlPreview";
+import { OpenInAppBar, OpenInAppCard } from "./OpenInApp";
 import { useColorScheme } from "../../../shared/hooks/useColorScheme";
 import { useLockOverscroll } from "../../../shared/hooks/useLockOverscroll";
 import { isLightScheme } from "../../settings/model/appearance";
@@ -183,7 +188,35 @@ async function readDisk(
   }
 }
 
-export function FileEditor({
+export function FileEditor(props: Props) {
+  // The changes view also mounts FileEditor directly, bypassing FilePane.
+  if (isOpenInAppBinaryPath(props.path)) {
+    return <OpenInAppCard path={props.path} />;
+  }
+  return <EditorWithOpenInApp {...props} />;
+}
+
+function EditorWithOpenInApp(props: Props) {
+  // Keyed by path: a reused editor showing another file starts clean.
+  const [dirtyPath, setDirtyPath] = useState<string | null>(null);
+  const dirty = dirtyPath === props.path;
+  const { onDirtyChange } = props;
+  const dirtyChange = useCallback(
+    (path: string, next: boolean) => {
+      setDirtyPath((shown) => (next ? path : shown === path ? null : shown));
+      onDirtyChange(path, next);
+    },
+    [onDirtyChange],
+  );
+  return (
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <OpenInAppBar path={props.path} dirty={dirty} />
+      <TextFileEditor {...props} onDirtyChange={dirtyChange} />
+    </div>
+  );
+}
+
+function TextFileEditor({
   path,
   cwd,
   active,
@@ -609,6 +642,13 @@ export function FileEditor({
     );
   }
 
+  if (
+    loadState.status === "error" &&
+    isOpenInAppReadError(path, loadState.message)
+  ) {
+    return <OpenInAppCard path={path} />;
+  }
+
   if (loadState.status === "error") {
     const ActionIcon = tooLarge ? FolderOpen : RotateCcw;
     return (
@@ -645,7 +685,7 @@ export function FileEditor({
   }
 
   return (
-    <div className="flex h-full min-h-0 min-w-0 flex-col">
+    <>
       {conflict && (
         <DiskChangeBar
           kind={conflict.kind}
@@ -762,7 +802,7 @@ export function FileEditor({
           </span>
         ) : null}
       </footer>
-    </div>
+    </>
   );
 }
 

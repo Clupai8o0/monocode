@@ -7,6 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { UsageFooter } from "./UsageFooter";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+// The cost chip scans on its own timer; these tests count only Pi's calls.
+vi.mock("../../features/cost/ui/CostChip", () => ({ CostChip: () => null }));
 let container: HTMLDivElement;
 let root: Root;
 const quota = (percent: number) => ({
