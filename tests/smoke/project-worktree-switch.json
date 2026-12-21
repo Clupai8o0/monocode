@@ -1,0 +1,215 @@
+{
+  "name": "project-worktree-switch",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Worktree per chat\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "menu-on"
+    },
+    {
+      "do": "click",
+      "text": "Worktree per chat"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Worktree per chat\"][aria-checked=\"false\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "menu-off"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label=\"Workspace Current checkout\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=in-folder.txt text=\"here\"]] turn-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on in-folder.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "git",
+      "args": [
+        "status",
+        "--porcelain"
+      ],
+      "expect": "in-folder.txt",
+      "timeout": 5000
+    },
+    {
+      "do": "git",
+      "args": [
+        "branch",
+        "--list",
+        "mc/*"
+      ],
+      "expectNot": "mc/"
+    },
+    {
+      "do": "snapshot",
+      "name": "chat-in-folder"
+    },
+    {
+      "do": "press",
+      "selector": "[data-project-path]",
+      "key": "Shift+F10"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"menuitemcheckbox\"][aria-label=\"Worktree per chat\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "text": "Worktree per chat"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "wait",
+      "ms": 400
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:shell-write path=own-tree.txt text=\"there\"]] turn-two"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Ran shell on own-tree.txt",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/own-tree.txt",
+      "missing": true
+    },
+    {
+      "do": "git",
+      "args": [
+        "branch",
+        "--list",
+        "mc/*"
+      ],
+      "expect": "mc/",
+      "timeout": 5000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
