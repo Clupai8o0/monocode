@@ -61,7 +61,8 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const DB: &str = ".local/share/opencode/opencode.db";
 /// Real files are a few KB: this bounds memory when one is damaged.
 const MAX_GROK_BYTES: u64 = 1024 * 1024;
-const MAX_ROW_BYTES: u64 = 32 * 1024 * 1024;
+/// The largest real call is 18 MB.
+const MAX_ROW_BYTES: u64 = 64 * 1024 * 1024;
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
@@ -90,8 +91,12 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// the transcripts write them.
 fn parse_timestamp(stamp: &str) -> Option<i64> {
     let field = |range: std::ops::Range<usize>| stamp.get(range)?.parse::<i64>().ok();
-    let days = days_from_civil(field(0..4)?, field(5..7)?, field(8..10)?);
-    Some(days * SECONDS_PER_DAY + field(11..13)? * 3600 + field(14..16)? * 60 + field(17..19)?)
+    let within = |range, valid: std::ops::RangeInclusive<i64>| {
+        field(range).filter(|value| valid.contains(value))
+    };
+    let days = days_from_civil(field(0..4)?, within(5..7, 1..=12)?, within(8..10, 1..=31)?);
+    let time = within(11..13, 0..=23)? * 3600 + within(14..16, 0..=59)? * 60;
+    Some(days * SECONDS_PER_DAY + time + within(17..19, 0..=60)?)
 }
 
 fn offset_at(offsets: &[(i64, i64)], utc: i64) -> i64 {
@@ -380,7 +385,6 @@ struct GrokUsage {
 #[serde(rename_all = "camelCase")]
 struct GrokTurn {
     ended_at: Option<String>,
-    #[serde(default)]
     total_tokens: u64,
     model_usage: Option<HashMap<String, GrokTokens>>,
 }
@@ -659,7 +663,7 @@ mod antigravity {
         let tx = db.unchecked_transaction()?;
         let mut bytes = 0;
         let mut steps = Steps::new();
-        let mut stmt = tx.prepare("SELECT idx, metadata FROM steps WHERE length(metadata) <= ?")?;
+        let mut stmt = tx.prepare("SELECT idx, metadata FROM steps WHERE CASE typeof(metadata) WHEN 'blob' THEN length(metadata) <= ? END")?;
         let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
         while let Some(row) = rows.next()? {
             let (Ok(idx), Ok(data)) = (row.get(0), row.get_ref(1)?.as_blob()) else {
@@ -670,7 +674,7 @@ mod antigravity {
                 steps.insert(idx, time);
             }
         }
-        let mut stmt = tx.prepare("SELECT idx, data FROM gen_metadata WHERE length(data) <= ?")?;
+        let mut stmt = tx.prepare("SELECT idx, data FROM gen_metadata WHERE CASE typeof(data) WHEN 'blob' THEN length(data) <= ? END")?;
         let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
         while let Some(row) = rows.next()? {
             let (Ok(idx), Ok(data)) = (row.get(0), row.get_ref(1)?.as_blob()) else {
@@ -1446,12 +1450,14 @@ mod tests {
             json!({"endedAt": WHEN, "contextTokensUsed":9999, "_meta":{"totalTokens":9999}});
         // A turn without a usable time is skipped; the turns around it still count.
         let broken = json!({"endedAt":"","totalTokens":5,"modelUsage":{"bad":{"inputTokens":5}}});
+        let late = json!({"endedAt":"2024-10-06T24:00:00Z","totalTokens":5,
+            "modelUsage":{"bad":{"inputTokens":5}}});
         let null =
             json!({"endedAt":WHEN,"totalTokens":5,"modelUsage":{"bad":{"inputTokens":null}}});
         put(
             &h,
             GROK,
-            &json!({"turns":[broken,null,yesterday,turn,empty]}).to_string(),
+            &json!({"turns":[broken,null,late,yesterday,turn,empty]}).to_string(),
         );
         put(
             &h,
