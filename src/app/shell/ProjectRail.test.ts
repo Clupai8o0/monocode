@@ -65,7 +65,10 @@ it("shows one work mark per project and describes the chats on the row", async (
     act(() => publishProjectWork([working, { ...working, id: "d" }]));
     expect(row.querySelector('[data-project-working="2"]')?.textContent).toMatch(/2$/);
 
-    act(() => publishProjectWork([done]));
+    act(() => {
+      publishProjectNeeds(new Map());
+      publishProjectWork([done]);
+    });
     expect(row.querySelector("[data-project-working]")).toBeNull();
     const check = row.querySelector('[data-project-done="1"]')!;
     expect(check.getAttribute("aria-hidden")).toBe("true");
@@ -78,6 +81,9 @@ it("shows one work mark per project and describes the chats on the row", async (
     act(() => publishProjectWork([needs]));
     expect(row.querySelector("[data-project-working], [data-project-done]")).toBeNull();
     expect(row.getAttribute("aria-label")).toBe("repo, 1 needs you");
+    // The words follow the badge, which also counts a failed chat.
+    act(() => publishProjectNeeds(new Map([["/repo", 2]])));
+    expect(row.getAttribute("aria-label")).toBe("repo, 2 need you");
 
     // A chat waiting on the user keeps its project busy without a spinner.
     const asking = { ...needs, cwd: "/workers" };

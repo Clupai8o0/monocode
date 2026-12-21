@@ -988,7 +988,8 @@ function ProjectCard({
   const cardAriaLabel = projectCardAriaLabel(
     machine ? `${name} on ${machine.name}` : name,
     busy,
-    work,
+    // The badge also counts failed chats, so the words use its number.
+    needsCount > work.needs ? { ...work, needs: needsCount } : work,
   );
   const labelClassName = machine
     ? "min-w-0 max-w-[75%] shrink-0 truncate text-sm font-medium leading-tight"
