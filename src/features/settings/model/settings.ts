@@ -119,7 +119,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   {
     id: "learn",
     group: "app",
-    label: "Learn & Play",
+    label: "Learn",
     description: "Courses, card reviews, Pattern Rush and your companion.",
     keywords: "folder study packs buddy pixel seasonal looks talks room new cards",
   },

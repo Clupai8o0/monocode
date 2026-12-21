@@ -1,4 +1,4 @@
-// Learn & Play: the shapes shared by the model, the art and the views.
+// Learn: the shapes shared by the model, the art and the views.
 //
 // Course content never lives in this repo. A pack is a pack.json file in a
 // folder the user picks (one sub-folder per course).

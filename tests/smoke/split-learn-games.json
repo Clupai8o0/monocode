@@ -1,0 +1,164 @@
+{
+  "name": "split-learn-games",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "courses/demo/pack.json": "{\n  \"schema\": 1,\n  \"slug\": \"demo\",\n  \"title\": \"Demo course\",\n  \"units\": [\n    {\n      \"id\": \"u1\",\n      \"title\": \"Unit one\",\n      \"steps\": [\n        {\n          \"id\": \"s0\",\n          \"title\": \"Step 0\",\n          \"xp\": 10,\n          \"cards\": [\n            {\n              \"id\": \"c0\",\n              \"kind\": \"pattern\",\n              \"prompt\": \"Longest run of distinct letters\",\n              \"answer\": \"Sliding window\"\n            }\n          ]\n        },\n        {\n          \"id\": \"s1\",\n          \"title\": \"Step 1\",\n          \"xp\": 10,\n          \"cards\": [\n            {\n              \"id\": \"c1\",\n              \"kind\": \"pattern\",\n              \"prompt\": \"Pair that sums to a target in a sorted list\",\n              \"answer\": \"Two pointers\"\n            }\n          ]\n        },\n        {\n          \"id\": \"s2\",\n          \"title\": \"Step 2\",\n          \"xp\": 10,\n          \"cards\": [\n            {\n              \"id\": \"c2\",\n              \"kind\": \"pattern\",\n              \"prompt\": \"Shortest path in an unweighted grid\",\n              \"answer\": \"Breadth-first search\"\n            }\n          ]\n        },\n        {\n          \"id\": \"s3\",\n          \"title\": \"Step 3\",\n          \"xp\": 10,\n          \"cards\": [\n            {\n              \"id\": \"c3\",\n              \"kind\": \"pattern\",\n              \"prompt\": \"Max sum of k neighbours\",\n              \"answer\": \"Sliding window\"\n            }\n          ]\n        }\n      ]\n    }\n  ]\n}\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.learn.settings": "{\"folder\": \"{{project}}/courses\"}",
+      "monocode.learn.progress": "[{\"id\": \"seed-rush\", \"at\": 1766300000000, \"type\": \"rush\", \"score\": 1234, \"correct\": 9, \"missed\": 3}]"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "measure",
+      "name": "open-learn-first",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Learn\"]"
+      },
+      "selector": "[role=\"region\"][aria-label=\"Learn\"] [role=\"group\"][aria-label=\"Pattern Rush\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"region\"][aria-label=\"Learn\"] [role=\"group\"][aria-label=\"Pattern Rush\"]",
+      "text": "Best 1,234",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-learn-with-rush"
+    },
+    {
+      "do": "click",
+      "selector": "[role=\"region\"][aria-label=\"Learn\"] [role=\"group\"][aria-label=\"Pattern Rush\"] button"
+    },
+    {
+      "do": "click",
+      "text": "Start round"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[role=\"region\"][aria-label=\"Learn\"] .rush-lane",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-rush-round"
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"region\"][aria-label=\"Learn\"]",
+      "text": "Play again",
+      "timeout": 40000
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"region\"][aria-label=\"Learn\"]",
+      "text": "Best 1,234",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-round-over-best-kept"
+    },
+    {
+      "do": "click",
+      "text": "Back to Learn"
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"region\"][aria-label=\"Learn\"]",
+      "text": "Your path",
+      "timeout": 2000
+    },
+    {
+      "do": "measure",
+      "name": "open-play-first",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Play\"]"
+      },
+      "selector": "[role=\"region\"][aria-label=\"Play\"] [role=\"tablist\"][aria-label=\"Games\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "in": "[role=\"region\"][aria-label=\"Play\"]",
+      "text": "Pattern Rush",
+      "timeout": 1000
+    },
+    {
+      "do": "expectNot",
+      "in": "[role=\"region\"][aria-label=\"Play\"]",
+      "text": "Rush",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "04-play-games-only"
+    },
+    {
+      "do": "measure",
+      "name": "open-learn",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Learn\"]"
+      },
+      "selector": "[role=\"region\"][aria-label=\"Learn\"] [role=\"group\"][aria-label=\"Pattern Rush\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "measure",
+      "name": "open-play",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Play\"]"
+      },
+      "selector": "[role=\"region\"][aria-label=\"Play\"] [role=\"tablist\"][aria-label=\"Games\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "measure",
+      "name": "open-learn-2",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Learn\"]"
+      },
+      "selector": "[role=\"region\"][aria-label=\"Learn\"] [role=\"group\"][aria-label=\"Pattern Rush\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "measure",
+      "name": "open-play-2",
+      "action": {
+        "do": "click",
+        "selector": "button[aria-label=\"Play\"]"
+      },
+      "selector": "[role=\"region\"][aria-label=\"Play\"] [role=\"tablist\"][aria-label=\"Games\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
