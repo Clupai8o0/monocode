@@ -3,14 +3,15 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CRAYON_AREAS,
-  CRAYON_AREA_LABELS,
-  CRAYON_DEFAULT_PALETTE,
-  CRAYON_PRESETS,
-  isCrayonPalette,
-  type CrayonPalette,
-} from "../model/crayonTheme";
-import { CrayonPaletteEditor } from "./CrayonPaletteEditor";
+  SOLID_AREAS,
+  SOLID_AREA_LABELS,
+  SOLID_DEFAULT_PALETTE,
+  SOLID_PRESETS,
+  isSolidPalette,
+  solidScheme,
+  type SolidPalette,
+} from "../model/solidTheme";
+import { SolidPaletteEditor } from "./SolidPaletteEditor";
 
 let container: HTMLDivElement;
 let root: Root;
@@ -28,12 +29,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function render(palette = CRAYON_DEFAULT_PALETTE) {
-  const onChange = vi.fn((next: CrayonPalette) => {
-    root.render(<CrayonPaletteEditor palette={next} onChange={onChange} />);
+function render(palette = SOLID_DEFAULT_PALETTE) {
+  const onChange = vi.fn((next: SolidPalette) => {
+    root.render(<SolidPaletteEditor palette={next} onChange={onChange} />);
   });
   act(() =>
-    root.render(<CrayonPaletteEditor palette={palette} onChange={onChange} />),
+    root.render(<SolidPaletteEditor palette={palette} onChange={onChange} />),
   );
   return onChange;
 }
@@ -82,14 +83,14 @@ function typeCharacter(input: HTMLInputElement, key: string) {
   });
 }
 
-describe("CrayonPaletteEditor", () => {
+describe("SolidPaletteEditor", () => {
   it("labels the six preset strips and seven wells in palette order", () => {
     render();
     const group = container.querySelector('[role="radiogroup"]')!;
-    expect(group.getAttribute("aria-label")).toBe("Crayon palette");
+    expect(group.getAttribute("aria-label")).toBe("Solid palette");
     const radios = buttons('role="radio"');
-    expect(radios).toHaveLength(CRAYON_PRESETS.length);
-    for (const [index, preset] of CRAYON_PRESETS.entries()) {
+    expect(radios).toHaveLength(SOLID_PRESETS.length);
+    for (const [index, preset] of SOLID_PRESETS.entries()) {
       const radio = radios[index];
       expect(group.contains(radio)).toBe(true);
       expect(radio.getAttribute("aria-label")).toBe(preset.label);
@@ -98,18 +99,18 @@ describe("CrayonPaletteEditor", () => {
     }
     const wells = buttons('aria-haspopup="dialog"');
     expect(wells).toHaveLength(7);
-    for (const [index, area] of CRAYON_AREAS.entries()) {
-      const label = CRAYON_AREA_LABELS[area];
+    for (const [index, area] of SOLID_AREAS.entries()) {
+      const label = SOLID_AREA_LABELS[area];
       expect(wells[index].textContent).toBe(label);
       expect(wells[index].getAttribute("aria-label")).toBe(
-        `${label} color, ${CRAYON_DEFAULT_PALETTE[area]}`,
+        `${label} color, ${SOLID_DEFAULT_PALETTE[area]}`,
       );
       expect(wells[index].getAttribute("aria-expanded")).toBe("false");
     }
   });
 
   it("checks only the matching preset and keeps a tab stop for a custom palette", () => {
-    const { palette } = CRAYON_PRESETS[3];
+    const { palette } = SOLID_PRESETS[3];
     render(palette);
     const radios = buttons('role="radio"');
     expect(buttons('aria-checked="true"')).toEqual([radios[3]]);
@@ -125,21 +126,22 @@ describe("CrayonPaletteEditor", () => {
 
   it("selects a copy of the clicked preset", () => {
     const onChange = render();
-    const { palette } = CRAYON_PRESETS[1];
+    const { palette } = SOLID_PRESETS[1];
     act(() => buttons('role="radio"')[1].click());
     expect(onChange).toHaveBeenCalledExactlyOnceWith(palette);
     expect(onChange.mock.calls[0][0]).not.toBe(palette);
   });
 
-  it("shuffles to a valid palette", () => {
+  it("shuffles to a valid dark palette", () => {
     const onChange = render();
     const shuffle = buttons('aria-label="Shuffle colors"')[0];
     expect(shuffle.textContent).toBe("Shuffle");
     act(() => shuffle.click());
     expect(onChange).toHaveBeenCalledTimes(1);
     const next = onChange.mock.calls[0][0];
-    expect(isCrayonPalette(next)).toBe(true);
-    expect(next).not.toEqual(CRAYON_DEFAULT_PALETTE);
+    expect(isSolidPalette(next)).toBe(true);
+    expect(solidScheme(next)).toBe("dark");
+    expect(next).not.toEqual(SOLID_DEFAULT_PALETTE);
   });
 
   it("moves focus, selection and the tab stop with all four arrows, wrapping both ways", () => {
@@ -156,7 +158,7 @@ describe("CrayonPaletteEditor", () => {
       expect(document.activeElement).toBe(radios[index]);
       expect(radios[index].tabIndex).toBe(0);
       expect(radios[index].getAttribute("aria-checked")).toBe("true");
-      expect(onChange).toHaveBeenLastCalledWith(CRAYON_PRESETS[index].palette);
+      expect(onChange).toHaveBeenLastCalledWith(SOLID_PRESETS[index].palette);
     }
   });
 
@@ -165,7 +167,7 @@ describe("CrayonPaletteEditor", () => {
     const [rail, sidebar] = buttons('aria-haspopup="dialog"');
     act(() => rail.click());
     expect(rail.getAttribute("aria-expanded")).toBe("true");
-    expect(hexInput().value).toBe(CRAYON_DEFAULT_PALETTE.rail);
+    expect(hexInput().value).toBe(SOLID_DEFAULT_PALETTE.rail);
     act(() => rail.click());
     expect(rail.getAttribute("aria-expanded")).toBe("false");
     expect(hexInput()).toBeNull();
@@ -174,7 +176,7 @@ describe("CrayonPaletteEditor", () => {
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
     expect(rail.getAttribute("aria-expanded")).toBe("false");
     expect(sidebar.getAttribute("aria-expanded")).toBe("true");
-    expect(hexInput().value).toBe(CRAYON_DEFAULT_PALETTE.sidebar);
+    expect(hexInput().value).toBe(SOLID_DEFAULT_PALETTE.sidebar);
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -185,17 +187,17 @@ describe("CrayonPaletteEditor", () => {
     await new Promise(requestAnimationFrame);
     const input = hexInput();
     expect(document.activeElement).toBe(input);
-    for (const key of "#AbCD01") {
+    for (const key of "#AbCD21") {
       typeCharacter(input, key);
       await Promise.resolve();
     }
-    expect(input.value).toBe("#abcd01");
+    expect(input.value).toBe("#abcd21");
     expect(onChange).toHaveBeenCalledTimes(6);
     expect(onChange).toHaveBeenLastCalledWith({
-      ...CRAYON_DEFAULT_PALETTE,
-      rail: "#abcd01",
+      ...SOLID_DEFAULT_PALETTE,
+      rail: "#abcd21",
     });
-    expect(rail.getAttribute("aria-label")).toBe("Project rail color, #abcd01");
+    expect(rail.getAttribute("aria-label")).toBe("Project rail color, #abcd21");
     expect(rail.getAttribute("aria-expanded")).toBe("true");
     press(input, "Escape");
     expect(hexInput()).toBeNull();

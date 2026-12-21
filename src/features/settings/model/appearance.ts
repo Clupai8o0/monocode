@@ -14,14 +14,14 @@ import {
   type WorkspaceThemeId,
 } from "./workspaceThemes";
 import {
-  CRAYON_VARIABLE_NAMES,
-  crayonScheme,
-  crayonVariables,
-  normalizeCrayonPalette,
-  parseCrayonPalette,
-  serializeCrayonPalette,
-  type CrayonPalette,
-} from "./crayonTheme";
+  SOLID_VARIABLE_NAMES,
+  solidScheme,
+  solidVariables,
+  normalizeSolidPalette,
+  parseSolidPalette,
+  serializeSolidPalette,
+  type SolidPalette,
+} from "./solidTheme";
 import {
   applyPreparedNewThreadBackground,
   clearPreparedNewThreadBackground,
@@ -46,8 +46,8 @@ const INSET_LAYOUT_KEY = "monocode.insetLayout";
 const INSET_GLASS_KEY = "monocode.insetGlass";
 const SCHEME_KEY = "monocode.colorScheme";
 const WORKSPACE_THEME_KEY = "monocode.workspaceTheme";
-const CRAYON_THEME_KEY = "monocode.crayonTheme";
-const CRAYON_PALETTE_KEY = "monocode.crayonPalette";
+const SOLID_THEME_KEY = "monocode.solidTheme";
+const SOLID_PALETTE_KEY = "monocode.solidPalette";
 const SIDEBAR_TAB_ORDER_KEY = "monocode.sidebarTabOrder";
 const PROJECT_RAIL_WIDTH_KEY = "monocode.projectRailWidth";
 const TRANSCRIPT_LAYOUT_KEY = "monocode.transcriptLayout";
@@ -180,7 +180,7 @@ export const RIGHT_PANEL_WIDTH_DEFAULT = 288;
 export const BODY_GLASS_DEFAULT = !IS_LINUX;
 
 export const INSET_LAYOUT_DEFAULT = false;
-export const CRAYON_THEME_DEFAULT = false;
+export const SOLID_THEME_DEFAULT = false;
 export const INSET_GLASS_DEFAULT = true;
 
 /** Fired on `window` when the inset layout setting flips. */
@@ -414,70 +414,70 @@ export function applyWorkspaceTheme(value: WorkspaceThemeId) {
   return next;
 }
 
-export function loadCrayonTheme(): boolean {
-  return readFlag(CRAYON_THEME_KEY) ?? CRAYON_THEME_DEFAULT;
+export function loadSolidTheme(): boolean {
+  return readFlag(SOLID_THEME_KEY) ?? SOLID_THEME_DEFAULT;
 }
 
-export function saveCrayonTheme(value: boolean) {
-  writeFlag(CRAYON_THEME_KEY, value);
+export function saveSolidTheme(value: boolean) {
+  writeFlag(SOLID_THEME_KEY, value);
 }
 
-export function loadCrayonPalette(): CrayonPalette {
+export function loadSolidPalette(): SolidPalette {
   try {
-    return parseCrayonPalette(localStorage.getItem(CRAYON_PALETTE_KEY));
+    return parseSolidPalette(localStorage.getItem(SOLID_PALETTE_KEY));
   } catch {
-    return parseCrayonPalette(null);
+    return parseSolidPalette(null);
   }
 }
 
-export function saveCrayonPalette(value: CrayonPalette) {
+export function saveSolidPalette(value: SolidPalette) {
   try {
-    writePreference(CRAYON_PALETTE_KEY, serializeCrayonPalette(value));
+    writePreference(SOLID_PALETTE_KEY, serializeSolidPalette(value));
   } catch {
     // private mode / quota
   }
 }
 
-/** The Crayon palette on the page, or null while the theme is off. The colour
+/** The Solid palette on the page, or null while the theme is off. The colour
  * scheme, the native window fill and the accent all read it. */
-let appliedCrayon: CrayonPalette | null = null;
+let appliedSolid: SolidPalette | null = null;
 
 /** The page-wide colours the stylesheet would otherwise take from the tint
  * or a workspace theme: the chat's, since the terminal and editor read them
  * too. Set inline so they outrank both. */
-const CRAYON_ROOT_VARIABLES = {
-  "--color-background-base": "var(--crayon-pane)",
-  "--color-content": "var(--crayon-pane-ink)",
-  "--color-accent": "var(--crayon-accent)",
+const SOLID_ROOT_VARIABLES = {
+  "--color-background-base": "var(--solid-pane)",
+  "--color-content": "var(--solid-pane-ink)",
+  "--color-accent": "var(--solid-accent)",
 } as const;
 
-function paintCrayonTheme(enabled: boolean, palette: CrayonPalette) {
-  const next = enabled ? normalizeCrayonPalette(palette) : null;
-  appliedCrayon = next;
+function paintSolidTheme(enabled: boolean, palette: SolidPalette) {
+  const next = enabled ? normalizeSolidPalette(palette) : null;
+  appliedSolid = next;
   const root = document.documentElement;
-  for (const name of CRAYON_VARIABLE_NAMES) root.style.removeProperty(name);
-  for (const name of Object.keys(CRAYON_ROOT_VARIABLES))
+  for (const name of SOLID_VARIABLE_NAMES) root.style.removeProperty(name);
+  for (const name of Object.keys(SOLID_ROOT_VARIABLES))
     root.style.removeProperty(name);
   if (next) {
-    for (const [name, color] of Object.entries(crayonVariables(next)))
+    for (const [name, color] of Object.entries(solidVariables(next)))
       root.style.setProperty(name, color);
-    for (const [name, value] of Object.entries(CRAYON_ROOT_VARIABLES))
+    for (const [name, value] of Object.entries(SOLID_ROOT_VARIABLES))
       root.style.setProperty(name, value);
   }
-  root.classList.toggle("theme-crayon", next != null);
-  // Crayon brings its own accent; the saved one comes back when it is off.
+  root.classList.toggle("theme-solid", next != null);
+  // Solid brings its own accent; the saved one comes back when it is off.
   applyAccentColor(next ? next.accent : loadAccentColor());
   return next;
 }
 
 /**
- * Crayon fills every area with a solid colour of its own. The window turns
+ * Solid fills every area with its own colour. The window turns
  * opaque, and dark or light follows the chat colour instead of the Theme
  * setting, so code and menus stay readable on whatever was picked.
  */
-export function applyCrayonTheme(enabled: boolean, palette: CrayonPalette) {
-  const wasOn = appliedCrayon != null;
-  const next = paintCrayonTheme(enabled, palette);
+export function applySolidTheme(enabled: boolean, palette: SolidPalette) {
+  const wasOn = appliedSolid != null;
+  const next = paintSolidTheme(enabled, palette);
   const preference = loadThemePreference();
   const shown: ColorScheme = isLightScheme() ? "light" : "dark";
   if (wasOn !== (next != null) || resolveColorScheme(preference) !== shown) {
@@ -496,8 +496,8 @@ function hexToRgb(hex: string): Rgb {
 const THEME_KEYS = new Set([
   ACCENT_COLOR_KEY,
   WORKSPACE_THEME_KEY,
-  CRAYON_THEME_KEY,
-  CRAYON_PALETTE_KEY,
+  SOLID_THEME_KEY,
+  SOLID_PALETTE_KEY,
   THEME_HUE_KEY,
   THEME_SATURATION_KEY,
   THEME_DARK_LIGHTNESS_KEY,
@@ -509,7 +509,7 @@ export function applyStoredTheme() {
   applyThemeTint(loadThemeHue(), loadThemeSaturation());
   applyThemeDarkLightness(loadThemeDarkLightness());
   applyWorkspaceTheme(loadWorkspaceTheme());
-  paintCrayonTheme(loadCrayonTheme(), loadCrayonPalette());
+  paintSolidTheme(loadSolidTheme(), loadSolidPalette());
   applyThemePreference(loadThemePreference());
 }
 
@@ -565,7 +565,7 @@ function systemColorScheme(): ColorScheme {
 }
 
 export function resolveColorScheme(value: ThemePreference): ColorScheme {
-  if (appliedCrayon) return crayonScheme(appliedCrayon);
+  if (appliedSolid) return solidScheme(appliedSolid);
   return value === "system" ? systemColorScheme() : value;
 }
 
@@ -592,7 +592,7 @@ export function applyThemePreference(value: ThemePreference): ColorScheme {
 
 /** The page colour, also used by the native macOS glass tint. */
 function opaqueWindowBackground(): Rgb {
-  if (appliedCrayon) return hexToRgb(appliedCrayon.pane);
+  if (appliedSolid) return hexToRgb(appliedSolid.pane);
   if (insetLayoutActive()) {
     const theme = workspaceTheme(appliedWorkspaceTheme);
     return hexToRgb((isLightScheme() ? theme.light : theme.dark).surface);
@@ -654,8 +654,8 @@ export function syncNativeGlass(scheme: ColorScheme) {
   const inset = insetLayoutActive() || loadInsetLayout();
   const enabled =
     scheme === "dark" &&
-    // Crayon is solid colour all the way through.
-    !appliedCrayon &&
+    // Solid keeps the window opaque.
+    !appliedSolid &&
     (inset
       ? !IS_LINUX && loadInsetGlass()
       : !IS_LINUX || loadBodyGlass());

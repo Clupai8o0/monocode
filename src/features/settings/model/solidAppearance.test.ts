@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  CRAYON_PRESETS,
-  CRAYON_VARIABLE_NAMES,
-  crayonInk,
-  serializeCrayonPalette,
-  type CrayonPalette,
-} from "./crayonTheme";
+  SOLID_PRESETS,
+  SOLID_VARIABLE_NAMES,
+  solidInk,
+  serializeSolidPalette,
+  type SolidPalette,
+} from "./solidTheme";
 
 const platform = vi.hoisted(() => ({ isLinux: false, isMac: false }));
 vi.mock("../../../platform/tauri/platform", async (importOriginal) => ({
@@ -28,10 +28,10 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
 }));
 
 const root = document.documentElement;
-const preset = (id: string): CrayonPalette =>
-  CRAYON_PRESETS.find((entry) => entry.id === id)!.palette;
-const LIGHT = preset("crayon-box");
-const DARK = preset("arcade");
+const preset = (id: string): SolidPalette =>
+  SOLID_PRESETS.find((entry) => entry.id === id)!.palette;
+const LIGHT = preset("paper");
+const DARK = preset("ink");
 
 async function appearance() {
   return import("./appearance");
@@ -48,38 +48,38 @@ beforeEach(() => {
   root.style.cssText = "";
 });
 
-describe("Crayon theme", () => {
+describe("Solid theme", () => {
   it("paints every area's fill and ink, and the page-wide colours, while on", async () => {
-    const { applyCrayonTheme } = await appearance();
-    applyCrayonTheme(true, DARK);
+    const { applySolidTheme } = await appearance();
+    applySolidTheme(true, DARK);
 
-    expect(root.classList.contains("theme-crayon")).toBe(true);
-    for (const name of CRAYON_VARIABLE_NAMES) {
+    expect(root.classList.contains("theme-solid")).toBe(true);
+    for (const name of SOLID_VARIABLE_NAMES) {
       expect(root.style.getPropertyValue(name)).toMatch(/^#[0-9a-f]{6}$/);
     }
-    expect(root.style.getPropertyValue("--crayon-rail")).toBe(DARK.rail);
-    expect(root.style.getPropertyValue("--crayon-rail-ink")).toBe(
-      crayonInk(DARK.rail),
+    expect(root.style.getPropertyValue("--solid-rail")).toBe(DARK.rail);
+    expect(root.style.getPropertyValue("--solid-rail-ink")).toBe(
+      solidInk(DARK.rail),
     );
     expect(root.style.getPropertyValue("--color-background-base")).toBe(
-      "var(--crayon-pane)",
+      "var(--solid-pane)",
     );
     expect(root.style.getPropertyValue("--color-content")).toBe(
-      "var(--crayon-pane-ink)",
+      "var(--solid-pane-ink)",
     );
     expect(root.style.getPropertyValue("--color-accent")).toBe(
-      "var(--crayon-accent)",
+      "var(--solid-accent)",
     );
   });
 
   it("leaves nothing behind when turned off", async () => {
-    const { applyCrayonTheme } = await appearance();
-    applyCrayonTheme(true, DARK);
-    applyCrayonTheme(false, DARK);
+    const { applySolidTheme } = await appearance();
+    applySolidTheme(true, DARK);
+    applySolidTheme(false, DARK);
 
-    expect(root.classList.contains("theme-crayon")).toBe(false);
+    expect(root.classList.contains("theme-solid")).toBe(false);
     for (const name of [
-      ...CRAYON_VARIABLE_NAMES,
+      ...SOLID_VARIABLE_NAMES,
       "--color-background-base",
       "--color-content",
       "--color-accent",
@@ -92,7 +92,7 @@ describe("Crayon theme", () => {
 
   it("takes dark or light from the chat colour, not the Theme setting", async () => {
     const {
-      applyCrayonTheme,
+      applySolidTheme,
       applyThemePreference,
       resolveColorScheme,
       saveThemePreference,
@@ -105,77 +105,86 @@ describe("Crayon theme", () => {
       schemes.push((event as CustomEvent<string>).detail),
     );
 
-    applyCrayonTheme(true, LIGHT);
+    applySolidTheme(true, LIGHT);
     expect(root.classList.contains("theme-light")).toBe(true);
     expect(resolveColorScheme("dark")).toBe("light");
 
-    applyCrayonTheme(true, DARK);
+    applySolidTheme(true, DARK);
     expect(root.classList.contains("theme-light")).toBe(false);
 
     // Same scheme again: a colour drag must not re-announce it on every tick.
     const before = schemes.length;
-    applyCrayonTheme(true, { ...DARK, rail: "#123456" });
+    applySolidTheme(true, { ...DARK, rail: "#123456" });
     expect(schemes.length).toBe(before);
     expect(before).toBeGreaterThan(0);
 
     saveThemePreference("light");
-    applyCrayonTheme(false, DARK);
+    applySolidTheme(false, DARK);
     expect(root.classList.contains("theme-light")).toBe(true);
     expect(resolveColorScheme("dark")).toBe("dark");
   });
 
   it("uses its own accent while on and gives the saved one back after", async () => {
-    const { applyCrayonTheme, applyStoredTheme, saveAccentColor } =
+    const { applySolidTheme, applyStoredTheme, saveAccentColor } =
       await appearance();
     saveAccentColor("#10b981");
     applyStoredTheme();
     expect(root.style.getPropertyValue("--user-accent-color")).toBe("#10b981");
 
-    applyCrayonTheme(true, DARK);
+    applySolidTheme(true, DARK);
     expect(root.style.getPropertyValue("--user-accent-color")).toBe(
       DARK.accent,
     );
     expect(root.classList.contains("has-user-accent")).toBe(true);
 
-    applyCrayonTheme(false, DARK);
+    applySolidTheme(false, DARK);
     expect(root.style.getPropertyValue("--user-accent-color")).toBe("#10b981");
   });
 
   it("stores the switch and the palette, and drops the default palette", async () => {
     const {
-      loadCrayonPalette,
-      loadCrayonTheme,
-      saveCrayonPalette,
-      saveCrayonTheme,
+      loadSolidPalette,
+      loadSolidTheme,
+      saveSolidPalette,
+      saveSolidTheme,
     } = await appearance();
-    expect(loadCrayonTheme()).toBe(false);
-    expect(loadCrayonPalette()).toEqual(CRAYON_PRESETS[0].palette);
+    expect(loadSolidTheme()).toBe(false);
+    expect(loadSolidPalette()).toEqual(SOLID_PRESETS[0].palette);
 
-    saveCrayonTheme(true);
-    saveCrayonPalette(DARK);
-    expect(loadCrayonTheme()).toBe(true);
-    expect(loadCrayonPalette()).toEqual(DARK);
+    saveSolidTheme(true);
+    saveSolidPalette(DARK);
+    expect(loadSolidTheme()).toBe(true);
+    expect(loadSolidPalette()).toEqual(DARK);
 
-    saveCrayonPalette(CRAYON_PRESETS[0].palette);
-    expect(localStorage.getItem("monocode.crayonPalette")).toBeNull();
-    localStorage.setItem("monocode.crayonPalette", "{not json");
-    expect(loadCrayonPalette()).toEqual(CRAYON_PRESETS[0].palette);
+    saveSolidPalette(SOLID_PRESETS[0].palette);
+    expect(localStorage.getItem("monocode.solidPalette")).toBeNull();
+    localStorage.setItem("monocode.solidPalette", "{not json");
+    expect(loadSolidPalette()).toEqual(SOLID_PRESETS[0].palette);
   });
 
   it("comes back from storage at launch and when another window changes it", async () => {
-    const { applyStoredTheme } = await appearance();
-    localStorage.setItem("monocode.crayonTheme", "1");
-    localStorage.setItem(
-      "monocode.crayonPalette",
-      serializeCrayonPalette(DARK)!,
-    );
+    const { applyStoredTheme, initAppearance } = await appearance();
+    localStorage.setItem("monocode.solidTheme", "1");
+    localStorage.setItem("monocode.solidPalette", serializeSolidPalette(DARK)!);
     applyStoredTheme();
-    expect(root.classList.contains("theme-crayon")).toBe(true);
-    expect(root.style.getPropertyValue("--crayon-pane")).toBe(DARK.pane);
+    expect(root.classList.contains("theme-solid")).toBe(true);
+    expect(root.style.getPropertyValue("--solid-pane")).toBe(DARK.pane);
 
-    localStorage.setItem("monocode.crayonTheme", "0");
-    applyStoredTheme();
-    expect(root.classList.contains("theme-crayon")).toBe(false);
+    initAppearance();
+    const notify = (key: string) =>
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+
+    localStorage.setItem("monocode.solidPalette", serializeSolidPalette(LIGHT)!);
+    notify("monocode.someOtherKey");
+    expect(root.style.getPropertyValue("--solid-pane")).toBe(DARK.pane);
+
+    notify("monocode.solidPalette");
+    expect(root.style.getPropertyValue("--solid-pane")).toBe(LIGHT.pane);
+
+    localStorage.setItem("monocode.solidTheme", "0");
+    notify("monocode.solidTheme");
+    expect(root.classList.contains("theme-solid")).toBe(false);
+    expect(root.style.getPropertyValue("--solid-pane")).toBe("");
   });
 
   it.each([false, true])(
@@ -185,28 +194,28 @@ describe("Crayon theme", () => {
       root.classList.add("is-mac");
       root.classList.toggle("layout-inset", inset);
       localStorage.setItem("monocode.insetLayout", inset ? "1" : "0");
-      const { activateWindowAppearance, applyCrayonTheme } = await appearance();
+      const { activateWindowAppearance, applySolidTheme } = await appearance();
       activateWindowAppearance();
       await vi.waitFor(() =>
         expect(root.classList.contains("has-native-glass")).toBe(true),
       );
 
       invoke.mockClear();
-      applyCrayonTheme(true, DARK);
+      applySolidTheme(true, DARK);
       expect(root.classList.contains("has-native-glass")).toBe(false);
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenLastCalledWith(
           "set_window_glass_enabled",
           expect.objectContaining({
             enabled: false,
-            background: { r: 0x17, g: 0x0b, b: 0x3b },
+            background: { r: 0x17, g: 0x1b, b: 0x23 },
           }),
         ),
       );
 
       // A new chat colour reaches the window without a scheme change.
       invoke.mockClear();
-      applyCrayonTheme(true, { ...DARK, pane: "#102030" });
+      applySolidTheme(true, { ...DARK, pane: "#102030" });
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenLastCalledWith(
           "set_window_glass_enabled",
@@ -218,7 +227,7 @@ describe("Crayon theme", () => {
       );
 
       invoke.mockClear();
-      applyCrayonTheme(false, DARK);
+      applySolidTheme(false, DARK);
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenLastCalledWith(
           "set_window_glass_enabled",
@@ -229,20 +238,20 @@ describe("Crayon theme", () => {
   );
 });
 
-describe("Crayon settings sync", () => {
+describe("Solid settings sync", () => {
   it("carries the switch and the palette, and refuses a palette it would not write", async () => {
     const { applySettings, readSettings, validSettings } =
       await import("../../sync/model/settings");
-    const stored = serializeCrayonPalette(DARK)!;
-    localStorage.setItem("monocode.crayonTheme", "1");
-    localStorage.setItem("monocode.crayonPalette", stored);
+    const stored = serializeSolidPalette(DARK)!;
+    localStorage.setItem("monocode.solidTheme", "1");
+    localStorage.setItem("monocode.solidPalette", stored);
     expect(readSettings()).toMatchObject({
-      "monocode.crayonTheme": true,
-      "monocode.crayonPalette": stored,
+      "monocode.solidTheme": true,
+      "monocode.solidPalette": stored,
     });
 
-    expect(validSettings({ "monocode.crayonPalette": stored })).toBe(true);
-    expect(validSettings({ "monocode.crayonPalette": null })).toBe(true);
+    expect(validSettings({ "monocode.solidPalette": stored })).toBe(true);
+    expect(validSettings({ "monocode.solidPalette": null })).toBe(true);
     for (const bad of [
       stored.toUpperCase(),
       JSON.stringify({ ...DARK, extra: "#000000" }),
@@ -251,19 +260,19 @@ describe("Crayon settings sync", () => {
       DARK,
       7,
     ]) {
-      expect(validSettings({ "monocode.crayonPalette": bad })).toBe(false);
+      expect(validSettings({ "monocode.solidPalette": bad })).toBe(false);
     }
 
     localStorage.clear();
     applySettings({
-      "monocode.crayonTheme": true,
-      "monocode.crayonPalette": stored,
+      "monocode.solidTheme": true,
+      "monocode.solidPalette": stored,
     });
-    expect(localStorage.getItem("monocode.crayonTheme")).toBe("1");
-    expect(localStorage.getItem("monocode.crayonPalette")).toBe(stored);
+    expect(localStorage.getItem("monocode.solidTheme")).toBe("1");
+    expect(localStorage.getItem("monocode.solidPalette")).toBe(stored);
     await vi.waitFor(() =>
-      expect(root.classList.contains("theme-crayon")).toBe(true),
+      expect(root.classList.contains("theme-solid")).toBe(true),
     );
-    expect(root.style.getPropertyValue("--crayon-pane")).toBe(DARK.pane);
+    expect(root.style.getPropertyValue("--solid-pane")).toBe(DARK.pane);
   });
 });

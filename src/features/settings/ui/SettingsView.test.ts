@@ -11,6 +11,7 @@ import {
   CLASSIC_LAYOUT_HIDDEN_SETTINGS,
   INSET_LAYOUT_HIDDEN_SETTINGS,
   SETTINGS_SECTIONS,
+  searchSettings,
   type SettingsSectionId,
 } from "../model/settings";
 import { loadInsetLayout, loadSidebarDensity } from "../model/appearance";
@@ -785,49 +786,68 @@ describe("settings pages", () => {
     expect(hidden?.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("shows Crayon colors that sync brought in, and resets them with the defaults", async () => {
+  it("finds Solid by its panel and opacity keywords", () => {
+    for (const query of ["solid", "opaque", "flat", "panels"]) {
+      expect(searchSettings(query)).toContainEqual(
+        expect.objectContaining({ settingId: "solid-theme", label: "Solid" }),
+      );
+    }
+  });
+
+  it("shows Solid colors that sync brought in, and resets them with the defaults", async () => {
     await render("appearance");
     const toggle = () =>
       container.querySelector<HTMLButtonElement>(
-        '[data-setting-id="crayon-theme"] [role="switch"]',
+        '[data-setting-id="solid-theme"] [role="switch"]',
       )!;
     const chat = () =>
       container
-        .querySelector('[data-setting-id="crayon-colors"]')
+        .querySelector('[data-setting-id="solid-colors"]')
         ?.querySelector('button[aria-label^="Chat color"]')
         ?.getAttribute("aria-label");
+    expect(toggle().getAttribute("aria-label")).toBe("Solid");
+    expect(container.textContent).toContain(
+      "Solid dark panels with soft corners. No glass, no hairlines.",
+    );
     expect(toggle().getAttribute("aria-checked")).toBe("false");
 
-    localStorage.setItem("monocode.crayonTheme", "1");
+    localStorage.setItem("monocode.solidTheme", "1");
     localStorage.setItem(
-      "monocode.crayonPalette",
+      "monocode.solidPalette",
       JSON.stringify({
-        rail: "#ff2e88",
-        sidebar: "#3a1c9c",
-        bar: "#00c2ff",
-        pane: "#170b3b",
-        composer: "#2b1670",
-        footer: "#ffd400",
-        accent: "#00f0a0",
+        rail: "#0a0c10",
+        sidebar: "#11141a",
+        bar: "#0a0c10",
+        pane: "#171b22",
+        composer: "#212630",
+        footer: "#0a0c10",
+        accent: "#6ea8ff",
       }),
     );
     await act(async () => {
       window.dispatchEvent(new Event(PREFERENCES_APPLIED));
     });
     expect(toggle().getAttribute("aria-checked")).toBe("true");
-    expect(chat()).toBe("Chat color, #170b3b");
+    expect(chat()).toBe("Chat color, #171b22");
+    expect(container.textContent).toContain("Solid colors");
+    expect(container.textContent).toContain(
+      "Solid fills each area with its own color.",
+    );
+    expect(container.textContent).toContain(
+      "Solid picks dark or light from its chat color. Your choice returns when Solid is off.",
+    );
 
     const restore = Array.from(
       container.querySelectorAll<HTMLButtonElement>("button"),
     ).find((button) => button.textContent?.trim() === "Restore defaults")!;
     await act(async () => restore.click());
     expect(toggle().getAttribute("aria-checked")).toBe("false");
-    expect(localStorage.getItem("monocode.crayonPalette")).toBeNull();
+    expect(localStorage.getItem("monocode.solidPalette")).toBeNull();
 
     await act(async () => toggle().click());
-    expect(chat()).toBe("Chat color, #fff6dc");
+    expect(chat()).toBe("Chat color, #1b1b1b");
     await act(async () => toggle().click());
-    expect(document.documentElement.classList.contains("theme-crayon")).toBe(
+    expect(document.documentElement.classList.contains("theme-solid")).toBe(
       false,
     );
     document.documentElement.style.removeProperty("zoom");

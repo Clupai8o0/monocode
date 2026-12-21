@@ -400,11 +400,11 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "color colour palette scheme preset inset harbor moss ember orchid",
   },
   {
-    id: "crayon-theme",
+    id: "solid-theme",
     section: "appearance",
-    label: "Crayon",
+    label: "Solid",
     keywords:
-      "solid filled opaque colorful colourful rainbow bright palette custom colors colours theme shuffle",
+      "solid filled opaque flat panels palette custom colors colours theme shuffle",
   },
   {
     id: "accent-color",
