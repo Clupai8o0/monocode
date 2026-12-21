@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { loadProjectUse, markProjectsUsed, seedProjectUse } from "./projectUse";
 import {
   archiveProject,
   collectRailProjects,
@@ -12,6 +13,7 @@ import {
   projectRailItems,
   projectRailSections,
   rememberProject,
+  replaceArchivedProjects,
   replaceProjectPath,
   savePinnedProjects,
   saveProjectRailOrder,
@@ -71,16 +73,19 @@ describe("looksLikeProject", () => {
 });
 
 describe("projectRailSections", () => {
-  it("keeps saved order and does not move the current project first", () => {
+  beforeEach(mockLocalStorage);
+
+  it("keeps saved order on ties and does not move the current project first", () => {
     const recents = [
-      { path: "/tmp/older", openedAt: 1 },
       { path: "/tmp/current", openedAt: 2 },
+      { path: "/tmp/older", openedAt: 1 },
     ];
     const { pinned, projects } = projectRailSections(
       recents,
       "/tmp/current/",
       ["/tmp/older", "/tmp/current"],
       [],
+      { "/tmp/older": 3, "/tmp/current": 3 },
     );
     expect([...pinned, ...projects].map((item) => item.path)).toEqual([
       "/tmp/older",
@@ -88,20 +93,36 @@ describe("projectRailSections", () => {
     ]);
   });
 
-  it("places pinned projects before unpinned ones", () => {
+  it("keeps pins in saved order and falls back to openedAt for unstamped projects", () => {
+    const recents = [
+      { path: "/tmp/a", openedAt: 1 },
+      { path: "/tmp/b", openedAt: 2 },
+      { path: "/tmp/c", openedAt: 3 },
+      { path: "/tmp/d", openedAt: 4 },
+    ];
+    const { pinned, projects } = projectRailSections(
+      recents,
+      "/tmp/a",
+      ["/tmp/a", "/tmp/b", "/tmp/c", "/tmp/d"],
+      ["/tmp/d", "/tmp/b"],
+    );
+    expect(pinned.map((item) => item.path)).toEqual(["/tmp/b", "/tmp/d"]);
+    expect(projects.map((item) => item.path)).toEqual(["/tmp/c", "/tmp/a"]);
+  });
+
+  it("orders by last use even after switching updates openedAt", () => {
+    const order = ["/tmp/a", "/tmp/b", "/tmp/c"];
+    const use = { "/tmp/a": 1, "/tmp/b": 4 };
     const recents = [
       { path: "/tmp/a", openedAt: 1 },
       { path: "/tmp/b", openedAt: 2 },
       { path: "/tmp/c", openedAt: 3 },
     ];
-    const { pinned, projects } = projectRailSections(
-      recents,
-      "/tmp/a",
-      ["/tmp/a", "/tmp/b", "/tmp/c"],
-      ["/tmp/b"],
-    );
-    expect(pinned.map((item) => item.path)).toEqual(["/tmp/b"]);
-    expect(projects.map((item) => item.path)).toEqual(["/tmp/a", "/tmp/c"]);
+    const paths = (cwd: string) =>
+      projectRailSections(recents, cwd, order, [], use).projects.map((p) => p.path);
+    expect(paths("/tmp/b")).toEqual(["/tmp/b", "/tmp/c", "/tmp/a"]);
+    recents[0].openedAt = 5;
+    expect(paths("/tmp/a")).toEqual(["/tmp/b", "/tmp/c", "/tmp/a"]);
   });
 
   it("appends new projects without reordering existing entries", () => {
@@ -121,6 +142,17 @@ describe("projectRailSections", () => {
 });
 
 describe("projectRailItems", () => {
+  it("returns pins in saved order followed by projects in last-used order", () => {
+    mockLocalStorage();
+    const recents = ["/a", "/b", "/c", "/d"].map((path, openedAt) => ({ path, openedAt }));
+    saveProjectRailOrder(["/c", "/a", "/b", "/d"]);
+    savePinnedProjects(["/d", "/b"]);
+    markProjectsUsed(["/a", "/d"], 10);
+    expect(projectRailItems(recents, "/c").map((p) => p.path)).toEqual([
+      "/b", "/d", "/a", "/c",
+    ]);
+  });
+
   it("retains unseen order slots but uses the visible path spelling for dragging", () => {
     mockLocalStorage();
     saveProjectRailOrder(["C:/Work/Old", "C:/Work/Here"]);
@@ -147,6 +179,7 @@ describe("pinned projects", () => {
     rememberProject("/tmp/old");
     savePinnedProjects(["c:/code/pinned"]);
     saveProjectRailOrder(["C:/Code/Pinned", "/tmp/old"]);
+    markProjectsUsed(["C:/Code/Pinned", "/tmp/old"], 1);
     for (let i = 0; i < 25; i++) rememberProject(`/tmp/p${i}`);
 
     const recents = loadRecents();
@@ -155,6 +188,17 @@ describe("pinned projects", () => {
     expect(projectRailItems(recents, "~")[0].path).toBe("C:/Code/Pinned");
     expect(loadPinnedProjects()).toEqual(["c:/code/pinned"]);
     expect(loadProjectRailOrder()).toEqual(["C:/Code/Pinned"]);
+    expect(loadProjectUse()).toEqual({ "c:/code/pinned": 1 });
+  });
+
+  it("gives a project added back after eviction a fresh place at the top", () => {
+    rememberProject("/tmp/old");
+    markProjectsUsed(["/tmp/old"], 1);
+    for (let i = 0; i < 20; i++) rememberProject(`/tmp/p${i}`);
+    markProjectsUsed(loadRecents().map((item) => item.path), 5);
+    const recents = rememberProject("/tmp/old");
+    seedProjectUse(recents);
+    expect(projectRailItems(recents, "~")[0].path).toBe("/tmp/old");
   });
 
   it("shows an imported pin even when it is missing from recents", () => {
@@ -181,6 +225,7 @@ describe("forgetProject", () => {
     rememberProject("/tmp/gone");
     saveProjectRailOrder(["/tmp/keep", "/tmp/gone"]);
     savePinnedProjects(["/tmp/gone"]);
+    markProjectsUsed(["/tmp/gone"], 5);
 
     expect(forgetProject("/tmp/gone").map((item) => item.path)).toEqual([
       "/tmp/keep",
@@ -188,6 +233,7 @@ describe("forgetProject", () => {
     expect(loadRecents().map((item) => item.path)).toEqual(["/tmp/keep"]);
     expect(loadProjectRailOrder()).toEqual(["/tmp/keep"]);
     expect(loadPinnedProjects()).toEqual([]);
+    expect(loadProjectUse()).toEqual({});
   });
 
   it("treats differently-cased Windows paths as one project", () => {
@@ -209,6 +255,7 @@ describe("replaceProjectPath", () => {
     rememberProject("/work/monocode");
     saveProjectRailOrder(["/work/other", "/work/monocode"]);
     savePinnedProjects(["/work/monocode"]);
+    markProjectsUsed(["/work/monocode"], 5);
 
     expect(
       replaceProjectPath("/work/monocode", "/work/monocode-personal").map(
@@ -220,6 +267,7 @@ describe("replaceProjectPath", () => {
       "/work/monocode-personal",
     ]);
     expect(loadPinnedProjects()).toEqual(["/work/monocode-personal"]);
+    expect(loadProjectUse()).toEqual({ "/work/monocode-personal": 5 });
   });
 });
 
@@ -249,12 +297,26 @@ describe("archiveProject", () => {
 
   it("opening a project again restores it from the archive", () => {
     rememberProject("/tmp/gone");
+    markProjectsUsed(["/tmp/gone"], 1);
     archiveProject("/tmp/gone");
     expect(loadArchivedProjects()).toHaveLength(1);
+    expect(loadProjectUse()).toEqual({});
 
-    rememberProject("/tmp/gone");
+    const restored = rememberProject("/tmp/gone");
+    seedProjectUse(restored);
+    expect(loadProjectUse()["/tmp/gone"]).toBe(restored[0].openedAt);
     expect(loadArchivedProjects()).toEqual([]);
     expect(loadRecents().map((item) => item.path)).toEqual(["/tmp/gone"]);
+  });
+
+  it("an archive synced from another desktop drops the last-used stamp too", () => {
+    rememberProject("/tmp/gone");
+    rememberProject("/tmp/keep");
+    markProjectsUsed(["/tmp/gone"], 1);
+    markProjectsUsed(["/tmp/keep"], 2);
+    replaceArchivedProjects([{ path: "/tmp/gone", archivedAt: 3 }]);
+    expect(loadRecents().map((item) => item.path)).toEqual(["/tmp/keep"]);
+    expect(loadProjectUse()).toEqual({ "/tmp/keep": 2 });
   });
 
   it("delete drops an archived project instead of restoring it", () => {

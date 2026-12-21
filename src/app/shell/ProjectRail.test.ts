@@ -5,12 +5,101 @@ import { expect, it, vi } from "vitest";
 import { saveSidebarDensity } from "../../features/settings/model/appearance";
 import { Gamepad, GraduationCap } from "../../shared/ui/icons";
 import {
+  saveProjectGroupAssignments,
+  saveProjectGroups,
+} from "../../features/projects/model/projectGroups";
+import { markProjectsUsed, seedProjectUse } from "../../features/projects/model/projectUse";
+import {
   loadPinnedProjects,
   loadProjectRailOrder,
   savePinnedProjects,
   saveProjectRailOrder,
 } from "../../features/projects/model/recents";
+import { pickerProjects } from "../../features/projects/ui/SearchableProjectPicker";
 import { ProjectRail } from "./ProjectRail";
+import { useProjectSpaces } from "./ProjectSpaces";
+
+it("keeps project spaces and the picker in last-used order while browsing", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const recents = ["/a", "/b", "/c"].map((path, i) => ({ path, openedAt: i + 1 }));
+  function Spaces({ cwd }: { cwd: string }) {
+    return useProjectSpaces(recents, cwd).join(",");
+  }
+  try {
+    saveProjectRailOrder(["/a", "/b", "/c"]);
+    savePinnedProjects(["/c"]);
+    seedProjectUse(recents);
+    for (const current of ["/a", "/b"]) {
+      act(() => root.render(createElement(Spaces, { cwd: current })));
+      expect(container.textContent).toBe("/c,/b,/a");
+      // The picker still leads with the open project, then the rail order.
+      const projects = pickerProjects(recents, current);
+      expect(projects.map((item) => item.path)).toEqual(
+        current === "/a" ? ["/a", "/c", "/b"] : ["/b", "/c", "/a"],
+      );
+    }
+    act(() => markProjectsUsed(["/a"], 10));
+    expect(container.textContent).toBe("/c,/a,/b");
+    expect(pickerProjects(recents, "/other", "/b").map((item) => item.path))
+      .toEqual(["/other", "/c", "/a", "/b"]);
+  } finally {
+    act(() => root.unmount());
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("holds grouped and ungrouped rows under the pointer, then applies the latest use", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const onSelectProject = vi.fn();
+  const recents = ["/a", "/b", "/c", "/d"].map((path, i) => ({ path, openedAt: i + 1 }));
+  const rows = () => [...container.querySelectorAll<HTMLElement>("[data-project-path]")];
+  const paths = () => rows().map((row) => row.dataset.projectPath);
+  try {
+    saveProjectGroups([{ id: "work", name: "Work", collapsed: false }]);
+    saveProjectGroupAssignments({ "/a": "work", "/b": "work" });
+    saveProjectRailOrder(recents.map((project) => project.path));
+    seedProjectUse(recents);
+    await act(async () => root.render(createElement(ProjectRail, {
+      cwd: "/b",
+      recents,
+      onOpenProject: vi.fn(),
+      onSelectProject,
+    })));
+    expect(paths()).toEqual(["/b", "/a", "/d", "/c"]);
+    const [, grouped, , ungrouped] = rows();
+    act(() => grouped.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })));
+    act(() => markProjectsUsed(["/a", "/c"], 10));
+    expect(paths()).toEqual(["/b", "/a", "/d", "/c"]);
+
+    for (const row of [grouped, ungrouped]) {
+      act(() => {
+        row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+        window.dispatchEvent(new PointerEvent("pointermove", { clientY: 60 }));
+      });
+      expect(row.dataset.dragging).toBeUndefined();
+      act(() => window.dispatchEvent(new PointerEvent("pointerup", { clientY: 60 })));
+      act(() => row.click());
+      expect(onSelectProject).toHaveBeenLastCalledWith(row.dataset.projectPath);
+    }
+
+    act(() => grouped.dispatchEvent(new PointerEvent("pointerout", { bubbles: true })));
+    expect(paths()).toEqual(["/a", "/b", "/c", "/d"]);
+    act(() => markProjectsUsed(["/d"], 11));
+    expect(paths()).toEqual(["/a", "/b", "/d", "/c"]);
+    expect(loadProjectRailOrder()).toEqual(["/a", "/b", "/c", "/d"]);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("groups Classic actions into one icon row until Comfortable is selected", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

@@ -420,10 +420,6 @@ html.has-native-glass:not(.theme-light) #root {
   opacity: 1;
 }
 
-.project-reorder-item[data-reordering] .project-card-stats {
-  display: flex;
-}
-
 .sidebar-glass {
   background: color-mix(in srgb, var(--color-background-base) 90%, black);
   transition: background-color var(--motion-feedback-duration)
