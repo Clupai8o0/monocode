@@ -4417,3 +4417,154 @@ html[data-power="saving"] *::after {
   transition-delay: 0s !important;
   scroll-behavior: auto !important;
 }
+
+/*
+ * Crayon (`html.theme-crayon`, crayonTheme.ts): every area is one solid colour
+ * the user picked, in both layouts. Nothing here is see-through, so the glass
+ * fills, washes and blurs above are all replaced. Each area carries its own
+ * text colour (`--crayon-*-ink`, chosen for contrast), and the tokens that mix
+ * from the text colour are declared again per area: a custom property computes
+ * where it is declared, so the page-wide ones would keep the chat's ink.
+ */
+html.theme-crayon {
+  --selection-subtle-strength: 11%;
+  --selection-strength: 14%;
+  --selection-strong-strength: 17%;
+  --selection-hover-strength: 20%;
+  --selection-emphasis-strength: 26%;
+  --inset-wash: transparent;
+}
+
+html.theme-crayon .workspace-background {
+  background: var(--crayon-bar);
+}
+
+/* The focused layout has no rail: its project strip takes the rail's colour. */
+html.theme-crayon .sidebar-glass,
+html.theme-crayon [data-project-strip],
+html.theme-crayon.layout-inset .inset-shell .inset-rail-host .sidebar-glass {
+  --crayon-fill: var(--crayon-rail);
+  --crayon-ink: var(--crayon-rail-ink);
+}
+
+html.theme-crayon aside.body-glass,
+html.theme-crayon .inset-rail-host,
+html.theme-crayon .sidebar-peek {
+  --crayon-fill: var(--crayon-sidebar);
+  --crayon-ink: var(--crayon-sidebar-ink);
+}
+
+html.theme-crayon [data-title-bar] {
+  --crayon-fill: var(--crayon-bar);
+  --crayon-ink: var(--crayon-bar-ink);
+}
+
+html.theme-crayon .body-glass:not(aside, [data-title-bar]),
+html.theme-crayon .inset-card {
+  --crayon-fill: var(--crayon-pane);
+  --crayon-ink: var(--crayon-pane-ink);
+}
+
+html.theme-crayon [data-composer-box],
+html.theme-crayon .agent-chat-composer,
+html.theme-crayon [data-message-queue-card] {
+  --crayon-fill: var(--crayon-composer);
+  --crayon-ink: var(--crayon-composer-ink);
+}
+
+html.theme-crayon [data-usage-footer] {
+  --crayon-fill: var(--crayon-footer);
+  --crayon-ink: var(--crayon-footer-ink);
+}
+
+html.theme-crayon .popover-backdrop,
+html.theme-crayon .modal-surface {
+  --crayon-fill: var(--crayon-menu);
+  --crayon-ink: var(--crayon-menu-ink);
+}
+
+html.theme-crayon
+  :is(
+    .sidebar-glass,
+    aside.body-glass,
+    .body-glass,
+    .inset-rail-host,
+    .inset-card,
+    .sidebar-peek,
+    .popover-backdrop,
+    .modal-surface,
+    .agent-chat-composer,
+    [data-title-bar],
+    [data-project-strip],
+    [data-composer-box],
+    [data-message-queue-card],
+    [data-usage-footer]
+  ) {
+  --color-background-base: var(--crayon-fill);
+  --color-content: var(--crayon-ink);
+  --color-stroke: color-mix(in srgb, var(--crayon-ink) 14%, transparent);
+  --inset-stroke: var(--color-stroke);
+  --color-selection-subtle: color-mix(
+    in srgb,
+    var(--crayon-ink) var(--selection-subtle-strength),
+    transparent
+  );
+  --color-selection: color-mix(
+    in srgb,
+    var(--crayon-ink) var(--selection-strength),
+    transparent
+  );
+  --color-selection-strong: color-mix(
+    in srgb,
+    var(--crayon-ink) var(--selection-strong-strength),
+    transparent
+  );
+  --color-selection-hover: color-mix(
+    in srgb,
+    var(--crayon-ink) var(--selection-hover-strength),
+    transparent
+  );
+  --color-selection-emphasis: color-mix(
+    in srgb,
+    var(--crayon-ink) var(--selection-emphasis-strength),
+    transparent
+  );
+  border-color: var(--color-stroke);
+  background: var(--crayon-fill);
+  color: var(--crayon-ink);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* The composer's frost layer has nothing left to blur. */
+html.theme-crayon [data-composer-box]::before {
+  display: none;
+}
+
+html.theme-crayon [data-composer-box],
+html.theme-crayon .agent-chat-composer {
+  box-shadow: none;
+}
+
+/* The focused layout's footer is a strip on the shell: give it the card's
+   corners so its colour reads as a block of its own. */
+html.theme-crayon .inset-footer {
+  margin-top: 0.25rem;
+  margin-bottom: 0.25rem;
+  border-radius: 8px;
+  padding-inline: 0.5rem;
+}
+
+html.theme-crayon .inset-card {
+  box-shadow: none;
+}
+
+html.theme-crayon [data-project-strip] {
+  margin: 0 0.5rem 0.25rem;
+  border-radius: 8px;
+  padding-bottom: 0;
+}
+
+html.theme-crayon .sidebar-peek {
+  background: var(--crayon-fill);
+}

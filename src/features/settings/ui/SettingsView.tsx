@@ -67,6 +67,8 @@ import {
   type WorkspacePalette,
   type WorkspaceThemeId,
 } from "../model/workspaceThemes";
+import type { CrayonPalette } from "../model/crayonTheme";
+import { CrayonPaletteEditor } from "./CrayonPaletteEditor";
 import {
   applyChatBackground,
   applyChatBackgroundEmptyOpacity,
@@ -81,6 +83,12 @@ import {
   applyThemePreference,
   applyThemeTint,
   applyWorkspaceTheme,
+  applyCrayonTheme,
+  CRAYON_THEME_DEFAULT,
+  loadCrayonPalette,
+  loadCrayonTheme,
+  saveCrayonPalette,
+  saveCrayonTheme,
   BODY_GLASS_DEFAULT,
   INSET_LAYOUT_DEFAULT,
   INSET_GLASS_DEFAULT,
@@ -2049,6 +2057,8 @@ function useAppearanceSettings(
   );
   const [bodyGlass, setBodyGlass] = useState(loadBodyGlass);
   const [insetGlass, setInsetGlass] = useState(loadInsetGlass);
+  const [crayonTheme, setCrayonTheme] = useState(loadCrayonTheme);
+  const [crayonPalette, setCrayonPalette] = useState(loadCrayonPalette);
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,
@@ -2163,6 +2173,20 @@ function useAppearanceSettings(
     syncNativeGlass(isLightScheme() ? "light" : "dark");
   }, []);
 
+  const onCrayonTheme = useCallback((next: boolean) => {
+    applyCrayonTheme(next, loadCrayonPalette());
+    saveCrayonTheme(next);
+    setCrayonTheme(next);
+  }, []);
+
+  // The colours are kept while the theme is off, so turning it back on
+  // brings the same palette.
+  const onCrayonPalette = useCallback((value: CrayonPalette) => {
+    const next = applyCrayonTheme(true, value) ?? value;
+    saveCrayonPalette(next);
+    setCrayonPalette(next);
+  }, []);
+
   const onShowExcludedFiles = useCallback((next: boolean) => {
     saveShowExcludedFiles(next);
     setShowExcludedFiles(next);
@@ -2261,6 +2285,8 @@ function useAppearanceSettings(
     onBodyGlass(BODY_GLASS_DEFAULT);
     onInsetLayout(INSET_LAYOUT_DEFAULT);
     onInsetGlass(INSET_GLASS_DEFAULT);
+    // After the accent: turning Crayon off repaints the saved one.
+    onCrayonTheme(CRAYON_THEME_DEFAULT);
     onShowExcludedFiles(SHOW_EXCLUDED_FILES_DEFAULT);
     onChatBackgroundEmptyOpacity(
       Math.round(CHAT_BACKGROUND_EMPTY_OPACITY_DEFAULT * 100),
@@ -2280,6 +2306,7 @@ function useAppearanceSettings(
     onBodyGlass,
     onInsetLayout,
     onInsetGlass,
+    onCrayonTheme,
     onChatBackgroundEmptyOpacity,
     onChatBackgroundSessionOpacity,
     onChatBackgroundScope,
@@ -2308,6 +2335,8 @@ function useAppearanceSettings(
     themeDarkLightness,
     bodyGlass,
     insetGlass,
+    crayonTheme,
+    crayonPalette,
     insetLayout,
     showExcludedFiles,
     chatBackgroundPath,
@@ -2330,6 +2359,8 @@ function useAppearanceSettings(
     onBodyGlass,
     onInsetLayout,
     onInsetGlass,
+    onCrayonTheme,
+    onCrayonPalette,
     onShowExcludedFiles,
     onChooseChatBackground,
     onClearChatBackground,
@@ -2351,21 +2382,30 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
   // fixed tint and blur, so the tint and translucency groups only belong to
   // the classic layout. Its one glass switch lives with the theme instead.
   const inset = appearance.insetLayout;
+  // Crayon paints every area itself, so the tint, glass, workspace theme and
+  // accent controls have nothing left to change while it is on.
+  const crayon = appearance.crayonTheme;
 
   return (
     <>
       <Group
         title="Theme"
         description={
-          inset
-            ? "Each workspace theme has its own dark and light palette."
-            : "Dark and light share the same tint, so the color settings below apply to both."
+          crayon
+            ? "Crayon fills each area with its own solid color."
+            : inset
+              ? "Each workspace theme has its own dark and light palette."
+              : "Dark and light share the same tint, so the color settings below apply to both."
         }
       >
         <Row
           id="theme"
           label="Theme"
-          description="System follows the OS appearance."
+          description={
+            crayon
+              ? "Crayon picks dark or light from its chat color. Your choice returns when Crayon is off."
+              : "System follows the OS appearance."
+          }
         >
           <Segmented
             label="Theme"
@@ -2378,7 +2418,30 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             onChange={appearance.onThemePreference}
           />
         </Row>
-        {inset ? (
+        <Row
+          id="crayon-theme"
+          label="Crayon"
+          description="Fill every area with a solid, loud color of its own. The window stops being see-through."
+        >
+          <Toggle
+            label="Crayon"
+            on={crayon}
+            onChange={appearance.onCrayonTheme}
+          />
+        </Row>
+        {crayon ? (
+          <Row
+            id="crayon-colors"
+            label="Crayon colors"
+            description="Pick a palette, shuffle a new one, or change any area. Text switches between dark and light to stay readable."
+          >
+            <CrayonPaletteEditor
+              palette={appearance.crayonPalette}
+              onChange={appearance.onCrayonPalette}
+            />
+          </Row>
+        ) : null}
+        {inset && !crayon ? (
           <Row
             id="workspace-theme"
             label="Workspace theme"
@@ -2405,7 +2468,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             </div>
           </Row>
         ) : null}
-        {inset ? (
+        {inset && !crayon ? (
           <Row
             id="inset-glass"
             label="Transparent window"
@@ -2425,16 +2488,18 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             />
           </Row>
         ) : null}
-        <Row
-          id="accent-color"
-          label="Accent color"
-          description="Used for the composer send button and your message bubbles."
-        >
-          <AccentColorPicker
-            value={appearance.accentColor}
-            onChange={appearance.onAccentColor}
-          />
-        </Row>
+        {crayon ? null : (
+          <Row
+            id="accent-color"
+            label="Accent color"
+            description="Used for the composer send button and your message bubbles."
+          >
+            <AccentColorPicker
+              value={appearance.accentColor}
+              onChange={appearance.onAccentColor}
+            />
+          </Row>
+        )}
         <Row
           id="diff-colors"
           label="Diff colors"
@@ -2453,7 +2518,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
         </Row>
       </Group>
 
-      {inset ? null : (
+      {inset || crayon ? null : (
         <>
           <Group
             title="Color"

@@ -4160,6 +4160,7 @@ function ProjectSpacesBar({
     // footer's; each space takes an equal share.
     <div
       {...projectTooltip.handlers}
+      data-project-strip
       className="flex h-[30px] shrink-0 items-center gap-1 px-2 pb-0.5"
     >
       {chevron(-1)}
