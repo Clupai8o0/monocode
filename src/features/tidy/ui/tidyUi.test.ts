@@ -169,6 +169,48 @@ it("shows why the last Archive kept a row, under that row", async () => {
   }
 });
 
+it("keeps the reason for a kept row that dropped off the list", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const safe = { kind: "safe" as const, detail: "" };
+  const props = {
+    now: NOW,
+    onArchive: async () => ({
+      archived: [],
+      kept: 1,
+      reasons: { b: "It changed." },
+    }),
+    onUndo: async () => [],
+    onOpen: vi.fn(),
+    onClose: vi.fn(),
+  };
+  try {
+    act(() => root.render(createElement(TidyPanel, {
+      ...props,
+      rows: [row({ id: "a", close: safe }), row({ id: "b", close: safe })],
+    })));
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    await act(async () =>
+      dialog().querySelector<HTMLButtonElement>("[data-tidy-archive]")!.click(),
+    );
+    act(() => root.render(createElement(TidyPanel, {
+      ...props,
+      rows: [row({ id: "a", close: safe })],
+    })));
+    expect(dialog().querySelector("[data-tidy-kept-off-list]")?.textContent).toBe(
+      "Kept Session b: It changed.",
+    );
+    // Switching tabs keeps the reasons.
+    await act(async () =>
+      dialog().querySelector<HTMLButtonElement>('[data-tidy-filter="all"]')!.click(),
+    );
+    expect(dialog().querySelector("[data-tidy-kept-off-list]")).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 describe("TidyPanelContent", () => {
   it("opens on the first tab with something in it", () => {
     const html = panel([

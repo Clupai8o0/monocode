@@ -89,8 +89,17 @@ export function TidyPanelContent({
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [keptWhy, setKeptWhy] = useState<Readonly<Record<string, string>>>({});
+  // Titles at the moment of archiving: a kept row can drop off the list (it
+  // started working, say), and its reason must still show somewhere.
+  const [keptTitles, setKeptTitles] = useState<ReadonlyMap<string, string>>(
+    () => new Map(),
+  );
 
   const shown = listed.filter((row) => inFilter(row, filter));
+  const listedIds = new Set(listed.map((row) => row.id));
+  const keptOffList = Object.entries(keptWhy).filter(
+    ([id]) => !listedIds.has(id),
+  );
   const isTicked = (row: TidyRow) =>
     ticks.get(row.id) ??
     tickedByDefault(row.close?.kind, filter, row.open, row.checked);
@@ -99,7 +108,6 @@ export function TidyPanelContent({
   const chooseFilter = (next: CleanupFilter) => {
     setChosen(next);
     setTicks(new Map());
-    setKeptWhy({});
   };
 
   const toggle = (row: TidyRow) => {
@@ -115,6 +123,7 @@ export function TidyPanelContent({
     setBusy("archive");
     setError(null);
     setKeptWhy({});
+    setKeptTitles(new Map(rows.map((row) => [row.id, row.title])));
     try {
       const { archived, kept, reasons = {} } = await onArchive(tickedIds);
       setKeptWhy(reasons);
@@ -220,6 +229,16 @@ export function TidyPanelContent({
           ))}
         </div>
       )}
+
+      {keptOffList.length > 0 ? (
+        <ul data-tidy-kept-off-list="" className="flex shrink-0 flex-col gap-0.5 text-[11px] text-amber-400">
+          {keptOffList.map(([id, why]) => (
+            <li key={id} className="truncate" title={why}>
+              Kept {keptTitles.get(id) ?? "a chat"}: {why}
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <div className="flex shrink-0 items-center gap-2 pt-1">
         <div
