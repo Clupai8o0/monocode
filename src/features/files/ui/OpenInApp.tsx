@@ -8,7 +8,7 @@ import {
 import { Folder } from "../../../shared/ui/icons";
 import {
   defaultAppName,
-  isOpenInAppBinaryPath,
+  isOpenInAppPath,
   openInAppLabel,
   openInAppTextKind,
 } from "../model/openInApp";
@@ -18,7 +18,7 @@ import { FileTypeIcon } from "./FileTypeIcon";
 type Props = { path: string };
 
 export function OpenInAppCard({ path }: Props) {
-  if (!isOpenInAppBinaryPath(path)) return null;
+  if (!isOpenInAppPath(path)) return null;
   const name = basename(path);
   return (
     <div className="grid h-full place-items-center overflow-auto p-6">
@@ -38,20 +38,34 @@ export function OpenInAppCard({ path }: Props) {
   );
 }
 
-export function OpenInAppBar({ path }: Props) {
+/** Unsaved edits: the other app would open the older saved copy. */
+export const SAVE_FIRST = "Save first (⌘S): the app opens the saved copy.";
+
+export function OpenInAppBar({
+  path,
+  dirty = false,
+}: Props & { dirty?: boolean }) {
   const kind = openInAppTextKind(path);
   if (!kind) return null;
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 bg-content/5 px-3 py-1">
       <span className="mr-auto text-[12px] text-content/65">{kind}</span>
-      <OpenInAppActions key={path} path={path} />
+      <OpenInAppActions key={path} path={path} dirty={dirty} />
     </div>
   );
 }
 
-function OpenInAppActions({ path, card }: Props & { card?: boolean }) {
+function OpenInAppActions({
+  path,
+  card,
+  dirty = false,
+}: Props & { card?: boolean; dirty?: boolean }) {
   const [name, setName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!dirty) setError((shown) => (shown === SAVE_FIRST ? null : shown));
+  }, [dirty]);
 
   useEffect(() => {
     let active = true;
@@ -77,7 +91,9 @@ function OpenInAppActions({ path, card }: Props & { card?: boolean }) {
       <button
         type="button"
         data-open-in-app=""
-        onClick={() => void run(openPathWithDefaultApp)}
+        onClick={() =>
+          dirty ? setError(SAVE_FIRST) : void run(openPathWithDefaultApp)
+        }
         className="flex h-7 items-center rounded-md bg-content/10 px-2.5 text-[12px] text-content hover:bg-content/15"
       >
         {openInAppLabel(name)}

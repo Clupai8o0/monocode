@@ -42,7 +42,10 @@ import {
 } from "../../sessions/ui/MarkdownModeToggle";
 import { loadFileViewMode, saveFileViewMode } from "../model/fileViewMode";
 import { isHtmlPath } from "../model/filePreview";
-import { isOpenInAppBinaryPath } from "../model/openInApp";
+import {
+  isOpenInAppBinaryPath,
+  isOpenInAppReadError,
+} from "../model/openInApp";
 import { HtmlPreview } from "./HtmlPreview";
 import { OpenInAppBar, OpenInAppCard } from "./OpenInApp";
 import { useColorScheme } from "../../../shared/hooks/useColorScheme";
@@ -190,10 +193,23 @@ export function FileEditor(props: Props) {
   if (isOpenInAppBinaryPath(props.path)) {
     return <OpenInAppCard path={props.path} />;
   }
+  return <EditorWithOpenInApp {...props} />;
+}
+
+function EditorWithOpenInApp(props: Props) {
+  const [dirty, setDirty] = useState(false);
+  const { onDirtyChange } = props;
+  const dirtyChange = useCallback(
+    (path: string, next: boolean) => {
+      setDirty(next);
+      onDirtyChange(path, next);
+    },
+    [onDirtyChange],
+  );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <OpenInAppBar path={props.path} />
-      <TextFileEditor {...props} />
+      <OpenInAppBar path={props.path} dirty={dirty} />
+      <TextFileEditor {...props} onDirtyChange={dirtyChange} />
     </div>
   );
 }
@@ -622,6 +638,13 @@ function TextFileEditor({
         Opening {basename(path)}…
       </div>
     );
+  }
+
+  if (
+    loadState.status === "error" &&
+    isOpenInAppReadError(path, loadState.message)
+  ) {
+    return <OpenInAppCard path={path} />;
   }
 
   if (loadState.status === "error") {

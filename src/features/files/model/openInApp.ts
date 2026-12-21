@@ -14,13 +14,19 @@ export const OPEN_IN_APP_BINARY: ReadonlySet<string> = new Set([
   "numbers",
   "docx",
   "pptx",
-  "key",
   "pages",
 ]);
+
+/**
+ * `.key` is Keynote, but also a plain-text private key. These open in the text
+ * editor and only switch to the Open in app card when the file is not text.
+ */
+const MAYBE_TEXT: ReadonlySet<string> = new Set(["key"]);
 
 export const OPEN_IN_APP_EXTENSIONS: ReadonlySet<string> = new Set([
   ...textKinds.keys(),
   ...OPEN_IN_APP_BINARY,
+  ...MAYBE_TEXT,
 ]);
 
 function localExtension(path: string): string {
@@ -35,6 +41,14 @@ export function isOpenInAppPath(path: string): boolean {
 
 export function isOpenInAppBinaryPath(path: string): boolean {
   return OPEN_IN_APP_BINARY.has(localExtension(path));
+}
+
+/** A read error that means "not a text file", so the Open in app card fits better. */
+export function isOpenInAppReadError(path: string, message: string): boolean {
+  return (
+    MAYBE_TEXT.has(localExtension(path)) &&
+    /Binary files cannot be edited|not valid UTF-8|Not a file/.test(message)
+  );
 }
 
 export function openInAppTextKind(path: string): string | undefined {

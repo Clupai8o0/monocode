@@ -5,6 +5,7 @@ import {
   defaultAppName,
   isOpenInAppBinaryPath,
   isOpenInAppPath,
+  isOpenInAppReadError,
   OPEN_IN_APP_BINARY,
   OPEN_IN_APP_EXTENSIONS,
   openInAppLabel,
@@ -17,9 +18,9 @@ beforeEach(() => {
 });
 
 it("separates Office documents from editable text, regardless of case", () => {
-  const binary = ["xlsx", "xls", "numbers", "docx", "pptx", "key", "pages"];
+  const binary = ["xlsx", "xls", "numbers", "docx", "pptx", "pages"];
   const text = ["csv", "tsv", "ipynb", "tex"];
-  expect(OPEN_IN_APP_EXTENSIONS).toEqual(new Set([...binary, ...text]));
+  expect(OPEN_IN_APP_EXTENSIONS).toEqual(new Set([...binary, ...text, "key"]));
   expect(OPEN_IN_APP_BINARY).toEqual(new Set(binary));
   for (const ext of OPEN_IN_APP_EXTENSIONS) {
     const path = `/repo/Version.2.${ext.toUpperCase()}`;
@@ -27,6 +28,25 @@ it("separates Office documents from editable text, regardless of case", () => {
     expect(isOpenInAppBinaryPath(path)).toBe(binary.includes(ext));
     expect(Boolean(openInAppTextKind(path))).toBe(text.includes(ext));
   }
+});
+
+it("opens .key as text and only shows the card when it is not text", () => {
+  // A PEM private key stays editable; a Keynote file fails the text read.
+  expect(isOpenInAppPath("/repo/server.key")).toBe(true);
+  expect(isOpenInAppBinaryPath("/repo/server.key")).toBe(false);
+  expect(openInAppTextKind("/repo/server.key")).toBeUndefined();
+  expect(
+    isOpenInAppReadError("/repo/Talk.key", "Binary files cannot be edited."),
+  ).toBe(true);
+  expect(
+    isOpenInAppReadError("/repo/Talk.KEY", "File is not valid UTF-8."),
+  ).toBe(true);
+  expect(isOpenInAppReadError("/repo/Talk.key", "Permission denied")).toBe(
+    false,
+  );
+  expect(
+    isOpenInAppReadError("/repo/a.bin", "Binary files cannot be edited."),
+  ).toBe(false);
 });
 
 it.each(["csv", "file.csv.bak", "work.xlsx/notes", "file.", "file.pdf"])(

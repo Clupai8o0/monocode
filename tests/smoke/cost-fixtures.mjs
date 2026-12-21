@@ -4,12 +4,25 @@
 // Expected (API prices): today main $30 (Opus $20 + Sonnet $10), cx $40 (Fable 5.2),
 // so $70.00 today and $90.00 for the week (cx Opus $20 three days ago).
 // `append` adds one Haiku 5.5 call ($0.50) to main's transcript: $70.50 today.
-import { appendFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 const [home, appData, mode] = process.argv.slice(2);
 if (!home || !appData) {
   console.error("usage: cost-fixtures.mjs <home> <appData> [append]");
+  process.exit(2);
+}
+// The first run wipes <home>, so only accept a folder made for these fixtures.
+if (!/[\\/]\.cost-home[\\/]?$/.test(home)) {
+  console.error(
+    `refusing to use ${home}: the fixture home must be a .cost-home folder`,
+  );
   process.exit(2);
 }
 
@@ -64,16 +77,26 @@ const tokens = (total, input, cached, output) => ({
   total_tokens: total,
 });
 write(join(home, ".codex/sessions/2026/12/22/rollout-smoke.jsonl"), [
-  JSON.stringify({ timestamp: iso(now), type: "turn_context", payload: { model: "gpt-6.3-astra" } }),
+  JSON.stringify({
+    timestamp: iso(now),
+    type: "turn_context",
+    payload: { model: "gpt-6.3-astra" },
+  }),
   JSON.stringify({
     timestamp: iso(now),
     type: "event_msg",
-    payload: { type: "token_count", info: { total_token_usage: tokens(1500, 1000, 400, 500) } },
+    payload: {
+      type: "token_count",
+      info: { total_token_usage: tokens(1500, 1000, 400, 500) },
+    },
   }),
   JSON.stringify({
     timestamp: iso(now + 1),
     type: "event_msg",
-    payload: { type: "token_count", info: { total_token_usage: tokens(3000, 2000, 800, 1000) } },
+    payload: {
+      type: "token_count",
+      info: { total_token_usage: tokens(3000, 2000, 800, 1000) },
+    },
   }),
 ]);
 // A second Claude login that is a link to cx: must not count twice.

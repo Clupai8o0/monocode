@@ -347,6 +347,19 @@ struct Stamp {
     len: u64,
     modified: SystemTime,
     wal: Option<SystemTime>,
+    /// Device and inode: a file swapped in by rename is a new file, even if longer.
+    file: (u64, u64),
+}
+
+#[cfg(unix)]
+fn identity(meta: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn identity(_meta: &fs::Metadata) -> (u64, u64) {
+    (0, 0)
 }
 
 struct Entry {
@@ -398,6 +411,7 @@ fn transcripts(
                 len: meta.len(),
                 modified,
                 wal: None,
+                file: identity(&meta),
             };
             files.push((path, stamp));
         }
@@ -412,6 +426,7 @@ fn discover(
 ) -> Vec<(PathBuf, Entry)> {
     let cutoff = UNIX_EPOCH + Duration::from_secs(since.max(0) as u64);
     let mut seen = HashSet::new();
+    let mut keys = HashSet::new();
     let mut found = Vec::new();
     let errors = &mut report.unreadable;
     for (harness, defaults, dirs) in [
@@ -455,8 +470,16 @@ fn discover(
                 continue;
             }
             let account = report.accounts.len();
+            // Two different folders can share a name (a provider account called "main").
+            let mut key = format!("{harness}:{label}");
+            for n in 2.. {
+                if keys.insert(key.clone()) {
+                    break;
+                }
+                key = format!("{harness}:{label}-{n}");
+            }
             report.accounts.push(CostAccount {
-                key: format!("{harness}:{label}"),
+                key,
                 harness: harness.into(),
                 label,
                 dir: path.strip_prefix(home).map_or_else(
@@ -476,6 +499,7 @@ fn discover(
                     len: meta.len(),
                     modified,
                     wal,
+                    file: identity(&meta),
                 };
                 files.push((root, stamp));
             } else {
@@ -514,6 +538,7 @@ fn refresh(cache: &mut CostCache, files: Vec<(PathBuf, Entry)>, report: &mut Cos
                 continue;
             }
             if !db
+                && entry.stamp.file == previous.stamp.file
                 && entry.stamp.len > previous.stamp.len
                 && entry.stamp.modified >= previous.stamp.modified
             {
@@ -584,7 +609,9 @@ fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut
         let account = &report.accounts[index];
         let model = call.model.as_str();
         let day = (call.utc + offset_at(offsets, call.utc)).div_euclid(SECONDS_PER_DAY);
-        let row = rows.entry((day, index, model)).or_insert_with(|| {
+        // Priced and plan calls never share a row, so plan tokens stay visible.
+        let priced = call.usd.is_some();
+        let row = rows.entry((day, index, model, priced)).or_insert_with(|| {
             let (y, m, d) = civil_from_days(day);
             let family = if account.harness == "codex" {
                 "gpt"
@@ -782,8 +809,42 @@ mod tests {
         drop(file);
         put(&h, MAIN, &first);
         assert_eq!(scan(&h, &mut cache).rows[0].output_tokens, 1);
+        // A longer file swapped in by rename is read from the start.
+        let swap = h.path().join(".claude/projects/p/swap.tmp");
+        fs::write(&swap, format!("{next}{third}")).unwrap();
+        fs::rename(&swap, &path).unwrap();
+        let r = scan(&h, &mut cache);
+        assert_eq!((r.rows[0].calls, r.rows[0].output_tokens), (2, 18));
         fs::remove_file(path).unwrap();
         assert!(scan(&h, &mut cache).rows.is_empty());
+    }
+
+    #[test]
+    fn same_label_in_two_folders_gets_two_keys() {
+        let h = home();
+        put(&h, MAIN, &line("a", OPUS, json!({"output_tokens":1})));
+        let other = h.path().join("elsewhere");
+        let app = h.path().join("app");
+        let link = app.join("provider-accounts/claude/main");
+        fs::create_dir_all(other.join("projects/p")).unwrap();
+        fs::write(
+            other.join("projects/p/b.jsonl"),
+            line("b", OPUS, json!({"output_tokens":2})),
+        )
+        .unwrap();
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        let r = build(
+            &mut CostCache::default(),
+            h.path(),
+            &app,
+            parse_timestamp(WHEN).unwrap(),
+            7,
+            &[],
+        );
+        let keys: Vec<_> = r.accounts.iter().map(|a| a.key.as_str()).collect();
+        assert_eq!(keys, ["claude:main", "claude:main-2"]);
+        assert_eq!(r.rows.len(), 2);
     }
 
     #[test]
@@ -841,11 +902,15 @@ mod tests {
         assert_eq!(scan(&h, &mut cache).scan.files_read, 0);
         add("c", "mix", 1.25);
         let r = scan(&h, &mut cache);
-        let mixed = r.rows.iter().find(|r| r.model == "mix").unwrap();
+        let rows: Vec<_> = r.rows.iter().filter(|r| r.model == "mix").collect();
+        assert_eq!(rows.len(), 2);
+        let priced = rows.iter().find(|r| r.usd.is_some()).unwrap();
+        let plan = rows.iter().find(|r| r.usd.is_none()).unwrap();
         assert_eq!(
-            (mixed.usd, mixed.calls, mixed.cache_write_tokens),
-            (Some(1.25), 2, 10)
+            (priced.usd, priced.calls, priced.cache_write_tokens),
+            (Some(1.25), 1, 5)
         );
+        assert_eq!((plan.calls, plan.output_tokens), (1, 3));
         assert_eq!(r.rows.iter().find(|r| r.model == "plan").unwrap().usd, None);
     }
 

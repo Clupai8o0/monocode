@@ -10,7 +10,7 @@ import {
 } from "../../../platform/tauri/fs";
 import { defaultAppName } from "../model/openInApp";
 import { FileEditor } from "./FileEditor";
-import { OpenInAppBar, OpenInAppCard } from "./OpenInApp";
+import { OpenInAppBar, OpenInAppCard, SAVE_FIRST } from "./OpenInApp";
 
 vi.mock("../model/openInApp", async (original) => ({
   ...(await original<typeof import("../model/openInApp")>()),
@@ -145,5 +145,47 @@ it("protects direct editor mounts from binary reads and keeps oversized CSVs ope
   await render("/repo/data.csv");
   expect(host.textContent).toContain("File is too large to edit");
   expect(host.textContent).toContain("Spreadsheet as text");
+  expect(openButton().textContent).toBe("Open in app");
+});
+
+it("asks to save first while the editor has unsaved edits", async () => {
+  const render = (dirty: boolean) =>
+    act(async () =>
+      root.render(<OpenInAppBar path="/repo/data.csv" dirty={dirty} />),
+    );
+  await render(true);
+  await act(async () => openButton().click());
+  expect(openPathWithDefaultApp).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="alert"]')?.textContent).toBe(SAVE_FIRST);
+  await render(false);
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  await act(async () => openButton().click());
+  expect(openPathWithDefaultApp).toHaveBeenCalledWith("/repo/data.csv");
+});
+
+it("edits a text .key file and shows the card only for a Keynote file", async () => {
+  const render = (path: string) =>
+    act(async () =>
+      root.render(
+        <FileEditor path={path} cwd="/repo" active onDirtyChange={vi.fn()} />,
+      ),
+    );
+  vi.mocked(readTextFileVersioned).mockResolvedValueOnce({
+    content: "-----BEGIN PRIVATE KEY-----",
+    version: "v1",
+    size: 27,
+  });
+  await render("/repo/server.key");
+  expect(host.querySelector(".cm-content")?.textContent).toBe(
+    "-----BEGIN PRIVATE KEY-----",
+  );
+  expect(openButton()).toBeNull();
+  vi.mocked(readTextFileVersioned).mockRejectedValueOnce(
+    new Error("Binary files cannot be edited."),
+  );
+  await render("/repo/Talk.key");
+  expect(host.textContent).toContain(
+    "MonoCode doesn't preview this kind of file.",
+  );
   expect(openButton().textContent).toBe("Open in app");
 });
