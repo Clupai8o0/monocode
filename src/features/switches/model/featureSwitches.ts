@@ -161,7 +161,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Agent sessions on this project that MonoCode didn't start, read-only.",
     group: "Workspace",
     defaultOn: true,
-    needsRestart: false,
+    needsRestart: true,
   },
 ];
 

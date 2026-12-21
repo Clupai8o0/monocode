@@ -268,9 +268,6 @@ fn proc_start(stamp: &str) -> Option<i64> {
 }
 
 fn agent_args(args: &str) -> bool {
-    let mut words = args
-        .split_whitespace()
-        .map(|word| word.rsplit('/').next().unwrap_or_default());
     let agent = |name: &str| {
         matches!(
             name,
@@ -279,9 +276,25 @@ fn agent_args(args: &str) -> bool {
             .strip_prefix("grok-macos-")
             .is_some_and(|suffix| !suffix.is_empty())
     };
-    match words.next() {
-        Some("node") => words.find(|part| !part.starts_with('-')).is_some_and(agent),
-        Some(name) => agent(name),
+    let words: Vec<&str> = args.split_whitespace().collect();
+    // `ps` joins argv with spaces, so a program path may itself contain spaces.
+    // A run of several words only counts when it names a real file.
+    let program = |from: usize| -> Option<(usize, String)> {
+        (from + 1..=words.len()).find_map(|end| {
+            let joined = words[from..end].join(" ");
+            if end > from + 1 && !Path::new(&joined).is_file() {
+                return None;
+            }
+            let name = joined.rsplit('/').next().unwrap_or_default().to_owned();
+            (name == "node" || agent(&name)).then_some((end, name))
+        })
+    };
+    match program(0) {
+        Some((end, name)) if name == "node" => (end..words.len())
+            .find(|&i| !words[i].starts_with('-'))
+            .and_then(program)
+            .is_some_and(|(_, script)| script != "node"),
+        Some(_) => true,
         None => false,
     }
 }
@@ -423,7 +436,8 @@ fn owner<'a>(env: &Env, projects: &'a [Project<'_>], cwd: &Path) -> Option<&'a P
     let project = projects
         .iter()
         .filter(|p| cwd.starts_with(&p.root))
-        .max_by_key(|p| p.root.components().count())
+        // Two paths can resolve to one folder: prefer the one being asked about.
+        .max_by_key(|p| (p.root.components().count(), p.wanted))
         .or_else(|| {
             let common = git(cwd)?.common;
             projects.iter().find(|p| p.common.as_ref() == Some(&common))
@@ -641,7 +655,15 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
             .common
             .as_ref()
             .and_then(|common| histories.get(common))
-            .and_then(|(_, notes)| notes.get(&record.id));
+            .and_then(|(_, notes)| notes.get(&record.id))
+            // A note written in a client worktree stays behind the wall.
+            .filter(|n| {
+                env.client(&project.root)
+                    || !n
+                        .worktree
+                        .as_deref()
+                        .is_some_and(|w| !w.is_empty() && env.client(&canonical(Path::new(w))))
+            });
         rows.push(ElsewhereSession {
             id: record.id,
             project_id: project.source.project_id.clone(),

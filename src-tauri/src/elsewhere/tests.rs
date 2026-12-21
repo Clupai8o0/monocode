@@ -222,6 +222,17 @@ fn ps_liveness_checks_start_and_executable() {
     );
     assert!(!agent_args("node other.js --agent claude"));
     assert!(!agent_args("claudette"));
+    let spaced = f.root.join("Agent Tools/bin");
+    write(spaced.join("claude"), "");
+    write(spaced.join("codex"), "");
+    write(spaced.join("node"), "");
+    let at = |name: &str| spaced.join(name).display().to_string();
+    assert!(agent_args(&format!("{} --resume", at("claude"))));
+    assert!(agent_args(&format!("{} --flag {}", at("node"), at("codex"))));
+    assert!(agent_args(&format!("node {} x", at("codex"))));
+    assert!(!agent_args(&format!("{} claude", at("other"))));
+    assert!(!agent_args("other /tmp/claude"));
+    assert!(!agent_args("node /x/script.js /tmp/claude"));
 }
 
 #[test]
@@ -323,6 +334,21 @@ fn client_policy_blocks_parent_including_history_and_reads_but_allows_client() {
     f.projects.insert(0, project(&client));
     assert_eq!(f.rows().len(), 2);
     assert_eq!(f.page(ID, None, None).unwrap().turns[0].text, "private");
+}
+
+#[test]
+fn note_written_in_a_client_worktree_stays_off_a_live_row_elsewhere() {
+    let mut f = Fixture::new();
+    let client = f.root.join("clients/acme");
+    fs::create_dir_all(&client).unwrap();
+    f.env.clients = vec![f.root.join("clients")];
+    let mut secret = note(ID, 5, "client secret");
+    secret["worktree"] = json!(client);
+    f.notes(&[secret]);
+    f.register(MAIN, 10, ID, json!({}));
+    let rows = f.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].note, None);
 }
 
 #[test]
