@@ -102,6 +102,13 @@ import { remoteProjectFor } from "../../features/connections/model/remoteProject
 import { useProjectMenu } from "./useProjectMenu";
 import { MonoRailSection, type MonoRailProps } from "./MonoRailSection";
 import { useProjectNeeds } from "../../features/needsYou/model/projectNeeds";
+import {
+  projectWorkLabel,
+  projectWorkLines,
+  useProjectWork,
+  type ProjectWork,
+} from "../../features/sessions/model/projectWork";
+import { ProjectWorkMark } from "../../features/sessions/ui/ProjectWorkMark";
 
 // Last-used rows share the card's click handling but have no draggable ids.
 const NO_DRAG_IDS: string[] = [];
@@ -947,6 +954,7 @@ function ProjectCard({
 }) {
   const fallbackName = basename(item.path);
   const needsCount = useProjectNeeds(item.path);
+  const work = useProjectWork(item.path);
   const key = projectKey(item.path);
   const seed = projectName(item.path);
   const name = resolveTabGroupLabel(key, groupLabels, fallbackName);
@@ -973,10 +981,12 @@ function ProjectCard({
       : item.path,
     name,
     busy,
+    work,
   );
   const cardAriaLabel = projectCardAriaLabel(
     machine ? `${name} on ${machine.name}` : name,
     busy,
+    work,
   );
   const labelClassName = machine
     ? "min-w-0 max-w-[75%] shrink-0 truncate text-sm font-medium leading-tight"
@@ -1050,6 +1060,7 @@ function ProjectCard({
         ) : (
           <span className={labelClassName}>{name}</span>
         )}
+        <ProjectWorkMark work={work} busy={busy} />
         {needsCount > 0 ? (
           <span
             data-project-needs={needsCount}
@@ -1147,14 +1158,21 @@ function isBusyPath(path: string, busy: Set<string>): boolean {
   return false;
 }
 
-function projectCardTitle(path: string, name: string, busy: boolean): string {
+function projectCardTitle(
+  path: string,
+  name: string,
+  busy: boolean,
+  work: ProjectWork,
+): string {
   const parts = [name, path];
-  if (busy) parts.push("Working");
+  if (work.chats.length) parts.push(...projectWorkLines(work, Date.now()));
+  else if (busy) parts.push("Working");
   return parts.join("\n");
 }
 
-function projectCardAriaLabel(name: string, busy: boolean): string {
-  return busy ? `${name}, working` : name;
+function projectCardAriaLabel(name: string, busy: boolean, work: ProjectWork): string {
+  const label = projectWorkLabel(work) || (busy ? "working" : "");
+  return label ? `${name}, ${label}` : name;
 }
 
 /** Adds a folder on this computer, or one on a connected machine. */
