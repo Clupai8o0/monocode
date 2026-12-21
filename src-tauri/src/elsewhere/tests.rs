@@ -678,10 +678,24 @@ fn transcript_search_skips_client_folders() {
     let mut f = Fixture::new();
     f.env.clients = vec![PathBuf::from("/x/acme")];
     f.register(MAIN, 10, ID, json!({}));
+    let mut lookalike = f.rows().remove(0);
+    lookalike.cwd = "/x/acme-sub".into();
     write(f.env.home.join(format!(".claude/projects/-x-acme-sub/{ID}.jsonl")), user("private"));
+    assert!(find_transcript(&f.env.home, &lookalike, &["-x-acme".into()]).is_none());
     assert!(!f.rows()[0].has_transcript);
     f.transcript(&user("fine"));
     assert!(f.rows()[0].has_transcript);
+}
+
+#[test]
+fn removed_worktree_of_another_known_project_stays_with_it() {
+    let mut f = Fixture::new();
+    let other = f.root.parent().unwrap().join("removed-project");
+    f.projects.push(project(&other));
+    let mut gone = note("gone-worktree-2", 5, "handed over");
+    gone["worktree"] = json!(other.join("sub"));
+    f.notes(&[gone]);
+    assert!(f.rows().is_empty());
 }
 
 #[test]

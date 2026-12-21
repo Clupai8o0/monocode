@@ -433,8 +433,9 @@ struct Project<'a> {
     wanted: bool,
 }
 
-fn owner<'a>(env: &Env, projects: &'a [Project<'_>], cwd: &Path) -> Option<&'a Project<'a>> {
-    let project = projects
+/// The project a folder belongs to, before the wall and the `only` filter.
+fn owning<'a>(projects: &'a [Project<'_>], cwd: &Path) -> Option<&'a Project<'a>> {
+    projects
         .iter()
         .filter(|p| cwd.starts_with(&p.root))
         // Two paths can resolve to one folder: prefer the one being asked about.
@@ -442,7 +443,11 @@ fn owner<'a>(env: &Env, projects: &'a [Project<'_>], cwd: &Path) -> Option<&'a P
         .or_else(|| {
             let common = git(cwd)?.common;
             projects.iter().find(|p| p.common.as_ref() == Some(&common))
-        })?;
+        })
+}
+
+fn owner<'a>(env: &Env, projects: &'a [Project<'_>], cwd: &Path) -> Option<&'a Project<'a>> {
+    let project = owning(projects, cwd)?;
     (project.wanted && (!env.client(cwd) || env.client(&project.root))).then_some(project)
 }
 
@@ -609,7 +614,8 @@ fn find_transcript(
     for (folder, account) in accounts {
         let base = home.join(folder).join("projects");
         let direct = base.join(&key).join(&file);
-        if direct.is_file() {
+        // Folder names are lossy, so a non-client path can share a client folder's name.
+        if !blocked.iter().any(|b| key.starts_with(b.as_str())) && direct.is_file() {
             return Some((direct, account));
         }
         if let Ok(dirs) = fs::read_dir(base) {
@@ -713,7 +719,7 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
             let path = canonical(Path::new(&cwd));
             let Some(project) = owner(env, &projects, &path).or_else(|| {
                 // The worktree may be gone; its note still came from this history.
-                (!path.exists()).then_some(fallback).filter(|p| {
+                (!path.exists() && owning(&projects, &path).is_none()).then_some(fallback).filter(|p| {
                     p.wanted && (!env.client(&path) || env.client(&p.root))
                 })
             }) else {
@@ -796,8 +802,12 @@ fn read(
             if let Some(file) = handoff_file(env, &root, &root.join(&path)) {
                 let mut bytes = Vec::new();
                 File::open(file)
-                    .and_then(|f| f.take(64 * 1024).read_to_end(&mut bytes))
+                    .and_then(|f| f.take(64 * 1024 + 1).read_to_end(&mut bytes))
                     .map_err(|e| e.to_string())?;
+                if bytes.len() > 64 * 1024 {
+                    bytes.truncate(64 * 1024);
+                    page.truncated = Some(true);
+                }
                 let mut text = String::from_utf8_lossy(&bytes).into_owned();
                 if bytes.len() == 64 * 1024 && text.ends_with('\u{fffd}') {
                     text.pop();
