@@ -171,7 +171,7 @@ it("puts active phases first and opens upcoming details on demand", () => {
   expect(phases[2].closest("[inert]")).not.toBeNull();
 });
 
-it("puts the dialog header first and uses registered actions ahead of fallbacks", () => {
+it("puts the dialog header first in Ready to start and uses registered actions ahead of fallbacks", () => {
   const fallback = vi.fn();
   act(() =>
     root.render(
@@ -184,7 +184,7 @@ it("puts the dialog header first and uses registered actions ahead of fallbacks"
       />,
     ),
   );
-  expect(container.textContent).toMatch(/^SuggestionReady to start/);
+  expect(container.textContent).toMatch(/^Ready to start 0Suggestion/);
   act(() =>
     container
       .querySelector<HTMLButtonElement>("[data-project-home-ready] button")!

@@ -141,7 +141,8 @@ function HomeColumns({
   };
 
   const dialog = variant === "dialog";
-  const showReady = dialog || readyItems.length > 0;
+  // The header (the dialog's Mono offer) leads the Ready list, as before.
+  const showReady = dialog || readyItems.length > 0 || Boolean(header);
   const readyCount = readyItems.filter((item) => !item.startedAt).length;
   const showLeft =
     header || rows.length > 0 || showReady || handoff.status === "ready";
@@ -153,7 +154,6 @@ function HomeColumns({
     <div className="gap-10 @[640px]:grid @[640px]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] @[640px]:items-start">
       {showLeft ? (
         <div className={`min-w-0 ${scroll}`}>
-          {header ? <div className="mb-8">{header}</div> : null}
           {rows.length > 0 ? (
             <section
               data-home-section="needs"
@@ -190,6 +190,7 @@ function HomeColumns({
             >
               <Heading title="Ready to start" meta={readyCount} />
               <div className="flex flex-col gap-2.5">
+                {header}
                 {dialog && readyCount === 0 ? (
                   <>
                     <p className="leading-relaxed text-content/55">
