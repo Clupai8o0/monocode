@@ -154,7 +154,6 @@ import type {
   HarnessId,
   LinkedWorkItem,
 } from "../../features/sessions/model/session";
-import type { LiveAgent } from "../../features/sessions/model/liveAgents";
 import type { SessionSummary } from "../../features/sessions/data/sessionStore";
 import {
   keybindingShortcutLabel,
@@ -189,7 +188,6 @@ import {
 import { FileTree } from "../../features/files/ui/FileTree";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { SessionCardPreview } from "../../features/sessions/ui/SessionCardPreview";
-import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
 import { ProjectRail } from "./ProjectRail";
 import { useProjectSpaces } from "./ProjectSpaces";
 import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotificationMenu";
@@ -374,8 +372,6 @@ type Props = {
   textHarness?: HarnessId;
   recents?: RecentProject[];
   busyProjectPaths?: Iterable<string>;
-  liveAgents?: LiveAgent[];
-  onSelectAgent?: (sessionId: string) => void;
   onSelectProject?: (path: string) => void;
   onOpenProject?: () => void;
   onRemoveProject?: (path: string, options: { purgeData: boolean }) => void;
@@ -494,8 +490,6 @@ function SidebarComponent({
   textHarness,
   recents = [],
   busyProjectPaths,
-  liveAgents = [],
-  onSelectAgent,
   onSelectProject,
   onOpenProject,
   onRemoveProject,
@@ -3161,12 +3155,6 @@ function SidebarComponent({
         {paneHost ? null : changesPane}
         {showSidebarFooter ? (
           <>
-            <LiveAgentsPreview
-              agents={liveAgents}
-              activeSessionId={activeSessionId}
-              onSelect={onSelectAgent}
-              bottomSpacing={compactRailVisible}
-            />
             <SidebarUpdateFooter
               update={updateNotice}
               onOpenWhatsNew={onOpenWhatsNew}
@@ -3333,9 +3321,6 @@ function SidebarComponent({
           recents={recents}
           inboxUnseen={inboxUnseen}
           busyPaths={busyProjectPaths}
-          liveAgents={liveAgents}
-          activeSessionId={activeSessionId}
-          onSelectAgent={onSelectAgent}
           canGoBack={canGoBack}
           canGoForward={canGoForward}
           onGoBack={onGoBack}

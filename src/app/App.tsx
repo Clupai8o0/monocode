@@ -791,7 +791,6 @@ import {
   TranscriptPool,
   TranscriptPoolOutlet,
 } from "../features/sessions/ui/TranscriptPool";
-import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
 import type { ModelRunOp } from "../features/sessions/model/modelRuns";
 import { hiddenApprovalNotices } from "../features/notifications/model/approvalToast";
 import { useSessionReminders } from "../features/notifications/hooks/useSessionReminders";
@@ -1021,7 +1020,6 @@ import {
   loadProjectRailSort,
   subscribeProjectRailSort,
   loadFileTabMode,
-  loadLiveAgentsEnabled,
   loadNotesEnabled,
   loadMonosEnabled,
   subscribeMonosEnabled,
@@ -1035,7 +1033,6 @@ import {
   matchCustomKeybinding,
   saveSettingsSection,
   saveAutosave,
-  subscribeLiveAgentsEnabled,
   subscribeNotesEnabled,
   type CollapsedProjectRailMode,
   type ProjectRailSort,
@@ -1724,11 +1721,6 @@ function Workspace({
   const gamesFeatureOn = useFeature("games");
   const remindersFeatureOn = useFeature("reminders");
   const notesUiEnabled = notesFeatureOn && notesEnabled;
-  const liveAgentsEnabled = useSyncExternalStore(
-    subscribeLiveAgentsEnabled,
-    loadLiveAgentsEnabled,
-    () => true,
-  );
   const [collapsedProjectRailMode, setCollapsedProjectRailMode] =
     useState<CollapsedProjectRailMode>(loadCollapsedProjectRailMode);
   const [projectRailSort, setProjectRailSort] =
@@ -3000,23 +2992,6 @@ function Workspace({
     activeSessionId,
   );
 
-  const liveAgentRows = useMemo(
-    () =>
-      liveAgentsEnabled
-        ? liveAgentsFromSessions(
-            activitySessions.filter((session) => !session.ephemeral),
-            unseenFinishedIds,
-            new Set(
-              listMonos().flatMap((mono) =>
-                mono.sessionId ? [mono.sessionId] : [],
-              ),
-            ),
-          )
-        : [],
-    [liveAgentsEnabled, activitySessions, unseenFinishedIds, monosSnap],
-  );
-  // Rebuilt for every streamed batch; identity only moves when a row does.
-  const liveAgents = useStableValue(liveAgentRows);
 
   const hiddenApprovalToasts = useMemo(
     () =>
@@ -3424,7 +3399,6 @@ function Workspace({
     tabs,
     tabsRef,
     orchestrationRuns,
-    liveAgentsEnabled,
     unseenFinishedIds,
     openingSessionIds,
     loadedSessionCache,
@@ -15107,19 +15081,6 @@ function Workspace({
     ],
   );
 
-  const onSelectLiveAgent = useCallback(
-    (sessionId: string) => {
-      setSearchViewOpen(false);
-      setInboxViewOpen(false);
-      setNotesViewOpen(false);
-      setAutomationsViewOpen(false);
-      setLearnViewOpen(false);
-      setPlayViewOpen(false);
-      onOpenApprovalSession(sessionId);
-    },
-    [onOpenApprovalSession],
-  );
-
   const orderedTitleTabs: TitleTab[] = orderByIds(
     [
       ...deckProjectTabs.map((tab) =>
@@ -17461,8 +17422,6 @@ function Workspace({
       textHarness={pickTextHarness(active?.harness)}
       recents={recents}
       busyProjectPaths={busyProjectPaths}
-      liveAgents={liveAgents}
-      onSelectAgent={onSelectLiveAgent}
       onSelectProject={onSelectProject}
       onOpenProject={pickProject}
       onRemoveProject={onRemoveProject}

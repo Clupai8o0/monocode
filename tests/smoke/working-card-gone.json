@@ -1,0 +1,29 @@
+{
+  "name": "working-card-gone",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.liveAgentsEnabled": "1",
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 500 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:long secs=20]] chat-1" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "press", "key": "Meta+t" },
+    { "do": "wait", "ms": 400 },
+    { "do": "type", "selector": "textarea[placeholder^=\"Ask, build\"]", "text": "[[fake:long secs=20]] chat-2" },
+    { "do": "press", "selector": "textarea[placeholder^=\"Ask, build\"]", "key": "Enter" },
+    { "do": "waitFor", "selector": "button[aria-label=\"Stop\"]", "timeout": 10000 },
+    { "do": "wait", "ms": 1500 },
+    { "do": "expectNot", "selector": "[data-live-agents-preview]", "timeout": 2000 },
+    { "do": "expectNot", "selector": "[aria-label=\"Working agents\"]", "timeout": 1000 },
+    { "do": "snapshot", "name": "01-two-chats-running-no-card" }
+  ]
+}

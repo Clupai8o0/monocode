@@ -60,13 +60,6 @@ describe.each([
     "monocode:notes-enabled-change",
   ],
   [
-    "monocode.liveAgentsEnabled",
-    settings.loadLiveAgentsEnabled,
-    settings.saveLiveAgentsEnabled,
-    true,
-    "monocode:live-agents-enabled-change",
-  ],
-  [
     "monocode.monosEnabled",
     settings.loadMonosEnabled,
     settings.saveMonosEnabled,

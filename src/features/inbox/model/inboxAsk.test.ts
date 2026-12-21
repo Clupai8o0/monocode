@@ -12,7 +12,6 @@ import { newTab } from "../../workspace/model/layout";
 import { inFlightRefs, workspaceFromResumed } from "../../sessions/model/inFlight";
 
 import { historyWithLiveSessions, summaryFromSession } from "../../sessions/data/sessionHistory";
-import { liveAgentsFromSessions } from "../../sessions/model/liveAgents";
 import { hiddenApprovalNotices } from "../../notifications/model/approvalToast";
 
 const context = {
@@ -86,7 +85,7 @@ describe("inbox sessions", () => {
     expect(workspaceFromResumed([session])).toBeNull();
   });
 
-  it("keeps temporary conversations out of history and live-agent lists even when awaiting approval", () => {
+  it("keeps temporary conversations out of history and approval notices even when awaiting approval", () => {
     const session = {
       ...newSession("codex", "/project"),
       inboxAsk: context,
@@ -105,9 +104,6 @@ describe("inbox sessions", () => {
     expect(
       historyWithLiveSessions(staleHistory, [session], session.cwd),
     ).toEqual([]);
-    expect(liveAgentsFromSessions([session], new Set([session.id]))).toEqual(
-      [],
-    );
     expect(hiddenApprovalNotices([session], "", [], true)).toEqual([]);
   });
 
