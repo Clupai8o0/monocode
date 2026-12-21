@@ -2,16 +2,16 @@ import { useRef, useState, type JSX, type KeyboardEvent } from "react";
 import { ColorPickerPopover } from "../../../shared/ui/ColorPickerPopover";
 import { Popover } from "../../../shared/ui/Popover";
 import {
-  CRAYON_AREAS,
-  CRAYON_AREA_LABELS,
-  CRAYON_PRESETS,
-  matchingCrayonPreset,
-  shuffleCrayonPalette,
-  type CrayonArea,
-  type CrayonPalette,
-} from "../model/crayonTheme";
+  SOLID_AREAS,
+  SOLID_AREA_LABELS,
+  SOLID_PRESETS,
+  matchingSolidPreset,
+  shuffleSolidPalette,
+  type SolidArea,
+  type SolidPalette,
+} from "../model/solidTheme";
 
-const FILLS = CRAYON_AREAS.filter((area) => area !== "accent");
+const FILLS = SOLID_AREAS.filter((area) => area !== "accent");
 
 // The shared picker accepts only complete hex values. Select the next digit
 // before typing so each keystroke leaves a valid colour for the live preview.
@@ -35,25 +35,25 @@ function prepareHexDigit(event: KeyboardEvent<HTMLDivElement>) {
   input.setSelectionRange(start, start + 1);
 }
 
-export function CrayonPaletteEditor({
+export function SolidPaletteEditor({
   palette,
   onChange,
 }: {
-  palette: CrayonPalette;
-  onChange: (next: CrayonPalette) => void;
+  palette: SolidPalette;
+  onChange: (next: SolidPalette) => void;
 }): JSX.Element {
-  const [open, setOpen] = useState<CrayonArea | null>(null);
+  const [open, setOpen] = useState<SolidArea | null>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLDivElement>(null);
   const radios = useRef<(HTMLButtonElement | null)[]>([]);
-  const selected = matchingCrayonPreset(palette);
+  const selected = matchingSolidPreset(palette);
 
   function movePreset(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const { key } = event;
     const previous = key === "ArrowLeft" || key === "ArrowUp";
     if (!previous && key !== "ArrowRight" && key !== "ArrowDown") return;
     event.preventDefault();
-    const count = CRAYON_PRESETS.length;
+    const count = SOLID_PRESETS.length;
     const next = radios.current[(index + (previous ? -1 : 1) + count) % count];
     next?.focus();
     next?.click();
@@ -64,10 +64,10 @@ export function CrayonPaletteEditor({
       <div className="flex flex-wrap items-center gap-2">
         <div
           role="radiogroup"
-          aria-label="Crayon palette"
+          aria-label="Solid palette"
           className="flex flex-1 flex-wrap gap-1.5"
         >
-          {CRAYON_PRESETS.map((preset, index) => (
+          {SOLID_PRESETS.map((preset, index) => (
             <button
               key={preset.id}
               ref={(button) => {
@@ -79,7 +79,7 @@ export function CrayonPaletteEditor({
               title={preset.label}
               aria-checked={selected === preset.id}
               tabIndex={
-                preset.id === (selected ?? CRAYON_PRESETS[0].id) ? 0 : -1
+                preset.id === (selected ?? SOLID_PRESETS[0].id) ? 0 : -1
               }
               className="relative flex h-5 max-w-11 min-w-8 flex-1 overflow-hidden rounded-md hover:ring-1 hover:ring-content/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-content aria-checked:ring-2 aria-checked:ring-content"
               onKeyDown={(event) => movePreset(event, index)}
@@ -108,18 +108,18 @@ export function CrayonPaletteEditor({
           className="rounded-md border border-content/10 px-2 py-1 text-[12px] text-content/70 hover:bg-content/10 hover:text-content"
           onClick={() => {
             setOpen(null);
-            onChange(shuffleCrayonPalette());
+            onChange(shuffleSolidPalette());
           }}
         >
           Shuffle
         </button>
       </div>
       <div className="flex flex-wrap justify-between gap-x-1 gap-y-2">
-        {CRAYON_AREAS.map((area) => (
+        {SOLID_AREAS.map((area) => (
           <button
             key={area}
             type="button"
-            aria-label={`${CRAYON_AREA_LABELS[area]} color, ${palette[area]}`}
+            aria-label={`${SOLID_AREA_LABELS[area]} color, ${palette[area]}`}
             aria-haspopup="dialog"
             aria-expanded={open === area}
             className="group flex flex-col items-center gap-1 rounded-md text-[10px] text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-content"
@@ -140,7 +140,7 @@ export function CrayonPaletteEditor({
               className="size-7 rounded-md border border-content/20 group-hover:border-content/50 group-aria-expanded:ring-2 group-aria-expanded:ring-content"
               style={{ backgroundColor: palette[area] }}
             />
-            {CRAYON_AREA_LABELS[area]}
+            {SOLID_AREA_LABELS[area]}
           </button>
         ))}
       </div>
@@ -153,7 +153,7 @@ export function CrayonPaletteEditor({
           align="end"
           width={248}
           role="dialog"
-          aria-label={`${CRAYON_AREA_LABELS[open]} color`}
+          aria-label={`${SOLID_AREA_LABELS[open]} color`}
           onDismiss={(reason) => {
             setOpen(null);
             if (reason === "escape") anchor.current?.focus();

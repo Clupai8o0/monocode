@@ -8,7 +8,7 @@ import { readFlag } from "../../settings/model/storageFlags";
 import { initSounds, loadSoundsEnabled, saveSoundsEnabled } from "../../settings/model/sounds";
 import { applyUiScale, loadUiScale, saveUiScale } from "../../settings/model/uiScale";
 import { isWorkspaceThemeId, WORKSPACE_THEME_DEFAULT } from "../../settings/model/workspaceThemes";
-import { parseCrayonPalette, serializeCrayonPalette } from "../../settings/model/crayonTheme";
+import { parseSolidPalette, serializeSolidPalette } from "../../settings/model/solidTheme";
 import {
   FEATURES, readStoredOverrides, refreshFeatureOverrides, replaceFeatureOverrides,
 } from "../../switches/model/featureSwitches";
@@ -66,12 +66,12 @@ const stores: Record<string, Store> = {
   }),
   "monocode.colorScheme": store(a.loadThemePreference, a.saveThemePreference, oneOf("light", "dark", "system")),
   "monocode.workspaceTheme": store(a.loadWorkspaceTheme, a.saveWorkspaceTheme, isWorkspaceThemeId),
-  "monocode.crayonTheme": flag(a.loadCrayonTheme, a.saveCrayonTheme),
+  "monocode.solidTheme": flag(a.loadSolidTheme, a.saveSolidTheme),
   // Travels as the stored JSON, so only the form this app writes is accepted.
-  "monocode.crayonPalette": store(
-    () => serializeCrayonPalette(a.loadCrayonPalette()),
-    value => a.saveCrayonPalette(parseCrayonPalette(value)),
-    v => v === null || (typeof v === "string" && v === serializeCrayonPalette(parseCrayonPalette(v)))),
+  "monocode.solidPalette": store(
+    () => serializeSolidPalette(a.loadSolidPalette()),
+    value => a.saveSolidPalette(parseSolidPalette(value)),
+    v => v === null || (typeof v === "string" && v === serializeSolidPalette(parseSolidPalette(v)))),
   "monocode.accentColor": store(a.loadAccentColor, a.saveAccentColor,
     v => v === null || (typeof v === "string" && /^#[a-f0-9]{6}$/i.test(v))),
   "monocode.themeHue": number(a.loadThemeHue, a.saveThemeHue),
@@ -128,7 +128,7 @@ export function changedSettings(current: Preferences, next: Preferences) {
 
 function applyStoredSettings(changed: string[]) {
   for (const key of changed) stores[key].apply();
-  if (changed.some(key => /^monocode\.(colorScheme|accentColor|theme|workspaceTheme|crayon|insetGlass)/.test(key))) {
+  if (changed.some(key => /^monocode\.(colorScheme|accentColor|theme|workspaceTheme|solid|insetGlass)/.test(key))) {
     a.applyStoredTheme();
   }
 }

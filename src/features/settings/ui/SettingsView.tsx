@@ -68,10 +68,10 @@ import {
   type WorkspaceThemeId,
 } from "../model/workspaceThemes";
 import {
-  CRAYON_DEFAULT_PALETTE,
-  type CrayonPalette,
-} from "../model/crayonTheme";
-import { CrayonPaletteEditor } from "./CrayonPaletteEditor";
+  SOLID_DEFAULT_PALETTE,
+  type SolidPalette,
+} from "../model/solidTheme";
+import { SolidPaletteEditor } from "./SolidPaletteEditor";
 import {
   applyChatBackground,
   applyChatBackgroundEmptyOpacity,
@@ -86,12 +86,12 @@ import {
   applyThemePreference,
   applyThemeTint,
   applyWorkspaceTheme,
-  applyCrayonTheme,
-  CRAYON_THEME_DEFAULT,
-  loadCrayonPalette,
-  loadCrayonTheme,
-  saveCrayonPalette,
-  saveCrayonTheme,
+  applySolidTheme,
+  SOLID_THEME_DEFAULT,
+  loadSolidPalette,
+  loadSolidTheme,
+  saveSolidPalette,
+  saveSolidTheme,
   BODY_GLASS_DEFAULT,
   INSET_LAYOUT_DEFAULT,
   INSET_GLASS_DEFAULT,
@@ -2079,8 +2079,8 @@ function useAppearanceSettings(
   );
   const [bodyGlass, setBodyGlass] = useState(loadBodyGlass);
   const [insetGlass, setInsetGlass] = useState(loadInsetGlass);
-  const [crayonTheme, setCrayonTheme] = useState(loadCrayonTheme);
-  const [crayonPalette, setCrayonPalette] = useState(loadCrayonPalette);
+  const [solidTheme, setSolidTheme] = useState(loadSolidTheme);
+  const [solidPalette, setSolidPalette] = useState(loadSolidPalette);
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,
@@ -2124,8 +2124,8 @@ function useAppearanceSettings(
     setThemeDarkLightness(loadThemeDarkLightness());
     setBodyGlass(loadBodyGlass());
     setInsetGlass(loadInsetGlass());
-    setCrayonTheme(loadCrayonTheme());
-    setCrayonPalette(loadCrayonPalette());
+    setSolidTheme(loadSolidTheme());
+    setSolidPalette(loadSolidPalette());
     setShowExcludedFiles(loadShowExcludedFiles());
     setChatBackgroundEmptyOpacity(loadChatBackgroundEmptyOpacity());
     setChatBackgroundSessionOpacity(loadChatBackgroundSessionOpacity());
@@ -2197,18 +2197,18 @@ function useAppearanceSettings(
     syncNativeGlass(isLightScheme() ? "light" : "dark");
   }, []);
 
-  const onCrayonTheme = useCallback((next: boolean) => {
-    applyCrayonTheme(next, loadCrayonPalette());
-    saveCrayonTheme(next);
-    setCrayonTheme(next);
+  const onSolidTheme = useCallback((next: boolean) => {
+    applySolidTheme(next, loadSolidPalette());
+    saveSolidTheme(next);
+    setSolidTheme(next);
   }, []);
 
   // The colours are kept while the theme is off, so turning it back on
   // brings the same palette.
-  const onCrayonPalette = useCallback((value: CrayonPalette) => {
-    const next = applyCrayonTheme(true, value) ?? value;
-    saveCrayonPalette(next);
-    setCrayonPalette(next);
+  const onSolidPalette = useCallback((value: SolidPalette) => {
+    const next = applySolidTheme(true, value) ?? value;
+    saveSolidPalette(next);
+    setSolidPalette(next);
   }, []);
 
   const onShowExcludedFiles = useCallback((next: boolean) => {
@@ -2310,11 +2310,11 @@ function useAppearanceSettings(
     onInsetLayout(INSET_LAYOUT_DEFAULT);
     saveSidebarDensity(SIDEBAR_DENSITY_DEFAULT);
     onInsetGlass(INSET_GLASS_DEFAULT);
-    // After the accent: turning Crayon off repaints the saved one. Its
+    // After the accent: turning Solid off repaints the saved one. Its
     // colours go back to the first palette too.
-    saveCrayonPalette(CRAYON_DEFAULT_PALETTE);
-    setCrayonPalette(loadCrayonPalette());
-    onCrayonTheme(CRAYON_THEME_DEFAULT);
+    saveSolidPalette(SOLID_DEFAULT_PALETTE);
+    setSolidPalette(loadSolidPalette());
+    onSolidTheme(SOLID_THEME_DEFAULT);
     onShowExcludedFiles(SHOW_EXCLUDED_FILES_DEFAULT);
     onChatBackgroundEmptyOpacity(
       Math.round(CHAT_BACKGROUND_EMPTY_OPACITY_DEFAULT * 100),
@@ -2334,7 +2334,7 @@ function useAppearanceSettings(
     onBodyGlass,
     onInsetLayout,
     onInsetGlass,
-    onCrayonTheme,
+    onSolidTheme,
     onChatBackgroundEmptyOpacity,
     onChatBackgroundSessionOpacity,
     onChatBackgroundScope,
@@ -2363,8 +2363,8 @@ function useAppearanceSettings(
     themeDarkLightness,
     bodyGlass,
     insetGlass,
-    crayonTheme,
-    crayonPalette,
+    solidTheme,
+    solidPalette,
     insetLayout,
     showExcludedFiles,
     chatBackgroundPath,
@@ -2387,8 +2387,8 @@ function useAppearanceSettings(
     onBodyGlass,
     onInsetLayout,
     onInsetGlass,
-    onCrayonTheme,
-    onCrayonPalette,
+    onSolidTheme,
+    onSolidPalette,
     onShowExcludedFiles,
     onChooseChatBackground,
     onClearChatBackground,
@@ -2411,17 +2411,17 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
   // fixed tint and blur, so the tint and translucency groups only belong to
   // the classic layout. Its one glass switch lives with the theme instead.
   const inset = appearance.insetLayout;
-  // Crayon paints every area itself, so the tint, glass, workspace theme and
+  // Solid paints every area itself, so the tint, glass, workspace theme and
   // accent controls have nothing left to change while it is on.
-  const crayon = appearance.crayonTheme;
+  const solid = appearance.solidTheme;
 
   return (
     <>
       <Group
         title="Theme"
         description={
-          crayon
-            ? "Crayon fills each area with its own solid color."
+          solid
+            ? "Solid fills each area with its own color."
             : inset
               ? "Each workspace theme has its own dark and light palette."
               : "Dark and light share the same tint, so the color settings below apply to both."
@@ -2431,8 +2431,8 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
           id="theme"
           label="Theme"
           description={
-            crayon
-              ? "Crayon picks dark or light from its chat color. Your choice returns when Crayon is off."
+            solid
+              ? "Solid picks dark or light from its chat color. Your choice returns when Solid is off."
               : "System follows the OS appearance."
           }
         >
@@ -2448,29 +2448,29 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
           />
         </Row>
         <Row
-          id="crayon-theme"
-          label="Crayon"
-          description="Fill every area with a solid, loud color of its own. The window stops being see-through."
+          id="solid-theme"
+          label="Solid"
+          description="Solid dark panels with soft corners. No glass, no hairlines."
         >
           <Toggle
-            label="Crayon"
-            on={crayon}
-            onChange={appearance.onCrayonTheme}
+            label="Solid"
+            on={solid}
+            onChange={appearance.onSolidTheme}
           />
         </Row>
-        {crayon ? (
+        {solid ? (
           <Row
-            id="crayon-colors"
-            label="Crayon colors"
+            id="solid-colors"
+            label="Solid colors"
             description="Pick a palette, shuffle a new one, or change any area. Text switches between dark and light to stay readable."
           >
-            <CrayonPaletteEditor
-              palette={appearance.crayonPalette}
-              onChange={appearance.onCrayonPalette}
+            <SolidPaletteEditor
+              palette={appearance.solidPalette}
+              onChange={appearance.onSolidPalette}
             />
           </Row>
         ) : null}
-        {inset && !crayon ? (
+        {inset && !solid ? (
           <Row
             id="workspace-theme"
             label="Workspace theme"
@@ -2497,7 +2497,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             </div>
           </Row>
         ) : null}
-        {inset && !crayon ? (
+        {inset && !solid ? (
           <Row
             id="inset-glass"
             label="Transparent window"
@@ -2517,7 +2517,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             />
           </Row>
         ) : null}
-        {crayon ? null : (
+        {solid ? null : (
           <Row
             id="accent-color"
             label="Accent color"
@@ -2547,7 +2547,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
         </Row>
       </Group>
 
-      {inset || crayon ? null : (
+      {inset || solid ? null : (
         <>
           <Group
             title="Color"

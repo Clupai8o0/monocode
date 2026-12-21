@@ -4419,71 +4419,77 @@ html[data-power="saving"] *::after {
 }
 
 /*
- * Crayon (`html.theme-crayon`, crayonTheme.ts): every area is one solid colour
- * the user picked, in both layouts. Nothing here is see-through, so the glass
- * fills, washes and blurs above are all replaced. Each area carries its own
- * text colour (`--crayon-*-ink`, chosen for contrast), and the tokens that mix
- * from the text colour are declared again per area: a custom property computes
- * where it is declared, so the page-wide ones would keep the chat's ink.
+ * Solid (`html.theme-solid`, solidTheme.ts): the dark look rebuilt from flat
+ * fills, in both layouts. Nothing is see-through and nothing is outlined:
+ * areas are told apart by shade, the chat is a sheet with soft corners set
+ * into the darker chrome, and outlined controls become solid chips. Each area
+ * carries its own text colour (`--solid-*-ink`, chosen for contrast), and the
+ * tokens that mix from the text colour are declared again per area: a custom
+ * property computes where it is declared, so the page-wide ones would keep the
+ * chat's ink.
  */
-html.theme-crayon {
-  --selection-subtle-strength: 11%;
-  --selection-strength: 14%;
-  --selection-strong-strength: 17%;
-  --selection-hover-strength: 20%;
-  --selection-emphasis-strength: 26%;
+html.theme-solid {
+  --solid-corner: 12px;
   --inset-wash: transparent;
+  --color-stroke: transparent;
+  --inset-stroke: transparent;
+  --color-border: transparent;
+  /* Softer corners on every control. */
+  --radius-sm: 0.3125rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
 }
 
-html.theme-crayon .workspace-background {
-  background: var(--crayon-bar);
+html.theme-solid .workspace-background {
+  background: var(--solid-bar);
 }
 
 /* The focused layout has no rail: its project strip takes the rail's colour. */
-html.theme-crayon .sidebar-glass,
-html.theme-crayon [data-project-strip],
-html.theme-crayon.layout-inset .inset-shell .inset-rail-host .sidebar-glass {
-  --crayon-fill: var(--crayon-rail);
-  --crayon-ink: var(--crayon-rail-ink);
+html.theme-solid .sidebar-glass,
+html.theme-solid [data-project-strip],
+html.theme-solid.layout-inset .inset-shell .inset-rail-host .sidebar-glass {
+  --solid-fill: var(--solid-rail);
+  --solid-ink: var(--solid-rail-ink);
 }
 
-html.theme-crayon aside.body-glass,
-html.theme-crayon .inset-rail-host,
-html.theme-crayon .sidebar-peek {
-  --crayon-fill: var(--crayon-sidebar);
-  --crayon-ink: var(--crayon-sidebar-ink);
+html.theme-solid aside.body-glass,
+html.theme-solid .inset-rail-host,
+html.theme-solid .sidebar-peek {
+  --solid-fill: var(--solid-sidebar);
+  --solid-ink: var(--solid-sidebar-ink);
 }
 
-html.theme-crayon [data-title-bar] {
-  --crayon-fill: var(--crayon-bar);
-  --crayon-ink: var(--crayon-bar-ink);
+html.theme-solid [data-title-bar] {
+  --solid-fill: var(--solid-bar);
+  --solid-ink: var(--solid-bar-ink);
 }
 
-html.theme-crayon .body-glass:not(aside, [data-title-bar]),
-html.theme-crayon .inset-card {
-  --crayon-fill: var(--crayon-pane);
-  --crayon-ink: var(--crayon-pane-ink);
+html.theme-solid .body-glass:not(aside, [data-title-bar]),
+html.theme-solid .inset-card {
+  --solid-fill: var(--solid-pane);
+  --solid-ink: var(--solid-pane-ink);
 }
 
-html.theme-crayon [data-composer-box],
-html.theme-crayon .agent-chat-composer,
-html.theme-crayon [data-message-queue-card] {
-  --crayon-fill: var(--crayon-composer);
-  --crayon-ink: var(--crayon-composer-ink);
+html.theme-solid [data-composer-box],
+html.theme-solid .agent-chat-composer,
+html.theme-solid [data-message-queue-card] {
+  --solid-fill: var(--solid-composer);
+  --solid-ink: var(--solid-composer-ink);
 }
 
-html.theme-crayon [data-usage-footer] {
-  --crayon-fill: var(--crayon-footer);
-  --crayon-ink: var(--crayon-footer-ink);
+html.theme-solid [data-usage-footer] {
+  --solid-fill: var(--solid-footer);
+  --solid-ink: var(--solid-footer-ink);
 }
 
-html.theme-crayon .popover-backdrop,
-html.theme-crayon .modal-surface {
-  --crayon-fill: var(--crayon-menu);
-  --crayon-ink: var(--crayon-menu-ink);
+html.theme-solid .popover-backdrop,
+html.theme-solid .modal-surface {
+  --solid-fill: var(--solid-menu);
+  --solid-ink: var(--solid-menu-ink);
 }
 
-html.theme-crayon
+html.theme-solid
   :is(
     .sidebar-glass,
     aside.body-glass,
@@ -4500,76 +4506,256 @@ html.theme-crayon
     [data-message-queue-card],
     [data-usage-footer]
   ) {
-  --color-background-base: var(--crayon-fill);
-  --color-content: var(--crayon-ink);
-  --color-stroke: color-mix(in srgb, var(--crayon-ink) 14%, transparent);
-  --inset-stroke: var(--color-stroke);
+  --color-background-base: var(--solid-fill);
+  --color-content: var(--solid-ink);
+  /* Three steps up from the area, for chips, boxes inside them, and so on. */
+  --solid-raise-1: color-mix(in srgb, var(--solid-ink) 6%, var(--solid-fill));
+  --solid-raise-2: color-mix(in srgb, var(--solid-ink) 11%, var(--solid-fill));
+  --solid-raise-3: color-mix(in srgb, var(--solid-ink) 16%, var(--solid-fill));
+  --solid-float: color-mix(in srgb, var(--solid-ink) 8%, var(--solid-fill));
+  /* Selection fills mix into the area instead of letting it show through. */
   --color-selection-subtle: color-mix(
     in srgb,
-    var(--crayon-ink) var(--selection-subtle-strength),
-    transparent
+    var(--solid-ink) var(--selection-subtle-strength),
+    var(--solid-fill)
   );
   --color-selection: color-mix(
     in srgb,
-    var(--crayon-ink) var(--selection-strength),
-    transparent
+    var(--solid-ink) var(--selection-strength),
+    var(--solid-fill)
   );
   --color-selection-strong: color-mix(
     in srgb,
-    var(--crayon-ink) var(--selection-strong-strength),
-    transparent
+    var(--solid-ink) var(--selection-strong-strength),
+    var(--solid-fill)
   );
   --color-selection-hover: color-mix(
     in srgb,
-    var(--crayon-ink) var(--selection-hover-strength),
-    transparent
+    var(--solid-ink) var(--selection-hover-strength),
+    var(--solid-fill)
   );
   --color-selection-emphasis: color-mix(
     in srgb,
-    var(--crayon-ink) var(--selection-emphasis-strength),
-    transparent
+    var(--solid-ink) var(--selection-emphasis-strength),
+    var(--solid-fill)
   );
-  border-color: var(--color-stroke);
-  background: var(--crayon-fill);
-  color: var(--crayon-ink);
+  border-color: transparent;
+  background: var(--solid-fill);
+  color: var(--solid-ink);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
 
+/*
+ * Hairlines go. The stroke tokens are cleared above; these clear the lines
+ * utilities mix from the text colour. Both sit in Tailwind's own layers with
+ * no weight of their own, so a state (`hover:border-…`, `focus:border-…`), a
+ * coloured border and any fill a component sets still win.
+ */
+@layer utilities {
+  :where(html.theme-solid) [class^="border-content/"],
+  :where(html.theme-solid) [class*=" border-content/"],
+  :where(html.theme-solid) [class*=" divide-content/"] > *,
+  :where(html.theme-solid) [class^="divide-content/"] > * {
+    border-color: transparent;
+  }
+
+  :where(html.theme-solid) [class^="ring-content/"],
+  :where(html.theme-solid) [class*=" ring-content/"] {
+    --tw-ring-color: transparent;
+  }
+}
+
+/* A box that was only an outline gets a fill a step above what it sits on. */
+@layer components {
+  html.theme-solid [class~="border"]:not([class*="border-transparent"]) {
+    background-color: var(--solid-raise-1);
+  }
+
+  html.theme-solid
+    [class~="border"]:not(.inset-card, .popover-backdrop, .modal-surface)
+    [class~="border"]:not([class*="border-transparent"]) {
+    background-color: var(--solid-raise-2);
+  }
+
+  html.theme-solid
+    [class~="border"]:not(.inset-card, .popover-backdrop, .modal-surface)
+    [class~="border"]
+    [class~="border"]:not([class*="border-transparent"]) {
+    background-color: var(--solid-raise-3);
+  }
+}
+
+/* An outlined control that only tinted on hover steps up instead. */
+html.theme-solid
+  [class~="border"]:is(button, a, [role="button"]):is(
+    [class*="hover:bg-content/"],
+    [class*="hover:bg-selection"]
+  ):not(:disabled, [class*=" bg-"], [class^="bg-"]):hover {
+  background-color: var(--solid-raise-3);
+}
+
+/* Floating pickers and toasts were frosted glass. With nothing to blur they
+   take a flat fill a step above the area, so what is under them stays hidden. */
+html.theme-solid [class*="backdrop-blur"] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html.theme-solid
+  [class*="backdrop-blur"]:is(
+    [class*="bg-content/"],
+    [class*="bg-background-base"]
+  ):not(.agent-chat-composer, .modal-surface, .popover-backdrop) {
+  background-color: var(--solid-float);
+}
+
+html.theme-solid
+  button[class*="backdrop-blur"][class*="hover:bg-content/"]:hover {
+  background-color: var(--solid-raise-3);
+}
+
+/* Lines drawn by hand elsewhere in this file. */
+html.theme-solid
+  :is(
+    .sidebar-peek,
+    .explorer-file-drag-preview,
+    .mono-pill,
+    .btw-morph-frame,
+    .btw-sheet-glass,
+    [data-message-queue-card],
+    .agent-markdown [data-streamdown="code-block"],
+    .agent-markdown [data-streamdown="code-block-body"],
+    .agent-markdown [data-streamdown="table-wrapper"]
+  ) {
+  border-color: transparent;
+}
+
+/* A table keeps its row lines, as a flat shade: rows need telling apart. */
+html.theme-solid .agent-markdown [data-streamdown="table-wrapper"] {
+  background-color: var(--solid-raise-1);
+}
+
+html.theme-solid
+  .agent-markdown
+  [data-streamdown="table-body"]
+  > :not(:last-child) {
+  border-color: var(--solid-raise-3);
+}
+
 /* The composer's frost layer has nothing left to blur. */
-html.theme-crayon [data-composer-box]::before {
+html.theme-solid [data-composer-box]::before {
   display: none;
 }
 
-html.theme-crayon [data-composer-box],
-html.theme-crayon .agent-chat-composer {
+html.theme-solid [data-composer-box],
+html.theme-solid .agent-chat-composer,
+html.theme-solid .inset-card {
   box-shadow: none;
+}
+
+/*
+ * Classic layout: the rail, the sidebar and the title bar each end in a soft
+ * inside corner where the next area begins, drawn as a fillet in their own
+ * colour over the neighbour's corner. No line is needed between them.
+ */
+html.theme-solid:not(.layout-inset)
+  .workspace-background
+  :is(.sidebar-glass, aside.body-glass)::after {
+  content: "";
+  position: absolute;
+  z-index: 30;
+  top: 0;
+  bottom: 0;
+  left: 100%;
+  width: var(--solid-corner);
+  pointer-events: none;
+  background:
+    radial-gradient(
+        circle at 100% 100%,
+        transparent calc(var(--solid-corner) - 0.5px),
+        var(--solid-fill) var(--solid-corner)
+      )
+      top left / var(--solid-corner) var(--solid-corner) no-repeat,
+    radial-gradient(
+        circle at 100% 0,
+        transparent calc(var(--solid-corner) - 0.5px),
+        var(--solid-fill) var(--solid-corner)
+      )
+      bottom left / var(--solid-corner) var(--solid-corner) no-repeat;
+}
+
+/* The chat's top corner, under the title bar. */
+html.theme-solid:not(.layout-inset) .body-glass [data-title-bar] {
+  position: relative;
+}
+
+html.theme-solid:not(.layout-inset) .body-glass [data-title-bar]::after {
+  content: "";
+  position: absolute;
+  z-index: 30;
+  top: 100%;
+  left: 0;
+  width: var(--solid-corner);
+  height: var(--solid-corner);
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 100% 100%,
+    transparent calc(var(--solid-corner) - 0.5px),
+    var(--solid-fill) var(--solid-corner)
+  );
+}
+
+/* Its bottom corner, over the footer: a fillet laid just above the footer,
+   which the column's own pseudo-element can reach without being clipped. */
+html.theme-solid:not(.layout-inset)
+  .body-glass:has(> [data-usage-footer])
+  > [data-usage-footer] {
+  order: 1;
+}
+
+html.theme-solid:not(.layout-inset)
+  .body-glass:has(> [data-usage-footer])::after {
+  content: "";
+  position: relative;
+  z-index: 30;
+  flex: none;
+  width: var(--solid-corner);
+  height: var(--solid-corner);
+  margin-top: calc(-1 * var(--solid-corner));
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent calc(var(--solid-corner) - 0.5px),
+    var(--solid-footer) var(--solid-corner)
+  );
+}
+
+/* Focused layout: the card keeps its shape, without the outline. */
+html.theme-solid .inset-card {
+  border-radius: var(--solid-corner);
 }
 
 /* The focused layout's footer is a strip on the shell: give it the card's
    corners so its colour reads as a block of its own. */
-html.theme-crayon .inset-footer {
+html.theme-solid .inset-footer {
   margin-top: 0.25rem;
   margin-bottom: 0.25rem;
   border-radius: 8px;
   padding-inline: 0.5rem;
 }
 
-html.theme-crayon .inset-card {
-  box-shadow: none;
-}
-
 /* The focused layout clears its rail's fill with a longer selector. */
-html.theme-crayon.layout-inset .inset-shell .inset-rail-host .sidebar-glass {
-  background: var(--crayon-fill);
+html.theme-solid.layout-inset .inset-shell .inset-rail-host .sidebar-glass {
+  background: var(--solid-fill);
 }
 
-html.theme-crayon [data-project-strip] {
+html.theme-solid [data-project-strip] {
   margin: 0 0.5rem 0.25rem;
   border-radius: 8px;
   padding-bottom: 0;
 }
 
-html.theme-crayon .sidebar-peek {
-  background: var(--crayon-fill);
+html.theme-solid .sidebar-peek {
+  background: var(--solid-fill);
 }
