@@ -17496,11 +17496,16 @@ function Workspace({
           submitSessionRef.current(id, text, [], { appRequestId: requestId }),
         async (target, from) => {
           const origin = from ?? projectCwdRef.current;
+          const walled = "Another project's walls keep it out";
           const access = await loadProjectAccess(target.cwd, origin, target.worktreeCwd);
-          // A client chat (by project or checkout) only hears from its own project.
-          return access.denial || (access.client && target.cwd !== origin)
-            ? "Another project's walls keep it out"
-            : undefined;
+          if (access.denial) {
+            return walled;
+          }
+          // A client chat (by project or checkout) only hears from that same client project.
+          if (access.client && (target.cwd !== origin || !origin || !(await loadProjectAccess(origin)).client)) {
+            return walled;
+          }
+          return undefined;
         },
       ),
     [],
