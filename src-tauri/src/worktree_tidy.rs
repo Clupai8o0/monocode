@@ -281,7 +281,17 @@ fn check_private_git_state(dir: &Path, worktree: Option<&Path>) -> Result<(), St
 }
 
 fn check_head_reflog(path: &Path, branch: &str) -> Result<(), String> {
-    let mut revisions = git_listing(path, &["log", "-g", "--format=%H", "HEAD", "--"])?;
+    let mut revisions = git_listing(
+        path,
+        &[
+            "log",
+            "-g",
+            "--no-show-signature",
+            "--format=%H",
+            "HEAD",
+            "--",
+        ],
+    )?;
     if revisions.is_empty() {
         return Ok(());
     }
@@ -290,7 +300,14 @@ fn check_head_reflog(path: &Path, branch: &str) -> Result<(), String> {
     let branch_ref = format!("refs/heads/{branch}");
     revisions.extend(git_listing(
         path,
-        &["log", "-g", "--format=^%H", &branch_ref, "--"],
+        &[
+            "log",
+            "-g",
+            "--no-show-signature",
+            "--format=^%H",
+            &branch_ref,
+            "--",
+        ],
     )?);
     let mut child = git_command(
         path,
