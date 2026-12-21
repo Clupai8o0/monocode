@@ -78,7 +78,7 @@ export function signInState(login: HealthLogin, now: number): "in" | "out" | "un
 
 export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[] {
   const issues: HealthIssue[] = [];
-  const sameLogin = new Map<string, { accountId: string; label: string }[]>();
+  const sameLogin = new Map<string, { harness: HarnessId; accountId: string; label: string }[]>();
   const providers = { type: "settings", section: "providers" } as const;
   for (const login of inputs.logins) {
     const { harness, accountId, label, endsAt } = login;
@@ -107,17 +107,20 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
     const email = login.email?.trim().toLowerCase();
     if (state !== "in" || !email) continue;
     const group = sameLogin.get(`${harness}:${email}`) ?? [];
-    group.push({ accountId, label });
+    group.push({ harness, accountId, label });
     sameLogin.set(`${harness}:${email}`, group);
-    if (group.length === 2) {
-      issues.push({
-        // Named by the two accounts, so the email itself is in no id.
-        id: `setup:duplicate:${harness}:${group[0].accountId}+${group[1].accountId}`,
-        harness, severity: 1, kind: "setup", fix: providers,
-        title: `${names[harness]} accounts ${group[0].label} and ${group[1].label} are the same login`,
-        detail: "Sign one of them in with a different login, or remove it.",
-      });
-    }
+  }
+  for (const group of sameLogin.values()) {
+    if (group.length < 2) continue;
+    // Named by the two accounts, so the email itself is in no id. Sorted, so the id (and with it a mute)
+    // stays the same when the accounts are put in another order.
+    const [a, b] = [...group].sort((x, y) => (x.accountId < y.accountId ? -1 : 1));
+    issues.push({
+      id: `setup:duplicate:${a.harness}:${a.accountId}+${b.accountId}`,
+      harness: a.harness, severity: 1, kind: "setup", fix: providers,
+      title: `${names[a.harness]} accounts ${a.label} and ${b.label} are the same login`,
+      detail: "Sign one of them in with a different login, or remove it.",
+    });
   }
   for (const { provider, id, state, label, path } of inputs.folders) {
     if (id === "default" || state === "ok") continue;

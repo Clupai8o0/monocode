@@ -72,10 +72,14 @@ describe("account health", () => {
     const a = { ...work, email: "Test@example.org", usage: "ok" as const };
     const b = { ...a, accountId: "home", label: "Home", email: "test@example.org" };
     expect(evaluate({ logins: [a, b] })[0]).toMatchObject({
-      id: "setup:duplicate:claude:work+home", severity: 1,
-      title: "Claude accounts Work and Home are the same login",
+      id: "setup:duplicate:claude:home+work", severity: 1,
+      title: "Claude accounts Home and Work are the same login",
       fix: { type: "settings", section: "providers" },
     });
+    // The same id whatever order the accounts are in, so a mute holds. One issue for three on one login.
+    expect(evaluate({ logins: [b, a] })[0].id).toBe("setup:duplicate:claude:home+work");
+    const c = { ...a, accountId: "alt", label: "Alt" };
+    expect(evaluate({ logins: [a, b, c] }).map((row) => row.id)).toEqual(["setup:duplicate:claude:alt+home"]);
     expect(evaluate({ logins: [a, { ...b, harness: "codex" }, { ...b, usage: "unknown" }] })).toEqual([]);
   });
 

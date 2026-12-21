@@ -37,7 +37,7 @@ without mocks.
 | `signedOut:<harness>:<accountId>` | sign-in state is `out` (section 2) | 2 | `<Harness> (<label>) is signed out` (no brackets for a harness with one login) | `Sign in again so work can run on it.` | signIn |
 | `expiring:<harness>:<accountId>` | sign-in state is `in` or `unknown`, `endsAt` is known, `now < endsAt <= now + warnHours` | 1 | `<Harness> (<label>) sign-in ends in 2 days` (`in 5 h`, `in 20 min`) | `Use it or sign in again before <day, time>.` | signIn |
 | `setup:folder:<provider>:<accountId>` | a named account's folder is a broken link, missing or not a folder | 2 | `<label>'s account folder is missing` / `... points nowhere` | `Remove the account and add it again, or fix the link at <path>.` | settings providers |
-| `setup:duplicate:<provider>:<accountIdA>+<accountIdB>` | two accounts of one provider are signed in with the same email | 1 | `<Provider> accounts <A> and <B> are the same login` | `Sign one of them in with a different login, or remove it.` | settings providers |
+| `setup:duplicate:<provider>:<accountIdA>+<accountIdB>` (the two ids sorted) | two accounts of one provider are signed in with the same email | 1 | `<Provider> accounts <A> and <B> are the same login` | `Sign one of them in with a different login, or remove it.` | settings providers |
 | `setup:policy` | the agent rules file exists but cannot be read as rules | 2 | `The agent rules file can't be read` | `MonoCode is using the built-in rules. Fix or delete <path>.` plus the parse error, cut to 120 characters | settings agents |
 | `setup:missing:<harness>` | a harness the model roles can pick is not installed | 1 | `<Harness> is in your model roles but isn't installed` | `Install it, or take it out of Settings, Models and roles.` | settings models |
 | `setup:snapshot` | saving `harness-quota.json` failed on the last two tries | 1 | `MonoCode can't save usage for agents` | `Model picks outside the window use old numbers. <error>` | none |
@@ -67,8 +67,8 @@ One state per login: `in`, `out` or `unknown`, plus an optional `endsAt`.
 - The Claude credential check says `absent` only when nothing is there (no Keychain item, and no file or a whole file
   with no sign-in). A locked Keychain, a timeout or a damaged file is `unknown`.
 - A signed-out meter seat, Cursor, Grok, Antigravity, Devin or OpenCode is re-read every 5 minutes, since the usual
-  usage refresh covers Claude and Codex accounts only. The same goes, at most every 5 minutes, for one of these whose
-  sign-in is gone from disk while an old usage reading still says fine.
+  usage refresh covers Claude and Codex accounts only. One of these whose sign-in is gone from disk
+  while an old usage reading still says fine is read again once.
 - A deleted folder of a named account is made again on next use and then shows as signed out, so `missing` is only
   reported when the path itself can't be worked out.
 - `signedOutText(message)` is the one test, exported from `rateLimits.ts` and used by `providerSignedOut`. Today's
@@ -94,7 +94,7 @@ returns `unknown`.
 ## 3. Reminders
 
 Settings, in `localStorage` key `monocode.accountHealth.v1`:
-`{ remind: true, everyMinutes: 30, warnHours: 72, muted: string[], snoozedUntil: Record<id, ms>, remindedAt: ms, seen: string[] }`.
+`{ remind: true, everyMinutes: 30, warnHours: 72, muted: string[], snoozedUntil: Record<id, ms>, remindedAt: ms, seen: string[], goneAt: Record<id, ms> }`.
 
 - **Active issue** = not muted, not snoozed.
 - **Notice** (section 4): on screen in every window while there is an active issue. It has no "dismiss for good".
@@ -109,9 +109,10 @@ Settings, in `localStorage` key `monocode.accountHealth.v1`:
     follows the sounds setting, as session banners do;
   - `remindedAt` and `seen` are shared by all windows, read and written in one step, so two windows never both send.
 - A click on the banner brings the window forward and opens Settings, Providers.
-- A snooze ends by the clock. A fixed issue's id leaves `seen` and `muted` only after it has stayed away for 15
-  minutes, so an issue that drops out for one check (a failed read, a cold window) keeps its mute and sends no new
-  "first sight" banner when it returns. No "fixed" banner.
+- A snooze ends by the clock. A fixed issue's id leaves `seen`, `muted` and `snoozedUntil` only after it has stayed
+  away for 15 minutes (`goneAt` holds when it went, for every window), so an issue that drops out for one check (a
+  failed read, a cold window) keeps its mute and sends no new "first sight" banner when it returns. An id in `goneAt`
+  no longer counts as "known signed out", so a later `unknown` reading does not bring it back. No "fixed" banner.
 - `dueReminder(state, issues, now)` is a pure function with its own tests.
 
 Checks run at start (after the first account read), on the existing 5-minute account timer, when the window regains

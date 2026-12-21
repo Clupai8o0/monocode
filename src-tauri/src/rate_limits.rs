@@ -473,12 +473,9 @@ pub(crate) fn claude_sign_in(
 ) -> Result<Option<ClaudeCredentials>, ()> {
     #[cfg(target_os = "macos")]
     {
-        let service = claude_keychain_service(config_dir);
-        if let Some(secret) = read_macos_keychain_secret(&service) {
+        // One `security` call, not the usage read's three tries: this runs for every account on every check.
+        if let Some(secret) = keychain_read_once(&claude_keychain_service(config_dir))? {
             return credentials_from_blob(&secret).map(Some).ok_or(());
-        }
-        if !keychain_item_missing(&service) {
-            return Err(());
         }
     }
     claude_file_sign_in(config_dir)
@@ -655,30 +652,45 @@ fn keychain_user() -> String {
     }
 }
 
-/// `security` exits 44 when the item does not exist. Any other result (locked, denied, timed out) is no answer.
+/// One bounded `security` call. `Ok(Some)`: the item's secret. `Ok(None)`: no such item (`security` exits 44).
+/// `Err`: no answer (locked, denied, timed out, or an item with nothing in it).
 #[cfg(target_os = "macos")]
-fn keychain_item_missing(service: &str) -> bool {
+fn keychain_read_once(service: &str) -> Result<Option<String>, ()> {
+    use std::io::Read;
     use std::process::{Command, Stdio};
     use std::time::Instant;
-    let mut cmd = Command::new("security");
-    cmd.args(keychain_find_args(service))
+    let mut args = keychain_find_args(service);
+    args.push("-w".into());
+    let mut child = Command::new("security")
+        .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return false;
-    };
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(status)) => return status.code() == Some(44),
+            Ok(Some(status)) if status.success() => {
+                let mut secret = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    stdout.read_to_string(&mut secret).map_err(|_| ())?;
+                }
+                let secret = secret.trim();
+                return if secret.is_empty() {
+                    Err(())
+                } else {
+                    Ok(Some(secret.to_string()))
+                };
+            }
+            Ok(Some(status)) if status.code() == Some(44) => return Ok(None),
+            Ok(Some(_)) | Err(_) => return Err(()),
             Ok(None) if started.elapsed() > KEYCHAIN_TIMEOUT => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return Err(());
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(_) => return false,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
         }
     }
 }

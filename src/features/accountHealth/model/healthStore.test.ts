@@ -40,13 +40,13 @@ describe("health store", () => {
   it("defaults corrupt values and reads the known parts of older settings", () => {
     localStorage.setItem(key, "{");
     expect(loadHealthSettings()).toEqual({
-      remind: true, everyMinutes: 30, warnHours: 72, seen: [], remindedAt: 0, muted: [], snoozedUntil: {},
+      remind: true, everyMinutes: 30, warnHours: 72, seen: [], remindedAt: 0, muted: [], snoozedUntil: {}, goneAt: {},
     });
     localStorage.setItem(key, JSON.stringify({
-      remind: false, everyMinutes: 0, warnHours: "1", muted: [id, true], seen: 1, snoozedUntil: { a: "bad" },
+      remind: false, everyMinutes: 0, warnHours: "1", muted: [id, true], seen: 1, snoozedUntil: { a: "bad" }, goneAt: "x",
     }));
     expect(loadHealthSettings()).toMatchObject({
-      remind: false, everyMinutes: 30, warnHours: 72, muted: [id], seen: [], snoozedUntil: {},
+      remind: false, everyMinutes: 30, warnHours: 72, muted: [id], seen: [], snoozedUntil: {}, goneAt: {},
     });
     saveHealthSettings({ everyMinutes: 15 });
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ remind: false, everyMinutes: 15 });
@@ -79,6 +79,22 @@ describe("health store", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     await recheckHealth({ force: true, login: { harness: "claude" } });
     expect(loadHealthSettings()).toMatchObject({ seen: [], muted: [] });
+  });
+
+  it("does not bring back a fixed sign-out on a later read that cannot tell", async () => {
+    seed(true);
+    await recheckHealth();
+    saveHealthSettings({ seen: [id] });
+    muteIssue(id, true);
+    seed(false);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    expect(currentHealth()).toEqual([]);
+    // The mute and the "seen" mark are still kept, but they no longer count as "known signed out".
+    localStorage.removeItem("monocode.smoke.accounts");
+    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await recheckHealth()).toEqual([]);
+    expect(loadHealthSettings()).toMatchObject({ seen: [id], muted: [id] });
   });
 
   it("keeps a mute when the issue goes away for a moment and comes back", async () => {
@@ -256,6 +272,15 @@ describe("health store", () => {
       });
       expect((await recheckHealth()).map((row) => row.id)).toContain("signedOut:codex:meter-seat");
       expect(loadRateLimits).toHaveBeenCalledWith("codex", "meter-seat", true);
+      // A read that keeps saying fine is asked for once, not on every check.
+      setCachedRateLimits("codex", "meter-seat", { ...idleRateLimits("codex"), status: "ok" });
+      vi.mocked(loadRateLimits).mockReset();
+      await vi.advanceTimersByTimeAsync(300_000);
+      await recheckHealth();
+      expect(loadRateLimits).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await recheckHealth();
+      expect(loadRateLimits).toHaveBeenCalledTimes(1);
     } finally {
       vi.mocked(loadRateLimits).mockReset();
       clearCachedRateLimits();

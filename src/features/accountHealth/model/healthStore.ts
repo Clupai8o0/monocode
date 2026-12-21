@@ -18,6 +18,8 @@ export type HealthSettings = {
   snoozedUntil: Record<string, number>;
   remindedAt: number;
   seen: string[];
+  /** When a muted, snoozed or seen issue was last found fixed. Shared by all windows. */
+  goneAt: Record<string, number>;
 };
 export type HealthRow = HealthIssue & { muted: boolean; snoozed: boolean };
 type Login = { harness: HarnessId; accountId?: string };
@@ -37,6 +39,7 @@ function settingsFrom(value: Partial<HealthSettings> | null): HealthSettings {
     snoozedUntil: Object.fromEntries(Object.entries(value?.snoozedUntil ?? {}).filter(([, n]) => positive(n))),
     remindedAt: positive(value?.remindedAt) ? value.remindedAt : 0,
     seen: ids(value?.seen),
+    goneAt: Object.fromEntries(Object.entries(value?.goneAt ?? {}).filter(([, n]) => positive(n))),
   };
 }
 
@@ -83,36 +86,33 @@ function writeSettings(next: HealthSettings): boolean {
   return true;
 }
 
-/** How long an issue must stay away before its mute and "seen" mark are forgotten. */
+/** How long an issue must stay away before its mute, snooze and "seen" mark are forgotten. */
 const FORGET_MS = 15 * 60_000;
-const goneSince = new Map<string, number>();
 
 function publish(now: number, clean = false) {
   if (!inputs) return;
   const prefs = loadHealthSettings();
   const rows = evaluateHealth({ ...inputs, warnHours: prefs.warnHours }, now);
   const active = new Set(rows.map(({ id }) => id));
-  // A snooze ends by the clock alone.
-  const snoozedUntil = Object.fromEntries(Object.entries(prefs.snoozedUntil).filter(([, until]) => until > now));
+  // A snooze ends by the clock.
+  let snoozedUntil = Object.fromEntries(Object.entries(prefs.snoozedUntil).filter(([, until]) => until > now));
   if (clean) {
     // One check without an issue proves little: a network error, a cold window or a failed native read hides
-    // it for a while. Forgetting its mute then would un-mute it and send a new banner when it returns.
-    for (const id of active) goneSince.delete(id);
+    // it for a while. Forgetting its mute then would un-mute it and send a new banner when it returns. So
+    // the time it went away is kept (for every window), and the rest is forgotten a quarter of an hour on.
+    const goneAt: Record<string, number> = {};
     const gone = (id: string) => {
       if (active.has(id)) return false;
-      const since = goneSince.get(id) ?? now;
-      goneSince.set(id, since);
-      return now < since || now - since >= FORGET_MS;
+      // A clock set back starts the wait again.
+      const since = Math.min(prefs.goneAt[id] ?? now, now);
+      if (now - since >= FORGET_MS) return true;
+      goneAt[id] = since;
+      return false;
     };
     const muted = prefs.muted.filter((id) => !gone(id));
     const seen = prefs.seen.filter((id) => !gone(id));
-    for (const id of goneSince.keys()) {
-      if (!muted.includes(id) && !seen.includes(id)) goneSince.delete(id);
-    }
-    if (muted.length !== prefs.muted.length || seen.length !== prefs.seen.length ||
-        Object.keys(snoozedUntil).length !== Object.keys(prefs.snoozedUntil).length) {
-      writeSettings({ ...prefs, muted, seen, snoozedUntil });
-    }
+    snoozedUntil = Object.fromEntries(Object.entries(snoozedUntil).filter(([id]) => !gone(id)));
+    writeSettings({ ...prefs, muted, seen, snoozedUntil, goneAt });
   }
   clearTimeout(wake);
   const earliest = Math.min(...Object.values(snoozedUntil));
@@ -233,14 +233,17 @@ let pending: Promise<HealthRow[]> | undefined;
 const refreshes = new Map<string, Login>();
 
 function previousOut() {
-  const { seen, muted, snoozedUntil } = loadHealthSettings();
+  // A login some window has since found signed in is not "known signed out", though its mute is still kept.
+  const { seen, muted, snoozedUntil, goneAt } = loadHealthSettings();
   return [...seen, ...muted, ...Object.keys(snoozedUntil), ...issues.map((row) => row.id)]
-    .filter((id) => id.startsWith("signedOut:"));
+    .filter((id) => id.startsWith("signedOut:") && !Object.prototype.hasOwnProperty.call(goneAt, id));
 }
 
-const OUT_REREAD_MS = 5 * 60_000;
+// A little under the 5-minute timer that drives the checks, so a check that starts a moment early still reads.
+const OUT_REREAD_MS = 5 * 60_000 - 30_000;
 let outReadAt = 0;
-let staleReadAt = 0;
+/** Logins already read once because their sign-in was gone from disk while usage still said fine. */
+const contradictionRead = new Set<string>();
 
 /** The 5-minute usage refresh (`primeAccountCandidates`) covers Claude and Codex accounts only: no meter seat, no Devin. */
 export function refreshedByTimer({ harness, accountId }: { harness: HarnessId; accountId: string }) {
@@ -283,7 +286,6 @@ async function check() {
     if (confirmed) break;
     confirmed = true;
     const now = Date.now();
-    const stale = now < staleReadAt || now - staleReadAt >= OUT_REREAD_MS;
     for (const login of next.logins) {
       const { harness, accountId, endsAt } = login;
       const key = `${harness}:${accountId}`;
@@ -292,9 +294,13 @@ async function check() {
       // once more before anyone is told.
       const firstOut = signInState(login, now) === "out" && !next.previousOut.includes(`signedOut:${key}`);
       // The sign-in is gone from disk but an old usage reading still says fine: only a new read can tell.
-      const contradicts = stale && !refreshedByTimer(login) && login.usage === "ok" && login.credential === "absent";
-      if (contradicts) staleReadAt = now;
-      if (firstOut || contradicts) refreshes.set(key, { harness, accountId });
+      // Read once, not on every check: a harness that keeps its sign-in somewhere this check does not
+      // look would otherwise run its usage command for good.
+      const contradicts = !refreshedByTimer(login) && login.usage === "ok" && login.credential === "absent";
+      const reread = contradicts && !contradictionRead.has(key);
+      if (contradicts) contradictionRead.add(key);
+      else contradictionRead.delete(key);
+      if (firstOut || reread) refreshes.set(key, { harness, accountId });
     }
     if (!refreshes.size) break;
   }
