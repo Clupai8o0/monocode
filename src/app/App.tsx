@@ -2244,6 +2244,9 @@ function Workspace({
   // History and outstanding reads can outlive a removal.
   const removedRunSessionIds = useRef(new Set<string>());
   const purgingProjects = useRef(new Set<string>());
+  // Orders purges against report reads that started before them.
+  const purgeSeq = useRef(0);
+  const purgedAt = useRef(new Map<string, number>());
   const removeRunSource = useCallback((id: string) => {
     removedRunSessionIds.current.add(id);
     windowRuns.forget(id);
@@ -5459,10 +5462,12 @@ function Workspace({
     // Share both reads so a fast end cannot overtake the first start. Purging
     // any project invalidates every shared transcript load, so this read is
     // its own and checks only its own chat and project.
+    const startedAt = purgeSeq.current;
     const gone = (cwd: string) =>
       removedRunSessionIds.current.has(id) ||
       removingSessionIds.current.has(id) ||
-      purgingProjects.current.has(pathKey(cwd));
+      purgingProjects.current.has(pathKey(cwd)) ||
+      (purgedAt.current.get(pathKey(cwd)) ?? 0) > startedAt;
     const transcript = cached
       ? Promise.resolve(cached)
       : readSession(id).catch(() => null);
@@ -7538,6 +7543,7 @@ function Workspace({
       if (options.purgeData) {
         const key = pathKey(normalized);
         purgingProjects.current.add(key);
+        purgedAt.current.set(key, ++purgeSeq.current);
         const belongs = (cwd: string) => sameProjectPath(cwd, normalized);
         for (const session of [
           ...historyRef.current, ...projectSessions,

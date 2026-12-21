@@ -134,6 +134,36 @@ it("keeps a first report from another project when a purge lands mid-read", asyn
   });
 }, 30_000);
 
+it("rejects a first report whose project was purged while it was being read", async () => {
+  const saved = newSession("claude", "/purged");
+  const row = { ...newSession("claude", "/purged"), createdAt: 1, updatedAt: 1 };
+  const replies: boolean[] = [];
+  let finishList: (rows: Session[]) => void = () => {};
+  let listings = 0;
+  let purging = false;
+  await withWorkspace([newSession("codex", "/repo")], async () => {
+    await reportRun(saved.id);
+    expect(listings).toBe(1);
+    purging = true;
+    await act(async () => sidebar.mock.lastCall![0].onRemoveProject!(row.cwd, { purgeData: true }));
+    // Storage finishes the purge before the older listing comes back.
+    for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
+    await act(async () => finishList([saved]));
+    expect(replies).toEqual([false]);
+    expect(sidebar.mock.lastCall![0].busySessionIds.has(saved.id)).toBe(false);
+  }, [row], (cmd, args) => {
+    const { cwd, response } = args as { cwd: string; response: { ok: boolean } };
+    if (cmd === "control_reply") return replies.push(response.ok);
+    if (cmd === "session_get") return saved;
+    if (cmd === "session_list_by_project" && cwd === saved.cwd) {
+      if (listings++) return [];
+      return new Promise<Session[]>((resolve) => { finishList = resolve; });
+    }
+    // Let the purge's own storage calls finish.
+    return purging ? undefined : new Promise(() => {});
+  });
+}, 30_000);
+
 it("rejects late reports from purged history while storage deletion is pending", async () => {
   const row = { ...newSession("claude", "/purged"), createdAt: 1, updatedAt: 1 };
   const props = () => sidebar.mock.lastCall![0];
