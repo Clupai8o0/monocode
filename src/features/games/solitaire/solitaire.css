@@ -1,0 +1,14 @@
+[data-table-board="Solitaire"] {
+  --poker-back: color-mix(in srgb, var(--color-content) 13%, var(--color-background-base));
+  --poker-face: color-mix(in srgb, var(--color-content) 22%, var(--color-background-base));
+}
+
+html.theme-light [data-table-board="Solitaire"] {
+  --poker-back: color-mix(in srgb, var(--color-content) 16%, white);
+  --poker-face: white;
+}
+
+/* Only a newly uncovered tableau card flips. Poker's deal would animate every move. */
+[data-table-board="Solitaire"] .poker-card {
+  animation: none;
+}
