@@ -16,6 +16,8 @@ import { starterMonoId, withMonoConfigurationLock, type StarterMono } from "./st
 import { SWEEP_MONO } from "./sweepMono";
 
 export const READABLE_MONOS_KEY = "monocode.readableMonos.v1";
+export const MERGED_MONOS_KEY = "monocode.mergedMonos.v1";
+export const COMBINED_SOULS_KEY = "monocode.combinedSouls.v1";
 
 type Rename = {
   names: string[];
@@ -46,8 +48,17 @@ function identity(names: string[], multiline = false) {
   return new RegExp(`^You are (the )?(?:${names.join("|")})(?=[., ])`, multiline ? "m" : "");
 }
 
+/** Recognize old imports missing a starter key only by their original name and mascot. */
+export function legacyStarter(mono: Record<string, unknown>): StarterMono | undefined {
+  const name = typeof mono.name === "string" ? mono.name.trim() : "";
+  const spec = RENAMES.find((entry) =>
+    entry.mascot === mono.mascot && entry.names.includes(name),
+  )?.to;
+  if (spec && "key" in spec && !mono.legacyProject) return spec;
+}
+
 export function isOldStarterSeed(mono: Record<string, unknown>, spec: StarterMono): boolean {
-  const old = RENAMES.find((entry) => entry.to === spec);
+  const old = RENAMES.find((entry) => "key" in entry.to && entry.to.key === spec.key);
   return (
     !!old &&
     Object.keys(mono).length === 6 &&
@@ -79,18 +90,33 @@ export function readableSoul(
   return text;
 }
 
-function renameSidebarFolders(mono: Mono, from: string, to: string) {
-  if (!mono.useSidebarFolders) return;
+/** On first open, the app wraps the roster instructions in a Markdown heading. */
+export function isStockSoul(spec: StarterMono, text: string): boolean {
+  const body = text.replace(/^# Soul\n\n## Standing instructions\n/, "").trim();
+  return body === spec.soul || isOldSoul(spec.key, body);
+}
+
+export function renameSidebarFolders(mono: Mono, from: string, to: string, into?: string) {
+  if (!mono.useSidebarFolders || from === to) return;
   // Folders have no owner id. A name alone could belong to a user's folder.
   const workers = new Set(rememberMonoWorkers(mono.id, []));
   if (!workers.size) return;
+  const merged = new Set(into ? rememberMonoWorkers(into, []) : []);
   for (const project of mono.projects) {
     const folders = loadSessionFolders(project);
-    if (folders.some((folder) => folder.name === to)) continue;
     const own = folders.find(
       (folder) => folder.name === from && folder.sessionIds.every((id) => workers.has(id)),
     );
-    if (own) saveSessionFolders(project, renameFolder(folders, own.id, to));
+    if (!own) continue;
+    const target = folders.find((folder) => folder.name === to);
+    if (!target) {
+      saveSessionFolders(project, renameFolder(folders, own.id, to));
+    } else if (into && own.sessionIds.length && target.sessionIds.length &&
+        target.sessionIds.every((id) => merged.has(id))) {
+      const sessionIds = [...new Set([...target.sessionIds, ...own.sessionIds])];
+      saveSessionFolders(project, folders.filter((folder) => folder !== own)
+        .map((folder) => folder === target ? { ...target, sessionIds } : folder));
+    }
   }
 }
 
@@ -109,9 +135,13 @@ async function renameMono(mono: Mono, change: Rename, pass: Rename[]): Promise<b
   const edit = (text: string) => readableSoul(text, from, to.name, pass);
   // editMonoFile reads with readAgentFile and skips an unchanged result.
   // A missing SOUL.md comes through as "" and stays missing.
-  await editMonoFile(mono.id, "soul", (text) =>
-    text && stillMatches(listMonos(), mono, to.name) ? edit(text) : text,
-  );
+  await editMonoFile(mono.id, "soul", (text) => {
+    if (!text || !stillMatches(listMonos(), mono, to.name)) return text;
+    // Recognize the old fingerprint before changing its introduction.
+    if ("key" in to && starterMonoId(to) === mono.id && isStockSoul(to, text))
+      return to.soul;
+    return edit(text);
+  });
 
   // Re-read after file I/O, retaining fields unknown to this version of Mono.
   const roster = JSON.parse(localStorage.getItem(ROSTER_KEY) ?? "[]") as Mono[];
@@ -134,8 +164,8 @@ async function renameMono(mono: Mono, change: Rename, pass: Rename[]): Promise<b
   return true;
 }
 
-function readMarker(): Set<string> {
-  const raw = localStorage.getItem(READABLE_MONOS_KEY);
+export function readMonoMarker(key: string): Set<string> {
+  const raw = localStorage.getItem(key);
   try {
     const ids: unknown = JSON.parse(raw ?? "[]");
     if (Array.isArray(ids)) return new Set(ids.filter((id) => typeof id === "string"));
@@ -147,7 +177,7 @@ function readMarker(): Set<string> {
 
 export function applyReadableMonos(): Promise<void> {
   return withMonoConfigurationLock(async () => {
-    const handled = readMarker();
+    const handled = readMonoMarker(READABLE_MONOS_KEY);
     const roster = listMonos();
     const pending = roster.filter((mono) => !handled.has(mono.id));
     if (!pending.length) return;

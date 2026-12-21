@@ -216,6 +216,7 @@ import {
   rememberPastChat,
 } from "../features/monos/model/monoPastChats";
 import { applyReadableMonos } from "../features/monos/starters/readableMonos";
+import { mergeStarterMonos } from "../features/monos/starters/mergeStarterMonos";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
 import { seedStarterHabits } from "../features/monos/starters/starterHabits";
 import { draftMonoSuggestion } from "../features/monos/suggest/useMonoSuggestion";
@@ -1516,13 +1517,7 @@ function Workspace({
         setSessions(sessionsRef.current);
       },
     }), [sessionsRef, setSessions]);
-  useEffect(() => {
-    // The starter Monos (New Project, Mono Builder, ...) are made once, ever.
-    // Names are settled first, so a weekly habit lands on the right Mono.
-    const ready = seedStarterMonos().then(applyReadableMonos);
-    if (windowTransfer || !loadMonosEnabled()) return;
-    void ready.then(() => seedStarterHabits(prepareMono));
-  }, [prepareMono, windowTransfer]);
+  const [startersReady, setStartersReady] = useState(false);
   useEffect(() => {
     // The engine registers "This Mac · background" a few seconds after launch;
     // a machine list read before that must be read again.
@@ -1813,6 +1808,15 @@ function Workspace({
     () => true,
   );
   const monosSnap = useSyncExternalStore(subscribeMonos, monosSnapshot);
+  useEffect(() => {
+    // Settle chat and habit ownership before reopening a Mono or running habits.
+    const ready = seedStarterMonos().then(applyReadableMonos);
+    if (!monosEnabled) return;
+    void ready.then(() => mergeStarterMonos(prepareMono)).then(() => {
+      setStartersReady(true);
+      if (!windowTransfer) return seedStarterHabits(prepareMono);
+    });
+  }, [monosEnabled, prepareMono, windowTransfer]);
   // A deleted Mono, or Monos turned off, drop their tabs.
   const shownMonoTabs = useMemo(
     () =>
@@ -5749,13 +5753,13 @@ function Workspace({
   // what it carried.
   const reopenedMono = useRef(false);
   useEffect(() => {
-    if (reopenedMono.current) return;
+    if (!startersReady || reopenedMono.current) return;
     reopenedMono.current = true;
     if (windowTransfer || !monosEnabled) return;
     const monoId = loadOpenMono();
     if (monoId && findMono(monoId)) void onOpenMono(monoId);
     else if (monoId) saveOpenMono(undefined);
-  }, [monosEnabled, onOpenMono, windowTransfer]);
+  }, [monosEnabled, onOpenMono, startersReady, windowTransfer]);
 
   /** The shortcut opens the last Mono, or the first on the rail. */
   const onToggleMono = useCallback(() => {
@@ -10313,7 +10317,7 @@ function Workspace({
       for (const relay of dropRelays(runId))
         decideMonoBlock(relay.monoId, relay.blockId, "cancelled");
     },
-  }, monosEnabled);
+  }, monosEnabled && startersReady);
 
   const automationSessionReservations = useRef(new Set<string>());
   const automationRecoveryRef = useRef<Promise<void> | null>(null);

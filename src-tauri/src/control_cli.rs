@@ -165,14 +165,14 @@ Actions:
                   and start paused unless enabled:true. Use enabled:false to pause.
                   Habits cannot exceed your permissions or loosen a saved limit.
                   Scheduled work uses provider allowance while MonoCode is open.
-  monos.all      {}  The Mono Builder's chat only. Every Mono (name, job,
+  monos.all      {}  The Coach's chat only. Every Mono (name, job,
                   mascot, color, projects, habit count) and choices: mascots, colors
                   and the projects on the rail. {"id":"..."} returns one Mono
                   with its SOUL.md text, soulHash and habits.
   monos.make     {"name":"Release Notes","job":"Writes the notes for each release",
                    "mascot":"robot","color":3,"projects":["app"],
                    "instructions":"<SOUL.md>","habit":{...}}
-                  The Mono Builder's chat only. Make a Mono, or pass "id" to
+                  The Coach's chat only. Make a Mono, or pass "id" to
                   change one; omitted fields stay. job is the line under its
                   name (up to 60 characters). color is a palette index or
                   a 6-digit hex; projects replaces its list (paths or names
@@ -183,7 +183,7 @@ Actions:
                   enabled:true. It never deletes a Mono.
   projects.look  {}  The project's look: name, label, color (value, palette
                   index or custom hex), mascot (shown and saved) and logo,
-                  plus choices.colors and choices.mascots. A Git Fixer habit
+                  plus choices.colors and choices.mascots. A Fixer habit
                   with no assigned projects gets the allowed rail paths in projects.
   projects.look.set {"label":"Panoptic","color":3,"mascot":"crab"}
                   Change any of label (up to 40 characters), color (palette
@@ -196,11 +196,11 @@ Actions:
                   is refused), add it to MonoCode and to the Mono's projects,
                   and return its path to pass as "project".
   chats.recent   {"days":7,"limit":100,"project":"path or name"}
-                  Workflow Coach only. Recent local chats including archived
+                  Coach only. Recent local chats including archived
                   chats, newest first. Project is optional. Days 1-31, limit
                   1-200. Client chats are counted but never shown.
   chats.read     {"sessionId":"...","only":"user","before":"<turnId>","limit":3,"maxChars":1200}
-                  Workflow Coach only. Same pages and limits as sessions.read.
+                  Coach only. Same pages and limits as sessions.read.
                   Omit only to include replies. Pass nextBefore for older turns.
   sessions.list  {}  Project sessions with IDs, busy status, hasDraft and archived.
   sessions.read  {"sessionId":"...","before":"<turnId>","limit":3,"maxChars":1200}
@@ -266,7 +266,7 @@ Actions:
                   Suggest a session instead of starting it: it goes on the
                   project's Ready to start list (project home and a card in
                   this chat); the user ticks it and presses Start picked.
-                  Workflow Coach may name a known local project with Operator
+                  Coach may name a known local project with Operator
                   on in "project". Client projects are excluded.
   checklist      {"action":"set","title":"Before release","items":["Step one",{"text":"Step two","who":"you"}]}
                   Steps for the user, shown in a pane beside this chat; the

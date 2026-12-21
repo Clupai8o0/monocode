@@ -224,7 +224,7 @@ describe("study art", () => {
     const scene = container.querySelector(".scene")!;
     expect(scene.getAttribute("aria-hidden")).toBe("true");
     expect(scene.querySelector("svg")?.getAttribute("preserveAspectRatio")).toBe("xMaxYMax slice");
-    expect(scene.querySelector(".learn-dojo")).toBeTruthy();
+    expect(scene.querySelector(".learn-coach")).toBeTruthy();
     expect(scene.querySelectorAll(".learn-snow")).toHaveLength(7);
     expect(scene.querySelector(".learn-page")).toBeTruthy();
     expect(scene.querySelector(".learn-turn")).toBeTruthy();
