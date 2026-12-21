@@ -11,6 +11,7 @@ mod checkpoint;
 mod codex_mono_store;
 mod control;
 pub mod control_cli;
+mod cost_report;
 mod cursor_store;
 mod cursor_usage;
 mod openrouter_usage;
@@ -619,6 +620,7 @@ pub fn run() {
             account_identity::provider_account_identity,
             pi_usage::fetch_pi_usage,
             meter_accounts::meter_accounts,
+            cost_report::cost_report,
             cursor_usage::cursor_usage,
             openrouter_usage::openrouter_key_status,
             rate_limits::fetch_claude_usage,

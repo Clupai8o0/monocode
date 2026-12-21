@@ -42,6 +42,7 @@ import {
 } from "./UsageProviderChip";
 import { PiUsage } from "./PiUsage";
 import { AllUsageChip } from "./AllUsage";
+import { CostChip } from "../../features/cost/ui/CostChip";
 import { CursorUsageChip } from "./CursorUsageChip";
 import { HarnessUsageChip } from "./HarnessUsageChip";
 import { loadHarnessUsage } from "../../features/providers/model/harnessUsage";
@@ -152,6 +153,7 @@ export function UsageFooter({
       }`}
     >
       <AllUsageChip variant={inset ? "inset" : "footer"} />
+      <CostChip variant={inset ? "inset" : "footer"} />
       <UsageChips
         providers={providers}
         session={session}
