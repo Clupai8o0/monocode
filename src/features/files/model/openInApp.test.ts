@@ -41,6 +41,10 @@ it("opens .key as text and only shows the card when it is not text", () => {
   expect(
     isOpenInAppReadError("/repo/Talk.KEY", "File is not valid UTF-8."),
   ).toBe(true);
+  // Keynote decks are often over the 8 MB text limit.
+  expect(
+    isOpenInAppReadError("/repo/Talk.key", "File is too large to edit (9 MB)."),
+  ).toBe(true);
   expect(isOpenInAppReadError("/repo/Talk.key", "Permission denied")).toBe(
     false,
   );

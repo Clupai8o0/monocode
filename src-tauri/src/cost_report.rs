@@ -241,9 +241,8 @@ impl Codex {
         let read = delta(3);
         let input = delta(1).saturating_sub(read);
         let output = delta(2);
-        if input == 0 && output == 0 && read == 0 {
-            return None;
-        }
+        // A repeated total is kept as an empty call: it still wins the dedupe
+        // against a fork that reports the same event as its full running total.
         Some(Call {
             id: Id::Codex(timestamp.into(), total),
             utc,
@@ -606,6 +605,9 @@ fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut
     let mut rows = HashMap::new();
     let mut unpriced = BTreeSet::new();
     for (index, call) in unique.into_values() {
+        if matches!(call.id, Id::Codex(..)) && call.input + call.output + call.read == 0 {
+            continue;
+        }
         let account = &report.accounts[index];
         let model = call.model.as_str();
         let day = (call.utc + offset_at(offsets, call.utc)).div_euclid(SECONDS_PER_DAY);
@@ -766,6 +768,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
     #[test]
     fn home_login_wins_and_transcript_links_are_skipped() {
         use std::os::unix::fs::symlink;
@@ -819,6 +822,7 @@ mod tests {
         assert!(scan(&h, &mut cache).rows.is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn same_label_in_two_folders_gets_two_keys() {
         let h = home();
@@ -879,6 +883,26 @@ mod tests {
         assert_eq!(row.output_tokens, 30);
         assert_eq!(row.cache_read_tokens, 24);
         assert_eq!(row.usd, None);
+    }
+
+    #[test]
+    fn codex_fork_at_a_repeated_total_is_not_counted_twice() {
+        let h = home();
+        let at = |stamp: &str, n: u64| {
+            json!({"type":"event_msg","timestamp":stamp,
+            "payload":{"type":"token_count","info":{"total_token_usage":{
+                "input_tokens":10*n,"cached_input_tokens":0,"output_tokens":5*n,"total_tokens":15*n
+            }}}})
+            .to_string()
+                + "\n"
+        };
+        let (t1, t2) = ("2024-10-07T01:00:00Z", "2024-10-07T01:05:00Z");
+        // The session repeats its total at t2; a fork starts at that event.
+        put(&h, ".codex/sessions/p/a.jsonl", &(at(t1, 2) + &at(t2, 2)));
+        put(&h, ".codex/sessions/p/b.jsonl", &at(t2, 2));
+        let r = scan(&h, &mut CostCache::default());
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!((r.rows[0].calls, r.rows[0].input_tokens), (1, 20));
     }
 
     #[test]

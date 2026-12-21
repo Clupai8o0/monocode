@@ -145,7 +145,7 @@ export const FEATURES: readonly FeatureDef[] = [
     description: "Footer chip with what agents cost today and this week.",
     group: "Workspace",
     defaultOn: true,
-    needsRestart: false,
+    needsRestart: true,
   },
   {
     id: "inbox",

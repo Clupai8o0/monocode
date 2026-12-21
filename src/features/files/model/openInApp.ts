@@ -47,7 +47,9 @@ export function isOpenInAppBinaryPath(path: string): boolean {
 export function isOpenInAppReadError(path: string, message: string): boolean {
   return (
     MAYBE_TEXT.has(localExtension(path)) &&
-    /Binary files cannot be edited|not valid UTF-8|Not a file/.test(message)
+    /Binary files cannot be edited|not valid UTF-8|Not a file|too large to edit/.test(
+      message,
+    )
   );
 }
 
