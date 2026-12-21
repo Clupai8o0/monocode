@@ -128,7 +128,7 @@ describe("labels", () => {
 
   it("mentions kept sessions only when there are some", () => {
     expect(cleanupResult(3, 0)).toBe("Archived 3.");
-    expect(cleanupResult(3, 1)).toContain("Kept 1");
+    expect(cleanupResult(3, 1)).toBe("Archived 3. Kept 1, reason shown under each.");
   });
 });
 

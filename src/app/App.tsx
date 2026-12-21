@@ -801,6 +801,7 @@ import {
   NeedsSmokeLedger,
   needsSmokeLedgerOn,
 } from "../features/needsYou/ui/NeedsSmokeLedger";
+import { noteArchiveRefusal } from "../features/tidy/model/archiveRefusals";
 import { TidyControl } from "../features/tidy/ui/TidyControl";
 import {
   NEEDS_KINDS,
@@ -6369,8 +6370,15 @@ function Workspace({
         removingSessionIds.current.has(sessionId) ||
         switchingWorktrees.current.has(sessionId) ||
         deleteConfirmationPending.current
-      )
+      ) {
+        noteArchiveRefusal(
+          sessionId,
+          deleteConfirmationPending.current
+            ? "Another close was waiting on a question."
+            : "It was already being closed or moved.",
+        );
         return false;
+      }
       const open = sessionsRef.current.find(
         (session) => session.id === sessionId,
       );
@@ -6408,6 +6416,7 @@ function Workspace({
           deleteConfirmationPending.current = false;
           if (choice === "cancel") {
             removingSessionIds.current.delete(sessionId);
+            noteArchiveRefusal(sessionId, "Cancelled at the merge question.");
             return false;
           }
           if (choice === "merge") {
@@ -6423,12 +6432,14 @@ function Workspace({
             if (result.status !== "merged" && result.status !== "nothing") {
               // Keep the chat open so the conflict or reason stays in view.
               removingSessionIds.current.delete(sessionId);
+              const why =
+                result.status === "conflict"
+                  ? `Merge back hit conflicts in ${result.conflicts.join(", ")}.`
+                  : `Merge back did not run: ${result.reason ?? "unknown reason"}`;
+              noteArchiveRefusal(sessionId, why);
               enqueueHarnessEvent(sessionId, {
                 type: "status",
-                text:
-                  result.status === "conflict"
-                    ? `Merge back hit conflicts in ${result.conflicts.join(", ")}. The chat stays open.`
-                    : `Merge back did not run: ${result.reason ?? "unknown reason"}. The chat stays open.`,
+                text: `${why.replace(/\.$/, "")}. The chat stays open.`,
               });
               flushHarnessEvents();
               return false;
@@ -6476,6 +6487,7 @@ function Workspace({
           deleteConfirmationPending.current = false;
           if (!choice.confirmed) {
             removingSessionIds.current.delete(sessionId);
+            noteArchiveRefusal(sessionId, "Cancelled at the delete question.");
             return false;
           }
           if (choice.deleteWorktree) deleteWorktreePath = unusedWorktree;
@@ -6618,6 +6630,12 @@ function Workspace({
           stop: stopSessionForRemoval,
         });
         const removed = await remover.remove(sessionId);
+        if (!removed) {
+          noteArchiveRefusal(
+            sessionId,
+            "Kept open: unsaved files or a terminal, or its agent did not stop.",
+          );
+        }
         if (removed && mode === "delete") forgetPastChatEverywhere(sessionId);
         if (removed && deleteWorktreePath && seed && discardWorktree) {
           await onRemoveWorktree(seed.cwd, deleteWorktreePath, true).catch(
@@ -6637,6 +6655,7 @@ function Workspace({
       } catch (error) {
         if (origin === "cli") throw error;
         const detail = error instanceof Error ? error.message : String(error);
+        noteArchiveRefusal(sessionId, detail);
         void message(`Could not ${mode} this conversation.\n\n${detail}`, {
           title: "MonoCode",
           kind: "error",

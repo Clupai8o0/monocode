@@ -32,7 +32,12 @@ type Props = {
   /** Already filtered to candidates by the caller. */
   rows: readonly TidyRow[];
   now: number;
-  onArchive: (ids: string[]) => Promise<{ archived: string[]; kept: number }>;
+  /** `reasons`: why each kept id was kept, shown under its row. */
+  onArchive: (ids: string[]) => Promise<{
+    archived: string[];
+    kept: number;
+    reasons?: Readonly<Record<string, string>>;
+  }>;
   /** Resolves with the ids that could not be restored. */
   onUndo: (ids: string[]) => Promise<string[]>;
   onOpen: (id: string) => void;
@@ -83,6 +88,7 @@ export function TidyPanelContent({
   const [busy, setBusy] = useState<"archive" | "undo" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [keptWhy, setKeptWhy] = useState<Readonly<Record<string, string>>>({});
 
   const shown = listed.filter((row) => inFilter(row, filter));
   const isTicked = (row: TidyRow) =>
@@ -93,6 +99,7 @@ export function TidyPanelContent({
   const chooseFilter = (next: CleanupFilter) => {
     setChosen(next);
     setTicks(new Map());
+    setKeptWhy({});
   };
 
   const toggle = (row: TidyRow) => {
@@ -107,8 +114,10 @@ export function TidyPanelContent({
     }
     setBusy("archive");
     setError(null);
+    setKeptWhy({});
     try {
-      const { archived, kept } = await onArchive(tickedIds);
+      const { archived, kept, reasons = {} } = await onArchive(tickedIds);
+      setKeptWhy(reasons);
       setRemoved((prev) => new Set([...prev, ...archived]));
       setResult({ text: cleanupResult(archived.length, kept), archived });
     } catch {
@@ -201,6 +210,7 @@ export function TidyPanelContent({
                   row={row}
                   now={now}
                   ticked={isTicked(row)}
+                  kept={keptWhy[row.id]}
                   disabled={busy !== null}
                   onToggle={() => toggle(row)}
                   onOpen={() => onOpen(row.id)}
@@ -253,6 +263,7 @@ function TidyRowItem({
   row,
   now,
   ticked,
+  kept,
   disabled,
   onToggle,
   onOpen,
@@ -260,6 +271,8 @@ function TidyRowItem({
   row: TidyRow;
   now: number;
   ticked: boolean;
+  /** Why the last Archive kept this row. */
+  kept?: string;
   disabled: boolean;
   onToggle: () => void;
   onOpen: () => void;
@@ -312,6 +325,15 @@ function TidyRowItem({
             className="truncate text-[11px] text-content/50"
           >
             {handover}
+          </span>
+        ) : null}
+        {kept ? (
+          <span
+            data-tidy-kept=""
+            title={kept}
+            className="line-clamp-2 text-[11px] text-amber-400"
+          >
+            Kept: {kept}
           </span>
         ) : null}
       </div>
