@@ -78,7 +78,7 @@ export function signInState(login: HealthLogin, now: number): "in" | "out" | "un
 
 export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[] {
   const issues: HealthIssue[] = [];
-  const labels = new Map<string, string[]>();
+  const sameLogin = new Map<string, { accountId: string; label: string }[]>();
   const providers = { type: "settings", section: "providers" } as const;
   for (const login of inputs.logins) {
     const { harness, accountId, label, endsAt } = login;
@@ -87,7 +87,10 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
     const key = `${harness}:${accountId}`;
     const id = `signedOut:${key}`;
     const fix: HealthFix = { type: "signIn", harness, accountId };
-    if (state === "out" || (state === "unknown" && inputs.previousOut.includes(id))) {
+    // No reading keeps an earlier sign-out, unless the sign-in is back on disk: a login whose usage can't be
+    // read (an API key, a provider outage) would otherwise say "signed out" for good.
+    const held = state === "unknown" && login.credential !== "present" && inputs.previousOut.includes(id);
+    if (state === "out" || held) {
       issues.push({
         id, harness, accountId, fix, severity: 2, kind: "signedOut",
         title: `${name} is signed out`, detail: "Sign in again so work can run on it.",
@@ -103,14 +106,15 @@ export function evaluateHealth(inputs: HealthInputs, now: number): HealthIssue[]
     }
     const email = login.email?.trim().toLowerCase();
     if (state !== "in" || !email) continue;
-    const duplicate = `setup:duplicate:${harness}:${email}`;
-    const group = labels.get(duplicate) ?? [];
-    group.push(label);
-    labels.set(duplicate, group);
+    const group = sameLogin.get(`${harness}:${email}`) ?? [];
+    group.push({ accountId, label });
+    sameLogin.set(`${harness}:${email}`, group);
     if (group.length === 2) {
       issues.push({
-        id: duplicate, harness, severity: 1, kind: "setup", fix: providers,
-        title: `${names[harness]} accounts ${group[0]} and ${group[1]} are the same login`,
+        // Named by the two accounts, so the email itself is in no id.
+        id: `setup:duplicate:${harness}:${group[0].accountId}+${group[1].accountId}`,
+        harness, severity: 1, kind: "setup", fix: providers,
+        title: `${names[harness]} accounts ${group[0].label} and ${group[1].label} are the same login`,
         detail: "Sign one of them in with a different login, or remove it.",
       });
     }

@@ -15,8 +15,14 @@ import { evaluateHealth } from "./accountHealth";
 import { gatherHealthInputs, smokeHealth } from "./healthInputs";
 
 const installed = vi.hoisted(() => new Set<string>());
+const probe = vi.hoisted(() => ({ done: true }));
 vi.mock("../../../integrations/harness/core/availability", () => ({
   isHarnessAvailable: (id: string) => installed.has(id),
+}));
+vi.mock("../../../integrations/harness/core/availabilityState", () => ({
+  isHarnessAvailable: (id: string) => installed.has(id),
+  hasProbedHarnessAvailability: () => probe.done,
+  subscribeHarnessAvailability: () => () => {},
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -106,6 +112,19 @@ describe("health inputs", () => {
     expect(inputs.logins.map((login) => login.harness).sort()).toEqual(["claude", "codex", "devin", "grok"]);
     expect(inputs.missingHarnesses).toEqual(["antigravity"]);
     expect(inputs.logins.find((row) => row.harness === "devin")?.usage).toBe("signedOut");
+  });
+
+  it("calls nothing \"not installed\" before the install check has answered", async () => {
+    await policy({ models: { lead: [{ harness: "grok", model: "x" }] } });
+    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
+    probe.done = false;
+    try {
+      expect((await gatherHealthInputs()).missingHarnesses).toEqual([]);
+      probe.done = true;
+      expect((await gatherHealthInputs()).missingHarnesses).toEqual(["grok"]);
+    } finally {
+      probe.done = true;
+    }
   });
 
   it("uses the latest failed read before an older successful reading", async () => {

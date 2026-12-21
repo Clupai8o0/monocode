@@ -1558,7 +1558,8 @@ function listRouting(
   catalog: ReturnType<NonNullable<AgentAppHost["modelCatalog"]>>, routing: MeterRouting, background: boolean,
 ) {
   const { stateOf, meters, now, settings } = routing;
-  const health = background ? routing.health ?? [] : snapshotHealth(currentHealth());
+  // An old or missing snapshot says nothing: leave the list out, never report "no issues".
+  const health = background ? routing.health : snapshotHealth(currentHealth());
   const notes: string[] = [];
   const harnesses = catalog.map(({ accounts, ...harness }) => {
     const { id } = harness;
@@ -1589,7 +1590,7 @@ function listRouting(
       }) } : {}),
     };
   });
-  return { harnesses, health, routing: { settings, notes } };
+  return { harnesses, ...(health ? { health } : {}), routing: { settings, notes } };
 }
 
 export async function handleAgentApp(

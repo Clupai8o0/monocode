@@ -465,6 +465,44 @@ pub(crate) fn read_credentials_file(
     credentials_from_blob(&raw)
 }
 
+/// The health check's read. `Ok(Some)`: a sign-in was read. `Ok(None)`: nothing is there. `Err`: could not
+/// tell (a locked or slow Keychain, a denied read, a damaged file), which must never be reported as signed out.
+/// Unlike `read_claude_credentials`, a Keychain that did not answer never falls back to an old file.
+pub(crate) fn claude_sign_in(
+    config_dir: Option<&std::path::Path>,
+) -> Result<Option<ClaudeCredentials>, ()> {
+    #[cfg(target_os = "macos")]
+    {
+        let service = claude_keychain_service(config_dir);
+        if let Some(secret) = read_macos_keychain_secret(&service) {
+            return credentials_from_blob(&secret).map(Some).ok_or(());
+        }
+        if !keychain_item_missing(&service) {
+            return Err(());
+        }
+    }
+    claude_file_sign_in(config_dir)
+}
+
+/// The file half of `claude_sign_in`: a missing file, or whole JSON that holds no sign-in, is "nothing there".
+pub(crate) fn claude_file_sign_in(
+    config_dir: Option<&std::path::Path>,
+) -> Result<Option<ClaudeCredentials>, ()> {
+    let path = claude_credentials_path(config_dir).ok_or(())?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    if let Some(credentials) = credentials_from_blob(&raw) {
+        return Ok(Some(credentials));
+    }
+    match serde_json::from_str::<Value>(raw.trim()) {
+        Ok(Value::Object(_)) => Ok(None),
+        _ => Err(()),
+    }
+}
+
 fn claude_credentials_path(config_dir: Option<&std::path::Path>) -> Option<PathBuf> {
     if let Some(dir) = config_dir {
         return Some(dir.join(".credentials.json"));
@@ -614,6 +652,34 @@ fn keychain_user() -> String {
         user
     } else {
         KEYCHAIN_FALLBACK_USER.into()
+    }
+}
+
+/// `security` exits 44 when the item does not exist. Any other result (locked, denied, timed out) is no answer.
+#[cfg(target_os = "macos")]
+fn keychain_item_missing(service: &str) -> bool {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    let mut cmd = Command::new("security");
+    cmd.args(keychain_find_args(service))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code() == Some(44),
+            Ok(None) if started.elapsed() > KEYCHAIN_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(40)),
+            Err(_) => return false,
+        }
     }
 }
 

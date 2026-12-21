@@ -7,6 +7,10 @@ import { dueReminder, isHealthNotification, runHealthReminder, startHealthLoop }
 import { loadHealthSettings, recheckHealth, saveHealthSettings, snoozeIssues } from "./healthStore";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const otherWindows = vi.hoisted(() => ({ focused: [] as boolean[] }));
+vi.mock("@tauri-apps/api/window", () => ({
+  getAllWindows: async () => otherWindows.focused.map((focused) => ({ isFocused: async () => focused })),
+}));
 
 const now = 10_000_000;
 const halfHour = 30 * 60_000;
@@ -55,6 +59,24 @@ describe("reminder decisions", () => {
     expect(invoke).not.toHaveBeenCalled();
     expect(isHealthNotification("account-health")).toBe(true);
     expect(isHealthNotification("session")).toBe(false);
+  });
+
+  it("sends no banner from a background window while another window is in front", async () => {
+    localStorage.setItem("monocode.smoke.accounts", '{"claude:default":{"signedOut":true}}');
+    await recheckHealth();
+    setWindowFocused(false);
+    vi.mocked(invoke).mockResolvedValue("granted");
+    otherWindows.focused = [false, true];
+    try {
+      await runHealthReminder(now);
+      expect(invoke).not.toHaveBeenCalled();
+      otherWindows.focused = [false, false];
+      saveHealthSettings({ remindedAt: 0, seen: [] });
+      await runHealthReminder(now);
+      expect(invoke).toHaveBeenCalledWith("show_notification", expect.objectContaining({ sessionId: "account-health" }));
+    } finally {
+      otherWindows.focused = [];
+    }
   });
 
   it("sends in the background only with permission, independent of session settings", async () => {

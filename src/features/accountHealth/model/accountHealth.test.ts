@@ -34,6 +34,9 @@ describe("account health", () => {
     expect(evaluate({ logins: [work] })).toEqual([]);
     expect(evaluate({ logins: [work], previousOut })).toEqual(out);
     expect(evaluate({ logins: [{ ...work, usage: "ok" }], previousOut })).toEqual([]);
+    // The sign-in is back on disk and nothing says it is out: stop nagging.
+    expect(evaluate({ logins: [{ ...work, credential: "present" }], previousOut })).toEqual([]);
+    expect(evaluate({ logins: [{ ...work, credential: "present", usage: "signedOut" }], previousOut })).toEqual(out);
     expect(evaluate({ logins: [{ ...work, single: true, endsAt: now }] })[0].title).toBe("Claude is signed out");
   });
 
@@ -69,7 +72,7 @@ describe("account health", () => {
     const a = { ...work, email: "Test@example.org", usage: "ok" as const };
     const b = { ...a, accountId: "home", label: "Home", email: "test@example.org" };
     expect(evaluate({ logins: [a, b] })[0]).toMatchObject({
-      id: "setup:duplicate:claude:test@example.org", severity: 1,
+      id: "setup:duplicate:claude:work+home", severity: 1,
       title: "Claude accounts Work and Home are the same login",
       fix: { type: "settings", section: "providers" },
     });

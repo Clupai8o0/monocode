@@ -83,16 +83,32 @@ function writeSettings(next: HealthSettings): boolean {
   return true;
 }
 
+/** How long an issue must stay away before its mute and "seen" mark are forgotten. */
+const FORGET_MS = 15 * 60_000;
+const goneSince = new Map<string, number>();
+
 function publish(now: number, clean = false) {
   if (!inputs) return;
   const prefs = loadHealthSettings();
   const rows = evaluateHealth({ ...inputs, warnHours: prefs.warnHours }, now);
   const active = new Set(rows.map(({ id }) => id));
-  const snoozedUntil = Object.fromEntries(Object.entries(prefs.snoozedUntil)
-    .filter(([id, until]) => until > now && (!clean || active.has(id))));
+  // A snooze ends by the clock alone.
+  const snoozedUntil = Object.fromEntries(Object.entries(prefs.snoozedUntil).filter(([, until]) => until > now));
   if (clean) {
-    const muted = prefs.muted.filter((id) => active.has(id));
-    const seen = prefs.seen.filter((id) => active.has(id));
+    // One check without an issue proves little: a network error, a cold window or a failed native read hides
+    // it for a while. Forgetting its mute then would un-mute it and send a new banner when it returns.
+    for (const id of active) goneSince.delete(id);
+    const gone = (id: string) => {
+      if (active.has(id)) return false;
+      const since = goneSince.get(id) ?? now;
+      goneSince.set(id, since);
+      return now < since || now - since >= FORGET_MS;
+    };
+    const muted = prefs.muted.filter((id) => !gone(id));
+    const seen = prefs.seen.filter((id) => !gone(id));
+    for (const id of goneSince.keys()) {
+      if (!muted.includes(id) && !seen.includes(id)) goneSince.delete(id);
+    }
     if (muted.length !== prefs.muted.length || seen.length !== prefs.seen.length ||
         Object.keys(snoozedUntil).length !== Object.keys(prefs.snoozedUntil).length) {
       writeSettings({ ...prefs, muted, seen, snoozedUntil });
@@ -172,6 +188,12 @@ export function useHealthIssues() {
   return useSyncExternalStore(subscribeHealth, currentHealth);
 }
 
+/** For the loop's stop: no timer may outlive the window's last listener. */
+export function stopHealthTimers() {
+  clearTimeout(wake);
+  wake = undefined;
+}
+
 export function lastHealthCheck() {
   return checkedAt;
 }
@@ -216,30 +238,63 @@ function previousOut() {
     .filter((id) => id.startsWith("signedOut:"));
 }
 
+const OUT_REREAD_MS = 5 * 60_000;
+let outReadAt = 0;
+let staleReadAt = 0;
+
+/** The 5-minute usage refresh (`primeAccountCandidates`) covers Claude and Codex accounts only: no meter seat, no Devin. */
+export function refreshedByTimer({ harness, accountId }: { harness: HarnessId; accountId: string }) {
+  return (harness === "claude" || harness === "codex") && !accountId.startsWith("meter-");
+}
+
+/**
+ * Nothing else re-reads a meter seat or a harness without accounts once it says "signed out", so a sign-in
+ * done outside the app would never clear it.
+ */
+function rereadKnownOut(now: number) {
+  // A clock set back must not stop the re-reads.
+  if (now >= outReadAt && now - outReadAt < OUT_REREAD_MS) return;
+  outReadAt = now;
+  for (const { kind, harness, accountId } of issues) {
+    if (kind !== "signedOut" || !harness || !accountId) continue;
+    if (refreshedByTimer({ harness, accountId })) continue;
+    const key = `${harness}:${accountId}`;
+    if (!refreshes.has(key)) refreshes.set(key, { harness, accountId });
+  }
+}
+
 async function check() {
   let next: HealthInputs;
   let confirmed = false;
+  rereadKnownOut(Date.now());
   for (;;) {
     // A sign-in can finish while the periodic check is waiting on the native reads.
     const requested = [...refreshes.values()];
     await Promise.all(requested.map((login) => refreshLogin(login).catch(() => undefined)));
     next = await gatherHealthInputs(loadHealthSettings().warnHours);
-    for (const { harness, accountId } of requested) refreshes.delete(`${harness}:${accountId ?? "default"}`);
+    for (const login of requested) {
+      // A newer request for the same login may have arrived while this one was being read.
+      const key = `${login.harness}:${login.accountId ?? "default"}`;
+      if (refreshes.get(key) === login) refreshes.delete(key);
+    }
     if (refreshes.size) continue;
     // A cold window can have no usage yet when another has already reported a sign-out.
     next.previousOut = previousOut();
     if (confirmed) break;
     confirmed = true;
-    // A slow Keychain or a half-written file reads like a sign-out, so a first "signed out" is read
-    // once more before anyone is told.
     const now = Date.now();
+    const stale = now < staleReadAt || now - staleReadAt >= OUT_REREAD_MS;
     for (const login of next.logins) {
       const { harness, accountId, endsAt } = login;
-      const ended = endsAt != null && endsAt <= now;
-      if (ended || signInState(login, now) !== "out" || next.previousOut.includes(`signedOut:${harness}:${accountId}`)) {
-        continue;
-      }
-      refreshes.set(`${harness}:${accountId}`, { harness, accountId });
+      const key = `${harness}:${accountId}`;
+      if (endsAt != null && endsAt <= now) continue;
+      // A slow Keychain or a half-written file reads like a sign-out, so a first "signed out" is read
+      // once more before anyone is told.
+      const firstOut = signInState(login, now) === "out" && !next.previousOut.includes(`signedOut:${key}`);
+      // The sign-in is gone from disk but an old usage reading still says fine: only a new read can tell.
+      const contradicts = stale && !refreshedByTimer(login) && login.usage === "ok" && login.credential === "absent";
+      if (contradicts) staleReadAt = now;
+      if (firstOut || contradicts) refreshes.set(key, { harness, accountId });
     }
     if (!refreshes.size) break;
   }

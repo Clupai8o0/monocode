@@ -47,17 +47,9 @@ export type SnapshotSignIn = {
   signInEndsAt?: number;
 };
 
-/** Duplicate ids include the email inside the window only. */
-function publicId(id: string): string {
-  if (!id.startsWith("setup:duplicate:")) return id;
-  const start = id.indexOf(":", "setup:duplicate:".length) + 1;
-  let hash = 2166136261;
-  for (let i = start; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
-  return id.slice(0, start) + (hash >>> 0).toString(36);
-}
-
 export function snapshotHealth(rows: readonly (HealthIssue & { muted: boolean })[]): SnapshotHealth[] {
-  return rows.map((row) => healthRow({ ...row, id: publicId(row.id), title: publicAccountLabel(row.title) }));
+  // The owner's own labels can hold an email. Nothing that leaves the window may.
+  return rows.map((row) => healthRow({ ...row, title: publicAccountLabel(row.title) }));
 }
 
 function healthRow({ id, kind, severity, harness, accountId, title, until, muted }: Omit<SnapshotHealth, "muted"> & { muted?: boolean }): SnapshotHealth {
@@ -227,16 +219,17 @@ function cleanHealth(rows: SnapshotHealth[]): SnapshotHealth[] {
         !["signedOut", "expiring", "setup"].includes(row.kind) || ![1, 2].includes(row.severity) ||
         typeof row.title !== "string" || !row.title ||
         (row.harness !== undefined && !HARNESSES.includes(row.harness)) ||
-        (row.accountId !== undefined && typeof row.accountId !== "string") ||
+        (row.accountId !== undefined && (typeof row.accountId !== "string" || !/^[A-Za-z0-9_-]+$/.test(row.accountId))) ||
         (row.until !== undefined && !timestamp(row.until)) ||
         (row.muted !== undefined && row.muted !== true)) return [];
-    return [healthRow(row)];
+    return [healthRow({ ...row, title: publicAccountLabel(row.title) })];
   });
 }
 
 function cleanSignIns(rows: SnapshotSignIn[]): SnapshotSignIn[] {
   return rows.flatMap((row) => {
     if (!row || !HARNESSES.includes(row.harness) || typeof row.accountId !== "string" ||
+        !/^[A-Za-z0-9_-]+$/.test(row.accountId) ||
         !["in", "out", "unknown"].includes(row.signIn) ||
         (row.signInEndsAt !== undefined && !timestamp(row.signInEndsAt))) return [];
     const { harness, accountId, signIn, signInEndsAt } = row;

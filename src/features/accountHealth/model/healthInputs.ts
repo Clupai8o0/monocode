@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
+import { hasProbedHarnessAvailability, isHarnessAvailable } from "../../../integrations/harness/core/availabilityState";
 import { redactSecrets } from "../../../shared/lib/redactSecrets";
 import { cachedOperatorPolicy, operatorPolicyError } from "../../agent-app/data/operatorPolicyStore";
 import { installedModelChoices } from "../../orchestration/model/modelAvailability";
@@ -10,7 +10,7 @@ import { getHarnessUsage, lastHarnessUsage } from "../../providers/model/harness
 import { providerAccounts, supportsAccountProfiles, supportsProviderAccounts } from "../../providers/model/providerAccounts";
 import { providerSignedOut, signedOutText } from "../../providers/model/rateLimits";
 import { getAllRateLimits, getCachedRateLimits } from "../../providers/model/rateLimitsCache";
-import type { HarnessId } from "../../sessions/model/session";
+import { HARNESSES, type HarnessId } from "../../sessions/model/session";
 import type { HealthFolder, HealthInputs, HealthLogin } from "./accountHealth";
 
 type SmokeHealth = {
@@ -144,6 +144,14 @@ async function folderRows(logins: HealthLogin[], smoke?: SmokeHealth): Promise<H
   }
 }
 
+/**
+ * Before the install check has run, every harness reads as not installed. Its listeners are told just
+ * before it is marked as run, so one installed harness also counts as an answer.
+ */
+function installKnown() {
+  return hasProbedHarnessAvailability() || HARNESSES.some(isHarnessAvailable);
+}
+
 export async function gatherHealthInputs(warnHours = 72, previousOut: string[] = [], now = Date.now()): Promise<HealthInputs> {
   const seeds = smokeAccounts();
   const rows = profileLogins(now, seeds);
@@ -160,6 +168,6 @@ export async function gatherHealthInputs(warnHours = 72, previousOut: string[] =
     : operatorPolicyError();
   return {
     logins, folders, policyError, previousOut, warnHours, snapshotError: snapshotError(),
-    missingHarnesses: [...routed].filter((id) => !isHarnessAvailable(id)),
+    missingHarnesses: installKnown() ? [...routed].filter((id) => !isHarnessAvailable(id)) : [],
   };
 }

@@ -62,7 +62,7 @@ pub async fn provider_credential_status(
                 None => None,
             };
             if provider == "claude" {
-                return claude_status(rate_limits::read_claude_credentials(dir.as_deref()));
+                return claude_status(rate_limits::claude_sign_in(dir.as_deref()));
             }
             let Some(path) = account_identity::codex_auth_path(dir) else {
                 return CredentialStatus::UNKNOWN;
@@ -81,15 +81,20 @@ pub async fn provider_credential_status(
     .unwrap_or(CredentialStatus::UNKNOWN)
 }
 
-fn claude_status(credentials: Option<rate_limits::ClaudeCredentials>) -> CredentialStatus {
-    let Some(credentials) = credentials else {
-        return CredentialStatus::ABSENT;
+fn claude_status(read: Result<Option<rate_limits::ClaudeCredentials>, ()>) -> CredentialStatus {
+    let credentials = match read {
+        Ok(Some(credentials)) => credentials,
+        Ok(None) => return CredentialStatus::ABSENT,
+        // A read that failed is not a sign-out.
+        Err(()) => return CredentialStatus::UNKNOWN,
     };
     let end = if credentials.refreshable {
         credentials.refresh_token_expires_at_ms
     } else {
         credentials.expires_at_ms
     };
+    // Unix milliseconds only: a value in seconds would read as long past and so as signed out.
+    let end = end.filter(|ms| *ms >= 1_000_000_000_000);
     CredentialStatus::present(credentials.refreshable, end)
 }
 
@@ -208,15 +213,15 @@ fn account_folder(account: AccountRef, path: Option<&Path>) -> AccountFolder {
 fn folder_state(path: &Path) -> &'static str {
     let link = match fs::symlink_metadata(path) {
         Ok(info) => info.file_type().is_symlink(),
-        // The harness creates named account folders on first use.
-        Err(error) if error.kind() == ErrorKind::NotFound => return "ok",
-        Err(_) => return "missing",
+        // The harness creates named account folders on first use. A folder that can't be looked at
+        // (permissions) is not known to be broken either.
+        Err(_) => return "ok",
     };
     match fs::metadata(path) {
         Ok(info) if info.is_dir() => "ok",
         Ok(_) => "notFolder",
-        Err(_) if link => "brokenLink",
-        Err(_) => "missing",
+        Err(error) if link && error.kind() == ErrorKind::NotFound => "brokenLink",
+        Err(_) => "ok",
     }
 }
 
@@ -228,12 +233,31 @@ mod tests {
     use tempfile::tempdir;
 
     const FAKE: &str = "fake-private-text";
+    const ACCESS_END: i64 = 1_800_000_000_000;
+    const REFRESH_END: i64 = 1_900_000_000_000;
 
     fn claude_file(dir: &Path, oauth: Value) -> CredentialStatus {
         let blob = json!({"claudeAiOauth": oauth});
         fs::write(dir.join(".credentials.json"), blob.to_string()).unwrap();
         // Exercise the file fallback directly to keep tests out of the Keychain.
-        claude_status(rate_limits::read_credentials_file(Some(dir)))
+        claude_file_status(dir)
+    }
+
+    fn claude_file_status(dir: &Path) -> CredentialStatus {
+        claude_status(rate_limits::claude_file_sign_in(Some(dir)))
+    }
+
+    #[test]
+    fn claude_says_absent_only_when_nothing_is_there() {
+        let dir = tempdir().unwrap();
+        assert_eq!(claude_file_status(dir.path()), CredentialStatus::ABSENT);
+        // Half-written or damaged: could not tell, never "signed out".
+        fs::write(dir.path().join(".credentials.json"), "{\"claudeAiOauth\": {\"acc").unwrap();
+        assert_eq!(claude_file_status(dir.path()), CredentialStatus::UNKNOWN);
+        fs::write(dir.path().join(".credentials.json"), "[]").unwrap();
+        assert_eq!(claude_file_status(dir.path()), CredentialStatus::UNKNOWN);
+        fs::write(dir.path().join(".credentials.json"), "{}").unwrap();
+        assert_eq!(claude_file_status(dir.path()), CredentialStatus::ABSENT);
     }
 
     fn auth_file(
@@ -255,25 +279,27 @@ mod tests {
         let status = claude_file(
             dir.path(),
             json!({
-                "accessToken": FAKE, "expiresAt": 1000, "refreshTokenExpiresAt": 2000
+                "accessToken": FAKE, "expiresAt": ACCESS_END, "refreshTokenExpiresAt": REFRESH_END
             }),
         );
-        assert_eq!(status, CredentialStatus::present(false, Some(1000)));
+        assert_eq!(status, CredentialStatus::present(false, Some(ACCESS_END)));
     }
 
     #[test]
     fn claude_uses_only_the_refresh_end_when_renewable() {
         let dir = tempdir().unwrap();
-        let mut oauth = json!({"accessToken": FAKE, "refreshToken": FAKE, "expiresAt": 1000});
+        let mut oauth = json!({"accessToken": FAKE, "refreshToken": FAKE, "expiresAt": ACCESS_END});
         assert_eq!(
             claude_file(dir.path(), oauth.clone()),
             CredentialStatus::present(true, None)
         );
-        for end in [json!(2000), json!(" 2000 ")] {
+        for end in [json!(REFRESH_END), json!(format!(" {REFRESH_END} ")), json!(2000)] {
+            let seconds = end == json!(2000);
             oauth["refreshTokenExpiresAt"] = end;
             assert_eq!(
                 claude_file(dir.path(), oauth.clone()),
-                CredentialStatus::present(true, Some(2000))
+                // A value that is not Unix milliseconds is dropped, never read as an end long past.
+                CredentialStatus::present(true, (!seconds).then_some(REFRESH_END))
             );
         }
     }

@@ -6,7 +6,7 @@ import { clearCachedRateLimits, getCachedRateLimits, loadRateLimits, setCachedRa
 import { loadCursorUsage } from "../../providers/model/cursorUsage";
 import { loadHarnessUsage } from "../../providers/model/harnessUsage";
 import {
-  accountSignIn, currentHealth, currentSignIns, loadHealthSettings, muteIssue, recheckHealth,
+  accountSignIn, currentHealth, currentSignIns, loadHealthSettings, muteIssue, recheckHealth, refreshedByTimer,
   saveHealthSettings, snoozeIssues, subscribeHealth,
 } from "./healthStore";
 
@@ -69,9 +69,34 @@ describe("health store", () => {
     seed(false);
     await recheckHealth({ force: true, login: { harness: "claude" } });
     expect(currentHealth()).toEqual([]);
-    expect(loadHealthSettings()).toMatchObject({ seen: [], muted: [], snoozedUntil: {} });
+    // One good read is not proof: the mute and the "seen" mark stay for a quarter of an hour.
+    expect(loadHealthSettings()).toMatchObject({ seen: [id], muted: [id] });
     expect(loadRateLimits).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(14 * 60_000);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    expect(loadHealthSettings()).toMatchObject({ seen: [id], muted: [id] });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    expect(loadHealthSettings()).toMatchObject({ seen: [], muted: [] });
+  });
+
+  it("keeps a mute when the issue goes away for a moment and comes back", async () => {
+    seed(true);
+    await recheckHealth();
+    muteIssue(id, true);
+    seed(false);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    seed(true);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    expect(currentHealth()[0]).toMatchObject({ id, muted: true });
+    // Back and gone again: the quarter of an hour starts over.
+    seed(false);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    expect(loadHealthSettings().muted).toEqual([id]);
   });
 
   it("uses new warning hours without a native read and reacts to storage changes", async () => {
@@ -112,6 +137,9 @@ describe("health store", () => {
     expect(loadHealthSettings()).toMatchObject({ seen: [id], muted: [id], snoozedUntil });
     seed(false);
     await recheckHealth();
+    expect(loadHealthSettings()).toMatchObject({ seen: [id], muted: [id], snoozedUntil });
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
     expect(loadHealthSettings()).toMatchObject({ seen: [], muted: [], snoozedUntil: {} });
   });
 
@@ -173,7 +201,83 @@ describe("health store", () => {
       await recheckHealth();
       expect(loadRateLimits).not.toHaveBeenCalled();
     } finally {
+      // Unknown evidence never clears a sign-out, so leave both logins read as signed in.
+      for (const harness of ["claude", "codex"] as const) {
+        setCachedRateLimits(harness, "default", { ...idleRateLimits(harness), status: "ok" });
+      }
+      await recheckHealth();
       clearCachedRateLimits();
+    }
+  });
+
+  it("re-reads a signed-out meter seat every five minutes, since nothing else does", async () => {
+    localStorage.removeItem("monocode.smoke.accounts");
+    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
+    try {
+      setCachedRateLimits("codex", "meter-seat", { ...idleRateLimits("codex"), status: "error", error: "not signed in" });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect((await recheckHealth()).map((row) => row.id)).toContain("signedOut:codex:meter-seat");
+      vi.mocked(loadRateLimits).mockClear();
+      await recheckHealth();
+      expect(loadRateLimits).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(300_000);
+      // Signed in from a terminal: the next read finds it and the issue clears.
+      vi.mocked(loadRateLimits).mockImplementation(async (harness, accountId) => {
+        setCachedRateLimits(harness, accountId, { ...idleRateLimits(harness), status: "ok" });
+        return getCachedRateLimits(harness, accountId);
+      });
+      expect((await recheckHealth()).map((row) => row.id)).not.toContain("signedOut:codex:meter-seat");
+      expect(loadRateLimits).toHaveBeenCalledExactlyOnceWith("codex", "meter-seat", true);
+    } finally {
+      vi.mocked(loadRateLimits).mockReset();
+      clearCachedRateLimits();
+    }
+  });
+
+  it("counts only Claude and Codex accounts as covered by the five-minute usage refresh", () => {
+    expect(refreshedByTimer({ harness: "claude", accountId: "default" })).toBe(true);
+    expect(refreshedByTimer({ harness: "codex", accountId: "work" })).toBe(true);
+    // These are read again by the health check itself while they say "signed out".
+    expect(refreshedByTimer({ harness: "codex", accountId: "meter-seat" })).toBe(false);
+    expect(refreshedByTimer({ harness: "devin", accountId: "default" })).toBe(false);
+    expect(refreshedByTimer({ harness: "grok", accountId: "default" })).toBe(false);
+  });
+
+  it("reads usage again when the sign-in is gone but an old reading still says fine", async () => {
+    localStorage.removeItem("monocode.smoke.accounts");
+    vi.mocked(invoke).mockResolvedValue({ state: "absent" });
+    try {
+      setCachedRateLimits("codex", "meter-seat", { ...idleRateLimits("codex"), status: "ok" });
+      await vi.advanceTimersByTimeAsync(300_000);
+      vi.mocked(loadRateLimits).mockClear();
+      vi.mocked(loadRateLimits).mockImplementation(async (harness, accountId) => {
+        setCachedRateLimits(harness, accountId, { ...idleRateLimits(harness), status: "error", error: "not signed in" });
+        return getCachedRateLimits(harness, accountId);
+      });
+      expect((await recheckHealth()).map((row) => row.id)).toContain("signedOut:codex:meter-seat");
+      expect(loadRateLimits).toHaveBeenCalledWith("codex", "meter-seat", true);
+    } finally {
+      vi.mocked(loadRateLimits).mockReset();
+      clearCachedRateLimits();
+    }
+  });
+
+  it("keeps a sign-in asked for while the same login is still being read", async () => {
+    localStorage.removeItem("monocode.smoke.accounts");
+    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
+    let release = () => {};
+    vi.mocked(loadRateLimits).mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve(getCachedRateLimits("claude", "default"));
+    }));
+    try {
+      const first = recheckHealth({ force: true, login: { harness: "claude" } });
+      await vi.advanceTimersByTimeAsync(0);
+      void recheckHealth({ force: true, login: { harness: "claude" } });
+      release();
+      await first;
+      expect(loadRateLimits).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.mocked(loadRateLimits).mockReset();
     }
   });
 

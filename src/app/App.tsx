@@ -10822,7 +10822,7 @@ function Workspace({
       if (stopped) return;
       // Starting the loop also runs its first check.
       if (!stopHealth) stopHealth = startHealthLoop();
-      else await recheckHealth();
+      else await recheckHealth().catch(() => {});
     };
     void refresh(false);
     const stopTimer = powerTimer(() => void refresh(true), 5 * 60_000, "poll");
@@ -16508,7 +16508,8 @@ function Workspace({
         const win = getCurrentWindow();
         const health = isHealthNotification(sessionId);
         if (health) {
-          const windows = await getAllWindows().catch(() => [win]);
+          // If the window list can't be read, only the main window acts, so two never do.
+          const windows = await getAllWindows().catch(() => (win.label === "main" ? [win] : []));
           const labels = windows.map((w) => w.label).sort();
           const target = labels.find((id) => id === "main" || id.startsWith("window-"))
             ?? labels.find((id) => id.startsWith("quick-session-"));
