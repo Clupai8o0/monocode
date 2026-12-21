@@ -10263,9 +10263,9 @@ function Workspace({
         const latest = current ?? lead;
         const next = addHandback(latest, meta, crypto.randomUUID());
         if (next === latest) return;
-        recordHandbackMessage(meta, workerCwd, latest);
         if (!current) {
           await upsertSession(next);
+          recordHandbackMessage(meta, workerCwd, latest);
           return;
         }
         sessionsRef.current = sessionsRef.current.map((s) =>
@@ -10273,6 +10273,7 @@ function Workspace({
         );
         setSessions(sessionsRef.current);
         persistSession(next);
+        recordHandbackMessage(meta, workerCwd, latest);
       })
       .catch(console.error);
     writes.set(leadId, queued);

@@ -81,3 +81,12 @@ it("logs a delivered handback from worker to lead", () => {
     text: "Added the chip.",
   });
 });
+
+it("refuses a chat that started waiting on the user after the plan was made", async () => {
+  const submit = vi.fn(() => true);
+  const asking = chat("asking", { pendingQuestion: { id: "q" } } as unknown as Partial<Session>);
+  await expect(
+    submitToSession({ session: () => asking, submit }, "asking", "hello", "r"),
+  ).rejects.toThrow("waiting on you");
+  expect(submit).not.toHaveBeenCalled();
+});

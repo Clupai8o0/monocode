@@ -112,3 +112,14 @@ it("records a SendMessage this session makes, once, with its result", async () =
   });
   expect(events.some((event) => event.type === "interjection")).toBe(false);
 });
+
+it("treats a prompt that only quotes the tag as an ordinary record", async () => {
+  claude.watchClaudeSession("s", watcher);
+  const { turn } = await start();
+  result();
+  await turn;
+  const quoted = peerRecord("Not really a message");
+  emit({ type: "user", message: quoted.message });
+  expect(watcher.turnStarted).not.toHaveBeenCalled();
+  expect(messageLog()).toHaveLength(0);
+});

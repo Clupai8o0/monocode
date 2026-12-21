@@ -263,3 +263,15 @@ describe("review fixes", () => {
     log.setMessageProjectResolver(() => undefined);
   });
 });
+
+describe("the sender's project", () => {
+  it("is stored on a receive, so a client sender stays out of personal feeds", async () => {
+    const log = await import("./messageLog");
+    log.resetMessageLogForTest();
+    log.setMessageProjectResolver((id) => (id === "c" ? "/Users/x/Documents/projects/upwork/acme" : undefined));
+    log.recordPeerReceive({ to: { sessionId: "p", cwd: "/Users/x/Documents/projects/mine" }, fromName: "c", fromSessionId: "c", body: "secret" });
+    log.setMessageProjectResolver(() => undefined);
+    const isClient = (path: string) => path.includes("/upwork/");
+    expect(log.visibleMessages(log.messageLog(), "/Users/x/Documents/projects/mine", isClient)).toHaveLength(0);
+  });
+});

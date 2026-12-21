@@ -1083,7 +1083,9 @@ function notePeerTraffic(
   if (isSubagentMessage(rec)) {
     return false;
   }
-  const arrival = parsePeerRecord(rec);
+  // Only Claude's own delivery counts: a prompt that quotes the tag is not one.
+  const arrival =
+    rec.origin != null || rec.isMeta === true ? parsePeerRecord(rec) : null;
   if (arrival) {
     const at = Date.now();
     const fromSessionId =
@@ -1115,7 +1117,8 @@ function notePeerTraffic(
     } catch {
       // The log is a convenience; the card above already shows the message.
     }
-    return true;
+    // Anything else in the record still goes through the normal path.
+    return toolResultsFromUserMessage(rec).length === 0;
   }
   for (const result of toolResultsFromUserMessage(rec)) {
     const tool = live.toolsById.get(result.toolUseId);

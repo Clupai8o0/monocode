@@ -78,6 +78,9 @@ export async function submitToSession(
   if (target.busy) {
     throw new Error("Busy; try again when it finishes");
   }
+  if (target.pendingQuestion || waitingOnUser().has(id)) {
+    throw new Error("It is waiting on you");
+  }
   if (sessionDraftBlock(target) || getComposerDraft(id)?.trim()) {
     throw new Error("It has an unsent draft");
   }

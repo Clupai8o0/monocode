@@ -332,7 +332,8 @@ export function recordPeerReceive(input: {
   const { to, fromName, fromSessionId, body, at = Date.now() } = input;
   return save({
     id: crypto.randomUUID(), kind: "peer", at, updatedAt: at, key: peerKey(body), text: body,
-    from: { name: fromName, sessionId: fromSessionId }, to,
+    // The sender's project keeps a client sender's message out of personal feeds.
+    from: { name: fromName, sessionId: fromSessionId, cwd: fromSessionId ? messageProject(fromSessionId, "") || undefined : undefined }, to,
     paired: { receive: true }, status: "delivered",
   });
 }
