@@ -47,6 +47,9 @@ import {
   loadRightPanelTabOrder,
   saveRightPanelTabOrder,
   loadSidebarTabOrder,
+  loadSidebarDensity,
+  saveSidebarDensity,
+  subscribeSidebarDensity,
 } from "./appearance";
 
 const KEY = "monocode.transcriptLayout";
@@ -84,6 +87,27 @@ function mockLocalStorage() {
     configurable: true,
   });
 }
+
+describe("sidebar density", () => {
+  beforeEach(mockLocalStorage);
+
+  it("defaults to compact for missing or invalid values", () => {
+    expect(loadSidebarDensity()).toBe("compact");
+    localStorage.setItem("monocode.sidebarDensity", "unknown");
+    expect(loadSidebarDensity()).toBe("compact");
+  });
+
+  it("notifies subscribers after saving and stops after unsubscribe", () => {
+    const changed = vi.fn(loadSidebarDensity);
+    const unsubscribe = subscribeSidebarDensity(changed);
+    saveSidebarDensity("comfortable");
+    unsubscribe();
+    expect(changed).toHaveReturnedWith("comfortable");
+    saveSidebarDensity("compact");
+    expect(loadSidebarDensity()).toBe("compact");
+    expect(changed).toHaveBeenCalledOnce();
+  });
+});
 
 describe("right panel tabs", () => {
   beforeEach(mockLocalStorage);

@@ -229,12 +229,15 @@ const FAVORITES_KEY = "monocode.favoriteModels";
 const MODEL_PICKER_TAB_KEY = "monocode.modelPickerTab";
 const HIDDEN_PICKER_PROVIDERS_KEY = "monocode.hiddenPickerProviders";
 const LAST_MODEL_KEY = "monocode.lastModel";
+const LAST_USED_MODEL_KEY = "monocode.lastUsedModel";
+const NEW_CHAT_MODEL_KEY = "monocode.newChatModel";
 const LAST_MODEL_SETTINGS_KEY = "monocode.lastModelSettings";
 const DEFAULT_MODELS_KEY = "monocode.defaultModels";
 const RECENT_MODELS_KEY = "monocode.recentModels";
 const RECENT_MODEL_LIMIT = 6;
 
 export type ModelPickerTab = "favorites" | HarnessId;
+export type NewChatModelMode = "last-used" | "default";
 
 export type LastModelChoice = {
   harness: HarnessId;
@@ -946,21 +949,46 @@ export function firstEnabledHarness(
 /** Provider + model new conversations should start with. */
 export function defaultSessionChoice(cwd?: string): LastModelChoice {
   const project = loadProjectProviderSettings(cwd);
-  const last = loadLastModelChoice();
+  const lastUsed =
+    !project.defaultHarness && loadNewChatModelMode() === "last-used"
+      ? loadLastUsedModel()
+      : null;
   const harness = firstEnabledHarness(
     cwd,
-    project.defaultHarness ?? last?.harness ?? "cursor",
+    project.defaultHarness ??
+      lastUsed?.harness ??
+      loadLastModelChoice()?.harness ??
+      "cursor",
   );
   const model =
     project.models?.[harness] ??
     (project.defaultHarness === harness ? project.defaultModel : undefined) ??
+    (lastUsed?.harness === harness ? lastUsed.model : undefined) ??
     preferredModelId(harness);
   return { harness, model };
 }
 
-export function loadLastModelChoice(): LastModelChoice | null {
+export function loadNewChatModelMode(): NewChatModelMode {
   try {
-    const raw = localStorage.getItem(LAST_MODEL_KEY);
+    return localStorage.getItem(NEW_CHAT_MODEL_KEY) === "default"
+      ? "default"
+      : "last-used";
+  } catch {
+    return "last-used";
+  }
+}
+
+export function saveNewChatModelMode(mode: NewChatModelMode) {
+  try {
+    localStorage.setItem(NEW_CHAT_MODEL_KEY, mode);
+  } catch {
+    // private mode / quota
+  }
+}
+
+function loadStoredModelChoice(key: string): LastModelChoice | null {
+  try {
+    const raw = localStorage.getItem(key);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (
@@ -980,13 +1008,30 @@ export function loadLastModelChoice(): LastModelChoice | null {
   }
 }
 
-export function saveLastModelChoice(harness: HarnessId, model: string) {
-  saveDefaultModel(harness, model);
+function saveStoredModelChoice(key: string, harness: HarnessId, model: string) {
   try {
-    localStorage.setItem(LAST_MODEL_KEY, JSON.stringify({ harness, model }));
+    localStorage.setItem(key, JSON.stringify({ harness, model }));
   } catch {
     // private mode / quota
   }
+}
+
+export function loadLastModelChoice(): LastModelChoice | null {
+  return loadStoredModelChoice(LAST_MODEL_KEY);
+}
+
+export function saveLastModelChoice(harness: HarnessId, model: string) {
+  saveDefaultModel(harness, model);
+  saveStoredModelChoice(LAST_MODEL_KEY, harness, model);
+}
+
+export function loadLastUsedModel(): LastModelChoice | null {
+  const choice = loadStoredModelChoice(LAST_USED_MODEL_KEY);
+  return choice?.model.trim() ? choice : null;
+}
+
+export function saveLastUsedModel(harness: HarnessId, model: string) {
+  saveStoredModelChoice(LAST_USED_MODEL_KEY, harness, model);
 }
 
 export function loadRecentModelChoices(): LastModelChoice[] {

@@ -3,6 +3,7 @@ import { act, createElement, StrictMode, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatSessionTitle } from "../../features/sessions/model/session";
+import { saveSidebarDensity } from "../../features/settings/model/appearance";
 import { formatReminderTime } from "../../features/sessions/model/sessionReminders";
 import { Sidebar } from "./Sidebar";
 import { saveProjectRailOrder } from "../../features/projects/model/recents";
@@ -228,7 +229,7 @@ describe("project swipe navigation", () => {
   );
 });
 
-describe("inset session previews", () => {
+describe("dense session previews", () => {
   function hover(target = card()) {
     act(() =>
       target.dispatchEvent(
@@ -248,7 +249,31 @@ describe("inset session previews", () => {
     props.inset = true;
   });
 
+  it("keeps Classic chats on one line with a preview, status and archive action", async () => {
+    props.inset = false;
+    props.onArchiveSession = vi.fn();
+    props.approvalSessionIds = new Set(["session-1"]);
+    props.sessions[0].branch = "feature/compact";
+    await act(async () => render());
+    expect(card().children).toHaveLength(1);
+    expect(
+      card().querySelector('[role="img"][data-session-needs="approval"]'),
+    ).not.toBeNull();
+    expect(card().textContent).not.toContain("feature/compact");
+    hover();
+    expect(preview()?.textContent).toContain("feature/compact");
+    const archive = card().querySelector<HTMLButtonElement>('[aria-label^="Archive "]')!;
+    act(() => archive.click());
+    expect(props.onArchiveSession).toHaveBeenCalledExactlyOnceWith("session-1", true);
+    expect(props.onSelectSession).not.toHaveBeenCalled();
+
+    act(() => saveSidebarDensity("comfortable"));
+    expect(card().children.length).toBeGreaterThan(1);
+    expect(preview()).toBeNull();
+  });
+
   it("shows the full session details immediately without a native title tooltip", () => {
+    saveSidebarDensity("comfortable");
     props.sessions[0] = {
       ...props.sessions[0],
       title: "Review hover previews",
@@ -1234,7 +1259,32 @@ describe("sidebar pinned sessions", () => {
   });
 });
 
-describe("sidebar orchestration card", () => {
+it("hangs agents below a compact Classic lead, including inside Pinned", async () => {
+  props.sessions[0].pinned = true;
+  props.sessions[0].orchestration = {
+    status: "active",
+    tasks: [
+      {
+        sessionId: "worker",
+        title: "Check changes",
+        harness: "codex",
+        model: "codex:test",
+        status: "completed",
+      },
+    ],
+  };
+  await act(async () => render());
+  expect(card().querySelector('[data-session-mode="orchestrator"]')).not.toBeNull();
+  const worker = '[data-orchestration-agent="worker"]';
+  expect(card().querySelector(worker)).toBeNull();
+  expect(card().closest("li")?.querySelector(worker)?.textContent).toContain(
+    "Check changes",
+  );
+});
+
+describe("comfortable sidebar orchestration card", () => {
+  beforeEach(() => saveSidebarDensity("comfortable"));
+
   it.each([false, true])(
     "keeps agents inside a distinct lead card (pinned=%s)",
     (pinned) => {
@@ -1508,6 +1558,7 @@ describe("sidebar orchestration card", () => {
 
 describe("sidebar automation card", () => {
   it("shows a bolt on sessions started by an automation", () => {
+    saveSidebarDensity("comfortable");
     props.busySessionIds = new Set();
     props.sessions[0].automationId = "automation-1";
     act(() => render());
@@ -1548,6 +1599,7 @@ describe("sidebar linked work item updates", () => {
   });
 
   it("uses the footer for the linked issue or PR instead of a second harness icon", () => {
+    saveSidebarDensity("comfortable");
     props.busySessionIds = new Set();
     props.onArchiveSession = vi.fn();
     props.sessions = [
@@ -2339,6 +2391,7 @@ describe("sidebar working agents", () => {
 });
 
 it("labels preserved sessions as having no branch selected", () => {
+  saveSidebarDensity("comfortable");
   props.sessions = [
     {
       ...props.sessions[0],

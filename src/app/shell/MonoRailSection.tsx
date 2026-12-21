@@ -24,6 +24,7 @@ import { saveMonosEnabled } from "../../features/settings/model/settings";
 import {
   loadMonoRailOpen,
   saveMonoRailOpen,
+  useSidebarDensity,
 } from "../../features/settings/model/appearance";
 import { ProjectBackgroundDialog } from "../../features/projects/ui/ProjectBackgroundDialog";
 import { monoBackgroundKey } from "../../features/monos/model/monoBackground";
@@ -93,6 +94,8 @@ export function MonoRailSection({
   project?: string;
 }) {
   const snapshot = useSyncExternalStore(subscribeMonos, monosSnapshot);
+  const density = useSidebarDensity();
+  const compact = project == null && density === "compact";
   const monos = useMemo(
     () => listMonos().filter((mono) => !project || monoShowsIn(mono, project)),
     [snapshot, project],
@@ -205,19 +208,24 @@ export function MonoRailSection({
           const projects = look.projects.length
             ? monoProjectsPhrase(look.projects)
             : "No projects yet";
+          const activity = compact
+            ? state.activity?.trim() || undefined
+            : state.activity;
           const status =
             state.status === "idle"
               ? undefined
-              : (state.activity ?? MONO_STATUS_LABEL[state.status]);
+              : (activity ?? MONO_STATUS_LABEL[state.status]);
           // What it does while it waits, what it is doing once it works.
-          const line = look.job ? (status ?? look.job) : undefined;
+          const showJob = !compact && !!look.job;
+          const line = showJob ? (status ?? look.job) : undefined;
+          const height = compact ? "h-7" : showJob ? "h-11" : "h-8";
           return (
             <div
               key={mono.id}
               ref={(el) => sortable.setItemRef(mono.id, el)}
               data-selected={selected || undefined}
               data-mono-status={state.status}
-              className={`reorder-item project-reorder-item group relative flex ${look.job ? "h-11" : "h-8"} cursor-default touch-none items-stretch rounded-md px-2 ${
+              className={`reorder-item project-reorder-item group relative flex ${height} cursor-default touch-none items-stretch rounded-md px-2 ${
                 selected ? "bg-selection-strong text-content" : "opacity-65"
               }`}
               onPointerDown={(event) => {
@@ -269,7 +277,7 @@ export function MonoRailSection({
                   name={look.mascot}
                   color={look.color}
                   status={state.status}
-                  className={look.job ? "size-5 shrink-0" : undefined}
+                  className={showJob ? "size-5 shrink-0" : undefined}
                 />
                 <span className="flex min-w-0 flex-1 flex-col">
                   {state.status === "working" ? (
@@ -294,6 +302,11 @@ export function MonoRailSection({
                     </span>
                   ) : null}
                 </span>
+                {compact && status ? (
+                  <span className="max-w-[45%] truncate text-right text-[11px] text-content/50">
+                    {status}
+                  </span>
+                ) : null}
                 {unseen ? (
                   <span
                     aria-hidden

@@ -136,10 +136,12 @@ import {
   saveThemeDarkLightness,
   saveThemePreference,
   saveSidebarBlur,
+  saveSidebarDensity,
   saveSidebarOpacity,
   saveThemeHue,
   saveThemeSaturation,
   saveWorkspaceTheme,
+  useSidebarDensity,
   isLightScheme,
   saveTranscriptLayout,
   saveTranscriptAnchor,
@@ -151,6 +153,7 @@ import {
   SIDEBAR_BLUR_DEFAULT,
   SIDEBAR_BLUR_MAX,
   SIDEBAR_BLUR_MIN,
+  SIDEBAR_DENSITY_DEFAULT,
   SIDEBAR_OPACITY_DEFAULT,
   SIDEBAR_OPACITY_MAX,
   SIDEBAR_OPACITY_MIN,
@@ -221,10 +224,13 @@ import {
   loadDefaultModels,
   loadHiddenPickerProviders,
   loadLastModelChoice,
+  loadNewChatModelMode,
   modelsFor,
   resolveModel,
   saveDefaultModel,
   saveLastModelChoice,
+  saveLastUsedModel,
+  saveNewChatModelMode,
   savePickerProviderVisible,
   subscribeModels,
 } from "../../sessions/model/models";
@@ -540,6 +546,7 @@ export function SettingsView({
 }: Props) {
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const [revealed, setRevealed] = useState<string | null>(anchor);
+  const [providerScope, setProviderScope] = useState(GLOBAL_PROVIDER_SCOPE);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const appearance = useAppearanceSettings(
@@ -548,6 +555,10 @@ export function SettingsView({
   );
 
   useEffect(() => setRevealed(anchor), [anchor, notificationSettingsRequest]);
+
+  useEffect(() => {
+    if (section !== "providers") setProviderScope(GLOBAL_PROVIDER_SCOPE);
+  }, [section]);
 
   // Section is a dependency so a search result on another page scrolls once
   // that page has mounted the row.
@@ -566,6 +577,9 @@ export function SettingsView({
   const onReveal = useCallback(
     (next: SettingsSectionId, settingId: string | null) => {
       if (next !== section) onSelectSection?.(next);
+      if (settingId === NEW_CHAT_MODEL_SETTING.id) {
+        setProviderScope(GLOBAL_PROVIDER_SCOPE);
+      }
       setRevealed(settingId);
     },
     [onSelectSection, section],
@@ -706,7 +720,12 @@ export function SettingsView({
                 <McpSettings cwd={cwd} recents={recents} />
               ) : null}
               {section === "providers" ? (
-                <ProvidersPage cwd={cwd} recents={recents} />
+                <ProvidersPage
+                  cwd={cwd}
+                  recents={recents}
+                  scope={providerScope}
+                  setScope={setProviderScope}
+                />
               ) : null}
               {section === "worktrees" ? (
                 <WorktreesPage
@@ -2289,6 +2308,7 @@ function useAppearanceSettings(
     onDarkLightness(THEME_DARK_LIGHTNESS_DEFAULT);
     onBodyGlass(BODY_GLASS_DEFAULT);
     onInsetLayout(INSET_LAYOUT_DEFAULT);
+    saveSidebarDensity(SIDEBAR_DENSITY_DEFAULT);
     onInsetGlass(INSET_GLASS_DEFAULT);
     // After the accent: turning Crayon off repaints the saved one. Its
     // colours go back to the first palette too.
@@ -2384,6 +2404,7 @@ function useAppearanceSettings(
 }
 
 function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
+  const sidebarDensity = useSidebarDensity();
   const percent = Math.round(appearance.opacity * 100);
   const glassDisabled = useColorScheme() === "light";
   // The inset workspace takes its colours from the workspace theme and has a
@@ -2657,6 +2678,23 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             onChange={(value) => appearance.onInsetLayout(value === "focused")}
           />
         </Row>
+        {inset ? null : (
+          <Row
+            id="sidebar-density"
+            label="Sidebar density"
+            description="Compact shows one line per chat and Mono. Comfortable shows more detail."
+          >
+            <Segmented
+              label="Sidebar density"
+              value={sidebarDensity}
+              options={[
+                { value: "compact", label: "Compact" },
+                { value: "comfortable", label: "Comfortable" },
+              ]}
+              onChange={saveSidebarDensity}
+            />
+          </Row>
+        )}
         <Row
           id="collapsed-project-rail"
           label="Collapsed project rail"
@@ -3540,12 +3578,21 @@ function ProviderBinaryControl({
   );
 }
 
+const NEW_CHAT_MODEL_SETTING = {
+  id: "new-chat-last-used-model",
+  label: "Start new chats with the last used model",
+} as const;
+
 function ProvidersPage({
   cwd,
   recents,
+  scope,
+  setScope,
 }: {
   cwd?: string;
   recents?: RecentProject[];
+  scope: string;
+  setScope: (scope: string) => void;
 }) {
   useSyncExternalStore(subscribeModels, getModelSnapshot, getModelSnapshot);
   useSyncExternalStore(
@@ -3560,11 +3607,11 @@ function ProvidersPage({
   );
   void providersRevision;
   const [choice, setChoice] = useState(loadLastModelChoice);
+  const [newChatMode, setNewChatMode] = useState(loadNewChatModelMode);
   const [defaultModels, setDefaultModels] = useState(loadDefaultModels);
   const [claudeHooks, setClaudeHooks] = useState(loadClaudeHooks);
   const [idleAgentLimit, setIdleAgentLimit] =
     useState<IdleAgentLimit>(loadIdleAgentLimit);
-  const [scope, setScope] = useState<string>(GLOBAL_PROVIDER_SCOPE);
   const [hiddenGlobally, setHiddenGlobally] = useState(
     loadHiddenPickerProviders,
   );
@@ -3599,13 +3646,15 @@ function ProvidersPage({
 
   const project = scope === GLOBAL_PROVIDER_SCOPE ? null : scope;
   const projectSettings = project ? loadProjectProviderSettings(project) : {};
-  // A project without overrides inherits the global default provider, the same
-  // way `defaultSessionChoice` resolves it for new conversations.
+  // A project with no default of its own follows the last pick when that is
+  // on, so it inherits no provider and any can be pinned to it.
   const effectiveDefaultHarness = project
-    ? firstEnabledHarness(
-        project,
-        projectSettings.defaultHarness ?? choice?.harness ?? "cursor",
-      )
+    ? projectSettings.defaultHarness == null && newChatMode === "last-used"
+      ? null
+      : firstEnabledHarness(
+          project,
+          projectSettings.defaultHarness ?? choice?.harness ?? "cursor",
+        )
     : (choice?.harness ?? null);
 
   useEffect(() => {
@@ -3616,7 +3665,7 @@ function ProvidersPage({
     if (!scopeOptions.some((option) => option.value === scope)) {
       setScope(GLOBAL_PROVIDER_SCOPE);
     }
-  }, [scope, scopeOptions]);
+  }, [scope, scopeOptions, setScope]);
 
   const onClaudeHooks = (next: boolean) => {
     saveClaudeHooks(next);
@@ -3631,6 +3680,12 @@ function ProvidersPage({
     enforceHarnessIdleLimit();
   };
 
+  const onNewChatMode = (on: boolean) => {
+    const mode = on ? "last-used" : "default";
+    saveNewChatModelMode(mode);
+    setNewChatMode(mode);
+  };
+
   const onModelChange = (harness: HarnessId, model: string) => {
     if (project) {
       setProjectDefaultModel(project, harness, model);
@@ -3640,6 +3695,7 @@ function ProvidersPage({
     setDefaultModels((prev) => ({ ...prev, [harness]: model }));
     if (choice?.harness === harness) {
       saveLastModelChoice(harness, model);
+      saveLastUsedModel(harness, model);
       setChoice({ harness, model });
     }
   };
@@ -3650,6 +3706,7 @@ function ProvidersPage({
       return;
     }
     saveLastModelChoice(harness, model);
+    saveLastUsedModel(harness, model);
     setDefaultModels((prev) => ({ ...prev, [harness]: model }));
     setChoice({ harness, model });
   };
@@ -3730,6 +3787,19 @@ function ProvidersPage({
             />
           );
         })}
+        {!project ? (
+          <Row
+            id={NEW_CHAT_MODEL_SETTING.id}
+            label={NEW_CHAT_MODEL_SETTING.label}
+            description="New chats open with the provider and model you last picked. Turn this off to always start with the default above. A project's own default still wins."
+          >
+            <Toggle
+              label={NEW_CHAT_MODEL_SETTING.label}
+              on={newChatMode === "last-used"}
+              onChange={onNewChatMode}
+            />
+          </Row>
+        ) : null}
         {project ? (
           <Row
             id="project-full-access"

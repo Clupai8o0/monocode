@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { afterStorageWrite, dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { hslToRgb, isHexColor, type Rgb } from "../../../shared/lib/colorUtils";
@@ -32,6 +33,7 @@ const THEME_SATURATION_KEY = "monocode.themeSaturation";
 const THEME_DARK_LIGHTNESS_KEY = "monocode.themeDarkLightness";
 const OPACITY_KEY = "monocode.sidebarOpacity";
 const BLUR_KEY = "monocode.sidebarBlur";
+const SIDEBAR_DENSITY_KEY = "monocode.sidebarDensity";
 const PROJECT_RAIL_OPEN_KEY = "monocode.projectRailOpen";
 const MONO_RAIL_OPEN_KEY = "monocode.monoRailOpen";
 const SESSION_SIDEBAR_OPEN_KEY = "monocode.sessionSidebarOpen";
@@ -162,6 +164,10 @@ export const SIDEBAR_OPACITY_DEFAULT = 0.85;
 export const SIDEBAR_BLUR_MIN = 1;
 export const SIDEBAR_BLUR_MAX = 64;
 export const SIDEBAR_BLUR_DEFAULT = 24;
+
+export type SidebarDensity = "compact" | "comfortable";
+export const SIDEBAR_DENSITY_DEFAULT: SidebarDensity = "compact";
+export const SIDEBAR_DENSITY_CHANGE_EVENT = "monocode:sidebar-density-change";
 
 export const PROJECT_RAIL_WIDTH_MIN = 180;
 export const PROJECT_RAIL_WIDTH_MAX = 360;
@@ -778,6 +784,46 @@ export function loadInsetGlass(): boolean {
 
 export function saveInsetGlass(value: boolean) {
   writeFlag(INSET_GLASS_KEY, value);
+}
+
+export function loadSidebarDensity(): SidebarDensity {
+  try {
+    const value = localStorage.getItem(SIDEBAR_DENSITY_KEY);
+    return value === "compact" || value === "comfortable"
+      ? value
+      : SIDEBAR_DENSITY_DEFAULT;
+  } catch {
+    return SIDEBAR_DENSITY_DEFAULT;
+  }
+}
+
+export function saveSidebarDensity(value: SidebarDensity) {
+  try {
+    writePreference(SIDEBAR_DENSITY_KEY, value);
+  } catch {
+    // private mode / quota
+  }
+  if (typeof window === "undefined") return;
+  dispatchStoreEvent(
+    new CustomEvent<SidebarDensity>(SIDEBAR_DENSITY_CHANGE_EVENT, {
+      detail: value,
+    }),
+  );
+}
+
+export function subscribeSidebarDensity(onStoreChange: () => void) {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(SIDEBAR_DENSITY_CHANGE_EVENT, onStoreChange);
+  return () =>
+    window.removeEventListener(SIDEBAR_DENSITY_CHANGE_EVENT, onStoreChange);
+}
+
+export function useSidebarDensity() {
+  return useSyncExternalStore(
+    subscribeSidebarDensity,
+    loadSidebarDensity,
+    () => SIDEBAR_DENSITY_DEFAULT,
+  );
 }
 
 export function loadInsetLayout(): boolean {

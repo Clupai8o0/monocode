@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createMono, saveMonoJob } from "../../features/monos/model/mono";
+import { saveSidebarDensity } from "../../features/settings/model/appearance";
 import { loadMonosEnabled } from "../../features/settings/model/settings";
 import { MonoRailSection } from "./MonoRailSection";
 
@@ -86,7 +87,48 @@ it("counts a mono's unread replies, except the one open", () => {
   expect(badge()).toBeNull();
 });
 
-it("says what a mono does under its name, and what it is doing while it works", () => {
+it("keeps compact Monos on one line with job details in the label", () => {
+  const mono = createMono(["/workspace/demo"]);
+  saveMonoJob(mono.id, "Fixes merges");
+  render();
+  const row = container.querySelector<HTMLElement>("[data-mono-status]")!;
+  const button = row.querySelector("button")!;
+  expect(row.classList).toContain("h-7");
+  expect(button.firstElementChild?.classList).toContain("size-4");
+  expect(row.querySelector("[data-mono-line]")).toBeNull();
+  expect(button.textContent).not.toContain("Fixes merges");
+  expect(button.title).toContain("Fixes merges");
+  expect(button.getAttribute("aria-label")).toContain("demo");
+
+  render({
+    states: new Map([
+      [mono.id, { status: "working", activity: "Reading the diff" }],
+    ]),
+  });
+  expect(row.querySelector("[data-mono-line]")).toBeNull();
+  expect(row.querySelector(".shimmer-text")).not.toBeNull();
+  expect(button.textContent).toContain("Reading the diff");
+  expect(button.getAttribute("aria-label")).toContain("Fixes merges");
+
+  const states = new Map([
+    [mono.id, { status: "needs-you" as const, activity: "" }],
+  ]);
+  render({ states });
+  // Only a working Mono shimmers; one waiting on you just says so.
+  expect(row.querySelector(".shimmer-text")).toBeNull();
+  expect(button.textContent).toContain("Needs you");
+
+  render({ project: "/workspace/demo", states });
+  expect(button.firstElementChild?.classList).toContain("size-5");
+  render({ project: "/workspace/demo" });
+  expect(row.classList).toContain("h-11");
+  expect(row.querySelector("[data-mono-line]")?.textContent).toBe(
+    "Fixes merges",
+  );
+});
+
+it("shows the job or current activity under the name in Comfortable", () => {
+  saveSidebarDensity("comfortable");
   const mono = createMono();
   const line = () => container.querySelector("[data-mono-line]")?.textContent;
   render();

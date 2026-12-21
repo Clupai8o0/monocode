@@ -68,6 +68,7 @@ import {
   saveSidebarTabOrder,
   loadRightPanelTabOrder,
   saveRightPanelTabOrder,
+  useSidebarDensity,
   type RightPanelTab,
   type SidebarTabId,
 } from "../../features/settings/model/appearance";
@@ -536,6 +537,8 @@ function SidebarComponent({
   monoViewActive = false,
 }: Props) {
   const trafficLightsVisible = useTrafficLightsVisible();
+  const density = useSidebarDensity();
+  const dense = inset || density === "compact";
   const remoteProject = isRemoteProjectPath(cwd);
   const tab: SidebarTabId = requestedTab;
   const remote = useRemoteProjectSessions(cwd, remoteProject);
@@ -2035,7 +2038,7 @@ function SidebarComponent({
         closeBadge={!remoteProject}
         dropTarget={isSessionDrop("session", session.id)}
         compact={compact}
-        dense={inset}
+        dense={dense}
         nested={nested}
         startedCount={startedCount}
         startedOpen={startedOpen}
@@ -2853,7 +2856,7 @@ function SidebarComponent({
                               }
                               sessions={entry.sessions}
                               expanded={expanded}
-                              dense={inset}
+                              dense={dense}
                               dropTarget={false}
                               busy={entry.sessions.some((session) =>
                                 listedBusySessionIds.has(session.id),
@@ -3009,7 +3012,7 @@ function SidebarComponent({
                                 folder={entry.folder}
                                 sessions={entry.sessions}
                                 expanded={expanded}
-                                dense={inset}
+                                dense={dense}
                                 dropTarget={isSessionDrop(
                                   "folder",
                                   entry.folder.id,
@@ -4968,8 +4971,7 @@ export const SessionCard = memo(function SessionCard({
   closeBadge?: boolean;
   dropTarget?: boolean;
   compact?: boolean;
-  /** One line: status dot, provider mark, title and time, for the inset
-   * layout's list. */
+  /** One line for Focused and compact Classic sidebars. */
   dense?: boolean;
   /** A session another one started, on the rail under it: a smaller, muted
    * title like an orchestrator's agent rows. */

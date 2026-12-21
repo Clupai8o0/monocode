@@ -469,6 +469,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "classic focused new preview sidebar navigation tabs inset workspace card rounded floating linear frame",
   },
   {
+    id: "sidebar-density",
+    section: "appearance",
+    label: "Sidebar density",
+    keywords: "classic layout compact comfortable chats monos detail",
+  },
+  {
     id: "interface-scale",
     section: "appearance",
     label: "Interface scale",
@@ -559,6 +565,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
     label: "Agent CLIs",
     keywords:
       "codex opencode cursor grok pi omp fx hermes antigravity devin binary path",
+  },
+  {
+    id: "new-chat-last-used-model",
+    section: "providers",
+    label: "Start new chats with the last used model",
+    keywords: "default provider remember previous recent model new chat",
   },
   {
     id: "provider-accounts",
@@ -668,6 +680,7 @@ export const INSET_LAYOUT_HIDDEN_SETTINGS: ReadonlySet<string> = new Set([
   "sidebar-opacity",
   "blur",
   "main-pane-glass",
+  "sidebar-density",
 ]);
 export const CLASSIC_LAYOUT_HIDDEN_SETTINGS: ReadonlySet<string> = new Set([
   "workspace-theme",
