@@ -13,7 +13,13 @@ const policy = { version: 1, clientFolders: ["/clients"], projects: {} };
 const operator = vi.hoisted(() => vi.fn());
 vi.mock("../../agent-app/hooks/useOperatorPolicy", () => ({ useOperatorPolicy: operator }));
 // Real locations: /work/linked is a symlink into the client folder.
-const realPath = vi.hoisted(() => (path: string) => path.replace(/^\/work\/linked/, "/clients/linked"));
+// /gone has no real location at all.
+const realPath = vi.hoisted(() => (path: string) => {
+  if (path.startsWith("/gone")) {
+    throw new Error("No such folder");
+  }
+  return path.replace(/^\/work\/linked/, "/clients/linked");
+});
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (_command: string, args: { path: string }) => realPath(args.path)),
 }));
@@ -288,5 +294,15 @@ describe("Send to all", () => {
     await settle();
     expect(panel().textContent).toContain("Gets it (1): Alpha");
     expect(panel().textContent).not.toContain("Linked");
+  });
+
+  it("keeps a folder out of the feed when its real location cannot be checked", async () => {
+    recordMessage({ ...app, from: { sessionId: "g", name: "Gone", cwd: "/gone/app" }, text: "gone-note" });
+    recordMessage({ ...app, text: "plain" });
+    render();
+    await settle();
+    click(chip());
+    expect(panel().textContent).toContain("plain");
+    expect(panel().textContent).not.toContain("gone-note");
   });
 });

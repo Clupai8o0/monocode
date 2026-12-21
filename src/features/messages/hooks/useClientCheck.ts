@@ -4,8 +4,7 @@ import { useOperatorPolicy } from "../../agent-app/hooks/useOperatorPolicy";
 import { operatorProject, operatorProjectClient } from "../../agent-app/model/operatorPolicy";
 import { isClientPath } from "../../sync/model/projectKeys";
 
-const canonical = (path: string) =>
-  invoke<string>("operator_path_canonical", { path }).catch(() => path);
+const canonical = (path: string) => invoke<string>("operator_path_canonical", { path });
 
 /**
  * Is this folder a client project, at its real location too? A symlinked client
@@ -29,10 +28,12 @@ export function useClientCheck(paths: readonly string[]): ((path: string) => boo
     }
     let live = true;
     void Promise.all(missing.map(async (path) => {
-      const [client, resolved] = await Promise.all([
-        operatorProjectClient(policy, path, canonical).catch(() => true),
-        canonical(path),
-      ]);
+      const resolved = await canonical(path).catch(() => undefined);
+      if (resolved === undefined) {
+        // No real location to check (gone, or unreadable): keep it out.
+        return [path, true] as const;
+      }
+      const client = await operatorProjectClient(policy, path, canonical).catch(() => true);
       return [path, client || isClientPath(resolved)] as const;
     })).then((answers) => {
       if (!live) {

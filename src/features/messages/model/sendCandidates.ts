@@ -55,6 +55,8 @@ export function sendCandidatesFrom(
 export type SendSubmitDeps = {
   session(id: string): Session | undefined;
   submit(id: string, text: string, requestId: string): boolean | Promise<boolean>;
+  /** Monos and orchestration sessions never get a broadcast, even if they became one meanwhile. */
+  facts?: SendCandidateFacts;
   /** The project wall, on real paths, from the sending project: a reason when this chat is out of reach. */
   blocked?(session: Session, from?: string): Promise<string | undefined>;
 };
@@ -108,6 +110,9 @@ function readyTarget(deps: SendSubmitDeps, id: string, requestId: string): Sessi
   if (sessionDraftBlock(target) || getComposerDraft(id)?.trim()) {
     throw new Error("It has an unsent draft");
   }
+  if (deps.facts?.isMono(id) || deps.facts?.isOrchestration(target)) {
+    throw new Error("It is a Mono or part of an orchestration");
+  }
   return target;
 }
 
@@ -125,6 +130,7 @@ export function sendToAllAdapter(
   const deps: SendSubmitDeps = {
     session: (id) => sessions().find((session) => session.id === id),
     submit,
+    facts,
     blocked,
   };
   return {

@@ -132,3 +132,11 @@ it("checks the wall from the project the batch started in", async () => {
   await adapter.submit("c", "hello", "r", "/origin");
   expect(blocked).toHaveBeenCalledWith(expect.objectContaining({ id: "c" }), "/origin");
 });
+
+it("refuses a chat that joined an orchestration after the plan was made", async () => {
+  const submit = vi.fn(() => true);
+  const adapter = sendToAllAdapter(() => [chat("c")],
+    { isMono: () => false, isOrchestration: () => true }, submit);
+  await expect(adapter.submit("c", "hello", "r")).rejects.toThrow("orchestration");
+  expect(submit).not.toHaveBeenCalled();
+});
