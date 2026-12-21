@@ -2,7 +2,10 @@ import { useEffect, useSyncExternalStore } from "react";
 import { subscribeMonos } from "../../monos/model/mono";
 import { SOUL_CHANGED } from "../../monos/model/monoFiles";
 import { loadRecents, subscribeArchivedProjects, subscribeProjectPathsChanged, type RecentProject } from "../../projects/model/recents";
-import { loadCollapsedProjectRailMode, type CollapsedProjectRailMode } from "../../settings/model/settings";
+import {
+  loadCollapsedProjectRailMode, loadProjectRailSort,
+  type CollapsedProjectRailMode, type ProjectRailSort,
+} from "../../settings/model/settings";
 import { subscribePreferenceWrites } from "../../settings/model/storageFlags";
 import { subscribeFeatures } from "../../switches/model/featureSwitches";
 import { storageSnapshot, watchedKeys } from "./local";
@@ -200,9 +203,11 @@ export function startSync(refresh: () => void) {
 export function useSettingsSync(
   setRecents: (projects: RecentProject[]) => void,
   setRailMode: (mode: CollapsedProjectRailMode) => void,
+  setRailSort: (sort: ProjectRailSort) => void,
 ) {
   useEffect(() => startSync(() => {
     setRecents(loadRecents());
     setRailMode(loadCollapsedProjectRailMode());
-  }), [setRecents, setRailMode]);
+    setRailSort(loadProjectRailSort());
+  }), [setRecents, setRailMode, setRailSort]);
 }

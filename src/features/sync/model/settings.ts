@@ -54,6 +54,7 @@ const stores: Record<string, Store> = {
   "monocode.fileTabMode": store(settings.loadFileTabMode, settings.saveFileTabMode, oneOf("pane", "workspace")),
   "monocode.tabAnimationsEnabled": flag(settings.loadTabAnimationsEnabled, settings.saveTabAnimationsEnabled),
   "monocode.collapsedProjectRailMode": store(settings.loadCollapsedProjectRailMode, settings.saveCollapsedProjectRailMode, oneOf("compact", "hidden")),
+  "monocode.projectRailSort": store(settings.loadProjectRailSort, settings.saveProjectRailSort, oneOf("lastUsed", "manual")),
   // The regular getter also gates Notes on this process's launch switches.
   "monocode.notesEnabled": flag(() => readFlag("monocode.notesEnabled") ?? settings.NOTES_ENABLED_DEFAULT, settings.saveNotesEnabled),
   "monocode.monosEnabled": flag(settings.loadMonosEnabled, settings.saveMonosEnabled),

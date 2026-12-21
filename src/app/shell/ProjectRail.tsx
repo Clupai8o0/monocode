@@ -16,6 +16,7 @@ import {
 } from "../../shared/ui/icons";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -40,7 +41,8 @@ import { MOD } from "../../platform/tauri/platform";
 import { useTrafficLightsVisible } from "../../platform/tauri/useTrafficLightsVisible";
 import { pathKey, projectKey, projectName } from "../../shared/lib/paths";
 import {
-  useProjectUse,
+  loadProjectUse,
+  useRailProjectUse,
   type ProjectUse,
 } from "../../features/projects/model/projectUse";
 import {
@@ -52,6 +54,7 @@ import {
   sameProjectPath,
   saveProjectRailOrder,
   subscribeProjectPathsChanged,
+  subscribeProjectRailOrder,
   syncProjectRailOrder,
   toggleProjectPin,
   type RecentProject,
@@ -102,7 +105,7 @@ import { useProjectMenu } from "./useProjectMenu";
 import { MonoRailSection, type MonoRailProps } from "./MonoRailSection";
 import { useProjectNeeds } from "../../features/needsYou/model/projectNeeds";
 
-// Unpinned rows share the card's click handling but have no draggable ids.
+// Last-used rows share the card's click handling but have no draggable ids.
 const NO_DRAG_IDS: string[] = [];
 
 type Props = {
@@ -219,13 +222,19 @@ export function ProjectRail({
   }, [visible, sharedWidthValue, setPaneWidth]);
   const [railOrder, setRailOrder] = useState(loadProjectRailOrder);
   const [pinnedPaths, setPinnedPaths] = useState(loadPinnedProjects);
-  const liveUse = useProjectUse();
+  const liveUse = useRailProjectUse();
+  const manual = liveUse === null;
+  const [hovering, setHovering] = useState(false);
   const [heldUse, setHeldUse] = useState<ProjectUse | null>(null);
-  const projectUse = heldUse ?? liveUse;
+  const projectUse = manual ? null : heldUse ?? liveUse;
   useEffect(() => {
     // Hiding the list can skip pointerleave.
-    if (!visible || settingsOpen) setHeldUse(null);
+    if (!visible || settingsOpen) setHovering(false);
   }, [visible, settingsOpen]);
+  useEffect(() => {
+    // Also holds when another window switches to Last used under a resting pointer.
+    setHeldUse(hovering && !manual ? loadProjectUse() : null);
+  }, [hovering, manual]);
   const [groupLabels, setGroupLabels] = useState(loadTabGroupLabels);
   const [groupColors, setGroupColors] = useState(loadTabGroupColors);
   const [groupMascots, setGroupMascots] = useState(loadTabGroupMascots);
@@ -238,9 +247,17 @@ export function ProjectRail({
   );
   useEffect(
     () =>
-      subscribeProjectPathsChanged(() => {
+      subscribeProjectRailOrder(() => {
+        // Also fires when another window drags or pins.
         setRailOrder(loadProjectRailOrder());
-        setPinnedPaths(loadPinnedProjects());
+        const pins = loadPinnedProjects();
+        setPinnedPaths((prev) => pins.join("\0") === prev.join("\0") ? prev : pins);
+      }),
+    [],
+  );
+  useEffect(
+    () =>
+      subscribeProjectPathsChanged(() => {
         setGroupLabels(loadTabGroupLabels());
         setGroupColors(loadTabGroupColors());
         setGroupMascots(loadTabGroupMascots());
@@ -311,10 +328,15 @@ export function ProjectRail({
     return set;
   }, [busyPaths]);
 
-  useEffect(() => {
+  // Only local project changes add slots. A pin from another window can arrive
+  // while these recents still hold a project that window removed.
+  const placeNewProjects = useEffectEvent(() => {
     const next = placeNewRailProjects(syncProjectRailOrder([], allProjects));
     setRailOrder((prev) => next.join("\0") === prev.join("\0") ? prev : next);
-  }, [allProjects]);
+  });
+  useEffect(() => {
+    placeNewProjects();
+  }, [recents, cwd]);
 
   useEffect(() => {
     if (!projectMenu.isOpen) return;
@@ -356,6 +378,16 @@ export function ProjectRail({
   const onReorderPinned = (ids: string[]) => {
     const subset = new Set(sections.pinned.map((item) => item.path));
     const next = reorderSubset(placeNewRailProjects(railOrder), ids, subset);
+    setRailOrder(next);
+    saveProjectRailOrder(next);
+  };
+
+  const onReorderProjects = (ids: string[]) => {
+    // Another window can remove a slot while this list still shows its row.
+    const order = loadProjectRailOrder();
+    const saved = new Map(order.map((path) => [pathKey(path), path]));
+    const current = ids.flatMap((id) => saved.get(pathKey(id)) ?? []);
+    const next = reorderSubset(order, current, new Set(current));
     setRailOrder(next);
     saveProjectRailOrder(next);
   };
@@ -405,10 +437,13 @@ export function ProjectRail({
     learningItems.some((item) => item.active) ||
     !!monos?.activeId;
   const pinnedIds = sections.pinned.map((item) => item.path);
+  const projectIds = manual
+    ? groupedProjectSections.ungrouped.map((item) => item.path)
+    : NO_DRAG_IDS;
   const groupIds = groupedProjectSections.grouped.map(({ group }) => group.id);
   const groupSortable = useAnimatedReorder(groupIds, reorderProjectGroups, "y");
   const pinnedSortable = useAnimatedReorder(pinnedIds, onReorderPinned, "y");
-  const projectSortable = useAnimatedReorder(NO_DRAG_IDS, () => {}, "y");
+  const projectSortable = useAnimatedReorder(projectIds, onReorderProjects, "y");
   return (
     <nav
       ref={resize.setPaneRef}
@@ -463,8 +498,8 @@ export function ProjectRail({
               lockOverscroll(el);
               scrollRef.current = el;
             }}
-            onPointerEnter={() => setHeldUse(liveUse)}
-            onPointerLeave={() => setHeldUse(null)}
+            onPointerEnter={() => setHovering(true)}
+            onPointerLeave={() => setHovering(false)}
             className="flex min-h-[140px] flex-1 flex-col overflow-y-auto overscroll-none pb-2"
           >
             {monos ? <MonoRailSection {...monos} /> : null}
@@ -512,6 +547,7 @@ export function ProjectRail({
                       onTogglePin={toggleProjectPin}
                       onContextMenu={onProjectContextMenu}
                       onOpenMenu={projectMenu.open}
+                      onReorder={manual ? onReorderProjects : undefined}
                       onToggleCollapsed={() =>
                         updateProjectGroup(group.id, (current) => ({
                           ...current,
@@ -741,6 +777,7 @@ function ProjectGroupSection({
   onTogglePin,
   onContextMenu,
   onOpenMenu,
+  onReorder,
   onToggleCollapsed,
   onOpenGroupMenu,
   groupLabels,
@@ -760,6 +797,7 @@ function ProjectGroupSection({
   onTogglePin: (path: string) => void;
   onContextMenu: (path: string, event: MouseEvent<HTMLElement>) => void;
   onOpenMenu: (path: string, x: number, y: number) => void;
+  onReorder?: (ids: string[]) => void;
   onToggleCollapsed: () => void;
   onOpenGroupMenu: (x: number, y: number) => void;
   groupLabels: Record<string, string>;
@@ -768,7 +806,11 @@ function ProjectGroupSection({
   groupLogos: ReturnType<typeof useTabGroupLogos>;
   groupMascots: Record<string, string>;
 }) {
-  const sortable = useAnimatedReorder(NO_DRAG_IDS, () => {}, "y");
+  const sortable = useAnimatedReorder(
+    onReorder ? items.map((item) => item.path) : NO_DRAG_IDS,
+    onReorder ?? (() => {}),
+    "y",
+  );
   const countLabel = `${items.length} ${items.length === 1 ? "project" : "projects"}`;
   const expanded = !group.collapsed;
   const openMenu = (target: HTMLElement, x?: number, y?: number) => {

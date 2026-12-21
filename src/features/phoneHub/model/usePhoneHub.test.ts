@@ -14,7 +14,9 @@ import { usePhoneHub } from "./usePhoneHub";
 import type { HubEntry } from "./phoneHub";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../../platform/tauri/platform", () => ({ IS_MAC: true, IS_WIN: false, IS_LINUX: false }));
+vi.mock("../../../platform/tauri/platform", () => ({
+  IS_MAC: true, IS_WIN: false, IS_LINUX: false, MOD: "⌘", ALT: "⌥", SHIFT: "⇧",
+}));
 vi.mock("../../sessions/data/sessionStore", () => ({
   listSessionsByProject: vi.fn(), peekSession: vi.fn(),
 }));

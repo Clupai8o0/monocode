@@ -1018,6 +1018,8 @@ import {
   loadCloseToTray,
   loadAutosave,
   loadCollapsedProjectRailMode,
+  loadProjectRailSort,
+  subscribeProjectRailSort,
   loadFileTabMode,
   loadLiveAgentsEnabled,
   loadNotesEnabled,
@@ -1036,6 +1038,7 @@ import {
   subscribeLiveAgentsEnabled,
   subscribeNotesEnabled,
   type CollapsedProjectRailMode,
+  type ProjectRailSort,
   type SettingsSectionId,
   type FollowUpBehavior,
 } from "../features/settings/model/settings";
@@ -1728,7 +1731,14 @@ function Workspace({
   );
   const [collapsedProjectRailMode, setCollapsedProjectRailMode] =
     useState<CollapsedProjectRailMode>(loadCollapsedProjectRailMode);
-  useSettingsSync(setRecents, setCollapsedProjectRailMode);
+  const [projectRailSort, setProjectRailSort] =
+    useState<ProjectRailSort>(loadProjectRailSort);
+  useSettingsSync(setRecents, setCollapsedProjectRailMode, setProjectRailSort);
+  useEffect(
+    () =>
+      subscribeProjectRailSort(() => setProjectRailSort(loadProjectRailSort())),
+    [],
+  );
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,
@@ -18065,6 +18075,8 @@ function Workspace({
                       onCollapsedProjectRailModeChange={
                         setCollapsedProjectRailMode
                       }
+                      projectRailSort={projectRailSort}
+                      onProjectRailSortChange={setProjectRailSort}
                     />
                   ) : null}
                   {insetLayout ? null : usageFooter}
