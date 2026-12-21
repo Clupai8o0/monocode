@@ -226,7 +226,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       unlisten = stop;
       void emit(
         QUICK_COMPOSER_CATALOG_REQUEST_EVENT,
-        initialQuickChoice().harness,
+        initialQuickChoice(cwdRef.current).harness,
       );
     });
     return () => {
