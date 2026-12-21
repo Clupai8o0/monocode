@@ -53,6 +53,8 @@ describe("health inputs", () => {
     }
     expect(signedOutText("usage updates after your next Claude message")).toBe(false);
     expect(signedOutText("request timed out")).toBe(false);
+    // What the Claude usage read says when the Keychain is locked or the file cannot be read.
+    expect(signedOutText("Claude's saved login could not be read")).toBe(false);
     expect(signedOutText("OpenRouter returned 429")).toBe(false);
     expect(signedOutText("OpenRouter returned 4012")).toBe(false);
   });

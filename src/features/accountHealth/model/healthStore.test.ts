@@ -40,13 +40,13 @@ describe("health store", () => {
   it("defaults corrupt values and reads the known parts of older settings", () => {
     localStorage.setItem(key, "{");
     expect(loadHealthSettings()).toEqual({
-      remind: true, everyMinutes: 30, warnHours: 72, seen: [], remindedAt: 0, muted: [], snoozedUntil: {}, goneAt: {},
+      remind: true, everyMinutes: 30, warnHours: 72, seen: [], remindedAt: 0, muted: [], snoozedUntil: {}, knownOut: [], goneAt: {},
     });
     localStorage.setItem(key, JSON.stringify({
       remind: false, everyMinutes: 0, warnHours: "1", muted: [id, true], seen: 1, snoozedUntil: { a: "bad" }, goneAt: "x",
     }));
     expect(loadHealthSettings()).toMatchObject({
-      remind: false, everyMinutes: 30, warnHours: 72, muted: [id], seen: [], snoozedUntil: {}, goneAt: {},
+      remind: false, everyMinutes: 30, warnHours: 72, muted: [id], seen: [], snoozedUntil: {}, knownOut: [], goneAt: {},
     });
     saveHealthSettings({ everyMinutes: 15 });
     expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({ remind: false, everyMinutes: 15 });
@@ -130,6 +130,32 @@ describe("health store", () => {
     expect(change).toHaveBeenCalledTimes(2);
     expect(invoke).not.toHaveBeenCalled();
     stop();
+  });
+
+  it("remembers a sign-out with reminders off, so a restart and a read that cannot tell still show it", async () => {
+    saveHealthSettings({ remind: false });
+    seed(true);
+    await recheckHealth();
+    expect(loadHealthSettings()).toMatchObject({ seen: [], knownOut: [id] });
+    seed(false);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    expect(currentHealth()).toEqual([]);
+    // What a newly opened window starts from: the saved settings and nothing in memory.
+    localStorage.setItem(key, JSON.stringify({ remind: false, knownOut: [id] }));
+    localStorage.removeItem("monocode.smoke.accounts");
+    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect((await recheckHealth()).map((row) => row.id)).toEqual([id]);
+    // Found fixed: no longer "known signed out" at once, and forgotten a quarter of an hour on.
+    seed(false);
+    await recheckHealth({ force: true, login: { harness: "claude" } });
+    localStorage.removeItem("monocode.smoke.accounts");
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(await recheckHealth()).toEqual([]);
+    expect(loadHealthSettings().knownOut).toEqual([id]);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    await recheckHealth();
+    expect(loadHealthSettings().knownOut).toEqual([]);
   });
 
   it("shares a native check and keeps a sign-out through unknown evidence", async () => {

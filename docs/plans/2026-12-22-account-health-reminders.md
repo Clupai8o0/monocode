@@ -97,7 +97,7 @@ returns `unknown`.
 ## 3. Reminders
 
 Settings, in `localStorage` key `monocode.accountHealth.v1`:
-`{ remind: true, everyMinutes: 30, warnHours: 72, muted: string[], snoozedUntil: Record<id, ms>, remindedAt: ms, seen: string[], goneAt: Record<id, ms> }`.
+`{ remind: true, everyMinutes: 30, warnHours: 72, muted: string[], snoozedUntil: Record<id, ms>, remindedAt: ms, seen: string[], knownOut: string[], goneAt: Record<id, ms> }`.
 
 - **Active issue** = not muted, not snoozed.
 - **Notice** (section 4): on screen in every window while there is an active issue. It has no "dismiss for good".
@@ -119,6 +119,11 @@ Settings, in `localStorage` key `monocode.accountHealth.v1`:
   away for 15 minutes (`goneAt` holds when it went, for every window), so an issue that drops out for one check (a
   failed read, a cold window) keeps its mute and sends no new "first sight" banner when it returns. An id in `goneAt`
   no longer counts as "known signed out", so a later `unknown` reading does not bring it back. No "fixed" banner.
+- `knownOut` holds the sign-outs the last full check found, whether or not reminders are on, so a restart followed
+  by a read that cannot tell still shows them. It follows the same 15-minute rule.
+- The Claude usage read says "Claude not signed in" only when nothing is there (no Keychain item and no file, or a
+  blank item). A Keychain that did not answer or a file that could not be read says "could not be read", which is
+  `unknown`, never a sign-out.
 - `dueReminder(state, issues, now)` is a pure function with its own tests.
 
 Checks run at start (after the first account read), on the existing 5-minute account timer, when the window regains

@@ -358,11 +358,12 @@ pub async fn fetch_claude_usage(
 
 fn fetch_claude_usage_sync(config_dir: Option<PathBuf>) -> Result<ClaudeUsageFetch, String> {
     let Some(creds) = read_claude_credentials(config_dir.as_deref()) else {
+        let message = no_sign_in_message(&claude_sign_in(config_dir.as_deref()));
         return Ok(usage_result(
             "unavailable",
             None,
             None,
-            Some("Claude not signed in".into()),
+            Some(message.into()),
         ));
     };
 
@@ -465,6 +466,16 @@ pub(crate) fn read_credentials_file(
     credentials_from_blob(&raw)
 }
 
+/// What the usage read says when it found no sign-in. Only "nothing there" is a sign-out. A sign-in that could
+/// not be read (a locked Keychain, a denied or damaged file) must not read as one, so its wording stays clear
+/// of every phrase the app takes for a sign-out.
+fn no_sign_in_message(read: &Result<Option<ClaudeCredentials>, ()>) -> &'static str {
+    match read {
+        Ok(None) => "Claude not signed in",
+        _ => "Claude's saved login could not be read",
+    }
+}
+
 /// The health check's read. `Ok(Some)`: a sign-in was read. `Ok(None)`: nothing is there. `Err`: could not
 /// tell (a locked or slow Keychain, a denied read, a damaged file), which must never be reported as signed out.
 /// Unlike `read_claude_credentials`, a Keychain that did not answer never falls back to an old file.
@@ -475,6 +486,11 @@ pub(crate) fn claude_sign_in(
     {
         // One `security` call, not the usage read's three tries: this runs for every account on every check.
         if let Some(secret) = keychain_read_once(&claude_keychain_service(config_dir))? {
+            // The CLI blanks its item when a refresh fails. That is a sign-out, and an old file must not
+            // stand in for it.
+            if secret.is_empty() {
+                return Ok(None);
+            }
             return credentials_from_blob(&secret).map(Some).ok_or(());
         }
     }
@@ -652,8 +668,8 @@ fn keychain_user() -> String {
     }
 }
 
-/// One bounded `security` call. `Ok(Some)`: the item's secret. `Ok(None)`: no such item (`security` exits 44).
-/// `Err`: no answer (locked, denied, timed out, or an item with nothing in it).
+/// One bounded `security` call. `Ok(Some)`: the item's secret, empty when the item holds nothing.
+/// `Ok(None)`: no such item (`security` exits 44). `Err`: no answer (locked, denied, timed out).
 #[cfg(target_os = "macos")]
 fn keychain_read_once(service: &str) -> Result<Option<String>, ()> {
     use std::io::Read;
@@ -676,12 +692,7 @@ fn keychain_read_once(service: &str) -> Result<Option<String>, ()> {
                 if let Some(mut stdout) = child.stdout.take() {
                     stdout.read_to_string(&mut secret).map_err(|_| ())?;
                 }
-                let secret = secret.trim();
-                return if secret.is_empty() {
-                    Err(())
-                } else {
-                    Ok(Some(secret.to_string()))
-                };
+                return Ok(Some(secret.trim().to_string()));
             }
             Ok(Some(status)) if status.code() == Some(44) => return Ok(None),
             Ok(Some(_)) | Err(_) => return Err(()),
@@ -809,6 +820,21 @@ mod tests {
         assert!(!["expired", "sign-in", "not signed in", "authentication"]
             .iter()
             .any(|word| message.contains(word)));
+    }
+
+    #[test]
+    fn an_unreadable_sign_in_is_not_reported_as_signed_out() {
+        assert_eq!(no_sign_in_message(&Ok(None)), "Claude not signed in");
+        for read in [Err(()), Ok(credentials_from_blob(r#"{"claudeAiOauth":{"accessToken":"a"}}"#))] {
+            let message = no_sign_in_message(&read).to_lowercase();
+            // The same phrases `signedOutText` and the footer look for.
+            assert!(![
+                "not signed in", "signed out", "sign-in", "expired", "authenticat", "logged in", "log in",
+                "login required", "401",
+            ]
+            .iter()
+            .any(|word| message.contains(word)));
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ const a: HealthIssue = {
 };
 const b = { ...a, id: "b", title: "Codex is signed out" };
 const defaults = {
-  remind: true, everyMinutes: 30, warnHours: 72, remindedAt: 0, seen: [], muted: [], snoozedUntil: {}, goneAt: {},
+  remind: true, everyMinutes: 30, warnHours: 72, remindedAt: 0, seen: [], muted: [], snoozedUntil: {}, knownOut: [], goneAt: {},
 };
 beforeEach(() => {
   localStorage.clear();

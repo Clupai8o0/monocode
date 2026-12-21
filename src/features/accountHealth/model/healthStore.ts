@@ -18,7 +18,9 @@ export type HealthSettings = {
   snoozedUntil: Record<string, number>;
   remindedAt: number;
   seen: string[];
-  /** When a muted, snoozed or seen issue was last found fixed. Shared by all windows. */
+  /** Sign-outs the last full check found, so a restart followed by a failed read still shows them. */
+  knownOut: string[];
+  /** When a muted, snoozed, seen or known issue was last found fixed. Shared by all windows. */
   goneAt: Record<string, number>;
 };
 export type HealthRow = HealthIssue & { muted: boolean; snoozed: boolean };
@@ -39,6 +41,7 @@ function settingsFrom(value: Partial<HealthSettings> | null): HealthSettings {
     snoozedUntil: Object.fromEntries(Object.entries(value?.snoozedUntil ?? {}).filter(([, n]) => positive(n))),
     remindedAt: positive(value?.remindedAt) ? value.remindedAt : 0,
     seen: ids(value?.seen),
+    knownOut: ids(value?.knownOut),
     goneAt: Object.fromEntries(Object.entries(value?.goneAt ?? {}).filter(([, n]) => positive(n))),
   };
 }
@@ -111,10 +114,13 @@ function forget(active: ReadonlySet<string>) {
   };
   const muted = prefs.muted.filter((id) => !gone(id));
   const seen = prefs.seen.filter((id) => !gone(id));
+  // Kept whether or not reminders are on: `seen` is only written when a banner is claimed.
+  const out = [...active].filter((id) => id.startsWith("signedOut:"));
+  const knownOut = [...new Set([...prefs.knownOut, ...out])].filter((id) => !gone(id));
   const snoozedUntil = Object.fromEntries(
     Object.entries(prefs.snoozedUntil).filter(([id, until]) => until > now && !gone(id)),
   );
-  writeSettings({ ...prefs, muted, seen, snoozedUntil, goneAt });
+  writeSettings({ ...prefs, muted, seen, knownOut, snoozedUntil, goneAt });
 }
 
 function publish(now: number, clean = false) {
@@ -250,8 +256,8 @@ const refreshes = new Map<string, Login>();
 
 function previousOut() {
   // A login some window has since found signed in is not "known signed out", though its mute is still kept.
-  const { seen, muted, snoozedUntil, goneAt } = loadHealthSettings();
-  return [...seen, ...muted, ...Object.keys(snoozedUntil), ...issues.map((row) => row.id)]
+  const { seen, muted, snoozedUntil, knownOut, goneAt } = loadHealthSettings();
+  return [...seen, ...muted, ...Object.keys(snoozedUntil), ...knownOut, ...issues.map((row) => row.id)]
     .filter((id) => id.startsWith("signedOut:") && !Object.prototype.hasOwnProperty.call(goneAt, id));
 }
 
