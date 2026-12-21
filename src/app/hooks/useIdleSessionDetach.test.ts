@@ -17,7 +17,6 @@ import {
   type SessionRecord,
 } from "../../features/sessions/data/sessionStore";
 import { useUnseenFinishedSessions } from "../../features/sessions/hooks/useUnseenFinishedSessions";
-import { liveAgentsFromSessions } from "../../features/sessions/model/liveAgents";
 import {
   newSession,
   type Session,
@@ -117,7 +116,6 @@ type WorkspaceState = {
   orchestrationRuns: OrchestrationRun[];
   busySessionIds: ReadonlySet<string>;
   activeSessionId: string;
-  liveAgentsEnabled: boolean;
 };
 
 function mountWorkspace(initial: Partial<WorkspaceState> = {}) {
@@ -136,7 +134,6 @@ function mountWorkspace(initial: Partial<WorkspaceState> = {}) {
     orchestrationRuns: [run("active")],
     busySessionIds: new Set(["lead", "worker"]),
     activeSessionId: "other",
-    liveAgentsEnabled: true,
     ...initial,
   };
   const sessionsRef = { current: props.sessions };
@@ -224,7 +221,6 @@ it("keeps the resident conversation mounted independently of ordinary tabs", asy
     sessions: [agent, chat("other")],
     tabs: [newTab("other")],
     orchestrationRuns: [],
-    liveAgentsEnabled: false,
     busySessionIds: new Set(),
     activeSessionId: "other",
   });
@@ -259,12 +255,6 @@ describe("orchestration worker detachment", () => {
       "other",
     ]);
     expect(workspace.snapshot().unseenFinishedIds).toEqual(new Set(["lead"]));
-    expect(
-      liveAgentsFromSessions(
-        workspace.snapshot().sessions,
-        workspace.snapshot().unseenFinishedIds,
-      ),
-    ).toMatchObject([{ id: "lead", done: true }]);
     expect(workspace.persistSession).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: "worker", busy: false }),
     );
@@ -377,26 +367,6 @@ describe("orchestration worker detachment", () => {
       workspace.snapshot().sessions.map((session) => session.id),
     ).not.toContain("ordinary");
     expect(mocks.forgetHarnessSession).toHaveBeenCalledWith(
-      "claude",
-      "ordinary",
-    );
-  });
-
-  it("does not retain unseen finished chats when Live Agents is disabled", async () => {
-    const workspace = mountWorkspace({
-      sessions: [chat("ordinary", { busy: true }), chat("other")],
-      tabs: [newTab("other")],
-      orchestrationRuns: [],
-      busySessionIds: new Set(["ordinary"]),
-    });
-    workspace.finish();
-    await advance();
-    workspace.update({ liveAgentsEnabled: false });
-    await advance();
-    expect(workspace.snapshot().sessions.map((session) => session.id)).toEqual([
-      "other",
-    ]);
-    expect(mocks.forgetHarnessSession).toHaveBeenCalledExactlyOnceWith(
       "claude",
       "ordinary",
     );

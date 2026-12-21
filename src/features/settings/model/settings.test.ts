@@ -16,7 +16,6 @@ import {
   FOLLOW_UP_BEHAVIOR_DEFAULT,
   GRID_ARCADE_ENABLED_DEFAULT,
   KEYBINDINGS,
-  LIVE_AGENTS_ENABLED_DEFAULT,
   TAB_ANIMATIONS_ENABLED_DEFAULT,
   loadComposerRunner,
   loadAutosave,
@@ -29,7 +28,6 @@ import {
   loadFileTabMode,
   loadFollowUpBehavior,
   loadGridArcadeEnabled,
-  loadLiveAgentsEnabled,
   loadNotesEnabled,
   keybindingPressed,
   matchCustomKeybinding,
@@ -46,7 +44,6 @@ import {
   saveFileTabMode,
   saveFollowUpBehavior,
   saveGridArcadeEnabled,
-  saveLiveAgentsEnabled,
   saveNotesEnabled,
   saveKeybindingOverride,
   type KeybindingOverride,
@@ -62,7 +59,6 @@ const LEGACY_EFFORT_VISIBLE_KEY = "monocode.composerEffortVisible";
 const NOTES_KEY = "monocode.notesEnabled";
 const KEYBINDING_OVERRIDES_KEY = "monocode.keybindingOverrides";
 const QUICK_COMPOSER_SHORTCUT_KEY = "monocode.quickComposerShortcut";
-const LIVE_AGENTS_KEY = "monocode.liveAgentsEnabled";
 const GRID_ARCADE_KEY = "monocode.gridArcadeEnabled";
 const DIFF_VIEWER_KEY = "monocode.diffViewer";
 const FORMAT_ON_SAVE_KEY = "monocode.formatOnSave";
@@ -353,26 +349,6 @@ describe("quick composer shortcut setting", () => {
   it("ignores malformed stored bindings", () => {
     localStorage.setItem(QUICK_COMPOSER_SHORTCUT_KEY, "Shift+Space");
     expect(loadQuickComposerShortcut()).toBe("Command+Shift+Space");
-  });
-});
-
-describe("live agents enabled setting", () => {
-  beforeEach(mockLocalStorage);
-  afterEach(() => {
-    localStorage.removeItem(LIVE_AGENTS_KEY);
-  });
-
-  it("defaults to on", () => {
-    expect(LIVE_AGENTS_ENABLED_DEFAULT).toBe(true);
-    expect(loadLiveAgentsEnabled()).toBe(true);
-  });
-
-  it("persists an off switch", () => {
-    saveLiveAgentsEnabled(false);
-    expect(localStorage.getItem(LIVE_AGENTS_KEY)).toBe("0");
-    expect(loadLiveAgentsEnabled()).toBe(false);
-    saveLiveAgentsEnabled(true);
-    expect(loadLiveAgentsEnabled()).toBe(true);
   });
 });
 

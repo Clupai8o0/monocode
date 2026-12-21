@@ -78,8 +78,6 @@ import {
   updateProjectGroup,
   type ProjectGroup,
 } from "../../features/projects/model/projectGroups";
-import type { LiveAgent } from "../../features/sessions/model/liveAgents";
-import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
 import { ProjectLogoIcon } from "../../features/projects/ui/ProjectLogoIcon";
 import { ProjectMascot } from "../../features/projects/ui/ProjectMascot";
 import { RailAction, RailIconRow, RailSearch } from "./RailAction";
@@ -144,9 +142,6 @@ type Props = {
   onSelectProject: (path: string) => void;
   onOpenProject: () => void;
   onRemoveProject?: (path: string, options: { purgeData: boolean }) => void;
-  liveAgents?: LiveAgent[];
-  activeSessionId?: string;
-  onSelectAgent?: (sessionId: string) => void;
   settingsOpen?: boolean;
   settingsSection?: SettingsSectionId;
   onOpenSettings?: () => void;
@@ -186,9 +181,6 @@ export function ProjectRail({
   onSelectProject,
   onOpenProject,
   onRemoveProject,
-  liveAgents = [],
-  activeSessionId,
-  onSelectAgent,
   settingsOpen = false,
   settingsSection = "general",
   onOpenSettings,
@@ -594,15 +586,6 @@ export function ProjectRail({
               groupMascots={groupMascots}
             />
           </div>
-          <LiveAgentsPreview
-            agents={liveAgents}
-            activeSessionId={activeSessionId}
-            onSelect={onSelectAgent}
-            groupLabels={groupLabels}
-            groupColors={groupColors}
-            groupCustomColors={groupCustomColors}
-            groupMascots={groupMascots}
-          />
           <SidebarUpdateFooter
             update={updateNotice}
             onOpenWhatsNew={onOpenWhatsNew}

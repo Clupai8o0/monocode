@@ -347,12 +347,6 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       ]
     : []),
   {
-    id: "working-agents",
-    section: "general",
-    label: "Working agents",
-    keywords: "live running sessions rail card",
-  },
-  {
     id: "file-tabs",
     section: "general",
     label: "File tabs",
@@ -1126,35 +1120,6 @@ export function saveQuickComposerShortcut(value: string) {
   } catch {
     // private mode / quota
   }
-}
-
-const LIVE_AGENTS_ENABLED_KEY = "monocode.liveAgentsEnabled";
-
-export const LIVE_AGENTS_ENABLED_DEFAULT = true;
-
-/** Fired on `window` when the working-agents rail card setting flips. */
-export const LIVE_AGENTS_ENABLED_CHANGE_EVENT =
-  "monocode:live-agents-enabled-change";
-
-export function loadLiveAgentsEnabled(): boolean {
-  return readFlag(LIVE_AGENTS_ENABLED_KEY) ?? LIVE_AGENTS_ENABLED_DEFAULT;
-}
-
-export function saveLiveAgentsEnabled(value: boolean) {
-  writeFlag(LIVE_AGENTS_ENABLED_KEY, value);
-  if (typeof window === "undefined") return;
-  dispatchStoreEvent(
-    new CustomEvent<boolean>(LIVE_AGENTS_ENABLED_CHANGE_EVENT, {
-      detail: value,
-    }),
-  );
-}
-
-export function subscribeLiveAgentsEnabled(onStoreChange: () => void) {
-  if (typeof window === "undefined") return () => {};
-  window.addEventListener(LIVE_AGENTS_ENABLED_CHANGE_EVENT, onStoreChange);
-  return () =>
-    window.removeEventListener(LIVE_AGENTS_ENABLED_CHANGE_EVENT, onStoreChange);
 }
 
 const CLOSE_TO_TRAY_KEY = "monocode.closeToTray";

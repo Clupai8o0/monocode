@@ -58,7 +58,6 @@ const stores: Record<string, Store> = {
   // The regular getter also gates Notes on this process's launch switches.
   "monocode.notesEnabled": flag(() => readFlag("monocode.notesEnabled") ?? settings.NOTES_ENABLED_DEFAULT, settings.saveNotesEnabled),
   "monocode.monosEnabled": flag(settings.loadMonosEnabled, settings.saveMonosEnabled),
-  "monocode.liveAgentsEnabled": flag(settings.loadLiveAgentsEnabled, settings.saveLiveAgentsEnabled),
   "monocode.gridArcadeEnabled": flag(settings.loadGridArcadeEnabled, settings.saveGridArcadeEnabled),
   "monocode.diffViewer": store(settings.loadDiffViewer, settings.saveDiffViewer, oneOf("editor", "unified")),
   "monocode.formatOnSave": flag(settings.loadFormatOnSave, settings.saveFormatOnSave),

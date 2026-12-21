@@ -384,7 +384,6 @@ import {
   loadFollowUpBehavior,
   loadFormatOnSave,
   loadGridArcadeEnabled,
-  loadLiveAgentsEnabled,
   loadModelControls,
   loadNotesEnabled,
   loadMonosEnabled,
@@ -408,7 +407,6 @@ import {
   saveFollowUpBehavior,
   saveFormatOnSave,
   saveGridArcadeEnabled,
-  saveLiveAgentsEnabled,
   saveModelControls,
   saveNotesEnabled,
   saveMonosEnabled,
@@ -933,9 +931,6 @@ function GeneralPage({
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermission>(cachedNotificationPermission);
   const [notesEnabled, setNotesEnabled] = useState(loadNotesEnabled);
-  const [liveAgentsEnabled, setLiveAgentsEnabled] = useState(
-    loadLiveAgentsEnabled,
-  );
   const [fileTabMode, setFileTabMode] = useState<FileTabMode>(loadFileTabMode);
   const [tabAnimationsEnabled, setTabAnimationsEnabled] = useState(
     loadTabAnimationsEnabled,
@@ -944,7 +939,6 @@ function GeneralPage({
   useSyncedPreferences(() => {
     setSoundsEnabled(loadSoundsEnabled());
     setNotesEnabled(loadNotesEnabled());
-    setLiveAgentsEnabled(loadLiveAgentsEnabled());
     setFileTabMode(loadFileTabMode());
     setTabAnimationsEnabled(loadTabAnimationsEnabled());
   });
@@ -995,10 +989,6 @@ function GeneralPage({
     });
   };
 
-  const onLiveAgentsEnabled = (next: boolean) => {
-    saveLiveAgentsEnabled(next);
-    setLiveAgentsEnabled(next);
-  };
 
   const onFileTabMode = (next: FileTabMode) => {
     saveFileTabMode(next);
@@ -1112,17 +1102,6 @@ function GeneralPage({
             />
           </Row>
         )}
-        <Row
-          id="working-agents"
-          label="Working agents"
-          description="When two or more chats are in flight, a card on the project rail lists them so you can jump across projects. Finished turns stay until you open that session."
-        >
-          <Toggle
-            label="Working agents"
-            on={liveAgentsEnabled}
-            onChange={onLiveAgentsEnabled}
-          />
-        </Row>
         {IS_WIN && (
           <Row
             id="close-to-tray"
