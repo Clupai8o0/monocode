@@ -1,7 +1,7 @@
 //! Read-only cost estimates. Cache individual calls, so changing the date range,
 //! zone or set of live transcripts can never leave a stale aggregate behind.
 use rusqlite::{Connection, OpenFlags};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
@@ -59,6 +59,10 @@ pub struct CostScan {
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const DB: &str = ".local/share/opencode/opencode.db";
+/// Real files are a few KB: this bounds memory when one is damaged.
+const MAX_GROK_BYTES: u64 = 1024 * 1024;
+/// The largest real call is 18 MB.
+const MAX_ROW_BYTES: u64 = 64 * 1024 * 1024;
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
@@ -87,8 +91,12 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// the transcripts write them.
 fn parse_timestamp(stamp: &str) -> Option<i64> {
     let field = |range: std::ops::Range<usize>| stamp.get(range)?.parse::<i64>().ok();
-    let days = days_from_civil(field(0..4)?, field(5..7)?, field(8..10)?);
-    Some(days * SECONDS_PER_DAY + field(11..13)? * 3600 + field(14..16)? * 60 + field(17..19)?)
+    let within = |range, valid: std::ops::RangeInclusive<i64>| {
+        field(range).filter(|value| valid.contains(value))
+    };
+    let days = days_from_civil(field(0..4)?, within(5..7, 1..=12)?, within(8..10, 1..=31)?);
+    let time = within(11..13, 0..=23)? * 3600 + within(14..16, 0..=59)? * 60;
+    Some(days * SECONDS_PER_DAY + time + within(17..19, 0..=60)?)
 }
 
 fn offset_at(offsets: &[(i64, i64)], utc: i64) -> i64 {
@@ -144,6 +152,8 @@ enum Id {
     Claude(String),
     Codex(String, u64),
     OpenCode(String),
+    Grok(String, u64, String),
+    Antigravity(String),
 }
 
 struct Call {
@@ -331,9 +341,7 @@ impl Log {
         Ok(bytes - unread)
     }
 
-    fn query(&mut self, path: &Path, since: i64) -> rusqlite::Result<u64> {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        db.busy_timeout(Duration::from_millis(200))?;
+    fn query(&mut self, db: &Connection, since: i64) -> rusqlite::Result<u64> {
         let mut stmt =
             db.prepare("SELECT id, time_created, data FROM message WHERE time_created >= ?")?;
         let mut rows = stmt.query([since * 1000])?;
@@ -348,17 +356,334 @@ impl Log {
             if msg["role"] != "assistant" || !tokens.is_object() {
                 continue;
             }
-            self.calls.push(Call {
+            let call = Call {
                 id: Id::OpenCode(row.get(0)?),
                 utc: row.get::<_, i64>(1)? / 1000,
                 model: base_model(msg["modelID"].as_str().unwrap_or("unknown")).into(),
                 input: count(&tokens["input"]),
-                output: count(&tokens["output"]),
+                output: count(&tokens["output"]).saturating_add(count(&tokens["reasoning"])),
                 read: count(&tokens["cache"]["read"]),
                 write: count(&tokens["cache"]["write"]),
                 usd: msg["cost"].as_f64().filter(|cost| *cost > 0.),
                 saved: 0.,
+            };
+            // A failed request is logged with no tokens and no cost: nothing was spent.
+            if call.usd.is_some() || [call.input, call.output, call.read, call.write] != [0; 4] {
+                self.calls.push(call);
+            }
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Deserialize)]
+struct GrokUsage {
+    turns: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GrokTurn {
+    ended_at: Option<String>,
+    total_tokens: u64,
+    model_usage: Option<HashMap<String, GrokTokens>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct GrokTokens {
+    input_tokens: u64,
+    cached_read_tokens: u64,
+    cache_creation_tokens: u64,
+    output_tokens: u64,
+}
+
+fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
+    if len > MAX_GROK_BYTES {
+        return None;
+    }
+    // A concurrent rewrite can grow past the size observed during discovery.
+    let mut data = Vec::with_capacity(len as usize);
+    File::open(path)
+        .ok()?
+        .take(len + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() as u64 != len {
+        return None;
+    }
+    let usage: GrokUsage = serde_json::from_slice(&data).ok()?;
+    // One malformed turn must not lose the others.
+    let turns = usage.turns.into_iter();
+    for turn in turns.filter_map(|turn| serde_json::from_value::<GrokTurn>(turn).ok()) {
+        let (Some(ended), Some(models)) = (turn.ended_at, turn.model_usage) else {
+            continue;
+        };
+        // The stamp is kept once per model, so an absurdly long one is not a stamp.
+        let Some(utc) = parse_timestamp(&ended).filter(|_| ended.len() <= 64) else {
+            continue;
+        };
+        for (model, tokens) in models {
+            let read = tokens.cached_read_tokens;
+            let write = tokens.cache_creation_tokens;
+            calls.push(Call {
+                utc,
+                model: base_model(&model).into(),
+                id: Id::Grok(ended.clone(), turn.total_tokens, model),
+                input: tokens
+                    .input_tokens
+                    .saturating_sub(read)
+                    .saturating_sub(write),
+                output: tokens.output_tokens,
+                read,
+                write,
+                usd: None,
+                saved: 0.,
             });
+        }
+    }
+    Some(len)
+}
+
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn open_db(path: &Path) -> Option<Connection> {
+    // A writer can start or close while a changed database waits in the queue.
+    let has_wal = match fs::symlink_metadata(sidecar(path, "-wal")) {
+        Ok(meta) if meta.is_file() => meta.len() > 0,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        _ => return None,
+    };
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let db = if has_wal {
+        // Without its -shm, even a read-only open would write one here.
+        if !fs::symlink_metadata(sidecar(path, "-shm")).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        Connection::open_with_flags(path, flags).ok()?
+    } else {
+        // Ordinary read-only opens can still create WAL and shared-memory files.
+        let mut uri = url::Url::from_file_path(path).ok()?;
+        uri.set_query(Some("immutable=1"));
+        Connection::open_with_flags(uri.as_str(), flags | OpenFlags::SQLITE_OPEN_URI).ok()?
+    };
+    db.busy_timeout(Duration::from_millis(200)).ok()?;
+    Some(db)
+}
+
+mod antigravity {
+    use super::{base_model, Call, Connection, HashMap, Id, Path, MAX_ROW_BYTES};
+
+    // All fields borrow from the current row. Only the known message paths below
+    // are traversed, so unknown fields cannot cause recursion or allocations.
+    enum Field<'a> {
+        Number(u64),
+        Bytes(&'a [u8]),
+        Fixed,
+    }
+
+    impl<'a> Field<'a> {
+        fn number(self) -> Result<u64, ()> {
+            match self {
+                Self::Number(n) => Ok(n),
+                _ => Err(()),
+            }
+        }
+
+        fn bytes(self) -> Result<&'a [u8], ()> {
+            match self {
+                Self::Bytes(bytes) => Ok(bytes),
+                _ => Err(()),
+            }
+        }
+
+        /// Model names and ids, which the cache keeps: a long one is damage.
+        fn text(self) -> Result<&'a str, ()> {
+            let bytes = self.bytes()?;
+            if bytes.len() > 256 {
+                return Err(());
+            }
+            std::str::from_utf8(bytes).map_err(|_| ())
+        }
+    }
+
+    fn varint(data: &mut &[u8]) -> Result<u64, ()> {
+        let mut n = 0;
+        for shift in (0..64).step_by(7) {
+            let (&byte, rest) = data.split_first().ok_or(())?;
+            *data = rest;
+            if shift == 63 && byte > 1 {
+                return Err(());
+            }
+            n |= u64::from(byte & 0x7f) << shift;
+            if byte < 128 {
+                return Ok(n);
+            }
+        }
+        Err(())
+    }
+
+    fn fields<'a>(
+        mut data: &'a [u8],
+        mut visit: impl FnMut(u32, Field<'a>) -> Result<(), ()>,
+    ) -> Result<(), ()> {
+        while !data.is_empty() {
+            let key = u32::try_from(varint(&mut data)?).map_err(|_| ())?;
+            if key >> 3 == 0 {
+                return Err(());
+            }
+            let field = match key & 7 {
+                0 => Field::Number(varint(&mut data)?),
+                1 | 5 => {
+                    let width = if key & 7 == 1 { 8 } else { 4 };
+                    data = data.get(width..).ok_or(())?;
+                    Field::Fixed
+                }
+                2 => {
+                    let len = usize::try_from(varint(&mut data)?).map_err(|_| ())?;
+                    let (bytes, rest) = data.split_at_checked(len).ok_or(())?;
+                    data = rest;
+                    Field::Bytes(bytes)
+                }
+                _ => return Err(()),
+            };
+            visit(key >> 3, field)?;
+        }
+        Ok(())
+    }
+
+    // A missing timestamp permits fallback. A broken message invalidates the call.
+    fn timestamp(data: &[u8], field: u32) -> Result<Option<i64>, ()> {
+        let mut seconds = None;
+        fields(data, |n, value| {
+            if n == field {
+                fields(value.bytes()?, |n, value| {
+                    if n == 1 {
+                        let utc = i64::try_from(value.number()?).map_err(|_| ())?;
+                        time::OffsetDateTime::from_unix_timestamp(utc).map_err(|_| ())?;
+                        seconds = Some(utc);
+                    }
+                    Ok(())
+                })?;
+            }
+            Ok(())
+        })?;
+        Ok(seconds)
+    }
+
+    #[derive(Default)]
+    struct Usage<'a> {
+        input: u64,
+        output: u64,
+        read: u64,
+        write: u64,
+        response: &'a str,
+        message: &'a str,
+    }
+
+    fn usage(data: &[u8]) -> Result<Usage<'_>, ()> {
+        let mut tokens = Usage::default();
+        fields(data, |n, value| {
+            match n {
+                2 => tokens.input = value.number()?,
+                3 => tokens.output = value.number()?,
+                4 => tokens.write = value.number()?,
+                5 => tokens.read = value.number()?,
+                7 => tokens.message = value.text()?,
+                11 => tokens.response = value.text()?,
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(tokens)
+    }
+
+    type Steps = HashMap<i64, i64>;
+
+    fn call(data: &[u8], steps: &Steps, file: &str, idx: i64) -> Result<Call, ()> {
+        let mut tokens = Usage::default();
+        let mut model = "unknown";
+        let mut start = None;
+        let mut step = None;
+        fields(data, |n, value| {
+            match n {
+                1 => fields(value.bytes()?, |n, value| {
+                    match n {
+                        4 => tokens = usage(value.bytes()?)?,
+                        9 => start = timestamp(value.bytes()?, 4)?,
+                        19 => model = value.text()?,
+                        _ => {}
+                    }
+                    Ok(())
+                })?,
+                2 => {
+                    let mut packed = value.bytes()?;
+                    while !packed.is_empty() {
+                        let index = i64::try_from(varint(&mut packed)?).map_err(|_| ())?;
+                        if step.is_none() {
+                            step = steps.get(&index).copied();
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        if tokens.input == 0 && tokens.output == 0 && tokens.read == 0 && tokens.write == 0 {
+            return Err(());
+        }
+        let id = [tokens.response, tokens.message]
+            .into_iter()
+            .find(|id| !id.is_empty())
+            .map(|id| format!("id:{id}"))
+            .unwrap_or_else(|| format!("file:{file}:{idx}"));
+        Ok(Call {
+            id: Id::Antigravity(id),
+            utc: step.or(start).ok_or(())?,
+            model: base_model(model).into(),
+            input: tokens.input,
+            output: tokens.output,
+            read: tokens.read,
+            write: tokens.write,
+            usd: None,
+            saved: 0.,
+        })
+    }
+
+    pub(super) fn read(
+        db: &Connection,
+        path: &Path,
+        calls: &mut Vec<Call>,
+    ) -> rusqlite::Result<u64> {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let tx = db.unchecked_transaction()?;
+        let mut bytes = 0;
+        let mut steps = Steps::new();
+        let mut stmt = tx.prepare("SELECT idx, metadata FROM steps WHERE CASE typeof(metadata) WHEN 'blob' THEN length(metadata) <= ? END")?;
+        let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
+        while let Some(row) = rows.next()? {
+            let (Ok(idx), Ok(data)) = (row.get(0), row.get_ref(1)?.as_blob()) else {
+                continue;
+            };
+            bytes += data.len() as u64;
+            if let Ok(Some(time)) = timestamp(data, 1) {
+                steps.insert(idx, time);
+            }
+        }
+        let mut stmt = tx.prepare("SELECT idx, data FROM gen_metadata WHERE CASE typeof(data) WHEN 'blob' THEN length(data) <= ? END")?;
+        let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
+        while let Some(row) = rows.next()? {
+            let (Ok(idx), Ok(data)) = (row.get(0), row.get_ref(1)?.as_blob()) else {
+                continue;
+            };
+            bytes += data.len() as u64;
+            if let Ok(call) = call(data, &steps, &file, idx) {
+                calls.push(call);
+            }
         }
         Ok(bytes)
     }
@@ -366,11 +691,26 @@ impl Log {
 
 #[derive(PartialEq)]
 struct Stamp {
+    main: FileStamp,
+    wal: Option<FileStamp>,
+}
+
+#[derive(PartialEq)]
+struct FileStamp {
     len: u64,
     modified: SystemTime,
-    wal: Option<SystemTime>,
     /// Device and inode: a file swapped in by rename is a new file, even if longer.
     file: (u64, u64),
+}
+
+impl FileStamp {
+    fn new(meta: &fs::Metadata, errors: &mut u32) -> Option<Self> {
+        Some(Self {
+            len: meta.len(),
+            modified: available(meta.modified(), errors)?,
+            file: identity(meta),
+        })
+    }
 }
 
 #[cfg(unix)]
@@ -389,6 +729,19 @@ struct Entry {
     stamp: Stamp,
     since: i64,
     log: Log,
+}
+
+impl Entry {
+    fn read(&mut self, path: &Path, harness: &str) -> Option<u64> {
+        let len = self.stamp.main.len;
+        match harness {
+            "claude" | "codex" => self.log.read(path, len, harness == "claude").ok(),
+            "grok" => grok(path, len, &mut self.log.calls),
+            "opencode" => self.log.query(&open_db(path)?, self.since).ok(),
+            "antigravity" => antigravity::read(&open_db(path)?, path, &mut self.log.calls).ok(),
+            _ => unreachable!(),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -414,6 +767,73 @@ fn children(path: &Path, unreadable: &mut u32) -> Vec<PathBuf> {
         .collect()
 }
 
+fn regular_file(path: &Path, errors: &mut u32) -> Option<FileStamp> {
+    let meta = available(fs::symlink_metadata(path), errors).filter(|m| m.is_file())?;
+    FileStamp::new(&meta, errors)
+}
+
+fn real_dir(home: &Path, dir: &Path, errors: &mut u32) -> bool {
+    let mut path = home.to_owned();
+    dir.strip_prefix(home).is_ok_and(|relative| {
+        relative.iter().all(|part| {
+            path.push(part);
+            available(fs::symlink_metadata(&path), errors).is_some_and(|m| m.is_dir())
+        })
+    })
+}
+
+fn subdirs(path: &Path, errors: &mut u32) -> Vec<PathBuf> {
+    available(fs::read_dir(path), errors)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let entry = available(entry, errors)?;
+            available(entry.file_type(), errors)?
+                .is_dir()
+                .then(|| entry.path())
+        })
+        .collect()
+}
+
+fn grok_files(sessions: &Path, cutoff: SystemTime, errors: &mut u32) -> Vec<(PathBuf, Stamp)> {
+    let mut files = Vec::new();
+    for project in subdirs(sessions, errors) {
+        for session in subdirs(&project, errors) {
+            let path = session.join("usage.json");
+            if let Some(main) = regular_file(&path, errors).filter(|s| s.modified >= cutoff) {
+                files.push((path, Stamp { main, wal: None }));
+            }
+        }
+    }
+    files
+}
+
+fn conversations(dir: &Path, cutoff: SystemTime, errors: &mut u32) -> Vec<(PathBuf, Stamp)> {
+    let entries: HashSet<_> = children(dir, errors).into_iter().collect();
+    let mut files = Vec::new();
+    for path in &entries {
+        if path.extension().is_none_or(|ext| ext != "db") {
+            continue;
+        }
+        let Some(main) = regular_file(path, errors) else {
+            continue;
+        };
+        let wal_path = sidecar(path, "-wal");
+        let wal = if entries.contains(&wal_path) {
+            let Some(wal) = regular_file(&wal_path, errors) else {
+                continue;
+            };
+            Some(wal)
+        } else {
+            None
+        };
+        if main.modified >= cutoff || wal.as_ref().is_some_and(|w| w.modified >= cutoff) {
+            files.push((path.clone(), Stamp { main, wal }));
+        }
+    }
+    files
+}
+
 fn transcripts(
     path: PathBuf,
     since: SystemTime,
@@ -428,14 +848,8 @@ fn transcripts(
             transcripts(child, since, unreadable, files);
         }
     } else if meta.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
-        if let Some(modified) = available(meta.modified(), unreadable).filter(|t| *t >= since) {
-            let stamp = Stamp {
-                len: meta.len(),
-                modified,
-                wal: None,
-                file: identity(&meta),
-            };
-            files.push((path, stamp));
+        if let Some(main) = FileStamp::new(&meta, unreadable).filter(|s| s.modified >= since) {
+            files.push((path, Stamp { main, wal: None }));
         }
     }
 }
@@ -467,6 +881,12 @@ fn discover(
             &["sessions", "archived_sessions"],
         ),
         ("opencode", &[(DB, "opencode")], &[]),
+        ("grok", &[(".grok", "grok")], &[]),
+        (
+            "antigravity",
+            &[(".gemini/antigravity-cli", "antigravity")],
+            &[],
+        ),
     ] {
         let mut roots: Vec<_> = defaults
             .iter()
@@ -481,6 +901,14 @@ fn discover(
             }
         }
         for (path, label) in roots {
+            let source = match harness {
+                "grok" => Some("sessions"),
+                "antigravity" => Some("conversations"),
+                _ => None,
+            };
+            if source.is_some_and(|dir| !real_dir(home, &path.join(dir), errors)) {
+                continue;
+            }
             let Some(root) = available(fs::canonicalize(&path), errors) else {
                 continue;
             };
@@ -510,20 +938,19 @@ fn discover(
                 ),
             });
             let mut files = Vec::new();
-            if db {
-                let Some(modified) = available(meta.modified(), errors) else {
+            if let Some(dir) = source {
+                let dir = root.join(dir);
+                files = if harness == "grok" {
+                    grok_files(&dir, cutoff, errors)
+                } else {
+                    conversations(&dir, cutoff, errors)
+                };
+            } else if db {
+                let Some(main) = FileStamp::new(&meta, errors) else {
                     continue;
                 };
-                let mut wal_path = root.as_os_str().to_owned();
-                wal_path.push("-wal");
-                let wal = available(fs::metadata(wal_path).and_then(|m| m.modified()), errors);
-                let stamp = Stamp {
-                    len: meta.len(),
-                    modified,
-                    wal,
-                    file: identity(&meta),
-                };
-                files.push((root, stamp));
+                let wal = regular_file(&sidecar(&root, "-wal"), errors);
+                files.push((root, Stamp { main, wal }));
             } else {
                 for dir in dirs {
                     transcripts(root.join(dir), cutoff, errors, &mut files);
@@ -550,19 +977,19 @@ fn refresh(cache: &mut CostCache, files: Vec<(PathBuf, Entry)>, report: &mut Cos
     report.scan.files_total = files.len() as u32;
     for (path, mut entry) in files {
         let harness = report.accounts[entry.account].harness.as_str();
-        let db = harness == "opencode";
         if let Some(mut previous) = old.remove(&path) {
-            // A wider period needs older SQLite rows. Logs always retain their
-            // entire history, including the baseline for the first Codex delta.
-            if previous.stamp == entry.stamp && (!db || previous.since <= entry.since) {
+            // Only OpenCode filters calls at query time.
+            if previous.stamp == entry.stamp
+                && (harness != "opencode" || previous.since <= entry.since)
+            {
                 previous.account = entry.account;
                 cache.files.insert(path, previous);
                 continue;
             }
-            if !db
-                && entry.stamp.file == previous.stamp.file
-                && entry.stamp.len > previous.stamp.len
-                && entry.stamp.modified >= previous.stamp.modified
+            if matches!(harness, "claude" | "codex")
+                && entry.stamp.main.file == previous.stamp.main.file
+                && entry.stamp.main.len > previous.stamp.main.len
+                && entry.stamp.main.modified >= previous.stamp.main.modified
             {
                 entry.log = previous.log;
             }
@@ -578,13 +1005,7 @@ fn refresh(cache: &mut CostCache, files: Vec<(PathBuf, Entry)>, report: &mut Cos
                 for (path, mut entry, harness) in
                     std::iter::from_fn(|| queue.lock().unwrap().next())
                 {
-                    let bytes = match harness {
-                        "opencode" => entry.log.query(&path, entry.since).ok(),
-                        _ => entry
-                            .log
-                            .read(&path, entry.stamp.len, harness == "claude")
-                            .ok(),
-                    };
+                    let bytes = entry.read(&path, harness);
                     results.lock().unwrap().push((path, entry, bytes));
                 }
             });
@@ -617,7 +1038,7 @@ fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut
                 let replace = match call.id {
                     Id::Claude(_) => call.output > best.1.output,
                     Id::Codex(..) => rank(call) < rank(best.1),
-                    Id::OpenCode(_) => false,
+                    Id::OpenCode(_) | Id::Grok(..) | Id::Antigravity(_) => false,
                 };
                 if replace {
                     *best = (file.account, call);
@@ -661,10 +1082,10 @@ fn aggregate(cache: &CostCache, since: i64, offsets: &[(i64, i64)], report: &mut
             unpriced.insert(model);
         }
         row.saved_usd += call.saved;
-        row.input_tokens += call.input;
-        row.output_tokens += call.output;
-        row.cache_read_tokens += call.read;
-        row.cache_write_tokens += call.write;
+        row.input_tokens = row.input_tokens.saturating_add(call.input);
+        row.output_tokens = row.output_tokens.saturating_add(call.output);
+        row.cache_read_tokens = row.cache_read_tokens.saturating_add(call.read);
+        row.cache_write_tokens = row.cache_write_tokens.saturating_add(call.write);
         row.calls += 1;
     }
     report.rows = rows.into_values().collect();
@@ -957,17 +1378,35 @@ mod tests {
     fn opencode_mixed_cost_and_plan() {
         let h = home();
         let mut cache = CostCache::default();
-        let db = Connection::open(put(&h, DB, "")).unwrap();
+        let path = put(&h, DB, "");
+        #[cfg(unix)]
+        {
+            // The WAL suffix belongs to the resolved file, whatever its extension.
+            let target = path.with_extension("sqlite");
+            fs::rename(&path, &target).unwrap();
+            std::os::unix::fs::symlink(target, &path).unwrap();
+        }
+        let db = Connection::open(path).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE message(id TEXT, time_created INTEGER, data TEXT)").unwrap();
         let add = |id: &str, model: &str, cost: f64| {
             let msg = json!({"role":"assistant","modelID":model,"cost":cost,
-                "tokens":{"input":2,"output":3,"cache":{"read":4,"write":5}}});
+                "tokens":{"input":2,"output":3,"reasoning":6,"cache":{"read":4,"write":5}}});
             db.execute(
                 "INSERT INTO message VALUES (?,?,?)",
                 rusqlite::params![id, parse_timestamp(WHEN).unwrap() * 1000, msg.to_string()],
             )
             .unwrap();
         };
+        db.execute(
+            "INSERT INTO message VALUES ('failed', ?, ?)",
+            rusqlite::params![
+                parse_timestamp(WHEN).unwrap() * 1000,
+                json!({"role":"assistant","modelID":"failed","cost":0,
+                    "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}})
+                .to_string()
+            ],
+        )
+        .unwrap();
         add("a", "mix", 0.);
         add("b", "plan", 0.);
         assert!(scan(&h, &mut cache).rows.iter().all(|r| r.usd.is_none()));
@@ -976,14 +1415,377 @@ mod tests {
         let r = scan(&h, &mut cache);
         let rows: Vec<_> = r.rows.iter().filter(|r| r.model == "mix").collect();
         assert_eq!(rows.len(), 2);
+        assert!(r.rows.iter().all(|r| r.model != "failed"));
         let priced = rows.iter().find(|r| r.usd.is_some()).unwrap();
         let plan = rows.iter().find(|r| r.usd.is_none()).unwrap();
         assert_eq!(
             (priced.usd, priced.calls, priced.cache_write_tokens),
             (Some(1.25), 1, 5)
         );
-        assert_eq!((plan.calls, plan.output_tokens), (1, 3));
+        assert_eq!((plan.calls, plan.output_tokens), (1, 9));
+        assert_eq!(priced.output_tokens, 9);
         assert_eq!(r.rows.iter().find(|r| r.model == "plan").unwrap().usd, None);
+    }
+
+    const GROK: &str = ".grok/sessions/p/a/usage.json";
+    const CONVERSATIONS: &str = ".gemini/antigravity-cli/conversations";
+
+    #[test]
+    fn grok_counts_each_model_once_per_turn_across_forks_and_days() {
+        let h = home();
+        let mut cache = CostCache::default();
+        let turn = json!({
+            "endedAt": WHEN, "totalTokens": 3510,
+            "modelUsage": {
+                "grok-4.7-build": {
+                    "inputTokens":3000, "cachedReadTokens":1000, "cacheCreationTokens":250,
+                    "outputTokens":500, "reasoningTokens":200, "modelCalls":3, "costUsdTicks":123
+                },
+                "second": {"inputTokens":4,"cachedReadTokens":3,"cacheCreationTokens":7}
+            }
+        });
+        let yesterday = json!({"endedAt":"2024-10-06T23:59:59Z","totalTokens":7,
+            "modelUsage":{"grok-4.7-build":{"inputTokens":7}}});
+        let empty =
+            json!({"endedAt": WHEN, "contextTokensUsed":9999, "_meta":{"totalTokens":9999}});
+        // A turn without a usable time is skipped; the turns around it still count.
+        let broken = json!({"endedAt":"","totalTokens":5,"modelUsage":{"bad":{"inputTokens":5}}});
+        let late = json!({"endedAt":"2024-10-06T24:00:00Z","totalTokens":5,
+            "modelUsage":{"bad":{"inputTokens":5}}});
+        let null =
+            json!({"endedAt":WHEN,"totalTokens":5,"modelUsage":{"bad":{"inputTokens":null}}});
+        put(
+            &h,
+            GROK,
+            &json!({"turns":[broken,null,late,yesterday,turn,empty]}).to_string(),
+        );
+        put(
+            &h,
+            ".grok/sessions/p/fork/usage.json",
+            &json!({"turns":[turn]}).to_string(),
+        );
+        let r = build(
+            &mut cache,
+            h.path(),
+            h.path(),
+            parse_timestamp(WHEN).unwrap(),
+            1,
+            &[],
+        );
+        assert_eq!(r.accounts[0].dir, "~/.grok");
+        assert_eq!((r.rows.len(), r.scan.files_read, r.unreadable), (2, 2, 0));
+        let row = r.rows.iter().find(|r| r.model == "grok-4.7-build").unwrap();
+        assert_eq!(row.account, "grok:grok");
+        assert_eq!(row.family, "other");
+        assert_eq!((row.input_tokens, row.output_tokens), (1750, 500));
+        assert_eq!((row.cache_read_tokens, row.cache_write_tokens), (1000, 250));
+        assert_eq!((row.calls, row.usd, row.saved_usd), (1, None, 0.));
+        assert_eq!(
+            r.rows
+                .iter()
+                .find(|r| r.model == "second")
+                .unwrap()
+                .input_tokens,
+            0
+        );
+        let week = scan(&h, &mut cache);
+        assert!(week.scan.cached);
+        assert_eq!(week.rows.len(), 3);
+        assert_eq!(
+            week.rows
+                .iter()
+                .find(|r| r.date == "2024-10-06")
+                .unwrap()
+                .input_tokens,
+            7
+        );
+    }
+
+    #[test]
+    fn grok_replaces_changed_files_and_retries_unreadable_snapshots() {
+        let h = home();
+        let mut cache = CostCache::default();
+        let usage = |total: u64| {
+            json!({"turns":[{
+                "endedAt":WHEN, "totalTokens":total, "modelUsage":{"grok":{"outputTokens":total}}
+            }]})
+            .to_string()
+        };
+        put(&h, GROK, &usage(1));
+        put(&h, ".grok/sessions/p/b/usage.json", &usage(2));
+        assert_eq!(scan(&h, &mut cache).scan.files_read, 2);
+        let path = put(&h, GROK, &usage(1000));
+        let r = scan(&h, &mut cache);
+        assert_eq!((r.scan.files_read, r.rows[0].output_tokens), (1, 1002));
+        fs::write(&path, "{\"turns\":[").unwrap();
+        for _ in 0..2 {
+            let r = scan(&h, &mut cache);
+            assert_eq!((r.unreadable, r.rows[0].output_tokens), (1, 2));
+        }
+        File::create(&path)
+            .unwrap()
+            .set_len(MAX_GROK_BYTES + 1)
+            .unwrap();
+        assert_eq!(scan(&h, &mut cache).unreadable, 1);
+        fs::write(&path, usage(3)).unwrap();
+        let r = scan(&h, &mut cache);
+        assert_eq!(
+            (r.scan.files_read, r.unreadable, r.rows[0].output_tokens),
+            (1, 0, 5)
+        );
+        assert!(scan(&h, &mut cache).scan.cached);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plan_accounts_require_their_own_directories_and_skip_links() {
+        use std::os::unix::fs::symlink;
+        let h = home();
+        let mut cache = CostCache::default();
+        for dir in [
+            ".grok",
+            ".gemini/antigravity-cli",
+            "provider-accounts/grok/a",
+            "provider-accounts/antigravity/b",
+        ] {
+            fs::create_dir_all(h.path().join(dir)).unwrap();
+        }
+        assert!(scan(&h, &mut cache).accounts.is_empty());
+        let other = put(&h, "outside/a/usage.json", "{}");
+        let project = h.path().join(".grok/sessions/p");
+        fs::create_dir_all(project.join("b")).unwrap();
+        symlink(h.path().join("outside"), project.with_file_name("alias")).unwrap();
+        symlink(other.parent().unwrap(), project.join("alias")).unwrap();
+        symlink(&other, project.join("b/usage.json")).unwrap();
+        put(&h, ".grok/sessions/p/b/deeper/usage.json", "{}");
+        let dir = h.path().join(CONVERSATIONS);
+        fs::create_dir_all(&dir).unwrap();
+        symlink(&other, dir.join("alias.db")).unwrap();
+        let r = scan(&h, &mut cache);
+        assert_eq!(
+            (r.accounts.len(), r.scan.files_total, r.unreadable),
+            (2, 0, 0)
+        );
+    }
+
+    fn varint(mut n: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        while n >= 128 {
+            bytes.push(n as u8 | 128);
+            n >>= 7;
+        }
+        bytes.push(n as u8);
+        bytes
+    }
+
+    fn number(field: u64, n: u64) -> Vec<u8> {
+        [varint(field << 3), varint(n)].concat()
+    }
+
+    fn bytes(field: u64, data: &[u8]) -> Vec<u8> {
+        [
+            varint(field << 3 | 2),
+            varint(data.len() as u64),
+            data.to_vec(),
+        ]
+        .concat()
+    }
+
+    fn conversation(h: &TempDir, name: &str) -> (Connection, PathBuf) {
+        let path = put(h, &format!("{CONVERSATIONS}/{name}.db"), "");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+            CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB);
+            CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB);",
+        )
+        .unwrap();
+        (db, path)
+    }
+
+    fn generation(tokens: &[u8], fallback: Option<u64>, steps: &[u8]) -> Vec<u8> {
+        let mut meta = bytes(4, tokens);
+        meta.extend(bytes(19, b"gemini-4-neon"));
+        meta.extend(bytes(17, tokens)); // Repeated usage must be ignored.
+        if let Some(seconds) = fallback {
+            let timing = [bytes(4, &number(1, seconds)), number(10, 99999)].concat();
+            meta.extend(bytes(9, &timing));
+        }
+        [bytes(1, &meta), bytes(2, steps)].concat()
+    }
+
+    fn insert(db: &Connection, data: &[u8]) {
+        db.execute("INSERT INTO gen_metadata(data) VALUES (?)", [data])
+            .unwrap();
+    }
+
+    #[test]
+    fn antigravity_step_precedes_fallback_and_response_id_dedupes_across_files() {
+        let h = home();
+        let mut cache = CostCache::default();
+        let today = parse_timestamp(WHEN).unwrap() as u64;
+        let yesterday = today - SECONDS_PER_DAY as u64;
+        let tokens = [
+            number(2, 2000),
+            number(3, 700),
+            number(4, 90),
+            number(5, 4000),
+            bytes(11, b"response"),
+        ]
+        .concat();
+        for name in ["a # %2F", "b"] {
+            let (db, path) = conversation(&h, name);
+            db.execute(
+                "INSERT INTO steps VALUES (1, ?), (130, ?), (3, ?)",
+                [
+                    number(2, 0),
+                    bytes(1, &number(1, today)),
+                    bytes(1, &number(1, yesterday)),
+                ],
+            )
+            .unwrap();
+            let indexes = [varint(1), varint(130), varint(3)].concat();
+            let usage = [tokens.clone(), bytes(7, name.as_bytes())].concat();
+            insert(&db, &generation(&usage, Some(yesterday), &indexes));
+            insert(
+                &db,
+                &generation(
+                    &[number(2, 30), bytes(7, b"message")].concat(),
+                    Some(yesterday),
+                    &[4],
+                ),
+            );
+            insert(&db, &generation(&number(2, 9), None, &[4])); // No time.
+            insert(&db, &generation(&number(3, 0), None, &[3]));
+            insert(&db, &bytes(1, &bytes(9, &bytes(4, &number(1, today))))); // No usage.
+            drop(db);
+            assert!(!path.with_extension("db-wal").exists());
+        }
+        let r = build(&mut cache, h.path(), h.path(), today as i64, 1, &[]);
+        assert_eq!((r.unreadable, r.scan.files_read, r.rows.len()), (0, 2, 1));
+        assert_eq!(r.accounts[0].dir, "~/.gemini/antigravity-cli");
+        let row = &r.rows[0];
+        assert_eq!(row.account, "antigravity:antigravity");
+        assert_eq!(row.model, "gemini-4-neon");
+        assert_eq!(row.family, "other");
+        assert_eq!((row.calls, row.usd, row.saved_usd), (1, None, 0.));
+        assert_eq!((row.input_tokens, row.output_tokens), (2000, 700));
+        assert_eq!((row.cache_read_tokens, row.cache_write_tokens), (4000, 90));
+        let week = scan(&h, &mut cache);
+        assert!(week.scan.cached);
+        assert_eq!(week.rows.len(), 2);
+        let older = week.rows.iter().find(|r| r.date == "2024-10-06").unwrap();
+        assert_eq!((older.calls, older.input_tokens), (1, 30));
+        assert_eq!(
+            fs::read_dir(h.path().join(CONVERSATIONS)).unwrap().count(),
+            2
+        );
+    }
+
+    #[test]
+    fn antigravity_live_wal_overrides_old_db_and_invalidates_cache() {
+        let h = home();
+        let mut cache = CostCache::default();
+        let (db, path) = conversation(&h, "live");
+        let today = parse_timestamp(WHEN).unwrap() as u64;
+        let data = generation(&number(3, 7), Some(today), &[]);
+        insert(&db, &data);
+        drop(db);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(scan(&h, &mut cache).scan.files_total, 0);
+        let db = Connection::open(&path).unwrap();
+        insert(&db, &data);
+        assert!(path.with_extension("db-wal").exists());
+        let r = scan(&h, &mut cache);
+        assert_eq!((r.scan.files_read, r.rows[0].calls), (1, 2));
+        assert!(scan(&h, &mut cache).scan.cached);
+        insert(&db, &data);
+        let r = scan(&h, &mut cache);
+        assert_eq!(
+            (r.scan.files_read, r.rows[0].calls, r.rows[0].output_tokens),
+            (1, 3, 21)
+        );
+        drop(db);
+        let r = scan(&h, &mut cache);
+        assert_eq!((r.scan.files_read, r.rows[0].calls), (1, 3));
+        assert!(!path.with_extension("db-wal").exists());
+        assert!(!path.with_extension("db-shm").exists());
+    }
+
+    #[test]
+    fn antigravity_writer_changes_between_discovery_and_open() {
+        let h = home();
+        let (db, path) = conversation(&h, "queued");
+        let today = parse_timestamp(WHEN).unwrap();
+        let data = generation(&number(2, 1), Some(today as u64), &[]);
+        insert(&db, &data);
+        drop(db);
+
+        let mut report = CostReport::default();
+        let files = discover(h.path(), h.path(), today, &mut report);
+        let db = Connection::open(&path).unwrap();
+        insert(&db, &data);
+        let mut cache = CostCache::default();
+        refresh(&mut cache, files, &mut report);
+        aggregate(&cache, today, &[], &mut report);
+        assert_eq!(report.rows[0].calls, 2);
+
+        insert(&db, &data);
+        let mut report = CostReport::default();
+        let files = discover(h.path(), h.path(), today, &mut report);
+        drop(db);
+        refresh(&mut cache, files, &mut report);
+        aggregate(&cache, today, &[], &mut report);
+        assert_eq!(report.rows[0].calls, 3);
+        assert!(!path.with_extension("db-wal").exists());
+        assert!(!path.with_extension("db-shm").exists());
+    }
+
+    #[test]
+    fn antigravity_skips_truncation_overflow_and_wrong_types_per_call() {
+        let h = home();
+        let (db, _) = conversation(&h, "partial");
+        let today = parse_timestamp(WHEN).unwrap() as u64;
+        let valid = generation(&number(2, 1234), None, &varint(130));
+        db.execute(
+            "INSERT INTO steps VALUES (130, ?), (4, ?)",
+            [bytes(1, &number(1, today)), bytes(1, &bytes(1, b"wrong"))],
+        )
+        .unwrap();
+        for end in 0..valid.len() {
+            insert(&db, &valid[..end]);
+        }
+        for bad in [
+            bytes(3, b"wrong"),
+            number(7, 5),
+            bytes(11, &[0xff]),
+            vec![0],
+            vec![0x21, 1],
+            vec![0x2d, 2],
+            vec![0x18, 0x80],
+            vec![0xff; 11],
+            [vec![0x18], vec![0xff; 9], vec![2]].concat(),
+            [vec![0x3a], varint(u64::MAX)].concat(),
+        ] {
+            insert(
+                &db,
+                &generation(&[number(2, 1), bad].concat(), Some(today), &[]),
+            );
+        }
+        // Step 4 has a damaged time: the call's own start time is used instead.
+        insert(&db, &generation(&number(2, 1), Some(today), &[4]));
+        insert(&db, &generation(&number(2, 1), Some(today), &[0x82]));
+        insert(&db, &[valid.clone(), number(2, 130)].concat());
+        insert(&db, &[valid.clone(), bytes(1, &number(19, 2))].concat());
+        insert(&db, &valid);
+        let r = scan(&h, &mut CostCache::default());
+        assert_eq!((r.unreadable, r.rows.len()), (0, 1));
+        assert_eq!((r.rows[0].calls, r.rows[0].input_tokens), (2, 1235));
     }
 
     #[test]
@@ -1018,9 +1820,25 @@ mod tests {
         let home = PathBuf::from(crate::dirs_home().unwrap());
         let data = home.join("Library/Application Support/com.monocode.next");
         let mut cache = CostCache::default();
-        let mut run = || build(&mut cache, &home, &data, now_seconds(), 7, &[]).scan;
-        let first = run();
-        let next = run();
+        let mut run = || build(&mut cache, &home, &data, now_seconds(), 7, &[]);
+        let report = run();
+        // Token totals per harness, to compare with an outside count.
+        let mut totals = BTreeMap::new();
+        for row in &report.rows {
+            let sum = totals.entry(&row.harness).or_insert([0; 5]);
+            for (total, n) in sum.iter_mut().zip([
+                row.input_tokens,
+                row.output_tokens,
+                row.cache_read_tokens,
+                row.cache_write_tokens,
+                row.calls,
+            ]) {
+                *total += n;
+            }
+        }
+        println!("in, out, read, write, calls: {totals:?}");
+        let first = report.scan;
+        let next = run().scan;
         println!(
             "first-scan {} ms ({} files, {} bytes), rescan {} ms ({} files, {} bytes)",
             first.ms, first.files_read, first.bytes_read, next.ms, next.files_read, next.bytes_read

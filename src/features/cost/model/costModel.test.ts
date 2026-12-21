@@ -132,6 +132,8 @@ describe("cost display", () => {
     expect(modelLabel(opus.model)).toBe("Opus 5.5");
     expect(modelLabel("claude-sonnet-5")).toBe("Sonnet 5");
     expect(modelLabel(plan.model)).toBe(plan.model);
+    expect(modelLabel("grok-4.7-build")).toBe("grok-4.7-build");
+    expect(modelLabel("gemini-4-neon")).toBe("gemini-4-neon");
   });
 });
 

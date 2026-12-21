@@ -3,7 +3,7 @@ import { zoneOffsets, type CostFamily } from "../model/costModel";
 
 export type CostAccount = {
   key: string;
-  harness: "claude" | "codex" | "opencode";
+  harness: "claude" | "codex" | "opencode" | "grok" | "antigravity";
   label: string;
   dir: string;
 };

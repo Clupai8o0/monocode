@@ -158,7 +158,7 @@ function ScanNotes({
       {unpriced.length > 0 ? (
         <p>Unpriced models: {unpriced.join(", ")}</p>
       ) : null}
-      <p>Not counted: Cursor, Antigravity, Grok (no local token counts)</p>
+      <p>Not counted: Cursor (it reports no token counts)</p>
       {unreadable > 0 ? (
         <p>
           Could not read {unreadable}{" "}

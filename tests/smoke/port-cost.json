@@ -20,10 +20,7 @@
       "do": "node",
       "name": "fixtures",
       "script": "tests/smoke/cost-fixtures.mjs",
-      "args": [
-        "{{project}}/.cost-home",
-        "{{appData}}"
-      ],
+      "args": ["{{project}}/.cost-home", "{{appData}}"],
       "expect": "written"
     },
     {
@@ -96,13 +93,48 @@
     },
     {
       "do": "expect",
+      "in": "[data-cost-model=\"grok-smoke\"]",
+      "text": "2K"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-model=\"grok-smoke\"]",
+      "text": "plan"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-model=\"gemini-smoke\"]",
+      "text": "4K"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-model=\"gemini-smoke\"]",
+      "text": "plan"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-account=\"grok:grok\"]",
+      "text": "4K"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-account=\"antigravity:antigravity\"]",
+      "text": "7K"
+    },
+    {
+      "do": "expect",
+      "in": "[data-cost-account=\"opencode:opencode\"]",
+      "text": "200"
+    },
+    {
+      "do": "expect",
       "in": "[data-cost-account=\"codex:codex\"]",
       "text": "plan"
     },
     {
       "do": "expect",
       "in": "[data-cost-panel]",
-      "text": "Not counted"
+      "text": "Not counted: Cursor"
     },
     {
       "do": "wait",
@@ -139,11 +171,7 @@
       "do": "node",
       "name": "append",
       "script": "tests/smoke/cost-fixtures.mjs",
-      "args": [
-        "{{project}}/.cost-home",
-        "{{appData}}",
-        "append"
-      ],
+      "args": ["{{project}}/.cost-home", "{{appData}}", "append"],
       "expect": "appended"
     },
     {
