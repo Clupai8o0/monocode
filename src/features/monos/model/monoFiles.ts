@@ -89,8 +89,13 @@ export function loadMonoFiles(monoId: string): Promise<MonoFiles> {
 
 const loading = new Map<string, Promise<MonoFiles>>();
 
+/** Read a migration source without creating a soul or clearing its instructions. */
+export function readMonoFileSnapshot(monoId: string): Promise<LoadedFiles> {
+  return invoke<LoadedFiles>("mono_load", folder(monoId));
+}
+
 async function readMonoFiles(monoId: string): Promise<MonoFiles> {
-  const loaded = await invoke<LoadedFiles>("mono_load", folder(monoId));
+  const loaded = await readMonoFileSnapshot(monoId);
   // Once read, its old project folder is its own.
   if (findMono(monoId)?.legacyProject)
     updateMono(monoId, ({ legacyProject: _, ...mono }) => mono);

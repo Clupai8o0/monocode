@@ -418,9 +418,20 @@ export function habitPostsContext(posts: readonly Block[]): string {
   return `<while_you_were_away>\nYour habits posted these to this chat on their own since the user's last message. The user has seen them; build on them rather than repeating them.\n${lines.join("\n")}\n</while_you_were_away>`;
 }
 
+/** Never migrate a file that would lose entries when serialized back. */
+function readHabits(text: string | null, strict: boolean): Habit[] {
+  const habits = parseHabits(text);
+  if (strict && text?.trim()) {
+    const raw: unknown = JSON.parse(text);
+    if (!Array.isArray(raw) || raw.length !== habits.length)
+      throw new Error("Could not read every habit");
+  }
+  return habits;
+}
+
 /** The Mono's habits from its folder. */
-export async function loadHabits(monoId: string): Promise<Habit[]> {
-  return parseHabits((await readAgentFile(monoId, "habits.json")).text);
+export async function loadHabits(monoId: string, { strict = false } = {}): Promise<Habit[]> {
+  return readHabits((await readAgentFile(monoId, "habits.json")).text, strict);
 }
 
 /** Claim one currently due habit; another window's claim forces a fresh check. */
@@ -453,10 +464,11 @@ export function claimHabit(
 export async function updateHabits<T>(
   monoId: string,
   change: (habits: Habit[]) => { habits: Habit[]; result: T },
+  { strict = false } = {},
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const file = await readAgentFile(monoId, "habits.json");
-    const { habits, result } = change(parseHabits(file.text));
+    const { habits, result } = change(readHabits(file.text, strict));
     try {
       await writeAgentFile(
         monoId,

@@ -2,8 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { saveMonosEnabled } from "../../settings/model/settings";
 import { removeMono, updateMono } from "../model/mono";
-import { AUDITOR_MONO } from "../starters/auditorMono";
-import { GRAFT_MONO } from "../starters/graftMono";
+import { FIXER_MONO } from "../starters/fixerMono";
 import { seedStarterMonos, starterMonoId } from "../starters/starterMono";
 import {
   pickMonoSuggestion,
@@ -49,9 +48,9 @@ it("prioritizes the conflict, points at this checkout and snoozes by main projec
   const flags = { conflictedFiles: 3, emptyFolder: true, diskFreeBytes: 0 };
   const chat = { checkout: "/branch", draft: "audit" };
   expect(pick(flags, chat)).toMatchObject({
-    monoId: starterMonoId(GRAFT_MONO),
+    monoId: starterMonoId(FIXER_MONO),
     text: "Merge conflict in 3 files.",
-    action: "Ask Git Fixer",
+    action: "Ask Fixer",
     prompt: "Fix this conflict in /branch.",
   });
   expect(pick({ conflictedFiles: 1, operation: "rebase" })?.text).toBe(
@@ -68,8 +67,8 @@ it("prioritizes the conflict, points at this checkout and snoozes by main projec
 });
 
 it("uses the current look and skips deleted and disabled Monos", () => {
-  const auditor = starterMonoId(AUDITOR_MONO)!;
-  updateMono(auditor, (mono) => ({
+  const fixer = starterMonoId(FIXER_MONO)!;
+  updateMono(fixer, (mono) => ({
     ...mono,
     name: "Inspector",
     mascot: "cat",
@@ -77,7 +76,7 @@ it("uses the current look and skips deleted and disabled Monos", () => {
   }));
   const chat = { draft: "Please audit", signs: null };
   expect(pick({}, chat)).toEqual({
-    monoId: auditor,
+    monoId: fixer,
     kind: "audit",
     name: "Inspector",
     color: "#fedcba",
@@ -86,7 +85,7 @@ it("uses the current look and skips deleted and disabled Monos", () => {
     action: "Ask Inspector",
     prompt: "Please audit\n\nProject: /repo",
   });
-  removeMono(auditor);
+  removeMono(fixer);
   expect(pick({}, chat)).toBeNull();
   expect(pick({ emptyFolder: true }, { draft: "audit" })?.kind).toBe("empty-folder");
   saveMonosEnabled(false);
@@ -104,8 +103,8 @@ it.each([
   "Review the code",
   "codebase needs a review",
   "audit".padEnd(399),
-])("offers Code Audit for %s", (draft) => {
-  expect(pick({}, { draft })?.text).toBe("Code Audit can do this across the whole project.");
+])("offers Fixer for %s", (draft) => {
+  expect(pick({}, { draft })?.text).toBe("Fixer can do this across the whole project.");
   expect(pick({}, { draft, place: "home" })).toBeNull();
 });
 
@@ -146,7 +145,7 @@ it("applies both disk thresholds strictly and falls through to old worktrees onl
   expect(disk(39, 1000)?.kind).toBe("disk-low");
   expect(disk(40, 1000)).toMatchObject({
     text: "8 old worktrees look safe to clean up.",
-    action: "Ask Git Fixer",
+    action: "Ask Fixer",
   });
   expect(pick({ strayWorktrees: 8 })).toBeNull();
   expect(pick({ strayWorktrees: 4 }, home)).toBeNull();

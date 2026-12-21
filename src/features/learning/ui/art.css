@@ -147,8 +147,8 @@ html.theme-light .learn-bubble {
   .learn-heart:last-child { animation-delay: 180ms; }
   .learn-bubble:not(:empty) { animation: learn-pop 280ms cubic-bezier(.34, 1.56, .64, 1); }
 
-  .learn-dojo { animation: learn-dojo 3.6s step-end infinite; }
-  .learn-dojo-eyes { animation: learn-dojo-blink 5.2s step-end infinite; }
+  .learn-coach { animation: learn-coach 3.6s step-end infinite; }
+  .learn-coach-eyes { animation: learn-coach-blink 5.2s step-end infinite; }
   .learn-flicker { animation: learn-flicker 2.4s step-end infinite; }
   .learn-cone { animation: learn-cone 4.8s step-end infinite; }
   .learn-page { animation: learn-page 4.8s step-end infinite; }
@@ -188,8 +188,8 @@ html.theme-light .learn-bubble {
   100% { opacity: 0; transform: translateY(-8px); }
 }
 
-@keyframes learn-dojo { 0% { transform: translateY(0); } 50% { transform: translateY(-.5px); } }
-@keyframes learn-dojo-blink { 0%, 98.5% { opacity: 1; } 96% { opacity: 0; } }
+@keyframes learn-coach { 0% { transform: translateY(0); } 50% { transform: translateY(-.5px); } }
+@keyframes learn-coach-blink { 0%, 98.5% { opacity: 1; } 96% { opacity: 0; } }
 @keyframes learn-flicker { 0%, 48%, 76% { opacity: 1; } 40% { opacity: .7; } 70% { opacity: .85; } }
 @keyframes learn-cone { 0%, 46%, 84% { opacity: 1; } 42% { opacity: .75; } 80% { opacity: .85; } }
 @keyframes learn-page { 0%, 92% { opacity: 1; } 84% { opacity: 0; } }

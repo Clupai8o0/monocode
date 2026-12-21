@@ -7,7 +7,17 @@ import {
   ROSTER_KEY,
 } from "../../monos/model/mono";
 import { STARTER_MONOS } from "../../monos/starters/allStarterMonos";
-import { isOldStarterSeed, READABLE_MONOS_KEY } from "../../monos/starters/readableMonos";
+import { AUDITOR_MONO } from "../../monos/starters/auditorMono";
+import { DOJO_MONO } from "../../monos/starters/dojoMono";
+import { GRAFT_MONO } from "../../monos/starters/graftMono";
+import { MONO_MAKER } from "../../monos/starters/makerMono";
+import {
+  COMBINED_SOULS_KEY,
+  isOldStarterSeed,
+  legacyStarter,
+  MERGED_MONOS_KEY,
+  READABLE_MONOS_KEY,
+} from "../../monos/starters/readableMonos";
 import { isRebuildStorageKey } from "./rebuildKeys";
 
 export type MoveInSkip = { item: string; reason: string };
@@ -60,6 +70,22 @@ const PATH_ARRAY_MERGE_KEYS = new Set([
   "monocode.archivedProjects",
 ]);
 
+/** Per-Mono lists: local and imported entries are joined, local first. */
+const MONO_LIST_MERGE_KEYS = new Set([
+  "monocode:mono-past-chats",
+  "monocode.fork.monoPastConversations",
+  "monocode:mono-worker-ids",
+]);
+
+function mergeMonoList(old: unknown, current: unknown): unknown {
+  if (!Array.isArray(old)) return current ?? old;
+  if (!Array.isArray(current)) return old;
+  const keyOf = (item: unknown) =>
+    isRecord(item) && typeof item.id === "string" ? item.id : JSON.stringify(item);
+  const seen = new Set(current.map(keyOf));
+  return [...current, ...old.filter((item) => !seen.has(keyOf(item)))];
+}
+
 const OBJECT_MERGE_CURRENT_WINS = new Set([
   "monocode.projectLocations",
   "monocode.projectSidebarTabs.v1",
@@ -95,7 +121,8 @@ function skipReasonNotImported(key: string): string | null {
   if (key === "monocode.remote-tabs.v2") return "runtime state";
   if (key === "monocode.remote-pending-worktrees.v1") return "runtime state";
   if (key.startsWith("monocode.smoke")) return "test-only";
-  if (key === "monocode.moveIn.v1" || key === READABLE_MONOS_KEY) return "ours";
+  if (key === "monocode.moveIn.v1" || key === READABLE_MONOS_KEY ||
+      key === MERGED_MONOS_KEY || key === COMBINED_SOULS_KEY) return "ours";
   return null;
 }
 
@@ -275,9 +302,24 @@ function reconcileStarterMonos(
     current["monocode:mono-past-chats"] ?? current["monocode.fork.monoPastConversations"] ?? "{}",
   );
   const before = roster.length;
-  for (const spec of STARTER_MONOS) {
-    if (!spec.legacyKey || !old[spec.legacyKey]) continue;
-    const marker = tryParse(current[spec.legacyKey] ?? old[spec.legacyKey]);
+  const retired = tryParse(current[MERGED_MONOS_KEY] ?? "[]");
+  // The destination may still have untouched copies from the seven-starter release.
+  for (const spec of [...STARTER_MONOS, AUDITOR_MONO, DOJO_MONO, GRAFT_MONO, MONO_MAKER]) {
+    const legacy = spec.legacyKey && old[spec.legacyKey];
+    const incoming = legacy || old[spec.key];
+    if (!incoming) continue;
+    const prior = spec.legacyKey && current[spec.legacyKey];
+    const existing = tryParse(prior || current[spec.key] || "");
+    if (isRecord(existing) && Array.isArray(retired) && retired.includes(existing.id)) {
+      // A later import can bring a different copy of a starter we already merged.
+      const next = tryParse(incoming);
+      if (isRecord(next) && typeof next.id === "string" && source.some((m) => m?.id === next.id)) {
+        writes[spec.key] = incoming;
+        if (spec.legacyKey && prior) writes[spec.legacyKey] = incoming;
+      }
+      continue;
+    }
+    const marker = tryParse(prior || incoming);
     const seed = tryParse(current[spec.key] ?? "");
     if (!isRecord(marker) || typeof marker.id !== "string" || !marker.id) continue;
     if (!isRecord(seed) || typeof seed.id !== "string" || seed.id === marker.id) continue;
@@ -435,6 +477,12 @@ function mergeProviderAccounts(
 }
 
 function mergeKeyValue(key: string, oldRaw: string, curRaw?: string): string {
+  if (key === "monocode:mono-past-chat-ids" || key === "monocode.starterHabits.v1") {
+    const old = tryParse(oldRaw);
+    const here = tryParse(curRaw ?? "[]");
+    if (Array.isArray(old) && Array.isArray(here))
+      return JSON.stringify([...new Set([...here, ...old])]);
+  }
   if (PATH_ARRAY_MERGE_KEYS.has(key)) {
     return mergePathArrays(oldRaw, curRaw);
   }
@@ -449,6 +497,9 @@ function mergeKeyValue(key: string, oldRaw: string, curRaw?: string): string {
   }
   if (key === "monocode.sessionFolders") {
     return mergeObjectCurrentWins(oldRaw, curRaw, mergeFolders);
+  }
+  if (MONO_LIST_MERGE_KEYS.has(key)) {
+    return mergeObjectCurrentWins(oldRaw, curRaw, mergeMonoList);
   }
   if (OBJECT_MERGE_CURRENT_WINS.has(key)) {
     return mergeObjectCurrentWins(oldRaw, curRaw);
@@ -632,7 +683,27 @@ export function mapLocalStorage(
     existing: 0,
   };
 
-  old = convertLegacyMonos(old, current, parked);
+  old = { ...convertLegacyMonos(old, current, parked) };
+  // A second import must not put retired Monos (and their schedules) back on the rail.
+  const retired = tryParse(current[MERGED_MONOS_KEY] ?? "[]");
+  const source = tryParse(old[ROSTER_KEY] ?? "[]");
+  if (Array.isArray(source) && source.length) {
+    if (Array.isArray(retired) && retired.length)
+      old[ROSTER_KEY] = JSON.stringify(source.filter((mono) => !retired.includes(mono?.id)));
+    for (const mono of source) {
+      if (!isRecord(mono) || typeof mono.id !== "string") continue;
+      const spec = legacyStarter(mono);
+      if (!spec || ![GRAFT_MONO, AUDITOR_MONO, DOJO_MONO, MONO_MAKER].includes(spec)) continue;
+      if (old[spec.key] || (spec.legacyKey && old[spec.legacyKey])) continue;
+      old[spec.key] = JSON.stringify({ id: mono.id });
+    }
+  }
+  // After the first local chat the app reads only the current history key.
+  const past = "monocode:mono-past-chats";
+  const legacyPast = "monocode.fork.monoPastConversations";
+  if (old[legacyPast] && !old[past] && current[past]) old[past] = old[legacyPast];
+  if (old[past] && !current[past] && current[legacyPast])
+    old[past] = mergeObjectCurrentWins(old[past], current[legacyPast]);
   counts.parked = Object.keys(parked).length;
   const legacyPicks = old["monocode.fork.taskPicks"];
   if (legacyPicks !== undefined) {

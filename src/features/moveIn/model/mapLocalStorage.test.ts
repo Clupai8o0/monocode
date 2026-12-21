@@ -353,4 +353,20 @@ describe("archived projects", () => {
     const merged = JSON.parse(result.writes["monocode.archivedProjects"]);
     expect(merged.map((item: { path: string }) => item.path).sort()).toEqual(["/a", "/b"]);
   });
+
+  it("joins a Mono's local and imported chats and workers instead of keeping only one side", () => {
+    const old = {
+      "monocode:mono-past-chats": JSON.stringify({ m: [{ id: "A", title: "a", at: 1 }, { id: "B", title: "b", at: 2 }] }),
+      "monocode:mono-worker-ids": JSON.stringify({ m: ["w1", "w2"] }),
+    };
+    const current = {
+      "monocode:mono-past-chats": JSON.stringify({ m: [{ id: "A", title: "a here", at: 3 }] }),
+      "monocode:mono-worker-ids": JSON.stringify({ m: ["w1"] }),
+    };
+    const { writes } = mapLocalStorage(old, current);
+    const chats = JSON.parse(writes["monocode:mono-past-chats"]).m;
+    expect(chats.map((chat: { id: string; title: string }) => `${chat.id}:${chat.title}`))
+      .toEqual(["A:a here", "B:b"]);
+    expect(JSON.parse(writes["monocode:mono-worker-ids"]).m).toEqual(["w1", "w2"]);
+  });
 });

@@ -17,7 +17,7 @@ import {
 } from "../../monos/model/monoFiles";
 import type { Habit } from "../../monos/model/monoHabits";
 import { KICKOFF_MONO } from "../../monos/starters/kickoffMono";
-import { MONO_MAKER } from "../../monos/starters/makerMono";
+import { COACH_MONO } from "../../monos/starters/coachMono";
 import { ensureStarterMono } from "../../monos/starters/starterMono";
 import { PROJECT_MASCOTS } from "../../projects/model/projectMascots";
 import { loadRecents, rememberProject } from "../../projects/model/recents";
@@ -402,14 +402,14 @@ describe("projects.look and projects.look.set", () => {
 });
 
 describe("monos.all and monos.make", () => {
-  it("refuses normal sessions, other Monos, and Maker habit runs", async () => {
+  it("refuses normal sessions, other Monos, and Coach habit runs", async () => {
     const kickoff = ensureStarterMono(KICKOFF_MONO)!;
-    const maker = ensureStarterMono(MONO_MAKER)!;
+    const coach = ensureStarterMono(COACH_MONO)!;
     const { host, habitRunIds } = monoHost();
 
     await expect(
       handleAgentApp(chatOf(kickoff), "a1", "monos.all", {}, host),
-    ).rejects.toThrow(/Mono Builder/);
+    ).rejects.toThrow(/Coach/);
     await expect(
       handleAgentApp(
         chatOf(kickoff),
@@ -418,10 +418,10 @@ describe("monos.all and monos.make", () => {
         { name: "X" },
         host,
       ),
-    ).rejects.toThrow(/Mono Builder/);
+    ).rejects.toThrow(/Coach/);
     await expect(
       handleAgentApp(newSession("claude", APP), "b1", "monos.all", {}, host),
-    ).rejects.toThrow(/Mono Builder/);
+    ).rejects.toThrow(/Coach/);
     await expect(
       handleAgentApp(
         newSession("claude", APP),
@@ -430,20 +430,20 @@ describe("monos.all and monos.make", () => {
         { name: "X" },
         host,
       ),
-    ).rejects.toThrow(/Mono Builder/);
+    ).rejects.toThrow(/Coach/);
 
-    const habitChat = chatOf(maker);
+    const habitChat = chatOf(coach);
     habitRunIds.add(habitChat.id);
     await expect(
       handleAgentApp(habitChat, "h1", "monos.all", {}, host),
-    ).rejects.toThrow(/Mono Builder/);
+    ).rejects.toThrow(/Coach/);
   });
 
   it("lists Monos with choices, creates a Mono with soul and paused habit, and guards updates with expectedSoulHash", async () => {
     rememberProject(SITE);
     rememberProject(APP);
-    const maker = ensureStarterMono(MONO_MAKER)!;
-    const chat = chatOf(maker);
+    const coach = ensureStarterMono(COACH_MONO)!;
+    const chat = chatOf(coach);
     const { host, habits, writeAgentFile } = monoHost();
     const chosenMascot = PROJECT_MASCOTS[5]!.name;
 
@@ -455,7 +455,7 @@ describe("monos.all and monos.make", () => {
         colors: unknown[];
       };
     };
-    expect(all.monos.map((mono) => mono.name)).toEqual(["Mono Builder"]);
+    expect(all.monos.map((mono) => mono.name)).toEqual(["Coach"]);
     expect(all.choices.mascots).toContain(chosenMascot);
     expect(all.choices.projects.map((project) => project.path)).toEqual([
       APP,
@@ -590,7 +590,7 @@ describe("monos.all and monos.make", () => {
   it.each([false, true])("keeps a concurrent project removal when habit setup fails (projects supplied: %s)", async (explicit) => {
     rememberProject(APP);
     rememberProject(SITE);
-    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const chat = chatOf(ensureStarterMono(COACH_MONO)!);
     const { host } = monoHost();
     const { mono } = await handleAgentApp(chat, "create", "monos.make", {
       name: "Reader", projects: [APP],
@@ -606,7 +606,7 @@ describe("monos.all and monos.make", () => {
   });
 
   it("restores standing instructions when the habit save fails", async () => {
-    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const chat = chatOf(ensureStarterMono(COACH_MONO)!);
     const { host, souls, writeAgentFile } = monoHost();
     const { mono } = await handleAgentApp(chat, "create", "monos.make", {
       name: "Reader", instructions: "Original",
@@ -622,7 +622,7 @@ describe("monos.all and monos.make", () => {
   });
 
   it("keeps a concurrent instruction edit when rollback conflicts", async () => {
-    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const chat = chatOf(ensureStarterMono(COACH_MONO)!);
     const { host, souls } = monoHost();
     const { mono } = await handleAgentApp(chat, "create", "monos.make", {
       name: "Reader",
@@ -638,7 +638,7 @@ describe("monos.all and monos.make", () => {
   });
 
   it.each(["Daily", "New"])("undoes a saved habit (%s) if the final read fails", async (name) => {
-    const chat = chatOf(ensureStarterMono(MONO_MAKER)!);
+    const chat = chatOf(ensureStarterMono(COACH_MONO)!);
     const { host, habits } = monoHost();
     const { mono } = await handleAgentApp(chat, "create", "monos.make", {
       name: "Reader", habit: daily,
@@ -654,15 +654,15 @@ describe("monos.all and monos.make", () => {
   });
 
   it("rolls back a newly created Mono when file initialization fails", async () => {
-    const maker = ensureStarterMono(MONO_MAKER)!;
-    const chat = chatOf(maker);
+    const coach = ensureStarterMono(COACH_MONO)!;
+    const chat = chatOf(coach);
     const { host, agentFiles } = monoHost();
     agentFiles.mockRejectedValueOnce(new Error("offline"));
 
     await expect(
       handleAgentApp(chat, "f", "monos.make", { name: "Flaky" }, host),
     ).rejects.toThrow(/offline/);
-    expect(listMonos().map((mono) => mono.name)).toEqual(["Mono Builder"]);
+    expect(listMonos().map((mono) => mono.name)).toEqual(["Coach"]);
 
     const retry = (await handleAgentApp(
       chat,
@@ -676,8 +676,8 @@ describe("monos.all and monos.make", () => {
 
   it("validates the whole request before creating anything and never alters itself", async () => {
     rememberProject(APP);
-    const maker = ensureStarterMono(MONO_MAKER)!;
-    const chat = chatOf(maker);
+    const coach = ensureStarterMono(COACH_MONO)!;
+    const chat = chatOf(coach);
     const { host } = monoHost();
     const make = (input: Record<string, unknown>, source = chat) =>
       handleAgentApp(
@@ -691,7 +691,7 @@ describe("monos.all and monos.make", () => {
     await expect(make({ mascot: PROJECT_MASCOTS[0]!.name })).rejects.toThrow(
       /needs a name/,
     );
-    await expect(make({ name: "Mono Builder" })).rejects.toThrow(
+    await expect(make({ name: "Coach" })).rejects.toThrow(
       /already has that name/,
     );
     await expect(make({ name: "X", mascot: "dragon" })).rejects.toThrow(
@@ -704,9 +704,9 @@ describe("monos.all and monos.make", () => {
     await expect(make({ name: "X", habit: { name: "h" } })).rejects.toThrow(
       /habit requires/,
     );
-    await expect(make({ id: maker, name: "Y" })).rejects.toThrow(/soul.update/);
+    await expect(make({ id: coach, name: "Y" })).rejects.toThrow(/soul.update/);
     await expect(
-      make({ name: "X", instructions: "Hi" }, chatOf(maker, "auto")),
+      make({ name: "X", instructions: "Hi" }, chatOf(coach, "auto")),
     ).rejects.toThrow(/Full access/);
 
     expect(listMonos()).toHaveLength(1);
