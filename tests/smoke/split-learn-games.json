@@ -11,7 +11,7 @@
   "seed": {
     "localStorage": {
       "monocode.learn.settings": "{\"folder\": \"{{project}}/courses\"}",
-      "monocode.learn.progress": "[{\"id\": \"seed-rush\", \"at\": 1766300000000, \"type\": \"rush\", \"score\": 1234, \"correct\": 9, \"missed\": 3}]"
+      "monocode.learn.progress": "[{\"id\": \"seed-rush\", \"at\": 1766300000000, \"type\": \"rush\", \"score\": 987, \"correct\": 9, \"missed\": 3}]"
     }
   },
   "steps": [
@@ -41,7 +41,7 @@
     {
       "do": "waitFor",
       "in": "[role=\"region\"][aria-label=\"Learn\"] [role=\"group\"][aria-label=\"Pattern Rush\"]",
-      "text": "Best 1,234",
+      "text": "Best 987",
       "timeout": 2000
     },
     {
@@ -74,7 +74,7 @@
     {
       "do": "waitFor",
       "in": "[role=\"region\"][aria-label=\"Learn\"]",
-      "text": "Best 1,234",
+      "text": "Best 987",
       "timeout": 1000
     },
     {

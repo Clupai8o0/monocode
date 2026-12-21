@@ -11,7 +11,7 @@
   "seed": {
     "localStorage": {
       "monocode.learn.settings": "{\"folder\": \"{{project}}/courses\"}",
-      "monocode.learn.progress": "[{\"id\": \"seed-rush\", \"at\": 1766300000000, \"type\": \"rush\", \"score\": 1234, \"correct\": 9, \"missed\": 3}]",
+      "monocode.learn.progress": "[{\"id\": \"seed-rush\", \"at\": 1766300000000, \"type\": \"rush\", \"score\": 987, \"correct\": 9, \"missed\": 3}]",
       "monocode.features": "{\"learn\": false}"
     }
   },
