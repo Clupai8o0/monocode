@@ -64,6 +64,14 @@
     },
     {
       "do": "click",
+      "selector": "[data-project-home] [data-plan-done-toggle]"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
       "selector": "[data-project-home] [data-plan-phase=\"1\"] button[aria-expanded]"
     },
     {

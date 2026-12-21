@@ -21,6 +21,8 @@ describe("operatorNote", () => {
     expect(note).toContain("Client projects are walled off");
     expect(note).not.toContain("/operator");
     expect(note.endsWith("</monocode_app>")).toBe(true);
+    expect(note).toContain("Project home, shown under every new chat");
+    expect(note).toContain("`.claude/handoff.md`");
   });
 
   it("tells a client session it is walled in", () => {
