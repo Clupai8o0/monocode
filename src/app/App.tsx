@@ -17494,6 +17494,10 @@ function Workspace({
         },
         (id, text, requestId) =>
           submitSessionRef.current(id, text, [], { appRequestId: requestId }),
+        async (target) =>
+          (await loadProjectAccess(target.cwd, projectCwdRef.current)).denial
+            ? "Another project's walls keep it out"
+            : undefined,
       ),
     [],
   );

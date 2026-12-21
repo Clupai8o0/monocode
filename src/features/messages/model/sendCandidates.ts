@@ -55,6 +55,8 @@ export function sendCandidatesFrom(
 export type SendSubmitDeps = {
   session(id: string): Session | undefined;
   submit(id: string, text: string, requestId: string): boolean | Promise<boolean>;
+  /** The project wall, on real paths: a reason when this chat is out of reach. */
+  blocked?(session: Session): Promise<string | undefined>;
 };
 
 /**
@@ -84,6 +86,10 @@ export async function submitToSession(
   if (sessionDraftBlock(target) || getComposerDraft(id)?.trim()) {
     throw new Error("It has an unsent draft");
   }
+  const blocked = await deps.blocked?.(target);
+  if (blocked) {
+    throw new Error(blocked);
+  }
   return deps.submit(id, text, requestId);
 }
 
@@ -92,6 +98,7 @@ export function sendToAllAdapter(
   sessions: () => readonly Session[],
   facts: SendCandidateFacts,
   submit: (id: string, text: string, requestId: string) => boolean | Promise<boolean>,
+  blocked?: (session: Session) => Promise<string | undefined>,
 ): {
   candidates(): SendCandidate[];
   submit(id: string, text: string, requestId: string): Promise<boolean>;
@@ -100,6 +107,7 @@ export function sendToAllAdapter(
   const deps: SendSubmitDeps = {
     session: (id) => sessions().find((session) => session.id === id),
     submit,
+    blocked,
   };
   return {
     candidates: () => sendCandidatesFrom(sessions(), facts),

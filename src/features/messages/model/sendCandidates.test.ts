@@ -90,3 +90,12 @@ it("refuses a chat that started waiting on the user after the plan was made", as
   ).rejects.toThrow("waiting on you");
   expect(submit).not.toHaveBeenCalled();
 });
+
+it("checks the project wall on real paths right before sending", async () => {
+  const submit = vi.fn(() => true);
+  const blocked = vi.fn(async () => "Another project's walls keep it out");
+  await expect(
+    submitToSession({ session: () => chat("c"), submit, blocked }, "c", "hello", "r"),
+  ).rejects.toThrow("walls");
+  expect(submit).not.toHaveBeenCalled();
+});
