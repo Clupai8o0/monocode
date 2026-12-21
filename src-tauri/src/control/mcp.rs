@@ -15,7 +15,10 @@ fn route(
     request: &Request,
     windows: &[&str],
 ) -> Result<(String, bool), String> {
-    let mutation = matches!(request.action.as_str(), "sessions.start" | "sessions.send" | "sessions.stop");
+    let mutation = matches!(
+        request.action.as_str(),
+        "sessions.start" | "sessions.send" | "sessions.stop" | "learn.roadmap.save"
+    );
     if mutation {
         if let Some(previous) = host.mcp_routes.iter().find(|route| {
             route.client == client && route.request == request.request_id
@@ -144,6 +147,22 @@ pub(super) fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn roadmap_retries_stay_in_the_original_window() {
+        let mut host = Inner::default();
+        let request = Request {
+            token: String::new(),
+            namespace: "mcp".into(),
+            action: "learn.roadmap.save".into(),
+            input: json!({"pack":{"slug":"demo","units":[]}}),
+            request_id: "save-1".into(),
+        };
+        let first = route(&mut host, "a", &request, &["secondary"]).unwrap();
+        assert_eq!(first, ("secondary".into(), false));
+        let retry = route(&mut host, "a", &request, &["main", "secondary"]).unwrap();
+        assert_eq!(retry, ("secondary".into(), true));
+    }
 
     #[test]
     fn retry_after_a_window_move_can_only_read_the_original_receipt() {

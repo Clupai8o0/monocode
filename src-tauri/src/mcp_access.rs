@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod commands;
 pub(crate) mod endpoint;
+mod learn;
 mod stdio;
 pub use commands::*;
 pub use stdio::{handle_line, run_stdio};
@@ -18,6 +19,7 @@ const LOG_FILE: &str = "mcp-access-log.jsonl";
 pub const ENDPOINT_FILE: &str = "mcp-endpoint";
 const MAX_LOG_LINES: usize = 500;
 pub const WHOAMI: &str = "mcp.whoami";
+pub(crate) const MAX_LEARN_INPUT: usize = 256 * 1024;
 pub(crate) const REQUEST_TIMEOUT: &str = "Control request timed out. Retry with the same request ID.";
 pub const ACCESS_OFF: &str =
     "Outside agent access is off in MonoCode. Turn it on in Settings > MCP.";
@@ -31,12 +33,23 @@ pub enum Level {
     Full,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Learn {
+    #[default]
+    Off,
+    Read,
+    Edit,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Client {
     pub id: String,
     pub name: String,
     pub level: Level,
+    #[serde(default)]
+    pub learn: Learn,
     pub projects: Vec<String>,
     pub token_hash: String,
     pub created_at: u64,
@@ -54,6 +67,7 @@ pub struct Caller {
     pub id: String,
     pub name: String,
     pub level: Level,
+    pub learn: Learn,
     pub projects: Vec<String>,
 }
 
@@ -63,6 +77,7 @@ impl From<&Client> for Caller {
             id: client.id.clone(),
             name: client.name.clone(),
             level: client.level,
+            learn: client.learn,
             projects: client.projects.clone(),
         }
     }
@@ -70,7 +85,7 @@ impl From<&Client> for Caller {
 
 /// Public settings never include the credential hash.
 pub fn public_client(client: &Client) -> Value {
-    json!({"id": client.id, "name": client.name, "level": client.level,
+    json!({"id": client.id, "name": client.name, "level": client.level, "learn": client.learn,
         "projects": client.projects, "createdAt": client.created_at})
 }
 
@@ -156,12 +171,15 @@ pub fn create_client(
     name: &str,
     level: Level,
     projects: Vec<String>,
+    learn: Learn,
 ) -> Result<(Client, String), String> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 64 {
         return Err("Give the client a name of 1–64 characters".into());
     }
-    if projects.is_empty() || projects.iter().any(|project| project.trim().is_empty()) {
+    if (projects.is_empty() && learn == Learn::Off)
+        || projects.iter().any(|project| project.trim().is_empty())
+    {
         return Err("Choose at least one project".into());
     }
     let _guard = lock_access(dir)?;
@@ -178,6 +196,7 @@ pub fn create_client(
         id: uuid::Uuid::new_v4().simple().to_string(),
         name: name.into(),
         level,
+        learn,
         projects,
         token_hash: hash_token(&token),
         created_at: now_ms(),
@@ -194,19 +213,24 @@ pub fn revoke_client(dir: &Path, id: &str) -> Result<(), String> {
     save_access(dir, &access)
 }
 
-const KNOWN_ACTIONS: [&str; 6] = [
+const KNOWN_ACTIONS: [&str; 9] = [
     WHOAMI,
     "sessions.list",
     "sessions.read",
     "sessions.send",
     "sessions.start",
     "sessions.stop",
+    "learn.status",
+    "learn.pack.read",
+    "learn.roadmap.save",
 ];
 
-pub fn action_allowed(level: Level, action: &str) -> bool {
+pub fn action_allowed(level: Level, learn: Learn, action: &str) -> bool {
     matches!(action, WHOAMI | "sessions.list" | "sessions.read")
         || (level != Level::Read
             && matches!(action, "sessions.send" | "sessions.start" | "sessions.stop"))
+        || (learn != Learn::Off && matches!(action, "learn.status" | "learn.pack.read"))
+        || (learn == Learn::Edit && action == "learn.roadmap.save")
 }
 
 /// Reloaded on every call; disabled access and corrupt settings fail closed.
@@ -233,7 +257,10 @@ pub fn dispatch(
             return Err(ACCESS_OFF.into());
         }
         let client = client.ok_or("This MCP client was revoked or its token is wrong")?;
-        if !action_allowed(client.level, action) {
+        if !action_allowed(client.level, client.learn, action) {
+            if action.starts_with("learn.") {
+                return Err("This client's Learning setting does not allow that action".into());
+            }
             return Err(format!(
                 "Action is not allowed for this MCP client's {:?} level",
                 client.level
@@ -241,7 +268,16 @@ pub fn dispatch(
         }
         if action == WHOAMI {
             return Ok(json!({"ok": true, "result": {
-                "level": client.level, "projects": client.projects, "name": client.name}}));
+                "level": client.level, "learn": learn::effective(dir, client),
+                "projects": client.projects, "name": client.name}}));
+        }
+        if action.starts_with("learn.") {
+            if learn::effective(dir, client) == Learn::Off {
+                return Err(
+                    "Learning is unavailable for a client project or unreadable policy".into(),
+                );
+            }
+            stdio::validate_learn(action, input)?;
         }
         execute(client)
     })();
@@ -381,7 +417,7 @@ mod tests {
             Self(path)
         }
         fn client(&self, level: Level) -> (Client, String) {
-            create_client(&self.0, "codex", level, vec!["/repo".into()]).unwrap()
+            create_client(&self.0, "codex", level, vec!["/repo".into()], Learn::Off).unwrap()
         }
         fn call(&self, token: &str, action: &str) -> Result<Value, String> {
             dispatch(&self.0, token, action, &json!({}), |_| {
@@ -424,14 +460,16 @@ mod tests {
     #[test]
     fn validates_name_projects_and_uniqueness() {
         let dir = Dir::new();
+        let create =
+            |name: &str, level, projects| create_client(&dir.0, name, level, projects, Learn::Off);
         for name in ["".to_string(), " ".to_string(), "x".repeat(65)] {
-            assert!(create_client(&dir.0, &name, Level::Read, vec!["/repo".into()]).is_err());
+            assert!(create(&name, Level::Read, vec!["/repo".into()]).is_err());
         }
-        assert!(create_client(&dir.0, "c", Level::Read, vec![]).is_err());
-        assert!(create_client(&dir.0, "c", Level::Read, vec![" ".into()]).is_err());
+        assert!(create("c", Level::Read, vec![]).is_err());
+        assert!(create("c", Level::Read, vec![" ".into()]).is_err());
         dir.client(Level::Read);
-        assert!(create_client(&dir.0, " codex ", Level::Full, vec!["/a".into()]).is_err());
-        assert!(create_client(&dir.0, &"é".repeat(64), Level::Read, vec!["/a".into()]).is_ok());
+        assert!(create(" codex ", Level::Full, vec!["/a".into()]).is_err());
+        assert!(create(&"é".repeat(64), Level::Read, vec!["/a".into()]).is_ok());
     }
 
     #[test]
@@ -454,10 +492,13 @@ mod tests {
     fn levels_gate_all_actions_and_never_expose_device_or_delete() {
         for level in [Level::Read, Level::Supervised, Level::Full] {
             for action in [WHOAMI, "sessions.list", "sessions.read"] {
-                assert!(action_allowed(level, action));
+                assert!(action_allowed(level, Learn::Off, action));
             }
             for action in ["sessions.send", "sessions.start", "sessions.stop"] {
-                assert_eq!(action_allowed(level, action), level != Level::Read);
+                assert_eq!(
+                    action_allowed(level, Learn::Edit, action),
+                    level != Level::Read
+                );
             }
             for action in [
                 "sessions.delete",
@@ -466,7 +507,7 @@ mod tests {
                 "unknown",
                 "",
             ] {
-                assert!(!action_allowed(level, action));
+                assert!(!action_allowed(level, Learn::Edit, action));
             }
         }
     }
@@ -482,7 +523,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             who["result"],
-            json!({"name": "codex", "level": "read", "projects": ["/repo"]})
+            json!({"name": "codex", "level": "read", "learn": "off", "projects": ["/repo"]})
         );
         assert!(dir
             .call(&token, "sessions.start")
@@ -617,7 +658,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(set_enabled(&dir.0, true).is_err());
-        assert!(create_client(&dir.0, "outside", Level::Full, vec!["/repo".into()]).is_err());
+        assert!(create_client(&dir.0, "outside", Level::Full, vec![], Learn::Read).is_err());
         assert!(revoke_client(&dir.0, "old").is_err());
         assert!(!dir.0.join(ACCESS_FILE).exists());
     }
@@ -636,6 +677,7 @@ mod tests {
                         &format!("c{index}"),
                         Level::Read,
                         vec!["/repo".into()],
+                        Learn::Off,
                     )
                     .unwrap()
                 });
@@ -688,6 +730,131 @@ mod tests {
             assert!(!tools
                 .iter()
                 .any(|t| t["name"].as_str().unwrap().contains("device")));
+        }
+    }
+
+    #[test]
+    fn old_client_files_default_to_learning_off() {
+        let dir = Dir::new();
+        let file = dir.0.join(ACCESS_FILE);
+        let (_, token) = dir.client(Level::Full);
+        set_enabled(&dir.0, true).unwrap();
+        let mut old: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        old["clients"][0].as_object_mut().unwrap().remove("learn");
+        std::fs::write(file, old.to_string()).unwrap();
+        let client = &load_access(&dir.0).unwrap().clients[0];
+        assert_eq!(public_client(client)["learn"], "off");
+        assert_eq!(json!(Caller::from(client))["learn"], "off");
+        assert!(dir.call(&token, "learn.status").is_err());
+    }
+
+    #[test]
+    fn discovery_and_calls_recheck_client_projects_even_for_a_single_project() {
+        let dir = Dir::new();
+        let projects = vec!["/clients/demo".into()];
+        let (_, token) = create_client(&dir.0, "c", Level::Full, projects, Learn::Edit).unwrap();
+        set_enabled(&dir.0, true).unwrap();
+        let policy = dir.0.join("operator-policy.json");
+        let visible = || dir.call(&token, WHOAMI).unwrap()["result"]["learn"].clone();
+        assert_eq!(visible(), "edit");
+        for blocked in [
+            r#"{"version":1,"clientFolders":["/CLIENTS"]}"#,
+            r#"{"projects":{"/clients/demo":{"client":true}}}"#,
+            "{broken",
+        ] {
+            std::fs::write(&policy, blocked).unwrap();
+            assert_eq!(visible(), "off");
+            assert!(dir.call(&token, "learn.status").is_err());
+            assert!(dir.call(&token, "sessions.list").is_ok());
+        }
+        std::fs::write(
+            policy,
+            r#"{"clientFolders":["/clients"],"projects":{"/clients/demo":{"client":false}}}"#,
+        )
+        .unwrap();
+        assert_eq!(visible(), "edit");
+        assert!(dir.call(&token, "learn.status").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn learning_checks_a_mixed_list_at_its_real_paths() {
+        let dir = Dir::new();
+        let clients = dir.0.join("clients");
+        let link = dir.0.join("link");
+        std::fs::create_dir_all(clients.join("demo")).unwrap();
+        std::os::unix::fs::symlink(&clients, &link).unwrap();
+        let projects = vec![
+            "/repo".into(),
+            link.join("demo").to_string_lossy().into_owned(),
+        ];
+        let (_, token) = create_client(&dir.0, "c", Level::Read, projects, Learn::Read).unwrap();
+        set_enabled(&dir.0, true).unwrap();
+        std::fs::write(
+            dir.0.join("operator-policy.json"),
+            json!({"clientFolders": [clients]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(dir.call(&token, WHOAMI).unwrap()["result"]["learn"], "off");
+        assert!(dir.call(&token, "learn.status").is_err());
+    }
+
+    #[test]
+    fn discovery_and_dispatch_apply_learning_independently_of_session_level() {
+        for (learn, count) in [(Learn::Off, 0), (Learn::Read, 2), (Learn::Edit, 3)] {
+            let dir = Dir::new();
+            let (_, token) = if learn == Learn::Off {
+                dir.client(Level::Read)
+            } else {
+                create_client(&dir.0, "study", Level::Read, vec![], learn).unwrap()
+            };
+            set_enabled(&dir.0, true).unwrap();
+            let mut forward = |action: &str, input: Value, id: &str| {
+                dispatch(&dir.0, &token, action, &input, |client| {
+                    assert_eq!(json!(Caller::from(client))["learn"], json!(learn));
+                    assert!(input.get("requestId").is_none());
+                    assert!(input.get("project").is_none());
+                    if action == "learn.roadmap.save" {
+                        assert_eq!(id, "retry-1");
+                    }
+                    Ok(json!({"ok":true,"result":action}))
+                })
+                .map(|reply| reply["result"].clone())
+            };
+            let list = rpc("tools/list", json!({}), &mut forward);
+            let tools = list["result"]["tools"].as_array().unwrap();
+            assert_eq!(tools.len(), 3 + count);
+            for (index, (action, arguments)) in [
+                ("learn.status", json!({})),
+                ("learn.pack.read", json!({"pack":"demo","cards":true})),
+                (
+                    "learn.roadmap.save",
+                    json!({"pack":{"slug":"demo","units":[]},
+                    "mode":"merge","requestId":"retry-1"}),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let name = format!("monocode_{}", action.replace('.', "_"));
+                let allowed = index < count;
+                assert_eq!(tools.iter().any(|t| t["name"] == name), allowed);
+                let call = rpc(
+                    "tools/call",
+                    json!({"name":name,"arguments":arguments}),
+                    &mut forward,
+                );
+                assert_eq!(call["result"]["isError"], !allowed);
+                if allowed {
+                    assert_eq!(
+                        call["result"]["content"][0]["text"],
+                        json!(action).to_string()
+                    );
+                }
+                let log = read_log(&dir.0, 1);
+                assert_eq!(log[0].action, action);
+                assert_eq!(log[0].ok, allowed);
+            }
         }
     }
 

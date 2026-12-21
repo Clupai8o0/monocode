@@ -58,6 +58,15 @@ export const MCP_LEVELS: readonly {
   },
 ];
 
+const LEARNING = {
+  off: { label: "Off", note: "The agent cannot see your roadmaps or progress." },
+  read: { label: "Read", note: "The agent can read roadmaps, cards and progress." },
+  edit: {
+    label: "Edit roadmaps",
+    note: "The agent can read progress and edit roadmaps, steps, links and cards.",
+  },
+} as const;
+
 const ACTION_WORDS: Record<string, string> = {
   "mcp.whoami": "checked allowed projects",
   "sessions.list": "listed sessions",
@@ -65,12 +74,21 @@ const ACTION_WORDS: Record<string, string> = {
   "sessions.start": "started a session",
   "sessions.send": "messaged a session",
   "sessions.stop": "stopped a session",
+  "learn.status": "checked learning progress",
+  "learn.pack.read": "read a roadmap",
+  "learn.roadmap.save": "saved a roadmap",
 };
 
 const LOG_LIMIT = 20;
 
 const PRESS =
   "transition-[background-color,color,transform] duration-150 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent";
+
+function choiceClass(selected: boolean) {
+  return `rounded-lg px-2.5 py-2 text-left ${PRESS} ${
+    selected ? "bg-accent/15" : "bg-content/[0.04] hover:bg-content/[0.07]"
+  }`;
+}
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -193,6 +211,7 @@ export function McpAccessSection({
   const [name, setName] = useState("");
   // Safest level first: wider access is a deliberate choice.
   const [level, setLevel] = useState<McpLevel>("read");
+  const [learn, setLearn] = useState<McpCaller["learn"]>("off");
   const [chosen, setChosen] = useState<readonly string[]>([]);
   const [confirmRevoke, setConfirmRevoke] = useState<string | null>(null);
   const [clientMixWarning, setClientMixWarning] = useState<string | null>(null);
@@ -236,7 +255,7 @@ export function McpAccessSection({
   }, [refresh]);
 
   useEffect(() => {
-    if (chosen.length <= 1) {
+    if (!chosen.length || (chosen.length === 1 && learn === "off")) {
       setClientMixWarning(null);
       return;
     }
@@ -253,7 +272,9 @@ export function McpAccessSection({
         const clientPath = chosen.find((_, index) => flags[index]);
         setClientMixWarning(
           clientPath
-            ? `${projectName(clientPath)} is a client project. Mixing it with another project means calls from this client will be refused — give it its own client.`
+            ? chosen.length > 1
+              ? `${projectName(clientPath)} is a client project. Mixing it with another project means calls from this client will be refused — give it its own client.`
+              : `${projectName(clientPath)} is a client project. Remove it to use Learning.`
             : null,
         );
       })
@@ -263,7 +284,7 @@ export function McpAccessSection({
     return () => {
       live = false;
     };
-  }, [chosen]);
+  }, [chosen, learn]);
 
   const toggleProject = (project: string) =>
     setChosen((current) =>
@@ -292,6 +313,7 @@ export function McpAccessSection({
       const next = await invoke<CreatedMcpClient>("mcp_client_create", {
         name: name.trim(),
         level,
+        learn,
         projects: [...chosen],
       });
       setCreated(next);
@@ -299,6 +321,7 @@ export function McpAccessSection({
       setName("");
       setChosen([]);
       setLevel("read");
+      setLearn("off");
       setClientMixWarning(null);
       await refresh();
     } catch (cause) {
@@ -321,7 +344,8 @@ export function McpAccessSection({
     }
   };
 
-  const ready = name.trim().length > 0 && chosen.length > 0 && !busy;
+  const ready =
+    name.trim().length > 0 && (chosen.length > 0 || learn !== "off") && !busy;
 
   return (
     <section
@@ -334,7 +358,7 @@ export function McpAccessSection({
           <h2 className="text-sm font-semibold text-content">Outside agents</h2>
           <p className="mt-1 max-w-[62ch] text-xs leading-relaxed text-content/55">
             Let outside agents like Codex CLI or Claude Code reach your MonoCode
-            sessions over MCP.
+            sessions and learning plans over MCP.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2.5 pt-0.5">
@@ -374,24 +398,28 @@ export function McpAccessSection({
               <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-medium text-content">
                   {client.name}
-                  <span
-                    className={`ml-2 text-[11px] font-normal ${
-                      client.level === "full"
-                        ? "text-amber-500"
-                        : "text-content/50"
-                    }`}
-                  >
-                    {
-                      MCP_LEVELS.find((entry) => entry.id === client.level)
-                        ?.label
-                    }
-                  </span>
+                  {client.projects.length > 0 ? (
+                    <span
+                      className={`ml-2 text-[11px] font-normal ${
+                        client.level === "full"
+                          ? "text-amber-500"
+                          : "text-content/50"
+                      }`}
+                    >
+                      {MCP_LEVELS.find((entry) => entry.id === client.level)?.label}
+                    </span>
+                  ) : null}
+                  {client.learn && client.learn !== "off" ? (
+                    <span className="ml-2 text-[11px] font-normal text-content/60">
+                      Learning · {LEARNING[client.learn].label}
+                    </span>
+                  ) : null}
                 </p>
                 <p
                   className="mt-0.5 truncate text-[11px] text-content/50"
                   title={client.projects.map(prettyCwd).join("\n")}
                 >
-                  {client.projects.map(projectName).join(", ")}
+                  {client.projects.map(projectName).join(", ") || "No projects"}
                 </p>
               </div>
               {confirmRevoke === client.id ? (
@@ -462,11 +490,7 @@ export function McpAccessSection({
                 role="radio"
                 aria-checked={level === choice.id}
                 onClick={() => setLevel(choice.id)}
-                className={`rounded-lg px-2.5 py-2 text-left ${PRESS} ${
-                  level === choice.id
-                    ? "bg-accent/15"
-                    : "bg-content/[0.04] hover:bg-content/[0.07]"
-                }`}
+                className={choiceClass(level === choice.id)}
               >
                 <span className="block text-[12px] font-medium text-content">
                   {choice.label}
@@ -478,12 +502,36 @@ export function McpAccessSection({
             ))}
           </div>
           <div>
+            <p className="mb-1.5 text-[12px] text-content/60">Learning</p>
+            <div
+              role="radiogroup"
+              aria-label="Learning"
+              className="grid grid-cols-1 gap-1.5 sm:grid-cols-3"
+            >
+              {(["off", "read", "edit"] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={learn === id}
+                  onClick={() => setLearn(id)}
+                  className={`${choiceClass(learn === id)} text-[12px] font-medium text-content`}
+                >
+                  {LEARNING[id].label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-content/55">
+              {LEARNING[learn].note}
+            </p>
+          </div>
+          <div>
             <p className="mb-1.5 text-[12px] text-content/60">
-              Projects it can use
+              Projects it can use{learn !== "off" ? " (optional)" : ""}
             </p>
             {projects.length === 0 ? (
               <p className="text-[12px] text-content/45">
-                Open a project first.
+                {learn === "off" ? "Open a project first or turn on Learning." : "No recent projects."}
               </p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
@@ -536,6 +584,7 @@ export function McpAccessSection({
                 setName("");
                 setChosen([]);
                 setLevel("read");
+                setLearn("off");
                 setClientMixWarning(null);
               }}
               className={`h-7 rounded-lg px-2.5 text-[12px] text-content/60 hover:bg-content/8 hover:text-content ${PRESS}`}
