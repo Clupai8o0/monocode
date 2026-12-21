@@ -5,8 +5,8 @@ import { TerminalSpinner } from "./TerminalSpinner";
 /** The spinner and check a chat row shows, summed up for its project. */
 export function ProjectWorkMark({ work, busy }: { work: ProjectWork; busy: boolean }) {
   // A chat waiting on the user still counts as busy; the needs badge speaks
-  // for it, so it must not hide a finished chat's check behind a spinner.
-  if (work.working > 0 || (busy && work.needs === 0)) {
+  // for it, so `busy` only stands in while the project has published nothing.
+  if (work.working > 0 || work.hidden > 0 || (busy && !work.chats.length)) {
     return (
       <span
         aria-hidden

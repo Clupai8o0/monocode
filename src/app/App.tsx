@@ -797,7 +797,10 @@ import { useSessionReminders } from "../features/notifications/hooks/useSessionR
 import { ReminderNotices } from "../features/sessions/ui/ReminderNotices";
 import { useUnseenFinishedSessions } from "../features/sessions/hooks/useUnseenFinishedSessions";
 import { liveAgentsFromSessions } from "../features/sessions/model/liveAgents";
-import { publishProjectWork } from "../features/sessions/model/projectWork";
+import {
+  hiddenWorkPaths,
+  publishProjectWork,
+} from "../features/sessions/model/projectWork";
 import { useUnseenReplyCounts } from "../features/sessions/hooks/useUnseenReplyCounts";
 import {
   loadNotificationsEnabled,
@@ -2996,7 +2999,14 @@ function Workspace({
       ),
     [activitySessions, unseenFinishedIds, monoSessionIds],
   );
-  useEffect(() => publishProjectWork(projectWorkAgents), [projectWorkAgents]);
+  useEffect(
+    () =>
+      publishProjectWork(
+        projectWorkAgents,
+        hiddenWorkPaths(activitySessions, projectWorkAgents, Date.now()),
+      ),
+    [projectWorkAgents, activitySessions],
+  );
 
   // How many replies each Mono has that the user has not read, for the rail.
   const monoReplies = useUnseenReplyCounts(

@@ -86,6 +86,14 @@ it("shows one work mark per project and describes the chats on the row", async (
     expect(worker.querySelector('[data-project-done="1"]')).not.toBeNull();
     act(() => publishProjectWork([asking]));
     expect(worker.querySelector("[data-project-working], [data-project-done]")).toBeNull();
+    // A worker with no chat row of its own brings the spinner back.
+    act(() => publishProjectWork([asking, { ...done, cwd: "/workers" }], ["/workers"]));
+    expect(worker.querySelector('[data-project-working="1"]')).not.toBeNull();
+    expect(worker.querySelector("[data-project-done]")).toBeNull();
+    expect(worker.getAttribute("aria-label")).toBe("workers, working, 1 needs you, 1 done");
+    expect(worker.title).toBe(
+      "workers\n/workers\nNeeds you: Ship · Which tag?\nDone: Test · 12s\nWorking",
+    );
     act(() => {
       publishProjectNeeds(new Map());
       publishProjectWork([]);

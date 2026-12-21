@@ -1170,7 +1170,9 @@ function projectCardTitle(
   work: ProjectWork,
 ): string {
   const parts = [name, path];
-  if (work.chats.length) parts.push(...projectWorkLines(work, Date.now()));
+  if (work.chats.length || work.hidden) {
+    parts.push(...projectWorkLines(work, Date.now()));
+  }
   else if (busy) parts.push("Working");
   return parts.join("\n");
 }
