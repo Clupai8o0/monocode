@@ -10,6 +10,7 @@ import {
   loadLastModelChoice,
   resetHarnessModelOverlays,
   saveLastModelChoice,
+  saveLastUsedModel,
   savePickerProviderVisible,
   setHarnessModels,
 } from "../../sessions/model/models";
@@ -19,6 +20,10 @@ import {
   liveQuickCatalog,
   resolveQuickModel,
 } from "./quickComposer";
+import {
+  setProjectDefaultProvider,
+  setProjectProviderHidden,
+} from "../../sessions/model/projectProviders";
 
 beforeEach(() => {
   localStorage.clear();
@@ -103,4 +108,20 @@ it("uses an enabled provider while the configured default is hidden", () => {
     harness: "codex",
     model: "codex:gpt-5.6-luna",
   });
+});
+
+it("follows the last used model, within the chosen project's rules", () => {
+  saveLastModelChoice("cursor", "cursor:composer-2.5");
+  saveLastUsedModel("codex", "codex:gpt-5.6-luna");
+  expect(initialQuickChoice()).toEqual({
+    harness: "codex",
+    model: "codex:gpt-5.6-luna",
+  });
+  setProjectDefaultProvider("/repo/pinned", "claude", "claude:opus-5");
+  expect(initialQuickChoice("/repo/pinned")).toEqual({
+    harness: "claude",
+    model: "claude:opus-5",
+  });
+  setProjectProviderHidden("/repo/no-codex", "codex", true);
+  expect(initialQuickChoice("/repo/no-codex").harness).not.toBe("codex");
 });

@@ -121,7 +121,12 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
     HarnessId[] | null
   >(null);
   const [cwd, setCwd] = useState(() => initialQuickProject(projects));
-  const [choice, setChoice] = useState(initialQuickChoice);
+  const [choice, setChoice] = useState(() => initialQuickChoice(cwd));
+  // A model picked in this composer survives a project switch; otherwise the
+  // choice follows the project's own default and hidden providers.
+  const pickedModel = useRef(false);
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
   const [workspaceChoice, setWorkspaceChoice] = useState<QuickWorkspace>({
     cwd,
     mode: "current",
@@ -176,15 +181,17 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
     void listen(QUICK_COMPOSER_SHOWN_EVENT, () => {
       onShown();
       const nextProjects = loadQuickProjects();
-      const nextChoice = initialQuickChoice();
+      const current = cwdRef.current;
+      const nextCwd =
+        current && nextProjects.includes(current)
+          ? current
+          : initialQuickProject(nextProjects);
+      const nextChoice = initialQuickChoice(nextCwd);
       setProjects(nextProjects);
       setProjectAppearance(loadQuickProjectAppearance());
 
-      setCwd((current) =>
-        current && nextProjects.includes(current)
-          ? current
-          : initialQuickProject(nextProjects),
-      );
+      setCwd(nextCwd);
+      pickedModel.current = false;
       setChoice(nextChoice);
       setModelSettings(loadLastModelSettings());
       setPicker(null);
@@ -324,6 +331,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       const path = projectOptions[index];
       if (!path) return;
       setCwd(path);
+      if (!pickedModel.current) setChoice(initialQuickChoice(path));
       setWorkspaceChoice({ cwd: path, mode: "current" });
     }
     closePicker();
@@ -798,6 +806,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
               values={settings}
               availableHarnesses={availableHarnesses}
               onChange={(selected) => {
+                pickedModel.current = true;
                 setChoice({ harness: selected.harness, model: selected.id });
                 setModelSettings((current) =>
                   mergeModelSettings(selected, current),

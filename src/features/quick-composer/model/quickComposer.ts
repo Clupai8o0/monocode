@@ -294,8 +294,8 @@ export function initialQuickProject(projects: string[]): string | null {
 }
 
 /** Use the Providers default, not a separate last-used quick-composer model. */
-export function initialQuickChoice(): QuickChoice {
-  return defaultSessionChoice();
+export function initialQuickChoice(cwd?: string | null): QuickChoice {
+  return defaultSessionChoice(cwd ?? undefined);
 }
 
 /** Keep the requested provider/model intact while its live catalog loads. */
