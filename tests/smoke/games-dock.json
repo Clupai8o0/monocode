@@ -1,0 +1,184 @@
+{
+  "name": "games-dock",
+  "timeoutMs": 120000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "01-empty-chat-slider"
+    },
+    {
+      "do": "measure",
+      "name": "open-games-dock",
+      "action": {
+        "do": "click",
+        "selector": "[aria-label=\"Play panel\"], [aria-label=\"Play while agents work\"]"
+      },
+      "selector": "[role=\"tablist\"][aria-label=\"Games\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "text": "Pattern Rush",
+      "timeout": 500
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"tablist\"][aria-label=\"Games\"]",
+      "text": "Poker",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "#game-blocks"
+    },
+    {
+      "do": "press",
+      "key": "ArrowLeft"
+    },
+    {
+      "do": "press",
+      "key": "ArrowUp"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-blocks"
+    },
+    {
+      "do": "click",
+      "selector": "#game-runner"
+    },
+    {
+      "do": "press",
+      "key": "Space"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "03-runner"
+    },
+    {
+      "do": "click",
+      "selector": "#game-stack"
+    },
+    {
+      "do": "press",
+      "key": "Space"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "press",
+      "key": "Space"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "snapshot",
+      "name": "04-stack"
+    },
+    {
+      "do": "click",
+      "selector": "#game-pacman"
+    },
+    {
+      "do": "waitFor",
+      "selector": "#game-pacman[aria-selected=\"true\"]",
+      "timeout": 1000
+    },
+    {
+      "do": "press",
+      "key": "ArrowRight"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "snapshot",
+      "name": "05-pacman"
+    },
+    {
+      "do": "click",
+      "selector": "#game-poker"
+    },
+    {
+      "do": "wait",
+      "ms": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "06-poker"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[role=\"tablist\"][aria-label=\"Games\"]",
+      "timeout": 1500
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"Play\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"region\"][aria-label=\"Play\"]",
+      "text": "Blocks",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "text": "Pattern Rush",
+      "timeout": 500
+    },
+    {
+      "do": "wait",
+      "ms": 1200
+    },
+    {
+      "do": "snapshot",
+      "name": "07-play-page"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

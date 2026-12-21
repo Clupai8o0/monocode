@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type RefObject } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType, type ReactNode, type RefObject } from "react";
 import { X } from "../../../shared/ui/icons";
 import { GRID_GAMES, type GridGame } from "../../terminal/arcade/gridGames";
 import { ArcadeCanvas, INITIAL_STATS } from "../../terminal/ui/ArcadeCanvas";
@@ -52,7 +52,7 @@ function bestScore(key: string)
   return Number.isSafeInteger(score) && score > 0 ? score : 0;
 }
 
-function ArcadePanel({ game, controls }: { game: GridGame; controls: RefObject<HTMLDivElement | null> })
+function ArcadePanel({ game, controls, active }: { game: GridGame; controls: RefObject<HTMLDivElement | null>; active: boolean })
 {
   const bestKey = `monocode.games.best.${game.id}`;
   const [best, setBest] = useState(() => bestScore(bestKey));
@@ -76,11 +76,77 @@ function ArcadePanel({ game, controls }: { game: GridGame; controls: RefObject<H
         {game.lives && <span className="ml-auto">Lives <strong className="text-content">{lives}</strong></span>}
       </div>
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        <ArcadeCanvas game={game} active playing controls={controls} onStats={setStats} />
+        <ArcadeCanvas game={game} active={active} playing controls={controls} onStats={setStats} />
       </div>
       <p className="px-3 pt-3 text-center text-xs text-content/75">
         {over ? (game.hasAction ? "Game over · Space to retry" : "Game over") : game.hint}
       </p>
+    </>
+  );
+}
+
+/** The game chips and the picked game. Used by the dock and by the Play page. */
+export function GamesArea({ active = true, trailing }: { active?: boolean; trailing?: ReactNode })
+{
+  const [selected, setSelected] = useState(lastGame);
+  const [opened, setOpened] = useState(() => new Set([selected]));
+  const panel = useRef<HTMLDivElement>(null);
+  const tabs = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (active) {
+      panel.current?.focus();
+    }
+  }, [selected, active]);
+
+  function pick(id: string)
+  {
+    remember(LAST_KEY, id);
+    setOpened(previous => new Set(previous).add(id));
+    setSelected(id);
+    if (id === selected) {
+      panel.current?.focus();
+    }
+  }
+
+  return (
+    <>
+      <header className="flex items-center gap-2 px-3 pt-4">
+        <div ref={tabs} role="tablist" aria-label="Games" className="flex min-w-0 flex-1 rounded-lg bg-selection-subtle p-1">
+          {DOCK_GAMES.map(({ id, label }, index) => (
+            <button key={id} type="button" role="tab" id={`game-${id}`} aria-controls={`panel-${id}`}
+              aria-selected={selected === id} tabIndex={selected === id ? 0 : -1}
+              className="h-8 flex-1 rounded-md text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
+              onClick={() => pick(id)}
+              onKeyDown={event => {
+                if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                  event.preventDefault();
+                  const next = index + (event.key === "ArrowLeft" ? -1 : 1);
+                  // Browse without loading a game until Enter or Space selects it.
+                  tabs.current?.querySelectorAll("button")[(next + DOCK_GAMES.length) % DOCK_GAMES.length].focus();
+                }
+              }}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {trailing}
+      </header>
+      {panels.map(({ id, arcade, Component }) => {
+        const shown = id === selected;
+        return (
+          <div key={id} role="tabpanel" id={`panel-${id}`} aria-labelledby={`game-${id}`}
+            ref={shown ? panel : null} tabIndex={shown ? 0 : -1}
+            className={shown ? "flex min-h-0 flex-1 flex-col outline-none" : "hidden"}>
+            {shown && arcade && <ArcadePanel game={arcade} controls={panel} active={active} />}
+            {Component && opened.has(id) && (
+              <Suspense fallback={null}>
+                <Component active={active && shown} />
+              </Suspense>
+            )}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -93,25 +159,7 @@ type Props = {
 
 export function GamesDock({ busy, belowMenu, onClose }: Props)
 {
-  const [selected, setSelected] = useState(lastGame);
-  const [opened, setOpened] = useState(() => new Set([selected]));
   const [sawBusy, setSawBusy] = useState(busy);
-  const panel = useRef<HTMLDivElement>(null);
-  const tabs = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    panel.current?.focus();
-  }, [selected]);
-
-  function pick(id: string)
-  {
-    remember(LAST_KEY, id);
-    setOpened(previous => new Set(previous).add(id));
-    setSelected(id);
-    if (id === selected) {
-      panel.current?.focus();
-    }
-  }
 
   useEffect(() => {
     if (busy) {
@@ -136,46 +184,13 @@ export function GamesDock({ busy, belowMenu, onClose }: Props)
 
   return (
     <aside aria-label="Play" className={`games-dock fixed right-0 bottom-0 z-30 isolate flex w-[360px] max-w-full flex-col bg-background-base text-content shadow-xl ${belowMenu ? "top-17" : "top-10"}`}>
-      <header className="flex items-center gap-2 px-3 pt-4">
-        <div ref={tabs} role="tablist" aria-label="Games" className="flex min-w-0 flex-1 rounded-lg bg-selection-subtle p-1">
-          {DOCK_GAMES.map(({ id, label }, index) => (
-            <button key={id} type="button" role="tab" id={`game-${id}`} aria-controls={`panel-${id}`}
-              aria-selected={selected === id} tabIndex={selected === id ? 0 : -1}
-              className="h-8 flex-1 rounded-md text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
-              onClick={() => pick(id)}
-              onKeyDown={event => {
-                if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                  event.preventDefault();
-                  const next = index + (event.key === "ArrowLeft" ? -1 : 1);
-                  // Browse without loading a game until Enter or Space selects it.
-                  tabs.current?.querySelectorAll("button")[(next + DOCK_GAMES.length) % DOCK_GAMES.length].focus();
-                }
-              }}>
-              {label}
-            </button>
-          ))}
-        </div>
+      <GamesArea trailing={
         <button type="button" aria-label="Close play panel" title="Close play panel (Esc)"
           className="grid size-8 place-items-center rounded-md text-content/60 hover:bg-selection hover:text-content focus-visible:outline-2 focus-visible:outline-accent"
           onClick={onClose}>
           <X className="size-4" />
         </button>
-      </header>
-      {panels.map(({ id, arcade, Component }) => {
-        const active = id === selected;
-        return (
-          <div key={id} role="tabpanel" id={`panel-${id}`} aria-labelledby={`game-${id}`}
-            ref={active ? panel : null} tabIndex={active ? 0 : -1}
-            className={active ? "flex min-h-0 flex-1 flex-col outline-none" : "hidden"}>
-            {active && arcade && <ArcadePanel game={arcade} controls={panel} />}
-            {Component && opened.has(id) && (
-              <Suspense fallback={null}>
-                <Component active={active} />
-              </Suspense>
-            )}
-          </div>
-        );
-      })}
+      } />
       <footer className="flex h-9 shrink-0 items-center justify-end px-4 text-xs text-content/60">
         {sawBusy && !busy && <p role="status" className="mr-auto text-content">Your agents are done</p>}
         <span>Esc to close</span>

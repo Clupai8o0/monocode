@@ -1133,8 +1133,8 @@ const LearnView = lazySurface(
 );
 const PlayView = lazySurface(
   async () => {
-    const module = await import("../features/learning/ui/PlayView");
-    return { default: module.PlayView };
+    const module = await import("../features/games/ui/GamesView");
+    return { default: module.GamesView };
   },
   { suspense: false },
 );
@@ -2148,13 +2148,13 @@ function Workspace({
   useEffect(() => {
     if (!gamesFeatureOn) {
       setPlayDockOpen(false);
+      setPlayViewOpen(false);
     }
   }, [gamesFeatureOn]);
 
   useEffect(() => {
     if (!learnFeatureOn) {
       setLearnViewOpen(false);
-      setPlayViewOpen(false);
       return;
     }
     // Each service can be unavailable independently. Learn still works offline.
@@ -2181,9 +2181,10 @@ function Workspace({
         AutomationsView.preload,
         listAutomations,
         ...(notesUiEnabled ? [NotesView.preload, loadNotes] : []),
-        ...(learnFeatureOn ? [LearnView.preload, PlayView.preload] : []),
+        ...(learnFeatureOn ? [LearnView.preload] : []),
+        ...(gamesFeatureOn ? [PlayView.preload] : []),
       ]),
-    [notesUiEnabled, learnFeatureOn],
+    [notesUiEnabled, learnFeatureOn, gamesFeatureOn],
   );
 
   const projectReturnRef = useRef<ProjectReturnMemory>(
@@ -15091,7 +15092,8 @@ function Workspace({
             .filter((view) => view !== "notes" || notesUiEnabled)
             .filter((view) => view !== "inbox" || inboxFeatureOn)
             .filter((view) => view !== "automations" || automationsFeatureOn)
-            .filter((view) => learnFeatureOn || (view !== "learn" && view !== "play"))
+            .filter((view) => view !== "learn" || learnFeatureOn)
+            .filter((view) => view !== "play" || gamesFeatureOn)
             .map((view): TitleTab => ({
               id: appViewTabId(view),
               appView: view,
@@ -15541,7 +15543,7 @@ function Workspace({
   }, []);
 
   const openLearningView = useCallback((view: "learn" | "play") => {
-    if (!learnFeatureOn) return;
+    if (!(view === "learn" ? learnFeatureOn : gamesFeatureOn)) return;
     workspaceNavigation.cancel();
     startTransition(() => {
       closeMonoView();
@@ -15555,7 +15557,7 @@ function Workspace({
       setLearnViewOpen(view === "learn");
       setPlayViewOpen(view === "play");
     });
-  }, [learnFeatureOn, workspaceNavigation.cancel, closeMonoView, rememberAppView]);
+  }, [learnFeatureOn, gamesFeatureOn, workspaceNavigation.cancel, closeMonoView, rememberAppView]);
 
   const onOpenLearn = useCallback(() => openLearningView("learn"), [openLearningView]);
   const onOpenPlay = useCallback(() => openLearningView("play"), [openLearningView]);
@@ -17429,7 +17431,7 @@ function Workspace({
         automationsFeatureOn ? onOpenAutomations : undefined
       }
       onOpenLearn={learnFeatureOn ? onOpenLearn : undefined}
-      onOpenPlay={learnFeatureOn ? onOpenPlay : undefined}
+      onOpenPlay={gamesFeatureOn ? onOpenPlay : undefined}
       onGoToFile={onGoToFile}
       searchActive={searchViewOpen}
       inboxActive={inboxViewOpen}
@@ -17982,7 +17984,7 @@ function Workspace({
                       />
                     </AppViewSurface>
                   ) : null}
-                  {learnFeatureOn &&
+                  {gamesFeatureOn &&
                   (playViewOpen ||
                     (insetLayout && openAppViews.includes("play"))) ? (
                     <AppViewSurface active={playViewOpen}>

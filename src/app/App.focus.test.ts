@@ -29,7 +29,7 @@ vi.mock("../features/search/ui/SearchView", () => ({ SearchView: () => null }));
 vi.mock("../features/notes/ui/NotesView", () => ({ NotesView: () => null }));
 vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: () => null }));
 vi.mock("../features/learning/ui/LearnView", () => ({ LearnView: () => null }));
-vi.mock("../features/learning/ui/PlayView", () => ({ PlayView: () => null }));
+vi.mock("../features/games/ui/GamesView", () => ({ GamesView: () => null }));
 
 async function withWorkspace(
   sessions: Session[],
