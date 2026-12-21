@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { listWorktrees } from "../../source-control/model/worktrees";
-import { deferFolderCleanup, removeFolders, restoreTidyFolder, UNDO_MS } from "./folderCleanup";
+import { deferFolderCleanup, folderBeingRemoved, removeFolders, restoreTidyFolder, UNDO_MS } from "./folderCleanup";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../sessions/data/sessionStore", () => ({ peekSession: vi.fn() }));
@@ -33,6 +33,7 @@ it("only removes once the toast expires, rechecking even the just-archived chat"
   expect(expire).toHaveBeenCalledOnce();
   expect(invoke).toHaveBeenCalledExactlyOnceWith("worktree_remove_if_safe", {
     cwd: "/repo", path: "/tree", mergeTarget: "integration", exceptSessionIds: [],
+    branch: tree.branch, sessionIds: tree.sessionIds,
   });
 });
 
@@ -60,11 +61,49 @@ it("restores from the kept branch even though detaching cleared it from both cha
   const invalidate = vi.fn();
   await restoreTidyFolder("b", invalidate);
   expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
-    cwd: "/repo", path: "/tree", branch: "mc/x",
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a", "b"],
   });
   expect(invalidate).toHaveBeenCalledWith("a");
   expect(invalidate).toHaveBeenCalledWith("b");
   expect(localStorage.length).toBe(0);
+});
+
+it("leaves a formerly shared chat with a newer marker on a different branch alone", async () => {
+  await removeFolders([row]);
+  const newer = JSON.stringify({ path: "/tree", branch: "mc/y", sessionIds: ["b"] });
+  localStorage.setItem("monocode.tidy.restore.b", newer);
+  vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
+  await restoreTidyFolder("a", vi.fn());
+  expect(invoke).toHaveBeenLastCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a"],
+  });
+  expect(localStorage.getItem("monocode.tidy.restore.b")).toBe(newer);
+});
+
+it("restores a legacy marker for only the chat being opened", async () => {
+  localStorage.setItem("monocode.tidy.restore.a", JSON.stringify({ path: "/tree", branch: "mc/x" }));
+  vi.mocked(peekSession).mockResolvedValue({ ...row, worktreeRemoved: true } as never);
+  await restoreTidyFolder("a", vi.fn());
+  expect(invoke).toHaveBeenCalledWith("git_worktree_restore", {
+    cwd: "/repo", path: "/tree", branch: "mc/x", sessionIds: ["a"],
+  });
+});
+
+it.each([true, false])("guards the root and descendants until native removal settles (success %s)", async (ok) => {
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementationOnce(() => new Promise((resolve, reject) => {
+    finish = () => ok ? resolve(tree) : reject("busy");
+  }));
+  const pending = removeFolders([row]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(folderBeingRemoved("/tree/")).toBe(true);
+  expect(folderBeingRemoved("/tree/sub/file")).toBe(true);
+  expect(folderBeingRemoved("/tree-other")).toBe(false);
+  expect(await removeFolders([row])).toHaveProperty("a");
+  expect(invoke).toHaveBeenCalledOnce();
+  finish();
+  await pending;
+  expect(folderBeingRemoved("/tree")).toBe(false);
 });
 
 it("keeps the folder when a chat was reopened while Undo was offered", async () => {

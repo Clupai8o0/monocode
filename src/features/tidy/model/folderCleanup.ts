@@ -1,4 +1,4 @@
-import { pathKey } from "../../../shared/lib/paths";
+import { isEqualOrInside, pathKey } from "../../../shared/lib/paths";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { listWorktrees } from "../../source-control/model/worktrees";
 import {
@@ -43,7 +43,15 @@ export async function checkFolder(row: SessionSummary, checkUse: CheckFolderUse)
 // before removal, including for archived chats sharing this folder.
 const restoreKey = (id: string) => "monocode.tidy.restore." + id;
 const removing = new Map<string, Promise<unknown>>();
+const removingPaths = new Set<string>();
 const restoring = new Map<string, ReturnType<typeof restoreWorktree>>();
+
+export function folderBeingRemoved(path: string) {
+  for (const root of removingPaths) {
+    if (isEqualOrInside(path, root)) return true;
+  }
+  return false;
+}
 
 async function removeFolder(row: SessionSummary, isOpen: (id: string) => boolean, checkUse?: CheckFolderUse) {
   const folder = await readFolder(row);
@@ -54,17 +62,20 @@ async function removeFolder(row: SessionSummary, isOpen: (id: string) => boolean
     throw new Error("the chat’s folder changed");
   }
   if (tree.sessionIds.some(isOpen)) throw new Error("another open chat uses it");
+  if (folderBeingRemoved(folder.path)) throw new Error("This worktree is already being deleted.");
   checkUse?.(folder.path, undefined, tree.sessionIds);
-  const marker = JSON.stringify({ path: folder.path, branch: tree.branch });
+  const marker = JSON.stringify({ path: tree.path, branch: tree.branch, sessionIds: tree.sessionIds });
+  removingPaths.add(folder.path);
   try {
     for (const id of tree.sessionIds) localStorage.setItem(restoreKey(id), marker);
-    const pending = removeWorktreeIfSafe(folder);
+    const pending = removeWorktreeIfSafe(folder, tree.branch, tree.sessionIds);
     for (const id of tree.sessionIds) removing.set(id, pending);
     await pending;
   } catch (error) {
     for (const id of tree.sessionIds) localStorage.removeItem(restoreKey(id));
     throw error;
   } finally {
+    removingPaths.delete(folder.path);
     for (const id of tree.sessionIds) removing.delete(id);
   }
 }
@@ -103,23 +114,27 @@ export async function restoreTidyFolder(id: string, invalidate: (id: string) => 
   const raw = localStorage.getItem(restoreKey(id));
   if (!raw) return;
   const chat = await peekSession(id);
-  const { path, branch } = JSON.parse(raw);
+  const { path, branch, sessionIds = [id] } = JSON.parse(raw);
+  // A concurrent open may already have restored this chat during peekSession.
+  const sameMarker = (sessionId: string) => localStorage.getItem(restoreKey(sessionId)) === raw;
+  if (!sameMarker(id)) return;
   if (!chat) throw new Error("Could not read the saved chat.");
-  if (!chat.worktreeRemoved || !chat.worktreeCwd || pathKey(chat.worktreeCwd) !== pathKey(path)) {
+  if (!chat.worktreeRemoved || !chat.worktreeCwd || !isEqualOrInside(chat.worktreeCwd, path)) {
     localStorage.removeItem(restoreKey(id));
     invalidate(id);
     return;
   }
-  const key = pathKey(path);
+  // A formerly shared chat can have moved and been removed again at this path.
+  const ids: string[] = sessionIds.filter(sameMarker);
+  const key = JSON.stringify([pathKey(path), branch, ids]);
   let restoringTree = restoring.get(key);
   if (!restoringTree) {
-    // A concurrent open may already have restored this chat during peekSession.
-    if (localStorage.getItem(restoreKey(id)) !== raw) return;
-    restoringTree = restoreWorktree(chat.cwd, path, branch).finally(() => restoring.delete(key));
+    restoringTree = restoreWorktree(chat.cwd, path, branch, ids).finally(() => restoring.delete(key));
     restoring.set(key, restoringTree);
   }
   const tree = await restoringTree;
   for (const sessionId of tree.sessionIds) {
+    if (!sameMarker(sessionId)) continue;
     invalidate(sessionId);
     localStorage.removeItem(restoreKey(sessionId));
   }

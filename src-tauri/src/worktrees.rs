@@ -122,7 +122,6 @@ fn session_ids(conn: &rusqlite::Connection, path: &Path) -> Result<Vec<String>, 
 pub(crate) enum SessionScope {
     Attached,
     Open,
-    Removed,
 }
 
 pub(crate) fn matching_session_ids(
@@ -133,7 +132,6 @@ pub(crate) fn matching_session_ids(
     let filter = match scope {
         SessionScope::Attached => "worktree_removed = 0",
         SessionScope::Open => "archived = 0",
-        SessionScope::Removed => "worktree_removed = 1",
     };
     let mut query = conn
         .prepare(&format!(
@@ -149,12 +147,7 @@ pub(crate) fn matching_session_ids(
     for row in rows {
         let (id, cwd) = row.map_err(|e| e.to_string())?;
         let cwd = expand_home(&cwd);
-        // A separate removed worktree may sit below the one being restored.
-        let matches = match scope {
-            SessionScope::Removed => same_path(path, &cwd),
-            SessionScope::Attached | SessionScope::Open => contains_working_dir(path, &cwd),
-        };
-        if matches {
+        if contains_working_dir(path, &cwd) {
             ids.push(id);
         }
     }
@@ -585,7 +578,7 @@ pub async fn git_worktree_rename_branch(
     .map_err(|error| error.to_string())?
 }
 
-fn removal_target(root: &Path, path: &Path) -> Result<Worktree, String> {
+pub(crate) fn removal_target(root: &Path, path: &Path) -> Result<Worktree, String> {
     let tree = list(root)?
         .into_iter()
         .find(|tree| same_path(Path::new(&tree.path), path))
@@ -830,21 +823,64 @@ pub(crate) fn remove_with_sessions(
     }
     let saved = prepare_removal(conn, Path::new(&tree.path), &main.path, &ids)?;
     // Use the main copy even if Settings was opened directly on the target.
-    if let Err(error) = remove(Path::new(&main.path), path, force) {
-        finish_removal(conn, &tree.path, &saved).map_err(|restore| {
+    let result = remove(Path::new(&main.path), path, force);
+    let restore = if result.is_err() {
+        saved.as_slice()
+    } else {
+        &[]
+    };
+    removal_result(result, finish_removal(conn, &tree.path, restore))?;
+    Ok(WorktreeRemoval {
+        session_ids: ids,
+        project_cwd: main.path.clone(),
+    })
+}
+
+// Tidy keeps the lifecycle reservation while the journal guards session writes.
+pub(crate) fn remove_tidy_with_sessions(
+    store: &SessionStore,
+    tree: &Worktree,
+    project_cwd: String,
+    check: impl FnOnce(&rusqlite::Connection, &[String]) -> Result<(), String>,
+    delete: impl FnOnce() -> Result<(), String>,
+) -> Result<WorktreeRemoval, String> {
+    let path = Path::new(&tree.path);
+    let (ids, saved) = {
+        let conn = store.lock_conn()?;
+        let ids = session_ids(&conn, path)?;
+        check(&conn, &ids)?;
+        let saved = prepare_removal(&conn, path, &project_cwd, &ids)?;
+        (ids, saved)
+    };
+    let result = delete();
+    let restore = if result.is_err() {
+        saved.as_slice()
+    } else {
+        &[]
+    };
+    let cleanup = store
+        .lock_conn()
+        .and_then(|conn| finish_removal(&conn, &tree.path, restore));
+    removal_result(result, cleanup)?;
+    Ok(WorktreeRemoval {
+        session_ids: ids,
+        project_cwd,
+    })
+}
+
+fn removal_result(result: Result<(), String>, cleanup: Result<(), String>) -> Result<(), String> {
+    if let Err(error) = result {
+        cleanup.map_err(|restore| {
             format!("{error}. Sessions remain detached until recovery on restart: {restore}")
         })?;
         return Err(error);
     }
     // Git has succeeded and the sessions are already durably detached. A
     // cleanup failure must not tell the UI to resume them in the deleted path.
-    if let Err(error) = finish_removal(conn, &tree.path, &[]) {
+    if let Err(error) = cleanup {
         eprintln!("Worktree removed; recovery journal cleanup will retry on restart: {error}");
     }
-    Ok(WorktreeRemoval {
-        session_ids: ids,
-        project_cwd: main.path.clone(),
-    })
+    Ok(())
 }
 
 #[tauri::command(async)]

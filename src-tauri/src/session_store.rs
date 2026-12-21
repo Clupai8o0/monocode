@@ -322,6 +322,7 @@ pub fn session_rebase_project(
 }
 
 fn rebase_project(conn: &Connection, from_cwd: &str, to_cwd: &str) -> rusqlite::Result<()> {
+    check_worktree_attachment(conn, &crate::fs::expand_home(to_cwd))?;
     conn.execute(
         "UPDATE sessions SET cwd = ?2 WHERE cwd = ?1",
         params![from_cwd, to_cwd],
@@ -1171,6 +1172,39 @@ fn orchestration_summary(conn: &Connection, id: &str) -> rusqlite::Result<Option
     ))
 }
 
+// Checked under the same store lock as the write. Tidy commits this journal
+// before releasing the lock for Git, including when no sessions were attached.
+fn check_worktree_attachment(conn: &Connection, cwd: &Path) -> rusqlite::Result<()> {
+    // Git can already have unlinked the last components of either path.
+    // Resolve the remaining prefix so aliases such as /var still match.
+    fn resolve_prefix(path: &Path) -> PathBuf {
+        for dir in path.ancestors() {
+            if let Ok(mut resolved) = dir.canonicalize() {
+                if let Ok(tail) = path.strip_prefix(dir) {
+                    resolved.push(tail);
+                }
+                return resolved;
+            }
+        }
+        path.to_path_buf()
+    }
+
+    let mut query = conn.prepare("SELECT path FROM worktree_removals")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let root: String = row.get(0)?;
+        if crate::worktrees::contains_working_dir(
+            &resolve_prefix(Path::new(&root)),
+            &resolve_prefix(cwd),
+        ) {
+            return Err(rusqlite::Error::ToSqlConversionFailure(
+                "This worktree is being deleted. Try again when it finishes.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn upsert_session(
     conn: &Connection,
     session: &SessionUpsert,
@@ -1234,13 +1268,16 @@ pub(crate) fn upsert_session(
         .as_ref()
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
-    let git = crate::fs::git_info_for(&crate::fs::expand_home(
-        session
-            .worktree_cwd
-            .as_deref()
-            .filter(|cwd| !cwd.is_empty())
-            .unwrap_or(&session.cwd),
-    ));
+    let worktree_cwd = session
+        .worktree_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let cwd = crate::fs::expand_home(worktree_cwd.unwrap_or(&session.cwd));
+    if !session.worktree_removed {
+        check_worktree_attachment(conn, &cwd)?;
+    }
+    let git = crate::fs::git_info_for(&cwd);
     let branch = if session.worktree_removed {
         None
     } else {
@@ -1255,12 +1292,6 @@ pub(crate) fn upsert_session(
                     .filter(|value| !value.is_empty())
             })
     };
-    let worktree_cwd = session
-        .worktree_cwd
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-
     let has_user_message = has_user_block(&session.blocks);
     let is_draft = has_draft_block(&session.blocks);
 

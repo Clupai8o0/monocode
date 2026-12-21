@@ -831,7 +831,7 @@ import {
   noteArchiveRefusal,
   noteArchiveRefusalIfNone,
 } from "../features/tidy/model/archiveRefusals";
-import { restoreTidyFolder } from "../features/tidy/model/folderCleanup";
+import { folderBeingRemoved, restoreTidyFolder } from "../features/tidy/model/folderCleanup";
 import { mergeForTidy } from "../platform/tauri/worktreeTidy";
 import { TidyControl } from "../features/tidy/ui/TidyControl";
 import {
@@ -5179,6 +5179,7 @@ function Workspace({
             ? path
             : ((await resolveOpenablePath(diffCwd, path)) ?? path)
           : undefined;
+        if (resolved && folderBeingRemoved(resolved)) return;
         if (resolved) rememberOpenedFile(diffCwd, resolved);
         setTabs((prev) =>
           prev.map((tab) => {
@@ -7336,6 +7337,7 @@ function Workspace({
       )
         return;
       if (
+        folderBeingRemoved(tree.path) ||
         [...removingWorktreePaths.current].some((path) =>
           isEqualOrInside(tree.path, path),
         )
@@ -7841,6 +7843,7 @@ function Workspace({
         const fileCwd = gitCwdRef.current;
         const fileProjectCwd = sidebarCwdRef.current;
         const resolved = await resolveFileOpenRequest(fileCwd, path, options);
+        if (folderBeingRemoved(resolved)) return;
         rememberOpenedFile(fileCwd, resolved);
         const tab = tabsRef.current.find(
           (entry) => entry.id === activeTabIdRef.current,

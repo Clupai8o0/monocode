@@ -16,18 +16,18 @@ export function worktreeRemovalCheck(folder: Folder, exceptSessionIds: string[])
   return invoke<Check>("worktree_removal_check", { ...folder, exceptSessionIds });
 }
 
-export async function removeWorktreeIfSafe(folder: Folder) {
+export async function removeWorktreeIfSafe(folder: Folder, branch: string, sessionIds: string[]) {
   // Every selected chat should now be archived. Never exempt a reopened chat.
   const result = await invoke<{ sessionIds: string[]; projectCwd: string }>(
-    "worktree_remove_if_safe", { ...folder, exceptSessionIds: [] },
+    "worktree_remove_if_safe", { ...folder, branch, sessionIds, exceptSessionIds: [] },
   );
   recordWorktreeChange(folder.path, "removed");
   notifyGitChanged({ cwd: folder.cwd });
   return result;
 }
 
-export async function restoreWorktree(cwd: string, path: string, branch: string) {
-  const tree = await invoke<Worktree>("git_worktree_restore", { cwd, path, branch });
+export async function restoreWorktree(cwd: string, path: string, branch: string, sessionIds: string[]) {
+  const tree = await invoke<Worktree>("git_worktree_restore", { cwd, path, branch, sessionIds });
   recordWorktreeChange(tree.path, "created");
   notifyGitChanged({ cwd });
   return tree;

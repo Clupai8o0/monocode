@@ -131,6 +131,7 @@ it("only offers safe archived folders on Disk and never rearchives them", async 
   expect(archive).not.toHaveBeenCalled();
   expect(removes()).toEqual([["worktree_remove_if_safe", {
     path: "/small", cwd: "/project", mergeTarget: "main", exceptSessionIds: [],
+    branch: "mc/small", sessionIds: ["small"],
   }]]);
 });
 

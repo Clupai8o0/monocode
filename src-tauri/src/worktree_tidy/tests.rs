@@ -21,9 +21,11 @@ impl Repo {
         git_checked(&root, &["config", "user.email", "test@example.com"]).unwrap();
         git_checked(&root, &["config", "commit.gpgsign", "false"]).unwrap();
         fs::write(root.join("tracked"), "original").unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(root.join("src/file"), "source").unwrap();
         fs::write(
             root.join(".gitignore"),
-            ".env\nnotes/\nnode_modules/\ntarget/\n*.pyc\n*.tsbuildinfo\nlink\n",
+            ".env*\nnotes/\nnode_modules\ntarget/\n*.pyc\n*.tsbuildinfo\nlink\n",
         )
         .unwrap();
         git_checked(&root, &["add", "."]).unwrap();
@@ -47,22 +49,20 @@ impl Repo {
             path: &self.path,
             merge_target: None,
             except_session_ids: &[],
+            marker: None,
         }
     }
 
     fn check(&self) -> RemovalCheck {
-        self.removal()
-            .check(&self.store, |_| false)
-            .map(drop)
-            .into()
+        self.removal().check(&self.store, |_| Ok(false)).into()
     }
 
     fn remove(&self) -> Result<WorktreeRemoval, String> {
-        self.removal().remove(&self.store, |_| false)
+        self.removal().remove(&self.store, |_| Ok(false))
     }
 
-    fn restore(&self) -> Result<Worktree, String> {
-        restore(&self.store, &self.root, &self.path, "topic")
+    fn restore(&self, ids: &[String]) -> Result<Worktree, String> {
+        restore(&self.store, &self.root, &self.path, "topic", ids)
     }
 
     fn refused(&self, reason: &str) {
@@ -174,6 +174,20 @@ fn refuses_files_hidden_from_git_status() {
 }
 
 #[test]
+fn only_collapses_directories_that_are_themselves_ignored() {
+    let repo = Repo::new();
+    fs::create_dir(repo.path.join("node_modules")).unwrap();
+    fs::write(repo.path.join("node_modules/package.js"), "build").unwrap();
+    assert!(repo.check().removable);
+    fs::create_dir(repo.path.join("dist")).unwrap();
+    let secret = repo.path.join("dist/.env.production");
+    fs::write(&secret, "private").unwrap();
+    repo.refused("ignored files worth keeping: dist/.env.production");
+    assert!(repo.remove().is_err());
+    assert!(secret.exists());
+}
+
+#[test]
 fn refuses_ignored_files_except_known_build_output() {
     let repo = Repo::new();
     for name in ["notes", "node_modules", "target"] {
@@ -200,10 +214,10 @@ fn refuses_unmerged_commits_and_honours_an_explicit_target() {
     git_checked(&repo.path, &["branch", "integration"]).unwrap();
     let mut removal = repo.removal();
     removal.merge_target = Some("integration");
-    assert!(removal.check(&repo.store, |_| false).is_ok());
+    assert!(removal.check(&repo.store, |_| Ok(false)).is_ok());
     removal.merge_target = Some("gone");
     assert!(removal
-        .check(&repo.store, |_| false)
+        .check(&repo.store, |_| Ok(false))
         .err()
         .unwrap()
         .starts_with("could not check: "));
@@ -221,14 +235,77 @@ fn refuses_an_app_process_using_the_folder() {
     let repo = Repo::new();
     let check: RemovalCheck = repo
         .removal()
-        .check(&repo.store, |p| p == repo.path)
-        .map(drop)
+        .check(&repo.store, |p| Ok(p == repo.path))
         .into();
     assert!(!check.removable);
     assert_eq!(
         check.reason.as_deref(),
         Some("a terminal or agent is using it")
     );
+    let result = repo.removal().remove(&repo.store, |_| Ok(true));
+    assert_eq!(result.err().unwrap(), "a terminal or agent is using it");
+    assert!(repo.path.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn process_preview_is_shared_but_removal_always_checks_again() {
+    let repo = Repo::new();
+    let preview = |p: &Path| processes::in_use(p, true, || Ok(vec![repo.root.clone()]));
+    assert!(repo.removal().check(&repo.store, preview).is_ok());
+    assert!(!processes::in_use(&repo.path, true, || panic!("expected cached preview")).unwrap());
+    let result = repo.removal().remove(&repo.store, |p| {
+        processes::in_use(p, false, || Ok(vec![repo.path.clone()]))
+    });
+    assert_eq!(result.err().unwrap(), "a terminal or agent is using it");
+    let result = repo.removal().remove(&repo.store, |p| {
+        processes::in_use(p, false, || Err("lsof missing".into()))
+    });
+    assert_eq!(result.err().unwrap(), "could not check: lsof missing");
+    assert!(repo.path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn lsof_accepts_exit_one_only_with_usable_output() {
+    let output = b"p23\nfcwd\nn/tmp/chat folder\np30\nn/tmp/chat folder\n";
+    assert_eq!(
+        processes::parse(Some(1), output).unwrap(),
+        [PathBuf::from("/tmp/chat folder")]
+    );
+    assert!(processes::parse(Some(1), b"").is_err());
+    assert!(processes::parse(Some(0), b"p23\n").is_err());
+    assert!(processes::parse(Some(1), b"p23\nn/tmp\np34\n").is_err());
+    assert!(processes::parse(Some(1), b"p23\nn/tmp/cha").is_err());
+    assert!(processes::parse(Some(2), output).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn process_check_fails_closed_for_escaped_worktree_names() {
+    let root = Path::new("/tmp/line\nbreak");
+    let listing = || processes::parse(Some(0), b"p23\nn/tmp/line\\nbreak\n");
+    assert!(processes::in_use(root, false, listing).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn removal_detects_an_external_child_inside_the_worktree() {
+    let repo = Repo::new();
+    let subdir = repo.path.join("child");
+    fs::create_dir(&subdir).unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .current_dir(&subdir)
+        .spawn()
+        .unwrap();
+    let result = repo.removal().remove(&repo.store, |p| {
+        processes::in_use(p, false, processes::list)
+    });
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(result.err().unwrap(), "a terminal or agent is using it");
+    assert!(subdir.is_dir());
 }
 
 #[test]
@@ -242,7 +319,7 @@ fn refuses_other_open_chats_but_keeps_archived_and_excepted_sessions() {
     let except = vec!["other".to_string()];
     let mut removal = repo.removal();
     removal.except_session_ids = &except;
-    removal.remove(&repo.store, |_| false).unwrap();
+    removal.remove(&repo.store, |_| Ok(false)).unwrap();
     assert_eq!(repo.removed_sessions(), 2);
 }
 
@@ -274,12 +351,111 @@ fn a_clean_merged_worktree_can_be_removed_and_the_branch_stays() {
 fn removal_rechecks_after_preview_and_keeps_a_dirty_folder() {
     let repo = Repo::new();
     assert!(repo.check().removable);
-    fs::write(repo.path.join("draft"), "do not lose").unwrap();
-    assert_eq!(repo.remove().err().unwrap(), "1 uncommitted file");
+    fs::write(repo.path.join(".env.local"), "do not lose").unwrap();
     assert_eq!(
-        fs::read_to_string(repo.path.join("draft")).unwrap(),
+        repo.remove().err().unwrap(),
+        "ignored files worth keeping: .env.local"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path.join(".env.local")).unwrap(),
         "do not lose"
     );
+}
+
+#[test]
+fn removal_rechecks_ignored_files_after_the_last_process_check() {
+    let repo = Repo::new();
+    repo.session("archived", true);
+    let result = repo.removal().remove(&repo.store, |p| {
+        fs::write(p.join(".env.local"), "private").unwrap();
+        Ok(false)
+    });
+    assert_eq!(
+        result.err().unwrap(),
+        "ignored files worth keeping: .env.local"
+    );
+    assert!(repo.path.join(".env.local").exists());
+    assert_eq!(repo.removed_sessions(), 0);
+}
+
+#[test]
+fn removal_releases_the_store_with_sessions_prepared_and_prevents_new_attachments() {
+    let repo = Repo::new();
+    repo.session("archived", true);
+    let result = repo.removal().remove(&repo.store, |p| {
+        assert_eq!(repo.removed_sessions(), 1);
+        assert!(crate::worktree_lifecycle::reserve_spawn(p).is_err());
+        let conn = repo.store.lock_conn().unwrap();
+        let mut chat: crate::session_store::SessionUpsert =
+            serde_json::from_value(serde_json::json!({
+                "id": "new", "cwd": path_to_js(&repo.root), "harness": "codex", "model": "test",
+                "modelSettings": {}, "runtimeMode": "supervised", "title": "Test", "blocks": []
+            }))
+            .unwrap();
+        crate::session_store::upsert_session(&conn, &chat).unwrap();
+        chat.worktree_cwd = Some(path_to_js(&p.join("sub")));
+        assert!(crate::session_store::upsert_session(&conn, &chat).is_err());
+        #[cfg(unix)]
+        {
+            let alias = repo.root.with_file_name("alias");
+            std::os::unix::fs::symlink(p, &alias).unwrap();
+            chat.worktree_cwd = Some(path_to_js(&alias.join("already-gone")));
+            assert!(crate::session_store::upsert_session(&conn, &chat).is_err());
+        }
+        chat.id = "archived".into();
+        chat.worktree_cwd = Some(path_to_js(p));
+        assert!(crate::session_store::upsert_session(&conn, &chat).is_err());
+        Ok(true)
+    });
+    assert_eq!(result.err().unwrap(), "a terminal or agent is using it");
+    assert_eq!(repo.removed_sessions(), 0);
+}
+
+#[test]
+fn removal_refuses_a_branch_change_during_the_process_scan() {
+    let repo = Repo::new();
+    let result = repo.removal().remove(&repo.store, |path| {
+        git_checked(path, &["branch", "-m", "replacement"])?;
+        Ok(false)
+    });
+    assert!(result.is_err());
+    assert!(repo.path.is_dir());
+}
+
+#[test]
+fn refuses_a_stale_restore_marker_before_detaching() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let mut removal = repo.removal();
+    let ids = ["chat".to_string()];
+    removal.marker = Some(("old", &ids));
+    assert!(removal.remove(&repo.store, |_| Ok(false)).is_err());
+    removal.marker = Some(("topic", &[]));
+    assert!(removal.remove(&repo.store, |_| Ok(false)).is_err());
+    assert_eq!(repo.removed_sessions(), 0);
+    removal.marker = Some(("topic", &ids));
+    removal.remove(&repo.store, |_| Ok(false)).unwrap();
+    assert_eq!(repo.removed_sessions(), 1);
+}
+
+#[test]
+fn git_refusal_after_preparation_restores_sessions() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let (tree, main) = repo.removal().check_git().unwrap();
+    let result = remove_tidy_with_sessions(
+        &repo.store,
+        &tree,
+        main,
+        |_, _| Ok(()),
+        || {
+            git_checked(&repo.root, &["worktree", "lock", "--", &tree.path])?;
+            git_checked(&repo.root, &["worktree", "remove", "--", &tree.path])
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(repo.removed_sessions(), 0);
+    assert!(repo.path.is_dir());
 }
 
 #[test]
@@ -309,11 +485,118 @@ fn removal_refuses_a_path_redirected_after_the_git_checks() {
     let result = removal.remove(&repo.store, |_| {
         fs::remove_file(&alias).unwrap();
         symlink(&other, &alias).unwrap();
-        false
+        Ok(false)
     });
     assert!(result.is_err());
     assert!(repo.path.is_dir());
     assert_eq!(fs::read_to_string(other.join(".env")).unwrap(), "private");
+}
+
+#[test]
+fn restore_ignores_chats_from_an_older_branch_at_the_same_path() {
+    let repo = Repo::new();
+    repo.session("first", true);
+    repo.remove().unwrap();
+    git_checked(
+        &repo.root,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "next",
+            "--",
+            &path_to_js(&repo.path),
+        ],
+    )
+    .unwrap();
+    repo.session("second", true);
+    repo.remove().unwrap();
+    let tree = restore(
+        &repo.store,
+        &repo.root,
+        &repo.path,
+        "next",
+        &["second".into()],
+    )
+    .unwrap();
+    assert_eq!(tree.session_ids, ["second"]);
+    assert_eq!(repo.removed_sessions(), 1);
+}
+
+#[test]
+fn restore_reopens_a_nested_session_in_its_saved_worktree_directory() {
+    let repo = Repo::new();
+    repo.session("nested", true);
+    let subdir = repo.path.join("src");
+    let cwd = path_to_js(&subdir);
+    repo.store
+        .lock_conn()
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET worktree_cwd = ?1 WHERE id = 'nested'",
+            [&cwd],
+        )
+        .unwrap();
+    repo.remove().unwrap();
+    let tree = repo.restore(&["nested".into()]).unwrap();
+    assert_eq!(tree.session_ids, ["nested"]);
+    let chat = crate::session_store::get_session(&repo.store.lock_conn().unwrap(), "nested")
+        .unwrap()
+        .unwrap();
+    assert!(!chat.worktree_removed);
+    assert_eq!(chat.worktree_cwd.as_deref(), Some(cwd.as_str()));
+    assert_eq!(chat.branch.as_deref(), Some("topic"));
+    assert!(subdir.join("file").exists());
+}
+
+#[test]
+fn restore_uses_the_worktree_root_if_git_did_not_recreate_an_empty_subdirectory() {
+    let repo = Repo::new();
+    repo.session("empty", true);
+    let empty = repo.path.join("empty");
+    fs::create_dir(&empty).unwrap();
+    repo.store
+        .lock_conn()
+        .unwrap()
+        .execute(
+            "UPDATE sessions SET worktree_cwd = ?1 WHERE id = 'empty'",
+            [path_to_js(&empty)],
+        )
+        .unwrap();
+    repo.remove().unwrap();
+    let tree = repo.restore(&["empty".into()]).unwrap();
+    assert_eq!(tree.session_ids, ["empty"]);
+    let chat = crate::session_store::get_session(&repo.store.lock_conn().unwrap(), "empty")
+        .unwrap()
+        .unwrap();
+    assert!(same_path(
+        Path::new(&chat.worktree_cwd.unwrap()),
+        &repo.path
+    ));
+}
+
+#[test]
+fn restore_skips_marker_ids_that_moved_or_reattached() {
+    let repo = Repo::new();
+    repo.session("moved", true);
+    repo.session("attached", true);
+    repo.remove().unwrap();
+    let other = repo.path.with_file_name("chat folder-other");
+    let conn = repo.store.lock_conn().unwrap();
+    conn.execute(
+        "UPDATE sessions SET worktree_cwd = ?1 WHERE id = 'moved'",
+        [path_to_js(&other)],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sessions SET worktree_removed = 0 WHERE id = 'attached'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let tree = repo.restore(&["moved".into(), "attached".into()]).unwrap();
+    assert!(tree.session_ids.is_empty());
+    assert_eq!(repo.removed_sessions(), 1);
 }
 
 #[test]
@@ -330,7 +613,7 @@ fn restore_leaves_separately_removed_nested_chats_alone() {
         )
         .unwrap();
     repo.remove().unwrap();
-    let tree = repo.restore().unwrap();
+    let tree = repo.restore(&["outer".into()]).unwrap();
     assert_eq!(tree.session_ids, ["outer"]);
     assert_eq!(repo.removed_sessions(), 1);
 }
@@ -344,7 +627,7 @@ fn restore_recreates_the_folder_and_reattaches_its_sessions() {
     let path = path_to_js(&repo.path);
     let sizes = tauri::async_runtime::block_on(worktree_sizes(vec![path.clone()])).unwrap();
     assert!(sizes[0].bytes.is_none());
-    let tree = repo.restore().unwrap();
+    let tree = repo.restore(&["archived".into()]).unwrap();
     let sizes = tauri::async_runtime::block_on(worktree_sizes(vec![path])).unwrap();
     assert!(sizes[0].bytes.unwrap() > 0);
     assert_eq!(tree.branch.as_deref(), Some("topic"));
@@ -361,7 +644,7 @@ fn restore_accepts_an_empty_folder() {
     let repo = Repo::new();
     repo.remove().unwrap();
     fs::create_dir(&repo.path).unwrap();
-    repo.restore().unwrap();
+    repo.restore(&[]).unwrap();
     assert!(repo.path.join("tracked").exists());
 }
 
@@ -371,7 +654,7 @@ fn restore_does_not_touch_a_nonempty_folder() {
     repo.remove().unwrap();
     fs::create_dir(&repo.path).unwrap();
     fs::write(repo.path.join("existing"), "keep").unwrap();
-    assert!(repo.restore().is_err());
+    assert!(repo.restore(&[]).is_err());
     assert_eq!(
         fs::read_to_string(repo.path.join("existing")).unwrap(),
         "keep"
@@ -384,11 +667,20 @@ fn restore_requires_an_existing_free_local_branch() {
     let repo = Repo::new();
     repo.remove().unwrap();
     git_checked(&repo.root, &["switch", "topic"]).unwrap();
-    assert!(repo.restore().is_err());
+    assert!(repo.restore(&[]).is_err());
     git_checked(&repo.root, &["branch", "-m", "renamed"]).unwrap();
     git_checked(&repo.root, &["tag", "topic"]).unwrap();
-    assert!(repo.restore().is_err());
+    assert!(repo.restore(&[]).is_err());
     assert!(!repo.path.exists());
+}
+
+#[test]
+fn size_errors_are_retried_immediately() {
+    let repo = Repo::new();
+    let path = repo.path.join("new");
+    assert!(sizes::measure(vec![path_to_js(&path)])[0].error.is_some());
+    fs::create_dir(&path).unwrap();
+    assert!(sizes::measure(vec![path_to_js(&path)])[0].bytes.is_some());
 }
 
 #[test]

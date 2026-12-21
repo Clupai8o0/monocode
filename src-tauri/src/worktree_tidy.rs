@@ -1,8 +1,7 @@
 use std::fs;
 use std::path::Path;
-use std::sync::MutexGuard;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use tauri::{Manager, State};
 
@@ -10,8 +9,8 @@ use crate::fs::{expand_home, git_checked, path_to_js};
 use crate::session_store::SessionStore;
 use crate::worktree_lifecycle::reserve_removal;
 use crate::worktrees::{
-    git, git_output, list, matching_session_ids, remove_with_sessions, same_path, SessionScope,
-    Worktree, WorktreeRemoval,
+    contains_working_dir, git, git_output, list, matching_session_ids, removal_target,
+    remove_tidy_with_sessions, same_path, SessionScope, Worktree, WorktreeRemoval,
 };
 
 mod sizes;
@@ -83,6 +82,17 @@ fn regenerable(path: &Path) -> Result<bool, String> {
             .map_err(could_not_check)?
             .is_some_and(|tag| tag.is_file()));
     }
+    // --ignored=matching also reports empty ignored directories.
+    if metadata.is_dir()
+        && fs::read_dir(path)
+            .map_err(could_not_check)?
+            .next()
+            .transpose()
+            .map_err(could_not_check)?
+            .is_none()
+    {
+        return Ok(true);
+    }
     Ok(REGENERABLE
         .iter()
         .any(|pattern| match pattern.strip_prefix('*') {
@@ -108,7 +118,7 @@ fn check_files(path: &Path) -> Result<(), String> {
             "--porcelain",
             "-z",
             "--untracked-files=normal",
-            "--ignored",
+            "--ignored=matching",
             "--ignore-submodules=none",
         ],
     )?;
@@ -198,16 +208,11 @@ struct Removal<'a> {
     path: &'a Path,
     merge_target: Option<&'a str>,
     except_session_ids: &'a [String],
+    marker: Option<(&'a str, &'a [String])>,
 }
 
 impl Removal<'_> {
-    // Take the store lock only after the expensive Git checks. For actual
-    // removal keep it through session detachment, so no chat can slip in.
-    fn check<'s>(
-        &self,
-        store: &'s SessionStore,
-        in_use: impl FnOnce(&Path) -> bool,
-    ) -> Result<MutexGuard<'s, Connection>, String> {
+    fn check_git(&self) -> Result<(Worktree, String), String> {
         let trees = list(self.root).map_err(could_not_check)?;
         let tree = trees
             .iter()
@@ -243,21 +248,35 @@ impl Removal<'_> {
         if ahead != 0 {
             return Err(format!("branch not merged into {target}"));
         }
-        if in_use(self.path) {
-            return Err("a terminal or agent is using it".into());
-        }
-        let conn = store.lock_conn().map_err(could_not_check)?;
-        let ids = matching_session_ids(&conn, path, SessionScope::Open).map_err(could_not_check)?;
+        Ok((tree.clone(), trees[0].path.clone()))
+    }
+
+    fn check_sessions(&self, conn: &Connection) -> Result<(), String> {
+        let ids =
+            matching_session_ids(conn, self.path, SessionScope::Open).map_err(could_not_check)?;
         if ids.iter().any(|id| !self.except_session_ids.contains(id)) {
             return Err("another open chat uses it".into());
         }
-        Ok(conn)
+        Ok(())
+    }
+
+    fn check(
+        &self,
+        store: &SessionStore,
+        in_use: impl FnOnce(&Path) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        self.check_git()?;
+        if in_use(self.path).map_err(could_not_check)? {
+            return Err("a terminal or agent is using it".into());
+        }
+        let conn = store.lock_conn().map_err(could_not_check)?;
+        self.check_sessions(&conn)
     }
 
     fn remove(
         &self,
         store: &SessionStore,
-        in_use: impl FnOnce(&Path) -> bool,
+        in_use: impl FnOnce(&Path) -> Result<bool, String>,
     ) -> Result<WorktreeRemoval, String> {
         // Never let a redirected alias select a different checkout between
         // the reservation, the checks and the existing removal helper.
@@ -269,24 +288,154 @@ impl Removal<'_> {
             path: &path,
             ..*self
         };
-        let conn = pinned.check(store, in_use)?;
-        if self.path.canonicalize().map_err(could_not_check)? != path
-            || self.root.canonicalize().map_err(could_not_check)? != root
-        {
-            return Err(could_not_check("the folder changed during the check"));
-        }
-        let result = remove_with_sessions(&conn, &root, &path, false, true)?;
+        let (tree, main) = pinned.check_git()?;
+        let result = remove_tidy_with_sessions(
+            store,
+            &tree,
+            main.clone(),
+            |conn, ids| {
+                pinned.check_sessions(conn)?;
+                if let Some((branch, expected)) = self.marker {
+                    if tree.branch.as_deref() != Some(branch)
+                        || ids.len() != expected.len()
+                        || ids.iter().any(|id| !expected.contains(id))
+                    {
+                        return Err("the chat’s folder changed".into());
+                    }
+                }
+                Ok(())
+            },
+            || {
+                if in_use(&path).map_err(could_not_check)? {
+                    return Err("a terminal or agent is using it".into());
+                }
+                if self.path.canonicalize().map_err(could_not_check)? != path
+                    || self.root.canonicalize().map_err(could_not_check)? != root
+                {
+                    return Err(could_not_check("the folder changed during the check"));
+                }
+                let main = Path::new(&main);
+                let current = removal_target(main, &path).map_err(could_not_check)?;
+                if current.branch != tree.branch
+                    || current.path != tree.path
+                    || current.head != tree.head
+                {
+                    return Err(could_not_check("the working copy changed"));
+                }
+                // An external writer can still race the last few milliseconds before Git removes it.
+                check_files(&path)?;
+                git_checked(main, &["worktree", "remove", "--", &tree.path])
+            },
+        )?;
         sizes::invalidate(&path);
         sizes::invalidate(self.path);
         Ok(result)
     }
 }
 
-fn in_use(app: &tauri::AppHandle, path: &Path) -> bool {
-    app.state::<crate::pty::PtyHost>().has_working_dir(path)
+#[cfg(unix)]
+mod processes {
+    use crate::worktrees::contains_working_dir;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static PREVIEW: Mutex<Option<(Instant, Vec<PathBuf>)>> = Mutex::new(None);
+
+    pub(super) fn list() -> Result<Vec<PathBuf>, String> {
+        // SAFETY: getuid has no preconditions. -a intersects the user and cwd filters.
+        let uid = unsafe { libc::getuid() };
+        let output = std::process::Command::new("lsof")
+            .args(["-w", "-n", "-P", "-d", "cwd", "-F", "pn", "-a", "-u"])
+            .arg(uid.to_string())
+            .env("PATH", crate::harness::cached_gui_search_path())
+            .output()
+            .map_err(|e| format!("lsof: {e}"))?;
+        parse(output.status.code(), &output.stdout)
+    }
+
+    pub(super) fn parse(code: Option<i32>, stdout: &[u8]) -> Result<Vec<PathBuf>, String> {
+        if !matches!(code, Some(0 | 1)) {
+            return Err("lsof failed".into());
+        }
+        if !stdout.ends_with(b"\n") {
+            return Err("incomplete lsof output".into());
+        }
+        let mut dirs = Vec::new();
+        let mut fields = std::str::from_utf8(stdout)
+            .map_err(|_| "invalid lsof output")?
+            .lines()
+            .filter(|line| *line != "fcwd");
+        while let Some(pid) = fields.next() {
+            if !pid
+                .strip_prefix('p')
+                .is_some_and(|id| id.parse::<u32>().is_ok())
+            {
+                return Err("invalid lsof output".into());
+            }
+            let path = fields
+                .next()
+                .and_then(|line| line.strip_prefix('n'))
+                .filter(|path| path.starts_with('/'))
+                .ok_or("incomplete lsof output")?;
+            dirs.push(PathBuf::from(path));
+        }
+        if dirs.is_empty() {
+            return Err("lsof returned no working directories".into());
+        }
+        dirs.sort_unstable();
+        dirs.dedup();
+        Ok(dirs)
+    }
+
+    pub(super) fn in_use(
+        path: &Path,
+        preview: bool,
+        list: impl FnOnce() -> Result<Vec<PathBuf>, String>,
+    ) -> Result<bool, String> {
+        // lsof escapes these characters, making a literal path comparison unreliable.
+        if path
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(|b| b.is_ascii_control() || *b == b'\\')
+        {
+            return Err("lsof cannot reliably identify this folder name".into());
+        }
+        let busy = |dirs: &[PathBuf]| dirs.iter().any(|cwd| contains_working_dir(path, cwd));
+        if !preview {
+            return Ok(busy(&list()?));
+        }
+        let mut cache = PREVIEW.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((when, dirs)) = cache.as_ref() {
+            if when.elapsed() < Duration::from_secs(5) {
+                return Ok(busy(dirs));
+            }
+        }
+        let dirs = list()?;
+        let result = busy(&dirs);
+        *cache = Some((Instant::now(), dirs));
+        Ok(result)
+    }
+}
+
+fn in_use(app: &tauri::AppHandle, path: &Path, preview: bool) -> Result<bool, String> {
+    if app.state::<crate::pty::PtyHost>().has_working_dir(path)
         || app
             .state::<crate::harness::HarnessHost>()
             .has_working_dir(path)
+    {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        processes::in_use(path, preview, processes::list)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = preview;
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -303,10 +452,9 @@ pub async fn worktree_removal_check(
             path: &expand_home(&path),
             merge_target: merge_target.as_deref(),
             except_session_ids: &except_session_ids,
+            marker: None,
         };
-        removal
-            .check(&app.state::<SessionStore>(), |p| in_use(&app, p))
-            .map(drop)
+        removal.check(&app.state::<SessionStore>(), |p| in_use(&app, p, true))
     })
     .await
     .map_err(could_not_check)
@@ -320,6 +468,8 @@ pub fn worktree_remove_if_safe(
     path: String,
     merge_target: Option<String>,
     except_session_ids: Vec<String>,
+    branch: String,
+    session_ids: Vec<String>,
     app: tauri::AppHandle,
 ) -> Result<WorktreeRemoval, String> {
     Removal {
@@ -327,8 +477,9 @@ pub fn worktree_remove_if_safe(
         path: &expand_home(&path),
         merge_target: merge_target.as_deref(),
         except_session_ids: &except_session_ids,
+        marker: Some((&branch, &session_ids)),
     }
-    .remove(&app.state::<SessionStore>(), |p| in_use(&app, p))
+    .remove(&app.state::<SessionStore>(), |p| in_use(&app, p, false))
 }
 
 fn restore(
@@ -336,6 +487,7 @@ fn restore(
     root: &Path,
     path: &Path,
     branch: &str,
+    session_ids: &[String],
 ) -> Result<Worktree, String> {
     let _reservation = reserve_removal(path)?;
     if !path.is_absolute() {
@@ -378,13 +530,37 @@ fn restore(
         .ok_or("Could not find the restored working copy")?;
     let conn = store.lock_conn()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    tree.session_ids = matching_session_ids(&tx, path, SessionScope::Removed)?;
-    for id in &tree.session_ids {
+    for id in session_ids {
+        let saved: Option<String> = tx
+            .query_row(
+                "SELECT COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions
+                 WHERE id = ?1 AND worktree_removed = 1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(saved) = saved else { continue };
+        let cwd = expand_home(&saved);
+        // Git does not recreate empty directories. Check the nearest existing
+        // ancestor (also resolves /var aliases), then fall back to the worktree.
+        let Some(existing) = cwd.ancestors().find(|dir| dir.exists()) else {
+            continue;
+        };
+        if cwd
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+            || !contains_working_dir(path, existing)
+        {
+            continue;
+        }
+        let restored = if cwd.is_dir() { &saved } else { &tree.path };
         tx.execute(
-            "UPDATE sessions SET worktree_removed = 0, branch = ?2 WHERE id = ?1",
-            rusqlite::params![id, branch],
+            "UPDATE sessions SET worktree_removed = 0, branch = ?2, worktree_cwd = ?3 WHERE id = ?1",
+            rusqlite::params![id, branch, restored],
         )
         .map_err(|e| e.to_string())?;
+        tree.session_ids.push(id.clone());
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(tree)
@@ -395,7 +571,14 @@ pub fn git_worktree_restore(
     cwd: String,
     path: String,
     branch: String,
+    session_ids: Vec<String>,
     store: State<'_, SessionStore>,
 ) -> Result<Worktree, String> {
-    restore(&store, &expand_home(&cwd), &expand_home(&path), &branch)
+    restore(
+        &store,
+        &expand_home(&cwd),
+        &expand_home(&path),
+        &branch,
+        &session_ids,
+    )
 }
