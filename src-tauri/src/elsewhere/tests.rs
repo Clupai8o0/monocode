@@ -688,6 +688,30 @@ fn transcript_search_skips_client_folders() {
 }
 
 #[test]
+fn history_tail_that_starts_on_a_line_keeps_that_line() {
+    let f = Fixture::new();
+    let first = format!("{}\n", note("tail-first-1", 5, "handed over"));
+    let filler = format!("{}\n", json!({"event":"other","pad":"p".repeat(1000)}));
+    let mut rest = first.clone();
+    while rest.len() + filler.len() <= 1024 * 1024 {
+        rest.push_str(&filler);
+    }
+    let pad = 1024 * 1024 - rest.len();
+    rest.push_str(&format!("{}\n", "q".repeat(pad - 1)));
+    assert_eq!(rest.len(), 1024 * 1024);
+    let head = format!("{}\n", json!({"event":"other"}));
+    write(f.root.join(".git/claude-claims-history.jsonl"), head + &rest);
+    assert!(f.rows().iter().any(|r| r.id == "tail-first-1"));
+}
+
+#[test]
+fn client_folder_names_block_only_themselves_and_lookalikes() {
+    assert!(same_or_inside("-work-acme", "-work-acme"));
+    assert!(same_or_inside("-work-acme-x", "-work-acme"));
+    assert!(!same_or_inside("-work-acme2", "-work-acme"));
+}
+
+#[test]
 fn removed_worktree_of_another_known_project_stays_with_it() {
     let mut f = Fixture::new();
     let other = f.root.parent().unwrap().join("removed-project");

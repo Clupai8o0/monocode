@@ -466,9 +466,10 @@ fn latest_notes(common: &Path, now: i64) -> io::Result<HashMap<String, Note>> {
     const TAIL: u64 = 1024 * 1024;
     let mut file = File::open(common.join("claude-claims-history.jsonl"))?;
     let start = file.metadata()?.len().saturating_sub(TAIL);
-    file.seek(SeekFrom::Start(start))?;
+    // Read one byte early: the tail only starts mid-line when that byte is not a newline.
+    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
     let mut data = Vec::new();
-    file.take(TAIL).read_to_end(&mut data)?;
+    file.take(TAIL + 1).read_to_end(&mut data)?;
     let mut notes: HashMap<String, Note> = HashMap::new();
     for line in data.split(|&b| b == b'\n').skip(usize::from(start > 0)) {
         let Ok(note) = serde_json::from_slice::<Note>(line) else {
@@ -595,6 +596,12 @@ fn transcript_key(path: &str) -> String {
         .collect()
 }
 
+/// `/work/acme` blocks `/work/acme/x` (and lookalikes such as `/work/acme-x`), not `/work/acme2`.
+fn same_or_inside(name: &str, blocked: &str) -> bool {
+    name.strip_prefix(blocked)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+}
+
 /// `blocked` holds the transcript folder names of client folders this row may not read.
 fn find_transcript(
     home: &Path,
@@ -615,7 +622,7 @@ fn find_transcript(
         let base = home.join(folder).join("projects");
         let direct = base.join(&key).join(&file);
         // Folder names are lossy, so a non-client path can share a client folder's name.
-        if !blocked.iter().any(|b| key.starts_with(b.as_str())) && direct.is_file() {
+        if !blocked.iter().any(|b| same_or_inside(&key, b)) && direct.is_file() {
             return Some((direct, account));
         }
         if let Ok(dirs) = fs::read_dir(base) {
@@ -623,7 +630,7 @@ fn find_transcript(
                 .flatten()
                 .filter(|d| {
                     let name = d.file_name().to_string_lossy().into_owned();
-                    !blocked.iter().any(|b| name.starts_with(b.as_str()))
+                    !blocked.iter().any(|b| same_or_inside(&name, b))
                 })
                 .map(|d| d.path().join(&file))
                 .find(|p| p.is_file())
