@@ -8,6 +8,7 @@
  */
 
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { publicAccountLabel, type HealthIssue } from "../../accountHealth/model/accountHealth";
 import { pickAccount } from "./accountPick";
 import {
   DEFAULT_ROUTING, MAX_CLOCK_SKEW_MS, METER_MAX_AGE_MS, freshReading, harnessState, meterCandidate, parseRoutingSettings,
@@ -35,9 +36,38 @@ export type QuotaPool = {
   updatedAt?: number;
 };
 
+export type SnapshotHealth = Pick<HealthIssue,
+  "id" | "kind" | "severity" | "harness" | "accountId" | "title" | "until"
+> & { muted?: true };
+
+export type SnapshotSignIn = {
+  harness: HarnessId;
+  accountId: string;
+  signIn: "in" | "out" | "unknown";
+  signInEndsAt?: number;
+};
+
+export function snapshotHealth(rows: readonly (HealthIssue & { muted: boolean })[]): SnapshotHealth[] {
+  // The owner's own labels can hold an email. Nothing that leaves the window may.
+  return rows.map((row) => healthRow({ ...row, title: publicAccountLabel(row.title) }));
+}
+
+function healthRow({ id, kind, severity, harness, accountId, title, until, muted }: Omit<SnapshotHealth, "muted"> & { muted?: boolean }): SnapshotHealth {
+  return {
+    id, kind, severity, title,
+    ...(harness ? { harness } : {}),
+    ...(accountId ? { accountId } : {}),
+    ...(until != null ? { until } : {}),
+    ...(muted ? { muted: true } : {}),
+  };
+}
+
 export type HarnessQuotaSnapshot = {
   v: 1;
   savedAt: number;
+  health?: SnapshotHealth[];
+  /** The engine also needs the status of accounts with no issue. */
+  signIns?: SnapshotSignIn[];
   /** Harnesses out as a whole (Claude, Codex, Cursor): reset time or null. */
   until: Record<string, number | null>;
   /** Harnesses with pools (Antigravity, Grok, OpenCode): judged per model. */
@@ -183,6 +213,30 @@ function cleanMeters(raw: unknown): HarnessMeters {
   return meters;
 }
 
+function cleanHealth(rows: SnapshotHealth[]): SnapshotHealth[] {
+  return rows.flatMap((row) => {
+    if (!row || typeof row.id !== "string" || !row.id || row.id.includes("@") ||
+        !["signedOut", "expiring", "setup"].includes(row.kind) || ![1, 2].includes(row.severity) ||
+        typeof row.title !== "string" || !row.title ||
+        (row.harness !== undefined && !HARNESSES.includes(row.harness)) ||
+        (row.accountId !== undefined && (typeof row.accountId !== "string" || !/^[A-Za-z0-9_-]+$/.test(row.accountId))) ||
+        (row.until !== undefined && !timestamp(row.until)) ||
+        (row.muted !== undefined && row.muted !== true)) return [];
+    return [healthRow({ ...row, title: publicAccountLabel(row.title) })];
+  });
+}
+
+function cleanSignIns(rows: SnapshotSignIn[]): SnapshotSignIn[] {
+  return rows.flatMap((row) => {
+    if (!row || !HARNESSES.includes(row.harness) || typeof row.accountId !== "string" ||
+        !/^[A-Za-z0-9_-]+$/.test(row.accountId) ||
+        !["in", "out", "unknown"].includes(row.signIn) ||
+        (row.signInEndsAt !== undefined && !timestamp(row.signInEndsAt))) return [];
+    const { harness, accountId, signIn, signInEndsAt } = row;
+    return [{ harness, accountId, signIn, signInEndsAt }];
+  });
+}
+
 export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuotaSnapshot | null {
   if (!text) return null;
   try {
@@ -195,6 +249,8 @@ export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuot
     return {
       v: 1,
       savedAt: value.savedAt,
+      ...(Array.isArray(value.health) ? { health: cleanHealth(value.health) } : {}),
+      ...(Array.isArray(value.signIns) ? { signIns: cleanSignIns(value.signIns) } : {}),
       until: value.until && typeof value.until === "object" ? value.until : {},
       pools: cleanPools(value.pools),
       ...(value.meters !== undefined ? { meters: cleanMeters(value.meters) } : {}),
@@ -246,7 +302,7 @@ export function routingFromMeters(
   return { settings, stateOf, now, meters, auto };
 }
 
-export type MeterRouting = ReturnType<typeof routingFromMeters>;
+export type MeterRouting = ReturnType<typeof routingFromMeters> & Pick<HarnessQuotaSnapshot, "health" | "signIns">;
 
 export function poolHeadroom(pools: readonly QuotaPool[], now: number, measuredAt?: number): number {
   return Math.min(...pools.map((pool) => {
@@ -265,7 +321,7 @@ export function headroomReset(m: SnapshotMeter) {
 export function snapshotRouting(
   snapshot: HarnessQuotaSnapshot | null, now: number, cwd?: string, policy = DEFAULT_ROUTING,
   accounts?: RoutingAccounts,
-) {
+): MeterRouting {
   if (!snapshot || snapshot.savedAt > now + MAX_CLOCK_SKEW_MS) return routingFromMeters({}, policy, now);
   if (!freshReading(snapshot.savedAt, now)) {
     // An old snapshot says nothing, except that a protected plan already past its share stays held back
@@ -306,7 +362,10 @@ export function snapshotRouting(
       return group.length ? { ...m, headroom: poolHeadroom(group, now) } : m;
     });
   }
-  return routingFromMeters(meters, policy, now, snapshot.auto, accounts);
+  return {
+    ...routingFromMeters(meters, policy, now, snapshot.auto, accounts),
+    health: snapshot.health, signIns: snapshot.signIns,
+  };
 }
 
 /** Only an undated quota block expires with the reading. */

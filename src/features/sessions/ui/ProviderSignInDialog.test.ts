@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
-// Keep this as .ts because the project test glob intentionally excludes .test.tsx.
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
-  loginHarness: vi.fn<(_harness: string) => Promise<void>>(),
+  loginHarness: vi.fn<(_harness: string, _accountId?: string) => Promise<void>>(),
 }));
 
 vi.mock("../../../integrations/harness/core/auth", () => ({
@@ -60,10 +59,24 @@ describe("ProviderSignInDialog", () => {
     expect(dialog?.querySelector(".size-9")).not.toBeNull();
 
     await act(async () => button("Sign in to Grok Build").click());
-    expect(auth.loginHarness).toHaveBeenCalledWith("grok");
+    expect(auth.loginHarness).toHaveBeenCalledWith("grok", undefined);
     expect(dialog?.textContent).toContain("Signed in to Grok Build");
 
     act(() => button("Continue").click());
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("reports success for the selected account only after login finishes", async () => {
+    const signedIn = vi.fn();
+    const login = Promise.withResolvers<void>();
+    auth.loginHarness.mockReturnValue(login.promise);
+    act(() => root.render(createElement(ProviderSignInDialog, {
+      harness: "claude", accountId: "account-work", onClose: vi.fn(), onSignedIn: signedIn,
+    })));
+    act(() => button("Sign in to Claude Code").click());
+    expect(auth.loginHarness).toHaveBeenCalledWith("claude", "account-work");
+    expect(signedIn).not.toHaveBeenCalled();
+    await act(async () => login.resolve());
+    expect(signedIn).toHaveBeenCalledOnce();
   });
 });

@@ -13,6 +13,9 @@ independent of navigation: `reveal` defaults to `false`, so a background launch
 can stay visible in history without switching the user's current conversation.
 
 - `models.list` shows providers, accounts, models, settings and permission modes. `routing.settings` holds the global usage rules. `routing.notes` lists each plan to use first or keep in reserve.
+  - Each account reports `signIn` as `in`, `out` or `unknown`, plus `signInEndsAt` in Unix milliseconds when known.
+  - `health` lists sign-in and setup issues, including muted ones (`muted: true`). Severity 2 blocks work and severity 1 is a warning.
+    A missing `health` means "not checked yet" (a window that just opened, an old snapshot); an empty list means "checked, nothing wrong".
   - Each harness reports `routing.state` as `burn` (use first), `reserve` (skip), `normal` or `unknown`. When available, `left` is the percent remaining, `resetsAt` is Unix time in milliseconds, `pace` scales the model weight and `note` explains the decision.
   - Accounts can report `resetsAt` and `burn`. To use the role lists, call `sessions.start` with `role` set to `frontend`, `backend` or `tests` and omit `harness` and `model`. The reply's `note` explains skips and changes in priority.
 - `learn.status` lists courses, progress, cards due and this week's steps. All three Learn actions are unavailable in client projects.

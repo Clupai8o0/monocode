@@ -173,6 +173,29 @@ describe("measure", () => {
     expect(outcome.timings?.["enter-to-bubble"]).toBe(25);
   });
 
+  it("counts the forced account read against the notice budget", async () => {
+    mockVisibleLayout();
+    const store = await import("../../features/accountHealth/model/healthStore");
+    const key = "monocode.smoke.accounts";
+    localStorage.setItem(key, JSON.stringify({ "claude:work": {} }));
+    document.body.innerHTML = "<div>Ready</div>";
+    let now = 0;
+    vi.spyOn(store, "recheckHealth").mockImplementationOnce(async () => {
+      now += 1500;
+      return [];
+    });
+    try {
+      const result = await runSmokeStep({
+        do: "measure", name: "notice", text: "Ready", timeout: 1000,
+        action: { do: "healthCheck", harness: "claude", accountId: "work", signedOut: true },
+      }, stepCtx({ now: () => now }));
+      expect(result).toMatchObject({ ok: false, ms: 1500, error: "notice took 1500 ms (budget 1000 ms)" });
+    } finally {
+      localStorage.removeItem(key);
+      localStorage.removeItem("monocode.accountHealth.v1");
+    }
+  });
+
   it("fails when expected text never appears", async () => {
     mockVisibleLayout();
     let t = 0;

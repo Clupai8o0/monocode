@@ -9,6 +9,84 @@ afterEach(() => {
 });
 
 describe("slot 11c: quota writer readings", () => {
+  it("writes muted health rows on change without duplicate emails or issue details", async () => {
+    vi.useFakeTimers();
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { muteIssue, recheckHealth } = await import("../../accountHealth/model/healthStore");
+    const { saveProviderAccount } = await import("./providerAccounts");
+    saveProviderAccount({ provider: "claude", id: "work", label: "Work" });
+    localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
+      "claude:default": { email: "same@example.org" }, "claude:work": { email: "same@example.org" },
+      "codex:default": { signedOut: true },
+    }));
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null, () => {});
+    try {
+      const rows = await recheckHealth();
+      await vi.advanceTimersByTimeAsync(1_500);
+      muteIssue(rows.find((row) => row.id.startsWith("setup:duplicate:"))!.id, true);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(saved).toHaveLength(2);
+      expect(saved.join("")).not.toContain("same@example.org");
+      const health = JSON.parse(saved[1]).health;
+      expect(health[0]).toMatchObject({ kind: "signedOut", harness: "codex" });
+      expect(health[1]).toMatchObject({ muted: true, id: expect.stringMatching(/^setup:duplicate:claude:/) });
+      expect(health[1]).not.toHaveProperty("detail");
+      expect(health[1]).not.toHaveProperty("fix");
+      expect(health[1].id).toBe(JSON.parse(saved[0]).health[1].id);
+    } finally {
+      stop();
+      localStorage.clear();
+    }
+  });
+
+  it("says nothing about account health until this window has checked, and keeps the last snapshot's word", async () => {
+    vi.useFakeTimers();
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const saved: string[] = [];
+    const save = async (text: string) => void saved.push(text);
+    let stop = startQuotaSnapshotSync(save, async () => null, () => {});
+    try {
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(saved).toHaveLength(1);
+      expect(JSON.parse(saved[0])).not.toHaveProperty("health");
+      expect(JSON.parse(saved[0])).not.toHaveProperty("signIns");
+      stop();
+      const row = { id: "signedOut:codex:default", kind: "signedOut", severity: 2, harness: "codex", accountId: "default", title: "Codex is signed out" };
+      const signIn = { harness: "codex", accountId: "default", signIn: "out" };
+      const old = JSON.stringify({ v: 1, savedAt: Date.now(), until: {}, pools: {}, health: [row], signIns: [signIn] });
+      stop = startQuotaSnapshotSync(save, async () => old, () => {});
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(saved).toHaveLength(2);
+      expect(JSON.parse(saved[1]).health).toEqual([row]);
+      expect(JSON.parse(saved[1]).signIns).toEqual([signIn]);
+    } finally {
+      stop();
+      localStorage.clear();
+    }
+  });
+
+  it("reports two consecutive save failures and clears them on the next success", async () => {
+    vi.useFakeTimers();
+    const { startQuotaSnapshotSync, snapshotError } = await import("./harnessQuotaWriter");
+    const { setAutoAccount } = await import("./autoAccount");
+    const save = vi.fn().mockRejectedValueOnce("failed").mockRejectedValueOnce(new Error("disk full")).mockResolvedValue(null);
+    const stop = startQuotaSnapshotSync(save, async () => null, () => {});
+    try {
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(snapshotError()).toBeUndefined();
+      setAutoAccount("codex", false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(snapshotError()).toBe("disk full");
+      setAutoAccount("codex", true);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(snapshotError()).toBeUndefined();
+    } finally {
+      stop();
+      localStorage.clear();
+    }
+  });
+
   it("syncs Auto toggles per provider and ignores malformed flags", async () => {
     vi.useFakeTimers();
     const { setAutoAccount } = await import("./autoAccount");

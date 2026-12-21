@@ -153,7 +153,7 @@ import {
 } from "../features/projectHome/model/homeActions";
 import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
 import {
   startTransition,
@@ -182,6 +182,10 @@ import type { LearnChatRequest } from "../features/learning/model/types";
 import { ApprovalToasts } from "../features/sessions/ui/ApprovalToasts";
 import { ResourcePressureNotice } from "../features/notifications/ui/ResourcePressureNotice";
 import { HarnessUpdateNotice } from "../features/providers/ui/HarnessUpdateNotice";
+import { AccountHealthNotice } from "../features/accountHealth/ui/AccountHealthNotice";
+import { HealthSignInProvider } from "../features/accountHealth/ui/HealthActions";
+import { isHealthNotification, startHealthLoop } from "../features/accountHealth/model/healthReminder";
+import { recheckHealth } from "../features/accountHealth/model/healthStore";
 import { NewLayoutNotice } from "./shell/NewLayoutNotice";
 import { WhatsNewDialog } from "./shell/WhatsNewDialog";
 import { MoveInOffer } from "../features/moveIn/ui/MoveIn";
@@ -3042,6 +3046,7 @@ function Workspace({
   );
   const [reminderNoticesHeight, setReminderNoticesHeight] = useState(0);
   const [newLayoutNoticeHeight, setNewLayoutNoticeHeight] = useState(0);
+  const [harnessUpdateHeight, setHarnessUpdateHeight] = useState(0);
   // The footer's slot for the resource pressure chip. Monitoring continues
   // while the footer is hidden.
   const [pressureChipHost, setPressureChipHost] =
@@ -10840,12 +10845,22 @@ function Workspace({
   }, []);
   // Slot 6: keep plans and usage of every account warm, so Auto picks at once.
   useEffect(() => {
-    void primeAccountCandidates();
-    return powerTimer(
-      () => void primeAccountCandidates(undefined, true),
-      5 * 60_000,
-      "poll",
-    );
+    let stopped = false;
+    let stopHealth: (() => void) | undefined;
+    const refresh = async (force: boolean) => {
+      await primeAccountCandidates(undefined, force).catch(() => {});
+      if (stopped) return;
+      // Starting the loop also runs its first check.
+      if (!stopHealth) stopHealth = startHealthLoop();
+      else await recheckHealth().catch(() => {});
+    };
+    void refresh(false);
+    const stopTimer = powerTimer(() => void refresh(true), 5 * 60_000, "poll");
+    return () => {
+      stopped = true;
+      stopTimer();
+      stopHealth?.();
+    };
   }, []);
   const submitSessionRef = useRef(submitSession);
   submitSessionRef.current = submitSession;
@@ -16518,16 +16533,26 @@ function Workspace({
       listen("open_model_picker", () => {
         window.dispatchEvent(new Event("open_model_picker"));
       }),
-      // Every window hears the click; only the one holding the session acts.
-      listen<string>(NOTIFICATION_CLICK_EVENT, ({ payload: sessionId }) => {
-        if (!sessionsRef.current.some((s) => s.id === sessionId)) return;
+      // Every window hears the click. App-wide notices need just one workspace.
+      listen<string>(NOTIFICATION_CLICK_EVENT, async ({ payload: sessionId }) => {
         const win = getCurrentWindow();
+        const health = isHealthNotification(sessionId);
+        if (health) {
+          // If the window list can't be read, only the main window acts, so two never do.
+          const windows = await getAllWindows().catch(() => (win.label === "main" ? [win] : []));
+          const labels = windows.map((w) => w.label).sort();
+          const target = labels.find((id) => id === "main" || id.startsWith("window-"))
+            ?? labels.find((id) => id.startsWith("quick-session-"));
+          if (win.label !== target) return;
+          await win.show().catch(() => {});
+        } else if (!sessionsRef.current.some((s) => s.id === sessionId)) return;
         // Windows leaves a minimized window minimized when it is only focused.
         void win
           .unminimize()
           .then(() => win.setFocus())
           .catch(() => {});
-        actions.current.onOpenApprovalSession(sessionId);
+        if (health) actions.current.openSettings("providers", "account-reminders");
+        else actions.current.onOpenApprovalSession(sessionId);
       }),
       listen("zoom_in", () => {
         const next = zoomInUiScale(loadUiScale());
@@ -17573,6 +17598,7 @@ function Workspace({
     );
 
   return (
+    <HealthSignInProvider>
     <SessionStateContext.Provider value={sessionState}>
     <OrchestrationActions.Provider value={orchestrationActions}>
       <OrchestrationWorkers.Provider value={orchestrationWorkers}>
@@ -18217,7 +18243,14 @@ function Workspace({
               }}
             />
           )}
-          <HarnessUpdateNotice />
+          <HarnessUpdateNotice onHeightChange={setHarnessUpdateHeight} />
+          <AccountHealthNotice
+            bottomOffset={42 + (harnessUpdateHeight ? harnessUpdateHeight + 8 : 0)}
+            onOpenSettings={(section) => openSettings(
+              section === "agents" ? "operator" : section,
+              section === "providers" ? "provider-accounts" : undefined,
+            )}
+          />
           <NewLayoutNotice
             topOffset={
               12 + (reminderNoticesHeight ? reminderNoticesHeight + 8 : 0)
@@ -18294,6 +18327,7 @@ function Workspace({
       </OrchestrationWorkers.Provider>
     </OrchestrationActions.Provider>
     </SessionStateContext.Provider>
+    </HealthSignInProvider>
   );
 }
 function conversationTitle(session: Session): string {

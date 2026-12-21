@@ -321,11 +321,12 @@ pub(crate) fn extract_opencode_go_api_key(raw: &str) -> Option<String> {
     }
 }
 
-struct ClaudeCredentials {
+pub(crate) struct ClaudeCredentials {
     access_token: String,
-    expires_at_ms: Option<i64>,
+    pub(crate) expires_at_ms: Option<i64>,
+    pub(crate) refresh_token_expires_at_ms: Option<i64>,
     /// The CLI can renew an expired access token by itself on its next run.
-    refreshable: bool,
+    pub(crate) refreshable: bool,
 }
 
 fn usage_result(
@@ -357,11 +358,12 @@ pub async fn fetch_claude_usage(
 
 fn fetch_claude_usage_sync(config_dir: Option<PathBuf>) -> Result<ClaudeUsageFetch, String> {
     let Some(creds) = read_claude_credentials(config_dir.as_deref()) else {
+        let message = no_sign_in_message(&claude_sign_in(config_dir.as_deref()));
         return Ok(usage_result(
             "unavailable",
             None,
             None,
-            Some("Claude not signed in".into()),
+            Some(message.into()),
         ));
     };
 
@@ -440,7 +442,9 @@ fn usage_error(status: u16) -> ClaudeUsageFetch {
     usage_result("error", Some(status), None, Some(message))
 }
 
-fn read_claude_credentials(config_dir: Option<&std::path::Path>) -> Option<ClaudeCredentials> {
+pub(crate) fn read_claude_credentials(
+    config_dir: Option<&std::path::Path>,
+) -> Option<ClaudeCredentials> {
     #[cfg(target_os = "macos")]
     {
         // A Keychain item that is present but blank (the CLI clears it when a
@@ -454,10 +458,68 @@ fn read_claude_credentials(config_dir: Option<&std::path::Path>) -> Option<Claud
     read_credentials_file(config_dir)
 }
 
-fn read_credentials_file(config_dir: Option<&std::path::Path>) -> Option<ClaudeCredentials> {
+pub(crate) fn read_credentials_file(
+    config_dir: Option<&std::path::Path>,
+) -> Option<ClaudeCredentials> {
     let path = claude_credentials_path(config_dir)?;
     let raw = std::fs::read_to_string(&path).ok()?;
     credentials_from_blob(&raw)
+}
+
+/// What the usage read says when it found no sign-in. Only "nothing there" is a sign-out. A sign-in that could
+/// not be read (a locked Keychain, a denied or damaged file) must not read as one, so its wording stays clear
+/// of every phrase the app takes for a sign-out.
+fn no_sign_in_message(read: &Result<Option<ClaudeCredentials>, ()>) -> &'static str {
+    match read {
+        Ok(None) => "Claude not signed in",
+        _ => "Claude's saved login could not be read",
+    }
+}
+
+/// The health check's read. `Ok(Some)`: a sign-in was read. `Ok(None)`: nothing is there. `Err`: could not
+/// tell (a locked or slow Keychain, a denied read, a damaged file), which must never be reported as signed out.
+/// Unlike `read_claude_credentials`, a Keychain that did not answer never falls back to an old file.
+pub(crate) fn claude_sign_in(
+    config_dir: Option<&std::path::Path>,
+) -> Result<Option<ClaudeCredentials>, ()> {
+    #[cfg(target_os = "macos")]
+    {
+        // One `security` call, not the usage read's three tries: this runs for every account on every check.
+        if let Some(secret) = keychain_read_once(&claude_keychain_service(config_dir))? {
+            // The CLI blanks its item when a refresh fails. That is a sign-out, and an old file must not
+            // stand in for it.
+            if secret.is_empty() {
+                return Ok(None);
+            }
+            return sign_in_from_blob(&secret);
+        }
+    }
+    claude_file_sign_in(config_dir)
+}
+
+/// The file half of `claude_sign_in`: a missing file, or whole JSON that holds no sign-in, is "nothing there".
+pub(crate) fn claude_file_sign_in(
+    config_dir: Option<&std::path::Path>,
+) -> Result<Option<ClaudeCredentials>, ()> {
+    let path = claude_credentials_path(config_dir).ok_or(())?;
+    let raw = match std::fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    sign_in_from_blob(&raw)
+}
+
+/// What a stored blob that could be read holds. `Ok(None)`: whole JSON with no sign-in in it, which is a
+/// sign-out. `Err`: damaged, which says nothing.
+fn sign_in_from_blob(raw: &str) -> Result<Option<ClaudeCredentials>, ()> {
+    if let Some(credentials) = credentials_from_blob(raw) {
+        return Ok(Some(credentials));
+    }
+    match serde_json::from_str::<Value>(raw.trim()) {
+        Ok(Value::Object(_)) => Ok(None),
+        _ => Err(()),
+    }
 }
 
 fn claude_credentials_path(config_dir: Option<&std::path::Path>) -> Option<PathBuf> {
@@ -481,7 +543,8 @@ fn credentials_from_blob(raw: &str) -> Option<ClaudeCredentials> {
         .is_some_and(|token| !token.trim().is_empty());
     Some(ClaudeCredentials {
         access_token,
-        expires_at_ms: oauth_expires_at_ms(&blob),
+        expires_at_ms: oauth_expires_at_ms(&blob, "expiresAt"),
+        refresh_token_expires_at_ms: oauth_expires_at_ms(&blob, "refreshTokenExpiresAt"),
         refreshable,
     })
 }
@@ -501,11 +564,11 @@ pub(crate) fn extract_access_token(raw: &str) -> Option<String> {
     }
 }
 
-fn oauth_expires_at_ms(blob: &Value) -> Option<i64> {
+fn oauth_expires_at_ms(blob: &Value, field: &str) -> Option<i64> {
     let value = blob
         .get("claudeAiOauth")
-        .and_then(|oauth| oauth.get("expiresAt"))
-        .or_else(|| blob.get("expiresAt"))?;
+        .and_then(|oauth| oauth.get(field))
+        .or_else(|| blob.get(field))?;
     match value {
         Value::Number(number) => number.as_i64().or_else(|| {
             number.as_f64().and_then(|float| {
@@ -608,6 +671,44 @@ fn keychain_user() -> String {
         user
     } else {
         KEYCHAIN_FALLBACK_USER.into()
+    }
+}
+
+/// One bounded `security` call. `Ok(Some)`: the item's secret, empty when the item holds nothing.
+/// `Ok(None)`: no such item (`security` exits 44). `Err`: no answer (locked, denied, timed out).
+#[cfg(target_os = "macos")]
+fn keychain_read_once(service: &str) -> Result<Option<String>, ()> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    let mut args = keychain_find_args(service);
+    args.push("-w".into());
+    let mut child = Command::new("security")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| ())?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => {
+                let mut secret = String::new();
+                if let Some(mut stdout) = child.stdout.take() {
+                    stdout.read_to_string(&mut secret).map_err(|_| ())?;
+                }
+                return Ok(Some(secret.trim().to_string()));
+            }
+            Ok(Some(status)) if status.code() == Some(44) => return Ok(None),
+            Ok(Some(_)) | Err(_) => return Err(()),
+            Ok(None) if started.elapsed() > KEYCHAIN_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+        }
     }
 }
 
@@ -725,6 +826,32 @@ mod tests {
         assert!(!["expired", "sign-in", "not signed in", "authentication"]
             .iter()
             .any(|word| message.contains(word)));
+    }
+
+    #[test]
+    fn a_stored_blob_with_no_sign_in_is_signed_out_and_a_damaged_one_says_nothing() {
+        let found = sign_in_from_blob(r#"{"claudeAiOauth":{"accessToken":"a"}}"#);
+        assert!(matches!(found, Ok(Some(_))));
+        assert!(matches!(sign_in_from_blob(r#"{"claudeAiOauth":{}}"#), Ok(None)));
+        assert!(matches!(sign_in_from_blob("{}"), Ok(None)));
+        for damaged in ["", "{", "[]", "\"text\"", "not json"] {
+            assert!(sign_in_from_blob(damaged).is_err(), "{damaged}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_sign_in_is_not_reported_as_signed_out() {
+        assert_eq!(no_sign_in_message(&Ok(None)), "Claude not signed in");
+        for read in [Err(()), Ok(credentials_from_blob(r#"{"claudeAiOauth":{"accessToken":"a"}}"#))] {
+            let message = no_sign_in_message(&read).to_lowercase();
+            // The same phrases `signedOutText` and the footer look for.
+            assert!(![
+                "not signed in", "signed out", "sign-in", "expired", "authenticat", "logged in", "log in",
+                "login required", "401",
+            ]
+            .iter()
+            .any(|word| message.contains(word)));
+        }
     }
 
     #[test]

@@ -304,6 +304,24 @@ export async function runSmokeStep(
         pressKey(target, step.key);
         return { ok: true, ms: ctx.now() - started };
       }
+      case "healthCheck": {
+        const { smokeAccounts, SMOKE_ACCOUNTS_KEY } = await import("../../features/providers/model/autoAccount");
+        const { loadHealthSettings, recheckHealth } = await import("../../features/accountHealth/model/healthStore");
+        const { harness, accountId, signedOut, signInEndsAt } = step;
+        const accounts = smokeAccounts();
+        const key = `${harness}:${accountId}`;
+        if (!accounts?.[key]) throw new Error("healthCheck needs a seeded account");
+        accounts[key] = { ...accounts[key], signedOut, signInEndsAt };
+        localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify(accounts));
+        // Seed both changes before publishing. Waking the old rows via saveHealthSettings
+        // would send a repeat for the stale sign-out before the check finishes.
+        const settings = loadHealthSettings();
+        const snoozedUntil = { ...settings.snoozedUntil };
+        delete snoozedUntil[`signedOut:${key}`];
+        localStorage.setItem("monocode.accountHealth.v1", JSON.stringify({ ...settings, snoozedUntil }));
+        await recheckHealth({ force: true, login: { harness, accountId } });
+        return { ok: true, ms: ctx.now() - started };
+      }
       case "lowPower": {
         await ctx.invoke("smoke_set_low_power_mode", { on: step.on });
         return { ok: true, ms: ctx.now() - started };
@@ -415,10 +433,13 @@ export async function runSmokeStep(
             error: actionOutcome.error,
           };
         }
+        // A forced account read is part of the notice's speed budget.
+        const budget = stepTimeout(step);
+        const checkLogin = step.action.do === "healthCheck";
         const wait = await waitUntilDom(
           () => shown(step, messageFloor) !== !!step.gone,
           {
-            timeoutMs: stepTimeout(step),
+            timeoutMs: checkLogin ? budget - (ctx.now() - t0) : budget,
             intervalMs: POLL_INTERVAL_MS,
             sleep: ctx.sleep,
             now: ctx.now,
@@ -426,6 +447,10 @@ export async function runSmokeStep(
               step.message !== undefined ? subscribeSmokeMessages : undefined,
           },
         );
+        const elapsed = ctx.now() - t0;
+        if (checkLogin && elapsed >= budget) {
+          return { ok: false, ms: elapsed, error: `${step.name} took ${elapsed} ms (budget ${budget} ms)` };
+        }
         if (!wait.ok) {
           return {
             ok: false,
@@ -436,7 +461,7 @@ export async function runSmokeStep(
         return {
           ok: true,
           ms: ctx.now() - started,
-          timings: { [step.name]: ctx.now() - t0 },
+          timings: { [step.name]: elapsed },
         };
       }
       case "lag": {

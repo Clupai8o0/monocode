@@ -5,7 +5,9 @@ import { IS_WIN } from "../../../platform/tauri/platform";
 import { looksLikeProject } from "../../projects/model/recents";
 import type { AccountRole } from "../../providers/model/accountPick";
 import { windowRouting } from "../../providers/model/routingMeters";
-import type { MeterRouting } from "../../providers/model/harnessQuotaSnapshot";
+import { snapshotHealth, type MeterRouting } from "../../providers/model/harnessQuotaSnapshot";
+import { accountSignIn, currentHealth, lastHealthCheck } from "../../accountHealth/model/healthStore";
+import { publicAccountLabel } from "../../accountHealth/model/accountHealth";
 import { DEFAULT_ROUTING, firstText, meterState } from "../../orchestration/model/routingPolicy";
 import {
   briefText,
@@ -13,7 +15,6 @@ import {
 } from "../../sessions/model/sessionHandback";
 import {
   accountCandidates,
-  cachedAccountEmail,
   resolveRequestedAccount,
 } from "../../providers/model/autoAccount";
 import {
@@ -1538,11 +1539,9 @@ function windowCatalog(cwd: string, routing: MeterRouting) {
   return HARNESSES.map((id) => {
     const accounts = supportsProviderAccounts(id)
       ? accountCandidates(id, routing.now, cwd, routing.settings).map((candidate) => {
-          const email = cachedAccountEmail(id, candidate.id);
           return {
             id: candidate.id, label: candidate.label, isDefault: candidate.id === DEFAULT_PROVIDER_ACCOUNT_ID,
             ...(candidate.plan ? { plan: candidate.plan } : {}),
-            ...(email ? { email } : {}),
             ...(candidate.headroom !== null ? { headroom: candidate.headroom } : {}),
           };
         })
@@ -1556,8 +1555,13 @@ function windowCatalog(cwd: string, routing: MeterRouting) {
   });
 }
 
-function listRouting(catalog: ReturnType<NonNullable<AgentAppHost["modelCatalog"]>>, routing: MeterRouting) {
+function listRouting(
+  catalog: ReturnType<NonNullable<AgentAppHost["modelCatalog"]>>, routing: MeterRouting, background: boolean,
+) {
   const { stateOf, meters, now, settings } = routing;
+  // An old or missing snapshot says nothing, and neither does a window that has not checked yet:
+  // leave the list out, never report "no issues".
+  const health = background || !lastHealthCheck() ? routing.health : snapshotHealth(currentHealth());
   const notes: string[] = [];
   const harnesses = catalog.map(({ accounts, ...harness }) => {
     const { id } = harness;
@@ -1573,15 +1577,22 @@ function listRouting(catalog: ReturnType<NonNullable<AgentAppHost["modelCatalog"
         left: state.left, resetsAt: state.resetsAt, pace: state.pace, note,
       },
       ...(accounts ? { accounts: accounts.map((account) => {
+        const saved = routing.signIns?.find((row) => row.harness === id && row.accountId === account.id);
+        const signInEndsAt = saved?.signInEndsAt;
+        const login = background ? {
+          signIn: signInEndsAt != null && signInEndsAt <= now ? "out" : saved?.signIn ?? "unknown",
+          ...(signInEndsAt != null ? { signInEndsAt } : {}),
+        } : accountSignIn(id, account.id, now);
         const reading = meters[id]?.find((m) => m.id === account.id);
         const usage = meterState(reading, settings.reserve[id]?.keep, settings, now);
-        if (usage.unknown) return account;
+        const info = { ...account, label: publicAccountLabel(account.label), ...login };
+        if (usage.unknown) return info;
         const reset = reading?.resetsAt;
-        return { ...account, burn: usage.burn, ...(reset != null && reset > now ? { resetsAt: reset } : {}) };
+        return { ...info, burn: usage.burn, ...(reset != null && reset > now ? { resetsAt: reset } : {}) };
       }) } : {}),
     };
   });
-  return { harnesses, routing: { settings, notes } };
+  return { harnesses, ...(health ? { health } : {}), routing: { settings, notes } };
 }
 
 export async function handleAgentApp(
@@ -1662,7 +1673,7 @@ export async function handleAgentApp(
           label: RUNTIME_MODE_LABEL[id],
           description: RUNTIME_MODE_HINT[id],
         })),
-        ...listRouting(catalog, routing),
+        ...listRouting(catalog, routing, !!host.modelUsage),
       };
     }
     case "sessions.list": {

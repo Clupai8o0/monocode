@@ -374,9 +374,19 @@ async function notifyProjectSession(
   const text = notificationText(session, event);
   const { title, body } = text;
   const subtitle = again ? `Still needs you · ${text.subtitle}` : text.subtitle;
+  return showBanner(session.id, { title, subtitle, body });
+}
+
+/** App alerts have their own preference and never prompt for OS permission. */
+export async function notifyApp({ id, ...text }: NotificationText & { id: string }): Promise<boolean> {
+  if (windowFocused || await probeNotificationPermission() !== "granted" || isWindowFocused()) return false;
+  return showBanner(id, text);
+}
+
+async function showBanner(sessionId: string, { title, subtitle, body }: NotificationText): Promise<boolean> {
   try {
     await invoke("show_notification", {
-      sessionId: session.id,
+      sessionId,
       title,
       subtitle,
       body,
@@ -394,8 +404,8 @@ async function notifyProjectSession(
  */
 const bannerCounts = new Map<string, number>();
 
-function noteBannerForSmoke(event: NotificationEvent, again: boolean): void {
-  const kind = event === "finished" ? "finished" : event.kind;
+export function noteBannerForSmoke(event: NotificationEvent | "health", again: boolean): void {
+  const kind = typeof event === "string" ? event : event.kind;
   const key = again ? `${kind}-again` : kind;
   bannerCounts.set(key, (bannerCounts.get(key) ?? 0) + 1);
 }

@@ -6,6 +6,10 @@
  * its reserve needs a reading even when no usage chip is on screen.
  */
 import { invoke } from "@tauri-apps/api/core";
+import { publicAccountLabel } from "../../accountHealth/model/accountHealth";
+import { recordSnapshotSave } from "../../accountHealth/model/healthInputs";
+import { currentHealth, currentSignIns, lastHealthCheck, subscribeHealth } from "../../accountHealth/model/healthStore";
+export { snapshotError } from "../../accountHealth/model/healthInputs";
 import { cachedRoutingSettings, subscribeRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
 import { freshReading, MAX_CLOCK_SKEW_MS, meterState } from "../../orchestration/model/routingPolicy";
 import { cachedMeters, setCarriedMeters, subscribeRoutingMeters } from "./routingMeters";
@@ -15,6 +19,7 @@ import {
   quotaPools,
   meterOnlyAccount,
   parseQuotaSnapshot,
+  snapshotHealth,
   snapshotQuotaUntil,
   type HarnessQuotaSnapshot,
   type QuotaPool,
@@ -115,6 +120,7 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const meters = cachedMeters(now, PANOPTIC_CWD, false);
   for (const h of ["claude", "codex"] as const) {
     for (const m of meters[h] ?? []) {
+      if (m.label) m.label = publicAccountLabel(m.label);
       if (!m.blocked && meterOnlyAccount(h, m)) {
         m.panopticOnly = true;
         m.blocked = true;
@@ -139,9 +145,15 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
     const rows = meters[h];
     if (rows) meters[h] = rows.filter((m) => m.updatedAt <= now + MAX_CLOCK_SKEW_MS);
   }
+  // Before this window's first check there is nothing to report. Keep what the last snapshot said:
+  // an empty list would read as "checked, nothing wrong".
+  const checked = lastHealthCheck() > 0;
+  const health = checked ? snapshotHealth(currentHealth()) : previous?.health;
+  const signIns = checked ? currentSignIns(now) : previous?.signIns;
   previous = {
     v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt,
     meters, routing: cachedRoutingSettings(), auto: autoAccountSettings(),
+    ...(health ? { health } : {}), ...(signIns ? { signIns } : {}),
   };
   return previous;
 }
@@ -168,11 +180,12 @@ function flush(save: (text: string) => Promise<unknown>) {
   void save(JSON.stringify(snapshot))
     .then(
       () => {
+        recordSnapshotSave();
         lastBody = body;
         lastSavedAt = snapshot.savedAt;
       },
       (error: unknown) => {
-        console.debug("[monocode] harness quota snapshot", error);
+        recordSnapshotSave(error ?? "Save failed");
       },
     )
     .finally(() => {
@@ -206,7 +219,7 @@ export function startQuotaSnapshotSync(
   };
   loaded = false;
   startedAt = Date.now();
-  const stops = [subscribeRoutingMeters(schedule), subscribeRoutingSettings(schedule)];
+  const stops = [subscribeRoutingMeters(schedule), subscribeRoutingSettings(schedule), subscribeHealth(schedule)];
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
@@ -246,6 +259,7 @@ export function startQuotaSnapshotSync(
 
 /** Test seam. */
 export function resetQuotaSnapshotSync() {
+  recordSnapshotSave();
   lastBody = "";
   lastSavedAt = 0;
   saving = false;
