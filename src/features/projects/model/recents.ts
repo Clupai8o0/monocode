@@ -1,3 +1,4 @@
+import { setGitProjectFolders } from "../../../shared/lib/gitCheckouts";
 import { pathKey, prettyCwd, slash } from "../../../shared/lib/paths";
 import { dispatchStoreEvent } from "../../../shared/lib/storageBatch";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
@@ -39,7 +40,7 @@ export function sameProjectPath(a: string, b: string): boolean {
   return pathKey(a) === pathKey(b);
 }
 
-export function loadRecents(): RecentProject[] {
+function readRecents(): RecentProject[] {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return [];
@@ -62,7 +63,14 @@ export function loadRecents(): RecentProject[] {
   }
 }
 
+export function loadRecents(): RecentProject[] {
+  const recent = readRecents();
+  setGitProjectFolders("recent", recent.map((item) => item.path));
+  return recent;
+}
+
 function save(next: RecentProject[]) {
+  setGitProjectFolders("recent", next.map((item) => item.path));
   try {
     localStorage.setItem(KEY, JSON.stringify(next));
   } catch {
@@ -346,10 +354,13 @@ export function placeNewRailProjects(paths: string[]): string[] {
 }
 
 export function loadPinnedProjects(): string[] {
-  return readPathList(RAIL_PINNED_KEY);
+  const paths = readPathList(RAIL_PINNED_KEY);
+  setGitProjectFolders("pinned", paths);
+  return paths;
 }
 
 export function savePinnedProjects(pinned: string[]) {
+  setGitProjectFolders("pinned", pinned);
   savePathList(RAIL_PINNED_KEY, pinned.map(normalize));
   notifyProjectPathsChanged();
 }

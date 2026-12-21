@@ -6,6 +6,11 @@ import {
   resolveProjectLocation,
 } from "../../../platform/tauri/fs";
 import { isFilesystemTab, type FilePaneTab } from "../../workspace/model/layout";
+import {
+  recordWorktreeChange,
+  rememberWorktrees,
+  worktreeVersion,
+} from "../../../shared/lib/gitCheckouts";
 import { isEqualOrInside, parentPath, pathKey } from "../../../shared/lib/paths";
 import { isBlankSession } from "../../projects/model/projectReturn";
 import { newSession, sessionWorkCwd, type Session } from "../../sessions/model/session";
@@ -25,11 +30,15 @@ export type Worktree = {
 export type Worktrees = { worktrees: Worktree[]; defaultRoot: string };
 
 /** dirty and unpushed are null unless status is requested. */
-export const listWorktrees = (cwd: string, status?: "own" | "all") =>
-  invokeWorkspace<Worktrees>(
+export async function listWorktrees(cwd: string, status?: "own" | "all") {
+  const version = worktreeVersion();
+  const result = await invokeWorkspace<Worktrees>(
     "git_worktrees",
     status ? { cwd, status } : { cwd },
   );
+  if (result?.worktrees) rememberWorktrees(result.worktrees, version);
+  return result;
+}
 
 export async function createWorktree(
   cwd: string,
@@ -43,6 +52,7 @@ export async function createWorktree(
     base,
     existing,
   });
+  recordWorktreeChange(tree.path, "created");
   notifyGitChanged();
   return tree;
 }
@@ -55,6 +65,7 @@ export async function createOrchestrationWorktree(
     cwd,
     branch,
   });
+  recordWorktreeChange(tree.path, "created");
   notifyGitChanged();
   return tree;
 }
@@ -106,6 +117,7 @@ export async function removeWorktree(
     "git_worktree_remove",
     { cwd, path, force, keepSessions },
   );
+  recordWorktreeChange(path, "removed");
   notifyGitChanged();
   return result;
 }
@@ -118,6 +130,7 @@ export async function removeOrchestrationWorktree(
     "git_orchestration_worktree_remove",
     { cwd, path },
   );
+  recordWorktreeChange(path, "removed");
   notifyGitChanged();
   return result;
 }

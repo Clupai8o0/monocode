@@ -1,11 +1,18 @@
 import { invoke as invokeLocal } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { joinPath, pathKey, slash } from "../../shared/lib/paths";
+import {
+  gitPathKey,
+  rememberGitRoot,
+  sameGitCheckout,
+  worktreeVersion,
+} from "../../shared/lib/gitCheckouts";
+import { joinPath, slash } from "../../shared/lib/paths";
 import { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
 import { recordGitChange, recordGitRead, type GitChange } from "./gitReadVersions";
 import type { InterjectionMeta } from "../../features/sessions/model/session";
 
 export { REMOTE_PATH_PREFIX } from "../../shared/lib/remotePaths";
+export { sameGitCheckout };
 
 type RemoteCommandRunner = (
   command: string,
@@ -220,11 +227,13 @@ function readGit<T>(command: string, cwd: string): Promise<T> {
     epoch = new Map();
     pendingGitReads.set(key, epoch);
   }
-  const pending = epoch.get(command);
+  // Invalidate aliases together, but absolute file paths keep the caller's casing.
+  const requestKey = `${command}\0${cwd}`;
+  const pending = epoch.get(requestKey);
   if (pending) return pending as Promise<T>;
   const finish = (): boolean => {
-    if (epoch.get(command) !== request) return false;
-    epoch.delete(command);
+    if (epoch.get(requestKey) !== request) return false;
+    epoch.delete(requestKey);
     if (!epoch.size) pendingGitReads.delete(key);
     return true;
   };
@@ -240,7 +249,7 @@ function readGit<T>(command: string, cwd: string): Promise<T> {
     },
   );
   recordGitRead(request);
-  epoch.set(command, request);
+  epoch.set(requestKey, request);
   return request;
 }
 
@@ -352,10 +361,15 @@ export function gitUnstageAll(cwd: string): Promise<void> {
 export type GitFileLocation = { root: string; relative: string };
 
 /** Each path's repository root and repo-relative path, or null outside git. */
-export function gitLocateFiles(
+export async function gitLocateFiles(
   paths: string[],
 ): Promise<(GitFileLocation | null)[]> {
-  return invoke<(GitFileLocation | null)[]>("git_locate_files", { paths });
+  const version = worktreeVersion();
+  const locations = await invoke<(GitFileLocation | null)[]>("git_locate_files", { paths });
+  for (const location of locations) {
+    if (location) rememberGitRoot(location.root, version);
+  }
+  return locations;
 }
 
 /** Commit the index, or only `paths` (staging them first) when given. */
@@ -481,23 +495,6 @@ const pendingGitChanges = new Map<string, {
   deadline: number;
 }>();
 
-function gitPathKey(cwd: string): string {
-  if (!cwd.startsWith(REMOTE_PATH_PREFIX)) return pathKey(cwd);
-  const start = cwd.indexOf("/", REMOTE_PATH_PREFIX.length);
-  if (start < 0) return cwd;
-  // Keep the machine ID exact. Only UNC paths need both leading slashes.
-  const path = cwd.slice(start);
-  const key = pathKey(path.startsWith("//") ? path : path.slice(1));
-  return cwd.slice(0, start) + (key.startsWith("/") ? key : `/${key}`);
-}
-
-/** Include subfolders in either direction, keeping /repo and /repo-b separate. */
-export function sameGitCheckout(a: string, b: string): boolean {
-  const left = gitPathKey(a).replace(/\/?$/, "/");
-  const right = gitPathKey(b).replace(/\/?$/, "/");
-  return left.startsWith(right) || right.startsWith(left);
-}
-
 function publishGitChange(change: GitChange) {
   window.dispatchEvent(new CustomEvent<GitChange>(GIT_CHANGED, { detail: change }));
 }
@@ -515,7 +512,9 @@ export function notifyGitChanged({
     for (const [folder, reads] of pendingGitReads) {
       if (cwd && !sameGitCheckout(folder, cwd)) continue;
       if (!invalidatePending && folder === key) {
-        reads.delete("git_diff_files");
+        for (const requestKey of reads.keys()) {
+          if (requestKey.startsWith("git_diff_files\0")) reads.delete(requestKey);
+        }
       } else {
         reads.clear();
       }

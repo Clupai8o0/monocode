@@ -80,7 +80,8 @@ function load(entry: Entry, change?: GitChange) {
 
 function start(entry: Entry) {
   if (entry.onResume) return;
-  void load(entry);
+  // A resubscription can use the first read without queuing another refresh.
+  if (!entry.inFlight) void load(entry);
   entry.onResume = () => {
     if (!document.hidden && !entry.inFlight) void load(entry);
   };

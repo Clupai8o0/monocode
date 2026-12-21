@@ -10,6 +10,7 @@ import {
   notifyGitChanged,
   type GitDiffIndex,
   gitHeadMessage,
+  gitLocateFiles,
   isCheckoutBlockedByChanges,
   listSkills,
   pickFolders,
@@ -262,6 +263,45 @@ describe("agent Git changes", () => {
     const branches = gitBranches("/repo");
     notifyGitChanged();
     await expect(branches).resolves.toEqual({ current: "new" });
+  });
+
+  it("invalidates a sibling's pending branches using an already located file", async () => {
+    vi.mocked(invoke).mockReset()
+      .mockResolvedValueOnce([{ root: "/located", relative: "src/file.ts" }])
+      .mockResolvedValueOnce({ current: "old" })
+      .mockResolvedValue({ current: "new" });
+    await gitLocateFiles(["/located/src/file.ts"]);
+    const branches = gitBranches("/located/tests");
+    notifyGitChanged({ cwd: "/located/src" });
+    await expect(branches).resolves.toEqual({ current: "new" });
+    vi.advanceTimersByTime(400);
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps exact index paths while invalidating every spelling of one folder", async () => {
+    vi.mocked(invoke).mockReset().mockImplementation(async (_command, args) => ({
+      files: [{ path: `${(args as { cwd: string }).cwd}/file.ts` }],
+    }));
+    const upper = gitDiffIndex("C:/Repo");
+    const lower = gitDiffIndex("c:/repo");
+    expect(gitDiffIndex("c:/repo")).toBe(lower);
+    notifyGitChanged({ cwd: "C:\\REPO" });
+    const [first, second] = await Promise.all([upper, lower]);
+    expect(first.files[0].path).toBe("C:/Repo/file.ts");
+    expect(second.files[0].path).toBe("c:/repo/file.ts");
+    vi.advanceTimersByTime(400);
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
+  it("drops file lists for all cwd spellings when publishing an index", async () => {
+    vi.mocked(invoke).mockReset().mockResolvedValue({ files: [] });
+    const upper = gitDiffFiles("D:/Repo");
+    const lower = gitDiffFiles("d:/repo");
+    const index = gitDiffIndex("D:/Repo");
+    notifyGitChanged({ cwd: "d:/repo", invalidatePending: false });
+    expect(gitDiffIndex("D:/Repo")).toBe(index);
+    await Promise.all([upper, lower, index]);
+    expect(invoke).toHaveBeenCalledTimes(5);
   });
 
   it("keeps a published index but retries older reads for a nested folder", async () => {
