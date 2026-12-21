@@ -86,7 +86,7 @@ export async function submitToSession(
   if (now === "sent") {
     return true;
   }
-  if (now.cwd !== first.cwd) {
+  if (now.cwd !== first.cwd || now.worktreeCwd !== first.worktreeCwd) {
     throw new Error("It moved to another project");
   }
   return deps.submit(id, text, requestId);
