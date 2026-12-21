@@ -41,6 +41,7 @@
     { "do": "file", "path": "{{project}}-worktrees/clean", "missing": true, "timeout": 15000 },
     { "do": "git", "args": ["worktree", "list"], "expectNot": "mc/tidy-clean" },
     { "do": "git", "args": ["branch", "--list", "mc/tidy-clean"], "expect": "mc/tidy-clean" },
+    { "do": "node", "name": "conversation-kept", "script": "tests/smoke/tidy-2-resume-check.mjs", "args": ["{{appData}}"] },
     { "do": "snapshot", "name": "04-folder-removed" },
     { "do": "quit" }
   ]

@@ -1065,7 +1065,8 @@ fn recovery_reattaches_an_intact_checkout_without_restoring_a_different_harness(
 }
 
 #[test]
-fn restore_accepts_a_journal_from_before_harness_tracking() {
+fn restore_does_not_resume_from_a_journal_without_the_harness() {
+    // An older build's journal cannot say whose conversation it holds.
     let repo = Repo::new();
     repo.conversation("chat");
     repo.remove_with_unfinished_journal();
@@ -1079,10 +1080,7 @@ fn restore_accepts_a_journal_from_before_harness_tracking() {
     crate::worktrees::reconcile_removals(&conn).unwrap();
     drop(conn);
     repo.restore(&["chat".into()]).unwrap();
-    assert_eq!(
-        repo.chat("chat").provider_session_id.unwrap(),
-        "thread-chat"
-    );
+    assert!(repo.chat("chat").provider_session_id.is_none());
     assert_eq!(repo.resumes(), 0);
 }
 

@@ -830,9 +830,9 @@ pub(crate) fn close_removal_journal(
          FROM worktree_removals r JOIN json_each(r.sessions_json) chat
          JOIN sessions s ON s.id = chat.value ->> 'id'
          WHERE r.path = ?1 AND s.worktree_removed = 1
-           AND s.harness = COALESCE(chat.value ->> 'harness', s.harness)
+           AND s.harness = chat.value ->> 'harness'
            AND COALESCE(s.provider_account_id, 'default') =
-               COALESCE(chat.value ->> 'provider_account_id', s.provider_account_id, 'default')
+               COALESCE(chat.value ->> 'provider_account_id', 'default')
            AND s.worktree_cwd = COALESCE(NULLIF(chat.value ->> 'worktree_cwd', ''), chat.value ->> 'cwd')
            AND trim(chat.value ->> 'provider_session_id') <> ''",
         [path],
