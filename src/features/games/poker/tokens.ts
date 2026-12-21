@@ -1,0 +1,136 @@
+import { AGENT_IDS, type AgentId } from "./agents";
+import type { PokerResult } from "./poker";
+
+/** Tokens are play money. Only the chips you put in the pot leave your balance. */
+const PREFIX = "monocode.games.poker.";
+export const START_TOKENS = 10_000;
+export const BUMP_TOKENS = 5_000;
+
+export type Bankroll = {
+  tokens: number;
+  peak: number;
+  rivals: Partial<Record<AgentId, number>>;
+};
+
+function read(key: string): unknown
+{
+  try {
+    return JSON.parse(localStorage.getItem(PREFIX + key) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+type Saved = { bankroll: Bankroll; seats: AgentId[] };
+
+export function save<K extends keyof Saved>(key: K, value: Saved[K])
+{
+  try {
+    localStorage.setItem(PREFIX + key, JSON.stringify(value));
+  } catch {
+    // Keep playing in memory if storage is full or disabled.
+  }
+}
+
+export function recalledSeats(): AgentId[] | null
+{
+  const ids = read("seats");
+  if (!Array.isArray(ids)) {
+    return null;
+  }
+  const known = ids.filter((id): id is AgentId => AGENT_IDS.includes(id));
+  return known.length || !ids.length ? [...new Set(known)] : null;
+}
+
+export function loadBankroll(): Bankroll
+{
+  const data = read("bankroll") as Partial<Bankroll> | null;
+  const tokens = data?.tokens;
+  if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens < 0) {
+    return { tokens: START_TOKENS, peak: START_TOKENS, rivals: {} };
+  }
+  const rivals: Bankroll["rivals"] = {};
+  for (const id of AGENT_IDS) {
+    const net = data?.rivals?.[id];
+    if (typeof net === "number" && Number.isSafeInteger(net)) {
+      rivals[id] = net;
+    }
+  }
+  const best = data?.peak;
+  const peak = typeof best === "number" && Number.isSafeInteger(best) ? Math.max(best, tokens) : tokens;
+  return { tokens, peak, rivals };
+}
+
+export function updateBankroll(
+  before: Bankroll,
+  delta: number,
+  result?: PokerResult | null,
+  ids: readonly AgentId[] = [],
+): Bankroll {
+  if (!delta && !result) {
+    return before;
+  }
+  const tokens = Math.max(0, before.tokens + delta);
+  const rivals = { ...before.rivals };
+  if (result) {
+    const others = Object.fromEntries(ids.map((id, index) => [id, result.net[index + 1]]));
+    const shares = rivalShares(result.net[0], others);
+    for (const id of ids) {
+      if (shares[id]) {
+        rivals[id] = (rivals[id] ?? 0) + shares[id];
+      }
+    }
+  }
+  return { tokens, peak: Math.max(before.peak, tokens), rivals };
+}
+
+/** 950, 12.4k, 3k. */
+export function formatTokens(value: number) {
+  const size = Math.abs(value);
+  if (size < 1000) {
+    return String(Math.round(value));
+  }
+  const thousands = (Math.round(size / 100) / 10).toString();
+  return `${value < 0 ? "-" : ""}${thousands}k`;
+}
+
+export function rivalLine(name: string, net: number) {
+  if (net === 0) {
+    return `even with ${name}`;
+  }
+  return net > 0
+    ? `you're up ${formatTokens(net)} on ${name}`
+    : `you're down ${formatTokens(-net)} to ${name}`;
+}
+
+/**
+ * Who your result for a hand came from, or went to. If you won, the losers paid
+ * in proportion to what they lost; if you lost, the winners took it the same way.
+ */
+export function rivalShares(mine: number, others: Record<string, number>) {
+  const shares: Record<string, number> = {};
+  if (mine === 0) {
+    return shares;
+  }
+  const side = Object.entries(others).filter(([, net]) =>
+    mine > 0 ? net < 0 : net > 0,
+  );
+  const total = side.reduce((sum, [, net]) => sum + Math.abs(net), 0);
+  if (total === 0) {
+    return shares;
+  }
+  // Whole tokens that add up exactly: the first in line takes what rounding left.
+  const size = Math.abs(mine);
+  let left = size;
+  for (const [id, net] of side) {
+    const share = Math.floor((size * Math.abs(net)) / total);
+    shares[id] = share;
+    left -= share;
+  }
+  const first = side[0]![0];
+  shares[first]! += left;
+  for (const [id] of side) {
+    shares[id] = Math.sign(mine) * shares[id]!;
+  }
+  return shares;
+}

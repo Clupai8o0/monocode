@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { seeded } from "./seeded";
+import { AGENTS, AGENT_IDS, defaultSeats, fillSeats, pickLine, type ChatterEvent } from "./agents";
+
+const EVENTS: ChatterEvent[] = [
+  "thinking",
+  "fold",
+  "check",
+  "call",
+  "raise",
+  "allIn",
+  "win",
+  "lose",
+  "bluffCaught",
+  "bust",
+];
+
+describe("agents", () => {
+  it("has lines for every moment, short enough for a bubble", () => {
+    for (const id of AGENT_IDS) {
+      for (const event of EVENTS) {
+        const lines = AGENTS[id].lines[event];
+        expect(lines.length, `${id} ${event}`).toBeGreaterThanOrEqual(3);
+        expect(new Set(lines).size, `${id} ${event}`).toBe(lines.length);
+        for (const line of lines) {
+          expect(line.length, line).toBeLessThanOrEqual(64);
+        }
+      }
+    }
+  });
+
+  it("doesn't repeat itself back to back", () => {
+    const random = seeded(1);
+    let last: string | undefined;
+    for (let i = 0; i < 100; i++) {
+      const line = pickLine(AGENTS.codex, "fold", random, last);
+      expect(line).not.toBe(last);
+      last = line;
+    }
+  });
+
+  it("seats four by default, and Kimi only fills a gap", () => {
+    const seats = defaultSeats(seeded(4));
+    expect(seats).toHaveLength(4);
+    expect(new Set(seats).size).toBe(4);
+    expect(seats).not.toContain("kimi");
+    expect(fillSeats(["claude"], 2)).toEqual(["claude", "kimi"]);
+    expect(fillSeats(["claude", "codex"], 2)).toEqual(["claude", "codex"]);
+  });
+});
