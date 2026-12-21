@@ -395,3 +395,43 @@ it.each(["legacy", "current", "unkeyed"])("merges old names and wrapped stock so
   ]);
   expect(done().sort()).toEqual(["old-Dojo", "old-Graft", "old-Maker"]);
 });
+
+it("keeps a donor habit with the same name and time but a different job", async () => {
+  const id = ensureStarterMono(AUDITOR_MONO)!;
+  const from = ensureStarterMono(GRAFT_MONO)!;
+  const mine = habit("Worktree check");
+  const theirs = { ...habit("Worktree check"), instructions: "Also list stale branches" };
+  put(id, "habits.json", serializeHabits([mine]));
+  put(from, "habits.json", serializeHabits([theirs]));
+  await mergeStarterMonos(prepare);
+  expect(findMono(from)).toBeUndefined();
+  expect((await loadHabits(id)).map((entry) => entry.instructions))
+    .toEqual(["Report only", "Also list stale branches"]);
+});
+
+it("waits for the next launch when a donor habit is paused during the copy", async () => {
+  const id = ensureStarterMono(AUDITOR_MONO)!;
+  const from = ensureStarterMono(GRAFT_MONO)!;
+  const check = { ...habit("Worktree check"), enabled: true };
+  put(from, "habits.json", serializeHabits([check]));
+  put(from, "MEMORY.md", "- Fixed a merge in March");
+  const base = invoke.getMockImplementation()!;
+  let paused = false;
+  invoke.mockImplementation(async (command, args) => {
+    const result = await base(command, args);
+    // The user pauses the habit while its memory is being copied over.
+    if (!paused && command === "mono_save" && args.mono === id && args.path === "MEMORY.md") {
+      paused = true;
+      put(from, "habits.json", serializeHabits([{ ...check, enabled: false }]));
+    }
+    return result;
+  });
+  await mergeStarterMonos(prepare);
+  expect(paused).toBe(true);
+  expect(findMono(from)).toBeDefined();
+  expect(done()).toEqual([]);
+  expect(await loadHabits(id)).toEqual([]);
+  await mergeStarterMonos(prepare);
+  expect(findMono(from)).toBeUndefined();
+  expect((await loadHabits(id)).map((entry) => entry.enabled)).toEqual([false]);
+});

@@ -122,8 +122,12 @@ async function copyHabits(id: string, incoming: Habit[]): Promise<Habit[]> {
   return updateHabits(id, (habits) => {
     const additions: Habit[] = [];
     for (const next of incoming) {
+      // Same job only: a habit with other instructions or limits is kept.
       const duplicate = habits.some((current) =>
         current.name === next.name &&
+        current.instructions === next.instructions &&
+        current.runtimeMode === next.runtimeMode &&
+        current.clientOnly === next.clientOnly &&
         JSON.stringify(current.schedule) === JSON.stringify(next.schedule),
       );
       if (duplicate) continue;
@@ -166,6 +170,10 @@ async function absorb(
   if (old === GRAFT_MONO) moveWorktreeMarker(source.id, id);
 
   // Publish schedules last. A failed memory copy must never leave two live checks.
+  // A habit paused or edited during the copy waits for the next launch.
+  const again = await loadHabits(source.id, { strict: true });
+  if (JSON.stringify(again) !== JSON.stringify(incoming))
+    throw new Error("Habits changed during merge");
   const added = await copyHabits(id, incoming);
   let marked = false;
   try {

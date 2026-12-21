@@ -70,10 +70,23 @@ const PATH_ARRAY_MERGE_KEYS = new Set([
   "monocode.archivedProjects",
 ]);
 
-const OBJECT_MERGE_CURRENT_WINS = new Set([
+/** Per-Mono lists: local and imported entries are joined, local first. */
+const MONO_LIST_MERGE_KEYS = new Set([
   "monocode:mono-past-chats",
   "monocode.fork.monoPastConversations",
   "monocode:mono-worker-ids",
+]);
+
+function mergeMonoList(old: unknown, current: unknown): unknown {
+  if (!Array.isArray(old)) return current ?? old;
+  if (!Array.isArray(current)) return old;
+  const keyOf = (item: unknown) =>
+    isRecord(item) && typeof item.id === "string" ? item.id : JSON.stringify(item);
+  const seen = new Set(current.map(keyOf));
+  return [...current, ...old.filter((item) => !seen.has(keyOf(item)))];
+}
+
+const OBJECT_MERGE_CURRENT_WINS = new Set([
   "monocode.projectLocations",
   "monocode.projectSidebarTabs.v1",
   "monocode.projectGroupAssignments",
@@ -484,6 +497,9 @@ function mergeKeyValue(key: string, oldRaw: string, curRaw?: string): string {
   }
   if (key === "monocode.sessionFolders") {
     return mergeObjectCurrentWins(oldRaw, curRaw, mergeFolders);
+  }
+  if (MONO_LIST_MERGE_KEYS.has(key)) {
+    return mergeObjectCurrentWins(oldRaw, curRaw, mergeMonoList);
   }
   if (OBJECT_MERGE_CURRENT_WINS.has(key)) {
     return mergeObjectCurrentWins(oldRaw, curRaw);
