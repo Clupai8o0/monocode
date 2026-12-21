@@ -89,30 +89,46 @@ function writeSettings(next: HealthSettings): boolean {
 /** How long an issue must stay away before its mute, snooze and "seen" mark are forgotten. */
 const FORGET_MS = 15 * 60_000;
 
+/** The one lock for every write of the shared settings that another window could be making too. */
+export const HEALTH_LOCK = "account-health";
+
+/**
+ * One check without an issue proves little: a network error, a cold window or a failed native read hides it
+ * for a while. Forgetting its mute then would un-mute it and send a new banner when it returns. So the time
+ * it went away is kept (for every window), and the rest is forgotten a quarter of an hour on.
+ */
+function forget(active: ReadonlySet<string>) {
+  const now = Date.now();
+  const prefs = loadHealthSettings();
+  const goneAt: Record<string, number> = {};
+  const gone = (id: string) => {
+    if (active.has(id)) return false;
+    // A clock set back starts the wait again.
+    const since = Math.min(prefs.goneAt[id] ?? now, now);
+    if (now - since >= FORGET_MS) return true;
+    goneAt[id] = since;
+    return false;
+  };
+  const muted = prefs.muted.filter((id) => !gone(id));
+  const seen = prefs.seen.filter((id) => !gone(id));
+  const snoozedUntil = Object.fromEntries(
+    Object.entries(prefs.snoozedUntil).filter(([id, until]) => until > now && !gone(id)),
+  );
+  writeSettings({ ...prefs, muted, seen, snoozedUntil, goneAt });
+}
+
 function publish(now: number, clean = false) {
   if (!inputs) return;
   const prefs = loadHealthSettings();
   const rows = evaluateHealth({ ...inputs, warnHours: prefs.warnHours }, now);
   const active = new Set(rows.map(({ id }) => id));
   // A snooze ends by the clock.
-  let snoozedUntil = Object.fromEntries(Object.entries(prefs.snoozedUntil).filter(([, until]) => until > now));
+  const snoozedUntil = Object.fromEntries(Object.entries(prefs.snoozedUntil).filter(([, until]) => until > now));
   if (clean) {
-    // One check without an issue proves little: a network error, a cold window or a failed native read hides
-    // it for a while. Forgetting its mute then would un-mute it and send a new banner when it returns. So
-    // the time it went away is kept (for every window), and the rest is forgotten a quarter of an hour on.
-    const goneAt: Record<string, number> = {};
-    const gone = (id: string) => {
-      if (active.has(id)) return false;
-      // A clock set back starts the wait again.
-      const since = Math.min(prefs.goneAt[id] ?? now, now);
-      if (now - since >= FORGET_MS) return true;
-      goneAt[id] = since;
-      return false;
-    };
-    const muted = prefs.muted.filter((id) => !gone(id));
-    const seen = prefs.seen.filter((id) => !gone(id));
-    snoozedUntil = Object.fromEntries(Object.entries(snoozedUntil).filter(([id]) => !gone(id)));
-    writeSettings({ ...prefs, muted, seen, snoozedUntil, goneAt });
+    // Under the reminder's lock, so this never overwrites a claim another window is making just now.
+    const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+    if (locks) void locks.request(HEALTH_LOCK, () => forget(active)).catch(() => {});
+    else forget(active);
   }
   clearTimeout(wake);
   const earliest = Math.min(...Object.values(snoozedUntil));
@@ -251,6 +267,35 @@ export function refreshedByTimer({ harness, accountId }: { harness: HarnessId; a
 }
 
 /**
+ * Nothing reads the usage of a meter seat, or of a harness without accounts, until its meter is opened, and
+ * most of them keep no sign-in file this check can look at. So each is read the ordinary way once an hour,
+ * or a sign-out would go unseen. Not awaited: a slow command must not hold up what is already known.
+ */
+const ROUTINE_READ_MS = 60 * 60_000;
+const routineReadAt = new Map<string, number>();
+
+function routineReads(logins: HealthInputs["logins"], now: number) {
+  if (smokeAccounts()) return;
+  const reads: Promise<unknown>[] = [];
+  for (const { harness, accountId } of logins) {
+    const key = `${harness}:${accountId}`;
+    if (refreshedByTimer({ harness, accountId })) continue;
+    const last = routineReadAt.get(key);
+    // A clock set back must not stop the reads.
+    if (last != null && now >= last && now - last < ROUTINE_READ_MS) continue;
+    routineReadAt.set(key, now);
+    // Already being read by this check.
+    if (refreshes.has(key)) continue;
+    reads.push(refreshLogin({ harness, accountId }).catch(() => undefined));
+  }
+  if (!reads.length) return;
+  void Promise.all(reads)
+    .then(() => pending)
+    .then(() => recheckHealth())
+    .catch(() => undefined);
+}
+
+/**
  * Nothing else re-reads a meter seat or a harness without accounts once it says "signed out", so a sign-in
  * done outside the app would never clear it.
  */
@@ -273,6 +318,7 @@ async function check() {
   for (;;) {
     // A sign-in can finish while the periodic check is waiting on the native reads.
     const requested = [...refreshes.values()];
+    for (const { harness, accountId } of requested) routineReadAt.set(`${harness}:${accountId ?? "default"}`, Date.now());
     await Promise.all(requested.map((login) => refreshLogin(login).catch(() => undefined)));
     next = await gatherHealthInputs(loadHealthSettings().warnHours);
     for (const login of requested) {
@@ -302,6 +348,7 @@ async function check() {
       else contradictionRead.delete(key);
       if (firstOut || reread) refreshes.set(key, { harness, accountId });
     }
+    routineReads(next.logins, now);
     if (!refreshes.size) break;
   }
   inputs = next;

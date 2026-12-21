@@ -8,7 +8,7 @@ import { powerTimer } from "../../power/model/powerTimers";
 import type { HealthIssue } from "./accountHealth";
 import { smokeHealth } from "./healthInputs";
 import {
-  currentHealth, lastHealthCheck, loadHealthSettings, recheckHealth, saveHealthSettings, stopHealthTimers,
+  currentHealth, HEALTH_LOCK, lastHealthCheck, loadHealthSettings, recheckHealth, saveHealthSettings, stopHealthTimers,
   subscribeHealth,
   type HealthSettings,
 } from "./healthStore";
@@ -77,7 +77,7 @@ async function anyWindowFocused(): Promise<boolean> {
 export async function runHealthReminder(now = Date.now()): Promise<void> {
   // Hold the cross-window lock only for the synchronous read and write, never for OS delivery.
   const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-  const result = locks ? await locks.request(ID, () => claimReminder(now)) : claimReminder(now);
+  const result = locks ? await locks.request(HEALTH_LOCK, () => claimReminder(now)) : claimReminder(now);
   if (!result?.send) return;
   noteBannerForSmoke("health", result.send === "again");
   if (await anyWindowFocused()) return;

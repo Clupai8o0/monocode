@@ -250,6 +250,37 @@ describe("health store", () => {
     }
   });
 
+  it("reads a login nothing else reads once an hour, without holding up the check", async () => {
+    localStorage.removeItem("monocode.smoke.accounts");
+    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
+    try {
+      setCachedRateLimits("codex", "meter-cold", idleRateLimits("codex"));
+      // Past any read an earlier test left behind.
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000);
+      vi.mocked(loadRateLimits).mockClear();
+      let release = () => {};
+      vi.mocked(loadRateLimits).mockImplementation(() => new Promise((resolve) => {
+        release = () => {
+          setCachedRateLimits("codex", "meter-cold", { ...idleRateLimits("codex"), status: "error", error: "not signed in" });
+          resolve(getCachedRateLimits("codex", "meter-cold"));
+        };
+      }));
+      // The check answers before the slow read does.
+      expect((await recheckHealth()).map((row) => row.id)).not.toContain("signedOut:codex:meter-cold");
+      expect(loadRateLimits).toHaveBeenCalledExactlyOnceWith("codex", "meter-cold", true);
+      await recheckHealth();
+      expect(loadRateLimits).toHaveBeenCalledTimes(1);
+      // When the read lands, a new check picks its answer up.
+      vi.mocked(loadRateLimits).mockReset();
+      release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(currentHealth().map((row) => row.id)).toContain("signedOut:codex:meter-cold");
+    } finally {
+      vi.mocked(loadRateLimits).mockReset();
+      clearCachedRateLimits();
+    }
+  });
+
   it("counts only Claude and Codex accounts as covered by the five-minute usage refresh", () => {
     expect(refreshedByTimer({ harness: "claude", accountId: "default" })).toBe(true);
     expect(refreshedByTimer({ harness: "codex", accountId: "work" })).toBe(true);

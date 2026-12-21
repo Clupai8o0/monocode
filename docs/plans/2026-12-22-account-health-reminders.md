@@ -75,7 +75,10 @@ One state per login: `in`, `out` or `unknown`, plus an optional `endsAt`.
   pattern plus `not logged in|log in again|login required|unauthenticated`. `needsProviderLogin` and
   `isHarnessAuthError` are left alone.
 - Usage reads come from the caches the app already has: `getCachedRateLimits` (Claude, Codex), `lastCursorUsage`,
-  `lastHarnessUsage` (Antigravity, Grok, OpenCode), Devin's rate limits. A routine health check starts no harness CLI and makes no network call; a forced re-read (after a sign-in, a first `out`, or a stale signed-out login) is an ordinary usage read.
+  `lastHarnessUsage` (Antigravity, Grok, OpenCode), Devin's rate limits. The check itself starts no harness CLI and makes no network call and never waits on one; a forced re-read (after a sign-in, a first `out`, or a stale signed-out login) is an ordinary usage read.
+- A meter seat, Cursor, Grok, Antigravity, Devin or OpenCode has its usage read the ordinary way once an hour
+  (at launch first), in the background, because nothing else reads it until its meter is opened and most keep no
+  sign-in file to look at. When the read lands, a new check uses it.
 
 ### Credential check (new native command, section 5)
 
@@ -108,6 +111,7 @@ Settings, in `localStorage` key `monocode.accountHealth.v1`:
   - its own switch (`remind`), separate from the session notification switch; it still needs the OS permission. Sound
     follows the sounds setting, as session banners do;
   - `remindedAt` and `seen` are shared by all windows, read and written in one step, so two windows never both send.
+    The clean-up of fixed ids takes the same cross-window lock.
 - A click on the banner brings the window forward and opens Settings, Providers.
 - A snooze ends by the clock. A fixed issue's id leaves `seen`, `muted` and `snoozedUntil` only after it has stayed
   away for 15 minutes (`goneAt` holds when it went, for every window), so an issue that drops out for one check (a
