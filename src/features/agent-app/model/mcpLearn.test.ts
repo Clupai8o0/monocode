@@ -193,6 +193,89 @@ describe("runMcpLearnCall", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a save refused before it ran try again once access is fixed", async () => {
+    const { all, receipts, run } = deps();
+    const request = { action: "learn.roadmap.save", input: save, requestId: "save-1" };
+    await expect(runMcpLearnCall(caller({ learn: "read" }), request, all)).rejects.toThrow("not allowed");
+    expect(receipts.get("mcp-c1:save-1")?.failed).toBe(true);
+    const retry = { ...request, receiptOnly: true };
+    // Still refused while the setting is Read: the marker never skips the check.
+    await expect(runMcpLearnCall(caller({ learn: "read" }), retry, all)).rejects.toThrow("not allowed");
+    expect(run).not.toHaveBeenCalled();
+    await expect(runMcpLearnCall(caller(), { ...retry, input: { pack: { slug: "other", units: [] } } }, all))
+      .rejects.toThrow("different input");
+    await expect(runMcpLearnCall(caller(), retry, all)).resolves.toMatchObject({ action: "learn.roadmap.save" });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks a save the client-project wall or a failed policy read stopped", async () => {
+    const policy = vi.fn<McpLearnDeps["policy"]>()
+      .mockRejectedValueOnce(new Error("policy unreadable"))
+      .mockResolvedValue({ ...EMPTY_OPERATOR_POLICY });
+    const { all, receipts, run } = deps({ policy });
+    const request = { action: "learn.roadmap.save", input: save, requestId: "save-2" };
+    await expect(runMcpLearnCall(caller(), request, all)).rejects.toThrow("policy unreadable");
+    expect(receipts.get("mcp-c1:save-2")?.failed).toBe(true);
+    await expect(runMcpLearnCall(caller(), { ...request, receiptOnly: true }, all)).resolves.toBeTruthy();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a finished save's receipt when a later retry is refused", async () => {
+    const { all, receipts, run } = deps();
+    const request = { action: "learn.roadmap.save", input: save, requestId: "save-3" };
+    await runMcpLearnCall(caller(), request, all);
+    await expect(runMcpLearnCall(caller({ learn: "off" }), { ...request, receiptOnly: true }, all)).rejects.toThrow();
+    expect(receipts.get("mcp-c1:save-3")?.failed).toBeUndefined();
+    await runMcpLearnCall(caller(), { ...request, receiptOnly: true }, all);
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps no marker for a refused read", async () => {
+    const { all, receipts } = deps();
+    const read = { action: "learn.status", input: {}, requestId: "r1" };
+    await expect(runMcpLearnCall(caller({ learn: "off" }), read, all)).rejects.toThrow();
+    expect(receipts.size).toBe(0);
+  });
+
+  it("never passes a local path in an error to the agent", async () => {
+    const home = "/Users/sam/Vault/sources/courses/demo/pack.json";
+    const errors = [
+      new Error(`failed to open file at path: ${home} with error: Permission denied (os error 13)`),
+      `EACCES: permission denied, open '${home}'`,
+      new Error("C:\\Users\\sam\\courses\\demo\\pack.json is locked"),
+      new Error("~/Vault/courses is not a folder"),
+      new Error("\\\\nas\\vault\\courses is offline"),
+    ];
+    for (const error of errors) {
+      const { all } = deps({ run: vi.fn<McpLearnDeps["run"]>().mockRejectedValue(error) });
+      for (const action of ["learn.pack.read", "learn.roadmap.save"]) {
+        const input = action === "learn.pack.read" ? { pack: "demo" } : save;
+        const failure = await runMcpLearnCall(caller(), { action, input, requestId: "e1" }, all).catch(e => e);
+        expect(failure.message).toBe("MonoCode could not finish this Learn call. Open Learn in MonoCode to see why.");
+      }
+    }
+    const policy = vi.fn<McpLearnDeps["policy"]>().mockRejectedValue(new Error(`cannot read ${home}`));
+    const failure = await runMcpLearnCall(caller(), { action: "learn.status", input: {}, requestId: "e2" }, deps({ policy }).all)
+      .catch(e => e);
+    expect(failure.message).not.toMatch(/Users|Vault/);
+  });
+
+  it("keeps an error the agent can act on, with its links and ids", async () => {
+    const messages = [
+      "Use an http or https link for \"ftp://files.example/a/b\".",
+      "Duplicate id \"unit-1/step-2\" in steps. Send each id once.",
+      "Pick a Courses folder in Settings > Learn first.",
+      "Send at most 256 KB of roadmap changes at a time.",
+      "Pack changed on disk. Try again.",
+      "No such file or directory (os error 2)",
+    ];
+    for (const message of messages) {
+      const { all } = deps({ run: vi.fn<McpLearnDeps["run"]>().mockRejectedValue(new Error(message)) });
+      await expect(runMcpLearnCall(caller(), { action: "learn.roadmap.save", input: save, requestId: "k1" }, all))
+        .rejects.toThrow(message);
+    }
+  });
+
   it("refuses a save with a malformed request ID", async () => {
     const { all, run } = deps();
     await expect(

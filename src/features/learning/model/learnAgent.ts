@@ -182,6 +182,7 @@ export function mergeRoadmap(raw: unknown, input: unknown, stepsDone?: ReadonlyS
     if (patch.video !== undefined) {
       const video = fields(patch.video, "video", ["url", "label"]);
       const old = isRecord(row.video) ? row.video : {};
+      // Like a link: the label sent is the label, so an old one never sits on a new video.
       row.video = { ...old, url: video.url, label: video.label };
     }
     if (patch.exercise !== undefined) {

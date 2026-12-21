@@ -65,6 +65,15 @@ it("keeps separate hand-written metadata when two references share a URL", () =>
     .toMatchObject({ changed: false, pack: raw });
 });
 
+it("takes the video's label as sent, keeping only its hand-written extras", () => {
+  const video = { url: "https://example.org/old", label: "Lecture", start: 90 };
+  const raw = { ...original, units: [{ ...unit, steps: [{ ...original.units[0].steps[0], video }] }] };
+  const next = mergeRoadmap(raw, patch({ video: { url: "https://example.org/new" } })).pack.units[0].steps[0].video;
+  // An old label would describe the wrong video, so it goes, as it does for a link.
+  expect(JSON.parse(JSON.stringify(next))).toEqual({ url: "https://example.org/new", start: 90 });
+  expect(mergeRoadmap(raw, patch({ video: { url: video.url, label: "Lecture" } }))).toMatchObject({ changed: false });
+});
+
 it("parses both levels of links, dropping extra metadata on read", () => {
   const link = { url: "https://example.org/".padEnd(2000, "x"), label: "x".repeat(80) };
   const pack = checkedPack({ ...original, links: Array(12).fill({ ...link, hidden: "private" }) });

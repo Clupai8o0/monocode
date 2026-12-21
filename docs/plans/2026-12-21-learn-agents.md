@@ -149,6 +149,13 @@ small change, leave it and say so in the handback.
 - A learning-only client (no projects) is shown the three learn tools only.
 - A save that failed may be retried with the same request ID and the same input.
 - A replaced `pack.json` keeps its file mode; a new one is 0644.
+- An error that names a place on this Mac reaches an outside agent as one fixed message. Errors about its own
+  input pass through.
+- A save refused before it ran (Learning setting, client project) may be retried with the same request ID once
+  access is fixed. Every retry is checked again.
+- The pack folder's name must equal the slug exactly, so a link or a folder named `Demo` for slug `demo` is refused.
+- A `video` sent without a label drops the old label, as a link does.
+- Old backups are deleted only after the new pack is in place.
 - Known limit: Learning limits the three tools, not what a session started by a Supervised or Full client can do.
 - Known limit: two laptops syncing to Notion at the same moment can each create a row for a new step. Nothing is
   deleted and the oldest row wins.

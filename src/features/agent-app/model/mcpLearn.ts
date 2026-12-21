@@ -16,12 +16,14 @@ import type { OperatorPolicy } from "./operatorPolicy";
 
 type Fields = Record<string, unknown>;
 
-export type McpReceipts = Map<string, {
+type McpReceipt = {
   signature: string;
   promise: Promise<unknown>;
-  /** The save failed. The same request may run again: a merge is safe to repeat. */
+  /** The save failed or was refused. The same request may run again: a merge is safe to repeat. */
   failed?: true;
-}>;
+};
+
+export type McpReceipts = Map<string, McpReceipt>;
 
 export type McpLearnRequest = {
   action: string;
@@ -90,26 +92,61 @@ export function outsideLearnResult(action: string, result: unknown): unknown
   return result;
 }
 
-export async function runMcpLearnCall(
-  caller: McpCaller,
-  request: McpLearnRequest,
-  deps: McpLearnDeps,
-): Promise<unknown>
+const HIDDEN_ERROR = "MonoCode could not finish this Learn call. Open Learn in MonoCode to see why.";
+
+/**
+ * An error as an outside agent may see it. A message that names a place on
+ * this Mac (a file error usually does) is swapped for a plain one. Web
+ * links, and ids such as `unit-1/step-2`, are not local paths.
+ */
+function outsideError(error: unknown): Error
 {
-  const input = resolveMcpLearnCall(caller, request.action, request.input);
-  const denial = await mcpLearnWallDenial(await deps.policy(), caller, deps.canonical);
-  if (denial) {
-    throw new Error(denial);
+  const message = error instanceof Error ? error.message : String(error);
+  const local = /(^|[^\w.\\/])[\\/]{1,2}[^\s\\/]/.test(message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, ""));
+  return new Error(local ? HIDDEN_ERROR : message);
+}
+
+/** Put a receipt at the newest end of the bounded history. */
+function remember(deps: McpLearnDeps, key: string, receipt: McpReceipt)
+{
+  deps.receipts.delete(key);
+  deps.receipts.set(key, receipt);
+  if (deps.receipts.size > deps.receiptLimit) {
+    const first = deps.receipts.keys().next().value;
+    if (first) {
+      deps.receipts.delete(first);
+    }
   }
-  // Reads are cheap and must show what is true now, so they keep no receipt.
-  if (request.action !== "learn.roadmap.save") {
-    return outsideLearnResult(request.action, await deps.run(request.action, input));
-  }
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(request.requestId)) {
+}
+
+async function learnCall(caller: McpCaller, request: McpLearnRequest, deps: McpLearnDeps): Promise<unknown>
+{
+  const save = request.action === "learn.roadmap.save";
+  if (save && !/^[A-Za-z0-9_-]{1,128}$/.test(request.requestId)) {
     throw new Error("Invalid request ID");
   }
   const key = `${MCP_SOURCE_PREFIX}${caller.id}:${request.requestId}`;
-  const signature = JSON.stringify([request.action, input]);
+  // Made from the input as sent, so a call refused before it ran matches its retry.
+  const signature = JSON.stringify([request.action, request.input]);
+  let input: Fields;
+  try {
+    input = resolveMcpLearnCall(caller, request.action, request.input);
+    const denial = await mcpLearnWallDenial(await deps.policy(), caller, deps.canonical);
+    if (denial) {
+      throw new Error(denial);
+    }
+  } catch (error) {
+    // The host has pinned this request ID already. The marker lets the same
+    // save run once access is fixed; every retry is still checked again here.
+    if (save && !deps.receipts.has(key)) {
+      remember(deps, key, { signature, promise: Promise.resolve(), failed: true });
+    }
+    throw error;
+  }
+  // Reads are cheap and must show what is true now, so they keep no receipt.
+  if (!save) {
+    return outsideLearnResult(request.action, await deps.run(request.action, input));
+  }
   const previous = deps.receipts.get(key);
   if (previous) {
     if (previous.signature !== signature) {
@@ -121,22 +158,32 @@ export async function runMcpLearnCall(
   } else if (request.receiptOnly) {
     throw new Error("The request receipt is unavailable. Read the pack before retrying.");
   }
-  const promise = deps.run(request.action, input).then(result => outsideLearnResult(request.action, result));
-  // Set again so a retried save moves to the newest end of the bounded history.
-  deps.receipts.delete(key);
-  deps.receipts.set(key, { signature, promise });
-  // The host pins this request ID to a receipt, so a failed save keeps a
-  // marker that lets the same input try again instead of forgetting it.
+  const promise = deps.run(request.action, input).then(
+    result => outsideLearnResult(request.action, result),
+    error => {
+      throw outsideError(error);
+    },
+  );
+  remember(deps, key, { signature, promise });
+  // A failed save keeps a marker too, so the same input can try again
+  // instead of being told its receipt is gone.
   void promise.catch(() => {
     if (deps.receipts.get(key)?.promise === promise) {
       deps.receipts.set(key, { signature, promise: Promise.resolve(), failed: true });
     }
   });
-  if (deps.receipts.size > deps.receiptLimit) {
-    const first = deps.receipts.keys().next().value;
-    if (first) {
-      deps.receipts.delete(first);
-    }
-  }
   return promise;
+}
+
+export async function runMcpLearnCall(
+  caller: McpCaller,
+  request: McpLearnRequest,
+  deps: McpLearnDeps,
+): Promise<unknown>
+{
+  try {
+    return await learnCall(caller, request, deps);
+  } catch (error) {
+    throw outsideError(error);
+  }
 }

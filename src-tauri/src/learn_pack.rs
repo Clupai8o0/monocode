@@ -42,6 +42,12 @@ fn pack_dir(folder: &Path, slug: &str, create: bool) -> io::Result<PathBuf> {
             "The pack folder must be directly inside the Courses folder.",
         ));
     }
+    // A link named like the slug can point at another pack's folder.
+    if real.file_name() != Some(std::ffi::OsStr::new(slug)) {
+        return Err(io::Error::other(
+            "Name the pack folder exactly like its slug.",
+        ));
+    }
     Ok(real)
 }
 
@@ -72,7 +78,9 @@ fn write_new(path: &Path, text: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn backup(dir: &Path, old: &str) -> io::Result<String> {
+/// Writes the backup and returns it with the older copies past the last twenty.
+/// The caller deletes those once the new pack is in place.
+fn backup(dir: &Path, old: &str) -> io::Result<(String, Vec<PathBuf>)> {
     let history = dir.join(".history");
     fs::create_dir_all(&history)?;
     if history.canonicalize()? != history || !fs::symlink_metadata(&history)?.is_dir() {
@@ -105,10 +113,8 @@ fn backup(dir: &Path, old: &str) -> io::Result<String> {
     }
     let path = history.join(now.format(&format).map_err(io::Error::other)?);
     write_new(&path, old)?;
-    for (_, stale) in copies.iter().rev().skip(19) {
-        fs::remove_file(stale)?;
-    }
-    Ok(path.to_string_lossy().into_owned())
+    let stale = copies.into_iter().rev().skip(19).map(|(_, path)| path);
+    Ok((path.to_string_lossy().into_owned(), stale.collect()))
 }
 
 fn replace(dir: &Path, expected: Option<&str>, text: &str) -> io::Result<PackWrite> {
@@ -132,7 +138,7 @@ fn replace(dir: &Path, expected: Option<&str>, text: &str) -> io::Result<PackWri
     let temp = dir.join(format!(".pack-{}.tmp", uuid::Uuid::new_v4()));
     write_new(&temp, text)?;
     let result = (|| {
-        let backup = expected.map(|old| backup(dir, old)).transpose()?;
+        let (backup, stale) = expected.map(|old| backup(dir, old)).transpose()?.unzip();
         if current(&file)?.as_deref() != expected {
             return Err(io::Error::other(CONFLICT));
         }
@@ -146,6 +152,10 @@ fn replace(dir: &Path, expected: Option<&str>, text: &str) -> io::Result<PackWri
             fs::set_permissions(&temp, mode)?;
         }
         fs::rename(&temp, file)?;
+        // The save is done. A copy that will not delete is tried again next time.
+        for path in stale.unwrap_or_default() {
+            let _ = fs::remove_file(path);
+        }
         Ok(PackWrite { backup })
     })();
     if result.is_err() {
@@ -331,5 +341,39 @@ mod tests {
         assert!(write_pack(root.path(), "demo", Some("old"), "{}").is_err());
         assert_eq!(fs::read_to_string(dir.join("pack.json")).unwrap(), "old");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_link_named_like_the_slug_to_another_pack_folder() {
+        use std::os::unix::fs::symlink;
+        let root = tempdir().unwrap();
+        let notes = root.path().join("notes");
+        fs::create_dir(&notes).unwrap();
+        symlink(&notes, root.path().join("demo")).unwrap();
+        assert!(write_pack(root.path(), "demo", None, "{}").is_err());
+        assert_eq!(fs::read_dir(&notes).unwrap().count(), 0);
+        fs::write(notes.join("pack.json"), "old").unwrap();
+        assert!(write_pack(root.path(), "demo", Some("old"), "{}").is_err());
+        assert_eq!(fs::read_to_string(notes.join("pack.json")).unwrap(), "old");
+        write_pack(root.path(), "notes", Some("old"), "{}").unwrap();
+    }
+
+    #[test]
+    fn a_backup_deletes_nothing_itself() {
+        let root = tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        let mut stale = Vec::new();
+        for n in 0..22 {
+            stale = backup(&dir, &n.to_string()).unwrap().1;
+        }
+        // Nothing is gone until the caller has the new pack in place.
+        assert_eq!(fs::read_dir(dir.join(".history")).unwrap().count(), 22);
+        assert_eq!(stale.len(), 2);
+        let oldest: Vec<_> = stale
+            .iter()
+            .map(|path| fs::read_to_string(path).unwrap())
+            .collect();
+        assert_eq!(oldest, ["1", "0"]);
     }
 }
