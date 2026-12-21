@@ -15692,7 +15692,7 @@ function Workspace({
     setNotesViewOpen(returnView.notes && loadNotesEnabled());
     setAutomationsViewOpen(returnView.automations);
     setLearnViewOpen(returnView.learn && isFeatureOn("learn"));
-    setPlayViewOpen(returnView.play && isFeatureOn("learn"));
+    setPlayViewOpen(returnView.play && isFeatureOn("games"));
     setSettingsOpen(false);
   }, []);
 
