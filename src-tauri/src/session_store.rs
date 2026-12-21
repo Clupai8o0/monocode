@@ -1174,7 +1174,7 @@ fn orchestration_summary(conn: &Connection, id: &str) -> rusqlite::Result<Option
 
 // Git can already have unlinked the last components of either path.
 // Resolve the remaining prefix so aliases such as /var still match.
-fn resolve_prefix(path: &Path) -> PathBuf {
+pub(crate) fn resolve_prefix(path: &Path) -> PathBuf {
     for dir in path.ancestors() {
         if let Ok(mut resolved) = dir.canonicalize() {
             if let Ok(tail) = path.strip_prefix(dir) {
@@ -1300,9 +1300,20 @@ pub(crate) fn upsert_session(
             .filter(|s| !s.is_empty())
             .unwrap_or(project);
         let saved = crate::fs::expand_home(saved);
+        if saved != cwd
+            && !crate::worktrees::same_path(&resolve_prefix(&saved), &resolve_prefix(&cwd))
+        {
+            return false;
+        }
+        // Git may have unregistered the checkout but left some files behind.
         !cwd.is_dir()
-            && (saved == cwd
-                || crate::worktrees::same_path(&resolve_prefix(&saved), &resolve_prefix(&cwd)))
+            || !crate::worktrees::list(&crate::fs::expand_home(project)).is_ok_and(|trees| {
+                trees.iter().any(|tree| {
+                    !tree.is_main
+                        && !tree.prunable
+                        && crate::worktrees::contains_working_dir(Path::new(&tree.path), &cwd)
+                })
+            })
     });
     let worktree_removed = session.worktree_removed || detached.is_some();
     let git = crate::fs::git_info_for(&cwd);
@@ -3390,13 +3401,19 @@ mod tests {
     }
 
     #[test]
-    fn stale_save_preserves_removed_worktree_until_it_exists_or_moves() {
+    fn stale_save_preserves_removed_worktree_until_registered_or_moved() {
+        use crate::fs::{git_checked, path_to_js};
+
         let store = SessionStore::open_in_memory().unwrap();
         let conn = store.lock_conn().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("missing");
-        let mut session = sample("s1", "/tmp/project", "First");
-        session.worktree_cwd = Some(crate::fs::path_to_js(&path));
+        let project = dir.path().join("project");
+        let tree = dir.path().join("checkout");
+        let path = tree.join("src");
+        std::fs::create_dir(&project).unwrap();
+        git_checked(&project, &["init", "-b", "main"]).unwrap();
+        let mut session = sample("s1", &path_to_js(&project), "First");
+        session.worktree_cwd = Some(path_to_js(&path));
         session.worktree_removed = true;
         session.provider_session_id = None;
         upsert_session(&conn, &session).unwrap();
@@ -3413,6 +3430,34 @@ mod tests {
         assert!(saved.provider_session_id.is_none());
         assert_eq!(saved.title, "Renamed");
 
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(upsert_session(&conn, &session).unwrap().worktree_removed);
+        let saved = get_session(&conn, "s1").unwrap().unwrap();
+        assert!(saved.provider_session_id.is_none());
+        assert!(saved.branch.is_none());
+
+        std::fs::remove_dir(&path).unwrap();
+        git_checked(
+            &project,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "initial",
+            ],
+        )
+        .unwrap();
+        git_checked(
+            &project,
+            &["worktree", "add", "-b", "topic", "--", &path_to_js(&tree)],
+        )
+        .unwrap();
         std::fs::create_dir(&path).unwrap();
         assert!(!upsert_session(&conn, &session).unwrap().worktree_removed);
         session.worktree_removed = true;

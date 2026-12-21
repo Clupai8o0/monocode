@@ -6,7 +6,7 @@ use serde::Serialize;
 use tauri::{Manager, State};
 
 use crate::fs::{expand_home, git_checked, path_to_js};
-use crate::session_store::SessionStore;
+use crate::session_store::{resolve_prefix, SessionStore};
 use crate::worktree_lifecycle::reserve_removal;
 use crate::worktrees::{
     contains_working_dir, git, git_output, list, matching_session_ids, removal_target,
@@ -171,7 +171,11 @@ fn check_files(path: &Path) -> Result<(), String> {
 fn linked_git_dir(root: &Path, path: &Path) -> Result<PathBuf, String> {
     // A stale registration alone doesn't prove that status will inspect this
     // project's checkout. Check the on-disk Git link in both directions.
-    let main = git(root, &["rev-parse", "--absolute-git-dir"]).map_err(could_not_check)?;
+    let main = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .map_err(could_not_check)?;
     let linked = git(path, &["rev-parse", "--absolute-git-dir"]).map_err(could_not_check)?;
     let dir = Path::new(linked.trim_end_matches(['\r', '\n']));
     let expected = Path::new(main.trim_end_matches(['\r', '\n'])).join("worktrees");
@@ -541,13 +545,20 @@ fn restore(
         return Err("Enter a valid branch name".into());
     }
     git(root, &["check-ref-format", "--branch", branch])?;
-    git_checked(root, &["worktree", "prune"])?;
     git(
         root,
         &["show-ref", "--verify", &format!("refs/heads/{branch}")],
     )?;
-    let trees = list(root)?;
-    let at_path = |tree: &Worktree| same_path(Path::new(&tree.path), path);
+    let mut trees = list(root)?;
+    let resolved = resolve_prefix(path);
+    let at_path = |tree: &Worktree| same_path(&resolve_prefix(Path::new(&tree.path)), &resolved);
+    // Replace only this missing checkout. Other registrations may be offline.
+    let stale = trees
+        .iter()
+        .position(|tree| !tree.is_main && tree.prunable && at_path(tree));
+    if let Some(index) = stale {
+        trees.remove(index);
+    }
     let valid =
         |tree: &Worktree| !tree.is_main && !tree.prunable && tree.branch.as_deref() == Some(branch);
     // Git may have succeeded just before a crash or a failed SQLite commit.
@@ -584,7 +595,13 @@ fn restore(
         {
             return Err("This branch already has a working copy".into());
         }
-        git_checked(root, &["worktree", "add", "--", &path_to_js(path), branch])?;
+        let mut args = vec!["worktree", "add"];
+        if stale.is_some() {
+            args.push("-f");
+        }
+        let destination = path_to_js(path);
+        args.extend(["--", &destination, branch]);
+        git_checked(root, &args)?;
         list(root)?
             .into_iter()
             .find(|tree| valid(tree) && at_path(tree))

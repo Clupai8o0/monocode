@@ -69,6 +69,16 @@ impl Repo {
         restore(&self.store, &self.root, &self.path, "topic", ids)
     }
 
+    fn sibling(&self) -> PathBuf {
+        let path = self.path.with_file_name("sibling");
+        git_checked(
+            &self.root,
+            &["worktree", "add", "-b", "other", "--", &path_to_js(&path)],
+        )
+        .unwrap();
+        path
+    }
+
     fn refused(&self, reason: &str) {
         let check = self.check();
         assert!(!check.removable);
@@ -114,6 +124,16 @@ fn refuses_a_worktree_of_another_project() {
     let other = Repo::new();
     repo.path = other.path.clone();
     repo.refused("not a worktree of this project");
+}
+
+#[test]
+fn removes_a_sibling_when_the_project_is_a_linked_checkout() {
+    let mut repo = Repo::new();
+    repo.root = repo.sibling();
+    repo.remove().unwrap();
+    assert!(!repo.path.exists());
+    assert!(repo.root.join("tracked").is_file());
+    git_checked(&repo.root, &["show-ref", "--verify", "refs/heads/topic"]).unwrap();
 }
 
 #[test]
@@ -468,6 +488,19 @@ fn removal_refuses_a_branch_change_during_the_process_scan() {
 }
 
 #[test]
+fn guard_checks_the_checkout_branch_even_if_the_chat_had_none() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let result = repo.removal().remove(&repo.store, |path| {
+        git_checked(path, &["branch", "-m", "replacement"])?;
+        Ok(false)
+    });
+    assert!(repo.path.is_dir());
+    assert_eq!(repo.removed_sessions(), 1);
+    assert!(result.is_ok());
+}
+
+#[test]
 fn refuses_a_stale_restore_marker_before_detaching() {
     let repo = Repo::new();
     repo.session("chat", true);
@@ -501,6 +534,40 @@ fn git_refusal_after_preparation_restores_sessions() {
     assert!(result.is_err());
     assert_eq!(repo.removed_sessions(), 0);
     assert!(repo.path.is_dir());
+}
+
+#[test]
+fn a_prunable_record_does_not_reattach_a_chat_after_failed_removal() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let result = repo.removal().remove(&repo.store, |path| {
+        fs::remove_dir_all(path).unwrap();
+        Err("could not remove registration".into())
+    });
+    assert_eq!(repo.removed_sessions(), 1);
+    assert!(result.is_ok());
+}
+
+#[test]
+fn removal_retries_an_unchecked_journal_before_collecting_chats() {
+    let repo = Repo::new();
+    repo.session("chat", true);
+    let offline = repo.root.with_file_name("offline");
+    let result = repo.removal().remove(&repo.store, |_| {
+        fs::rename(&repo.root, &offline).unwrap();
+        Err("project offline".into())
+    });
+    fs::rename(offline, &repo.root).unwrap();
+    assert!(result.is_ok());
+    assert_eq!(repo.removed_sessions(), 1);
+
+    let removed = serde_json::to_value(repo.remove().unwrap()).unwrap();
+    assert_eq!(removed["sessionIds"], serde_json::json!(["chat"]));
+    assert_eq!(repo.removed_sessions(), 1);
+    assert_eq!(
+        repo.restore(&["chat".into()]).unwrap().session_ids,
+        ["chat"]
+    );
 }
 
 #[test]
@@ -756,8 +823,13 @@ fn restore_accepts_an_empty_folder() {
 }
 
 #[test]
-fn restore_prunes_a_stale_registration_before_adding() {
+fn restore_replaces_only_its_own_stale_registration() {
     let repo = Repo::new();
+    let sibling = repo.sibling();
+    fs::write(sibling.join("tracked"), "staged").unwrap();
+    git_checked(&sibling, &["add", "tracked"]).unwrap();
+    let offline = sibling.with_file_name("offline");
+    fs::rename(&sibling, &offline).unwrap();
     repo.session("chat", true);
     repo.remove().unwrap();
     git_checked(
@@ -770,6 +842,20 @@ fn restore_prunes_a_stale_registration_before_adding() {
         repo.restore(&["chat".into()]).unwrap().session_ids,
         ["chat"]
     );
+    fs::rename(offline, &sibling).unwrap();
+    assert_eq!(git(&sibling, &["show", ":tracked"]).unwrap(), "staged");
+}
+
+#[test]
+fn restore_respects_a_prunable_branch_registration_elsewhere() {
+    let mut repo = Repo::new();
+    fs::remove_dir_all(&repo.path).unwrap();
+    repo.path = repo.path.with_file_name("elsewhere");
+    assert_eq!(
+        repo.restore(&[]).unwrap_err(),
+        "This branch already has a working copy"
+    );
+    assert!(!repo.path.exists());
 }
 
 #[test]
@@ -794,19 +880,7 @@ fn restore_refuses_a_replacement_checkout_on_another_branch() {
 fn restore_retries_attachment_after_sql_failure_without_replacing_files() {
     let mut repo = Repo::new();
     // A second chat can use another linked checkout as its project.
-    let sibling = repo.path.with_file_name("sibling");
-    git_checked(
-        &repo.root,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            "other",
-            "--",
-            &path_to_js(&sibling),
-        ],
-    )
-    .unwrap();
+    let sibling = repo.sibling();
     repo.session("chat", true);
     repo.remove().unwrap();
     repo.root = sibling;
