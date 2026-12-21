@@ -380,6 +380,28 @@ it("preserves pins and the roster when an incoming setting cannot be saved", asy
   }
 });
 
+it("keeps last-used times when a pull that archives a project fails", async () => {
+  const used = "monocode.projectLastUsed";
+  data(ROSTER_KEY, [mono]);
+  data("monocode.archivedProjects", [{ path: repo, archivedAt: 1234 }]);
+  await syncOnce("hub");
+  localStorage.clear();
+  data("monocode.recentProjects", [{ path: other, openedAt: 1 }]);
+  data(used, { [other]: 5 });
+  const set = localStorage.setItem.bind(localStorage);
+  const write = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+    if (key === ROSTER_KEY) throw new Error("quota");
+    set(key, value);
+  });
+  try {
+    await expect(syncOnce("hub")).rejects.toThrow();
+    expect(loadRecents().map(item => item.path)).toEqual([other]);
+    expect(localStorage.getItem(used)).toBe(JSON.stringify({ [other]: 5 }));
+  } finally {
+    write.mockRestore();
+  }
+});
+
 it("frees space taken by the failed pull before restoring larger old values", async () => {
   const order = "monocode.projectRailOrder";
   const pins = "monocode.projectRailPinned";

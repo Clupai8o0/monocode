@@ -265,7 +265,10 @@ export async function applyLocal(next: Sections, local: Local, check: () => void
     check();
     // Synchronous store writes can fail partway (for example, storage quota).
     // Restore just these keys, and never roll a SOUL over a newer edit.
-    const keys = [...watchedKeys, "monocode.recentProjects", "monocode.soundsEnabledAt"];
+    const keys = [
+      ...watchedKeys, "monocode.recentProjects", "monocode.projectLastUsed",
+      "monocode.soundsEnabledAt",
+    ];
     const before = keys.map(key => [key, localStorage.getItem(key)] as const);
     const changed = changedSettings(local.sections.settings, next.settings);
     try {
