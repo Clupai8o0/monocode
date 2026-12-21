@@ -232,11 +232,17 @@ export function crayonVariables(
     variables[`--crayon-${area}`] = normalized[area];
     variables[`--crayon-${area}-ink`] = crayonInk(normalized[area]);
   }
-  // Menus sit a step off the chat colour. A mid-tone chat colour can move far
-  // enough that its ink stops reading, so the menu picks its own.
-  const menu = mix(normalized.pane, variables["--crayon-pane-ink"], 0.08);
+  // Menus sit a step off the chat colour and their content takes the chat's
+  // ink (the fill is a layer beside it). On a mid-tone chat colour a step
+  // towards the ink stops it reading, so the menu steps the other way.
+  const ink = variables["--crayon-pane-ink"];
+  let menu = mix(normalized.pane, ink, 0.08);
+  if (crayonContrast(menu, ink) < 4.5) {
+    const away = crayonIsLight(ink) ? "#000000" : "#ffffff";
+    menu = mix(normalized.pane, away, 0.08);
+  }
   variables["--crayon-menu"] = menu;
-  variables["--crayon-menu-ink"] = crayonInk(menu);
+  variables["--crayon-menu-ink"] = ink;
   return variables;
 }
 

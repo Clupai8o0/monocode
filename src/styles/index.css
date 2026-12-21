@@ -4559,6 +4559,11 @@ html.theme-crayon .inset-card {
   box-shadow: none;
 }
 
+/* The focused layout clears its rail's fill with a longer selector. */
+html.theme-crayon.layout-inset .inset-shell .inset-rail-host .sidebar-glass {
+  background: var(--crayon-fill);
+}
+
 html.theme-crayon [data-project-strip] {
   margin: 0 0.5rem 0.25rem;
   border-radius: 8px;

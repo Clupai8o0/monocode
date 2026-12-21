@@ -199,11 +199,12 @@ describe("Crayon text and surfaces", () => {
       expect(vars[`--crayon-${area}-ink`]).toBe(crayonInk(fill));
     }
     expect(vars["--crayon-menu"]).toBe("#ede5cc");
-    expect(vars["--crayon-menu-ink"]).toBe(crayonInk("#ede5cc"));
+    expect(vars["--crayon-menu-ink"]).toBe(vars["--crayon-pane-ink"]);
   });
 
-  it("keeps menu text readable on a mid-tone chat colour", () => {
+  it("keeps the chat's ink readable on menus over a mid-tone chat colour", () => {
     const vars = crayonVariables({ ...defaults, pane: "#777777" });
+    expect(vars["--crayon-menu-ink"]).toBe(vars["--crayon-pane-ink"]);
     expect(
       crayonContrast(vars["--crayon-menu"], vars["--crayon-menu-ink"]),
     ).toBeGreaterThanOrEqual(4.5);
