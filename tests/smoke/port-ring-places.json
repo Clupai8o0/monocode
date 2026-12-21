@@ -1,0 +1,293 @@
+{
+  "name": "port-ring-places",
+  "timeoutMs": 300000,
+  "project": {
+    "files": {
+      "README.md": "ring places smoke\n",
+      ".ring/places.json": "{\"mode\": \"places\", \"places\": [{\"name\": \"Home\", \"lat\": 10.0, \"lon\": 20.0, \"radius\": 150}, {\"name\": \"Work\", \"address\": \"fake\", \"lat\": 10.5, \"lon\": 20.5, \"radius\": 200}]}",
+      ".ring/fake.json": "{\"lat\": 10.0, \"lon\": 20.0, \"accuracy\": 30}"
+    },
+    "git": true
+  },
+  "env": {
+    "MONOCODE_PLACES_DIR": "{{project}}/.ring",
+    "MONOCODE_FAKE_LOCATION": "{{project}}/.ring/fake.json",
+    "MONOCODE_RING_POLL_MS": "300"
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-button][data-ring=\"true\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ring-button]",
+      "text": "Home",
+      "timeout": 10000
+    },
+    {
+      "do": "node",
+      "name": "file-at-home",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "true",
+        "--reason",
+        "atPlace",
+        "--place",
+        "Home"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "measure",
+      "name": "ring-panel-open",
+      "action": {
+        "do": "click",
+        "selector": "[data-ring-button]"
+      },
+      "selector": "[data-ring-panel]",
+      "timeout": 5000
+    },
+    {
+      "do": "expect",
+      "in": "[data-ring-panel]",
+      "text": "Ringing: you are at Home."
+    },
+    {
+      "do": "expect",
+      "in": "[data-ring-place-row]",
+      "text": "Work"
+    },
+    {
+      "do": "expect",
+      "in": "[role=\"radio\"][aria-checked=\"true\"]",
+      "text": "Saved places"
+    },
+    {
+      "do": "snapshot",
+      "name": "01-at-home"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/.ring/fake.json",
+      "text": "{\"lat\": 10.02, \"lon\": 20.0, \"accuracy\": 30}"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-button][data-ring=\"false\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ring-panel]",
+      "text": "Silent: not at a saved place. Banners still show.",
+      "timeout": 5000
+    },
+    {
+      "do": "node",
+      "name": "file-away",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "false",
+        "--reason",
+        "away",
+        "--place",
+        "null"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-away-silent"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/.ring/fake.json",
+      "text": "{\"permission\": \"denied\"}"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-button][data-ring=\"true\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ring-panel]",
+      "text": "Ringing: location is off for MonoCode.",
+      "timeout": 5000
+    },
+    {
+      "do": "expect",
+      "in": "[data-ring-panel]",
+      "text": "Open Location settings"
+    },
+    {
+      "do": "node",
+      "name": "file-denied",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "true",
+        "--reason",
+        "denied"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-denied-rings"
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/.ring/fake.json",
+      "delete": true
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ring-panel]",
+      "text": "Ringing: finding where you are",
+      "timeout": 10000
+    },
+    {
+      "do": "node",
+      "name": "file-no-fix",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "true",
+        "--reason",
+        "noFix"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/.ring/fake.json",
+      "text": "{\"lat\": 10.0, \"lon\": 20.0, \"accuracy\": 30}"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ring-panel]",
+      "text": "Ringing: you are at Home.",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "[data-ring-panel] input[aria-label=\"Place name\"]",
+      "text": "Cafe"
+    },
+    {
+      "do": "click",
+      "text": "Add this place"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-ring-panel]",
+      "text": "Cafe",
+      "timeout": 15000
+    },
+    {
+      "do": "node",
+      "name": "file-saved-cafe",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--has-place",
+        "Cafe"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label=\"Remove Cafe\"]"
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-ring-place-row]",
+      "text": "Cafe",
+      "timeout": 5000
+    },
+    {
+      "do": "lowPower",
+      "on": true
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-panel][data-ring-saving=\"true\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "lowPower",
+      "on": false
+    },
+    {
+      "do": "click",
+      "text": "Never"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-button][data-ring=\"false\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expect",
+      "in": "[data-ring-panel]",
+      "text": "Silent everywhere. Banners still show."
+    },
+    {
+      "do": "node",
+      "name": "file-never",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "false",
+        "--reason",
+        "never",
+        "--save-at"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-never"
+    },
+    {
+      "do": "wait",
+      "ms": 62000
+    },
+    {
+      "do": "node",
+      "name": "file-rewritten-each-minute",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "false",
+        "--reason",
+        "never",
+        "--advanced"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

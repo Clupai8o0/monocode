@@ -3,11 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const play = vi.fn();
 const setEnabled = vi.fn();
 const setVolume = vi.fn();
+const ringAllowed = vi.fn(() => true);
 
 vi.mock("cuelume", () => ({
   play: (...args: unknown[]) => play(...args),
   setEnabled: (...args: unknown[]) => setEnabled(...args),
   setVolume: (...args: unknown[]) => setVolume(...args),
+}));
+
+vi.mock("../../ringPlaces/model/ringPlaces", () => ({
+  ringAllowed: () => ringAllowed(),
 }));
 
 import {
@@ -54,6 +59,8 @@ describe("sounds", () => {
     play.mockClear();
     setEnabled.mockClear();
     setVolume.mockClear();
+    ringAllowed.mockReset();
+    ringAllowed.mockReturnValue(true);
     resetSoundCues();
   });
 
@@ -75,6 +82,14 @@ describe("sounds", () => {
     saveSoundsEnabled(true);
     expect(loadSoundsEnabled()).toBe(true);
     expect(setEnabled).toHaveBeenLastCalledWith(true);
+  });
+
+  it("stays silent away from a saved place", () => {
+    ringAllowed.mockReturnValue(false);
+    expect(
+      playCue("turnFinished", { projectId: "work", category: "agentFinished" }),
+    ).toBe(false);
+    expect(play).not.toHaveBeenCalled();
   });
 
   it("plays the mapped cue when enabled", () => {

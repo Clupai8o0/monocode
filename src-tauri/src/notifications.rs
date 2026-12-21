@@ -66,6 +66,8 @@ pub async fn show_notification(
     body: String,
     sound: bool,
 ) -> Result<(), String> {
+    // Away from a saved place the banner still shows, without its sound.
+    let sound = sound && crate::ring_places::ring_allowed();
     platform::show(&app, &session_id, &title, &subtitle, &body, sound).await
 }
 
