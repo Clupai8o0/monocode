@@ -14,6 +14,29 @@ const c = (
   extra: Partial<PickCandidate> = {},
 ): PickCandidate => ({ id, label: id, plan, headroom, ...extra });
 
+describe("accounts resetting soon", () => {
+  const now = 1_800_000_000_000;
+  const burnUntil = now + 14 * 3_600_000;
+  it.each(["lead", "worker"] as const)("prefers the soonest in the room group for %s", (role) => {
+    const candidates = [
+      c("other", "Max", 99), c("later", "Pro", 70, { burnUntil: burnUntil + 1 }),
+      c("first", "Ultra", 43, { burnUntil }), c("low", "Free", 10, { burnUntil: burnUntil - 1 }),
+    ];
+    expect(pickAccount({ provider: "claude", candidates, role, now })).toEqual({
+      id: "first", chip: "Ultra · resets in 14h",
+      reason: "Auto picked Ultra: 43% left and it resets in 14h.",
+    });
+  });
+
+  it("still excludes blocked and excluded logins", () => {
+    const candidates = [
+      c("skip", "Ultra", 99, { burnUntil }), c("blocked", "Max", 99, { burnUntil, blocked: true }),
+      c("ok", "Pro", 70),
+    ];
+    expect(pickAccount({ provider: "claude", candidates, role: "lead", exclude: ["skip"], now })?.id).toBe("ok");
+  });
+});
+
 describe("planRank", () => {
   it.each([
     ["Ultra", 1],

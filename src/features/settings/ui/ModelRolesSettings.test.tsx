@@ -127,6 +127,68 @@ afterEach(() => {
 });
 
 describe("ModelRolesSettings", () => {
+  it("restores Cursor reserve to 50 when cleared and blurred", async () => {
+    await render();
+    const keep = container.querySelector<HTMLInputElement>('input[aria-label="Keep Cursor in reserve"]')!;
+    act(() => keep.focus());
+    setInputValue(keep, "");
+    expect(keep.value).toBe("");
+    act(() => keep.blur());
+    await flush();
+    expect(keep.value).toBe("50");
+    expect(saveOperatorPolicy).not.toHaveBeenCalled();
+  });
+
+  it("saves clamped usage numbers only on Enter or blur", async () => {
+    await render();
+    const hours = container.querySelector<HTMLInputElement>('input[aria-label="Hours before reset"]')!;
+    act(() => hours.focus());
+    setInputValue(hours, "4");
+    setInputValue(hours, "400");
+    expect(saveOperatorPolicy).not.toHaveBeenCalled();
+    act(() => { hours.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    await flush();
+    expect(lastSaved().routing?.burn.hours).toBe(336);
+    const left = container.querySelector<HTMLInputElement>('input[aria-label="Minimum percent left"]')!;
+    act(() => left.focus());
+    setInputValue(left, "32.6");
+    expect(saveOperatorPolicy).toHaveBeenCalledTimes(1);
+    act(() => left.blur());
+    await flush();
+    expect(lastSaved().routing?.burn.minLeft).toBe(33);
+  });
+
+  it("keeps usage global, edits the reserve list and shows why a model comes first", async () => {
+    localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
+      "codex:default": { plan: "Pro", usedPercent: 57, resetsAt: "+14h", windowMinutes: 10_080 },
+    }));
+    try {
+      await render("/project");
+      const control = (label: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+      expect(container.textContent).toContain("Grok access depends on Cursor usage");
+      expect(container.textContent).toContain("Using up first");
+      expect(control("Lead models").textContent).toContain("Codex first: 43% left, resets in 14h");
+      await act(async () => control("This project").click());
+      await act(async () => control("Use up a plan before it resets").click());
+      await act(async () => control("Balance by pace").click());
+      await act(async () => control("Remove Cursor from reserve").click());
+      await flush();
+      expect(lastSaved().routing).toMatchObject({ burn: { enabled: false }, pace: false, reserve: {} });
+      expect(lastSaved().projects).toEqual({});
+      setSelectValue(container.querySelector('select[aria-label="Add to reserve"]')!, "codex");
+      await flush();
+      const keep = container.querySelector<HTMLInputElement>('input[aria-label="Keep Codex in reserve"]')!;
+      act(() => keep.focus());
+      setInputValue(keep, "43");
+      act(() => keep.blur());
+      await flush();
+      expect(lastSaved().routing?.reserve).toEqual({ codex: { keep: 43 } });
+      expect(container.textContent).toContain("In reserve");
+    } finally {
+      localStorage.clear();
+    }
+  });
+
   it("saves the new table when a weight changes and updates rank badges", async () => {
     await render();
 

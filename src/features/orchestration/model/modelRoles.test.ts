@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { DEFAULT_ROUTING, harnessState } from "./routingPolicy";
 import {
   blockedReason,
   blockedText,
@@ -242,6 +243,34 @@ describe("blockedReason and pickForRole", () => {
     { harness: "cursor", models: [{ id: "gpt-6" }, { id: "composer-2" }] },
     { harness: "antigravity", models: [{ id: "gemini-4" }] },
   ];
+
+  it("explains a lower weight winning by reset or pace and reports reserves after quota", () => {
+    const now = 1_800_000_000_000;
+    const entries: ModelRoleEntry[] = [
+      { harness: "cursor", model: "composer-2", weight: 100 },
+      { harness: "codex", model: "gpt-6", weight: 90 },
+      { harness: "claude", model: "sonnet", weight: 50 },
+    ];
+    const availability: ModelAvailability = {
+      installed: baseInstalled, client: false,
+      routing: {
+        settings: DEFAULT_ROUTING, now,
+        stateOf: (h) => harnessState(h === "codex" ? [] : [{
+          id: h, updatedAt: now, usedPercent: h === "cursor" ? 62 : 57, headroom: 38,
+          resetsAt: now + 14 * 3_600_000, windowMinutes: 10_080,
+        }], DEFAULT_ROUTING.reserve[h]?.keep, DEFAULT_ROUTING, now),
+      },
+    };
+    const result = pickForRole(entries, availability);
+    expect(result.pick).toBe(entries[2]);
+    expect(result.why).toBe("Claude first: 43% left, resets in 14h");
+    expect(result.skipped.map(skippedText)).toEqual(["Cursor skipped: kept in reserve (62% used, keeps 50%)"]);
+    expect(blockedReason(entries[0], { ...availability, quotaUntil: () => null })?.reason).toBe("quota");
+    const state = availability.routing!.stateOf;
+    availability.routing!.stateOf = (h) => ({ ...state(h), burn: false, burnUntil: undefined });
+    expect(pickForRole(entries, availability).why).toContain("Claude first");
+    expect(pickForRole([entries[2]], availability).why).toBeUndefined();
+  });
 
   it("blocks non-Claude/Codex harnesses on client projects", () => {
     const availability: ModelAvailability = { installed: baseInstalled, client: true };

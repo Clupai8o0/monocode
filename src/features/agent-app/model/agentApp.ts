@@ -3,6 +3,9 @@ import { isHarnessAvailable } from "../../../integrations/harness/core/availabil
 import { IS_WIN } from "../../../platform/tauri/platform";
 import { looksLikeProject } from "../../projects/model/recents";
 import type { AccountRole } from "../../providers/model/accountPick";
+import { windowRouting } from "../../providers/model/routingMeters";
+import type { MeterRouting } from "../../providers/model/harnessQuotaSnapshot";
+import { DEFAULT_ROUTING, firstText, meterState } from "../../orchestration/model/routingPolicy";
 import {
   briefText,
   parseBrief,
@@ -26,6 +29,7 @@ import {
 } from "../../sessions/model/models";
 import {
   habitDelegation,
+  HARNESS_TITLE,
   HARNESSES,
   RUNTIME_MODE_HINT,
   RUNTIME_MODE_LABEL,
@@ -65,7 +69,7 @@ import { sessionConversationPage, type SessionReadOptions } from "./sessionConve
 import {
   CLIENT_HARNESSES,
   pickForRole,
-  skippedText,
+  rolePickNote,
   WORKER_ROLES,
   type WorkerRole,
 } from "../../orchestration/model/modelRoles";
@@ -172,6 +176,17 @@ export type AgentAppHost = {
   policy?(): Promise<OperatorPolicy>;
   /** Slot 8b: when every account of a harness is out of quota (see harnessQuotaUntil). */
   quotaUntil?(harness: HarnessId, cwd: string, model?: string): number | null | undefined;
+  /** Background sessions use one snapshot for both quota and usage. */
+  modelUsage?(cwd: string): {
+    routing: MeterRouting;
+    quotaUntil?: (harness: HarnessId, model?: string) => number | null | undefined;
+  };
+  modelCatalog?(): {
+    id: HarnessId;
+    available: boolean;
+    models: readonly unknown[];
+    accounts?: { id: string; label: string; isDefault: boolean }[];
+  }[];
   /** Slot 8b: reads the model lists a role table names before a role pick. */
   loadModelCatalogs?(policy: OperatorPolicy, cwd: string): Promise<void>;
   projects?(): Promise<string[]>;
@@ -833,8 +848,9 @@ async function pickLaunchRole(
   host: AgentAppHost,
   cwd: string,
   role: WorkerRole,
+  source: Session,
   checkout?: string,
-  sourceCheckout?: string,
+  account?: string,
 ): Promise<{ harness: HarnessId; model: string; note?: string }> {
   const policy = await operatorPolicy(host);
   await host.loadModelCatalogs?.(policy, cwd).catch(() => undefined);
@@ -842,16 +858,22 @@ async function pickLaunchRole(
     harness,
     models: modelsFor(harness).map(({ id }) => ({ id })),
   }));
-  const client = await clientProject(host, policy, cwd, checkout, sourceCheckout);
+  const client = await clientProject(host, policy, cwd, checkout, source.worktreeCwd);
+  const usage = host.modelUsage?.(cwd);
+  const live = usage ? undefined : windowRouting(
+    cwd, Date.now(), policy.routing ?? DEFAULT_ROUTING, host.quotaUntil?.bind(host), { account, source },
+  );
   const roles = buildRunModelRoles(
     policy,
     cwd,
     client,
     installed,
-    host.quotaUntil ? (harness, model) => host.quotaUntil!(harness, cwd, model) : undefined,
+    usage?.quotaUntil ?? live?.quotaUntil,
+    usage?.routing ?? live,
   );
-  const { pick, skipped } = pickForRole(roles.list(role), roles.availability);
-  const note = skipped.map(skippedText).join("; ") || undefined;
+  const result = pickForRole(roles.list(role), roles.availability);
+  const { pick } = result;
+  const note = rolePickNote(result);
   if (!pick)
     throw new Error(
       `No model in the ${role} list can run in ${projectName(cwd)}${note ? ` (${note})` : ""}; change Settings → Models and roles, or pass harness and model`,
@@ -897,12 +919,13 @@ async function startLaunch(
   }
   // Slot 8b: a builder role with no harness and model takes its worker from
   // Settings → Models and roles, skipping what cannot run here.
+  const requestedAccount = optionalString(input.account, "account", 128);
   const rolePick =
     requestedRole !== undefined &&
     WORKER_ROLES.includes(requestedRole as WorkerRole) &&
     input.harness === undefined &&
     input.model === undefined
-      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole, currentWorktree, source.worktreeCwd)
+      ? await pickLaunchRole(host, cwd, requestedRole as WorkerRole, source, currentWorktree, requestedAccount)
       : undefined;
   const harness = rolePick?.harness ?? input.harness ?? source.harness;
   if (!HARNESSES.includes(harness as HarnessId))
@@ -967,7 +990,6 @@ async function startLaunch(
     { runtimeMode: runtimeMode as Session["runtimeMode"], harness: chosenHarness },
     !!host.isHabitRun?.(source.id),
   );
-  const requestedAccount = optionalString(input.account, "account", 128);
   // The account side only knows lead and worker; a builder role is a worker.
   const accountRole: AccountRole | undefined =
     requestedRole === "lead" ? "lead" : requestedRole === undefined ? undefined : "worker";
@@ -1511,6 +1533,56 @@ function modelRunOp(input: Record<string, unknown>): ModelRunOp {
   return { action, id, route, task, ttlSec };
 }
 
+function windowCatalog(cwd: string, routing: MeterRouting) {
+  return HARNESSES.map((id) => {
+    const accounts = supportsProviderAccounts(id)
+      ? accountCandidates(id, routing.now, cwd, routing.settings).map((candidate) => {
+          const email = cachedAccountEmail(id, candidate.id);
+          return {
+            id: candidate.id, label: candidate.label, isDefault: candidate.id === DEFAULT_PROVIDER_ACCOUNT_ID,
+            ...(candidate.plan ? { plan: candidate.plan } : {}),
+            ...(email ? { email } : {}),
+            ...(candidate.headroom !== null ? { headroom: candidate.headroom } : {}),
+          };
+        })
+      : undefined;
+    return {
+      id, available: isHarnessAvailable(id), accounts,
+      models: modelsFor(id).map((model) => ({
+        id: model.id, name: model.name, settings: model.settings ?? [],
+      })),
+    };
+  });
+}
+
+function listRouting(catalog: ReturnType<NonNullable<AgentAppHost["modelCatalog"]>>, routing: MeterRouting) {
+  const { stateOf, meters, now, settings } = routing;
+  const notes: string[] = [];
+  const harnesses = catalog.map(({ accounts, ...harness }) => {
+    const { id } = harness;
+    const state = stateOf(id);
+    const note = state.burn ? firstText(id, state, now) : state.reserve
+      ? `${HARNESS_TITLE[id]} kept in reserve (${Math.round(100 - state.left!)}% used, keeps ${state.keep}%)`
+      : undefined;
+    if (note) notes.push(note);
+    return {
+      ...harness,
+      routing: state.unknown ? { state: "unknown" } : {
+        state: state.burn ? "burn" : state.reserve ? "reserve" : "normal",
+        left: state.left, resetsAt: state.resetsAt, pace: state.pace, note,
+      },
+      ...(accounts ? { accounts: accounts.map((account) => {
+        const reading = meters[id]?.find((m) => m.id === account.id);
+        const usage = meterState(reading, settings.reserve[id]?.keep, settings, now);
+        if (usage.unknown) return account;
+        const reset = reading?.resetsAt;
+        return { ...account, burn: usage.burn, ...(reset != null && reset > now ? { resetsAt: reset } : {}) };
+      }) } : {}),
+    };
+  });
+  return { harnesses, routing: { settings, notes } };
+}
+
 export async function handleAgentApp(
   source: Session,
   requestId: string,
@@ -1573,6 +1645,12 @@ export async function handleAgentApp(
   }
   switch (action) {
     case "models.list": {
+      const routing = host.modelUsage?.(source.cwd).routing ??
+        // Scored on the asking session's login, like the pick `sessions.start` makes next.
+        windowRouting(
+          source.cwd, Date.now(), (await operatorPolicy(host)).routing ?? DEFAULT_ROUTING, undefined, { source },
+        );
+      const catalog = host.modelCatalog?.() ?? windowCatalog(source.cwd, routing);
       const limits = habitDelegation(source, !!host.isHabitRun?.(source.id));
       const modes = limits
         ? RUNTIME_MODES.slice(0, RUNTIME_MODES.indexOf(limits.runtimeMode) + 1)
@@ -1583,32 +1661,7 @@ export async function handleAgentApp(
           label: RUNTIME_MODE_LABEL[id],
           description: RUNTIME_MODE_HINT[id],
         })),
-        harnesses: HARNESSES.map((harness) => ({
-          id: harness,
-          available: isHarnessAvailable(harness),
-          ...(supportsProviderAccounts(harness)
-            ? {
-                accounts: accountCandidates(harness).map((candidate) => {
-                  const email = cachedAccountEmail(harness, candidate.id);
-                  return {
-                    id: candidate.id,
-                    label: candidate.label,
-                    isDefault: candidate.id === DEFAULT_PROVIDER_ACCOUNT_ID,
-                    ...(candidate.plan ? { plan: candidate.plan } : {}),
-                    ...(email ? { email } : {}),
-                    ...(candidate.headroom !== null
-                      ? { headroom: candidate.headroom }
-                      : {}),
-                  };
-                }),
-              }
-            : {}),
-          models: modelsFor(harness).map((model) => ({
-            id: model.id,
-            name: model.name,
-            settings: model.settings ?? [],
-          })),
-        })),
+        ...listRouting(catalog, routing),
       };
     }
     case "sessions.list": {

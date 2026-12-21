@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { refreshHarnessCatalogs } from "../../../integrations/harness/core/registry";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
-import { HARNESSES } from "../../sessions/model/session";
+import { powerTimer } from "../../power/model/powerTimers";
+import { subscribeRoutingMeters, windowRouting } from "../../providers/model/routingMeters";
 import { projectName } from "../../../shared/lib/paths";
 import { ChevronDown, ChevronUp, X } from "../../../shared/ui/icons";
 import { SecondaryButton } from "../../../shared/ui/SecondaryButton";
 import { useOperatorPolicy } from "../../agent-app/hooks/useOperatorPolicy";
 import {
   operatorModelRoles,
+  operatorProject,
   withProjectRule,
   type OperatorPolicy,
 } from "../../agent-app/model/operatorPolicy";
@@ -17,13 +19,21 @@ import {
   MODEL_ROLE_LABEL,
   MODEL_ROLES,
   defaultModelRoleTable,
-  rankEntries,
+  pickForRole,
   type ModelRole,
   type ModelRoleEntry,
   type ModelRoleTable,
 } from "../../orchestration/model/modelRoles";
+import {
+  DEFAULT_ROUTING,
+  parseRoutingSettings,
+  rankForRole,
+  stateWord,
+  usageText,
+  type RoutingSettings,
+} from "../../orchestration/model/routingPolicy";
 import { modelsFor } from "../../sessions/model/models";
-import { HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
+import { HARNESSES, HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
 import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
 
 function errorText(error: unknown): string {
@@ -71,6 +81,151 @@ function allInstalledChoices(): {
   return { installed, choices };
 }
 
+function Switch({ label, checked, toggle }: { label: string; checked: boolean; toggle: () => void }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-label={label}
+      aria-checked={checked}
+      onClick={toggle}
+      className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+        checked ? "bg-accent" : "bg-content/20"
+      }`}
+    >
+      <span className={`absolute top-0.5 size-4 rounded-full bg-white transition-[left] ${checked ? "left-4.5" : "left-0.5"}`} />
+    </button>
+  );
+}
+
+const numberClass = "w-14 rounded-md border border-content/10 bg-content/5 px-2 py-1 text-right text-[12px] tabular-nums text-content outline-none focus:border-content/25";
+const selectClass = "h-7 max-w-xs rounded-md border border-content/10 bg-content/5 px-2 text-[12px] text-content/75 outline-none hover:border-content/20 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40";
+
+function UsageNumber({
+  label, value, change, disabled, hours,
+}: {
+  label: string;
+  value: number;
+  change: (value: number) => void;
+  disabled?: boolean;
+  hours?: boolean;
+}) {
+  const [draft, setDraft] = useState<string>();
+  return (
+    <input
+      aria-label={label} type="number" min={hours ? 1 : 0} max={hours ? 336 : 100}
+      step={hours ? "any" : 1} className={numberClass} disabled={disabled}
+      value={draft ?? value}
+      onChange={(event) => setDraft(event.target.value)}
+      onBlur={(event) => {
+        const next = event.currentTarget.valueAsNumber;
+        setDraft(undefined);
+        if (draft && Number.isFinite(next) && next !== value) change(next);
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
+function Usage({
+  routing, change,
+}: {
+  routing: ReturnType<typeof windowRouting>;
+  change: (next: RoutingSettings) => void;
+}) {
+  const { settings, stateOf } = routing;
+  const { burn, reserve } = settings;
+  const setBurn = (patch: Partial<RoutingSettings["burn"]>) =>
+    change({ ...settings, burn: { ...burn, ...patch } });
+  const setKeep = (harness: HarnessId, keep?: number) => {
+    const next = { ...reserve };
+    if (keep === undefined) delete next[harness];
+    else next[harness] = { keep };
+    change({ ...settings, reserve: next });
+  };
+  const addable = HARNESSES.filter((h) => !reserve[h]);
+  const live = HARNESSES.filter((h) => isHarnessAvailable(h) && !stateOf(h).unknown);
+  const burnLabel = "Use up a plan before it resets";
+  const paceLabel = "Balance by pace";
+
+  return (
+    <Group title="Usage" badge="All projects">
+      <div className="space-y-4 px-4 py-3.5 text-[13px] text-content">
+        <div>
+          <div className="flex items-center justify-between gap-4">
+            {burnLabel}
+            <Switch label={burnLabel} checked={burn.enabled} toggle={() => setBurn({ enabled: !burn.enabled })} />
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-content/60">
+            <label>within <UsageNumber
+              label="Hours before reset" hours value={burn.hours} disabled={!burn.enabled}
+              change={(hours) => setBurn({ hours })}
+            /> hours</label>
+            <label>when at least <UsageNumber
+              label="Minimum percent left" value={burn.minLeft} disabled={!burn.enabled}
+              change={(minLeft) => setBurn({ minLeft })}
+            />% is left</label>
+          </div>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          {paceLabel}
+          <Switch label={paceLabel} checked={settings.pace} toggle={() => change({ ...settings, pace: !settings.pace })} />
+        </div>
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-4">
+            Keep in reserve
+            <select
+              aria-label="Add to reserve" className={selectClass} value="" disabled={!addable.length}
+              onChange={(event) => setKeep(event.target.value as HarnessId, 50)}
+            >
+              <option value="" disabled>Add…</option>
+              {addable.map((h) => <option key={h} value={h}>{HARNESS_TITLE[h]}</option>)}
+            </select>
+          </div>
+          {HARNESSES.map((h) => reserve[h] && (
+            <div key={h} className="flex items-center gap-3">
+              <HarnessIcon harness={h} className="size-3.5 shrink-0 text-content/65" />
+              <div className="min-w-0 flex-1">
+                {HARNESS_TITLE[h]}
+                {h === "cursor" && <p className="text-[12px] text-content/60">Grok access depends on Cursor usage</p>}
+              </div>
+              <label><UsageNumber
+                label={`Keep ${HARNESS_TITLE[h]} in reserve`} value={reserve[h]!.keep}
+                change={(keep) => setKeep(h, keep)}
+              />%</label>
+              <button
+                type="button" aria-label={`Remove ${HARNESS_TITLE[h]} from reserve`}
+                onClick={() => setKeep(h)}
+                className="grid size-7 place-items-center rounded-md text-content/45 hover:bg-red-400/10 hover:text-red-400 focus-visible:outline-2 focus-visible:outline-accent"
+              >
+                <X className="size-3.5" strokeWidth={1.75} />
+              </button>
+            </div>
+          ))}
+        </div>
+        {live.length > 0 && (
+          <ul aria-label="Current usage" className="space-y-1.5 text-[12px] text-content/65">
+            {live.map((h) => {
+              const state = stateOf(h);
+              return (
+                <li key={h} className="flex flex-wrap items-center justify-between gap-x-3">
+                  <span>{[HARNESS_TITLE[h], state.plan, usageText(state, routing.now)].filter(Boolean).join(" · ")}</span>
+                  <span className="font-medium text-content">{stateWord(state)}</span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </Group>
+  );
+}
+
 /** Settings → Models and roles: ordered model lists per role, global or per project. */
 export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
   const { policy: saved, error, save } = useOperatorPolicy();
@@ -104,6 +259,19 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
 
   const { installed, choices } = allInstalledChoices();
   const defaults = defaultModelRoleTable(installed);
+  const [, refreshUsage] = useState(0);
+  useEffect(() => {
+    const refresh = () => refreshUsage((count) => count + 1);
+    const unsubscribe = subscribeRoutingMeters(refresh);
+    const stop = powerTimer(refresh, 60_000, "clock");
+    return () => { unsubscribe(); stop(); };
+  }, []);
+  const routing = windowRouting(cwd ?? "", Date.now(), current?.routing ?? DEFAULT_ROUTING);
+  const availability = {
+    installed, routing,
+    client: !!(current && cwd && operatorProject(current, cwd).client),
+    quotaUntil: routing.quotaUntil,
+  };
 
   // Edits build on the latest edit, not the last saved file, and saves run in
   // order, so two quick edits cannot overwrite each other.
@@ -175,8 +343,8 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
   return (
     <>
       <p className="max-w-xl text-[13px] leading-relaxed text-content/60">
-        Rank which models run each role. Higher weights go first, and ties keep
-        their order. Unavailable or blocked models are skipped automatically.
+        Set a base weight for each model. Usage can change which runs first.
+        Ties keep their order. A weight of 0 turns off reset priority for that model.
       </p>
       {shownError ? (
         <p role="alert" className="pt-4 text-[12px] text-red-400">
@@ -185,6 +353,7 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
       ) : null}
       {current ? (
         <>
+          <Usage routing={routing} change={(next) => apply({ ...current, routing: parseRoutingSettings(next) })} />
           {activeCwd && currentProjectName ? (
             <div className="mt-6 flex items-center justify-between gap-4 rounded-xl border border-content/10 bg-content/[0.03] px-4 py-3">
               <div className="min-w-0 flex-1">
@@ -202,22 +371,7 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
                     : `Turn on to override roles only for ${currentProjectName}.`}
                 </p>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-label="This project"
-                aria-checked={editingProject}
-                onClick={() => setProjectScope((prev) => !prev)}
-                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
-                  editingProject ? "bg-accent" : "bg-content/20"
-                }`}
-              >
-                <span
-                  className={`absolute top-0.5 size-4 rounded-full bg-white transition-[left] ${
-                    editingProject ? "left-4.5" : "left-0.5"
-                  }`}
-                />
-              </button>
+              <Switch label="This project" checked={editingProject} toggle={() => setProjectScope((prev) => !prev)} />
             </div>
           ) : null}
 
@@ -262,7 +416,8 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
               const stored = editingProject ? projectRoleList : globalRoleList;
               const isDefault = !editingProject && stored === undefined;
               const entries = stored ?? defaults[role] ?? [];
-              const ranked = rankEntries(entries);
+              const ranked = rankForRole(entries, routing.stateOf);
+              const { pick, why } = pickForRole(entries, availability);
               const existingKeys = new Set(
                 entries.map((entry) => `${entry.harness}\u0000${entry.model}`),
               );
@@ -349,7 +504,7 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
                                     : "bg-content/5 text-content/45"
                                 }`}
                               >
-                                {ordinal(rank)}
+                                {rank ? ordinal(rank) : "Held"}
                               </span>
                               <HarnessIcon
                                 harness={entry.harness}
@@ -362,6 +517,9 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
                                 <span className="block truncate text-[11px] text-content/45">
                                   {HARNESS_TITLE[entry.harness]}
                                 </span>
+                                {pick === entry && why && (
+                                  <span className="block text-[11px] text-content/65">{why}</span>
+                                )}
                               </div>
                               <label className="flex shrink-0 items-center gap-1.5">
                                 <span className="text-[11px] text-content/40">
@@ -376,7 +534,7 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
                                   onChange={(event) =>
                                     updateWeight(index, event.target.value)
                                   }
-                                  className="w-14 rounded-md border border-content/10 bg-content/5 px-2 py-1 text-right text-[12px] tabular-nums text-content outline-none focus:border-content/25"
+                                  className={numberClass}
                                 />
                               </label>
                               <div className="flex shrink-0 items-center gap-0.5">
@@ -424,7 +582,7 @@ export function ModelRolesSettings({ cwd }: { cwd?: string | null }) {
                         value=""
                         disabled={addableChoices.length === 0}
                         onChange={(event) => addEntry(event.target.value)}
-                        className="h-7 max-w-xs rounded-md border border-content/10 bg-content/5 px-2 text-[12px] text-content/75 outline-none hover:border-content/20 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-default disabled:opacity-40"
+                        className={selectClass}
                       >
                         <option value="">
                           {choices.length === 0

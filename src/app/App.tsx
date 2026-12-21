@@ -13845,11 +13845,11 @@ function Workspace({
           models: modelsFor(harness).map(({ id, name }) => ({ id, name })),
         })),
       // Slot 8b: Settings → Models and roles, read fresh for each pick.
-      modelRoles: async (run) => {
+      modelRoles: async (run, review) => {
         const policy = await loadOperatorPolicy({ fresh: true });
         const cwd = orchestrationProjectCwd(run);
         await loadRoleCatalogs(policy, cwd).catch(() => undefined);
-        return windowModelRoles(policy, cwd, await windowProjectClient(policy, cwd, orchestrationCheckoutCwd(run)));
+        return windowModelRoles(policy, cwd, await windowProjectClient(policy, cwd, orchestrationCheckoutCwd(run)), review);
       },
       // Read the file fresh, like Rust: a broken policy fails verify, not skips it.
       verifyCommand: async (run) =>
@@ -13889,6 +13889,9 @@ function Workspace({
       runReview: (run, task, reviewer, prompt, signal) =>
         runHarnessTextPrompt({
           harness: reviewer.harness,
+          providerAccountId: supportsAccountProfiles(reviewer.harness)
+            ? autoAccountPick(reviewer.harness, "review", [], orchestrationProjectCwd(run))?.id
+            : undefined,
           cwd: task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run),
           model: nativeModelId(reviewer.model),
           prompt,

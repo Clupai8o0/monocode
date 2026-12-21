@@ -31,6 +31,7 @@ type Fetchers = Record<UsageHarness, () => Promise<string>>;
 const LAST_LIMIT_KEY = "monocode.harnessLastLimit.v1";
 const SMOKE_KEY = "monocode.smoke.openrouterKey";
 const current = new Map<UsageHarness, HarnessUsage>();
+const lastSuccess = new Map<UsageHarness, HarnessUsage>();
 const pending = new Map<UsageHarness, Promise<void>>();
 const listeners = new Set<() => void>();
 
@@ -216,7 +217,13 @@ export function lastHarnessLimit(h: string): number | null {
 
 function publish(value: HarnessUsage): void {
   current.set(value.harness, value);
+  if (value.status === "ok") lastSuccess.set(value.harness, value);
   for (const listener of listeners) listener();
+}
+
+/** Keep a failed refresh visible to the UI without losing the last measured pools. */
+export function lastHarnessUsage(h: UsageHarness) {
+  return lastSuccess.get(h);
 }
 
 function isUsageHarness(h: string): h is UsageHarness {
@@ -360,8 +367,8 @@ export function harnessUsageQuotaUntil(
   nativeModel?: string,
 ): number | null | undefined {
   if (!isUsageHarness(h)) return undefined;
-  const usage = getHarnessUsage(h);
-  if (usage.status !== "ok") return undefined;
+  const usage = lastHarnessUsage(h);
+  if (!usage) return undefined;
   // One rule with the engine (harnessQuotaSnapshot), so window and engine agree.
-  return poolsQuotaUntil(h, usage.pools, now, nativeModel);
+  return poolsQuotaUntil(h, usage.pools, now, nativeModel, usage.updatedAt);
 }

@@ -1,7 +1,7 @@
 import type { ControlOutcome, OrchestrationHost } from "./orchestration";
 import type { OrchestrationRun, OrchestrationTask } from "./orchestrationState";
 import { pickReviewer, reviewPrompt, type Reviewer } from "./orchestrationReview";
-import { modelFamily, pickForRole, skippedText } from "./modelRoles";
+import { modelFamily, pickForRole, rolePickNote } from "./modelRoles";
 import type { HarnessId } from "../../sessions/model/session";
 import { redactSecrets, verificationTail } from "../../../shared/lib/redactSecrets";
 
@@ -59,7 +59,7 @@ export async function checkCompletedTask(
   async function runReviews() {
     // Slot 8b: Settings → Models and roles picks the reviewers when the host has a table.
     // Read first: it may load catalogs the choices below should include.
-    const roles = await host.modelRoles?.(run);
+    const roles = await host.modelRoles?.(run, true);
     await host.loadChoices?.();
     const choices = host.choices().filter((choice) => READ_ONLY_REVIEWERS.has(choice.harness) && run.allowedHarnesses.includes(choice.harness)).map((choice) => ({
       ...choice,
@@ -67,12 +67,13 @@ export async function checkCompletedTask(
     }));
     const workerFamily = modelFamily(task.harness, task.model);
     const fromTable = (role: "reviewer" | "secondReviewer", also?: Reviewer) => {
-      const { pick, skipped } = pickForRole(
+      const result = pickForRole(
         roles!.list(role).filter((entry) => !also || entry.harness !== also.harness || entry.model !== also.model),
         { ...roles!.availability, installed: choices },
         { excludeFamily: workerFamily },
       );
-      const note = skipped.map(skippedText).join("; ") || undefined;
+      const { pick } = result;
+      const note = rolePickNote(result);
       return { reviewer: pick && { harness: pick.harness, model: pick.model }, note };
     };
     const first = roles

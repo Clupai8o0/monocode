@@ -4,6 +4,8 @@
  * and usage, so picking never waits on the network.
  */
 import { useSyncExternalStore } from "react";
+import { cachedRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
+import { meterCandidate, type MeterReading } from "../../orchestration/model/routingPolicy";
 import {
   pickAccount,
   type AccountPick,
@@ -25,9 +27,9 @@ import {
 } from "./providerAccounts";
 import { getCachedRateLimits, loadRateLimits } from "./rateLimitsCache";
 import { exhaustedWindowResetAt, providerSignedOut } from "./rateLimits";
-import { getCursorUsage } from "./cursorUsage";
+import { lastCursorUsage } from "./cursorUsage";
 import { harnessUsageQuotaUntil } from "./harnessUsage";
-import { inPanopticFolder as panopticFolder } from "./harnessQuotaSnapshot";
+import { inPanopticFolder as panopticFolder, meterOnlyAccount } from "./harnessQuotaSnapshot";
 
 const AUTO_KEY = "monocode.accounts.auto.v1";
 /** Smoke runs seed fake plans and usage: {"claude:default": {"plan": "Ultra", "headroom": 50}}. */
@@ -48,6 +50,10 @@ function readAuto(): Partial<Record<ProviderAccountProvider, boolean>> {
 
 export function autoAccountEnabled(provider: ProviderAccountProvider): boolean {
   return readAuto()[provider] !== false;
+}
+
+export function autoAccountSettings() {
+  return { claude: autoAccountEnabled("claude"), codex: autoAccountEnabled("codex") };
 }
 
 export function setAutoAccount(
@@ -75,6 +81,8 @@ type SmokeAccount = {
   plan?: string;
   email?: string;
   headroom?: number | null;
+  usedPercent?: number;
+  windowMinutes?: number;
   /** Slot 8b: when an exhausted smoke account comes back (unix ms, or "+30m"). */
   resetsAt?: number | string;
 };
@@ -114,25 +122,7 @@ export function cachedAccountEmail(
   return identities.get(key)?.email ?? null;
 }
 
-/**
- * Slot 6b: the client's Codex seat ("codex-3", or a meter-only "meter-..."
- * account) is for Panoptic only: outside a Panoptic folder Auto never picks
- * it and an explicit pick is refused. Inside one it is used first.
- */
-export function meterOnlyAccount(
-  provider: ProviderAccountProvider,
-  account: { id: string; label: string },
-): boolean {
-  if (provider !== "codex") return false;
-  const norm = (text: string) => text.toLowerCase().replace(/[\s_]+/g, "-");
-  return (
-    account.id.startsWith("meter-") ||
-    /^codex-?3$/.test(norm(account.id)) ||
-    /^codex-?3$/.test(norm(account.label))
-  );
-}
-
-export { panopticFolder };
+export { meterOnlyAccount, panopticFolder };
 
 /** Check the effective login, including a pinned account or a project default. */
 export function accountStartError(
@@ -149,18 +139,23 @@ export function accountStartError(
   }
 }
 
-/** Every account of `provider` as the picker sees it, from caches only. */
-export function accountCandidates(
+/** The picker and the quota snapshot use the same cached long window. */
+export function accountReadings(
   provider: ProviderAccountProvider,
   now = Date.now(),
   cwd?: string,
-): PickCandidate[] {
+): (MeterReading & { label: string })[] {
   const smoke = smokeAccounts();
   return providerAccounts(provider).map((account) => {
     const key = `${provider}:${account.id}`;
     const limits = smoke ? undefined : getCachedRateLimits(provider, account.id);
+    const seed = smoke?.[key];
+    const long = limits?.weekly ?? limits?.monthly;
+    const usedPercent = seed?.usedPercent ?? long?.usedPercent ?? null;
+    const resetsAt = smoke ? smokeResetAt(seed?.resetsAt, now) : long?.resetsAt ?? null;
     const headroom = smoke
-      ? (smoke[key]?.headroom ?? null)
+      ? (resetsAt != null && resetsAt <= now ? 100 :
+        seed?.headroom !== undefined ? seed.headroom : usedPercent == null ? null : 100 - usedPercent)
       : accountHeadroom(limits, now);
     const blocked =
       (limits && providerSignedOut(limits)) ||
@@ -168,11 +163,26 @@ export function accountCandidates(
     return {
       id: account.id,
       label: account.label,
-      plan: cachedAccountPlan(provider, account.id),
+      plan: (smoke ? seed?.plan : identities.get(key)?.plan) ?? null,
       headroom,
+      usedPercent,
+      windowMinutes: seed?.windowMinutes ?? long?.windowMinutes ?? null,
+      resetsAt,
+      updatedAt: limits?.updatedAt ?? now,
       ...(blocked ? { blocked: true } : {}),
     };
   });
+}
+
+export function accountCandidates(
+  provider: ProviderAccountProvider,
+  now = Date.now(),
+  cwd?: string,
+  settings = cachedRoutingSettings(),
+): PickCandidate[] {
+  return accountReadings(provider, now, cwd).map((reading) =>
+    meterCandidate(reading, settings.reserve[provider]?.keep, settings, now),
+  );
 }
 
 /**
@@ -183,15 +193,23 @@ export function accountCandidates(
  */
 export function autoAccountPick(
   provider: ProviderAccountProvider,
-  role: AccountRole,
+  role: AccountRole | "review",
   exclude: string[] = [],
   cwd?: string,
 ): AccountPick | null {
   if (!supportsAccountProfiles(provider)) return null;
   if (!autoAccountEnabled(provider) && exclude.length === 0) return null;
-  const candidates = accountCandidates(provider, Date.now(), cwd);
+  const now = Date.now();
+  const candidates = accountCandidates(provider, now, cwd);
   if (candidates.length < 2) return null;
-  return pickAccount({ provider, candidates, role, exclude });
+  const pick = pickAccount({ provider, candidates, role: role === "review" ? "worker" : role, exclude, now });
+  if (role === "review") {
+    // Reviews run on the default login. Auto moves them only off a login that is out, or onto a plan to use up.
+    const current = candidates.find((c) => c.id === DEFAULT_PROVIDER_ACCOUNT_ID);
+    const out = current?.blocked || current?.headroom === 0;
+    if (!out && !candidates.find((c) => c.id === pick?.id)?.burnUntil) return null;
+  }
+  return pick;
 }
 
 export type ResolvedAccount = {
@@ -368,16 +386,23 @@ export async function primeAccountCandidates(
           readProviderAccountIdentity(provider, account.id),
           loadRateLimits(provider, account.id, force).catch(() => undefined),
         ]);
+        const changed = identities.get(key)?.plan !== identity?.plan;
         identities.set(key, identity);
+        if (changed) for (const listener of listeners) listener();
       }),
     ),
   );
 }
 
+export function subscribeAccountPlans(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 function smokeResetAt(value: SmokeAccount["resetsAt"], now: number): number | null {
   if (typeof value === "number") return value;
-  const relative = typeof value === "string" ? /^\+(\d+)m$/.exec(value) : null;
-  return relative ? now + Number(relative[1]) * 60_000 : null;
+  const relative = typeof value === "string" ? /^\+(\d+)([mh])$/.exec(value) : null;
+  return relative ? now + Number(relative[1]) * (relative[2] === "h" ? 3_600_000 : 60_000) : null;
 }
 
 /**
@@ -393,8 +418,8 @@ export function harnessQuotaUntil(
 ): number | null | undefined {
   if (!supportsProviderAccounts(harness as never)) {
     if (harness === "cursor") {
-      const usage = getCursorUsage();
-      if (usage.status !== "ok") return undefined;
+      const usage = lastCursorUsage();
+      if (!usage) return undefined;
       const auto = usage.bars.find((bar) => bar.label === "Auto");
       if (!auto || auto.usedPercent < 100) return undefined;
       // A cycle whose reset already passed is back, though the cache is old.
@@ -406,7 +431,7 @@ export function harnessQuotaUntil(
   }
   const provider = harness as ProviderAccountProvider;
   const smoke = smokeAccounts();
-  const usable = accountCandidates(provider, now, cwd).filter((c) => !c.blocked);
+  const usable = accountReadings(provider, now, cwd).filter((c) => !c.blocked);
   // All logins are blocked. No reset time is known.
   if (!usable.length) return null;
   let until: number | null = null;

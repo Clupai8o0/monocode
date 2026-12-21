@@ -17,6 +17,8 @@ const store = vi.hoisted(() => ({
 
 vi.mock("../../features/agent-app/data/operatorPolicyStore", () => ({
   loadOperatorPolicy: vi.fn(async () => store.policy),
+  // The dialog's availability reads the usage settings; defaults are enough here.
+  cachedRoutingSettings: () => ({ burn: { enabled: true, hours: 36, minLeft: 10 }, pace: true, reserve: { cursor: { keep: 50 } } }),
   saveOperatorPolicy: vi.fn(async (next: OperatorPolicy) => {
     if (store.fail) {
       throw store.fail;

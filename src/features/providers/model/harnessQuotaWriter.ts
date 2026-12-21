@@ -1,20 +1,27 @@
 /**
  * Slot 11c, window side: keep `harness-quota.json` (read by the engine's role
  * picks) in step with the usage caches. Writes only when the answer changes,
- * or every 20 minutes so the engine knows the window is still there; it never
- * fetches anything itself.
+ * or every 20 minutes so the engine knows the window is still there. The only
+ * thing it fetches is a protected plan's usage (Cursor), on that same beat:
+ * its reserve needs a reading even when no usage chip is on screen.
  */
 import { invoke } from "@tauri-apps/api/core";
-import { accountCandidates, harnessQuotaUntil } from "./autoAccount";
-import { getHarnessUsage, subscribeHarnessUsage, type UsageHarness } from "./harnessUsage";
+import { cachedRoutingSettings, subscribeRoutingSettings } from "../../agent-app/data/operatorPolicyStore";
+import { freshReading, MAX_CLOCK_SKEW_MS, meterState } from "../../orchestration/model/routingPolicy";
+import { cachedMeters, setCarriedMeters, subscribeRoutingMeters } from "./routingMeters";
+import { accountReadings, autoAccountSettings, harnessQuotaUntil } from "./autoAccount";
+import { lastHarnessUsage, type UsageHarness } from "./harnessUsage";
 import {
+  quotaPools,
+  meterOnlyAccount,
   parseQuotaSnapshot,
   snapshotQuotaUntil,
   type HarnessQuotaSnapshot,
   type QuotaPool,
 } from "./harnessQuotaSnapshot";
-import { getCachedRateLimits, subscribeRateLimits } from "./rateLimitsCache";
-import { getCursorUsage, subscribeCursorUsage } from "./cursorUsage";
+import { getCachedRateLimits } from "./rateLimitsCache";
+import { exhaustedWindowResetAt } from "./rateLimits";
+import { lastCursorUsage, loadCursorUsage } from "./cursorUsage";
 
 const WHOLE_HARNESSES = ["claude", "codex", "cursor"] as const;
 const POOL_HARNESSES: UsageHarness[] = ["antigravity", "grok", "opencode"];
@@ -23,10 +30,7 @@ const HEARTBEAT_MS = 20 * 60_000;
 const PANOPTIC_CWD = "/Users/example/Documents/projects/upwork/panoptic";
 
 /** Readings from the last saved snapshot, kept until a fresh one replaces them. */
-let carried: Record<string, QuotaPool[]> = {};
 let previous: HarnessQuotaSnapshot | null = null;
-/** Harnesses whose reading was captured this session; the loaded snapshot never overwrites them. */
-let captured = new Set<string>();
 /** When the window started: the age of a whole-harness reading its cache gives no time for. */
 let startedAt = 0;
 
@@ -38,12 +42,11 @@ let startedAt = 0;
 function wholeReadingAt(harness: string, now: number, cwd?: string): number {
   let at = 0;
   if (harness === "cursor") {
-    const usage = getCursorUsage();
-    if ("checkedAt" in usage) at = usage.checkedAt;
+    at = lastCursorUsage()?.checkedAt ?? 0;
   } else {
     const provider = harness as "claude" | "codex";
     let oldest = Infinity;
-    for (const account of accountCandidates(provider, now, cwd)) {
+    for (const account of accountReadings(provider, now, cwd)) {
       if (account.blocked) continue;
       const stamp = getCachedRateLimits(provider, account.id).updatedAt || startedAt || now;
       if (stamp < oldest) oldest = stamp;
@@ -53,27 +56,8 @@ function wholeReadingAt(harness: string, now: number, cwd?: string): number {
   return at || startedAt || now;
 }
 
-/** Keep each pool harness's good reading as soon as it arrives. */
-function capturePools() {
-  for (const harness of POOL_HARNESSES) {
-    const usage = getHarnessUsage(harness);
-    if (usage.status !== "ok") continue;
-    captured.add(harness);
-    if (!usage.pools.length) {
-      delete carried[harness];
-      continue;
-    }
-    carried[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({
-      group,
-      usedPercent,
-      resetsAt,
-      updatedAt: usage.updatedAt,
-    }));
-  }
-}
 /** Nothing is written until the saved snapshot has been read (or failed to). */
 let loaded = true;
-const MAX_READING_AGE_MS = 60 * 60_000;
 
 function wholeTable(now: number, cwd?: string) {
   const until: Record<string, number | null> = {};
@@ -91,9 +75,8 @@ function wholeTable(now: number, cwd?: string) {
     const saved = snapshotQuotaUntil(previous, harness, undefined, now, cwd);
     if (saved === undefined) continue;
     if (harness === "cursor") {
-      const usage = getCursorUsage();
-      if (usage.status === "ok" && usage.bars.some((bar) => bar.label === "Auto")) continue;
-    } else if (accountCandidates(harness, now, cwd).some((c) => !c.blocked && (c.headroom ?? 0) > 0)) {
+      if (lastCursorUsage()?.bars.some((bar) => bar.label === "Auto")) continue;
+    } else if (accountReadings(harness, now, cwd).some((c) => !c.blocked && (c.headroom ?? 0) > 0)) {
       continue;
     }
     const times = cwd && previous.panopticUntil
@@ -110,9 +93,8 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
   const { until: panopticUntil, untilAt: panopticUntilAt } = wholeTable(now, PANOPTIC_CWD);
   const pools: Record<string, QuotaPool[]> = {};
   for (const harness of POOL_HARNESSES) {
-    const usage = getHarnessUsage(harness);
-    if (usage.status === "ok") {
-      if (!usage.pools.length) delete carried[harness];
+    const usage = lastHarnessUsage(harness);
+    if (usage) {
       if (usage.pools.length) {
         pools[harness] = usage.pools.map(({ group, usedPercent, resetsAt }) => ({
           group,
@@ -120,15 +102,47 @@ export function buildQuotaSnapshot(now = Date.now()): HarnessQuotaSnapshot {
           resetsAt,
           updatedAt: usage.updatedAt,
         }));
-        carried[harness] = pools[harness];
       }
       continue;
     }
-    // No reading yet (just started) or a failed one: keep the old, unexpired ones.
-    const kept = (carried[harness] ?? []).filter((pool) => now - (pool.updatedAt ?? 0) <= MAX_READING_AGE_MS);
-    if (kept.length) pools[harness] = kept;
+    // No successful refresh since startup. Never renew an old pool's timestamp.
+    const savedAt = previous?.savedAt ?? 0;
+    const kept = quotaPools(previous?.pools[harness] ?? [], now, savedAt);
+    if (kept.length) pools[harness] = kept.map((pool) => ({ ...pool, updatedAt: pool.updatedAt ?? savedAt }));
   }
-  previous = { v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt };
+  // Readers without project context must never promote a client-only seat.
+  // Without the carried rows: the old-reading rule just below decides which of those are written again.
+  const meters = cachedMeters(now, PANOPTIC_CWD, false);
+  for (const h of ["claude", "codex"] as const) {
+    for (const m of meters[h] ?? []) {
+      if (!m.blocked && meterOnlyAccount(h, m)) {
+        m.panopticOnly = true;
+        m.blocked = true;
+      }
+      if (m.headroom === 0) {
+        const reset = exhaustedWindowResetAt(getCachedRateLimits(h, m.id));
+        if (reset != null && reset > now) m.headroomUntil = reset;
+      }
+    }
+  }
+  for (const harness of [...POOL_HARNESSES, "cursor"] as const) {
+    const old = previous?.meters?.[harness];
+    if (!meters[harness] && old) {
+      // An old reading goes, unless it holds a protected plan in reserve until its reset.
+      const settings = cachedRoutingSettings();
+      const keep = settings.reserve[harness]?.keep;
+      meters[harness] = old.filter((m) =>
+        freshReading(m.updatedAt, now) || meterState(m, keep, settings, now).reserve);
+    }
+  }
+  for (const h of [...WHOLE_HARNESSES, ...POOL_HARNESSES]) {
+    const rows = meters[h];
+    if (rows) meters[h] = rows.filter((m) => m.updatedAt <= now + MAX_CLOCK_SKEW_MS);
+  }
+  previous = {
+    v: 1, savedAt: now, until, pools, panopticUntil, untilAt, panopticUntilAt,
+    meters, routing: cachedRoutingSettings(), auto: autoAccountSettings(),
+  };
   return previous;
 }
 
@@ -147,7 +161,7 @@ function flush(save: (text: string) => Promise<unknown>) {
     return;
   }
   const snapshot = buildQuotaSnapshot();
-  const body = JSON.stringify({ until: snapshot.until, pools: snapshot.pools, panopticUntil: snapshot.panopticUntil, untilAt: snapshot.untilAt, panopticUntilAt: snapshot.panopticUntilAt });
+  const body = JSON.stringify({ ...snapshot, savedAt: 0 });
   if (body === lastBody && snapshot.savedAt - lastSavedAt < HEARTBEAT_MS) return;
   // Remember the write only once it lands, so a failed save is retried.
   saving = true;
@@ -170,45 +184,57 @@ function flush(save: (text: string) => Promise<unknown>) {
     });
 }
 
+/** Keep Cursor's reading alive while it is protected; a failed read keeps the last good one. */
+function refreshProtectedUsage() {
+  if (!cachedRoutingSettings().reserve.cursor) return;
+  try {
+    void loadCursorUsage().catch(() => undefined);
+  } catch {
+    // No desktop bridge to ask (a preview or a test): the last reading stands.
+  }
+}
+
 /** Start syncing; returns a stop function. Changes are batched for a second. */
 export function startQuotaSnapshotSync(
   save: (text: string) => Promise<unknown> = (text) => invoke("harness_quota_save", { text }),
   load: () => Promise<string | null> = () => invoke<string | null>("harness_quota_load"),
+  refresh: () => void = refreshProtectedUsage,
 ): () => void {
   let stopped = false;
   const schedule = () => {
     if (timer == null) timer = setTimeout(() => flush(save), 1_000);
   };
   loaded = false;
-  captured = new Set();
   startedAt = Date.now();
-  const stops = [subscribeRateLimits(schedule),
-    subscribeHarnessUsage(() => {
-      capturePools();
-      schedule();
-    }),
-    subscribeCursorUsage(schedule),];
+  const stops = [subscribeRoutingMeters(schedule), subscribeRoutingSettings(schedule)];
   // Read the last snapshot first, so a restart with empty caches keeps its readings.
   void load()
     .then((text) => {
       if (stopped) return;
       const old = parseQuotaSnapshot(text);
-      if (old) {
-        previous = old;
-        for (const [harness, list] of Object.entries(old.pools)) {
-          if (captured.has(harness)) continue;
-          carried[harness] = list.map((pool) => ({ ...pool, updatedAt: pool.updatedAt ?? old.savedAt }));
-        }
-      }
+      const now = Date.now();
+      if (old && freshReading(old.savedAt, now)) previous = old;
+      // An old snapshot only hands on its readings; the build keeps the ones still holding a reserve.
+      else if (old?.meters && old.savedAt <= now + MAX_CLOCK_SKEW_MS)
+        previous = { v: 1, savedAt: old.savedAt, until: {}, pools: {}, meters: old.meters };
+      // The window's own picks use a protected plan's last reading until a new one arrives.
+      const reserve = cachedRoutingSettings().reserve;
+      setCarriedMeters(Object.fromEntries(
+        Object.entries(previous?.meters ?? {}).filter(([harness]) => harness in reserve),
+      ));
     })
     .catch(() => undefined)
     .finally(() => {
       if (stopped) return;
       loaded = true;
       schedule();
+      refresh();
     });
   // Heartbeat: the engine drops a snapshot older than an hour.
-  const heartbeat = setInterval(schedule, HEARTBEAT_MS);
+  const heartbeat = setInterval(() => {
+    schedule();
+    refresh();
+  }, HEARTBEAT_MS);
   return () => {
     stopped = true;
     clearInterval(heartbeat);
@@ -224,9 +250,8 @@ export function resetQuotaSnapshotSync() {
   lastSavedAt = 0;
   saving = false;
   dirty = false;
-  carried = {};
   previous = null;
-  captured = new Set();
   startedAt = 0;
   loaded = true;
+  setCarriedMeters({});
 }

@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as identity from "./providerAccountIdentity";
+import { windowRouting } from "./routingMeters";
 import { errorRateLimits, fetchingRateLimits, idleRateLimits, unavailableRateLimits } from "./rateLimits";
 import { clearCachedRateLimits, setCachedRateLimits } from "./rateLimitsCache";
 import {
@@ -10,9 +12,11 @@ import {
 } from "./providerAccounts";
 import {
   SMOKE_ACCOUNTS_KEY,
+  accountCandidates,
   accountStartError,
   autoAccountPick,
   harnessQuotaUntil,
+  primeAccountCandidates,
   resolveRequestedAccount,
   setAutoAccount,
 } from "./autoAccount";
@@ -46,6 +50,98 @@ function seedClaudeTwoAccounts(label = "cx") {
 }
 
 describe("resolveRequestedAccount", () => {
+  it("keeps stale headroom for the lead pick without burning", async () => {
+    const now = Date.now();
+    saveProviderAccount({ provider: "claude", id: "work", label: "Work" });
+    const plans = vi.spyOn(identity, "readProviderAccountIdentity").mockImplementation(
+      async (_, id) => ({ plan: id === "default" ? "Max 20x" : "Pro" }),
+    );
+    try {
+      for (const [id, usedPercent] of [["default", 95], ["work", 20]] as const) {
+        const limits = { ...idleRateLimits("claude"), updatedAt: now - 2 * 3_600_000,
+          weekly: { usedPercent, windowMinutes: 10_080, resetsAt: now + 3_600_000 } };
+        setCachedRateLimits("claude", id, errorRateLimits("claude", "offline", limits));
+      }
+      await primeAccountCandidates(["claude"]);
+      expect(autoAccountPick("claude", "lead")?.id).toBe("work");
+      expect(accountCandidates("claude", now).map((c) => [c.headroom, c.burnUntil]))
+        .toEqual([[5, undefined], [80, undefined]]);
+    } finally {
+      plans.mockRestore();
+    }
+  });
+
+  it("keeps reviews on the default unless Auto picks a burning account", () => {
+    seedClaudeTwoAccounts();
+    const review = () => autoAccountPick("claude", "review", [], "/p");
+    expect(review()).toBeNull();
+    const seed = JSON.parse(localStorage.getItem(SMOKE_ACCOUNTS_KEY)!);
+    Object.assign(seed["claude:account-cx-1"], { usedPercent: 20, windowMinutes: 10_080, resetsAt: "+12h" });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify(seed));
+    expect(review()?.id).toBe("account-cx-1");
+    setAutoAccount("claude", false);
+    expect(review()).toBeNull();
+  });
+
+  it("moves a review off a login that is out, only when Auto is on", () => {
+    seedClaudeTwoAccounts();
+    const seed = JSON.parse(localStorage.getItem(SMOKE_ACCOUNTS_KEY)!);
+    seed["claude:default"].headroom = 0;
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify(seed));
+    const review = () => autoAccountPick("claude", "review", [], "/p");
+    expect(review()?.id).toBe("account-cx-1");
+    setAutoAccount("claude", false);
+    expect(review()).toBeNull();
+  });
+
+  it("only promotes the selected login with Auto off", () => {
+    seedClaudeTwoAccounts();
+    const seed = JSON.parse(localStorage.getItem(SMOKE_ACCOUNTS_KEY)!);
+    Object.assign(seed["claude:account-cx-1"], { usedPercent: 20, windowMinutes: 10_080, resetsAt: "+12h" });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify(seed));
+    setAutoAccount("claude", false);
+    expect(windowRouting("/p").stateOf("claude").burn).toBe(false);
+    selectProviderAccount("claude", "/p", "account-cx-1");
+    expect(windowRouting("/p").stateOf("claude").burn).toBe(true);
+    expect(windowRouting("/p", Date.now(), undefined, undefined, { review: true }).stateOf("claude").burn).toBe(false);
+    setAutoAccount("claude", true);
+    expect(windowRouting("/other").stateOf("claude").burn).toBe(true);
+  });
+
+  it("does not promote a burn the Auto picker skips for low headroom", () => {
+    seedClaudeTwoAccounts();
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
+      "claude:default": { usedPercent: 30 },
+      "claude:account-cx-1": { usedPercent: 88, windowMinutes: 10_080, resetsAt: "+1h" },
+    }));
+    expect(autoAccountPick("claude", "worker")?.id).toBe("default");
+    expect(windowRouting("/p").stateOf("claude").burn).toBe(false);
+  });
+
+  it("keeps an account in reserve when another login can still run", () => {
+    seedClaudeTwoAccounts();
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify({
+      "claude:default": { plan: "Ultra", usedPercent: 10 },
+      "claude:account-cx-1": { plan: "Pro", usedPercent: 60 },
+    }));
+    const candidates = accountCandidates("claude", Date.now(), "/p", {
+      burn: { enabled: true, hours: 36, minLeft: 10 }, pace: true, reserve: { claude: { keep: 50 } },
+    });
+    expect(candidates.find((c) => c.id === "account-cx-1")?.blocked).toBe(true);
+    expect(candidates.find((c) => c.id === "default")?.blocked).toBeFalsy();
+  });
+
+  it("uses the seeded long window for a worker even when the tightest window has less left", () => {
+    seedClaudeTwoAccounts();
+    const seed = JSON.parse(localStorage.getItem(SMOKE_ACCOUNTS_KEY)!);
+    Object.assign(seed["claude:default"], {
+      usedPercent: 57, headroom: 20, windowMinutes: 10_080, resetsAt: "+840m",
+    });
+    localStorage.setItem(SMOKE_ACCOUNTS_KEY, JSON.stringify(seed));
+    expect(accountCandidates("claude", 1000)[0].burnUntil).toBe(1000 + 840 * 60_000);
+    expect(autoAccountPick("claude", "worker")?.reason).toBe("Auto picked Ultra: 43% left and it resets in 14h.");
+  });
+
   it("marks a provider unavailable when every login is blocked, but not when usage is unknown", () => {
     const cwd = "/personal";
     saveProviderAccount({ id: "client", provider: "codex", label: "codex-3" });
@@ -247,4 +343,24 @@ describe("resolveRequestedAccount", () => {
       }),
     ).toThrow('Unknown claude account "nonexistent"');
   });
+});
+
+it("scores the asking session's own login in the window when Auto is off", () => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const limits = (resetsAt: number) => ({
+    ...idleRateLimits("claude"), updatedAt: now, status: "ok" as const,
+    weekly: { usedPercent: 40, resetsAt, windowMinutes: 10_080 },
+  });
+  saveProviderAccount({ id: "account-work-1", provider: "claude", label: "work" });
+  setAutoAccount("claude", false);
+  setCachedRateLimits("claude", DEFAULT_PROVIDER_ACCOUNT_ID, limits(now + 5 * hour));
+  setCachedRateLimits("claude", "account-work-1", limits(now + 100 * hour));
+  const burn = (source?: { harness: "claude" | "codex"; providerAccountId?: string }) =>
+    windowRouting("/p", now, undefined, undefined, { source }).stateOf("claude").burn;
+  // The project's selected login is the default one, which resets in five hours.
+  expect(burn()).toBe(true);
+  // A session on the other login is scored on that login, as the engine does.
+  expect(burn({ harness: "claude", providerAccountId: "account-work-1" })).toBe(false);
+  expect(burn({ harness: "codex", providerAccountId: "account-work-1" })).toBe(true);
 });

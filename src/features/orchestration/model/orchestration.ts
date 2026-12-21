@@ -7,7 +7,7 @@ import { checkCompletedTask, taskCheckSummary, type VerifyOutcome } from "./orch
 import {
   CLIENT_HARNESSES,
   pickForRole,
-  skippedText,
+  rolePickNote,
   WORKER_ROLES,
   type ModelAvailability,
   type ModelRole,
@@ -67,7 +67,7 @@ export type RunModelRoles = {
 };
 export type OrchestrationHost = {
   /** Slot 8b: role table for this run's project; absent means no table (old behavior). */
-  modelRoles?(run: OrchestrationRun): RunModelRoles | Promise<RunModelRoles>;
+  modelRoles?(run: OrchestrationRun, review?: boolean): RunModelRoles | Promise<RunModelRoles>;
   verifyCommand?(run: OrchestrationRun): string | undefined | Promise<string | undefined>;
   /** Fill in discovered models before choices() is read; the engine has no bundled Codex list. */
   loadChoices?(): Promise<void>;
@@ -1532,11 +1532,12 @@ export class Orchestrator {
       throw new Error("Models and roles is unavailable here; pass harness and model instead.");
     await this.host.loadChoices?.();
     const roles = await this.host.modelRoles(run);
-    const { pick, skipped } = pickForRole(roles.list(role), {
+    const result = pickForRole(roles.list(role), {
       ...roles.availability,
       installed: this.runCatalog(run),
     });
-    const note = skipped.map(skippedText).join("; ") || undefined;
+    const { pick } = result;
+    const note = rolePickNote(result);
     if (!pick)
       throw new Error(
         `No model in the ${role} list can run here${note ? ` (${note})` : ""}. Change Settings → Models and roles, or pass harness and model.`,

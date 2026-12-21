@@ -15,27 +15,73 @@ import { operatorProject, operatorProjectClientSync, operatorReach, operatorVeri
 import { orchestrationStorage } from "./orchestration-storage";
 import { OrchestrationWorktrees } from "./orchestration-worktrees";
 import { handleEngineApp } from "./agent-app";
-import { accountEnv } from "./accounts";
+import { accountEnv, listAccounts } from "./accounts";
 import { orchestrationProjectCwd, orchestrationCheckoutCwd } from "../src/features/orchestration/model/orchestrationState";
 import { runVerifyCommand } from "./orchestration-verify";
 import { buildRunModelRoles } from "../src/features/orchestration/model/runModelRoles";
 import { CLIENT_HARNESSES } from "../src/features/orchestration/model/modelRoles";
-import { parseQuotaSnapshot, snapshotQuotaUntil } from "../src/features/providers/model/harnessQuotaSnapshot";
+import { freshReading, meterCandidate, parseRoutingSettings } from "../src/features/orchestration/model/routingPolicy";
+import { pickAccount } from "../src/features/providers/model/accountPick";
+import { headroomReset, parseQuotaSnapshot, snapshotQuotaUntil, snapshotRouting, type MeterRouting, type RoutingAccounts } from "../src/features/providers/model/harnessQuotaSnapshot";
+
+/** Keep the lead's login. Only Auto account may move it: off a login that is out, or onto a plan to use up. */
+function roleAccount(routing: MeterRouting, harness: HarnessId, inherited?: string) {
+  if (harness !== "claude" && harness !== "codex") return inherited;
+  if (!routing.auto[harness]) return inherited;
+  const { meters, settings, now } = routing;
+  const candidates = (meters[harness] ?? []).map((m) =>
+    meterCandidate(m, settings.reserve[harness]?.keep, settings, now),
+  );
+  const current = candidates.find((c) => c.id === (inherited ?? "default"));
+  const unavailable = current?.blocked || current?.headroom === 0;
+  const pick = pickAccount({ provider: harness, candidates, role: "worker", now });
+  if (!unavailable && !candidates.find((c) => c.id === pick?.id)?.burnUntil) return inherited;
+  return pick?.id ?? inherited;
+}
 
 /** Slot 11c: the window's quota snapshot, written beside the Operator policy. */
-export function engineQuotaUntil(policyPath: string | undefined, cwd?: string): ((harness: HarnessId, model?: string) => number | null | undefined) | undefined {
-  if (!policyPath) {
-    return undefined;
-  }
-  let text: string | null = null;
+export function engineModelUsage(
+  policyPath: string | undefined, cwd?: string, policy?: OperatorPolicy["routing"], directory?: string,
+  accounts?: RoutingAccounts,
+) {
+  let snapshot = null;
   try {
-    text = readFileSync(join(dirname(policyPath), "harness-quota.json"), "utf8");
+    if (policyPath) snapshot = parseQuotaSnapshot(readFileSync(join(dirname(policyPath), "harness-quota.json"), "utf8"));
   } catch {
-    return undefined;
+    // No window has written a snapshot yet.
   }
-  const snapshot = parseQuotaSnapshot(text);
   const now = Date.now();
-  return snapshot ? (harness, model) => snapshotQuotaUntil(snapshot, harness, model, now, cwd) : undefined;
+  // Window profiles are not necessarily registered on this host.
+  if (directory && snapshot?.meters) {
+    const accounts = listAccounts(directory);
+    for (const h of ["claude", "codex"] as const) {
+      const rows = snapshot.meters[h];
+      if (rows) snapshot.meters[h] = rows.filter((m) =>
+        m.id === "default" || accounts.some((a) => a.provider === h && a.id === m.id),
+      );
+    }
+  }
+  const routing = snapshotRouting(snapshot, now, cwd, parseRoutingSettings(policy), accounts);
+  const quotaUntil = snapshot
+    ? (harness: HarnessId, model?: string) => {
+        const until = snapshotQuotaUntil(snapshot, harness, model, now, cwd);
+        if (until !== undefined || (harness !== "claude" && harness !== "codex")) return until;
+        const accounts = routing.meters[harness];
+        if (accounts?.length && accounts.every((m) => m.blocked || m.headroom === 0)) {
+          const usable = accounts.filter((m) => !m.blocked);
+          const resets = usable.map(headroomReset)
+            .filter((reset): reset is number => reset != null && reset > now);
+          if (resets.length) return Math.min(...resets);
+          if (usable.every((m) => freshReading(m.updatedAt, now))) return null;
+        }
+        return undefined;
+      }
+    : undefined;
+  return { quotaUntil, routing, accountFor: (h: HarnessId, inherited?: string) => roleAccount(routing, h, inherited) };
+}
+
+export function engineQuotaUntil(policyPath: string | undefined, cwd?: string) {
+  return engineModelUsage(policyPath, cwd).quotaUntil;
 }
 
 // A path that cannot be resolved is compared as written, like the window does.
@@ -82,10 +128,13 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   choices() { return this.control.choices(); }
   loadChoices() { return this.control.loadCatalog(); }
   /** Slot 8b: the same table the window reads; quota skips come from the window's snapshot (11c). */
-  modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0]) {
+  modelRoles(run: Parameters<NonNullable<OrchestrationHost["modelRoles"]>>[0], review = false) {
     const policy = this.control.policy.read();
     const cwd = orchestrationProjectCwd(run);
-    return buildRunModelRoles(policy, cwd, clientWorkspace(policy, cwd, orchestrationCheckoutCwd(run)), this.control.choices(), engineQuotaUntil(this.control.options.operatorPolicyPath, cwd));
+    const lead = review ? undefined : this.engine.session(run.leadId);
+    const inherited = lead && { [lead.session.harness]: lead.accountId };
+    const { quotaUntil, routing } = this.control.modelUsage(cwd, policy, { inherited });
+    return buildRunModelRoles(policy, cwd, clientWorkspace(policy, cwd, orchestrationCheckoutCwd(run)), this.control.choices(), quotaUntil, routing);
   }
   verifyCommand(run: Parameters<NonNullable<OrchestrationHost["verifyCommand"]>>[0]) {
     // Same rule order as the window and Rust; a symlinked rule applies at the real path.
@@ -100,7 +149,9 @@ export class EngineOrchestrationHost implements OrchestrationHost {
   }
   taskDiff(...args: Parameters<NonNullable<OrchestrationHost["taskDiff"]>>) { return this.worktrees.diff(...args); }
   runReview(run: Parameters<NonNullable<OrchestrationHost["runReview"]>>[0], task: Parameters<NonNullable<OrchestrationHost["runReview"]>>[1], reviewer: Parameters<NonNullable<OrchestrationHost["runReview"]>>[2], prompt: string, signal: AbortSignal) {
+    const usage = this.control.modelUsage(orchestrationProjectCwd(run), this.control.policy.read());
     return this.engine.runTextPrompt(reviewer.harness, {
+      providerAccountId: usage.accountFor(reviewer.harness),
       cwd: task.workspace?.checkoutCwd ?? orchestrationCheckoutCwd(run), model: reviewer.model,
       prompt, intent: "plan", ephemeral: true, signal, timeoutMs: 10 * 60_000,
     });
@@ -116,11 +167,15 @@ export class EngineOrchestrationHost implements OrchestrationHost {
     }
     const prepared = await this.worktrees.prepare(run, task);
     const lead = this.engine.session(run.leadId)!;
+    const inherited = task.harness === lead.session.harness ? lead.accountId : undefined;
+    const accountId = task.role
+      ? this.control.modelUsage(orchestrationProjectCwd(run), this.control.policy.read()).accountFor(task.harness, inherited)
+      : inherited;
     this.engine.command({
       type: "create", commandId: `worker-create-${task.sessionId}`, projectId: lead.projectId,
       worktreeCwd: prepared.workspace.checkoutCwd, harness: task.harness,
       model: task.model, modelSettings: task.modelSettings ?? {}, runtimeMode: lead.session.runtimeMode,
-      accountId: task.harness === lead.session.harness ? lead.accountId : undefined,
+      accountId,
     }, { sessionId: task.sessionId, orchestrationLeadId: run.leadId });
     return prepared;
   }
@@ -157,6 +212,10 @@ export class EngineOrchestrationHost implements OrchestrationHost {
 }
 
 export class EngineControl {
+  modelUsage(cwd: string, policy: OperatorPolicy, accounts?: RoutingAccounts) {
+    return engineModelUsage(this.options.operatorPolicyPath, cwd, policy.routing, this.engine.store.directory, accounts);
+  }
+
   readonly orchestrator: Orchestrator;
   readonly grants: ControlGrants;
   readonly ready: Promise<void>;

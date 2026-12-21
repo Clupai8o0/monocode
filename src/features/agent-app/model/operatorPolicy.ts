@@ -17,6 +17,7 @@ import {
   parseModelRoleTable,
   type ModelRoleTable,
 } from "../../orchestration/model/modelRoles";
+import { parseRoutingSettings, type RoutingSettings } from "../../orchestration/model/routingPolicy";
 import {
   isEqualOrInside,
   pathKey,
@@ -44,6 +45,7 @@ export type OperatorPolicy = {
   projects: Record<string, OperatorProjectRule>;
   /** Slot 8b: Settings → Models and roles, the global lists. */
   models?: ModelRoleTable;
+  routing?: RoutingSettings;
 };
 
 export type OperatorProject = {
@@ -146,6 +148,7 @@ export function parseOperatorPolicy(raw: unknown): OperatorPolicy {
     clientFolders: [...clientFolders],
     projects: Object.fromEntries(rules),
     ...(models && Object.keys(models).length ? { models } : {}),
+    ...(raw.routing !== undefined ? { routing: parseRoutingSettings(raw.routing) } : {}),
   };
 }
 

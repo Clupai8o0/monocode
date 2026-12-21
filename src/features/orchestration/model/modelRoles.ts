@@ -8,6 +8,7 @@
  * Pure: imports no React, Tauri or DOM, so the window and the engine share it.
  */
 import { HARNESS_TITLE, HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { firstText, rankForRole, type ModelRouting } from "./routingPolicy";
 
 export const MODEL_ROLES = [
   "lead",
@@ -58,9 +59,10 @@ export type ModelAvailability = {
    * comes back, or null when unknown. undefined when it has headroom or no data.
    */
   quotaUntil?: (harness: HarnessId, model?: string) => number | null | undefined;
+  routing?: ModelRouting;
 };
 
-export type BlockedReason = "client" | "not-installed" | "quota";
+export type BlockedReason = "client" | "not-installed" | "quota" | "reserve";
 
 export type SkippedModel = {
   harness: HarnessId;
@@ -68,10 +70,13 @@ export type SkippedModel = {
   reason: BlockedReason;
   /** For "quota": when it comes back, if known. */
   until?: number;
+  used?: number;
+  keep?: number;
 };
 
 export type RolePick = {
   pick?: ModelRoleEntry;
+  why?: string;
   /** Rows passed over before the pick, in order, with why. */
   skipped: SkippedModel[];
 };
@@ -177,6 +182,11 @@ export function blockedReason(
   const until = availability.quotaUntil?.(harness, model);
   if (until !== undefined)
     return { harness, model, reason: "quota", ...(until !== null ? { until } : {}) };
+  const state = availability.routing?.stateOf(harness, model);
+  if (state?.reserve) {
+    const keep = availability.routing?.settings.reserve[harness]?.keep;
+    return { harness, model, reason: "reserve", used: 100 - (state.left ?? 0), keep };
+  }
   return null;
 }
 
@@ -191,16 +201,34 @@ export function pickForRole(
   options: { excludeFamily?: string } = {},
 ): RolePick {
   const skipped: SkippedModel[] = [];
-  for (const entry of rankEntries(entries)) {
-    if (
-      options.excludeFamily !== undefined &&
-      modelFamily(entry.harness, entry.model) === options.excludeFamily
-    )
-      continue;
+  const { routing } = availability;
+  const candidates = options.excludeFamily === undefined ? entries : entries.filter(
+    (entry) => modelFamily(entry.harness, entry.model) !== options.excludeFamily,
+  );
+  const plain = rankEntries(candidates);
+  // Reserves are out of the running, but still explain why they were skipped.
+  if (routing) {
+    for (const entry of plain) {
+      if (!routing.stateOf(entry.harness, entry.model).reserve) continue;
+      const reason = blockedReason(entry, availability);
+      if (reason) skipped.push(reason);
+    }
+  }
+  for (const entry of routing ? rankForRole(candidates, routing.stateOf) : plain) {
     const blocked = blockedReason(entry, availability);
     if (blocked) {
       skipped.push(blocked);
       continue;
+    }
+    if (routing && entry.weight > 0) {
+      const original = plain.find((row) => row === entry || !blockedReason(row, availability));
+      const state = routing.stateOf(entry.harness, entry.model);
+      if (original !== entry && original) {
+        const previous = routing.stateOf(original.harness, original.model);
+        if (state.burn || state.pace !== previous.pace) {
+          return { pick: entry, skipped, why: firstText(entry.harness, state, routing.now ?? Date.now()) };
+        }
+      }
     }
     return { pick: entry, skipped };
   }
@@ -225,13 +253,19 @@ function clock(at: number): string {
 }
 
 /** Short reason text: "client project", "not installed", "out of quota until 14:00". */
-export function blockedText(skip: Pick<SkippedModel, "reason" | "until">): string {
+export function blockedText(skip: Pick<SkippedModel, "reason" | "until" | "used" | "keep">): string {
   if (skip.reason === "client") return "client project";
   if (skip.reason === "not-installed") return "not installed";
+  if (skip.reason === "reserve")
+    return `kept in reserve (${Math.round(skip.used ?? 0)}% used, keeps ${skip.keep}%)`;
   return skip.until !== undefined ? `out of quota until ${clock(skip.until)}` : "out of quota";
 }
 
 /** One line for a card: "Antigravity skipped: out of quota until 14:00". */
 export function skippedText(skip: SkippedModel): string {
   return `${HARNESS_TITLE[skip.harness]} skipped: ${blockedText(skip)}`;
+}
+
+export function rolePickNote({ skipped, why }: RolePick): string | undefined {
+  return [...skipped.map(skippedText), why].filter(Boolean).join("; ") || undefined;
 }
