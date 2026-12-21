@@ -21,6 +21,8 @@ export type ProjectProviderSettings = {
   hidden?: HarnessId[];
   /** New chats here start supervised instead of in full access. */
   askForApprovals?: boolean;
+  /** New chats here work in the project folder, not in their own worktree. */
+  stayInFolder?: boolean;
 };
 
 type Stored = Record<string, ProjectProviderSettings>;
@@ -92,6 +94,18 @@ export function setProjectFullAccess(project: string, on: boolean): void {
   }));
 }
 
+/** New chats get their own worktree by default; a project can turn it off. */
+export function projectChatsUseWorktrees(project: string | undefined): boolean {
+  return !loadProjectProviderSettings(project).stayInFolder;
+}
+
+export function setProjectChatsUseWorktrees(project: string, on: boolean): void {
+  update(project, (current) => ({
+    ...current,
+    stayInFolder: on ? undefined : true,
+  }));
+}
+
 export function clearProjectProviders(project: string): void {
   const key = pathKey(project);
   const all = { ...readAll() };
@@ -147,7 +161,8 @@ function empty(value: ProjectProviderSettings): boolean {
     value.defaultModel == null &&
     Object.keys(value.models ?? {}).length === 0 &&
     (value.hidden ?? []).length === 0 &&
-    !value.askForApprovals
+    !value.askForApprovals &&
+    !value.stayInFolder
   );
 }
 
@@ -211,6 +226,7 @@ function normalize(value: ProjectProviderSettings): ProjectProviderSettings {
     if (hidden.length > 0) next.hidden = hidden;
   }
   if (value.askForApprovals === true) next.askForApprovals = true;
+  if (value.stayInFolder === true) next.stayInFolder = true;
   return next;
 }
 

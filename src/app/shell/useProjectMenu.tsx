@@ -7,6 +7,7 @@ import {
   Bot,
   FolderOpen,
   FolderTree,
+  GitBranch,
   House,
   ImagePlus,
   Lock,
@@ -60,6 +61,12 @@ import {
   updateProjectGroup,
   type ProjectGroup,
 } from "../../features/projects/model/projectGroups";
+import {
+  projectChatsUseWorktrees,
+  setProjectChatsUseWorktrees,
+  subscribeProjectProviders,
+} from "../../features/sessions/model/projectProviders";
+import { remoteProjectFor } from "../../features/connections/model/remoteProjects";
 import { useTabGroupLogos } from "../../features/projects/hooks/useTabGroupLogos";
 import { ProjectBackgroundDialog } from "../../features/projects/ui/ProjectBackgroundDialog";
 import { ProjectModelsDialog } from "../../features/projects/ui/ProjectModelsDialog";
@@ -110,6 +117,8 @@ function projectMenuExtraItems(
   railOptions: boolean,
   /** null while the Operator policy has not loaded; its items stay disabled. */
   operator: OperatorProject | null,
+  /** null where chats never get a worktree (projects on another machine). */
+  chatWorktrees: boolean | null,
 ): TabGroupMenuExtraItem[] {
   const groupSubmenu: ExplorerMenuItem[] = [
     { kind: "item", id: "project-group:new", label: "New group…" },
@@ -193,6 +202,15 @@ function projectMenuExtraItems(
       id: "notifications-settings",
       label: "Notification settings…",
       icon: Settings,
+    });
+  }
+  if (chatWorktrees !== null) {
+    items.push({
+      id: "chat-worktrees",
+      label: "Worktree per chat",
+      description: "Off: new chats work right in the project folder.",
+      icon: GitBranch,
+      checked: chatWorktrees,
     });
   }
   items.push(
@@ -294,6 +312,13 @@ export function useProjectMenu({
   useEffect(
     () =>
       subscribeProjectPathsChanged(() =>
+        setStorageRevision((revision) => revision + 1),
+      ),
+    [],
+  );
+  useEffect(
+    () =>
+      subscribeProjectProviders(() =>
         setStorageRevision((revision) => revision + 1),
       ),
     [],
@@ -464,6 +489,9 @@ export function useProjectMenu({
           setMenuError(error instanceof Error ? error.message : String(error));
         });
       return false;
+    } else if (action === "chat-worktrees") {
+      setProjectChatsUseWorktrees(path, !projectChatsUseWorktrees(path));
+      return false;
     } else if (action === "operator-client") {
       const policy = operatorPolicy.policy;
       if (!policy) return false;
@@ -580,6 +608,9 @@ export function useProjectMenu({
           operatorPolicy.policy
             ? operatorProject(operatorPolicy.policy, projectMenu.path)
             : null,
+          remoteProjectFor(projectMenu.path)
+            ? null
+            : projectChatsUseWorktrees(projectMenu.path),
         )}
         footer={
           menuError ? (

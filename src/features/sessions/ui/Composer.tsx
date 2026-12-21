@@ -132,6 +132,10 @@ import { RuntimeNotice } from "../runtime/RuntimeNotice";
 import { MessageQueue } from "./MessageQueue";
 import { SkillPicker } from "../../skills/ui/SkillPicker";
 import { pathKey, projectKey } from "../../../shared/lib/paths";
+import {
+  projectChatsUseWorktrees,
+  subscribeProjectProviders,
+} from "../model/projectProviders";
 import { consumeQuoteRequest, type QuoteRequest } from "../model/quoteDraft";
 import { useTabGroupLogos } from "../../projects/hooks/useTabGroupLogos";
 import { useProjectBranchesState } from "../../source-control/hooks/useProjectBranches";
@@ -494,9 +498,16 @@ export function Composer({
     draftWorkspace && enabled && !busy,
   );
   // Slot 3: an unset mode means the chat gets its own worktree on first send
-  // when the folder is a git checkout on a branch.
+  // when the folder is a git checkout on a branch, unless the project turned
+  // that off.
+  const chatsUseWorktrees = useSyncExternalStore(
+    subscribeProjectProviders,
+    () => projectChatsUseWorktrees(cwd),
+    () => true,
+  );
   const effectiveWorkspaceMode: WorkspaceMode =
-    workspaceMode ?? (draftBranches?.current ? "worktree" : "current");
+    workspaceMode ??
+    (chatsUseWorktrees && draftBranches?.current ? "worktree" : "current");
   const resolvedWorktreeBase =
     worktreeBase && worktreeBase !== "HEAD"
       ? worktreeBase

@@ -37,6 +37,7 @@ vi.mock("../../source-control/hooks/useProjectBranches", () => ({
   }),
 }));
 
+import { setProjectChatsUseWorktrees } from "../model/projectProviders";
 import { Composer, ComposerAction } from "./Composer";
 import {
   clearMcpSettingsCache,
@@ -1459,6 +1460,44 @@ describe("Composer question focus", () => {
     expect(
       container.querySelector('[aria-label="Branch mc/greeting"]'),
     ).not.toBeNull();
+  });
+
+  it("defaults a draft to the project folder once the project turns worktrees off", async () => {
+    const render = () =>
+      root.render(
+        createElement(Composer, {
+          focused: true,
+          harness: "claude" as const,
+          model: "claude-sonnet",
+          runtimeMode: "supervised" as const,
+          cwd: "/repo-vault",
+          executionCwd: "/repo-vault",
+          branch: "main",
+          hideProjectPicker: true,
+          draftWorkspace: true,
+          onFocus: vi.fn(),
+          onCwdChange: vi.fn(),
+          onBranchChange: vi.fn(async () => {}),
+          onWorktreeChange: vi.fn(async () => {}),
+          onWorkspaceModeChange: vi.fn(),
+          onWorktreeBaseChange: vi.fn(),
+          onModelChange: vi.fn(),
+          onRuntimeModeChange: vi.fn(),
+          onSubmit: vi.fn(),
+        }),
+      );
+    await act(async () => render());
+    expect(
+      container.querySelector('[aria-label="Workspace New worktree"]'),
+    ).not.toBeNull();
+    try {
+      await act(async () => setProjectChatsUseWorktrees("/repo-vault", false));
+      expect(
+        container.querySelector('[aria-label="Workspace Current checkout"]'),
+      ).not.toBeNull();
+    } finally {
+      await act(async () => setProjectChatsUseWorktrees("/repo-vault", true));
+    }
   });
 
   it("toggles a draft between the current checkout and a new worktree", async () => {
