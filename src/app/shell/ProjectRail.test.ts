@@ -152,6 +152,39 @@ it("holds grouped and ungrouped rows under the pointer, then applies the latest 
   }
 });
 
+it("holds the order when Last used is switched on under a resting pointer", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const recents = ["/a", "/b", "/c"].map((path, i) => ({ path, openedAt: i + 1 }));
+  const rows = () => [...container.querySelectorAll<HTMLElement>("[data-project-path]")];
+  const paths = () => rows().map((row) => row.dataset.projectPath);
+  try {
+    saveProjectRailSort("manual");
+    saveProjectRailOrder(["/a", "/b", "/c"]);
+    seedProjectUse(recents);
+    await act(async () => root.render(createElement(ProjectRail, {
+      cwd: "/a", recents, onOpenProject: vi.fn(), onSelectProject: vi.fn(),
+    })));
+    expect(paths()).toEqual(["/a", "/b", "/c"]);
+    const [row] = rows();
+    act(() => row.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })));
+    // Another window flips the setting: no new pointer event arrives here.
+    act(() => saveProjectRailSort("lastUsed"));
+    expect(paths()).toEqual(["/c", "/b", "/a"]);
+    act(() => markProjectsUsed(["/a"], 10));
+    expect(paths()).toEqual(["/c", "/b", "/a"]);
+    act(() => rows()[0].dispatchEvent(new PointerEvent("pointerout", { bubbles: true })));
+    expect(paths()).toEqual(["/a", "/c", "/b"]);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    localStorage.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("switches live and saves manual drags within grouped and ungrouped rows", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");

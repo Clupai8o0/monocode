@@ -40,6 +40,7 @@ import { MOD } from "../../platform/tauri/platform";
 import { useTrafficLightsVisible } from "../../platform/tauri/useTrafficLightsVisible";
 import { pathKey, projectKey, projectName } from "../../shared/lib/paths";
 import {
+  loadProjectUse,
   useRailProjectUse,
   type ProjectUse,
 } from "../../features/projects/model/projectUse";
@@ -222,12 +223,17 @@ export function ProjectRail({
   const [pinnedPaths, setPinnedPaths] = useState(loadPinnedProjects);
   const liveUse = useRailProjectUse();
   const manual = liveUse === null;
+  const [hovering, setHovering] = useState(false);
   const [heldUse, setHeldUse] = useState<ProjectUse | null>(null);
   const projectUse = manual ? null : heldUse ?? liveUse;
   useEffect(() => {
-    // Hiding the list or changing modes can skip pointerleave.
-    if (!visible || settingsOpen || manual) setHeldUse(null);
-  }, [visible, settingsOpen, manual]);
+    // Hiding the list can skip pointerleave.
+    if (!visible || settingsOpen) setHovering(false);
+  }, [visible, settingsOpen]);
+  useEffect(() => {
+    // Also holds when another window switches to Last used under a resting pointer.
+    setHeldUse(hovering && !manual ? loadProjectUse() : null);
+  }, [hovering, manual]);
   const [groupLabels, setGroupLabels] = useState(loadTabGroupLabels);
   const [groupColors, setGroupColors] = useState(loadTabGroupColors);
   const [groupMascots, setGroupMascots] = useState(loadTabGroupMascots);
@@ -486,8 +492,8 @@ export function ProjectRail({
               lockOverscroll(el);
               scrollRef.current = el;
             }}
-            onPointerEnter={() => setHeldUse(liveUse)}
-            onPointerLeave={() => setHeldUse(null)}
+            onPointerEnter={() => setHovering(true)}
+            onPointerLeave={() => setHovering(false)}
             className="flex min-h-[140px] flex-1 flex-col overflow-y-auto overscroll-none pb-2"
           >
             {monos ? <MonoRailSection {...monos} /> : null}
