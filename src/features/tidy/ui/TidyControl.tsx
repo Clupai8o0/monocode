@@ -158,7 +158,7 @@ export const TidyControl = memo(function TidyControl({
       const done = await onArchive(id, true).catch(() => false);
       const refusal = takeArchiveRefusal(id);
       if (!done) {
-        reasons[id] = refusal ?? KEPT_UNKNOWN;
+        reasons[id] = refusal?.trim() || KEPT_UNKNOWN;
         stopped = true;
         continue;
       }
