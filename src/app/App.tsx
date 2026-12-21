@@ -607,6 +607,7 @@ import {
   preferredModelSettings,
   resolveModel,
   saveLastModelSettings,
+  saveLastUsedModel,
   saveRecentModelChoice,
 } from "../features/sessions/model/models";
 
@@ -7827,6 +7828,7 @@ function Workspace({
       if (isPreparingHandoff(current)) return;
       const resolved = resolveModel(harness, model);
       saveRecentModelChoice(resolved.harness, resolved.id);
+      saveLastUsedModel(resolved.harness, resolved.id);
       if (current.modelSettings) {
         saveLastModelSettings(current.modelSettings, "fill");
       }

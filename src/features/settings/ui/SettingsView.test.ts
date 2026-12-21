@@ -1180,7 +1180,27 @@ describe("providers scope inheritance", () => {
     await act(async () => option!.click());
   }
 
+  it("lets a project pin the global default provider while new chats follow the last pick", async () => {
+    localStorage.setItem(
+      "monocode.lastModel",
+      JSON.stringify({ harness: "claude", model: "claude:opus-5" }),
+    );
+    await render("providers");
+
+    await selectScope("repo");
+
+    const claudeRow = container
+      .querySelector('[aria-label^="Claude Code model"]')!
+      .closest(".settings-row")!;
+    const pin = Array.from(
+      claudeRow.querySelectorAll<HTMLButtonElement>("button"),
+    ).find((node) => node.textContent?.trim() === "Use by default");
+    expect(pin).toBeTruthy();
+    expect(pin!.disabled).toBe(false);
+  });
+
   it("inherits the global default provider and picker visibility in project scope", async () => {
+    localStorage.setItem("monocode.newChatModel", "default");
     localStorage.setItem(
       "monocode.lastModel",
       JSON.stringify({ harness: "claude", model: "claude:opus-5" }),

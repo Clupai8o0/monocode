@@ -33,9 +33,11 @@ import {
 import {
   getModelSnapshot,
   subscribeModels,
+  firstEnabledHarness,
   mergeModelSettings,
   loadLastModelSettings,
   saveLastModelSettings,
+  saveLastUsedModel,
   saveRecentModelChoice,
 } from "../../sessions/model/models";
 import {
@@ -120,7 +122,12 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
     HarnessId[] | null
   >(null);
   const [cwd, setCwd] = useState(() => initialQuickProject(projects));
-  const [choice, setChoice] = useState(initialQuickChoice);
+  const [choice, setChoice] = useState(() => initialQuickChoice(cwd));
+  // A model picked in this composer survives a project switch; otherwise the
+  // choice follows the project's own default and hidden providers.
+  const pickedModel = useRef(false);
+  const cwdRef = useRef(cwd);
+  cwdRef.current = cwd;
   const [workspaceChoice, setWorkspaceChoice] = useState<QuickWorkspace>({
     cwd,
     mode: "current",
@@ -175,15 +182,17 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
     void listen(QUICK_COMPOSER_SHOWN_EVENT, () => {
       onShown();
       const nextProjects = loadQuickProjects();
-      const nextChoice = initialQuickChoice();
+      const current = cwdRef.current;
+      const nextCwd =
+        current && nextProjects.includes(current)
+          ? current
+          : initialQuickProject(nextProjects);
+      const nextChoice = initialQuickChoice(nextCwd);
       setProjects(nextProjects);
       setProjectAppearance(loadQuickProjectAppearance());
 
-      setCwd((current) =>
-        current && nextProjects.includes(current)
-          ? current
-          : initialQuickProject(nextProjects),
-      );
+      setCwd(nextCwd);
+      pickedModel.current = false;
       setChoice(nextChoice);
       setModelSettings(loadLastModelSettings());
       setPicker(null);
@@ -217,7 +226,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       unlisten = stop;
       void emit(
         QUICK_COMPOSER_CATALOG_REQUEST_EVENT,
-        initialQuickChoice().harness,
+        initialQuickChoice(cwdRef.current).harness,
       );
     });
     return () => {
@@ -323,6 +332,18 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       const path = projectOptions[index];
       if (!path) return;
       setCwd(path);
+      // An own pick stays unless the new project hides its provider.
+      if (
+        !pickedModel.current ||
+        firstEnabledHarness(path, choice.harness) !== choice.harness
+      ) {
+        const next = initialQuickChoice(path);
+        pickedModel.current = false;
+        setChoice(next);
+        if (next.harness !== choice.harness) {
+          void emit(QUICK_COMPOSER_CATALOG_REQUEST_EVENT, next.harness);
+        }
+      }
       setWorkspaceChoice({ cwd: path, mode: "current" });
     }
     closePicker();
@@ -386,6 +407,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
       rememberQuickProject(cwd);
       saveLastModelSettings(settings);
       saveRecentModelChoice(picked.harness, picked.model);
+      saveLastUsedModel(picked.harness, picked.model);
       setPrompt("");
       setPicker(null);
       setSlash(null);
@@ -796,6 +818,7 @@ export function QuickComposer({ onShown }: { onShown: () => void }) {
               values={settings}
               availableHarnesses={availableHarnesses}
               onChange={(selected) => {
+                pickedModel.current = true;
                 setChoice({ harness: selected.harness, model: selected.id });
                 setModelSettings((current) =>
                   mergeModelSettings(selected, current),
