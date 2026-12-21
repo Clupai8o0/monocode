@@ -232,6 +232,7 @@ fn ps_liveness_checks_start_and_executable() {
     assert!(agent_args(&format!("node {} x", at("codex"))));
     assert!(!agent_args(&format!("{} claude", at("other"))));
     assert!(!agent_args("other /tmp/claude"));
+    assert!(agent_args("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js --resume"));
     assert!(!agent_args("node /x/script.js /tmp/claude"));
 }
 
@@ -681,10 +682,46 @@ fn transcript_search_skips_client_folders() {
     let mut lookalike = f.rows().remove(0);
     lookalike.cwd = "/x/acme-sub".into();
     write(f.env.home.join(format!(".claude/projects/-x-acme-sub/{ID}.jsonl")), user("private"));
-    assert!(find_transcript(&f.env.home, &lookalike, &["-x-acme".into()]).is_none());
+    assert!(find_transcript(&f.env, &lookalike, &["-x-acme".into()], false).is_none());
     assert!(!f.rows()[0].has_transcript);
     f.transcript(&user("fine"));
     assert!(f.rows()[0].has_transcript);
+}
+
+#[test]
+fn transcript_wall_checks_resolved_path_and_recorded_cwd() {
+    let mut f = Fixture::new();
+    let client = f.root.join("clients/acme");
+    fs::create_dir_all(&client).unwrap();
+    f.env.clients = vec![f.root.join("clients")];
+    f.register(MAIN, 10, ID, json!({}));
+    // Started in the client folder, resumed outside it.
+    let line = json!({"type":"user","cwd":client,"message":{"content":"private"}});
+    f.transcript(&format!("{line}\n"));
+    assert!(!f.rows()[0].has_transcript);
+    // A symlink out of the projects folder is refused even without a client cwd.
+    let outside = f.root.join("outside.jsonl");
+    write(&outside, user("outside"));
+    let link = f.env.home.join(format!(".claude/projects/other/{ID}.jsonl"));
+    fs::remove_file(&link).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    #[cfg(unix)]
+    assert!(!f.rows()[0].has_transcript);
+}
+
+#[test]
+fn shared_history_shows_under_the_first_known_project_only() {
+    let mut f = Fixture::new();
+    let sibling = f.root.parent().unwrap().join("sibling");
+    write(sibling.join(".git"), format!("gitdir: {}\n", f.root.join(".git/worktrees/s").display()));
+    write(f.root.join(".git/worktrees/s/commondir"), "../..\n");
+    write(f.root.join(".git/worktrees/s/HEAD"), "ref: refs/heads/s\n");
+    f.notes(&[note("shared-note-1", 5, "handed over")]);
+    assert_eq!(f.rows().len(), 1);
+    f.projects.push(project(&sibling));
+    let asked_sibling = list(&f.env, &f.projects, &[f.projects[1].project_id.clone()]);
+    assert!(asked_sibling.is_empty());
 }
 
 #[test]

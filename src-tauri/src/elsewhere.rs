@@ -290,10 +290,15 @@ fn agent_args(args: &str) -> bool {
         })
     };
     match program(0) {
-        Some((end, name)) if name == "node" => (end..words.len())
-            .find(|&i| !words[i].starts_with('-'))
-            .and_then(program)
-            .is_some_and(|(_, script)| script != "node"),
+        Some((end, name)) if name == "node" => {
+            let Some(i) = (end..words.len()).find(|&i| !words[i].starts_with('-')) else {
+                return false;
+            };
+            // npm installs run as `node <package>/cli.js`.
+            const PACKAGES: &[&str] = &["/@anthropic-ai/claude-code/", "/@openai/codex/", "/opencode-ai/"];
+            PACKAGES.iter().any(|p| words[i].contains(p))
+                || program(i).is_some_and(|(_, script)| script != "node")
+        }
         Some(_) => true,
         None => false,
     }
@@ -603,11 +608,35 @@ fn same_or_inside(name: &str, blocked: &str) -> bool {
 }
 
 /// `blocked` holds the transcript folder names of client folders this row may not read.
+/// A transcript may be read when it really lives in the account's projects folder
+/// (no symlink out of it) and, for a non-client project, never recorded a client cwd.
+fn transcript_allowed(env: &Env, base: &Path, file: &Path, client_ok: bool) -> Option<PathBuf> {
+    let real = file.canonicalize().ok()?;
+    if !real.starts_with(base.canonicalize().ok()?) || !real.is_file() {
+        return None;
+    }
+    if client_ok {
+        return Some(real);
+    }
+    let mut head = Vec::new();
+    File::open(&real)
+        .and_then(|f| f.take(64 * 1024).read_to_end(&mut head))
+        .ok()?;
+    let client = head
+        .split(|&b| b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter_map(|v| v["cwd"].as_str().map(|c| canonical(Path::new(c))))
+        .any(|cwd| env.client(&cwd));
+    (!client).then_some(real)
+}
+
 fn find_transcript(
-    home: &Path,
+    env: &Env,
     row: &ElsewhereSession,
     blocked: &[String],
+    client_ok: bool,
 ) -> Option<(PathBuf, &'static str)> {
+    let home = &env.home;
     let key = transcript_key(&row.cwd);
     let file = format!("{}.jsonl", row.id);
     let mut accounts = [
@@ -622,10 +651,12 @@ fn find_transcript(
         let base = home.join(folder).join("projects");
         let direct = base.join(&key).join(&file);
         // Folder names are lossy, so a non-client path can share a client folder's name.
-        if !blocked.iter().any(|b| same_or_inside(&key, b)) && direct.is_file() {
-            return Some((direct, account));
+        if !blocked.iter().any(|b| same_or_inside(&key, b)) {
+            if let Some(real) = transcript_allowed(env, &base, &direct, client_ok) {
+                return Some((real, account));
+            }
         }
-        if let Ok(dirs) = fs::read_dir(base) {
+        if let Ok(dirs) = fs::read_dir(&base) {
             if let Some(path) = dirs
                 .flatten()
                 .filter(|d| {
@@ -633,7 +664,8 @@ fn find_transcript(
                     !blocked.iter().any(|b| same_or_inside(&name, b))
                 })
                 .map(|d| d.path().join(&file))
-                .find(|p| p.is_file())
+                .filter(|p| p.exists())
+                .find_map(|p| transcript_allowed(env, &base, &p, client_ok))
             {
                 return Some((path, account));
             }
@@ -659,9 +691,15 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
     let mut histories = HashMap::new();
     for project in projects.iter().filter(|p| p.wanted) {
         if let Some(common) = &project.common {
-            histories
-                .entry(common)
-                .or_insert_with(|| (project, latest_notes(common, env.now).unwrap_or_default()));
+            histories.entry(common).or_insert_with(|| {
+                // Notes without a worktree belong to the repository's first known project,
+                // so a shared history shows under one project only.
+                let first = projects
+                    .iter()
+                    .find(|p| p.common.as_ref() == Some(common))
+                    .unwrap_or(project);
+                (first, latest_notes(common, env.now).unwrap_or_default())
+            });
         }
     }
 
@@ -771,8 +809,9 @@ fn list(env: &Env, sources: &[ProjectRef], only: &[String]) -> Vec<ElsewhereSess
                 .iter()
                 .find(|p| p.source.project_id == row.project_id)
                 .map(|p| p.root.as_path());
-            let blocked = if root.is_some_and(|r| env.client(r)) { &[][..] } else { &blocked[..] };
-            if let Some((path, account)) = find_transcript(&env.home, row, blocked) {
+            let client_ok = root.is_some_and(|r| env.client(r));
+            let blocked = if client_ok { &[][..] } else { &blocked[..] };
+            if let Some((path, account)) = find_transcript(env, row, blocked, client_ok) {
                 row.account.get_or_insert(account);
                 row.has_transcript = true;
                 row.transcript = Some(path);
