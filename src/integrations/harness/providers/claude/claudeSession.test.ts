@@ -99,6 +99,38 @@ it("preserves a queued cancellation across the fresh start", async () => {
   await turn;
 });
 
+it.each(["first spawn", "missing resume fallback"])(
+  "skips a turn cancelled during initialize on %s",
+  async (startup) => {
+    const fallback = startup === "missing resume fallback";
+    if (fallback) claude.bindClaudeSession("s", oldId, "/repo");
+    wire.ack = false;
+    const turn = claude.sendClaudeTurn({ ...input(), text: "cancel me" });
+    await flush();
+    if (fallback) {
+      failStartup(missing, [missing]);
+      await flush();
+    }
+    expect(wire.spawns).toHaveLength(fallback ? 2 : 1);
+    const init = wire.sent.at(-1)!;
+    expect(init.request.subtype).toBe("initialize");
+    await claude.cancelClaudeTurn("s");
+    emit({
+      type: "control_response",
+      response: { subtype: "success", request_id: init.request_id, response: {} },
+    });
+    await flush();
+    expect(wire.sent.some((f) => f.type === "user")).toBe(false);
+    await turn;
+    expect(claude.hasClaudeLiveWork("s")).toBe(false);
+    expect(events.map((e) => e.type)).toEqual([
+      ...(fallback ? ["status"] : []),
+      "session.providerBound",
+      "session.started",
+    ]);
+  },
+);
+
 it("surfaces a failed fresh start without a third attempt", async () => {
   claude.bindClaudeSession("s", oldId, "/repo");
   wire.ack = false;
@@ -275,6 +307,23 @@ it("interrupts only the turn and waits for its result while jobs survive", async
   });
   await turn;
   expect(claude.hasClaudeLiveWork("s")).toBe(true);
+});
+
+it("sends the next message on the same process after a cancelled turn", async () => {
+  const { turn } = await start();
+  await claude.cancelClaudeTurn("s");
+  result({ subtype: "error_during_execution", errors: ["Interrupted by user"] });
+  await turn;
+
+  const next = claude.sendClaudeTurn({ ...input(), text: "next" });
+  await flush();
+  expect(wire.spawns).toHaveLength(1);
+  expect(wire.sent.at(-1)).toMatchObject({
+    type: "user",
+    message: { content: [{ text: "next" }] },
+  });
+  result();
+  await next;
 });
 
 it("stops one job through control and waits for Claude to remove it", async () => {

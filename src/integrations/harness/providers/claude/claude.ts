@@ -292,8 +292,13 @@ function queueClaudeTurn(
   const start = async () => {
     try {
       const { work } = await serializeSettings(input.sessionId, async () => {
+        const before = liveByThread.get(input.sessionId);
         const live = await ensureLive(input);
-        if (cancelledThreads.delete(input.sessionId)) {
+        // A cancel that arrived while this turn was starting Claude must still stop the turn.
+        if (
+          cancelledThreads.delete(input.sessionId) ||
+          (live !== before && live.cancelled)
+        ) {
           return { work: Promise.resolve() };
         }
         live.sessionEvent = input.onEvent;
