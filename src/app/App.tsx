@@ -5456,14 +5456,21 @@ function Workspace({
     const cached = loadedSessionCache.current.get(id);
     if (row) return cached ?? { ...row, blocks: [], modelSettings: {} };
 
-    // Share both reads so a fast end cannot overtake the first start.
-    const epoch = sessionLoadEpochs.current.get(id);
-    const transcript = cached ? Promise.resolve(cached) : loadStoredSession(id);
+    // Share both reads so a fast end cannot overtake the first start. Purging
+    // any project invalidates every shared transcript load, so this read is
+    // its own and checks only its own chat and project.
+    const gone = (cwd: string) =>
+      removedRunSessionIds.current.has(id) ||
+      removingSessionIds.current.has(id) ||
+      purgingProjects.current.has(pathKey(cwd));
+    const transcript = cached
+      ? Promise.resolve(cached)
+      : readSession(id).catch(() => null);
     const loading = transcript.then(async (loaded) => {
-      if (!loaded || purgingProjects.current.has(pathKey(loaded.cwd))) return;
+      if (!loaded || gone(loaded.cwd)) return;
       // session_get omits the archive flag. Require a current project listing.
       const rows = await listSessionsByProject(loaded.cwd);
-      if (sessionLoadEpochs.current.get(id) !== epoch) return;
+      if (gone(loaded.cwd)) return;
       if (rows.some((entry) => entry.id === id && !entry.archived)) return loaded;
     }).finally(() => reportLoads.current.delete(id));
     reportLoads.current.set(id, loading);
@@ -7543,7 +7550,6 @@ function Workspace({
         const cachedOrLoading = new Set([
           ...loadedSessionCache.current.keys(),
           ...sessionLoads.current.keys(),
-          ...reportLoads.current.keys(),
         ]);
         for (const sessionId of cachedOrLoading) {
           invalidateLoadedSession(sessionId);
