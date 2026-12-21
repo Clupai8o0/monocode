@@ -272,8 +272,7 @@ it("surfaces idle agent sessions in the footer and closes them on click", async 
       }
       if (command === "resource_close_idle_sessions") {
         const targets = args?.targets as
-          | { pid: number; identity: string }[]
-          | null;
+          { pid: number; identity: string }[] | null;
         if (targets?.length) {
           const ids = new Set(targets.map((t) => t.identity));
           const removed = idleRows.filter((row) => ids.has(row.identity));
@@ -549,6 +548,328 @@ it("disables close controls while a newly selected idle threshold is refreshing"
       )!.disabled,
     ).toBe(false);
     expect(document.querySelectorAll("[data-idle-session]")).toHaveLength(2);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("suggests the busiest work to stop when CPU is high", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const busy = {
+    ...newSession("claude", "/repo"),
+    id: "busy",
+    title: "Lag fix",
+  };
+  const calm = { ...newSession("claude", "/repo"), id: "calm", title: "Docs" };
+  const row = {
+    pid: 1,
+    identity: "1:1:1",
+    sessionId: "calm",
+    cwd: "/repo",
+    command: "claude",
+    cpuPercent: 4,
+    memoryBytes: 300 * 1024 * 1024,
+    agent: true,
+  };
+  let rows = [
+    row,
+    { ...row, pid: 2, identity: "2:1:1", sessionId: "busy", cpuPercent: 30 },
+    {
+      ...row,
+      pid: 3,
+      identity: "3:1:1",
+      sessionId: "busy",
+      command: "/usr/local/bin/node vite build",
+      cpuPercent: 210,
+      agent: false,
+    },
+  ];
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "resource_usage")
+      return { cpuPercent: 95, memoryPressure: 1 };
+    if (command === "resource_processes") return rows;
+    if (command === "resource_idle_sessions") return [];
+    if (command === "resource_stop_tool") return;
+    throw new Error(command);
+  });
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  const onStopSession = vi.fn();
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions: { current: [busy, calm] },
+          onStopAgent: vi.fn(),
+          onStopSession,
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => chipHost.querySelector("button")!.click());
+    const suggestions = document.querySelectorAll("[data-stop-suggestion]");
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0].textContent).toContain("Stop node in Lag fix");
+    expect(suggestions[0].textContent).toContain("210% CPU");
+    // Busiest session is listed first, with its CPU on the summary line.
+    const listed = document.querySelectorAll("[data-resource-session]");
+    expect(listed[0].getAttribute("data-resource-session")).toBe("busy");
+    expect(listed[0].querySelector("summary")?.textContent).toContain(
+      "240% CPU",
+    );
+    // An empty idle picker sits under the running list, not above it.
+    const idle = document.querySelector("[data-idle-sessions-section]")!;
+    expect(
+      listed[0].compareDocumentPosition(idle) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Stop suggested tool in Lag fix (PID 3)"]',
+        )!
+        .click(),
+    );
+    expect(invoke).toHaveBeenCalledWith("resource_stop_tool", {
+      pid: 3,
+      identity: "3:1:1",
+    });
+    expect(onStopSession).not.toHaveBeenCalled();
+
+    rows = [row, { ...row, pid: 2, identity: "2:1:1", sessionId: "busy" }];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(
+      document.querySelector("[data-stop-suggestion-ended]")?.textContent,
+    ).toContain("Stopped");
+    expect(
+      document.querySelector("[data-stop-suggestions-none]")?.textContent,
+    ).toContain("Other apps may be the main load");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("keeps suggested stops in place while their CPU ranking changes", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const a = { ...newSession("claude", "/repo"), id: "a", title: "Alpha" };
+  const b = { ...newSession("claude", "/repo"), id: "b", title: "Beta" };
+  const agent = (sessionId: string, cpuPercent: number) => ({
+    pid: sessionId === "a" ? 1 : 2,
+    identity: `${sessionId}:1:1`,
+    sessionId,
+    cwd: "/repo",
+    command: "claude",
+    cpuPercent,
+    memoryBytes: 1024,
+    agent: true,
+  });
+  let rows = [agent("a", 90), agent("b", 40)];
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "resource_usage")
+      return { cpuPercent: 95, memoryPressure: 1 };
+    if (command === "resource_processes") return rows;
+    if (command === "resource_idle_sessions") return [];
+    throw new Error(command);
+  });
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  const onStopSession = vi.fn();
+  const sessions = { current: [a, b] };
+  const order = () =>
+    [...document.querySelectorAll("[data-stop-suggestion] button")].map(
+      (button) => button.getAttribute("aria-label"),
+    );
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions,
+          onStopAgent: vi.fn(),
+          onStopSession,
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => chipHost.querySelector("button")!.click());
+    expect(order()).toEqual([
+      "Stop suggested session Alpha",
+      "Stop suggested session Beta",
+    ]);
+    const first = document.querySelector<HTMLButtonElement>(
+      "[data-stop-suggestion] button",
+    )!;
+    rows = [agent("a", 30), agent("b", 300)];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(order()).toEqual([
+      "Stop suggested session Alpha",
+      "Stop suggested session Beta",
+    ]);
+    await act(async () => first.click());
+    expect(onStopSession).toHaveBeenCalledExactlyOnceWith("a");
+    // A session closed in the app can't be stopped from its old row.
+    sessions.current = [a];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    const gone = document.querySelectorAll<HTMLElement>(
+      "[data-stop-suggestion-ended]",
+    );
+    expect(gone).toHaveLength(1);
+    expect(gone[0].querySelector("button")!.disabled).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("keeps a suggestion in its place after its CPU drops, until its work ends", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const a = { ...newSession("claude", "/repo"), id: "a", title: "Alpha" };
+  const b = { ...newSession("claude", "/repo"), id: "b", title: "Beta" };
+  const agent = (sessionId: string, cpuPercent: number) => ({
+    pid: sessionId === "a" ? 1 : 2,
+    identity: `${sessionId}:1:1`,
+    sessionId,
+    cwd: "/repo",
+    command: "claude",
+    cpuPercent,
+    memoryBytes: 1024,
+    agent: true,
+  });
+  let rows = [agent("a", 90), agent("b", 40)];
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "resource_usage")
+      return { cpuPercent: 95, memoryPressure: 1 };
+    if (command === "resource_processes") return rows;
+    if (command === "resource_idle_sessions") return [];
+    throw new Error(command);
+  });
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  const order = () =>
+    [...document.querySelectorAll("[data-stop-suggestion] button")].map(
+      (button) => button.getAttribute("aria-label"),
+    );
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions: { current: [a, b] },
+          onStopAgent: vi.fn(),
+          onStopSession: vi.fn(),
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => chipHost.querySelector("button")!.click());
+    rows = [agent("a", 2), agent("b", 40)];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(order()).toEqual([
+      "Stop suggested session Alpha",
+      "Stop suggested session Beta",
+    ]);
+    expect(
+      document.querySelector("[data-stop-suggestion]")?.textContent,
+    ).toContain("2% CPU");
+    rows = [agent("b", 40)];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    // The ended one holds its place, so Beta's Stop never slides up.
+    expect(order()).toEqual([
+      "Stop suggested session Alpha",
+      "Stop suggested session Beta",
+    ]);
+    const ended = document.querySelector<HTMLElement>(
+      "[data-stop-suggestion-ended]",
+    )!;
+    expect(ended.textContent).toContain("Stopped");
+    expect(ended.querySelector("button")!.disabled).toBe(true);
+    // New work in the ended session doesn't bring its old Stop back.
+    rows = [agent("a", 200), agent("b", 40)];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    expect(
+      document.querySelector<HTMLElement>("[data-stop-suggestion-ended]")
+        ?.textContent,
+    ).toContain("Stopped");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    chipHost.remove();
+  }
+});
+
+it("still suggests newly busy work after earlier suggestions have ended", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const ids = ["a", "b", "c"];
+  const sessions = ids.map((id) => ({
+    ...newSession("claude", "/repo"),
+    id,
+    title: id.toUpperCase(),
+  }));
+  const agent = (sessionId: string, cpuPercent: number) => ({
+    pid: ids.indexOf(sessionId) + 1,
+    identity: `${sessionId}:1:1`,
+    sessionId,
+    cwd: "/repo",
+    command: "claude",
+    cpuPercent,
+    memoryBytes: 1024,
+    agent: true,
+  });
+  let rows = [agent("a", 90), agent("b", 80), agent("c", 1)];
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "resource_usage")
+      return { cpuPercent: 95, memoryPressure: 1 };
+    if (command === "resource_processes") return rows;
+    if (command === "resource_idle_sessions") return [];
+    throw new Error(command);
+  });
+  const container = document.createElement("div");
+  const chipHost = document.createElement("span");
+  document.body.append(container, chipHost);
+  const root = createRoot(container);
+  try {
+    await act(async () =>
+      root.render(
+        createElement(ResourcePressureNotice, {
+          sessions: { current: sessions },
+          onStopAgent: vi.fn(),
+          onStopSession: vi.fn(),
+          chipHost,
+        }),
+      ),
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await act(async () => chipHost.querySelector("button")!.click());
+    rows = [agent("c", 120)];
+    await act(async () => vi.advanceTimersByTimeAsync(3_000));
+    const labels = [
+      ...document.querySelectorAll("[data-stop-suggestion] button"),
+    ].map((button) => button.getAttribute("aria-label"));
+    expect(labels).toEqual([
+      "Stop suggested session A",
+      "Stop suggested session B",
+      "Stop suggested session C",
+    ]);
+    expect(
+      document.querySelectorAll("[data-stop-suggestion-ended]"),
+    ).toHaveLength(2);
+    expect(document.querySelector("[data-stop-suggestions-none]")).toBeNull();
   } finally {
     await act(async () => root.unmount());
     container.remove();

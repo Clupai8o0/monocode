@@ -94,3 +94,90 @@ export function samplePressure(
     reasons: previous.active && reasons.length ? reasons : previous.reasons,
   };
 }
+
+export type StopCandidateProcess = {
+  pid: number;
+  identity: string;
+  sessionId: string;
+  command: string;
+  cpuPercent: number;
+  memoryBytes: number;
+  agent: boolean;
+};
+export type StopSuggestion = {
+  sessionId: string;
+  kind: "session" | "tool";
+  pid?: number;
+  identity?: string;
+  command?: string;
+  cpuPercent: number;
+  memoryBytes: number;
+};
+export const SUGGEST_MIN_CPU_PERCENT = 25;
+export const SUGGEST_MIN_MEMORY_BYTES = 1024 * 1024 * 1024;
+export const SUGGEST_MAX = 2;
+
+export function suggestStops(
+  processes: StopCandidateProcess[],
+  reasons: string[],
+  canStopSession: (sessionId: string) => boolean,
+): StopSuggestion[] {
+  const byMemory =
+    reasons.includes("Memory pressure") && !reasons.includes("CPU saturation");
+  const metric = byMemory ? "memoryBytes" : "cpuPercent";
+  const secondary = byMemory ? "cpuPercent" : "memoryBytes";
+  const minimum = byMemory ? SUGGEST_MIN_MEMORY_BYTES : SUGGEST_MIN_CPU_PERCENT;
+  const sessions = new Map<
+    string,
+    { cpuPercent: number; memoryBytes: number; tool?: StopCandidateProcess }
+  >();
+
+  for (const process of processes) {
+    const session = sessions.get(process.sessionId) ?? {
+      cpuPercent: 0,
+      memoryBytes: 0,
+    };
+    session.cpuPercent += process.cpuPercent;
+    session.memoryBytes += process.memoryBytes;
+    if (
+      !process.agent &&
+      (!session.tool || process[metric] > session.tool[metric])
+    ) {
+      session.tool = process;
+    }
+    sessions.set(process.sessionId, session);
+  }
+
+  const suggestions: StopSuggestion[] = [];
+  for (const [sessionId, session] of sessions) {
+    if (session[metric] < minimum) continue;
+    const { tool, cpuPercent, memoryBytes } = session;
+    if (
+      tool &&
+      tool[metric] >= minimum &&
+      tool[metric] >= 0.6 * session[metric]
+    ) {
+      suggestions.push({
+        sessionId,
+        kind: "tool",
+        pid: tool.pid,
+        identity: tool.identity,
+        command: tool.command,
+        cpuPercent: tool.cpuPercent,
+        memoryBytes: tool.memoryBytes,
+      });
+    } else if (canStopSession(sessionId)) {
+      suggestions.push({ sessionId, kind: "session", cpuPercent, memoryBytes });
+    }
+  }
+
+  // Rank by what each stop would free, counting only the tool when it suffices.
+  return suggestions
+    .sort(
+      (a, b) =>
+        b[metric] - a[metric] ||
+        b[secondary] - a[secondary] ||
+        a.sessionId.localeCompare(b.sessionId),
+    )
+    .slice(0, SUGGEST_MAX);
+}

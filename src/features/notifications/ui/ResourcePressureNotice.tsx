@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -26,7 +26,10 @@ import {
   formatMemoryBytes,
   isIdleNoticeActive,
   samplePressure,
+  SUGGEST_MAX,
+  suggestStops,
   type IdleSummary,
+  type StopSuggestion,
   type PressureState,
   type ResourceSample,
 } from "../model/resourcePressure";
@@ -100,6 +103,19 @@ export function ResourcePressureNotice({
   const [stopping, setStopping] = useState<string>();
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const lockIdleOverscroll = useLockOverscroll<HTMLDivElement>();
+  // Suggestions keep their places while the dialog is open, so a refresh
+  // never swaps another session's Stop under the pointer. One leaves only
+  // when its work has ended.
+  const shownSuggestions = useRef<StopSuggestion[]>([]);
+  const endedSuggestions = useRef(new Set<string>());
+  useEffect(() => {
+    if (!open) {
+      shownSuggestions.current = [];
+      endedSuggestions.current = new Set();
+      // A reopened dialog pins suggestions from fresh numbers, not old ones.
+      setProcesses([]);
+    }
+  }, [open]);
   useEffect(() => {
     onPressureChange?.(pressure.active);
   }, [pressure.active, onPressureChange]);
@@ -200,12 +216,25 @@ export function ResourcePressureNotice({
             if (row) ordered.push(row);
             remaining.delete(old.identity);
           }
+          // Sessions seen for the first time come in busiest first; after
+          // that their place holds still.
+          const newCpu = new Map<string, number>();
+          for (const row of remaining.values()) {
+            newCpu.set(
+              row.sessionId,
+              (newCpu.get(row.sessionId) ?? 0) + row.cpuPercent,
+            );
+          }
+          const fresh = [...remaining.values()].sort(
+            (a, b) =>
+              (newCpu.get(b.sessionId) ?? 0) - (newCpu.get(a.sessionId) ?? 0),
+          );
           const sessionOrder = new Map(
             [...new Set(previous.map((row) => row.sessionId))].map(
               (id, index) => [id, index],
             ),
           );
-          return [...ordered, ...remaining.values()].sort(
+          return [...ordered, ...fresh].sort(
             (a, b) =>
               (sessionOrder.get(a.sessionId) ?? sessionOrder.size) -
               (sessionOrder.get(b.sessionId) ?? sessionOrder.size),
@@ -311,8 +340,7 @@ export function ResourcePressureNotice({
           result.freedBytes > 0
             ? ` (~${formatMemoryBytes(result.freedBytes)} freed)`
             : "";
-        const suffix =
-          result.skipped > 0 ? ` · ${result.skipped} skipped` : "";
+        const suffix = result.skipped > 0 ? ` · ${result.skipped} skipped` : "";
         setIdleResult(
           `Asked ${result.closed} idle ${noun} to exit${freed}${suffix}`,
         );
@@ -352,7 +380,64 @@ export function ResourcePressureNotice({
         ? "Low available memory"
         : "Slow response",
   );
-  const highSwap = (idleSummary.swapUsedPercent ?? 0) >= IDLE_NOTICE_SWAP_PERCENT;
+  const suggestionKey = (item: StopSuggestion) =>
+    item.kind === "tool" ? (item.identity ?? "") : `session:${item.sessionId}`;
+  // Once a row has ended it stays ended, even if the session starts new work.
+  const ended = new Set(endedSuggestions.current);
+  // Shown rows stay in place, even if pressure clears, until the dialog closes.
+  const kept = shownSuggestions.current.map((old): StopSuggestion => {
+    const key = suggestionKey(old);
+    if (ended.has(key)) return old;
+    const rows = processes.filter((row) =>
+      old.kind === "tool"
+        ? row.identity === old.identity
+        : row.sessionId === old.sessionId,
+    );
+    if (
+      !rows.length ||
+      (old.kind === "session" && !sessionFor(old.sessionId))
+    ) {
+      ended.add(key);
+      return { ...old, cpuPercent: 0, memoryBytes: 0 };
+    }
+    return {
+      ...old,
+      cpuPercent: rows.reduce((sum, row) => sum + row.cpuPercent, 0),
+      memoryBytes: rows.reduce((sum, row) => sum + row.memoryBytes, 0),
+    };
+  });
+  // Placeholders for ended work don't count toward the limit.
+  const liveKept = kept.filter((item) => !ended.has(suggestionKey(item)));
+  // Sessions already on the list aren't ranked again (an ended tool's session
+  // can still get a new suggestion).
+  const pinnedSessions = new Set(
+    kept
+      .filter(
+        (item) => item.kind === "session" || !ended.has(suggestionKey(item)),
+      )
+      .map((item) => item.sessionId),
+  );
+  const ranked = pressure.active
+    ? suggestStops(
+        processes.filter((row) => !pinnedSessions.has(row.sessionId)),
+        pressure.reasons,
+        (id) => !!sessionFor(id),
+      )
+    : [];
+  const suggestions = [
+    ...kept,
+    ...ranked.slice(0, Math.max(0, SUGGEST_MAX - liveKept.length)),
+  ];
+  if (open) {
+    shownSuggestions.current = suggestions;
+    endedSuggestions.current = ended;
+  }
+  const byMemory =
+    pressure.reasons.includes("Memory pressure") &&
+    !pressure.reasons.includes("CPU saturation");
+  const ownCpu = processes.reduce((sum, row) => sum + row.cpuPercent, 0);
+  const highSwap =
+    (idleSummary.swapUsedPercent ?? 0) >= IDLE_NOTICE_SWAP_PERCENT;
   const totalIdleBytes = idleSessions.reduce(
     (sum, item) => sum + item.memoryBytes,
     0,
@@ -365,6 +450,147 @@ export function ResourcePressureNotice({
     !!idleFetchError ||
     !!idleResult ||
     !!idleCloseError;
+  // With nothing idle, the empty idle picker moves under the running list.
+  const idleBelow = pressure.active && idleSessions.length === 0;
+  const idleSection = showIdleSection ? (
+    <div className="mt-4" data-idle-sessions-section>
+      <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <p className="text-[11px] font-medium text-content/45">
+            Idle sessions
+          </p>
+          <select
+            aria-label="Idle session threshold"
+            value={idleThreshold}
+            disabled={!!stopping}
+            onChange={(event) => {
+              setIdleResult("");
+              setIdleCloseError("");
+              setLoadedIdleThreshold(null);
+              setIdleThreshold(Number(event.target.value));
+            }}
+            className="h-6 rounded-md bg-content/6 px-1.5 text-[11px] text-content/70 outline-none hover:bg-content/10 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40"
+          >
+            {IDLE_THRESHOLD_OPTIONS.map((hours) => (
+              <option key={hours} value={hours}>
+                {hours}h+
+              </option>
+            ))}
+          </select>
+        </div>
+        {idleSessions.length > 0 ? (
+          <button
+            type="button"
+            aria-label={`Close all idle sessions (${idleThreshold}h+)`}
+            disabled={!!stopping || idleStale}
+            className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-content/6 px-2.5 text-[12px] font-medium text-content/80 tabular-nums transition-colors hover:bg-red-500/10 hover:text-red-500 disabled:opacity-40 dark:hover:text-red-400"
+            onClick={() =>
+              void closeIdle(
+                "idle:all",
+                idleSessions.map((item) => ({
+                  pid: item.pid,
+                  identity: item.identity,
+                })),
+              )
+            }
+          >
+            {stopping === "idle:all" ? (
+              <>
+                <Loader className="size-3 animate-spin" />
+                Closing…
+              </>
+            ) : (
+              `Close all (${idleSessions.length} · ${formatMemoryBytes(totalIdleBytes)})`
+            )}
+          </button>
+        ) : null}
+      </div>
+      {idleFetchError ? (
+        <p
+          role="alert"
+          title={idleFetchError}
+          className="mb-2 text-[11px] text-red-500 dark:text-red-400"
+        >
+          Couldn't refresh idle sessions. Trying again…
+        </p>
+      ) : null}
+      {idleResult ? (
+        <p
+          role="status"
+          className="mb-2 text-[11px] text-emerald-600 dark:text-emerald-400"
+        >
+          {idleResult}
+        </p>
+      ) : null}
+      {idleCloseError ? (
+        <p
+          role="alert"
+          title={idleCloseError}
+          className="mb-2 text-[11px] text-red-500 dark:text-red-400"
+        >
+          Couldn't close idle session. {idleCloseError}
+        </p>
+      ) : null}
+      {idleSessions.length > 0 ? (
+        <div
+          ref={lockIdleOverscroll}
+          role="list"
+          aria-label="Idle agent sessions"
+          className="max-h-[min(220px,32dvh)] space-y-1.5 overflow-y-auto overscroll-contain"
+        >
+          {idleSessions.map((item) => {
+            const title = idleTitleFor(item);
+            const folder = folderBasename(item.cwd);
+            const rowKey = `idle:${item.identity}`;
+            return (
+              <div
+                key={item.identity}
+                role="listitem"
+                data-idle-session={item.pid}
+                className="flex items-center gap-2.5 rounded-lg bg-content/[0.03] px-2.5 py-2"
+              >
+                <div className="min-w-0 flex-1">
+                  <p
+                    className="truncate text-[12px] font-medium text-content"
+                    title={item.cwd || title}
+                  >
+                    {title}
+                  </p>
+                  <p className="mt-0.5 truncate text-[11px] tabular-nums text-content/45">
+                    {item.account}
+                    {folder ? ` · ${folder}` : ""}
+                    {` · idle ${formatIdleDuration(item.idleMs)}`}
+                    {` · ${formatMemoryBytes(item.memoryBytes)}`}
+                    {item.sessionCount > 1
+                      ? ` · ${item.sessionCount} sessions`
+                      : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label={`Close idle session ${title} (PID ${item.pid})`}
+                  title="Ask this idle session to exit cleanly"
+                  disabled={!!stopping || idleStale}
+                  className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-content/6 px-2 text-[11px] text-content/65 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-40 dark:hover:text-red-400"
+                  onClick={() =>
+                    void closeIdle(rowKey, [
+                      { pid: item.pid, identity: item.identity },
+                    ])
+                  }
+                >
+                  {stopping === rowKey ? "Closing…" : "Close"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      ) : !loading && !idleFetchError ? (
+        <p className="py-2 text-[12px] text-content/45">
+          No sessions idle {idleThreshold}h+.
+        </p>
+      ) : null}
+    </div>
+  ) : null;
   return (
     <>
       {showChip && chipHost
@@ -402,7 +628,8 @@ export function ResourcePressureNotice({
                   aria-hidden
                 />
                 <span className="tabular-nums">
-                  {idleSummary.count} idle · {formatMemoryBytes(idleSummary.bytes)}
+                  {idleSummary.count} idle ·{" "}
+                  {formatMemoryBytes(idleSummary.bytes)}
                 </span>
               </button>
             ),
@@ -472,7 +699,10 @@ export function ResourcePressureNotice({
                 <Loader className="size-3.5 animate-spin" />
                 Checking running work…
               </p>
-            ) : !processes.length && !idleSessions.length && !error && !showIdleSection ? (
+            ) : !processes.length &&
+              !idleSessions.length &&
+              !error &&
+              !showIdleSection ? (
               <p className="py-6 text-center text-[12px] leading-relaxed text-content/50">
                 No running work found in MonoCode.
                 {pressure.active
@@ -480,145 +710,100 @@ export function ResourcePressureNotice({
                   : ""}
               </p>
             ) : null}
-            {showIdleSection ? (
-              <div className="mt-4" data-idle-sessions-section>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <p className="text-[11px] font-medium text-content/45">
-                      Idle sessions
-                    </p>
-                    <select
-                      aria-label="Idle session threshold"
-                      value={idleThreshold}
-                      disabled={!!stopping}
-                      onChange={(event) => {
-                        setIdleResult("");
-                        setIdleCloseError("");
-                        setLoadedIdleThreshold(null);
-                        setIdleThreshold(Number(event.target.value));
-                      }}
-                      className="h-6 rounded-md bg-content/6 px-1.5 text-[11px] text-content/70 outline-none hover:bg-content/10 focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-40"
-                    >
-                      {IDLE_THRESHOLD_OPTIONS.map((hours) => (
-                        <option key={hours} value={hours}>
-                          {hours}h+
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {idleSessions.length > 0 ? (
-                    <button
-                      type="button"
-                      aria-label={`Close all idle sessions (${idleThreshold}h+)`}
-                      disabled={!!stopping || idleStale}
-                      className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-content/6 px-2.5 text-[12px] font-medium text-content/80 tabular-nums transition-colors hover:bg-red-500/10 hover:text-red-500 disabled:opacity-40 dark:hover:text-red-400"
-                      onClick={() =>
-                        void closeIdle(
-                          "idle:all",
-                          idleSessions.map((item) => ({
-                            pid: item.pid,
-                            identity: item.identity,
-                          })),
-                        )
-                      }
-                    >
-                      {stopping === "idle:all" ? (
-                        <>
-                          <Loader className="size-3 animate-spin" />
-                          Closing…
-                        </>
-                      ) : (
-                        `Close all (${idleSessions.length} · ${formatMemoryBytes(totalIdleBytes)})`
-                      )}
-                    </button>
-                  ) : null}
-                </div>
-                {idleFetchError ? (
-                  <p
-                    role="alert"
-                    title={idleFetchError}
-                    className="mb-2 text-[11px] text-red-500 dark:text-red-400"
-                  >
-                    Couldn't refresh idle sessions. Trying again…
-                  </p>
-                ) : null}
-                {idleResult ? (
-                  <p
-                    role="status"
-                    className="mb-2 text-[11px] text-emerald-600 dark:text-emerald-400"
-                  >
-                    {idleResult}
-                  </p>
-                ) : null}
-                {idleCloseError ? (
-                  <p
-                    role="alert"
-                    title={idleCloseError}
-                    className="mb-2 text-[11px] text-red-500 dark:text-red-400"
-                  >
-                    Couldn't close idle session. {idleCloseError}
-                  </p>
-                ) : null}
-                {idleSessions.length > 0 ? (
-                  <div
-                    ref={lockIdleOverscroll}
-                    role="list"
-                    aria-label="Idle agent sessions"
-                    className="max-h-[min(220px,32dvh)] space-y-1.5 overflow-y-auto overscroll-contain"
-                  >
-                    {idleSessions.map((item) => {
-                      const title = idleTitleFor(item);
-                      const folder = folderBasename(item.cwd);
-                      const rowKey = `idle:${item.identity}`;
-                      return (
-                        <div
-                          key={item.identity}
-                          role="listitem"
-                          data-idle-session={item.pid}
-                          className="flex items-center gap-2.5 rounded-lg bg-content/[0.03] px-2.5 py-2"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p
-                              className="truncate text-[12px] font-medium text-content"
-                              title={item.cwd || title}
-                            >
-                              {title}
-                            </p>
-                            <p className="mt-0.5 truncate text-[11px] tabular-nums text-content/45">
-                              {item.account}
-                              {folder ? ` · ${folder}` : ""}
-                              {` · idle ${formatIdleDuration(item.idleMs)}`}
-                              {` · ${formatMemoryBytes(item.memoryBytes)}`}
-                              {item.sessionCount > 1
-                                ? ` · ${item.sessionCount} sessions`
-                                : ""}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            aria-label={`Close idle session ${title} (PID ${item.pid})`}
-                            title="Ask this idle session to exit cleanly"
-                            disabled={!!stopping || idleStale}
-                            className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-content/6 px-2 text-[11px] text-content/65 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-40 dark:hover:text-red-400"
-                            onClick={() =>
-                              void closeIdle(rowKey, [
-                                { pid: item.pid, identity: item.identity },
-                              ])
-                            }
+            {suggestions.length ? (
+              <div className="mt-4" data-stop-suggestions>
+                <p className="mb-2 text-[11px] font-medium text-content/45">
+                  Suggested
+                </p>
+                <div
+                  role="list"
+                  aria-label="Suggested work to stop"
+                  className="space-y-1.5"
+                >
+                  {suggestions.map((item) => {
+                    const title = titleFor(item.sessionId);
+                    const key = suggestionKey(item);
+                    const gone = ended.has(key);
+                    const load = byMemory
+                      ? `${formatMemoryBytes(item.memoryBytes)} memory`
+                      : `${formatCpu(item.cpuPercent)} CPU · ${formatMemoryBytes(item.memoryBytes)}`;
+                    return (
+                      <div
+                        key={key}
+                        role="listitem"
+                        data-stop-suggestion={item.kind}
+                        data-stop-suggestion-ended={gone || undefined}
+                        className={`flex items-center gap-2.5 rounded-lg px-2.5 py-2 ${gone ? "bg-content/[0.03]" : "bg-amber-500/[0.07]"}`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p
+                            className="truncate text-[12px] font-medium text-content"
+                            title={title}
                           >
-                            {stopping === rowKey ? "Closing…" : "Close"}
-                          </button>
+                            {item.kind === "tool"
+                              ? `Stop ${toolName(item.command ?? "")} in ${title}`
+                              : `Stop ${title}`}
+                          </p>
+                          <p className="mt-0.5 truncate text-[11px] tabular-nums text-content/50">
+                            {gone
+                              ? "Stopped"
+                              : item.kind === "tool"
+                                ? `Using ${load} · the agent keeps running`
+                                : `Using ${load}`}
+                          </p>
                         </div>
-                      );
-                    })}
-                  </div>
-                ) : !loading && !idleFetchError ? (
-                  <p className="py-2 text-[12px] text-content/45">
-                    No sessions idle {idleThreshold}h+.
-                  </p>
-                ) : null}
+                        <button
+                          type="button"
+                          aria-label={
+                            item.kind === "tool"
+                              ? `Stop suggested tool in ${title} (PID ${item.pid})`
+                              : `Stop suggested session ${title}`
+                          }
+                          disabled={!!stopping || gone}
+                          className="flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-content/8 px-2.5 text-[12px] font-medium text-content/80 hover:bg-red-500/10 hover:text-red-500 disabled:opacity-40 dark:hover:text-red-400"
+                          onClick={() =>
+                            void stopWork(key, () =>
+                              item.kind === "tool"
+                                ? invoke("resource_stop_tool", {
+                                    pid: item.pid,
+                                    identity: item.identity,
+                                  })
+                                : onStopSession(item.sessionId),
+                            )
+                          }
+                        >
+                          {stopping === key ? (
+                            <>
+                              <Loader className="size-3 animate-spin" />
+                              Stopping…
+                            </>
+                          ) : gone ? (
+                            <Check className="size-3.5 text-emerald-500" />
+                          ) : (
+                            "Stop"
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ) : null}
+            {suggestions.every((item) => ended.has(suggestionKey(item))) &&
+            ranked.length === 0 &&
+            pressure.active &&
+            processes.length > 0 &&
+            !byMemory &&
+            !loading ? (
+              <p
+                data-stop-suggestions-none
+                className="mt-3 text-[12px] leading-relaxed text-content/55"
+              >
+                No single MonoCode session stands out (all together{" "}
+                {formatCpu(ownCpu)} CPU). Other apps may be the main load.
+              </p>
+            ) : null}
+            {idleBelow ? null : idleSection}
             {processes.length ? (
               <>
                 <p className="mt-4 mb-1 text-[11px] font-medium text-content/45">
@@ -688,7 +873,16 @@ export function ResourcePressureNotice({
                             <ChevronDown className="size-3 shrink-0 -rotate-90 transition-transform group-open/processes:rotate-0" />
                             {rows.length}{" "}
                             {rows.length === 1 ? "process" : "processes"} ·{" "}
-                            {formatMemoryBytes(memory)} memory
+                            {formatMemoryBytes(memory)} memory ·{" "}
+                            <span className="tabular-nums">
+                              {formatCpu(
+                                rows.reduce(
+                                  (sum, row) => sum + row.cpuPercent,
+                                  0,
+                                ),
+                              )}{" "}
+                              CPU
+                            </span>
                           </summary>
                           <div className="mt-2 space-y-2 border-l border-stroke pl-2.5">
                             {rows.map((process) => (
@@ -708,8 +902,8 @@ export function ResourcePressureNotice({
                                     title={process.cwd}
                                   >
                                     {process.cpuPercent.toFixed(0)}% CPU ·{" "}
-                                    {formatMemoryBytes(process.memoryBytes)} · PID{" "}
-                                    {process.pid}
+                                    {formatMemoryBytes(process.memoryBytes)} ·
+                                    PID {process.pid}
                                   </p>
                                 </div>
                                 <button
@@ -749,6 +943,7 @@ export function ResourcePressureNotice({
                 </div>
               </>
             ) : null}
+            {idleBelow ? idleSection : null}
             {processes.length || idleSessions.length ? (
               <p className="mt-4 text-[11px] text-content/40">
                 Stopping or closing keeps your conversations saved.
@@ -766,4 +961,15 @@ function folderBasename(path: string): string {
   if (!trimmed) return "";
   const slash = trimmed.lastIndexOf("/");
   return slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+}
+
+/** ps reports CPU per core, so 250% means two and a half cores busy. */
+function formatCpu(percent: number): string {
+  return `${Math.round(percent)}%`;
+}
+
+/** The program a tool runs, without its path or arguments. */
+function toolName(command: string): string {
+  const first = command.trim().split(/\s+/)[0] ?? "";
+  return first.split("/").pop() || "tool";
 }
