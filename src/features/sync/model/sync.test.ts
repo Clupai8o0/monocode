@@ -131,6 +131,21 @@ it("applies other preferences and removes retired Crayon settings from the hub",
   expect(doc.rev).toBe(3);
 });
 
+it("drops the retired Working card setting an older build still syncs", async () => {
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.settings = {
+    "monocode.liveAgentsEnabled": false,
+    "monocode.tabAnimationsEnabled": false,
+  };
+  doc = { rev: 2, body: JSON.stringify(next) };
+
+  await syncOnce("hub", base);
+  expect(localStorage.getItem("monocode.tabAnimationsEnabled")).toBe("0");
+  expect(localStorage.getItem("monocode.liveAgentsEnabled")).toBeNull();
+  expect(JSON.parse(doc.body!).sections.settings).toEqual({ "monocode.tabAnimationsEnabled": false });
+});
+
 it("rejects unknown settings even alongside a retired Crayon key", async () => {
   const base = await syncOnce("hub");
   const next = JSON.parse(doc.body!);

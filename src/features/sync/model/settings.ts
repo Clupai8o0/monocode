@@ -106,9 +106,14 @@ const stores: Record<string, Store> = {
 
 export const settingKeys = Object.keys(stores);
 
-// Crayon is now Solid and its old colours don't carry over. One stale theme
-// setting must not block every other preference from syncing.
-const RETIRED_SETTING_KEYS = ["monocode.crayonTheme", "monocode.crayonPalette"];
+// Crayon is now Solid and its old colours don't carry over, and the sidebar's
+// Working card is gone. A stale setting from an older build must not block
+// every other preference from syncing.
+const RETIRED_SETTING_KEYS = [
+  "monocode.crayonTheme",
+  "monocode.crayonPalette",
+  "monocode.liveAgentsEnabled",
+];
 
 export function dropRetiredSettings(settings: Record<string, unknown>): void {
   for (const key of RETIRED_SETTING_KEYS) delete settings[key];
