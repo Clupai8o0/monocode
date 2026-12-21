@@ -207,12 +207,12 @@ describe("Send to all", () => {
     expect(submit).toHaveBeenCalledTimes(2);
     const batch = submit.mock.calls[0][2].slice(0, -2);
     expect(batch).toMatch(/^all-.+/);
-    expect(submit.mock.calls).toEqual([["a", "Hello", batch + "-a"], ["b", "Hello", batch + "-b"]]);
+    expect(submit.mock.calls).toEqual([["a", "Hello", batch + "-a", "/home"], ["b", "Hello", batch + "-b", "/home"]]);
     expect(area.value).toBe("");
     expect(box.textContent).toContain("Sent to 1, 1 failed");
     expect(messageLog()).toHaveLength(2);
     expect(messageLog()).toContainEqual(expect.objectContaining({
-      from: { name: "You" }, to: { name: "Alpha", sessionId: "a", cwd: "/home" },
+      from: { name: "You", cwd: "/home" }, to: { name: "Alpha", sessionId: "a", cwd: "/home" },
       text: "Hello", kind: "all", status: "delivered",
     }));
     expect(messageLog()).toContainEqual(expect.objectContaining({ kind: "all", status: "failed", error: "Offline" }));
@@ -250,7 +250,7 @@ describe("Send to all", () => {
     typeMessage("Ping");
     await act(async () => button("Send to 3 sessions").click());
     expect(submit).toHaveBeenCalledTimes(1);
-    expect(submit).toHaveBeenCalledWith("a", "Ping", expect.any(String));
+    expect(submit).toHaveBeenCalledWith("a", "Ping", expect.any(String), "/home");
     expect(panel().querySelector('[role="status"]')?.textContent).toBe("Sent to 1");
   });
 

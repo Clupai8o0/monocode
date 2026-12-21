@@ -112,3 +112,23 @@ it("checks the chat again after the wall check, in case it changed meanwhile", a
   ).rejects.toThrow("Busy");
   expect(submit).not.toHaveBeenCalled();
 });
+
+it("refuses a chat that moved to another project during the wall check", async () => {
+  const submit = vi.fn(() => true);
+  let current = chat("c");
+  const blocked = vi.fn(async () => {
+    current = chat("c", { cwd: "/elsewhere" });
+    return undefined;
+  });
+  await expect(
+    submitToSession({ session: () => current, submit, blocked }, "c", "hello", "r"),
+  ).rejects.toThrow("another project");
+  expect(submit).not.toHaveBeenCalled();
+});
+
+it("checks the wall from the project the batch started in", async () => {
+  const blocked = vi.fn(async () => undefined);
+  const adapter = sendToAllAdapter(() => [chat("c")], facts, () => true, blocked);
+  await adapter.submit("c", "hello", "r", "/origin");
+  expect(blocked).toHaveBeenCalledWith(expect.objectContaining({ id: "c" }), "/origin");
+});

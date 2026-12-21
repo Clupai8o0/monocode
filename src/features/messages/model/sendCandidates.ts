@@ -55,8 +55,8 @@ export function sendCandidatesFrom(
 export type SendSubmitDeps = {
   session(id: string): Session | undefined;
   submit(id: string, text: string, requestId: string): boolean | Promise<boolean>;
-  /** The project wall, on real paths: a reason when this chat is out of reach. */
-  blocked?(session: Session): Promise<string | undefined>;
+  /** The project wall, on real paths, from the sending project: a reason when this chat is out of reach. */
+  blocked?(session: Session, from?: string): Promise<string | undefined>;
 };
 
 /**
@@ -68,19 +68,24 @@ export async function submitToSession(
   id: string,
   text: string,
   requestId: string,
+  from?: string,
 ): Promise<boolean>
 {
   const first = readyTarget(deps, id, requestId);
   if (first === "sent") {
     return true;
   }
-  const blocked = await deps.blocked?.(first);
+  const blocked = await deps.blocked?.(first, from);
   if (blocked) {
     throw new Error(blocked);
   }
   // The wall check is async: the chat may have changed meanwhile, so check again.
-  if (readyTarget(deps, id, requestId) === "sent") {
+  const now = readyTarget(deps, id, requestId);
+  if (now === "sent") {
     return true;
+  }
+  if (now.cwd !== first.cwd) {
+    throw new Error("It moved to another project");
   }
   return deps.submit(id, text, requestId);
 }
@@ -111,10 +116,10 @@ export function sendToAllAdapter(
   sessions: () => readonly Session[],
   facts: SendCandidateFacts,
   submit: (id: string, text: string, requestId: string) => boolean | Promise<boolean>,
-  blocked?: (session: Session) => Promise<string | undefined>,
+  blocked?: (session: Session, from?: string) => Promise<string | undefined>,
 ): {
   candidates(): SendCandidate[];
-  submit(id: string, text: string, requestId: string): Promise<boolean>;
+  submit(id: string, text: string, requestId: string, from?: string): Promise<boolean>;
 }
 {
   const deps: SendSubmitDeps = {
@@ -124,7 +129,7 @@ export function sendToAllAdapter(
   };
   return {
     candidates: () => sendCandidatesFrom(sessions(), facts),
-    submit: (id, text, requestId) => submitToSession(deps, id, text, requestId),
+    submit: (id, text, requestId, from) => submitToSession(deps, id, text, requestId, from),
   };
 }
 

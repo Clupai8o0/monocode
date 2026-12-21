@@ -122,11 +122,13 @@ function SendHeader({ project, sendToAll: adapter }: SendProps)
     if (!current.reach.length) {
       return;
     }
+    // The project this batch started in, even if the window moves on mid-send.
+    const origin = project;
     setSending(true);
     setSummary("");
     try {
       const results = await sendToAll(current, message, crypto.randomUUID(),
-        (id, body, requestId) => adapter.submit(id, body, requestId));
+        (id, body, requestId) => adapter.submit(id, body, requestId, origin));
       let failed = 0;
       for (const [index, result] of results.entries()) {
         const session = current.reach[index];
@@ -135,7 +137,7 @@ function SendHeader({ project, sendToAll: adapter }: SendProps)
         }
         recordMessage({
           kind: "all",
-          from: { name: "You" },
+          from: { name: "You", cwd: origin },
           to: { sessionId: result.id, name: session.title, cwd: session.cwd },
           status: result.ok ? "delivered" : "failed",
           text: message,

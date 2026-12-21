@@ -17,7 +17,8 @@ export type MessagesChipProps = {
   project: string | undefined;
   sendToAll: {
     candidates(): SendCandidate[];
-    submit(id: string, text: string, requestId: string): Promise<boolean>;
+    /** `from` is the project the send started in, fixed for the whole batch. */
+    submit(id: string, text: string, requestId: string, from?: string): Promise<boolean>;
   };
   nameOf?(sessionId: string): string | undefined;
 };
