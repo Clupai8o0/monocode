@@ -7,9 +7,19 @@ appId: com.clupai.monocode
 - tapOn:
     id: "recall"
 - assertVisible: "Which pattern\\?"
+- assertNotVisible:
+    id: "recall-links"
+- tapOn:
+    id: "recall-courses"
+- assertVisible: "Working with arrays"
+- assertVisible: "1 of 3 steps done"
+- assertVisible: "Fixed-size windows"
+- tapOn: "Back"
+- assertVisible: "Which pattern\\?"
 - tapOn:
     id: "recall-show"
 - assertVisible: "Sliding window"
+- assertVisible: "Sliding window guide"
 - tapOn:
     id: "recall-had"
 - assertVisible: "Watch it"

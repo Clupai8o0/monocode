@@ -23,7 +23,8 @@ class RecallModelTest
     {
         File(folder.root, "learn-deck.json").writeText(
             """{"schema":1,"updatedAt":0,"newPerDay":2,"packs":[{"slug":"p","title":"Pack",
-            "units":[{"id":"u","title":"Unit","steps":[{"id":"s","title":"Step","cards":[
+            "units":[{"id":"u","title":"Unit","steps":[{"id":"s","title":"Step",
+            "links":[{"url":"https://example.org/step"}],"cards":[
             {"id":"a","kind":"pattern","prompt":"One","answer":"A"},
             {"id":"b","kind":"watch","prompt":"Two","answer":"B\nC"}]}]}]}]}""",
         )
@@ -44,12 +45,19 @@ class RecallModelTest
             runCurrent()
             val queue = model.state.value.queue!!
             assertEquals(2, queue.items.size)
+            val course = model.state.value.courses.single()
+            assertEquals("Pack", course.title)
+            val step = course.units.single().steps.single()
+            assertTrue(step.current)
+            assertEquals("https://example.org/step", step.links.single().url)
+            assertEquals(queue.items.first().links, step.links)
             assertEquals(1, calls)
             model.answer(queue.items.first(), CardResult.Had)
             model.answer(queue.items.first(), CardResult.Missed)
             runCurrent()
             assertEquals(1, store.snapshot().outbox.size)
             assertEquals("b", model.state.value.queue!!.items.single().card.id)
+            assertEquals(listOf(course), model.state.value.courses)
             network.complete(Unit)
             advanceTimeBy(2_000)
             assertTrue(model.state.value.offline)

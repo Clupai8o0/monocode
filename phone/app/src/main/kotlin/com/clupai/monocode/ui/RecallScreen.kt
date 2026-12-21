@@ -1,7 +1,12 @@
 package com.clupai.monocode.ui
 
+import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
@@ -13,15 +18,22 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clupai.monocode.core.learn.CardResult
+import com.clupai.monocode.core.learn.CourseOutline
+import com.clupai.monocode.core.learn.DeckLink
 import com.clupai.monocode.core.learn.ReviewItem
+import com.clupai.monocode.core.learn.StepOutline
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -35,18 +47,44 @@ fun RecallScreen(model: PhoneModel)
     val pairingBusy by model.pairingBusy.collectAsState()
     val queue = state.queue
     val item = queue?.items?.firstOrNull()
+    var coursesOpen by rememberSaveable { mutableStateOf(false) }
+    var shown by key(item) { rememberSaveable { mutableIntStateOf(0) } }
+    val uriHandler = LocalUriHandler.current
+    val openLink: (String) -> Unit = { url ->
+        try {
+            uriHandler.openUri(Uri.parse(url).normalizeScheme().toString())
+        } catch (_: Exception) {
+            model.showNotice("No app can open this link.")
+        }
+    }
+
+    BackHandler(enabled = coursesOpen) { coursesOpen = false }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
         Row(
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = { model.back() }, modifier = Modifier.semantics { contentDescription = "Back" }) {
+            IconButton(
+                onClick = {
+                    if (coursesOpen) {
+                        coursesOpen = false
+                    } else {
+                        model.back()
+                    }
+                },
+                modifier = Modifier.semantics { contentDescription = "Back" },
+            ) {
                 Text("←", color = Mono.Text, fontSize = 20.sp)
             }
-            Text("Recall", Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium,
-                color = Mono.Text)
-            if (queue != null) {
+            Text(if (coursesOpen) "Courses" else "Recall", Modifier.weight(1f).padding(start = 4.dp),
+                style = MaterialTheme.typography.titleMedium, color = Mono.Text)
+            if (!coursesOpen) {
+                TextButton(onClick = { coursesOpen = true }, modifier = Modifier.testTag("recall-courses")) {
+                    Text("Courses")
+                }
+            }
+            if (!coursesOpen && queue != null) {
                 val fresh = queue.items.count { it.isNew }
                 val due = queue.items.size - fresh
                 Text(
@@ -56,6 +94,10 @@ fun RecallScreen(model: PhoneModel)
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
+        }
+        if (coursesOpen) {
+            Courses(state.courses, openLink)
+            return@Column
         }
         if (state.offline) {
             val noun = if (state.pending == 1) "answer" else "answers"
@@ -74,7 +116,9 @@ fun RecallScreen(model: PhoneModel)
         ) {
             if (item != null) {
                 key(item) {
-                    RecallCard(item, enabled = !pairingBusy) { result -> model.answerRecall(item, result) }
+                    RecallCard(item, shown, onShow = { shown++ }, openLink = openLink, enabled = !pairingBusy) { result ->
+                        model.answerRecall(item, result)
+                    }
                 }
             } else {
                 Column(
@@ -107,7 +151,99 @@ fun RecallScreen(model: PhoneModel)
 }
 
 @Composable
-private fun RecallCard(item: ReviewItem, enabled: Boolean, answer: (CardResult) -> Unit)
+private fun LinkRow(link: DeckLink, openLink: (String) -> Unit, modifier: Modifier = Modifier)
+{
+    val title = remember(link) { link.title }
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("recall-link")
+            .clickable(role = Role.Button) { openLink(link.url) }
+            .semantics { contentDescription = "Open $title" },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodyMedium, color = Mono.Accent)
+        Text("↗", Modifier.clearAndSetSemantics {}, color = Mono.Accent)
+    }
+}
+
+@Composable
+private fun Courses(courses: List<CourseOutline>, openLink: (String) -> Unit)
+{
+    if (courses.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text("No courses on this phone yet", style = MaterialTheme.typography.titleLarge, color = Mono.Text)
+        }
+        return
+    }
+    var expanded by remember(courses.map { it.slug }) {
+        mutableStateOf(setOfNotNull(courses.singleOrNull()?.slug))
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
+        for (course in courses) {
+            val open = course.slug in expanded
+            item {
+                Column(
+                    Modifier.fillMaxWidth().testTag("recall-course-${course.slug}")
+                        .clickable(onClickLabel = if (open) "Close" else "Open", role = Role.Button) {
+                            expanded = if (open) expanded - course.slug else expanded + course.slug
+                        }
+                        .padding(vertical = 12.dp),
+                ) {
+                    Text(course.title, style = MaterialTheme.typography.titleLarge, color = Mono.Text)
+                    Text("${course.done} of ${course.total} steps done", Modifier.padding(top = 4.dp),
+                        style = MaterialTheme.typography.bodySmall, color = Mono.TextMuted)
+                }
+            }
+            if (!open) {
+                continue
+            }
+            items(course.links) { link -> LinkRow(link, openLink) }
+            for (unit in course.units) {
+                item {
+                    Text(unit.title, Modifier.padding(top = 20.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.labelMedium, color = Mono.TextMuted)
+                }
+                items(unit.steps) { step -> CourseStep(course.slug, step, openLink) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CourseStep(slug: String, step: StepOutline, openLink: (String) -> Unit)
+{
+    val (symbol, color) = when {
+        step.done -> "✓" to Mono.TextMuted
+        step.current -> "→" to Mono.Accent
+        else -> "○" to Mono.Text
+    }
+    val spoken = when {
+        step.done -> "Done"
+        step.current -> "Current step"
+        else -> "Not started"
+    }
+    Column(Modifier.fillMaxWidth().testTag("recall-step-$slug-${step.id}")) {
+        Row(Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) { stateDescription = spoken }) {
+            Text(symbol, Modifier.width(24.dp).clearAndSetSemantics {}, style = MaterialTheme.typography.bodyLarge,
+                color = color)
+            Text(step.title, style = MaterialTheme.typography.bodyLarge, color = color)
+        }
+        for (link in step.links) {
+            LinkRow(link, openLink, Modifier.padding(start = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun RecallCard(
+    item: ReviewItem,
+    shown: Int,
+    onShow: () -> Unit,
+    openLink: (String) -> Unit,
+    enabled: Boolean,
+    answer: (CardResult) -> Unit,
+)
 {
     val card = item.card
     val kind = when (card.kind) {
@@ -121,7 +257,6 @@ private fun RecallCard(item: ReviewItem, enabled: Boolean, answer: (CardResult) 
     val lines = remember(card) {
         if (card.kind == "watch") card.answer.trimEnd('\r', '\n').lines() else listOf(card.answer)
     }
-    var shown by rememberSaveable { mutableIntStateOf(0) }
     val complete = shown >= lines.size
     val latest = remember { BringIntoViewRequester() }
     LaunchedEffect(shown) {
@@ -176,6 +311,13 @@ private fun RecallCard(item: ReviewItem, enabled: Boolean, answer: (CardResult) 
                     card.why?.takeIf { it.isNotBlank() }?.let {
                         Text(it, Modifier.padding(top = 12.dp).testTag("recall-why"), color = Mono.TextMuted)
                     }
+                    if (item.links.isNotEmpty()) {
+                        Text("Links for this step", Modifier.padding(top = 20.dp).testTag("recall-links"),
+                            style = MaterialTheme.typography.labelMedium, color = Mono.TextMuted)
+                        for (link in item.links) {
+                            LinkRow(link, openLink)
+                        }
+                    }
                 }
             }
         }
@@ -185,7 +327,7 @@ private fun RecallCard(item: ReviewItem, enabled: Boolean, answer: (CardResult) 
             val shape = RoundedCornerShape(14.dp)
             if (!complete) {
                 Button(
-                    onClick = { shown = minOf(shown + 1, lines.size) },
+                    onClick = onShow,
                     modifier = button.testTag(if (shown == 0) "recall-show" else "recall-next"),
                     shape = shape,
                 ) {
