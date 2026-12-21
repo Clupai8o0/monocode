@@ -102,7 +102,8 @@ const HIDDEN_ERROR = "MonoCode could not finish this Learn call. Open Learn in M
 function outsideError(error: unknown): Error
 {
   const message = error instanceof Error ? error.message : String(error);
-  const local = /(^|[^\w.\\/])[\\/]{1,2}[^\s\\/]/.test(message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S*/gi, ""));
+  // A `file:` link is a local path too, so it stays in for the check.
+  const local = /(^|[^\w.\\/])[\\/]+[^\s\\/]/.test(message.replace(/\b(?!file:)[a-z][a-z0-9+.-]*:\/\/\S*/gi, ""));
   return new Error(local ? HIDDEN_ERROR : message);
 }
 
@@ -138,7 +139,9 @@ async function learnCall(caller: McpCaller, request: McpLearnRequest, deps: McpL
   } catch (error) {
     // The host has pinned this request ID already. The marker lets the same
     // save run once access is fixed; every retry is still checked again here.
-    if (save && !deps.receipts.has(key)) {
+    // Only a first delivery gets one: a retry with no receipt may be a save
+    // that finished long ago, and must never be made runnable again.
+    if (save && !request.receiptOnly && !deps.receipts.has(key)) {
       remember(deps, key, { signature, promise: Promise.resolve(), failed: true });
     }
     throw error;

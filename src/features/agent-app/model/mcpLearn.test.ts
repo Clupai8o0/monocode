@@ -230,6 +230,21 @@ describe("runMcpLearnCall", () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 
+  it("never makes a finished save runnable again when its receipt is gone and a retry is refused", async () => {
+    const policy = vi.fn<McpLearnDeps["policy"]>().mockResolvedValue({ ...EMPTY_OPERATOR_POLICY });
+    const { all, receipts, run } = deps({ policy });
+    const request = { action: "learn.roadmap.save", input: save, requestId: "save-4" };
+    await runMcpLearnCall(caller(), request, all);
+    // Other app calls pushed the receipt out of the bounded history.
+    receipts.delete("mcp-c1:save-4");
+    policy.mockRejectedValueOnce(new Error("policy unreadable"));
+    const retry = { ...request, receiptOnly: true };
+    await expect(runMcpLearnCall(caller(), retry, all)).rejects.toThrow("policy unreadable");
+    expect(receipts.has("mcp-c1:save-4")).toBe(false);
+    await expect(runMcpLearnCall(caller(), retry, all)).rejects.toThrow("receipt is unavailable");
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps no marker for a refused read", async () => {
     const { all, receipts } = deps();
     const read = { action: "learn.status", input: {}, requestId: "r1" };
@@ -245,6 +260,8 @@ describe("runMcpLearnCall", () => {
       new Error("C:\\Users\\sam\\courses\\demo\\pack.json is locked"),
       new Error("~/Vault/courses is not a folder"),
       new Error("\\\\nas\\vault\\courses is offline"),
+      new Error(`Cannot open file://${home}`),
+      new Error("Cannot open file:/Users/sam/Vault/pack.json"),
     ];
     for (const error of errors) {
       const { all } = deps({ run: vi.fn<McpLearnDeps["run"]>().mockRejectedValue(error) });
