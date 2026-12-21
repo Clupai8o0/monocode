@@ -45,12 +45,16 @@ afterEach(() => {
 
 describe("health inputs", () => {
   it("uses one sign-out test for all meters and leaves transient failures alone", () => {
-    for (const message of ["not logged in", "Log in again", "login required", "Unauthenticated", "sign-in expired"]) {
+    for (const message of [
+      "not logged in", "Log in again", "login required", "Unauthenticated", "sign-in expired", "OpenRouter returned 401",
+    ]) {
       expect(signedOutText(message)).toBe(true);
       expect(providerSignedOut({ ...idleRateLimits("devin"), error: message })).toBe(true);
     }
     expect(signedOutText("usage updates after your next Claude message")).toBe(false);
     expect(signedOutText("request timed out")).toBe(false);
+    expect(signedOutText("OpenRouter returned 429")).toBe(false);
+    expect(signedOutText("OpenRouter returned 4012")).toBe(false);
   });
 
   it("reads account and setup seeds without invoking native commands", async () => {
