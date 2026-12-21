@@ -106,3 +106,11 @@ Distance: haversine, earth radius 6 371 000 m.
   a name input (`aria-label="Place name"`, placeholder `Name this place, e.g. Uni`, maxLength 40) and
   `Add this place` button (disabled while busy or empty name); errors in `role="alert"`.
 - The panel renders from the cached status (no IPC before first paint). No dividers.
+
+## Added after the shared "same shape" rule (22 Dec, lead)
+- Feature switch `ringPlaces` in `featureSwitches.ts`, on by default, needs restart. Off = no footer chip, no
+  location requests, no `location.json` writes (alerts.py then sees a stale file and rings), all sounds ring.
+- Rust stays idle until the frontend calls `ring_places_set_enabled(on: bool)`; the TS store sends it at start with
+  `isFeatureOn("ringPlaces")`. Before that `ring_allowed()` is true and nothing is written or requested.
+- The footer entry uses `USAGE_CHIP_CLASSES` from `src/app/shell/UsageProviderChip.tsx` (footer / inset variants),
+  so it looks like the usage chips.

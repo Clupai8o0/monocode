@@ -69,6 +69,7 @@ mod reminders;
 mod remote;
 mod remote_ssh;
 mod resources;
+mod ring_places;
 mod search;
 mod session_store;
 mod skills;
@@ -331,6 +332,7 @@ pub fn run() {
                 eprintln!("[monocode] error log unavailable: {error}");
             }
             power::install(app.handle());
+            ring_places::start(app.handle());
             harness::reap_orphaned_harness_processes();
             session_store::init(app.handle())?;
             control::init(app.handle())?;
@@ -374,6 +376,13 @@ pub fn run() {
             smoke::smoke_exit,
             smoke::smoke_rss,
             power::power_low_power_mode,
+            ring_places::ring_places_status,
+            ring_places::ring_places_set_mode,
+            ring_places::ring_places_add_here,
+            ring_places::ring_places_remove,
+            ring_places::ring_places_set_saving,
+            ring_places::ring_places_set_enabled,
+            ring_places::ring_places_open_settings,
             power::smoke_set_low_power_mode,
             error_log::error_log_append,
             mobile_access::mobile_status,

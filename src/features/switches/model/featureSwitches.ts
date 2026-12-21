@@ -22,7 +22,8 @@ export type FeatureId =
   | "learn"
   | "games"
   | "inbox"
-  | "notes";
+  | "notes"
+  | "ringPlaces";
 
 export type FeatureDef = {
   id: FeatureId;
@@ -150,6 +151,14 @@ export const FEATURES: readonly FeatureDef[] = [
     id: "notes",
     label: "Notes",
     description: "Project notes on the rail and in the composer.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: true,
+  },
+  {
+    id: "ringPlaces",
+    label: "Ring only at saved places",
+    description: "Alert sounds play only at places you save, like home.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,

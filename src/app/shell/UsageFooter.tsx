@@ -8,6 +8,7 @@ import {
 } from "react";
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { Popover, type PopoverDismissReason } from "../../shared/ui/Popover";
+import { RingButton } from "../../features/ringPlaces/ui/RingButton";
 import { consumeCodexRateLimitResetCredit } from "../../features/providers/model/rateLimitsFetch";
 import {
   errorRateLimits,
@@ -169,42 +170,45 @@ export function UsageFooter({
           ) : null
         }
       />
-      {showTerminals || showTerminalButton || pressureSlot ? (
-        <div className="ml-auto flex shrink-0 items-center gap-2">
-          {pressureSlot ? (
-            <span
-              ref={pressureSlot}
-              className="flex items-center empty:hidden"
-            />
-          ) : null}
-          {showTerminals ? (
-            <RunningTerminalChip
-              terminals={terminals}
-              open={terminalOpen}
-              onToggle={onToggleTerminal}
-              inset={inset}
-            />
-          ) : showTerminalButton ? (
-            <button
-              type="button"
-              className={`inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap hover:bg-content/10 ${
-                inset ? "rounded-full px-2" : "rounded-md px-1.5"
-              } ${
-                projectTerminalOpen
-                  ? "text-accent"
-                  : "text-content/40 hover:text-content"
-              }`}
-              aria-label={terminalLabel}
-              aria-pressed={projectTerminalOpen}
-              title={terminalLabel}
-              onClick={onTerminalClick}
-            >
-              <Terminal className="size-3.5" strokeWidth={1.75} aria-hidden />
-              <span>Terminal</span>
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      <div className="ml-auto flex shrink-0 items-center gap-2 empty:hidden">
+        <RingButton inset={inset} />
+        {showTerminals || showTerminalButton || pressureSlot ? (
+          <>
+            {pressureSlot ? (
+              <span
+                ref={pressureSlot}
+                className="flex items-center empty:hidden"
+              />
+            ) : null}
+            {showTerminals ? (
+              <RunningTerminalChip
+                terminals={terminals}
+                open={terminalOpen}
+                onToggle={onToggleTerminal}
+                inset={inset}
+              />
+            ) : showTerminalButton ? (
+              <button
+                type="button"
+                className={`inline-flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap hover:bg-content/10 ${
+                  inset ? "rounded-full px-2" : "rounded-md px-1.5"
+                } ${
+                  projectTerminalOpen
+                    ? "text-accent"
+                    : "text-content/40 hover:text-content"
+                }`}
+                aria-label={terminalLabel}
+                aria-pressed={projectTerminalOpen}
+                title={terminalLabel}
+                onClick={onTerminalClick}
+              >
+                <Terminal className="size-3.5" strokeWidth={1.75} aria-hidden />
+                <span>Terminal</span>
+              </button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
     </footer>
   );
 }

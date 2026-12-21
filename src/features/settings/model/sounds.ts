@@ -7,6 +7,7 @@ import {
   type NotificationSubject,
 } from "../../notifications/model/notificationPreferences";
 import { inboxNotificationProject } from "../../notifications/model/notificationProjects";
+import { ringAllowed } from "../../ringPlaces/model/ringPlaces";
 
 const KEY = "monocode.sounds";
 const ENABLED_AT_KEY = "monocode.soundsEnabledAt";
@@ -88,6 +89,8 @@ export function playCue(
 ): boolean;
 export function playCue(cue: SoundCue, subject?: NotificationSubject): boolean {
   if (!loadSoundsEnabled()) return false;
+  // Away from a saved place cues stay silent (Ring only at saved places).
+  if (!ringAllowed()) return false;
   if (subject && !allowsProjectNotification(subject)) return false;
   if (subject?.occurredAt !== undefined) {
     try {

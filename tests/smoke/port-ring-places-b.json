@@ -1,0 +1,68 @@
+{
+  "name": "port-ring-places-b",
+  "timeoutMs": 120000,
+  "project": {
+    "from": "port-ring-places"
+  },
+  "env": {
+    "MONOCODE_PLACES_DIR": "{{project}}/.ring",
+    "MONOCODE_FAKE_LOCATION": "{{project}}/.ring/fake.json",
+    "MONOCODE_RING_POLL_MS": "300"
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-button][data-ring=\"false\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[data-ring-button]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[role=\"radio\"][aria-checked=\"true\"]",
+      "text": "Never",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-never-after-restart"
+    },
+    {
+      "do": "click",
+      "text": "Always"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-ring-button][data-ring=\"true\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expect",
+      "in": "[data-ring-panel]",
+      "text": "Ringing everywhere."
+    },
+    {
+      "do": "node",
+      "name": "file-always",
+      "script": "tests/smoke/ring-places-check.mjs",
+      "args": [
+        "{{project}}/.ring",
+        "--ring",
+        "true",
+        "--reason",
+        "always"
+      ],
+      "timeout": 15000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
