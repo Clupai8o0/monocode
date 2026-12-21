@@ -163,16 +163,28 @@ describe("Solid theme", () => {
   });
 
   it("comes back from storage at launch and when another window changes it", async () => {
-    const { applyStoredTheme } = await appearance();
+    const { applyStoredTheme, initAppearance } = await appearance();
     localStorage.setItem("monocode.solidTheme", "1");
     localStorage.setItem("monocode.solidPalette", serializeSolidPalette(DARK)!);
     applyStoredTheme();
     expect(root.classList.contains("theme-solid")).toBe(true);
     expect(root.style.getPropertyValue("--solid-pane")).toBe(DARK.pane);
 
+    initAppearance();
+    const notify = (key: string) =>
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+
+    localStorage.setItem("monocode.solidPalette", serializeSolidPalette(LIGHT)!);
+    notify("monocode.someOtherKey");
+    expect(root.style.getPropertyValue("--solid-pane")).toBe(DARK.pane);
+
+    notify("monocode.solidPalette");
+    expect(root.style.getPropertyValue("--solid-pane")).toBe(LIGHT.pane);
+
     localStorage.setItem("monocode.solidTheme", "0");
-    applyStoredTheme();
+    notify("monocode.solidTheme");
     expect(root.classList.contains("theme-solid")).toBe(false);
+    expect(root.style.getPropertyValue("--solid-pane")).toBe("");
   });
 
   it.each([false, true])(

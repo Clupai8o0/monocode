@@ -113,6 +113,32 @@ it("retries a stale write without dropping the other device's new setting", asyn
     .toEqual({ "monocode.maskEmails": true, "monocode.uiScale": 1.2 });
 });
 
+it("applies other preferences and removes retired Crayon settings from the hub", async () => {
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.settings = {
+    "monocode.crayonTheme": true,
+    "monocode.crayonPalette": JSON.stringify({ pane: "#123456" }),
+    "monocode.tabAnimationsEnabled": false,
+  };
+  doc = { rev: 2, body: JSON.stringify(next) };
+
+  const saved = await syncOnce("hub", base);
+  expect(localStorage.getItem("monocode.tabAnimationsEnabled")).toBe("0");
+  expect(doc.rev).toBe(3);
+  expect(JSON.parse(doc.body!).sections.settings).toEqual({ "monocode.tabAnimationsEnabled": false });
+  await syncOnce("hub", saved);
+  expect(doc.rev).toBe(3);
+});
+
+it("rejects unknown settings even alongside a retired Crayon key", async () => {
+  const base = await syncOnce("hub");
+  const next = JSON.parse(doc.body!);
+  next.sections.settings = { "monocode.crayonTheme": true, "monocode.someOtherKey": true };
+  doc = { rev: 2, body: JSON.stringify(next) };
+  await expect(syncOnce("hub", base)).rejects.toThrow("Invalid sync profile");
+});
+
 it("applies archives and restores the matching project on unarchive", async () => {
   data("monocode.archivedProjects", [{ path: repo, archivedAt: 1234 }]);
   await syncOnce("hub");

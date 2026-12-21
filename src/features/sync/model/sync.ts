@@ -3,7 +3,7 @@ import { normalizeGroup } from "../../projects/model/projectGroups";
 import { applyLocal, checkClientNames, firstSync, readLocal, storageSnapshot } from "./local";
 import { checkpoint, mergeSections, type Checkpoint, type Sections } from "./profile";
 import { validProjectKey } from "./projectKeys";
-import { validSettings } from "./settings";
+import { dropRetiredSettings, validSettings } from "./settings";
 
 const name = "profile";
 type Doc = { rev: number; body: string | null };
@@ -57,12 +57,19 @@ function validSections(value: unknown): value is Sections {
   return true;
 }
 
-function parse(doc: Doc): Sections | null {
+function parse(doc: Doc): { sections: Sections; droppedSettings: boolean } | null {
   if (doc.rev === 0 && doc.body === null) return null;
   if (typeof doc.body === "string" && Number.isSafeInteger(doc.rev) && doc.rev > 0) {
     const profile: unknown = JSON.parse(doc.body);
-    if (record(profile) && profile.schema === 1 && typeof profile.device === "string"
-      && Number.isFinite(profile.updatedAt) && validSections(profile.sections)) return profile.sections;
+    if (record(profile) && record(profile.sections) && record(profile.sections.settings)) {
+      const settings = profile.sections.settings;
+      const count = Object.keys(settings).length;
+      dropRetiredSettings(settings);
+      if (profile.schema === 1 && typeof profile.device === "string"
+        && Number.isFinite(profile.updatedAt) && validSections(profile.sections)) {
+        return { sections: profile.sections, droppedSettings: Object.keys(settings).length < count };
+      }
+    }
   }
   throw new Error("Invalid sync profile");
 }
@@ -79,13 +86,14 @@ export async function syncOnce(
     if (!active() || storageSnapshot() !== local.snapshot) throw new Error("Local settings changed");
   };
   for (let attempt = 0; attempt < 3; attempt++) {
-    const hub = parse(doc);
+    const profile = parse(doc);
+    const hub = profile?.sections;
     const sections = hub
       ? await mergeSections(base ? local.sections : firstSync(local, hub), hub, base,
           new Set(local.index.paths.keys()), local.localOnly)
       : local.sections;
     check();
-    if (!hub || JSON.stringify(hub) !== JSON.stringify(sections)) {
+    if (!profile || profile.droppedSettings || JSON.stringify(hub) !== JSON.stringify(sections)) {
       checkClientNames(local, sections);
       const body = JSON.stringify({ schema: 1, updatedAt: Date.now(), device: local.device, sections });
       if (!validSections(sections) || /documents[\\/]+projects[\\/]+upwork(?:[\\/]|")/i.test(body)) {

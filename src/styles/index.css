@@ -4553,16 +4553,24 @@ html.theme-solid
  * coloured border and any fill a component sets still win.
  */
 @layer utilities {
-  :where(html.theme-solid) [class^="border-content/"],
-  :where(html.theme-solid) [class*=" border-content/"],
-  :where(html.theme-solid) [class*=" divide-content/"] > *,
-  :where(html.theme-solid) [class^="divide-content/"] > * {
+  /* Only the faint lines: a stronger one marks a state (a checkbox, a chosen
+     option) and stays. Rings stay too: they mark a selected swatch or a count
+     badge, never a panel edge. */
+  :where(html.theme-solid)
+    :is(
+      [class~="border-content/5"],
+      [class~="border-content/6"],
+      [class~="border-content/7"],
+      [class~="border-content/8"],
+      [class~="border-content/10"],
+      [class~="border-content/12"],
+      [class~="border-content/15"],
+      [class~="border-content/20"]
+    ),
+  :where(html.theme-solid)
+    :is([class~="divide-content/7"], [class~="divide-content/8"])
+    > * {
     border-color: transparent;
-  }
-
-  :where(html.theme-solid) [class^="ring-content/"],
-  :where(html.theme-solid) [class*=" ring-content/"] {
-    --tw-ring-color: transparent;
   }
 }
 
