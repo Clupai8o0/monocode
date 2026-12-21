@@ -45,6 +45,10 @@
       "timeout": 2000
     },
     {
+      "do": "wait",
+      "ms": 800
+    },
+    {
       "do": "snapshot",
       "name": "01-learn-with-rush"
     },
