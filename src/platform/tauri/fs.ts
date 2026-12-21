@@ -619,6 +619,16 @@ export async function readBinaryFile(path: string): Promise<Uint8Array> {
     : new Uint8Array(buffer);
 }
 
+/** A file's bytes as base64, read on the machine that owns the path. */
+export async function readFileBase64(path: string): Promise<string> {
+  const bytes = await readBinaryFile(path);
+  let binary = "";
+  for (let at = 0; at < bytes.length; at += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+  }
+  return btoa(binary);
+}
+
 /**
  * Bytes of an image a project's Markdown document shows. `path` is relative to
  * `root`, and the file is read only if it resolves inside `root`, symlinks

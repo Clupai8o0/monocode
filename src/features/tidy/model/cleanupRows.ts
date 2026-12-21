@@ -80,8 +80,13 @@ export async function readCleanupProject(
 export async function freshCleanupCandidate(
   selected: SessionSummary,
   held: () => CleanupHeld,
+  /** Told when the project could not be read, as opposed to a changed row. */
+  onReadError?: () => void,
 ): Promise<SessionSummary | undefined> {
-  const rows = await readCleanupProject(selected.cwd).catch(() => []);
+  const rows = await readCleanupProject(selected.cwd).catch(() => {
+    onReadError?.();
+    return [];
+  });
   const row = rows.find((entry) => entry.id === selected.id);
   if (!row || row.updatedAt !== selected.updatedAt) return undefined;
   return cleanupCandidates([row], held())[0];

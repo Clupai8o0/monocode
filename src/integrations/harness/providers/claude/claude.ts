@@ -77,12 +77,23 @@ import {
   toolResultsFromUserMessage,
   toolStartFromEvent,
   toolTitle,
+  SEND_USER_FILE_TOOL,
+  sentFilesFromTool,
+  sentFilesMarkdown,
+  type SentFile,
   tryParseJsonRecord,
   turnStatusFromResult,
   usageLimitFromRateLimitEvent,
   type ClaudeControlRequest,
 } from "./claudeProtocol";
 import { isAgentToolName } from "../../core/preview";
+import {
+  deleteGeneratedImages,
+  readFileBase64,
+  saveGeneratedImage,
+  type GeneratedImageAsset,
+} from "../../../../platform/tauri/fs";
+import { resolveWorkspacePath } from "../../../../shared/lib/paths";
 import { joinStreamText, snapshotRemainder } from "../../core/streamText";
 import {
   questionPromptTitle,
@@ -190,6 +201,13 @@ export type Live = {
   emittedAssistant: string;
   emittedReasoning: string;
   pendingAssistantBoundary: boolean;
+  /**
+   * What the process sent while a picture the agent sent was still being
+   * copied into the chat, kept in order. Null when nothing is being copied.
+   */
+  held: Array<() => void> | null;
+  /** The copies still running, one after another. */
+  sentImages: Promise<void> | null;
   manualCompaction: boolean;
   compactionConfirmed: boolean;
 };
@@ -762,6 +780,8 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     emittedAssistant: "",
     emittedReasoning: "",
     pendingAssistantBoundary: false,
+    held: null,
+    sentImages: null,
     manualCompaction: false,
     compactionConfirmed: false,
   };
@@ -772,26 +792,42 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     (line) => {
       const current = liveRef.current;
       if (!current) return;
+      if (current.held) {
+        current.held.push(() => handleLine(input.sessionId, current, line));
+        return;
+      }
       handleLine(input.sessionId, current, line);
     },
     (code) => {
       const current = liveRef.current;
-      if (liveByThread.get(input.sessionId) === current) {
-        liveByThread.delete(input.sessionId);
-      }
-      remoteControlEnded(input.sessionId);
-      if (!current?.muteUpdates) {
-        (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
-      }
-      if (current) {
-        current.alive = false;
-        current.control.close();
-        current.jobs.clear();
-        failClaudeTurn(current, new Error("Claude Code exited"));
-      }
-      if (current) {
-        current.turnDone = null;
-        current.turnFailed = null;
+      const ended = () => {
+        const other = liveByThread.get(input.sessionId);
+        if (other === current) {
+          liveByThread.delete(input.sessionId);
+        }
+        // An exit that waited may find the chat already running again.
+        if (!other || other === current) {
+          remoteControlEnded(input.sessionId);
+        }
+        if (!current?.muteUpdates) {
+          (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
+        }
+        if (current) {
+          current.alive = false;
+          current.control.close();
+          current.jobs.clear();
+          failClaudeTurn(current, new Error("Claude Code exited"));
+        }
+        if (current) {
+          current.turnDone = null;
+          current.turnFailed = null;
+        }
+      };
+      // The exit waits its turn too, behind the lines that came before it.
+      if (current?.held) {
+        current.held.push(ended);
+      } else {
+        ended();
       }
     },
   );
@@ -1224,6 +1260,146 @@ function handleUser(live: Live, rec: Record<string, unknown>): void {
     if (!result.isError && tool.name === CHECKLIST_TOOL_NAME) {
       const op = sanitizeChecklistOp(tool.input);
       if (op) live.onEvent({ type: "checklist.op", op });
+    }
+    if (!result.isError && tool.name === SEND_USER_FILE_TOOL) {
+      showSentFiles(live, tool);
+    }
+  }
+}
+
+/** How long the process's lines wait on a sent picture before going ahead. */
+const SENT_IMAGE_HOLD_MS = 4000;
+/** How long one picture may take to copy before it is linked instead. */
+const SENT_IMAGE_COPY_MS = 20_000;
+
+/**
+ * Files the agent sent with SendUserFile. Claude Code draws them as cards; here
+ * the caption and any other file become a message with links, and each picture
+ * is copied into the app's image store, so it shows in the chat and stays
+ * there after the original is gone.
+ *
+ * Copying takes a moment, and whatever the agent says next must land below the
+ * picture, so the lines that arrive meanwhile wait in `live.held`.
+ */
+function showSentFiles(live: Live, tool: InFlightTool): void {
+  const sent = sentFilesFromTool(tool.input);
+  if (!sent) return;
+  const note = sentFilesMarkdown(sent.caption, sent.others);
+  // Behind an earlier send that is still copying, this one waits whole, so
+  // its caption cannot land above that send's picture.
+  const before = live.sentImages;
+  if (!before) {
+    emitSentNote(live, note);
+    if (!sent.images.length) return;
+  }
+  const work = (before ?? Promise.resolve()).then(() => {
+    if (before) emitSentNote(live, note);
+    return showSentImages(live, tool.id, sent.images, sent.caption);
+  });
+  live.sentImages = work;
+  live.held ??= [];
+  const done = () => {
+    // A later send queued behind this one holds the lines until it is done.
+    if (live.sentImages !== work) return;
+    live.sentImages = null;
+    releaseHeld(live);
+  };
+  // A read that hangs, say on a machine that dropped off, must not stall the
+  // chat or the sends after it: the lines go ahead, the next send starts
+  // fresh, and this picture lands when it is ready.
+  const timer = setTimeout(done, SENT_IMAGE_HOLD_MS);
+  void work.finally(() => {
+    clearTimeout(timer);
+    done();
+  });
+}
+
+async function showSentImages(
+  live: Live,
+  callId: string,
+  images: SentFile[],
+  caption: string,
+): Promise<void> {
+  const failed: SentFile[] = [];
+  for (const [index, file] of images.entries()) {
+    try {
+      const path = resolveWorkspacePath(file.path, live.cwd);
+      if (!path) throw new Error(`Cannot find ${file.path}`);
+      const asset = await copySentImage(path, file.name);
+      if (live.muteUpdates) {
+        void deleteGeneratedImages([asset.path]).catch(() => undefined);
+        continue;
+      }
+      live.onEvent({
+        type: "image.generated",
+        itemId: `${callId}:${index}`,
+        path: asset.path,
+        name: file.name,
+        mimeType: asset.mimeType,
+        size: asset.size,
+        ...(caption ? { alt: caption } : {}),
+      });
+    } catch {
+      // Too big, gone, or not a picture after all: a link still opens it.
+      failed.push(file);
+    }
+  }
+  emitSentNote(live, sentFilesMarkdown("", failed));
+}
+
+/**
+ * One picture into the image store. A copy that takes too long counts as
+ * failed, so the pictures queued behind it are not lost with it.
+ */
+async function copySentImage(
+  path: string,
+  name: string,
+): Promise<GeneratedImageAsset> {
+  const copy = readFileBase64(path).then((data) =>
+    saveGeneratedImage({ data, name }),
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Copying ${name} took too long`)),
+      SENT_IMAGE_COPY_MS,
+    );
+  });
+  try {
+    return await Promise.race([copy, late]);
+  } catch (error) {
+    // A copy that does finish after all has nothing pointing at it.
+    void copy
+      .then((asset) => deleteGeneratedImages([asset.path]))
+      .catch(() => undefined);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function emitSentNote(live: Live, text: string): void {
+  if (!text) return;
+  // Close what the agent was saying, so a note that lands late, in the middle
+  // of a reply, is a message of its own and not glued to the sentence.
+  if (live.pendingAssistantBoundary || live.emittedAssistant) {
+    live.pendingAssistantBoundary = false;
+    live.onEvent({ type: "message.completed" });
+  }
+  live.onEvent({ type: "message.delta", text });
+  live.onEvent({ type: "message.completed" });
+}
+
+function releaseHeld(live: Live): void {
+  const held = live.held;
+  if (!held) return;
+  live.held = null;
+  while (held.length) {
+    held.shift()!();
+    if (live.held) {
+      // One of those lines sent another picture: the rest wait behind it.
+      (live.held as Array<() => void>).push(...held);
+      return;
     }
   }
 }

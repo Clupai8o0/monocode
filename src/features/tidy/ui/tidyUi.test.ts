@@ -134,6 +134,83 @@ it("keeps Archive and Undo outside the scrolling list in a viewport-sized dialog
   }
 });
 
+it("shows why the last Archive kept a row, under that row", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const rows = [
+    row({ id: "a", close: { kind: "safe", detail: "" } }),
+    row({ id: "b", close: { kind: "safe", detail: "" } }),
+  ];
+  try {
+    act(() => root.render(createElement(TidyPanel, {
+      rows,
+      now: NOW,
+      onArchive: async () => ({
+        archived: ["a"],
+        kept: 1,
+        reasons: { b: "Merge back did not run: unfinished rebase." },
+      }),
+      onUndo: async () => [],
+      onOpen: vi.fn(),
+      onClose: vi.fn(),
+    })));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await act(async () =>
+      dialog.querySelector<HTMLButtonElement>("[data-tidy-archive]")!.click(),
+    );
+    const kept = dialog.querySelector('[data-tidy-row="b"] [data-tidy-kept]');
+    expect(kept?.textContent).toBe("Kept: Merge back did not run: unfinished rebase.");
+    expect(dialog.querySelector('[role="status"]')?.textContent).toContain(
+      "Kept 1, reason shown under each.",
+    );
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps the reason for a kept row that dropped off the list", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const safe = { kind: "safe" as const, detail: "" };
+  const props = {
+    now: NOW,
+    onArchive: async () => ({
+      archived: [],
+      kept: 1,
+      reasons: { b: "It changed." },
+    }),
+    onUndo: async () => [],
+    onOpen: vi.fn(),
+    onClose: vi.fn(),
+  };
+  try {
+    act(() => root.render(createElement(TidyPanel, {
+      ...props,
+      rows: [row({ id: "a", close: safe }), row({ id: "b", close: safe })],
+    })));
+    const dialog = () => document.querySelector('[role="dialog"]')!;
+    await act(async () =>
+      dialog().querySelector<HTMLButtonElement>("[data-tidy-archive]")!.click(),
+    );
+    act(() => root.render(createElement(TidyPanel, {
+      ...props,
+      rows: [row({ id: "a", close: safe })],
+    })));
+    expect(dialog().querySelector("[data-tidy-kept-off-list]")?.textContent).toBe(
+      "Kept Session b: It changed.",
+    );
+    // Switching tabs keeps the reasons.
+    await act(async () =>
+      dialog().querySelector<HTMLButtonElement>('[data-tidy-filter="all"]')!.click(),
+    );
+    expect(dialog().querySelector("[data-tidy-kept-off-list]")).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
 describe("TidyPanelContent", () => {
   it("opens on the first tab with something in it", () => {
     const html = panel([
