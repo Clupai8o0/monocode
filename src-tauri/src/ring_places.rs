@@ -79,7 +79,6 @@ impl Config {
         // Keep every saved place, even past the limit; only adding checks it.
         for p in &mut config.places {
             p.radius = p.radius.clamp(50., 2000.);
-            p.name = p.name.chars().take(40).collect();
         }
         config
     }
@@ -415,6 +414,8 @@ fn run(app: AppHandle) {
         let mut s = WAKE.wait_while(state(), |s| s.dir.is_none()).unwrap();
         let until = s.next_poll();
         if until.is_zero() {
+            // Mark the poll before asking, so an Add Here after this point asks again.
+            s.last_poll = Some(Instant::now());
             drop(s);
             if let Some(path) = &source {
                 let (permission, fix) = fake(path);
@@ -424,10 +425,6 @@ fn run(app: AppHandle) {
                 let _ = app.run_on_main_thread(macos::request);
                 #[cfg(not(target_os = "macos"))]
                 state().record(Off, None);
-            }
-            let mut s = state();
-            if s.dir.is_some() {
-                s.last_poll = Some(Instant::now());
             }
             continue;
         }
