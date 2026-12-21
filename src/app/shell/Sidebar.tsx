@@ -195,6 +195,7 @@ import { RailAction, RailSearch } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
 import { DevModeSlot, IconButton, TabVisitNav } from "./TitleBar";
 import { ProjectSearch } from "../../features/projects/ui/ProjectSearch";
+import { ElsewhereGroup } from "../../features/elsewhere/ui/ElsewhereGroup";
 import { Popover } from "../../shared/ui/Popover";
 import {
   pickerProjects,
@@ -3149,6 +3150,12 @@ function SidebarComponent({
                   ) : null}
                 </ul>
               )}
+              {/* Agent sessions on this project that MonoCode did not start. */}
+              <ElsewhereGroup
+                cwd={cwd}
+                ownSessionIds={projectSessions.flatMap((s) => (s.providerSessionId ? [s.providerSessionId] : []))}
+                inset={inset}
+              />
             </div>
           )}
         </div>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronRight } from "../../../shared/ui/icons";
+import { useFeature } from "../../switches/model/featureSwitches";
 import { ageLabel, agentLabel, rowKey } from "../model/elsewhere";
 import type { ElsewhereSession } from "../model/types";
 import { useElsewhere } from "../model/useElsewhere";
@@ -25,7 +26,8 @@ function details(row: ElsewhereSession) {
 type Props = { cwd: string; ownSessionIds: readonly string[]; inset?: boolean };
 
 export function ElsewhereGroup({ cwd, ownSessionIds, inset }: Props) {
-  const { rows, tookMs } = useElsewhere(cwd, ownSessionIds, true);
+  const on = useFeature("elsewhere");
+  const { rows, tookMs } = useElsewhere(cwd, ownSessionIds, on);
   const [folded, setFolded] = useState(readFolded);
   const [selected, setSelected] = useState<ElsewhereSession | null>(null);
   if (selected && (selected.projectId !== cwd || !rows.length || ownSessionIds.includes(selected.id))) {
