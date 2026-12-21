@@ -88,6 +88,13 @@ it("keeps the rail and spaces in sync after a manual reorder in either window", 
     checkOrder(["/b", "/a"]);
     act(() => saveProjectRailOrder(["/a", "/b"]));
     checkOrder(["/a", "/b"]);
+    // A pin moves the project to the top of both, from this window or another.
+    act(() => savePinnedProjects(["/b"]));
+    checkOrder(["/b", "/a"]);
+    const pinnedKey = "monocode.projectRailPinned";
+    localStorage.setItem(pinnedKey, JSON.stringify([]));
+    act(() => window.dispatchEvent(new StorageEvent("storage", { key: pinnedKey })));
+    checkOrder(["/a", "/b"]);
   } finally {
     act(() => root.unmount());
     localStorage.clear();

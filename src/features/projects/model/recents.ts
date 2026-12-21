@@ -325,10 +325,12 @@ export function loadProjectRailOrder(): string[] {
   return readPathList(RAIL_ORDER_KEY);
 }
 
-/** Stable until a drag changes the saved order, even if recents stay put. */
+/** Stable until a drag or a pin changes the rail's layout, even if recents stay put. */
 export function projectRailOrderSnapshot(): string | null {
   try {
-    return localStorage.getItem(RAIL_ORDER_KEY);
+    const order = localStorage.getItem(RAIL_ORDER_KEY);
+    const pinned = localStorage.getItem(RAIL_PINNED_KEY);
+    return pinned ? `${order ?? ""}\n${pinned}` : order;
   } catch {
     return null;
   }
@@ -338,7 +340,13 @@ export function subscribeProjectRailOrder(onChange: () => void): () => void {
   if (typeof window === "undefined") return () => {};
   const unsubscribe = subscribeProjectPathsChanged(onChange);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === RAIL_ORDER_KEY || event.key === null) onChange();
+    if (
+      event.key === RAIL_ORDER_KEY ||
+      event.key === RAIL_PINNED_KEY ||
+      event.key === null
+    ) {
+      onChange();
+    }
   };
   window.addEventListener("storage", onStorage);
   return () => {

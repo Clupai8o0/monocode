@@ -239,15 +239,18 @@ export function ProjectRail({
     loadProjectGroupAssignments,
   );
   useEffect(
-    () => subscribeProjectRailOrder(() => setRailOrder(loadProjectRailOrder())),
+    () =>
+      subscribeProjectRailOrder(() => {
+        // Also fires when another window drags or pins.
+        setRailOrder(loadProjectRailOrder());
+        const pins = loadPinnedProjects();
+        setPinnedPaths((prev) => pins.join("\0") === prev.join("\0") ? prev : pins);
+      }),
     [],
   );
   useEffect(
     () =>
       subscribeProjectPathsChanged(() => {
-        // An order-only update must not place stale recents back on the rail.
-        const pins = loadPinnedProjects();
-        setPinnedPaths((prev) => pins.join("\0") === prev.join("\0") ? prev : pins);
         setGroupLabels(loadTabGroupLabels());
         setGroupColors(loadTabGroupColors());
         setGroupMascots(loadTabGroupMascots());
