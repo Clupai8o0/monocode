@@ -34,6 +34,7 @@ import {
   PROJECT_RAIL_WIDTH_MAX,
   PROJECT_RAIL_WIDTH_MIN,
   saveProjectRailWidth,
+  useSidebarDensity,
 } from "../../features/settings/model/appearance";
 import { basename, type GitDiffStats } from "../../platform/tauri/fs";
 import { MOD } from "../../platform/tauri/platform";
@@ -76,7 +77,7 @@ import type { LiveAgent } from "../../features/sessions/model/liveAgents";
 import { LiveAgentsPreview } from "../../features/sessions/ui/LiveAgentsPreview";
 import { ProjectLogoIcon } from "../../features/projects/ui/ProjectLogoIcon";
 import { ProjectMascot } from "../../features/projects/ui/ProjectMascot";
-import { RailAction, RailSearch } from "./RailAction";
+import { RailAction, RailIconRow, RailSearch } from "./RailAction";
 import { DevModeSlot, TabVisitNav } from "./TitleBar";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
 import type { InstalledUpdate } from "../model/updateNotice";
@@ -192,6 +193,8 @@ export function ProjectRail({
   monos,
 }: Props) {
   const trafficLightsVisible = useTrafficLightsVisible();
+  const density = useSidebarDensity();
+  const compact = !headerless && density === "compact";
   const resize = useDragResize({
     min: sharedWidth?.min ?? PROJECT_RAIL_WIDTH_MIN,
     max:
@@ -352,6 +355,42 @@ export function ProjectRail({
     saveProjectRailOrder(next);
   };
 
+  const actions: ComponentProps<typeof RailAction>[] = [
+    {
+      label: "Inbox",
+      icon: Inbox,
+      onClick: onOpenInbox,
+      onOpenContextMenu: (x, y) => {
+        menuTrigger.current =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+        projectMenu.close();
+        setInboxMenu({ x, y });
+      },
+      active: inboxActive,
+      dot: inboxUnseen,
+      ariaLabel: inboxUnseen ? "Inbox, new items" : "Inbox",
+    },
+  ];
+  if (notesEnabled) {
+    actions.push({
+      label: "Notes",
+      icon: File,
+      onClick: onOpenNotes,
+      active: notesActive,
+    });
+  }
+  actions.push(
+    {
+      label: "Automations",
+      icon: Zap,
+      onClick: onOpenAutomations,
+      active: automationsActive,
+    },
+    ...learningItems,
+  );
+
   // Another view in the main area means no project row is the current one.
   const otherViewActive =
     searchActive ||
@@ -412,41 +451,11 @@ export function ProjectRail({
               ariaLabel={`Search (${MOD}K)`}
             />
             <div className="mt-0.5" />
-            <RailAction
-              label="Inbox"
-              icon={Inbox}
-              onClick={onOpenInbox}
-              onOpenContextMenu={(x, y) => {
-                menuTrigger.current =
-                  document.activeElement instanceof HTMLElement
-                    ? document.activeElement
-                    : null;
-                projectMenu.close();
-                setInboxMenu({ x, y });
-              }}
-              active={inboxActive}
-              dot={inboxUnseen}
-              ariaLabel={inboxUnseen ? "Inbox, new items" : "Inbox"}
-            />
-            {notesEnabled ? (
-              <RailAction
-                label="Notes"
-                icon={File}
-                onClick={onOpenNotes}
-                active={notesActive}
-                ariaLabel="Notes"
-              />
-            ) : null}
-            <RailAction
-              label="Automations"
-              icon={Zap}
-              onClick={onOpenAutomations}
-              active={automationsActive}
-              ariaLabel="Automations"
-            />
-            {learningItems.map((item) => (
-              <RailAction key={item.label} {...item} />
-            ))}
+            {compact ? (
+              <RailIconRow items={actions} />
+            ) : (
+              actions.map((item) => <RailAction key={item.label} {...item} />)
+            )}
           </div>
 
           <div

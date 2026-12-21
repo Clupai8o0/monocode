@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isClientPath, projectKey, projectIndex } from "./projectKeys";
 import { mergeSections, checkpoint, type Sections } from "./profile";
-import { readSettings, applySettings, settingKeys } from "./settings";
+import { readSettings, applySettings, settingKeys, validSettings } from "./settings";
 
 afterEach(() => localStorage.clear());
 
@@ -54,6 +54,16 @@ it("reads and writes only allowlisted preferences, including known feature boole
   applySettings({ ...settings, "monocode.providerAccounts": "changed", "monocode.maskEmails": true });
   expect(localStorage.getItem("monocode.maskEmails")).toBe("1");
   for (const key of excluded) expect(localStorage.getItem(key)).toBe("secret");
+});
+
+it("round-trips only supported sidebar densities", () => {
+  for (const density of ["comfortable", "compact"]) {
+    const settings = { "monocode.sidebarDensity": density };
+    expect(validSettings(settings)).toBe(true);
+    applySettings(settings);
+    expect(readSettings()).toEqual(settings);
+  }
+  expect(validSettings({ "monocode.sidebarDensity": "hidden" })).toBe(false);
 });
 
 const mono = { name: "A", color: "red", mascot: "ghost", projects: ["name:repo"] };

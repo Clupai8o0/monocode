@@ -72,6 +72,7 @@ const stores: Record<string, Store> = {
   "monocode.themeDarkLightness": number(a.loadThemeDarkLightness, a.saveThemeDarkLightness),
   "monocode.sidebarOpacity": number(a.loadSidebarOpacity, a.saveSidebarOpacity, a.applySidebarOpacity),
   "monocode.sidebarBlur": number(a.loadSidebarBlur, a.saveSidebarBlur, a.applySidebarBlur),
+  "monocode.sidebarDensity": store(a.loadSidebarDensity, a.saveSidebarDensity, oneOf("compact", "comfortable")),
   "monocode.bodyGlass": flag(a.loadBodyGlass, a.saveBodyGlass, a.applyBodyGlass),
   "monocode.insetLayout": flag(a.loadInsetLayout, a.saveInsetLayout, a.applyInsetLayout),
   "monocode.insetGlass": flag(a.loadInsetGlass, a.saveInsetGlass),

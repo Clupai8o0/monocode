@@ -462,6 +462,12 @@ export const SETTINGS_INDEX: SettingsEntry[] = [
       "classic focused new preview sidebar navigation tabs inset workspace card rounded floating linear frame",
   },
   {
+    id: "sidebar-density",
+    section: "appearance",
+    label: "Sidebar density",
+    keywords: "classic layout compact comfortable chats monos detail",
+  },
+  {
     id: "interface-scale",
     section: "appearance",
     label: "Interface scale",
@@ -661,6 +667,7 @@ export const INSET_LAYOUT_HIDDEN_SETTINGS: ReadonlySet<string> = new Set([
   "sidebar-opacity",
   "blur",
   "main-pane-glass",
+  "sidebar-density",
 ]);
 export const CLASSIC_LAYOUT_HIDDEN_SETTINGS: ReadonlySet<string> = new Set([
   "workspace-theme",

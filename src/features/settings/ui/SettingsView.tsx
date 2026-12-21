@@ -125,10 +125,12 @@ import {
   saveThemeDarkLightness,
   saveThemePreference,
   saveSidebarBlur,
+  saveSidebarDensity,
   saveSidebarOpacity,
   saveThemeHue,
   saveThemeSaturation,
   saveWorkspaceTheme,
+  useSidebarDensity,
   isLightScheme,
   saveTranscriptLayout,
   saveTranscriptAnchor,
@@ -140,6 +142,7 @@ import {
   SIDEBAR_BLUR_DEFAULT,
   SIDEBAR_BLUR_MAX,
   SIDEBAR_BLUR_MIN,
+  SIDEBAR_DENSITY_DEFAULT,
   SIDEBAR_OPACITY_DEFAULT,
   SIDEBAR_OPACITY_MAX,
   SIDEBAR_OPACITY_MIN,
@@ -2260,6 +2263,7 @@ function useAppearanceSettings(
     onDarkLightness(THEME_DARK_LIGHTNESS_DEFAULT);
     onBodyGlass(BODY_GLASS_DEFAULT);
     onInsetLayout(INSET_LAYOUT_DEFAULT);
+    saveSidebarDensity(SIDEBAR_DENSITY_DEFAULT);
     onInsetGlass(INSET_GLASS_DEFAULT);
     onShowExcludedFiles(SHOW_EXCLUDED_FILES_DEFAULT);
     onChatBackgroundEmptyOpacity(
@@ -2345,6 +2349,7 @@ function useAppearanceSettings(
 }
 
 function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
+  const sidebarDensity = useSidebarDensity();
   const percent = Math.round(appearance.opacity * 100);
   const glassDisabled = useColorScheme() === "light";
   // The inset workspace takes its colours from the workspace theme and has a
@@ -2584,6 +2589,23 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             onChange={(value) => appearance.onInsetLayout(value === "focused")}
           />
         </Row>
+        {inset ? null : (
+          <Row
+            id="sidebar-density"
+            label="Sidebar density"
+            description="Compact shows one line per chat and Mono. Comfortable shows more detail."
+          >
+            <Segmented
+              label="Sidebar density"
+              value={sidebarDensity}
+              options={[
+                { value: "compact", label: "Compact" },
+                { value: "comfortable", label: "Comfortable" },
+              ]}
+              onChange={saveSidebarDensity}
+            />
+          </Row>
+        )}
         <Row
           id="collapsed-project-rail"
           label="Collapsed project rail"

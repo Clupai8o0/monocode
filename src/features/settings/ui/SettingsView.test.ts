@@ -13,7 +13,7 @@ import {
   SETTINGS_SECTIONS,
   type SettingsSectionId,
 } from "../model/settings";
-import { loadInsetLayout } from "../model/appearance";
+import { loadInsetLayout, loadSidebarDensity } from "../model/appearance";
 import {
   providerAccounts,
   saveProviderAccount,
@@ -727,6 +727,28 @@ describe("settings pages", () => {
     await act(async () => control.click());
     expect(control.getAttribute("aria-checked")).toBe("true");
     expect(localStorage.getItem("monocode.tabAnimationsEnabled")).toBe("1");
+  });
+
+  it("changes Classic sidebar density and restores Compact with the defaults", async () => {
+    await render("appearance");
+    const options = (label: string) =>
+      container.querySelectorAll<HTMLButtonElement>(
+        `[role="radiogroup"][aria-label="${label}"] [role="radio"]`,
+      );
+    const [compact, comfortable] = options("Sidebar density");
+    expect(compact.getAttribute("aria-checked")).toBe("true");
+    await act(async () => comfortable.click());
+    expect(loadSidebarDensity()).toBe("comfortable");
+    expect(comfortable.getAttribute("aria-checked")).toBe("true");
+
+    await act(async () => options("Layout")[1].click());
+    expect(options("Sidebar density")).toHaveLength(0);
+    const restore = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Restore defaults",
+    )!;
+    await act(async () => restore.click());
+    expect(loadSidebarDensity()).toBe("compact");
+    expect(options("Sidebar density")[0].getAttribute("aria-checked")).toBe("true");
   });
 
   it("defaults to the icon rail and lets users hide it", async () => {
