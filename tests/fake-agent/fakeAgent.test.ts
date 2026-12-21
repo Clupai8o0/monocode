@@ -1,5 +1,5 @@
 import { once } from "node:events";
-import { chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -762,6 +762,66 @@ it("Claude interrupts a user buffered behind slow initialization", async () => {
   expect(terminal.t - received.t).toBeLessThan(200);
   expect(a.ends()[0].status).toBe("interrupted");
   expect(a.text()).toBe("");
+});
+
+it("Claude peer-send emits SendMessage, leaves a packet for another pid and reports success", async () => {
+  const sender = await launch("claude");
+  const dir = join(sender.cwd, "peers");
+  await sender.start('[[fake:peer-send to=East text="Hello world"]]');
+  await sender.wait(() => sender.ends().length === 1);
+  const tools = sender.frames.flatMap(assistantToolUses);
+  expect(tools).toEqual([{
+    id: expect.any(String), name: "SendMessage", input: { to: "East", message: "Hello world" },
+  }]);
+  expect(sender.frames.flatMap(toolResultsFromUserMessage)).toEqual([{
+    toolUseId: tools[0].id, isError: false, text: '{"success":true,"message":"Message sent"}',
+  }]);
+  expect(sender.text()).toBe("Sent to East");
+  // Let the sender check its own inbox once.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(sender.ends()).toHaveLength(1);
+  const files = await readdir(dir);
+  expect(files).toHaveLength(1);
+  const packet = JSON.parse(await readFile(join(dir, files[0]), "utf8"));
+  expect(packet).toEqual({
+    id: expect.any(String), fromPid: sender.child.pid, name: `fake-${sender.child.pid}`, body: "Hello world",
+  });
+  const stale = join(dir, "peer-stale.json");
+  await writeFile(stale, JSON.stringify(packet));
+  const old = new Date(Date.now() - 11 * 60_000);
+  await utimes(stale, old, old);
+  await launch("claude", { env: { FAKE_AGENT_PEER_DIR: dir } });
+  expect(await readdir(dir)).toEqual(files);
+});
+
+it("just one idle Claude peer claims the message, emits a meta user turn and streams a reply", async () => {
+  const sender = await launch("claude");
+  const env = { FAKE_AGENT_PEER_DIR: join(sender.cwd, "peers") };
+  const receivers = await Promise.all([launch("claude", { env }), launch("claude", { env })]);
+  await Promise.all(receivers.map(async (receiver) => {
+    await receiver.start("[[fake:say text=Ready]]");
+    await receiver.wait(() => receiver.ends().length === 1);
+  }));
+  await sender.start('[[fake:peer-send to=East text="Hello\\nfriend"]]');
+  await sender.wait(() => sender.ends().length === 1);
+  const receiver = await sender.wait(() => receivers.find((peer) => peer.ends().length === 2));
+  const pid = sender.child.pid;
+  const from = `uds:/tmp/cc-socks/${pid}.sock`;
+  const name = `fake-${pid}`;
+  const body = "Hello\nfriend";
+  const record = receiver.frames.find((f) => f.type === "user" && f.isMeta);
+  expect(record).toMatchObject({
+    origin: { kind: "peer", from, verifiedPeerPid: pid, name, body, msg_id: expect.any(String) },
+    message: {
+      role: "user",
+      content: `Another Claude session sent a message:\n<cross-session-message from="${from}" from-name="${name}">\n${body}\n</cross-session-message>`,
+    },
+  });
+  expect(receiver.text()).toBe(`ReadyGot message: ${body}`);
+  expect(receiver.ends()[1].status).toBe("completed");
+  expect(await readdir(env.FAKE_AGENT_PEER_DIR)).toEqual([]);
+  expect(receivers.flatMap((peer) => peer.frames).filter((f) => f.type === "user" && f.isMeta)).toHaveLength(1);
+  expect(sender.ends()).toHaveLength(1);
 });
 
 it("Claude reports background completion after the foreground result", async () => {

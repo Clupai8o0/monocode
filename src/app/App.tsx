@@ -276,6 +276,11 @@ import {
   type Worktree,
 } from "../features/source-control/model/worktrees";
 import { UsageFooter } from "./shell/UsageFooter";
+import { MessagesChip } from "../features/messages/ui/MessagesChip";
+import {
+  recordHandbackMessage,
+  sendToAllAdapter,
+} from "../features/messages/model/sendCandidates";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
 import {
@@ -10257,6 +10262,7 @@ function Workspace({
         const latest = current ?? lead;
         const next = addHandback(latest, meta, crypto.randomUUID());
         if (next === latest) return;
+        recordHandbackMessage(meta, workerCwd, latest);
         if (!current) {
           await upsertSession(next);
           return;
@@ -17469,6 +17475,20 @@ function Workspace({
     />
   );
 
+  const messagesSendToAll = useMemo(
+    () =>
+      sendToAllAdapter(
+        () => sessionsRef.current,
+        {
+          isMono: isMonoSession,
+          isOrchestration: (s) =>
+            !!s.orchestrationLeadId || !!orchestrator.run(s.id),
+        },
+        (id, text, requestId) =>
+          submitSessionRef.current(id, text, [], { appRequestId: requestId }),
+      ),
+    [],
+  );
   const usageFooter =
     (chromeSurfaceOpen && !(insetLayout && activeAppView)) ||
     (monoCovers && !insetLayout) ? null : (
@@ -17498,6 +17518,14 @@ function Workspace({
         }
         projectTerminalOpen={!monoCovers && !!currentProjectDock?.open}
         inset={insetLayout}
+        messages={
+          <MessagesChip
+            variant={insetLayout ? "inset" : "footer"}
+            project={projectCwd}
+            sendToAll={messagesSendToAll}
+            nameOf={(id) => sessionsRef.current.find((s) => s.id === id)?.title}
+          />
+        }
       />
     );
 

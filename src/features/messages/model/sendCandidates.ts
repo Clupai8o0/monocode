@@ -1,0 +1,124 @@
+/**
+ * Send to all: this window's open chats as candidates, and the submit that
+ * `sessions.send` uses, with the same refusals. App lends the parts it owns.
+ */
+import type { Session } from "../../sessions/model/session";
+import { sessionDraftBlock } from "../../sessions/model/session";
+import { getComposerDraft } from "../../sessions/model/draftCache";
+import { needsItemsNow } from "../../needsYou/model/projectNeeds";
+import type { SendCandidate } from "./sendToAll";
+import { recordMessage } from "./messageLog";
+
+export type SendCandidateFacts = {
+  isMono(id: string): boolean;
+  /** A lead running an orchestration, or a session that only lives inside one. */
+  isOrchestration(session: Session): boolean;
+};
+
+/** Approvals and questions: the session is waiting on the user, not on a message. */
+function waitingOnUser(): ReadonlySet<string>
+{
+  const ids = new Set<string>();
+  for (const item of needsItemsNow()) {
+    if (item.key.includes("|approval|") || item.key.includes("|question|")) {
+      ids.add(item.sessionId);
+    }
+  }
+  return ids;
+}
+
+export function sendCandidatesFrom(
+  sessions: readonly Session[],
+  facts: SendCandidateFacts,
+): SendCandidate[]
+{
+  const waiting = waitingOnUser();
+  return sessions.map((session) => ({
+    id: session.id,
+    title: session.title,
+    cwd: session.cwd,
+    busy: !!session.busy,
+    hidden: !!(
+      session.sidebarHidden ||
+      session.ephemeral ||
+      session.inboxAsk ||
+      session.worktreeRemoved
+    ),
+    mono: facts.isMono(session.id),
+    orchestration: facts.isOrchestration(session),
+    needsInput: waiting.has(session.id) || !!session.pendingQuestion,
+    draft: !!sessionDraftBlock(session) || !!getComposerDraft(session.id)?.trim(),
+    started: session.blocks.some((block) => block.role === "user" && !block.draft),
+  }));
+}
+
+export type SendSubmitDeps = {
+  session(id: string): Session | undefined;
+  submit(id: string, text: string, requestId: string): boolean | Promise<boolean>;
+};
+
+/**
+ * One send, refused the way `sessions.send` refuses: busy, holding a draft, or
+ * already sent with this request id (then it counts as sent, never twice).
+ */
+export async function submitToSession(
+  deps: SendSubmitDeps,
+  id: string,
+  text: string,
+  requestId: string,
+): Promise<boolean>
+{
+  const target = deps.session(id);
+  if (!target) {
+    throw new Error("That chat is no longer open");
+  }
+  if (target.blocks.some((block) => block.appRequestId === requestId)) {
+    return true;
+  }
+  if (target.busy) {
+    throw new Error("Busy; try again when it finishes");
+  }
+  if (sessionDraftBlock(target) || getComposerDraft(id)?.trim()) {
+    throw new Error("It has an unsent draft");
+  }
+  return deps.submit(id, text, requestId);
+}
+
+/** What the Messages chip needs for Send to all, built from App's own parts. */
+export function sendToAllAdapter(
+  sessions: () => readonly Session[],
+  facts: SendCandidateFacts,
+  submit: (id: string, text: string, requestId: string) => boolean | Promise<boolean>,
+): {
+  candidates(): SendCandidate[];
+  submit(id: string, text: string, requestId: string): Promise<boolean>;
+}
+{
+  const deps: SendSubmitDeps = {
+    session: (id) => sessions().find((session) => session.id === id),
+    submit,
+  };
+  return {
+    candidates: () => sendCandidatesFrom(sessions(), facts),
+    submit: (id, text, requestId) => submitToSession(deps, id, text, requestId),
+  };
+}
+
+/** A handback that reached its lead, in the Messages log. Never throws. */
+export function recordHandbackMessage(
+  meta: { workerId: string; title?: string; changed?: string },
+  workerCwd: string,
+  lead: Pick<Session, "id" | "title" | "cwd">,
+): void
+{
+  try {
+    recordMessage({
+      kind: "handback",
+      from: { sessionId: meta.workerId, name: meta.title, cwd: workerCwd },
+      to: { sessionId: lead.id, name: lead.title, cwd: lead.cwd },
+      text: meta.changed || meta.title || "Handback",
+    });
+  } catch {
+    // The log is a convenience; a handback never fails because of it.
+  }
+}

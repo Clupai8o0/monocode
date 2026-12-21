@@ -62,6 +62,11 @@ import { RewindCodeAction } from "./RewindCodeConfirm";
 import { HandoffButton, SecondOpinionButton } from "./SecondOpinionButton";
 import { SecondOpinionCard } from "./SecondOpinionCard";
 import { HandbackCard } from "./HandbackCard";
+import { PeerMessageCard } from "../../messages/ui/PeerMessageCard";
+import {
+  parsePeerBlock,
+  PEER_MESSAGE_TYPE,
+} from "../../messages/model/peerMessage";
 import { NoteMiniCard } from "../../notes/ui/NoteMiniCard";
 import { ArtifactCard } from "../../artifacts/ui/ArtifactCard";
 import { artifactCards } from "../../artifacts/artifacts";
@@ -2522,6 +2527,16 @@ const TranscriptBlock = memo(function TranscriptBlock({
         </div>
       );
     }
+    if (block.interjection?.customType === PEER_MESSAGE_TYPE) {
+      const card = parsePeerBlock(block.text);
+      if (card) {
+        return (
+          <div className={`${embedded ? "" : "px-4"} py-2`}>
+            <PeerMessageCard card={card} />
+          </div>
+        );
+      }
+    }
     if (block.interjection) {
       return <InterjectionDivider block={block} />;
     }
@@ -4314,6 +4329,12 @@ function ActivityRow({
         onOpenFile={onOpenFile}
       />
     );
+  }
+  if (block.interjection?.customType === PEER_MESSAGE_TYPE) {
+    const card = parsePeerBlock(block.text);
+    if (card) {
+      return <PeerMessageCard card={card} />;
+    }
   }
   if (block.interjection) {
     return <ActivityInterjectionRow block={block} />;

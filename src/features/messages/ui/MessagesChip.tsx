@@ -1,0 +1,113 @@
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { USAGE_CHIP_CLASSES, type UsageChipVariant } from "../../../app/shell/UsageProviderChip";
+import { MessageMultiple } from "../../../shared/ui/icons";
+import { Popover, type PopoverDismissReason } from "../../../shared/ui/Popover";
+import { useOperatorPolicy } from "../../agent-app/hooks/useOperatorPolicy";
+import { operatorProject } from "../../agent-app/model/operatorPolicy";
+import { useFeature } from "../../switches/model/featureSwitches";
+import { isClientPath } from "../../sync/model/projectKeys";
+import { useMessageLog } from "../hooks/useMessageLog";
+import {
+  markMessagesSeen, messagesSeenAt, subscribeMessageLog, unseenCount, visibleMessages, type MessageEntry,
+} from "../model/messageLog";
+import type { SendCandidate } from "../model/sendToAll";
+import { MessagesPanel } from "./MessagesPanel";
+
+export type MessagesChipProps = {
+  variant?: UsageChipVariant;
+  project: string | undefined;
+  sendToAll: {
+    candidates(): SendCandidate[];
+    submit(id: string, text: string, requestId: string): Promise<boolean>;
+  };
+  nameOf?(sessionId: string): string | undefined;
+};
+
+export function MessagesChip(props: MessagesChipProps)
+{
+  return useFeature("messages") ? <EnabledChip {...props} /> : null;
+}
+
+// Marking a page seen should only re-render the count, not all 100 rows.
+function Unseen({ entries }: { entries: readonly MessageEntry[] })
+{
+  const seen = useSyncExternalStore(subscribeMessageLog, messagesSeenAt, messagesSeenAt);
+  const count = useMemo(() => unseenCount(entries, seen), [entries, seen]);
+  return count > 0 ? <span data-messages-unseen className="text-amber-400">{count}</span> : null;
+}
+
+function EnabledChip({ variant = "footer", project, sendToAll, nameOf }: MessagesChipProps)
+{
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const { policy, error } = useOperatorPolicy();
+  const log = useMessageLog();
+  // A custom client folder could be anywhere. Wait for policy before showing names or counts.
+  const isClient = useMemo(() => policy && !error
+    ? (path: string) => isClientPath(path) || operatorProject(policy, path).client
+    : null, [policy, error]);
+  const entries = useMemo(() => isClient ? visibleMessages(log, project, isClient) : [], [log, project, isClient]);
+  const showingMessages = open && !!isClient;
+  useEffect(() => {
+    if (showingMessages) {
+      markMessagesSeen();
+    }
+  }, [showingMessages]);
+
+  const dismiss = (reason: PopoverDismissReason) => {
+    setOpen(false);
+    if (reason === "escape") {
+      requestAnimationFrame(() => trigger.current?.focus());
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        data-messages-button=""
+        className={USAGE_CHIP_CLASSES[variant]}
+        aria-label="Messages"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title="Messages"
+        onClick={() => setOpen(!open)}
+      >
+        <MessageMultiple className="size-3 shrink-0" strokeWidth={1.75} aria-hidden />
+        <span>Messages</span>
+        <Unseen entries={entries} />
+      </button>
+      {open ? (
+        <Popover
+          anchor={trigger}
+          side="top"
+          align="end"
+          gap={7}
+          width={400}
+          maxHeight={520}
+          autoFocus
+          onDismiss={dismiss}
+          role="dialog"
+          aria-label="Messages"
+          tabIndex={-1}
+          className="overflow-y-auto p-3 font-sans text-[11px] text-content"
+        >
+          {isClient ? (
+            <MessagesPanel
+              key={project}
+              project={project}
+              sendToAll={sendToAll}
+              nameOf={nameOf}
+              entries={entries}
+              isClient={isClient}
+              onClose={() => setOpen(false)}
+            />
+          ) : (
+            <p className="text-content/55">{error ? "Could not load project settings." : "Loading messages…"}</p>
+          )}
+        </Popover>
+      ) : null}
+    </>
+  );
+}

@@ -41,6 +41,16 @@ describe("featureSwitches", () => {
     expect(isFeatureOn("games")).toBe(true);
   });
 
+  it("applies the Messages switch immediately, even after launch", () => {
+    clearFeatureSwitchTestOverride();
+    captureLaunchFeatures();
+    expect(isFeatureOn("messages")).toBe(true);
+    setFeatureOn("messages", false);
+    expect(isFeatureOn("messages")).toBe(false);
+    resetFeature("messages");
+    expect(isFeatureOn("messages")).toBe(true);
+  });
+
   it("persists overrides and resets to default", () => {
     clearFeatureSwitchTestOverride();
     setFeatureOn("inbox", false);

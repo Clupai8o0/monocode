@@ -26,6 +26,7 @@ import type {
 import {
   killChild,
   resolveClaudeBinary,
+  sessionIdForPid,
   spawnChild,
   unwatchChild,
   watchChild,
@@ -101,6 +102,16 @@ import {
   type UserQuestionReply,
 } from "../../../../features/sessions/model/userQuestion";
 import { sanitizeChecklistOp } from "../../../../features/checklist/model/checklist";
+import {
+  parsePeerRecord,
+  peerBlockText,
+  peerSendFromTool,
+  PEER_MESSAGE_TYPE,
+} from "../../../../features/messages/model/peerMessage";
+import {
+  recordPeerReceive,
+  recordPeerSend,
+} from "../../../../features/messages/model/messageLog";
 import {
   initializeVerdict,
   remoteControlLink,
@@ -995,6 +1006,7 @@ function handleLine(sessionId: string, live: Live, line: string): void {
   }
 
   live.jobs.handle(rec);
+  if (type === "user" && notePeerTraffic(sessionId, live, rec)) return;
   if (
     !live.activeTurn &&
     (type === "stream_event" ||
@@ -1053,6 +1065,79 @@ function handleLine(sessionId: string, live: Live, line: string): void {
       live.onEvent({ type: "status", text });
     }
   }
+}
+
+/**
+ * A message another Claude Code session sent (SendMessage) arrives as a hidden
+ * user record, often while this session is idle; Claude answers it on its own.
+ * Show it as a card and log it. Results of this session's own SendMessage
+ * calls are logged too. True when the record was a received message.
+ */
+function notePeerTraffic(
+  sessionId: string,
+  live: Live,
+  rec: Record<string, unknown>,
+): boolean
+{
+  if (isSubagentMessage(rec)) {
+    return false;
+  }
+  const arrival = parsePeerRecord(rec);
+  if (arrival) {
+    const at = Date.now();
+    const fromSessionId =
+      arrival.pid !== undefined ? sessionIdForPid(arrival.pid) : undefined;
+    if (!live.activeTurn) {
+      noteClaudeTurnStarted(live, watchers.get(sessionId));
+    }
+    // A turn Claude starts with no watcher has nowhere to send events; the
+    // card still belongs in the chat.
+    const emit = live.activeTurn && live.turnEvent ? live.onEvent : live.sessionEvent;
+    emit({
+      type: "interjection",
+      customType: PEER_MESSAGE_TYPE,
+      text: peerBlockText({
+        name: arrival.name,
+        ...(fromSessionId && fromSessionId !== sessionId ? { fromSessionId } : {}),
+        at,
+        body: arrival.body,
+      }),
+    });
+    try {
+      recordPeerReceive({
+        to: { sessionId, cwd: live.cwd },
+        fromName: arrival.name,
+        ...(fromSessionId && fromSessionId !== sessionId ? { fromSessionId } : {}),
+        body: arrival.body,
+        at,
+      });
+    } catch {
+      // The log is a convenience; the card above already shows the message.
+    }
+    return true;
+  }
+  for (const result of toolResultsFromUserMessage(rec)) {
+    const tool = live.toolsById.get(result.toolUseId);
+    if (!tool) {
+      continue;
+    }
+    const send = peerSendFromTool(tool.name, tool.input, result.text, result.isError);
+    if (!send) {
+      continue;
+    }
+    try {
+      recordPeerSend({
+        from: { sessionId, cwd: live.cwd },
+        toName: send.to,
+        body: send.body,
+        ok: send.ok,
+        ...(send.error ? { error: send.error } : {}),
+      });
+    } catch {
+      // Logging never gets in the way of the turn.
+    }
+  }
+  return false;
 }
 
 function handleStreamEvent(live: Live, rec: Record<string, unknown>): void {

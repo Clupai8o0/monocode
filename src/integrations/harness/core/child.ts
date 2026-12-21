@@ -393,6 +393,17 @@ export async function spawnChild(
   exitHandlers.get(sessionId)?.(exited.code);
 }
 
+/** The MonoCode session whose CLI runs as `pid` in this window, if any. */
+export function sessionIdForPid(pid: number): string | undefined
+{
+  for (const [sessionId, known] of livePid) {
+    if (known === pid) {
+      return sessionId;
+    }
+  }
+  return undefined;
+}
+
 export function writeChild(sessionId: string, line: string): Promise<void> {
   return invoke("harness_write", { sessionId, line });
 }

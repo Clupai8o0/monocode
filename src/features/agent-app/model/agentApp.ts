@@ -1,3 +1,4 @@
+import { recordMessage, type MessageParty } from "../../messages/model/messageLog";
 import { isMcpSource, mcpCeiling } from "./mcpAccess";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
 import { IS_WIN } from "../../../platform/tauri/platform";
@@ -1717,12 +1718,25 @@ export async function handleAgentApp(
       );
       if (limits && host.isMono(id) && sendTarget.queuedMessages?.length)
         throw new Error("Wait for the Mono's queue to clear before delegating a habit turn");
-      const result = await host.send(
-        id,
-        prompt,
-        `app-${source.id}-${requestId}`,
-        ...(notifyMonoId ? [notifyMonoId] : []),
-      );
+      const parties = {
+        from: { sessionId: source.id, name: source.title, cwd: source.cwd },
+        to: { sessionId: id, name: sendTarget.title, cwd: sendTarget.cwd },
+      };
+      let result: Awaited<ReturnType<AgentAppHost["send"]>>;
+      try {
+        result = await host.send(
+          id,
+          prompt,
+          `app-${source.id}-${requestId}`,
+          ...(notifyMonoId ? [notifyMonoId] : []),
+        );
+      } catch (error) {
+        noteAppMessage(parties, prompt, error);
+        throw error;
+      }
+      if (!result.alreadySubmitted) {
+        noteAppMessage(parties, prompt);
+      }
       return {
         sessionId: id,
         submitted: true,
@@ -2066,5 +2080,29 @@ export async function handleAgentApp(
         ...(looksLikeProject(source.cwd) ? { sourceCwd: source.cwd } : {}),
       });
     }
+  }
+}
+
+/** Logs a `sessions.send` in the Messages view; never fails the send. */
+function noteAppMessage(
+  parties: { from: MessageParty; to: MessageParty },
+  prompt: string,
+  error?: unknown,
+): void
+{
+  try {
+    recordMessage({
+      kind: "app",
+      ...parties,
+      text: prompt,
+      ...(error === undefined
+        ? {}
+        : {
+            status: "failed" as const,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+    });
+  } catch {
+    // The log is a convenience.
   }
 }
