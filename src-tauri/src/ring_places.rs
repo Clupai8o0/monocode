@@ -76,7 +76,7 @@ impl Config {
         let Ok(mut config) = serde_json::from_slice::<Self>(&bytes) else {
             return Self { broken: true, ..Self::default() };
         };
-        config.places.truncate(20);
+        // Keep every saved place, even past the limit; only adding checks it.
         for p in &mut config.places {
             p.radius = p.radius.clamp(50., 2000.);
             p.name = p.name.chars().take(40).collect();

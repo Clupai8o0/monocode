@@ -97,10 +97,17 @@ async function start() {
     stopPower = subscribePower(syncPower);
     syncPower();
     started = true;
-    const previous = status;
-    const snapshot = await core.invoke<RingStatus>("ring_places_status");
-    // An event or action can beat the initial reply.
-    if (!disposed && status === previous) publish(snapshot);
+    // Retry the first snapshot a few times; older replies are dropped by rev.
+    for (let tries = 0; tries < 5 && !disposed && !status; tries += 1) {
+      try {
+        const previous = status;
+        const snapshot = await core.invoke<RingStatus>("ring_places_status");
+        // An event or action can beat the reply.
+        if (!disposed && status === previous) publish(snapshot);
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
   } catch {
     // Unknown status allows cues. A later event fills the cache once listening;
     // a start that failed before that is undone so the next call retries.
