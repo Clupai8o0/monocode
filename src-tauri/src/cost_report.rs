@@ -59,7 +59,9 @@ pub struct CostScan {
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const DB: &str = ".local/share/opencode/opencode.db";
-const MAX_USAGE_BYTES: u64 = 16 * 1024 * 1024;
+/// Real files are a few KB: this bounds memory when one is damaged.
+const MAX_GROK_BYTES: u64 = 1024 * 1024;
+const MAX_ROW_BYTES: u64 = 32 * 1024 * 1024;
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
@@ -361,7 +363,7 @@ impl Log {
                 saved: 0.,
             };
             // A failed request is logged with no tokens and no cost: nothing was spent.
-            if call.usd.is_some() || call.input + call.output + call.read + call.write > 0 {
+            if call.usd.is_some() || [call.input, call.output, call.read, call.write] != [0; 4] {
                 self.calls.push(call);
             }
         }
@@ -371,7 +373,7 @@ impl Log {
 
 #[derive(Deserialize)]
 struct GrokUsage {
-    turns: Vec<GrokTurn>,
+    turns: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -393,7 +395,7 @@ struct GrokTokens {
 }
 
 fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
-    if len > MAX_USAGE_BYTES {
+    if len > MAX_GROK_BYTES {
         return None;
     }
     // A concurrent rewrite can grow past the size observed during discovery.
@@ -407,7 +409,9 @@ fn grok(path: &Path, len: u64, calls: &mut Vec<Call>) -> Option<u64> {
         return None;
     }
     let usage: GrokUsage = serde_json::from_slice(&data).ok()?;
-    for turn in usage.turns {
+    // One malformed turn must not lose the others.
+    let turns = usage.turns.into_iter();
+    for turn in turns.filter_map(|turn| serde_json::from_value::<GrokTurn>(turn).ok()) {
         let (Some(ended), Some(models)) = (turn.ended_at, turn.model_usage) else {
             continue;
         };
@@ -468,7 +472,7 @@ fn open_db(path: &Path) -> Option<Connection> {
 }
 
 mod antigravity {
-    use super::{base_model, Call, Connection, HashMap, Id, Path, MAX_USAGE_BYTES};
+    use super::{base_model, Call, Connection, HashMap, Id, Path, MAX_ROW_BYTES};
 
     // All fields borrow from the current row. Only the known message paths below
     // are traversed, so unknown fields cannot cause recursion or allocations.
@@ -493,8 +497,13 @@ mod antigravity {
             }
         }
 
+        /// Model names and ids, which the cache keeps: a long one is damage.
         fn text(self) -> Result<&'a str, ()> {
-            std::str::from_utf8(self.bytes()?).map_err(|_| ())
+            let bytes = self.bytes()?;
+            if bytes.len() > 256 {
+                return Err(());
+            }
+            std::str::from_utf8(bytes).map_err(|_| ())
         }
     }
 
@@ -589,7 +598,7 @@ mod antigravity {
         Ok(tokens)
     }
 
-    type Steps = HashMap<i64, Result<i64, ()>>;
+    type Steps = HashMap<i64, i64>;
 
     fn call(data: &[u8], steps: &Steps, file: &str, idx: i64) -> Result<Call, ()> {
         let mut tokens = Usage::default();
@@ -612,7 +621,7 @@ mod antigravity {
                     while !packed.is_empty() {
                         let index = i64::try_from(varint(&mut packed)?).map_err(|_| ())?;
                         if step.is_none() {
-                            step = steps.get(&index).copied().transpose()?;
+                            step = steps.get(&index).copied();
                         }
                     }
                 }
@@ -651,18 +660,18 @@ mod antigravity {
         let mut bytes = 0;
         let mut steps = Steps::new();
         let mut stmt = tx.prepare("SELECT idx, metadata FROM steps WHERE length(metadata) <= ?")?;
-        let mut rows = stmt.query([MAX_USAGE_BYTES as i64])?;
+        let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
         while let Some(row) = rows.next()? {
             let (Ok(idx), Ok(data)) = (row.get(0), row.get_ref(1)?.as_blob()) else {
                 continue;
             };
             bytes += data.len() as u64;
-            if let Some(time) = timestamp(data, 1).transpose() {
+            if let Ok(Some(time)) = timestamp(data, 1) {
                 steps.insert(idx, time);
             }
         }
         let mut stmt = tx.prepare("SELECT idx, data FROM gen_metadata WHERE length(data) <= ?")?;
-        let mut rows = stmt.query([MAX_USAGE_BYTES as i64])?;
+        let mut rows = stmt.query([MAX_ROW_BYTES as i64])?;
         while let Some(row) = rows.next()? {
             let (Ok(idx), Ok(data)) = (row.get(0), row.get_ref(1)?.as_blob()) else {
                 continue;
@@ -1437,10 +1446,12 @@ mod tests {
             json!({"endedAt": WHEN, "contextTokensUsed":9999, "_meta":{"totalTokens":9999}});
         // A turn without a usable time is skipped; the turns around it still count.
         let broken = json!({"endedAt":"","totalTokens":5,"modelUsage":{"bad":{"inputTokens":5}}});
+        let null =
+            json!({"endedAt":WHEN,"totalTokens":5,"modelUsage":{"bad":{"inputTokens":null}}});
         put(
             &h,
             GROK,
-            &json!({"turns":[broken,yesterday,turn,empty]}).to_string(),
+            &json!({"turns":[broken,null,yesterday,turn,empty]}).to_string(),
         );
         put(
             &h,
@@ -1507,7 +1518,7 @@ mod tests {
         }
         File::create(&path)
             .unwrap()
-            .set_len(MAX_USAGE_BYTES + 1)
+            .set_len(MAX_GROK_BYTES + 1)
             .unwrap();
         assert_eq!(scan(&h, &mut cache).unreadable, 1);
         fs::write(&path, usage(3)).unwrap();
@@ -1760,6 +1771,7 @@ mod tests {
                 &generation(&[number(2, 1), bad].concat(), Some(today), &[]),
             );
         }
+        // Step 4 has a damaged time: the call's own start time is used instead.
         insert(&db, &generation(&number(2, 1), Some(today), &[4]));
         insert(&db, &generation(&number(2, 1), Some(today), &[0x82]));
         insert(&db, &[valid.clone(), number(2, 130)].concat());
@@ -1767,7 +1779,7 @@ mod tests {
         insert(&db, &valid);
         let r = scan(&h, &mut CostCache::default());
         assert_eq!((r.unreadable, r.rows.len()), (0, 1));
-        assert_eq!((r.rows[0].calls, r.rows[0].input_tokens), (1, 1234));
+        assert_eq!((r.rows[0].calls, r.rows[0].input_tokens), (2, 1235));
     }
 
     #[test]
