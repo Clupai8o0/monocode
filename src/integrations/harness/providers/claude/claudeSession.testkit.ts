@@ -7,9 +7,11 @@ import type {
 
 const wire = vi.hoisted(() => ({
   line: (_line: string) => undefined as void,
+  stderr: (_line: string) => undefined as void,
   exit: (_code?: number | null) => undefined as void,
   sent: [] as Record<string, any>[],
   spawns: [] as string[][],
+  locations: [] as unknown[][],
   effortAutos: [] as (boolean | undefined)[],
   transfers: [] as unknown[][],
   ack: true,
@@ -18,9 +20,15 @@ const wire = vi.hoisted(() => ({
 vi.mock("../../core/child", () => ({
   resolveClaudeBinary: async () => ({ path: "/fake/claude" }),
   sessionIdForPid: (pid: number) => (pid === 4242 ? "sender" : undefined),
-  watchChild: (_id: string, line: typeof wire.line, exit: typeof wire.exit) => {
+  watchChild: (
+    _id: string,
+    line: typeof wire.line,
+    exit: typeof wire.exit,
+    stderr?: typeof wire.stderr,
+  ) => {
     wire.line = line;
     wire.exit = exit;
+    wire.stderr = stderr ?? (() => undefined);
   },
   unwatchChild: vi.fn(),
   killChild: vi.fn(async () => undefined),
@@ -28,14 +36,15 @@ vi.mock("../../core/child", () => ({
     _id: string,
     _path: string,
     args: string[],
-    _cwd: string,
-    _account: unknown,
+    cwd: string,
+    account: unknown,
     _provider: unknown,
     _store: unknown,
     _askEdits: unknown,
     effortAuto?: boolean,
   ) => {
     wire.spawns.push(args);
+    wire.locations.push([cwd, account]);
     wire.effortAutos.push(effortAuto);
   },
   transferProviderSession: async (...args: unknown[]) => {
@@ -110,6 +119,7 @@ beforeEach(() => {
   claude.__claudeTestReset();
   wire.sent.length = 0;
   wire.spawns.length = 0;
+  wire.locations.length = 0;
   wire.effortAutos.length = 0;
   wire.transfers.length = 0;
   wire.ack = true;

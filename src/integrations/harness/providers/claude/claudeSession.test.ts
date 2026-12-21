@@ -14,6 +14,164 @@ import {
   TurnNotReadyError,
 } from "./claudeSession.testkit";
 
+const oldId = "6d5bed79-03a3-4e09-af0a-74b7e02e2982";
+const missing = `No conversation found with session ID: ${oldId}`;
+
+function failStartup(stderr: string, errors: string[], sessionId = oldId) {
+  if (stderr) wire.stderr(stderr);
+  result({
+    subtype: "error_during_execution",
+    is_error: true,
+    num_turns: 0,
+    session_id: sessionId,
+    errors,
+  });
+  wire.exit(1);
+}
+
+it("retries a missing resume before sending the prompt and attachment once", async () => {
+  const settings = input({
+    cwd: "/restored",
+    providerAccountId: "work",
+    modelSettings: { effort: "high", thinking: "true" },
+  });
+  claude.bindClaudeSession("s", oldId, settings.cwd, "work");
+  wire.ack = false;
+  const onAccepted = vi.fn();
+  const onTurnResult = vi.fn();
+  const turn = claude.sendClaudeTurn({
+    ...settings,
+    text: "look",
+    attachments: [
+      { id: "a", name: "a.png", kind: "image", mimeType: "image/png", size: 1, data: "AQ==" },
+    ],
+    onAccepted,
+    onTurnResult,
+  });
+  const queued = claude.sendClaudeTurn({ ...settings, text: "next" });
+  await flush();
+  expect(wire.sent.map((f) => f.type)).toEqual(["control_request"]);
+  wire.ack = true;
+  failStartup(missing, []);
+  await flush();
+  result();
+  await turn;
+  await flush();
+  result();
+  await queued;
+
+  expect(wire.spawns).toHaveLength(2);
+  const [resume, fresh] = wire.spawns;
+  const id = fresh.at(-1);
+  expect(id).not.toBe(oldId);
+  expect(resume.slice(-2)).toEqual(["--resume", oldId]);
+  expect(fresh).toEqual([...resume.slice(0, -2), "--session-id", id]);
+  expect(wire.locations[1]).toEqual(["/restored", { provider: "claude", id: "work" }]);
+  const prompts = wire.sent.filter((f) => f.type === "user");
+  expect(prompts.map((f) => f.message.content)).toMatchObject([
+    [{ text: "look" }, { type: "image", source: { data: "AQ==" } }],
+    [{ text: "next" }],
+  ]);
+  expect(onAccepted).toHaveBeenCalledOnce();
+  expect(onTurnResult).toHaveBeenCalledExactlyOnceWith({ status: "completed" });
+  expect(events.filter((e) => e.type === "status")).toEqual([
+    {
+      type: "status",
+      text: "The earlier conversation is no longer available, so this continues in a new one.",
+    },
+  ]);
+  expect(events.filter((e) => e.type.startsWith("session."))).toEqual([
+    { type: "session.providerBound", providerSessionId: id },
+    { type: "session.started" },
+  ]);
+});
+
+it("preserves a queued cancellation across the fresh start", async () => {
+  claude.bindClaudeSession("s", oldId, "/repo");
+  wire.ack = false;
+  const turn = claude.sendClaudeTurn({ ...input(), text: "cancel me" });
+  await claude.cancelClaudeTurn("s");
+  await flush();
+  wire.ack = true;
+  failStartup(missing, [missing]);
+  await flush();
+  expect(wire.sent.some((f) => f.type === "user")).toBe(false);
+  await turn;
+});
+
+it("surfaces a failed fresh start without a third attempt", async () => {
+  claude.bindClaudeSession("s", oldId, "/repo");
+  wire.ack = false;
+  const turn = claude.sendClaudeTurn({ ...input(), text: "hello" });
+  await flush();
+  failStartup(missing, [missing]);
+  await flush();
+  wire.exit(1);
+  await expect(turn).rejects.toThrow("Claude process exited before its control response");
+  expect(wire.spawns).toHaveLength(2);
+  expect(wire.spawns[1]).not.toContain("--resume");
+  expect(events.filter((e) => e.type === "session.ended")).toHaveLength(1);
+  expect(wire.sent.some((f) => f.type === "user")).toBe(false);
+});
+
+async function parkReplacement() {
+  claude.bindClaudeSession("s", oldId, "/repo");
+  wire.ack = false;
+  const turn = claude.sendClaudeTurn({ ...input(), text: "hello" });
+  await flush();
+  wire.ack = true;
+  failStartup("", [missing]);
+  await flush();
+  result();
+  await turn;
+  await claude.stopClaudeSession("s");
+  const id = wire.spawns[1].at(-1)!;
+  expect(id).not.toBe(oldId);
+  events.length = 0;
+  return id;
+}
+
+it.each(["Authentication failed", "Usage limit reached", missing, ""])(
+  "keeps the replacement binding after an unrelated zero-turn error (%s)",
+  async (error) => {
+    const id = await parkReplacement();
+    wire.ack = false;
+    const turn = claude.sendClaudeTurn({ ...input(), text: "hello" });
+    await flush();
+    failStartup(error, error ? [error] : [], id);
+    await expect(turn).rejects.toThrow("Claude process exited before its control response");
+    expect(wire.spawns).toHaveLength(3);
+    expect(events).toEqual([{ type: "session.ended", code: 1 }]);
+    wire.ack = true;
+    const next = await start();
+    expect(wire.spawns[3].slice(-2)).toEqual(["--resume", id]);
+    result();
+    await next.turn;
+  },
+);
+
+it("resumes the replacement normally", async () => {
+  const id = await parkReplacement();
+  const { turn } = await start();
+  result({ session_id: id });
+  await turn;
+  expect(wire.spawns).toHaveLength(3);
+  expect(wire.spawns[2].slice(-2)).toEqual(["--resume", id]);
+  expect(events).toContainEqual({ type: "session.providerBound", providerSessionId: id });
+  expect(events.some((e) => e.type === "status" || e.type === "session.error")).toBe(false);
+});
+
+it("never retries a crash after output began", async () => {
+  const id = await parkReplacement();
+  const { turn } = await start();
+  emit({ type: "assistant", message: { content: [{ type: "text", text: "ok" }] } });
+  wire.stderr(`No conversation found with session ID: ${id}`);
+  wire.exit(1);
+  await expect(turn).rejects.toThrow("Claude Code exited");
+  expect(wire.spawns).toHaveLength(3);
+  expect(events).toContainEqual({ type: "session.ended", code: 1 });
+});
+
 it.each([false, true])("passes automatic effort eligibility at spawn (ephemeral: %s)", async (ephemeral) => {
   const turn = claude.sendClaudeTurn({ ...input({ ephemeral }), text: "hello" });
   await flush();
