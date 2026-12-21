@@ -23,5 +23,7 @@ export function clearArchiveRefusal(sessionId: string) {
 /** Why Tidy itself skipped a row, before asking the app. */
 export const KEPT_CHANGED =
   "It changed, started working or needs you since this list was read.";
+export const KEPT_UNREADABLE =
+  "Its project could not be read just now, so it was left alone.";
 export const KEPT_NOT_TRIED = "Not tried: Tidy stops at the first refusal.";
 export const KEPT_UNKNOWN = "The app did not archive it.";

@@ -25,6 +25,7 @@ import {
   KEPT_CHANGED,
   KEPT_NOT_TRIED,
   KEPT_UNKNOWN,
+  KEPT_UNREADABLE,
   takeArchiveRefusal,
 } from "../model/archiveRefusals";
 import { TidyButton } from "./TidyButton";
@@ -139,11 +140,18 @@ export const TidyControl = memo(function TidyControl({
         continue;
       }
       const selected = byId.get(id);
+      let unreadable = false;
       const row = selected
-        ? await freshCleanupCandidate(selected, () => guard.current)
+        ? await freshCleanupCandidate(
+            selected,
+            () => guard.current,
+            () => {
+              unreadable = true;
+            },
+          )
         : undefined;
       if (!row) {
-        reasons[id] = KEPT_CHANGED;
+        reasons[id] = unreadable ? KEPT_UNREADABLE : KEPT_CHANGED;
         continue;
       }
       clearArchiveRefusal(id);

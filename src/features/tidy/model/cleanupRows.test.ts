@@ -57,8 +57,11 @@ it("rechecks each selected row against storage and live holds before archiving",
     expect(await check()).toBeUndefined();
   }
   listSessionsByProject.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error("unavailable"));
-  expect(await check()).toBeUndefined();
-  expect(await check()).toBeUndefined();
+  const failed = vi.fn();
+  expect(await freshCleanupCandidate(selected as never, held, failed)).toBeUndefined();
+  expect(failed).not.toHaveBeenCalled();
+  expect(await freshCleanupCandidate(selected as never, held, failed)).toBeUndefined();
+  expect(failed).toHaveBeenCalledOnce();
   listSessionsByProject.mockResolvedValue([selected]);
   const checking = check();
   busy.add("a");

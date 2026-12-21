@@ -96,9 +96,10 @@ export function TidyPanelContent({
   );
 
   const shown = listed.filter((row) => inFilter(row, filter));
-  const listedIds = new Set(listed.map((row) => row.id));
+  // Off this tab counts too: a kept row can move to another tab or go.
+  const shownIds = new Set(shown.map((row) => row.id));
   const keptOffList = Object.entries(keptWhy).filter(
-    ([id]) => !listedIds.has(id),
+    ([id]) => !shownIds.has(id),
   );
   const isTicked = (row: TidyRow) =>
     ticks.get(row.id) ??
