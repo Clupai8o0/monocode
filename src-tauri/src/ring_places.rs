@@ -194,6 +194,10 @@ struct State<'a> {
     dirty: bool,
     add_requested: Option<Instant>,
     last_poll: Option<Instant>,
+    /// When CoreLocation (or the fake) last handed over a fix.
+    fixed_at: Option<Instant>,
+    /// Set while location.json cannot be written, so the panel says why.
+    write_error: Option<String>,
 }
 
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
@@ -211,6 +215,9 @@ impl State<'_> {
     }
 
     fn record(&mut self, permission: Permission, fix: Option<Fix>) {
+        if fix.is_some() && self.dir.is_some() {
+            self.fixed_at = Some(Instant::now());
+        }
         let fix = fix.or(self.fix).filter(|_| permission == Granted);
         if self.dir.is_some() && (self.permission != permission || self.fix != fix) {
             self.permission = permission;
@@ -238,7 +245,7 @@ impl State<'_> {
         let age = self.fix.map(|f| at.saturating_sub(f.at));
         let fix = self.fix.filter(|f| at.saturating_sub(f.at) <= 900);
         let mut decision = decide(&self.config, self.fix, self.permission, at);
-        let mut error = self.error.as_deref();
+        let mut error = self.error.as_deref().or(self.write_error.as_deref());
         if self.dir.is_none() {
             decision.reason = "always";
             error = ROOT.get().is_none().then_some("off in smoke runs");
@@ -360,7 +367,9 @@ pub async fn ring_places_add_here(name: String, radius: Option<f64>) -> Result<S
             s.add_requested = None;
             return Err(OFF.into());
         }
-        if let Some(f) = s.fix.filter(|f| now().saturating_sub(f.at) < 60) {
+        // A macOS request returns at once; wait for the fix it brings.
+        let fresh = s.fixed_at >= Some(start);
+        if let Some(f) = s.fix.filter(|f| fresh && now().saturating_sub(f.at) < 60) {
             s.add_requested = None;
             return s.change(|c| c.add(name, radius, f));
         }
@@ -431,7 +440,14 @@ fn run(app: AppHandle) {
         }
         let dir = s.dir.unwrap();
         drop(s);
-        let _ = publish(dir, &status.decision, now());
+        let write_error = publish(dir, &status.decision, now())
+            .err()
+            .map(|e| format!("Can't write location.json: {e}"));
+        let mut s = state();
+        let emit = emit || s.write_error != write_error;
+        s.write_error = write_error;
+        let status = s.status();
+        drop(s);
         if emit {
             previous = Some(status.decision.clone());
             let _ = app.emit("ring-places://status", status);

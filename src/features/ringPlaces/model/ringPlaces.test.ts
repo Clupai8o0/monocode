@@ -217,3 +217,13 @@ it.each([
 ] as const)("formats %s metres", (distance, label) => {
   expect(formatDistance(distance)).toBe(label);
 });
+
+it("retries the start after a failed first try", async () => {
+  listen.mockRejectedValueOnce(new Error("no bridge yet"));
+  subscribeRing(vi.fn());
+  await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(1));
+  await Promise.resolve();
+  expect(ringAllowed()).toBe(true);
+  await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(ringStatus()).toEqual(initial));
+});

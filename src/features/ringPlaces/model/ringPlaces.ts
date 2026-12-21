@@ -51,6 +51,7 @@ async function start() {
   let disposed = false;
   let unlisten: (() => void) | undefined;
   let stopPower: (() => void) | undefined;
+  let started = false;
   stop = () => {
     disposed = true;
     unlisten?.();
@@ -85,12 +86,18 @@ async function start() {
     if (disposed) return;
     stopPower = subscribePower(syncPower);
     syncPower();
+    started = true;
     const previous = status;
     const snapshot = await core.invoke<RingStatus>("ring_places_status");
     // An event or action can beat the initial reply.
     if (!disposed && status === previous) publish(snapshot);
   } catch {
-    // Unknown status allows cues. A later event can still populate the cache.
+    // Unknown status allows cues. A later event fills the cache once listening;
+    // a start that failed before that is undone so the next call retries.
+    if (!disposed && !started) {
+      stop?.();
+      stop = undefined;
+    }
   }
 }
 
