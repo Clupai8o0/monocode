@@ -6,7 +6,7 @@ import { packsSnapshot } from "./packs";
 import { addEvents, loadEvents, mergeEvents, subscribeProgress, validEvent } from "./progress";
 import { isRecord, jsonStore } from "./storage";
 import { HUB_DECK_DOC, HUB_LOG_DOC } from "./types";
-import type { HubDeck, HubSyncStatus, LearnEvent, LoadedPack } from "./types";
+import type { HubDeck, HubSyncStatus, LearnEvent, LoadedPack, PackLink } from "./types";
 
 /** Calls one hub method. In the app: remoteRequest(machineId, method, params). Tests pass a fake hub. */
 export type HubRequest = <T>(method: "sync.get" | "sync.put", params: Record<string, unknown>) => Promise<T>;
@@ -84,17 +84,36 @@ export async function syncLog(
   });
 }
 
-/** The phone's deck: packs without notes, videos, tutor text or exercise files. */
+function deckLinks(links: PackLink[] = [], limit: number, video?: PackLink)
+{
+  const unique = new Map<string, PackLink>();
+  if (video) {
+    unique.set(video.url, { url: video.url, label: video.label || "Video" });
+  }
+  for (const { url, label } of links) {
+    if (!unique.has(url)) {
+      unique.set(url, label === undefined ? { url } : { url, label });
+    }
+    if (unique.size === limit) {
+      break;
+    }
+  }
+  return unique.size ? { links: [...unique.values()] } : {};
+}
+
+/** Publish recall cards, exercise titles and course and step links. Notes, tutor text and files stay local. */
 export function buildDeck(packs: readonly LoadedPack[], newPerDay: number, now: number): HubDeck
 {
   return {
     schema: 1, updatedAt: now, newPerDay,
     packs: packs.map(({ pack }) => ({
       slug: pack.slug, title: pack.title,
+      ...deckLinks(pack.links, 12),
       units: pack.units.map(unit => ({
         id: unit.id, title: unit.title,
         steps: unit.steps.map(step => ({
           id: step.id, title: step.title,
+          ...deckLinks(step.links, 13, step.video),
           cards: step.cards.map(({ id, kind, prompt, answer, example, why }) => ({
             id, kind, prompt, answer,
             ...(example !== undefined && { example }),

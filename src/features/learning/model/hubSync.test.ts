@@ -122,18 +122,57 @@ it("projects only recall fields and rewrites the deck only for substantive chang
   const hub = fakeHub();
   const source = structuredClone(packs);
   source[0].pack.tutor = "private";
+  const guide = { url: "https://example.org/guide", file: "private.md" };
+  source[0].pack.links = [guide];
   const step = source[0].pack.units[0].steps[0];
+  step.links = [guide, { url: step.video!.url, label: "Duplicate" }];
   Object.assign(step.exercise!, { dir: "src", file: "x", test: "cmd", tests: ["a"], xp: 4 });
   const deck = buildDeck(source, 5, 1);
+  expect(deck.packs[0].links).toStrictEqual([{ url: guide.url }]);
   expect(deck.packs[0].units[0].steps[0]).toStrictEqual({
     id: step.id, title: step.title, cards: step.cards, exercise: { title: step.exercise!.title },
+    links: [{ url: step.video!.url, label: "Pairs" }, { url: guide.url }],
   });
-  expect(JSON.stringify(deck)).not.toMatch(/"(dir|file|test|tests|xp|url|note|video|tutor|minutes)":/);
+  expect(JSON.stringify(deck)).not.toMatch(/"(dir|file|test|tests|xp|note|video|tutor|minutes)":/);
   expect(await pushDeck(hub.request, deck)).toBe("pushed");
-  expect(await pushDeck(hub.request, buildDeck(packs, 5, 2))).toBe("unchanged");
-  expect(await pushDeck(hub.request, buildDeck(packs, 6, 3))).toBe("pushed");
-  expect(await pushDeck(hub.request, buildDeck([], 6, 4))).toBe("pushed");
-  expect(hub.puts).toHaveLength(3);
+  delete source[0].pack.tutor;
+  expect(await pushDeck(hub.request, buildDeck(source, 5, 2))).toBe("unchanged");
+  expect(await pushDeck(hub.request, buildDeck(packs, 5, 3))).toBe("pushed");
+  expect(await pushDeck(hub.request, buildDeck(packs, 6, 4))).toBe("pushed");
+  expect(await pushDeck(hub.request, buildDeck([], 6, 5))).toBe("pushed");
+  expect(hub.puts).toHaveLength(4);
+});
+
+it("keeps the first URL occurrence, labels an untitled video and caps both lists", () => {
+  const source = structuredClone(packs);
+  const pack = source[0].pack;
+  const links = Array.from({ length: 15 }, (_, i) => ({ url: `https://example.org/${i}`, label: `Link ${i}` }));
+  pack.links = links;
+  const step = pack.units[0].steps[0];
+  step.video = { url: "https://example.org/video" };
+  step.links = [links[0], { url: links[0].url, label: "Duplicate" }, ...links.slice(1)];
+  const deck = buildDeck(source, 5, 1);
+  expect(deck.packs[0].links).toStrictEqual(links.slice(0, 12));
+  expect(deck.packs[0].units[0].steps[0].links).toStrictEqual([
+    { url: step.video.url, label: "Video" }, ...links.slice(0, 12),
+  ]);
+});
+
+it("keeps the original deck bytes and skips the write when there are no links or videos", async () => {
+  const hub = fakeHub();
+  const step = { id: "rows", title: "Rows", cards: [{ id: "n", kind: "cost" as const, prompt: "Time?", answer: "O(n)" }] };
+  const unit = { id: "tiles", title: "Tiles" };
+  const previous = JSON.stringify({
+    schema: 1, updatedAt: 1, newPerDay: 5,
+    packs: [{ slug: "demo", title: "Demo", units: [{ ...unit, steps: [step] }] }],
+  });
+  hub.docs.set(HUB_DECK_DOC, { rev: 1, body: previous });
+  const pack = { ...packs[0].pack, links: [], units: [{ ...unit, steps: [{ ...step, xp: 5, links: [] }] }] };
+  const deck = buildDeck([{ ...packs[0], pack }], 5, 1);
+  expect(JSON.stringify(deck)).toBe(previous);
+  expect(JSON.stringify(deck)).not.toContain('"links":');
+  expect(await pushDeck(hub.request, deck)).toBe("unchanged");
+  expect(hub.puts).toHaveLength(0);
 });
 
 it("merges two laptops' decks, publishing only local changes and removing only previously published slugs", async () => {

@@ -5,6 +5,8 @@ import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
 import com.clupai.monocode.core.learn.ReviewItem
+import com.clupai.monocode.core.learn.fold
+import com.clupai.monocode.core.learn.outline
 import com.clupai.monocode.core.learn.review
 import com.clupai.monocode.ui.RecallState
 import java.time.LocalDate
@@ -124,10 +126,14 @@ internal class RecallModel(
     private fun load()
     {
         val now = System.currentTimeMillis()
+        val zone = ZoneId.systemDefault()
         val queue = try {
             val snapshot = store.snapshot()
-            val review = snapshot.deck?.review(snapshot.events, now)
-            state.value = state.value.copy(queue = review, pending = snapshot.outbox.size)
+            val (review, courses) = snapshot.deck?.let { deck ->
+                val progress = deck.fold(snapshot.events, now, zone)
+                deck.review(progress, now, zone) to deck.outline(progress)
+            } ?: (null to emptyList())
+            state.value = state.value.copy(queue = review, pending = snapshot.outbox.size, courses = courses)
             review
         } catch (_: Exception) {
             notice("Couldn't read your saved answers.")
@@ -135,7 +141,7 @@ internal class RecallModel(
         }
         wake?.cancel()
         if (visible && queue != null) {
-            val tomorrow = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val tomorrow = LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             wake = scope.launch {
                 delay(minOf(queue.nextDue ?: tomorrow, tomorrow) - now)
                 load()
