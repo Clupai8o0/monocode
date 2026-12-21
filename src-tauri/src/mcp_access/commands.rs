@@ -34,10 +34,11 @@ pub fn mcp_client_create(
     name: String,
     level: Level,
     projects: Vec<String>,
+    learn: Option<Learn>,
 ) -> Result<Value, String> {
     let dir = data_dir(&app)?;
     let mut created = connection(&dir)?;
-    let (client, token) = create_client(&dir, &name, level, projects)?;
+    let (client, token) = create_client(&dir, &name, level, projects, learn.unwrap_or_default())?;
     created["client"] = public_client(&client);
     created["token"] = json!(token);
     Ok(created)

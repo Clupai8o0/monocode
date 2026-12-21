@@ -30,6 +30,22 @@ can stay visible in history without switching the user's current conversation.
 Retry an uncertain mutation with the same request ID and identical input.
 Unknown fields and invalid options produce errors instead of being ignored.
 
+## Outside agents over MCP
+
+In **Settings > MCP access**, turn on **Allow outside agents**, add a client and copy its one-time config into the agent. Keep MonoCode open.
+
+**Learning** starts at **Off**, including for existing clients. It is separate from session access. Choose **Read** or **Edit roadmaps** and leave projects empty for a learning-only agent. If any selected project is a client project, MonoCode hides and refuses all three learning tools.
+
+| Tool | Learning | What to send |
+|---|---|---|
+| `monocode_learn_status` | Read or Edit roadmaps | Send `{}` for packs, progress, due cards and this week's steps. |
+| `monocode_learn_pack_read` | Read or Edit roadmaps | Send `{"pack":"demo"}` for steps and links. Add `"cards":true` for the full cards. |
+| `monocode_learn_roadmap_save` | Edit roadmaps | Send a `pack` object with `slug`, `units` and their `steps`. Include titles for new items. |
+
+These tools take no `project`. Saves merge by ID unless you set `mode` to `"create"` to require a new pack. Omitted fields stay unchanged. Use `links: []` to clear links. Keep each call within 256 KB, 60 units and 400 steps. For retries, reuse the same `requestId` and arguments.
+
+Agents can update roadmaps, links and cards. They cannot mark steps done, change progress, read note text or set commands or tutor prompts.
+
 ## Orchestration workers
 
 Orchestration workers keep their existing scoped `control` workflow and do not receive this app access.
