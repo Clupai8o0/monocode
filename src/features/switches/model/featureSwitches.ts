@@ -24,7 +24,8 @@ export type FeatureId =
   | "cost"
   | "inbox"
   | "notes"
-  | "ringPlaces";
+  | "ringPlaces"
+  | "elsewhere";
 
 export type FeatureDef = {
   id: FeatureId;
@@ -168,6 +169,14 @@ export const FEATURES: readonly FeatureDef[] = [
     id: "ringPlaces",
     label: "Ring only at saved places",
     description: "Alert sounds play only at places you save, like home.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: true,
+  },
+  {
+    id: "elsewhere",
+    label: "Elsewhere",
+    description: "Agent sessions on this project that MonoCode didn't start, read-only.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,

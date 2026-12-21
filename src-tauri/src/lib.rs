@@ -19,6 +19,7 @@ mod openrouter_usage;
 mod devin_config;
 mod devin_usage;
 mod editor_watch;
+mod elsewhere;
 mod error_log;
 mod external_editor;
 mod file_preview;
@@ -420,6 +421,8 @@ pub fn run() {
             control::control_load,
             harness_quota::harness_quota_save,
             harness_quota::harness_quota_load,
+            elsewhere::elsewhere_list,
+            elsewhere::elsewhere_read,
             operator_policy::operator_policy_load,
             operator_policy::operator_policy_save,
             operator_policy::operator_path_canonical,

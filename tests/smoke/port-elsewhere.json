@@ -1,0 +1,391 @@
+{
+  "name": "port-elsewhere",
+  "timeoutMs": 150000,
+  "env": {
+    "MONOCODE_ELSEWHERE_HOME": "{{project}}/.fakehome"
+  },
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      ".claude/handoff.md": "# handoff\n\n## 22 Dec: Elsewhere handoff body\n\n- left: smoke\n"
+    },
+    "ignore": [
+      ".fakehome/",
+      "client/"
+    ]
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\", \"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "node",
+      "name": "seed-50",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "seed",
+        "--home",
+        "{{project}}/.fakehome",
+        "--cwd",
+        "{{project}}",
+        "--count",
+        "50"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "node",
+      "name": "worktree",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "worktree",
+        "--project",
+        "{{project}}",
+        "--path",
+        "{{project}}-wt",
+        "--branch",
+        "feat-elsewhere"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "write",
+      "path": "{{appData}}/operator-policy.json",
+      "text": "{\"version\":1,\"clientFolders\":[\"{{project}}/client\"],\"projects\":{}}"
+    },
+    {
+      "do": "measure",
+      "name": "session-appears",
+      "timeout": 5000,
+      "action": {
+        "do": "node",
+        "name": "start-wt",
+        "script": "tests/smoke/elsewhere-fake.mjs",
+        "args": [
+          "start",
+          "--home",
+          "{{project}}/.fakehome",
+          "--cwd",
+          "{{project}}-wt",
+          "--id",
+          "11111111-aaaa-4bbb-8ccc-000000000001",
+          "--name",
+          "terminal-one",
+          "--turns",
+          "150"
+        ],
+        "timeout": 10000
+      },
+      "selector": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"]",
+      "text": "terminal-one",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"]",
+      "text": "feat-elsewhere",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"]",
+      "text": "Claude",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"][data-elsewhere-state=\"running\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "node",
+      "name": "start-cx",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "start",
+        "--home",
+        "{{project}}/.fakehome",
+        "--cwd",
+        "{{project}}",
+        "--id",
+        "22222222-aaaa-4bbb-8ccc-000000000002",
+        "--name",
+        "terminal-cx",
+        "--account",
+        "cx",
+        "--status",
+        "idle",
+        "--turns",
+        "6"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-elsewhere-row=\"22222222-aaaa-4bbb-8ccc-000000000002\"][data-elsewhere-state=\"idle\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-row=\"22222222-aaaa-4bbb-8ccc-000000000002\"]",
+      "text": "cx",
+      "timeout": 2000
+    },
+    {
+      "do": "node",
+      "name": "idle-one",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "status",
+        "--home",
+        "{{project}}/.fakehome",
+        "--id",
+        "11111111-aaaa-4bbb-8ccc-000000000001",
+        "--status",
+        "idle"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"][data-elsewhere-state=\"idle\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-elsewhere-group][data-elsewhere-over-budget]",
+      "timeout": 500
+    },
+    {
+      "do": "write",
+      "path": "{{project}}/client/acme/readme.txt",
+      "text": "client\n"
+    },
+    {
+      "do": "node",
+      "name": "start-client",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "start",
+        "--home",
+        "{{project}}/.fakehome",
+        "--cwd",
+        "{{project}}/client/acme",
+        "--id",
+        "33333333-aaaa-4bbb-8ccc-000000000003",
+        "--name",
+        "client-secret",
+        "--turns",
+        "3"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "wait",
+      "ms": 5000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-elsewhere-row=\"33333333-aaaa-4bbb-8ccc-000000000003\"]",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-elsewhere-group]",
+      "text": "client-secret",
+      "timeout": 500
+    },
+    {
+      "do": "node",
+      "name": "note-recent",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "note",
+        "--project",
+        "{{project}}",
+        "--session",
+        "44444444-aaaa-4bbb-8ccc-000000000004",
+        "--name",
+        "handed-cx1a",
+        "--text",
+        "handed over: .claude/handoff.md"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "node",
+      "name": "note-old",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "note",
+        "--project",
+        "{{project}}",
+        "--session",
+        "55555555-aaaa-4bbb-8ccc-000000000005",
+        "--name",
+        "old-one",
+        "--text",
+        "handed over: .claude/handoff-old.md",
+        "--days-ago",
+        "8"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-elsewhere-row=\"44444444-aaaa-4bbb-8ccc-000000000004\"][data-elsewhere-state=\"handed-over\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-row=\"44444444-aaaa-4bbb-8ccc-000000000004\"]",
+      "text": ".claude/handoff.md",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-elsewhere-row=\"55555555-aaaa-4bbb-8ccc-000000000005\"]",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "01-elsewhere-group"
+    },
+    {
+      "do": "measure",
+      "name": "transcript-open",
+      "timeout": 1500,
+      "action": {
+        "do": "click",
+        "selector": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"]"
+      },
+      "selector": "[data-elsewhere-transcript] [data-elsewhere-turn]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-transcript]",
+      "text": "answer 149",
+      "timeout": 2000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-transcript]",
+      "text": "question 91",
+      "timeout": 2000
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-elsewhere-transcript]",
+      "text": "answer 89",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "in": "[data-elsewhere-transcript]",
+      "text": "hidden",
+      "timeout": 500
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-elsewhere-transcript][data-elsewhere-over-budget]",
+      "timeout": 500
+    },
+    {
+      "do": "snapshot",
+      "name": "02-transcript"
+    },
+    {
+      "do": "scroll",
+      "selector": "[data-elsewhere-transcript-scroll]",
+      "to": "top"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-transcript]",
+      "text": "answer 89",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-older-turns"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-elsewhere-transcript]",
+      "timeout": 2000
+    },
+    {
+      "do": "click",
+      "selector": "[data-elsewhere-row=\"44444444-aaaa-4bbb-8ccc-000000000004\"]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-elsewhere-transcript]",
+      "text": "Elsewhere handoff body",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-handoff"
+    },
+    {
+      "do": "press",
+      "key": "Escape"
+    },
+    {
+      "do": "measure",
+      "name": "session-leaves",
+      "timeout": 5000,
+      "gone": true,
+      "action": {
+        "do": "node",
+        "name": "stop-wt",
+        "script": "tests/smoke/elsewhere-fake.mjs",
+        "args": [
+          "stop",
+          "--home",
+          "{{project}}/.fakehome",
+          "--id",
+          "11111111-aaaa-4bbb-8ccc-000000000001"
+        ],
+        "timeout": 10000
+      },
+      "selector": "[data-elsewhere-row=\"11111111-aaaa-4bbb-8ccc-000000000001\"]"
+    },
+    {
+      "do": "node",
+      "name": "stop-all",
+      "script": "tests/smoke/elsewhere-fake.mjs",
+      "args": [
+        "stopall",
+        "--home",
+        "{{project}}/.fakehome"
+      ],
+      "timeout": 10000
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
