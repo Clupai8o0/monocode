@@ -22,7 +22,6 @@ import { seedSteps, setupProgressDatabase } from "../notion/setup";
 import { thisWeekSteps, useNotionCache } from "../notion/sync";
 import { useLearnDue } from "./index";
 import { LearnView } from "./LearnView";
-import { PlayView } from "./PlayView";
 import { StepPanel } from "./StepPanel";
 
 vi.mock("../model/learnSettings", () => ({ useLearnSettings: vi.fn(), saveLearnSettings: vi.fn() }));
@@ -448,10 +447,41 @@ it("skips a revealed card graded in the dock while the Learn review was paused",
   expect(recordCard).not.toHaveBeenCalled();
 });
 
-it("shows the Play empty state with no pattern cards", () => {
+it("hides Pattern Rush when there are no courses", () => {
   vi.mocked(usePacks).mockReturnValue({ ...snapshot, packs: [] });
-  render(<PlayView tabbed onClose={vi.fn()} />);
-  expect(container.textContent).toContain("Add a course with 'Which pattern?' cards to play.");
+  render();
+  expect(container.textContent).not.toContain("Pattern Rush");
+});
+
+it("shows the Rush empty state with only one pattern answer and lets you choose courses", async () => {
+  const single = { ...pack, pack: { ...pack.pack, units: [{ ...unit, steps: [steps[0]] }] } };
+  vi.mocked(usePacks).mockReturnValue({ ...snapshot, packs: [single] });
+  vi.mocked(pickFolders).mockRejectedValueOnce(new Error("Could not open folder picker"));
+  render();
+  const row = container.querySelector('[role="group"][aria-label="Pattern Rush"]');
+  expect(row?.textContent).toContain(
+    "A 60-second quiz: send each problem to the pattern that solves it. Needs a course with 'Which pattern?' cards.",
+  );
+  expect(button("Play")).toBeUndefined();
+  await click("Choose courses folder");
+  expect(pickFolders).toHaveBeenCalledExactlyOnceWith("Choose courses folder");
+  expect(row?.querySelector('[role="alert"]')?.textContent).toContain("Could not open folder picker");
+});
+
+it("shows the Pattern Rush best score, opens a round and returns to Learn", async () => {
+  const rushBest = 1234;
+  vi.mocked(useProgress).mockReturnValue({ ...progress, rushBest });
+  render();
+  const row = container.querySelector('[role="group"][aria-label="Pattern Rush"]');
+  expect(row?.querySelector("h3")?.textContent).toBe("Pattern Rush");
+  expect(row?.textContent).toContain(`60 seconds · Best ${rushBest.toLocaleString()}`);
+  await click("Play");
+  await click("Start round");
+  expect(container.querySelectorAll(".rush-lane")).toHaveLength(2);
+  expect(container.textContent).not.toContain("Your path");
+  await click("Back to Learn");
+  expect(container.textContent).toContain("Your path");
+  expect(container.querySelector(".rush-lane")).toBeNull();
 });
 
 it("drops an old review or game when Settings changes the folder", async () => {
@@ -462,23 +492,27 @@ it("drops an old review or game when Settings changes the folder", async () => {
   render();
   expect(button("Reveal")).toBeUndefined();
   vi.mocked(usePacks).mockReturnValue(snapshot);
-  render(<PlayView tabbed onClose={vi.fn()} />);
+  render();
+  await click("Play");
   await click("Start round");
+  expect(container.querySelector(".rush-lane")).toBeTruthy();
   vi.mocked(usePacks).mockReturnValue(empty);
-  render(<PlayView tabbed onClose={vi.fn()} />);
+  render();
   expect(container.querySelector(".rush-lane")).toBeNull();
+  expect(button("Back to Learn")).toBeUndefined();
   expect(recordRush).not.toHaveBeenCalled();
 });
 
 it("records each miss and the final score once, and pauses when hidden", async () => {
   vi.useFakeTimers();
   vi.spyOn(Math, "random").mockReturnValue(0);
-  const play = (active: boolean) => render(<PlayView tabbed active={active} onClose={vi.fn()} />);
-  play(true);
+  const show = (active: boolean) => render(<LearnView tabbed active={active} onClose={vi.fn()} />);
+  show(true);
+  await click("Play");
   await click("Start round");
   key("1");
   expect(recordCard).not.toHaveBeenCalled();
-  play(false);
+  show(false);
   key("1");
   const lanes = Array.from(container.querySelectorAll<HTMLButtonElement>(".rush-lane"));
   expect(lanes.map(lane => lane.disabled)).toEqual([true, true]);
@@ -486,7 +520,7 @@ it("records each miss and the final score once, and pauses when hidden", async (
   act(() => vi.advanceTimersByTime(70_000));
   expect(recordCard).not.toHaveBeenCalled();
   expect(recordRush).not.toHaveBeenCalled();
-  play(true);
+  show(true);
   expect(lanes[0].disabled).toBe(false);
   act(() => container.querySelector<HTMLButtonElement>(".rush-lane")!.click());
   expect(recordCard).toHaveBeenCalledWith("demo", "c1", "missed");

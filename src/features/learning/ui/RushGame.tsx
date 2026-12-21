@@ -161,7 +161,7 @@ function RushBoard({ active, compact, deck, loading, rushBest }: {
                   <button className="learn-primary" onClick={start}>{round ? "Play again" : "Start round"}</button>
                 </>
               ) : (
-                <p>{loading ? "Refreshing" : "Add a course with 'Which pattern?' cards to play."}</p>
+                <p>{loading ? "Refreshing" : "Needs a course with 'Which pattern?' cards."}</p>
               )}
             </div>
           )}

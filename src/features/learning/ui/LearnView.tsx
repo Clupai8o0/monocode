@@ -10,7 +10,9 @@ import { thisWeekSteps, useNotionCache } from "../notion/sync";
 import { CompanionPeek } from "./buddy/Buddy";
 import { useChooseCoursesFolder, useLearnPlan } from "./index";
 import { LearnRoom } from "./LearnRoom";
+import { patternDeck } from "./patternRush";
 import { ReviewSession } from "./ReviewSession";
+import { RushGame } from "./RushGame";
 import { LearnLinks, StepPanel } from "./StepPanel";
 import { matchesDatabase, timeAgo } from "./syncStatus";
 import "./learn.css";
@@ -24,13 +26,12 @@ export type LearnViewProps = {
   onToggleSidebar?: () => void;
 };
 
-export function LearnShell({
-  title, tabbed, besideRail, compactRail, onClose, onToggleSidebar, children,
-}: LearnViewProps & { title: "Learn" | "Play"; children: ReactNode })
+function LearnShell({
+  tabbed, besideRail, compactRail, onClose, onToggleSidebar, children,
+}: LearnViewProps & { children: ReactNode })
 {
-  const Icon = title === "Learn" ? GraduationCap : Gamepad;
   return (
-    <div role="region" aria-label={title} className="flex min-h-0 min-w-0 flex-1 flex-col text-content">
+    <div role="region" aria-label="Learn" className="flex min-h-0 min-w-0 flex-1 flex-col text-content">
       {!tabbed && (
         <div
           data-app-view-header
@@ -41,8 +42,8 @@ export function LearnShell({
           {IS_MAC && !besideRail && <div className="w-[78px] shrink-0" />}
           {!besideRail && <OverlayNav onBack={onClose} onToggleSidebar={onToggleSidebar} />}
           <div className="flex min-w-0 flex-1 items-center gap-2 px-3 text-[13px]">
-            <Icon className="size-3.5 shrink-0 text-content/45" />
-            <span className="min-w-0 truncate">{title}</span>
+            <GraduationCap className="size-3.5 shrink-0 text-content/45" />
+            <span className="min-w-0 truncate">Learn</span>
           </div>
           {!IS_MAC && <WindowControls />}
         </div>
@@ -99,7 +100,7 @@ export function LearnView(props: LearnViewProps)
 {
   const data = useLearnPlan();
   return (
-    <LearnShell {...props} title="Learn">
+    <LearnShell {...props}>
       <LearnContent key={data.snapshot.folder} {...data} active={props.active} />
     </LearnShell>
   );
@@ -119,6 +120,9 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
   const { choose, error } = useChooseCoursesFolder();
   const [selected, setSelected] = useState<Selection>();
   const [review, setReview] = useState<ReviewItem[]>();
+  const [rush, setRush] = useState(false);
+  const deck = useMemo(() => patternDeck(packs), [packs]);
+  const playable = deck.size >= 2;
   const current = packs.find(({ pack }) => pack.slug === settings.currentPack) ?? packs[0];
   const panel = packs.find(({ pack }) => pack.slug === selected?.pack);
   const unit = panel?.pack.units.find((item) => item.id === selected?.unit);
@@ -131,6 +135,16 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
 
   if (review) {
     return <ReviewSession items={review} cards={progress.cards} active={active} onClose={() => setReview(undefined)} />;
+  }
+  if (rush) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex items-center px-4 pt-3">
+          <button type="button" className="learn-secondary" onClick={() => setRush(false)}>Back to Learn</button>
+        </div>
+        <RushGame snapshot={snapshot} rushBest={progress.rushBest} active={active} />
+      </div>
+    );
   }
 
   return (
@@ -221,6 +235,23 @@ function LearnContent({ snapshot, settings, progress, plan, active }:
                       </button>
                     </div>
                   )}
+                  <div className="learn-task" role="group" aria-label="Pattern Rush">
+                    <span className="learn-icon"><Gamepad className="size-5 text-accent" /></span>
+                    <div className="min-w-0 flex-1 break-words">
+                      <h3 className="font-semibold">Pattern Rush</h3>
+                      <p className="text-[12.5px] text-content/55">
+                        {playable
+                          ? `60 seconds · Best ${progress.rushBest.toLocaleString()}`
+                          : "A 60-second quiz: send each problem to the pattern that solves it. Needs a course with 'Which pattern?' cards."}
+                      </p>
+                      {!playable && error && <p role="alert">{error}</p>}
+                    </div>
+                    {playable ? (
+                      <button type="button" className="learn-primary" onClick={() => setRush(true)}>Play</button>
+                    ) : (
+                      <button type="button" className="learn-secondary" onClick={choose}>Choose courses folder</button>
+                    )}
+                  </div>
                 </div>
                 <section>
                   <h3 className="mb-2.5 px-4 text-xs text-content/55">Your path</h3>
