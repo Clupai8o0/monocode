@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { report } from "../../../platform/errors/report";
 import { openPathWithDefaultApp } from "../../../platform/tauri/fs";
 import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
@@ -53,6 +53,14 @@ function LatestHandoff({
 }: {
   handoff: ReturnType<typeof useHandoff>;
 }) {
+  const ready = handoff.status === "ready";
+  const [, setTick] = useState(0);
+  // Keep "3 m ago" true while the empty chat sits open (UI timer only).
+  useEffect(() => {
+    if (!ready) return;
+    const timer = window.setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => window.clearInterval(timer);
+  }, [ready]);
   if (handoff.status !== "ready") return null;
   const { path, summary, mtimeMs } = handoff;
   const age = mtimeMs === null ? null : formatNeedsWaited(Date.now(), mtimeMs);

@@ -129,3 +129,9 @@ it("watches a missing file, ignores stale reads, and tears down on project chang
   }
   expect(unwatch).toHaveBeenCalledTimes(2);
 });
+
+it("stops at a second top-level entry", () => {
+  expect(
+    summarizeHandoff("# Today\nCurrent work\n# Yesterday\n## Details\nOld work\n"),
+  ).toEqual({ heading: "Today", lines: ["Current work"] });
+});

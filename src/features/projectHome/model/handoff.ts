@@ -36,6 +36,7 @@ export function summarizeHandoff(text: string): HandoffSummary | null {
   let fence = "";
   let heading = "";
   let inEntry = false;
+  let sawTitle = false;
   let collecting = true;
   const lines: string[] = [];
   for (const raw of body.split(/\r?\n/)) {
@@ -48,6 +49,10 @@ export function summarizeHandoff(text: string): HandoffSummary | null {
     if (fence || !row || /^#{3,6}\s|^(-{3,}|\*{3,}|_{3,})$/.test(row)) continue;
     if (/^#{1,2}\s/.test(row)) {
       if (inEntry) break;
+      // A second top-level heading starts an older entry (handoffs that use
+      // `#` per entry): keep the first one.
+      if (!row.startsWith("##") && sawTitle) break;
+      if (!row.startsWith("##")) sawTitle = true;
       // A title and preamble are fallbacks only until we find the first entry.
       inEntry = row.startsWith("##");
       collecting = inEntry || !heading;
