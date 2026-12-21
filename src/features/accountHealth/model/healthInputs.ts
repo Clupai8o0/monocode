@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { hasProbedHarnessAvailability, isHarnessAvailable } from "../../../integrations/harness/core/availabilityState";
 import { redactSecrets } from "../../../shared/lib/redactSecrets";
-import { cachedOperatorPolicy, operatorPolicyError } from "../../agent-app/data/operatorPolicyStore";
+import { cachedOperatorPolicy, loadOperatorPolicy, operatorPolicyError } from "../../agent-app/data/operatorPolicyStore";
 import { installedModelChoices } from "../../orchestration/model/modelAvailability";
 import { defaultModelRoleTable, effectiveRoleList, MODEL_ROLES } from "../../orchestration/model/modelRoles";
 import { cachedAccountEmail, cachedMeterIds, smokeAccounts, type SmokeAccount } from "../../providers/model/autoAccount";
@@ -154,6 +154,8 @@ function installKnown() {
 
 export async function gatherHealthInputs(warnHours = 72, previousOut: string[] = [], now = Date.now()): Promise<HealthInputs> {
   const seeds = smokeAccounts();
+  // The policy file may have been fixed, or broken, outside the app since this window last read it.
+  if (!seeds) await loadOperatorPolicy({ fresh: true }).catch(() => {});
   const rows = profileLogins(now, seeds);
   const routed = roleHarnesses();
   for (const harness of ["cursor", "grok", "antigravity", "devin", "opencode"] as const) {

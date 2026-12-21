@@ -97,7 +97,10 @@ describe("health inputs", () => {
 
   it("treats failed native calls as unknown and omits folder rows", async () => {
     saveProviderAccount({ id: "work", provider: "codex", label: "Work" });
-    vi.mocked(invoke).mockRejectedValue(new Error("unavailable"));
+    vi.mocked(invoke).mockImplementation(async (name) => {
+      if (name === "operator_policy_load") return null;
+      throw new Error("unavailable");
+    });
     const inputs = await gatherHealthInputs();
     expect(inputs.logins).toHaveLength(3);
     expect(inputs.logins.every((row) => row.credential === "unknown")).toBe(true);
@@ -154,15 +157,25 @@ describe("health inputs", () => {
   it("publishes a bad policy load and clears the error on a good load", async () => {
     const listener = vi.fn();
     const stop = subscribeOperatorPolicyError(listener);
-    vi.mocked(invoke).mockResolvedValueOnce('{"version":2}');
+    const file = (text: string | null) => vi.mocked(invoke).mockImplementation(
+      async (name) => (name === "operator_policy_load" ? text : { state: "unknown" }),
+    );
+    file('{"version":2}');
     await expect(loadOperatorPolicy({ fresh: true })).rejects.toThrow("version");
-    vi.mocked(invoke).mockResolvedValue({ state: "unknown" });
     expect((await gatherHealthInputs()).policyError).toMatchObject({
       path: "operator-policy.json", message: expect.stringContaining("version"),
     });
+    expect(listener).toHaveBeenCalledTimes(1);
+    // Fixed outside the app: the next check reads the file again, so the reminder stops.
+    file(null);
+    expect((await gatherHealthInputs()).policyError).toBeUndefined();
+    expect(operatorPolicyError()).toBeUndefined();
+    // And broken outside the app after a good start.
+    file("{");
+    expect((await gatherHealthInputs()).policyError).toMatchObject({ path: "operator-policy.json" });
     await policy({});
     expect(operatorPolicyError()).toBeUndefined();
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(4);
     stop();
   });
 

@@ -14,6 +14,10 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../providers/model/rateLimitsCache", async (original) => ({
   ...await original<typeof import("../../providers/model/rateLimitsCache")>(), loadRateLimits: vi.fn(),
 }));
+// Every check re-reads the policy file. These tests answer `invoke` with sign-in states, not with a policy.
+vi.mock("../../agent-app/data/operatorPolicyStore", async (original) => ({
+  ...await original<typeof import("../../agent-app/data/operatorPolicyStore")>(), loadOperatorPolicy: vi.fn(async () => ({})),
+}));
 vi.mock("../../providers/model/cursorUsage", async (original) => ({
   ...await original<typeof import("../../providers/model/cursorUsage")>(), loadCursorUsage: vi.fn(),
 }));

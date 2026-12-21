@@ -119,6 +119,7 @@ Settings, in `localStorage` key `monocode.accountHealth.v1`:
   away for 15 minutes (`goneAt` holds when it went, for every window), so an issue that drops out for one check (a
   failed read, a cold window) keeps its mute and sends no new "first sight" banner when it returns. An id in `goneAt`
   no longer counts as "known signed out", so a later `unknown` reading does not bring it back. No "fixed" banner.
+- Every check reads `operator-policy.json` again, so a file fixed or broken outside the app is noticed.
 - `knownOut` holds the sign-outs the last full check found, whether or not reminders are on, so a restart followed
   by a read that cannot tell still shows them. It follows the same 15-minute rule.
 - The Claude usage read says "Claude not signed in" only when nothing is there (no Keychain item and no file, or a
