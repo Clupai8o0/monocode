@@ -5,6 +5,8 @@ export type SendCandidate = {
   id: string;
   title: string;
   cwd: string;
+  /** The checkout, when it is not the project folder. */
+  checkout?: string;
   busy?: boolean;
   archived?: boolean;
   hidden?: boolean;

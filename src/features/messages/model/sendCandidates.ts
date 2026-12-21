@@ -37,6 +37,7 @@ export function sendCandidatesFrom(
     id: session.id,
     title: session.title,
     cwd: session.cwd,
+    checkout: session.worktreeCwd,
     busy: !!session.busy,
     hidden: !!(
       session.sidebarHidden ||

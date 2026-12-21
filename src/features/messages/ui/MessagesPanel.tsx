@@ -2,7 +2,7 @@ import { useClientCheck } from "../hooks/useClientCheck";
 import { useMemo, useState } from "react";
 import { openSessionRef } from "../../sessions/model/sessionRefs";
 import { recordMessage, type MessageEntry, type MessageParty } from "../model/messageLog";
-import { planSendToAll, sendToAll, type SendScope } from "../model/sendToAll";
+import { planSendToAll, sendToAll, type SendCandidate, type SendScope } from "../model/sendToAll";
 import type { MessagesChipProps } from "./MessagesChip";
 
 type SendProps = Pick<MessagesChipProps, "project" | "sendToAll"> & {
@@ -82,6 +82,12 @@ export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: Messag
   );
 }
 
+/** A personal chat whose checkout sits in a client folder is not listed at all. */
+function reachable(candidates: readonly SendCandidate[], isClient: (path: string) => boolean): SendCandidate[]
+{
+  return candidates.filter(({ cwd, checkout }) => !checkout || isClient(cwd) || !isClient(checkout));
+}
+
 function SendHeader({ project, sendToAll: adapter }: SendProps)
 {
   const [expanded, setExpanded] = useState(false);
@@ -91,11 +97,11 @@ function SendHeader({ project, sendToAll: adapter }: SendProps)
   const [sending, setSending] = useState(false);
   const [summary, setSummary] = useState("");
   // Recipients are checked at their real location; until known, a folder is left out.
-  const recipientPaths = useMemo(() => [project, ...candidates.map((candidate) => candidate.cwd)]
+  const recipientPaths = useMemo(() => [project, ...candidates.flatMap((candidate) => [candidate.cwd, candidate.checkout])]
     .filter((path): path is string => !!path), [project, candidates]);
   const recipientCheck = useClientCheck(recipientPaths);
   const planClient = useMemo(() => recipientCheck ?? (() => true), [recipientCheck]);
-  const plan = useMemo(() => planSendToAll(candidates, scope, project, planClient),
+  const plan = useMemo(() => planSendToAll(reachable(candidates, planClient), scope, project, planClient),
     [candidates, scope, project, planClient]);
   const count = plan.reach.length;
   // Built once per plan, so typing the message never redoes the list.
@@ -118,7 +124,7 @@ function SendHeader({ project, sendToAll: adapter }: SendProps)
     }
     const fresh = adapter.candidates();
     setCandidates(fresh);
-    const current = planSendToAll(fresh, scope, project, planClient);
+    const current = planSendToAll(reachable(fresh, planClient), scope, project, planClient);
     if (!current.reach.length) {
       return;
     }

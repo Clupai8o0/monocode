@@ -305,4 +305,20 @@ describe("Send to all", () => {
     expect(panel().textContent).toContain("plain");
     expect(panel().textContent).not.toContain("gone-note");
   });
+
+  it("leaves out a personal chat whose checkout sits in a client folder", async () => {
+    candidates.mockReturnValue([
+      { id: "a", title: "Alpha", cwd: "/home", busy: false, hidden: false, mono: false,
+        orchestration: false, needsInput: false, draft: false, started: true },
+      { id: "w", title: "Walled", cwd: "/home2", checkout: "/clients/wt", busy: false, hidden: false,
+        mono: false, orchestration: false, needsInput: false, draft: false, started: true },
+    ]);
+    render();
+    click(chip());
+    click(button("Send to all"));
+    click(button("All projects"));
+    await settle();
+    expect(panel().textContent).toContain("Gets it (1): Alpha");
+    expect(panel().textContent).not.toContain("Walled");
+  });
 });
