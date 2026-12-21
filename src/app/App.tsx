@@ -801,7 +801,10 @@ import {
   NeedsSmokeLedger,
   needsSmokeLedgerOn,
 } from "../features/needsYou/ui/NeedsSmokeLedger";
-import { noteArchiveRefusal } from "../features/tidy/model/archiveRefusals";
+import {
+  noteArchiveRefusal,
+  noteArchiveRefusalIfNone,
+} from "../features/tidy/model/archiveRefusals";
 import { TidyControl } from "../features/tidy/ui/TidyControl";
 import {
   NEEDS_KINDS,
@@ -6620,21 +6623,25 @@ function Workspace({
               !(await confirmDiscardUnsaved(
                 `${removalMode === "archive" ? "Archive" : "Delete"} this conversation with unsaved files?`,
               ))
-            )
+            ) {
+              noteArchiveRefusal(sessionId, "Cancelled: it has unsaved files.");
               return false;
+            }
             const terminals = files.filter((file) => file.terminal);
-            return (
-              terminals.length === 0 || (await confirmCloseTerminals(terminals))
-            );
+            if (
+              terminals.length > 0 &&
+              !(await confirmCloseTerminals(terminals))
+            ) {
+              noteArchiveRefusal(sessionId, "Cancelled: it has open terminals.");
+              return false;
+            }
+            return true;
           },
           stop: stopSessionForRemoval,
         });
         const removed = await remover.remove(sessionId);
         if (!removed) {
-          noteArchiveRefusal(
-            sessionId,
-            "Kept open: unsaved files or a terminal, or its agent did not stop.",
-          );
+          noteArchiveRefusalIfNone(sessionId, "Cancelled at a question.");
         }
         if (removed && mode === "delete") forgetPastChatEverywhere(sessionId);
         if (removed && deleteWorktreePath && seed && discardWorktree) {

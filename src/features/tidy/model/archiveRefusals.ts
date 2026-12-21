@@ -18,6 +18,13 @@ export function noteArchiveRefusal(sessionId: string, reason: string) {
   }
 }
 
+/** Notes a reason only when nothing more specific was noted first. */
+export function noteArchiveRefusalIfNone(sessionId: string, reason: string) {
+  if (!refusals.has(sessionId)) {
+    noteArchiveRefusal(sessionId, reason);
+  }
+}
+
 /** The reason noted for this session, if any; stops listening and forgets it. */
 export function takeArchiveRefusal(sessionId: string): string | undefined {
   const reason = refusals.get(sessionId);
