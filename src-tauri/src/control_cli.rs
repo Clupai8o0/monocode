@@ -148,6 +148,9 @@ one. It may be left out when the Mono has a single project.
 
 Actions:
   models.list    {}  Available providers, configured accounts, models, settings and permission modes.
+                  routing.settings and routing.notes explain usage priorities and reserves.
+                  Each harness reports routing.state (burn, reserve, normal or unknown),
+                  left, resetsAt (Unix ms) and pace when known. Accounts may show resetsAt and burn.
   learn.status   {}  Courses, progress, cards due and this week's steps. Learn is off in client projects.
   learn.pack.read {"pack":"slug","cards":false}  Steps and links. Set cards:true for full cards.
   learn.roadmap.save {"pack":{"slug":"demo","title":"Demo","units":[]},"mode":"merge"}
@@ -724,6 +727,7 @@ mod tests {
         assert!(!text.contains("{exe}"));
         assert!(text.contains("--request-id"));
         let app_text = app_help();
+        assert!(app_text.contains("routing.settings"));
         for action in APP_ACTIONS {
             assert!(app_text.contains(action), "app help omits {action}");
         }

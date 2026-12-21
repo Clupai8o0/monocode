@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import { handleAgentApp, type AgentAppHost } from "../src/features/agent-app/model/agentApp";
 import { EMPTY_OPERATOR_POLICY, operatorProject, operatorReach, pathKey, withCanonicalPaths } from "../src/features/agent-app/model/operatorPolicy";
-import { RUNTIME_MODE_HINT, RUNTIME_MODE_LABEL, RUNTIME_MODES, type Session } from "../src/features/sessions/model/session";
+import type { Session } from "../src/features/sessions/model/session";
 import type { HostEngine } from "./engine";
 import { HostOperatorPolicy, operatorSessionProject } from "./operator-policy";
 import { hostWorktrees } from "./git-worktrees";
@@ -68,19 +68,6 @@ export async function handleEngineApp(
       throw policyError;
     }
   }
-  if (action === "models.list") {
-    // Keep the dispatcher's field validation, then use this host's own catalog/accounts.
-    await handleAgentApp(session(sourceId)!, requestId, action, input, {} as AgentAppHost);
-    return {
-      runtimeModes: RUNTIME_MODES.map((id) => ({ id, label: RUNTIME_MODE_LABEL[id], description: RUNTIME_MODE_HINT[id] })),
-      harnesses: engine.control.choices().map((choice) => ({
-        id: choice.harness, available: true, models: choice.models,
-        accounts: [{ id: "default", label: "Default account", isDefault: true }, ...listAccounts(engine.store.directory)
-          .filter((account) => account.provider === choice.harness)
-          .map(({ id, label }) => ({ id, label, isDefault: false }))],
-      })),
-    };
-  }
   let selectedAccount: string | undefined;
   let startedId: string | undefined;
   let appInput = input;
@@ -111,9 +98,23 @@ export async function handleEngineApp(
     const { account: _account, ...rest } = input;
     appInput = rest;
   }
+  let usage: ReturnType<typeof engine.control.modelUsage> | undefined;
   const host: AgentAppHost = {
     isMono: () => false,
     policy: async () => policy,
+    modelUsage: (cwd) => usage ??= engine.control.modelUsage(cwd, policy, {
+      inherited: { [sourceValue.session.harness]: sourceValue.accountId },
+      pinned: rolePicked ? input.account as string | undefined : undefined,
+    }),
+    modelCatalog() {
+      const accounts = listAccounts(engine.store.directory);
+      return engine.control.choices().map((choice) => ({
+        id: choice.harness, available: true, models: choice.models,
+        accounts: [{ id: "default", label: "Default account", isDefault: true }, ...accounts
+          .filter((account) => account.provider === choice.harness)
+          .map(({ id, label }) => ({ id, label, isDefault: false }))],
+      }));
+    },
     canonical,
     projects: async () => policyError ? [project.cwd] : engine.store.projects().map((entry) => entry.cwd),
     session: async (id) => session(id),
@@ -172,8 +173,8 @@ export async function handleEngineApp(
           !listAccounts(engine.store.directory).some((account) => account.id === asked && account.provider === launch.harness)) {
           throw new Error(`account ${asked} does not belong to ${launch.harness}; run models.list for its accounts`);
         }
-        selectedAccount = asked ??
-          (launch.harness === sourceValue.session.harness ? sourceValue.accountId : undefined);
+        const inherited = launch.harness === sourceValue.session.harness ? sourceValue.accountId : undefined;
+        selectedAccount = asked ?? usage?.accountFor(launch.harness, inherited) ?? inherited;
         accountEnv(engine.store.directory, launch.harness, selectedAccount);
       }
       startedId = `app-${boundedId(id)}`;

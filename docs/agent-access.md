@@ -12,7 +12,9 @@ controlling whether their launches appear in the user's history. This is
 independent of navigation: `reveal` defaults to `false`, so a background launch
 can stay visible in history without switching the user's current conversation.
 
-- `models.list` shows available providers, models, settings, and permission modes.
+- `models.list` shows providers, accounts, models, settings and permission modes. `routing.settings` holds the global usage rules. `routing.notes` lists each plan to use first or keep in reserve.
+  - Each harness reports `routing.state` as `burn` (use first), `reserve` (skip), `normal` or `unknown`. When available, `left` is the percent remaining, `resetsAt` is Unix time in milliseconds, `pace` scales the model weight and `note` explains the decision.
+  - Accounts can report `resetsAt` and `burn`. To use the role lists, call `sessions.start` with `role` set to `frontend`, `backend` or `tests` and omit `harness` and `model`. The reply's `note` explains skips and changes in priority.
 - `learn.status` lists courses, progress, cards due and this week's steps. All three Learn actions are unavailable in client projects.
 - `learn.pack.read` takes `{"pack":"slug"}` and returns steps, links and progress. Add `"cards":true` for full cards.
 - `learn.roadmap.save` takes `{"pack":{"slug":"demo","title":"Demo","units":[]}}`. It merges units, steps and cards by ID. Supply the full list of links to replace it, or `[]` to clear it. Set `"mode":"create"` to refuse an existing pack. Leave out notes, tutor prompts, exercise files, commands and earned XP.

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { verificationTail } from "../../../shared/lib/redactSecrets";
 import type { VerifyOutcome } from "../../orchestration/model/orchestrationVerify";
+import { DEFAULT_ROUTING } from "../../orchestration/model/routingPolicy";
 import {
   operatorProject,
   operatorReach,
@@ -41,6 +42,25 @@ export async function runVerify(
 }
 
 let cache: Promise<OperatorPolicy> | undefined;
+let routing = DEFAULT_ROUTING;
+const routingListeners = new Set<() => void>();
+
+/** Account picks and the quota writer never wait for a policy read. */
+export function cachedRoutingSettings() {
+  return routing;
+}
+
+export function subscribeRoutingSettings(listener: () => void) {
+  routingListeners.add(listener);
+  return () => routingListeners.delete(listener);
+}
+
+function rememberRouting(policy: OperatorPolicy) {
+  const next = policy.routing ?? DEFAULT_ROUTING;
+  if (JSON.stringify(next) === JSON.stringify(routing)) return;
+  routing = next;
+  for (const listener of routingListeners) listener();
+}
 // Bumped by every save or outside change, so an older read never lands
 // in the cache after a newer policy.
 let generation = 0;
@@ -74,6 +94,7 @@ export function loadOperatorPolicy(
       (policy) => {
         if (generation === seen) {
           cache = Promise.resolve(policy);
+          rememberRouting(policy);
         }
       },
       () => {},
@@ -83,11 +104,10 @@ export function loadOperatorPolicy(
   if (!cache) {
     const pending = read();
     cache = pending;
-    void pending.catch(() => {
-      if (cache === pending) {
-        cache = undefined;
-      }
-    });
+    void pending.then(
+      (policy) => { if (cache === pending) rememberRouting(policy); },
+      () => { if (cache === pending) cache = undefined; },
+    );
   }
   return cache;
 }
@@ -123,6 +143,7 @@ export async function saveOperatorPolicy(
   await invoke("operator_policy_save", { text: JSON.stringify(checked) });
   generation += 1;
   cache = Promise.resolve(checked);
+  rememberRouting(checked);
   notify();
 }
 

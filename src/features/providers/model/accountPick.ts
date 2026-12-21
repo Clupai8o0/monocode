@@ -21,6 +21,9 @@ export type PickCandidate = {
   headroom: number | null;
   /** Never pick (client wall, paused route, meter-only account). */
   blocked?: boolean;
+  burnUntil?: number;
+  /** Long-window room can differ from the tightest window. */
+  burnLeft?: number;
 };
 
 export type AccountPick = {
@@ -33,6 +36,13 @@ export type AccountPick = {
 
 /** A lead leaves the top plan once it has this much or less left (percent). */
 export const DEFAULT_LEAD_FLOOR = 15;
+
+export function resetText(at: number, now: number): string {
+  const ms = at - now;
+  return ms < 3_600_000
+    ? `resets in ${Math.max(1, Math.ceil(ms / 60_000))}m`
+    : `resets in ${Math.ceil(ms / 3_600_000)}h`;
+}
 
 /**
  * Rank of a plan, 1 = best. Case-insensitive; extra spaces, "_" and "-" ignored
@@ -100,7 +110,7 @@ export function planShortName(plan: string | null | undefined): string | null {
  *   1. room:    headroom known and > floor
  *   2. unknown: headroom null
  *   3. low:     headroom known and <= floor
- * Within room and unknown groups:
+ * Room first uses plans resetting soon, earliest first. Then, as for unknown:
  *   - lead: best rank first (lowest planRank), then more headroom, then input order.
  *   - worker: worst rank first (highest planRank), then more headroom, then input order.
  * Within the low group (both roles): most headroom first, then best rank, then input order.
@@ -120,12 +130,15 @@ export function pickAccount(input: {
   provider: ProviderAccountProvider;
   candidates: PickCandidate[];
   role: AccountRole;
+  now?: number;
   /** Default DEFAULT_LEAD_FLOOR. */
   floor?: number;
   /** Account ids never to pick, e.g. the account that just hit its limit. */
   exclude?: string[];
 }): AccountPick | null {
   const { provider, role } = input;
+  const now = input.now ?? Date.now();
+  const reset = (c: PickCandidate) => c.burnUntil && c.burnUntil > now ? c.burnUntil : Infinity;
   const floor = input.floor ?? DEFAULT_LEAD_FLOOR;
   const skip = new Set(input.exclude ?? []);
   const eligible = input.candidates
@@ -140,6 +153,9 @@ export function pickAccount(input: {
   const picked = [...eligible].sort((a, b) => {
     const g = group(a.c.headroom) - group(b.c.headroom);
     if (g) return g;
+    if (group(a.c.headroom) === 0 && reset(a.c) !== reset(b.c)) {
+      return reset(a.c) - reset(b.c);
+    }
     const ha = a.c.headroom ?? 0;
     const hb = b.c.headroom ?? 0;
     if (group(a.c.headroom) === 2) {
@@ -149,6 +165,15 @@ export function pickAccount(input: {
   })[0];
   const nameOf = (c: PickCandidate) => planShortName(c.plan) ?? c.label;
   const name = nameOf(picked.c);
+  if (group(picked.c.headroom) === 0 && reset(picked.c) !== Infinity) {
+    const when = resetText(reset(picked.c), now);
+    const left = Math.round(picked.c.burnLeft ?? picked.c.headroom!);
+    return {
+      id: picked.c.id,
+      chip: `${name} · ${when}`,
+      reason: `Auto picked ${name}: ${left}% left and it ${when}.`,
+    };
+  }
   if (picked === ideal) {
     return {
       id: picked.c.id,

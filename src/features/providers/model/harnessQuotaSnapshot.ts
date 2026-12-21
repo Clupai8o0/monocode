@@ -7,11 +7,31 @@
  * out, just like the window does.
  */
 
+import { HARNESSES, type HarnessId } from "../../sessions/model/session";
+import { pickAccount } from "./accountPick";
+import {
+  DEFAULT_ROUTING, MAX_CLOCK_SKEW_MS, METER_MAX_AGE_MS, freshReading, harnessState, meterCandidate, parseRoutingSettings,
+  renewedSince,
+  type HarnessState, type MeterReading, type RoutingSettings,
+} from "../../orchestration/model/routingPolicy";
+
+/** Only the file needs to remember why a login was unavailable at write time. */
+type SnapshotMeter = MeterReading & {
+  panopticOnly?: boolean;
+  headroomUntil?: number;
+};
+export type HarnessMeters = Partial<Record<HarnessId, SnapshotMeter[]>>;
+type AutoSettings = Partial<Record<"claude" | "codex", boolean>>;
+export type RoutingAccounts = {
+  inherited?: Partial<Record<HarnessId, string>>;
+  pinned?: string;
+};
+
 export type QuotaPool = {
   group: string;
   usedPercent: number;
   resetsAt: number | null;
-  /** When this reading was taken; older than an hour says nothing. */
+  /** When measured. A known quota reset can outlast the reading. */
   updatedAt?: number;
 };
 
@@ -24,11 +44,22 @@ export type HarnessQuotaSnapshot = {
   pools: Record<string, QuotaPool[]>;
   /** The same as `until`, judged for a Panoptic folder (its meter-only Codex seat counts there). */
   panopticUntil?: Record<string, number | null>;
-  /** When each `until` reading was last refreshed; older than an hour says nothing. */
+  /** When each `until` reading was last refreshed. */
   untilAt?: Record<string, number>;
   /** The same for `panopticUntil`. */
   panopticUntilAt?: Record<string, number>;
+  meters?: HarnessMeters;
+  routing?: RoutingSettings;
+  auto?: AutoSettings;
 };
+
+/** The client's meter-only seat is usable only inside its project. */
+export function meterOnlyAccount(provider: string, account: { id: string; label?: string }): boolean {
+  if (provider !== "codex") return false;
+  const norm = (text: string) => text.toLowerCase().replace(/[\s_]+/g, "-");
+  return account.id.startsWith("meter-") ||
+    /^codex-?3$/.test(norm(account.id)) || /^codex-?3$/.test(norm(account.label ?? ""));
+}
 
 /** Only Panoptic projects directly under the user's Documents/projects/upwork. */
 export function inPanopticFolder(cwd: string | undefined): boolean {
@@ -37,7 +68,7 @@ export function inPanopticFolder(cwd: string | undefined): boolean {
 }
 
 /** A snapshot older than this says nothing (the window is gone or asleep). */
-export const QUOTA_SNAPSHOT_MAX_AGE_MS = 60 * 60_000;
+export const QUOTA_SNAPSHOT_MAX_AGE_MS = METER_MAX_AGE_MS;
 
 /** Antigravity bills Claude and GPT models from one pool, Gemini from another. */
 export function poolGroupForModel(harness: string, nativeModel?: string): string | undefined {
@@ -56,6 +87,7 @@ export function poolsQuotaUntil(
   pools: readonly QuotaPool[],
   now: number,
   nativeModel?: string,
+  measuredAt = now,
 ): number | null | undefined {
   if (!pools.length) return undefined;
   // OpenRouter credits only fund OpenCode's openrouter/ models.
@@ -81,6 +113,9 @@ export function poolsQuotaUntil(
     let back: number | null = 0;
     for (const pool of out) {
       if (pool.resetsAt == null) {
+        // An expired undated limit cannot hide a sibling's known reset.
+        if (!freshReading(pool.updatedAt ?? measuredAt, now) && out.some((p) => p.resetsAt != null && p.resetsAt > now))
+          continue;
         back = null;
       } else if (back !== null && pool.resetsAt > back) {
         back = pool.resetsAt;
@@ -90,6 +125,11 @@ export function poolsQuotaUntil(
     else if (first === undefined) first = back;
   }
   return first ?? null;
+}
+
+/** Milliseconds in the range representable by a JS Date. */
+function timestamp(value: unknown): value is number {
+  return typeof value === "number" && Math.abs(value) <= 8.64e15;
 }
 
 function cleanPools(raw: unknown): Record<string, QuotaPool[]> {
@@ -102,12 +142,13 @@ function cleanPools(raw: unknown): Record<string, QuotaPool[]> {
       if (!item || typeof item !== "object") continue;
       const { group, usedPercent, resetsAt, updatedAt } = item as Record<string, unknown>;
       if (typeof group !== "string" || typeof usedPercent !== "number" || !Number.isFinite(usedPercent)) continue;
-      if (resetsAt !== null && !(typeof resetsAt === "number" && Number.isFinite(resetsAt))) continue;
+      if (resetsAt !== null && !timestamp(resetsAt)) continue;
+      if (updatedAt !== undefined && !timestamp(updatedAt)) continue;
       pools.push({
         group,
         usedPercent,
         resetsAt,
-        ...(typeof updatedAt === "number" && Number.isFinite(updatedAt) ? { updatedAt } : {}),
+        ...(updatedAt !== undefined ? { updatedAt } : {}),
       });
     }
     if (pools.length) out[harness] = pools;
@@ -115,16 +156,50 @@ function cleanPools(raw: unknown): Record<string, QuotaPool[]> {
   return out;
 }
 
+function cleanMeters(raw: unknown): HarnessMeters {
+  const meters: HarnessMeters = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return meters;
+  for (const harness of HARNESSES) {
+    const items = (raw as Record<string, unknown>)[harness];
+    if (!Array.isArray(items)) continue;
+    const valid: SnapshotMeter[] = [];
+    for (const item of items) {
+      if (!item || typeof item.id !== "string" || !item.id || !timestamp(item.updatedAt)) continue;
+      const { id, label, plan, updatedAt, blocked, usedPercent, headroom, windowMinutes, resetsAt } = item;
+      if (resetsAt !== null && !timestamp(resetsAt)) continue;
+      if (![usedPercent, headroom, windowMinutes].every((n) => n === null || Number.isFinite(n))) continue;
+      if (blocked !== undefined && typeof blocked !== "boolean") continue;
+      valid.push({
+        id, updatedAt, usedPercent, headroom, windowMinutes, resetsAt,
+        ...(typeof label === "string" ? { label } : {}),
+        ...(plan === null || typeof plan === "string" ? { plan } : {}),
+        ...(blocked !== undefined ? { blocked } : {}),
+        ...(item.panopticOnly === true ? { panopticOnly: true } : {}),
+        ...(timestamp(item.headroomUntil) ? { headroomUntil: item.headroomUntil } : {}),
+      });
+    }
+    if (valid.length) meters[harness] = valid;
+  }
+  return meters;
+}
+
 export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuotaSnapshot | null {
   if (!text) return null;
   try {
     const value = JSON.parse(text) as Partial<HarnessQuotaSnapshot>;
-    if (value?.v !== 1 || typeof value.savedAt !== "number") return null;
+    if (value?.v !== 1 || !timestamp(value.savedAt)) return null;
+    const auto: AutoSettings = {};
+    for (const h of ["claude", "codex"] as const) {
+      if (typeof value.auto?.[h] === "boolean") auto[h] = value.auto[h];
+    }
     return {
       v: 1,
       savedAt: value.savedAt,
       until: value.until && typeof value.until === "object" ? value.until : {},
       pools: cleanPools(value.pools),
+      ...(value.meters !== undefined ? { meters: cleanMeters(value.meters) } : {}),
+      ...(value.routing !== undefined ? { routing: parseRoutingSettings(value.routing) } : {}),
+      ...(value.auto !== undefined ? { auto } : {}),
       ...(value.panopticUntilAt && typeof value.panopticUntilAt === "object"
         ? { panopticUntilAt: value.panopticUntilAt }
         : {}),
@@ -138,6 +213,116 @@ export function parseQuotaSnapshot(text: string | null | undefined): HarnessQuot
   }
 }
 
+/** Resolve only the pools that pay for this model. One lookup per group per pick. */
+export function routingFromMeters(
+  meters: HarnessMeters, settings: RoutingSettings, now: number, auto: AutoSettings = {}, accounts: RoutingAccounts = {},
+) {
+  const cache = new Map<string, HarnessState>();
+  const stateOf = (harness: HarnessId, model?: string) => {
+    const group = poolGroupForModel(harness, model);
+    const unrelated = harness === "opencode" && model && !model.replace(/^opencode:/, "").startsWith("openrouter/");
+    const key = unrelated ? "opencode:other" : `${harness}:${group ?? ""}`;
+    const cached = cache.get(key);
+    if (cached) return cached;
+    const list = unrelated ? [] : meters[harness] ?? [];
+    const readings = group ? list.filter((m) => m.id === group) : list;
+    const keep = settings.reserve[harness]?.keep;
+    let fixed: string | undefined;
+    let autoPick: string | undefined;
+    if (harness === "claude" || harness === "codex") {
+      fixed = accounts.pinned ?? (auto[harness] ? undefined : accounts.inherited?.[harness] ?? "default");
+      // A short window can put a burning plan below Auto's headroom floor.
+      if (!fixed && readings.length > 1 && keep === undefined && settings.burn.enabled) {
+        const candidates = readings.map((m) => meterCandidate(m, keep, settings, now));
+        if (candidates.some((c) => c.burnUntil)) {
+          autoPick = pickAccount({ provider: harness, candidates, role: "worker", now })?.id;
+        }
+      }
+    }
+    const state = harnessState(readings, keep, settings, now, { fixed, autoPick });
+    cache.set(key, state);
+    return state;
+  };
+  return { settings, stateOf, now, meters, auto };
+}
+
+export type MeterRouting = ReturnType<typeof routingFromMeters>;
+
+export function poolHeadroom(pools: readonly QuotaPool[], now: number, measuredAt?: number): number {
+  return Math.min(...pools.map((pool) => {
+    const at = pool.updatedAt ?? measuredAt;
+    // A reset that was already behind the reading (or a junk 0) renews nothing.
+    const back = pool.resetsAt != null && pool.resetsAt <= now && (at == null || pool.resetsAt > at);
+    return back ? 100 : 100 - pool.usedPercent;
+  }));
+}
+
+/** A partial weekly window cannot tell us when an exhausted session reopens. */
+export function headroomReset(m: SnapshotMeter) {
+  return m.headroomUntil ?? (m.usedPercent === 100 ? m.resetsAt : null);
+}
+
+export function snapshotRouting(
+  snapshot: HarnessQuotaSnapshot | null, now: number, cwd?: string, policy = DEFAULT_ROUTING,
+  accounts?: RoutingAccounts,
+) {
+  if (!snapshot || snapshot.savedAt > now + MAX_CLOCK_SKEW_MS) return routingFromMeters({}, policy, now);
+  if (!freshReading(snapshot.savedAt, now)) {
+    // An old snapshot says nothing, except that a protected plan already past its share stays held back
+    // until its reset (meterState decides). Only those harnesses' readings are passed on.
+    const held: HarnessMeters = {};
+    for (const h of HARNESSES) {
+      const rows = snapshot.meters?.[h];
+      if (rows && policy.reserve[h]) held[h] = rows;
+    }
+    return routingFromMeters(held, policy, now);
+  }
+  const meters = { ...snapshot.meters };
+  const panoptic = inPanopticFolder(cwd);
+  const until = panoptic ? snapshot.panopticUntil ?? snapshot.until : snapshot.until;
+  for (const h of ["claude", "codex"] as const) {
+    const rows = meters[h];
+    if (!rows) continue;
+    meters[h] = rows.map((m) => {
+      const reading = { ...m };
+      if (meterOnlyAccount(h, m)) {
+        if (!panoptic) reading.blocked = true;
+        else if (m.panopticOnly) delete reading.blocked;
+      }
+      // A short window can reopen between writes, independently for each login.
+      const reset = headroomReset(m) ?? (rows.length === 1 ? until[h] : null);
+      if (m.headroom === 0 && renewedSince(reset, m.updatedAt, now)) {
+        reading.headroom = renewedSince(m.resetsAt, m.updatedAt, now) ? 100 :
+          m.usedPercent == null ? null : 100 - m.usedPercent;
+      }
+      return reading;
+    });
+  }
+  for (const h of ["antigravity", "grok", "opencode"] as const) {
+    const rows = meters[h];
+    if (!rows || !snapshot.pools[h]) continue;
+    meters[h] = rows.map((m) => {
+      const group = snapshot.pools[h].filter((p) => p.group === m.id);
+      return group.length ? { ...m, headroom: poolHeadroom(group, now) } : m;
+    });
+  }
+  return routingFromMeters(meters, policy, now, snapshot.auto, accounts);
+}
+
+/** Only an undated quota block expires with the reading. */
+export function staleQuota(meters: HarnessMeters, harness: HarnessId, now: number) {
+  return meters[harness]?.some((m) =>
+    !m.blocked && m.updatedAt > 0 && !freshReading(m.updatedAt, now),
+  );
+}
+
+/** Preserve the other groups alongside a timed block so it stays model-specific. */
+export function quotaPools(pools: QuotaPool[], now: number, savedAt: number) {
+  const valid = pools.filter((p) => (p.updatedAt ?? savedAt) <= now + MAX_CLOCK_SKEW_MS);
+  return valid.some((p) => freshReading(p.updatedAt ?? savedAt, now) ||
+    (p.usedPercent >= 100 && p.resetsAt != null && p.resetsAt > now)) ? valid : [];
+}
+
 /** The engine's quota answer for one role row, from the window's snapshot. */
 export function snapshotQuotaUntil(
   snapshot: HarnessQuotaSnapshot | null,
@@ -146,19 +331,22 @@ export function snapshotQuotaUntil(
   now: number,
   cwd?: string,
 ): number | null | undefined {
-  if (!snapshot || now - snapshot.savedAt > QUOTA_SNAPSHOT_MAX_AGE_MS) return undefined;
+  if (!snapshot || !freshReading(snapshot.savedAt, now)) return undefined;
   // Each reading ages on its own, not with the snapshot's heartbeat.
-  const pools = snapshot.pools[harness]?.filter(
-    (pool) => now - (pool.updatedAt ?? snapshot.savedAt) <= QUOTA_SNAPSHOT_MAX_AGE_MS,
-  );
-  if (pools?.length) return poolsQuotaUntil(harness, pools, now, model);
+  const pools = snapshot.pools[harness];
+  if (pools?.length) {
+    const valid = quotaPools(pools, now, snapshot.savedAt);
+    const until = poolsQuotaUntil(harness, valid, now, model);
+    if (until === null && !valid.some((p) => freshReading(p.updatedAt ?? snapshot.savedAt, now))) return undefined;
+    return until;
+  }
   const panoptic = inPanopticFolder(cwd) && !!snapshot.panopticUntil;
   const table = panoptic ? snapshot.panopticUntil! : snapshot.until;
   if (!(harness in table)) return undefined;
   // Snapshots written before panopticUntilAt existed only carry untilAt.
   const at = (panoptic ? (snapshot.panopticUntilAt ?? snapshot.untilAt) : snapshot.untilAt)?.[harness];
-  if (typeof at === "number" && now - at > QUOTA_SNAPSHOT_MAX_AGE_MS) return undefined;
   const until = table[harness];
-  if (until != null && until <= now) return undefined;
+  if (at != null && (!timestamp(at) || at > now + MAX_CLOCK_SKEW_MS || (until == null && !freshReading(at, now)))) return undefined;
+  if (until != null && (!timestamp(until) || until <= now)) return undefined;
   return until ?? null;
 }

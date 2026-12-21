@@ -178,8 +178,30 @@ describe("background Operator", () => {
   });
 
   describe("role-only sessions.start accounts", () => {
-    async function roleSetup() {
-      const f = await orchestrationFixture();
+    it("uses the same snapshot for models.list and a role launch", async () => {
+      const f = await orchestrationFixture(false, true);
+      cleanups.push(() => f.close());
+      const source = f.create();
+      const now = Date.now();
+      const resetsAt = now + 14 * 3_600_000;
+      writeFileSync(f.policyPath, JSON.stringify({ version: 1, models: { frontend: [
+        { harness: "codex", model: "codex:gpt-fake", weight: 90 },
+        { harness: "claude", model: "claude:sonnet-5", weight: 50 },
+      ] } }));
+      writeFileSync(join(f.directory, "harness-quota.json"), JSON.stringify({
+        v: 1, savedAt: now, meters: {
+          claude: [{ id: "default", usedPercent: 57, windowMinutes: 10_080, resetsAt, headroom: 43, updatedAt: now }],
+        },
+      }));
+      const listed = await f.call(source, "models.list", {}, "app") as any;
+      expect(listed.harnesses[0].routing.state).toBe("burn");
+      expect(listed.harnesses[0].accounts[0]).toMatchObject({ resetsAt, burn: true });
+      const result = await f.call(source, "sessions.start", { prompt: "piece", role: "frontend", draft: true }, "app");
+      expect(result).toMatchObject({ harness: "claude", note: "Claude first: 43% left, resets in 14h" });
+    });
+
+    async function roleSetup(withCodex = false) {
+      const f = await orchestrationFixture(false, withCodex);
       cleanups.push(() => f.close());
       for (const [id, provider] of [["work", "claude"], ["other", "codex"]] as const) {
         mkdirSync(join(f.directory, `home-${id}`));
@@ -190,6 +212,60 @@ describe("background Operator", () => {
         harness: "claude", model: "claude:sonnet-5", runtimeMode: "full-access", accountId: "work" }).sessionId;
       return { f, source };
     }
+
+    it("ranks a pinned login instead of the source login for a role launch", async () => {
+      const { f, source } = await roleSetup(true);
+      const now = Date.now();
+      const meter = { updatedAt: now, usedPercent: 57, headroom: 43, windowMinutes: 10_080, resetsAt: now + 3_600_000 };
+      writeFileSync(f.policyPath, JSON.stringify({ version: 1, models: { frontend: [
+        { harness: "codex", model: "codex:gpt-fake", weight: 90 },
+        { harness: "claude", model: "claude:sonnet-5", weight: 30 },
+      ] } }));
+      writeFileSync(join(f.directory, "harness-quota.json"), JSON.stringify({
+        v: 1, savedAt: now, auto: { claude: false }, meters: { claude: [
+          { ...meter, id: "work" }, { ...meter, id: "default", resetsAt: null },
+        ] },
+      }));
+      const input = { prompt: "piece", draft: true, role: "frontend" };
+      expect(await f.call(source, "sessions.start", input, "app")).toMatchObject({ harness: "claude", account: "work" });
+      expect(await f.call(source, "sessions.start", { ...input, account: "default" }, "app")).toMatchObject({ harness: "codex" });
+    });
+
+    it.each([undefined, false])("keeps the inherited login and ignores another login's burn with Auto %s", async (auto) => {
+      const { f, source } = await roleSetup();
+      const now = Date.now();
+      const meter = { updatedAt: now, usedPercent: 57, headroom: 43, windowMinutes: 10_080, resetsAt: now + 3_600_000 };
+      const input = { prompt: "piece", draft: true, role: "frontend" };
+      for (const burning of ["default", "work"]) {
+        writeFileSync(join(f.directory, "harness-quota.json"), JSON.stringify({
+          v: 1, savedAt: now, auto: { claude: auto, codex: true },
+          meters: { claude: ["default", "work"].map((id) => ({
+            ...meter, id, resetsAt: id === burning ? meter.resetsAt : null,
+          })) },
+        }));
+        const result = await f.call(source, "sessions.start", input, "app");
+        expect(result).toMatchObject({ account: "work" });
+        const listed = await f.call(source, "models.list", {}, "app") as any;
+        expect(listed.harnesses[0].routing.state).toBe(burning === "work" ? "burn" : "normal");
+      }
+    });
+
+    it("uses the registered burning login for an automatic role but respects explicit picks", async () => {
+      const { f, source } = await roleSetup();
+      const now = Date.now();
+      const meter = { updatedAt: now, usedPercent: 57, headroom: 43, windowMinutes: 10_080, resetsAt: now + 3_600_000 };
+      writeFileSync(join(f.directory, "harness-quota.json"), JSON.stringify({
+        v: 1, savedAt: now, auto: { claude: true }, meters: { claude: [
+          { ...meter, id: "only-in-window", resetsAt: now + 60_000 },
+          { ...meter, id: "default" }, { ...meter, id: "work", resetsAt: now + 4 * 3_600_000 },
+        ] },
+      }));
+      const input = { prompt: "piece", draft: true, role: "frontend" };
+      expect(await f.call(source, "sessions.start", input, "app")).toMatchObject({ account: "default" });
+      expect(await f.call(source, "sessions.start", { ...input, account: "work" }, "app")).toMatchObject({ account: "work" });
+      const listed = await f.call(source, "models.list", {}, "app") as any;
+      expect(listed.harnesses[0].routing.resetsAt).toBe(meter.resetsAt);
+    });
 
     it("accepts an account models.list returned", async () => {
       const { f, source } = await roleSetup();

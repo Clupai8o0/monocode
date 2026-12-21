@@ -133,7 +133,8 @@ export function errorRateLimits(
       ...previous,
       error,
       status: "error",
-      updatedAt: Date.now(),
+      // A failed refresh didn't measure the retained windows again.
+      updatedAt: previous.updatedAt,
     };
   }
   return {

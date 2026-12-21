@@ -3,11 +3,116 @@ import {
   parseQuotaSnapshot,
   poolsQuotaUntil,
   snapshotQuotaUntil,
+  snapshotRouting,
   type QuotaPool,
 } from "./harnessQuotaSnapshot";
 
 const NOW = 1_000_000;
 const PANOPTIC = "/Users/test/Documents/projects/upwork/panoptic-app";
+
+describe("usage routing snapshot", () => {
+  const meter = {
+    id: "default", plan: "Ultra", usedPercent: 57, resetsAt: NOW + 14 * 3_600_000,
+    headroom: 43, updatedAt: NOW, windowMinutes: 10_080,
+  };
+  it("rejects impossible timestamps and accepts exactly five minutes ahead", () => {
+    const raw = {
+      v: 1, savedAt: NOW + 300_000, until: { claude: NOW + 60_000 },
+      meters: { claude: [meter, { ...meter, updatedAt: 1e300 }, { ...meter, resetsAt: 1e300 }] },
+    };
+    const edge = parseQuotaSnapshot(JSON.stringify(raw));
+    expect(edge?.meters?.claude).toEqual([meter]);
+    expect(snapshotRouting(edge, NOW).stateOf("claude").burn).toBe(true);
+    expect(parseQuotaSnapshot('{"v":1,"savedAt":1e999}')).toBeNull();
+  });
+
+  it("rejects a future snapshot even when its meters have valid times", () => {
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW + 300_001, until: { claude: NOW + 60_000 }, meters: { claude: [meter] },
+    }));
+    expect(snapshotRouting(snapshot, NOW).stateOf("claude").unknown).toBe(true);
+    expect(snapshotQuotaUntil(snapshot, "claude", undefined, NOW)).toBeUndefined();
+  });
+
+  it("releases short-window exhaustion and uses current policy over a stale snapshot", () => {
+    const reset = NOW + 60_000;
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW, until: { codex: reset }, routing: { reserve: {} },
+      meters: { codex: [{ ...meter, headroom: 0 }] },
+    }));
+    expect(snapshotRouting(snapshot, NOW).stateOf("codex").burn).toBe(false);
+    expect(snapshotRouting(snapshot, reset).stateOf("codex").burn).toBe(true);
+    expect(snapshotRouting(snapshot, NOW + 3_600_001).settings.reserve.cursor?.keep).toBe(50);
+  });
+
+  it("reopens a pool group once its short window resets between writes", () => {
+    const reset = NOW + 60_000;
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW,
+      meters: { grok: [{ ...meter, id: "Plan", headroom: 0 }] },
+      pools: { grok: [
+        { group: "Plan", usedPercent: 100, resetsAt: reset },
+        { group: "Plan", usedPercent: meter.usedPercent, resetsAt: meter.resetsAt },
+      ] },
+    }));
+    expect(snapshotRouting(snapshot, NOW).stateOf("grok").burn).toBe(false);
+    expect(snapshotRouting(snapshot, reset).stateOf("grok").burn).toBe(true);
+  });
+
+  it("keeps an old timed block scoped to the exhausted pool group", () => {
+    const old = NOW - 2 * 3_600_000;
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW, pools: { antigravity: [
+        { updatedAt: old, group: "Gemini", usedPercent: 30, resetsAt: NOW + 120_000 },
+        { updatedAt: old, group: "Claude and GPT", usedPercent: 100, resetsAt: NOW + 60_000 },
+      ] },
+    }));
+    expect(snapshotQuotaUntil(snapshot, "antigravity", "claude", NOW)).toBe(NOW + 60_000);
+    expect(snapshotQuotaUntil(snapshot, "antigravity", "gemini", NOW)).toBeUndefined();
+    expect(snapshotQuotaUntil(snapshot, "antigravity", undefined, NOW)).toBeUndefined();
+  });
+
+  it("keeps the highest usable pace when Auto selects a different login for burn", () => {
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW, auto: { claude: true }, meters: { claude: [
+        { ...meter, usedPercent: 80, headroom: 20, resetsAt: NOW + 35 * 3_600_000 },
+        { ...meter, id: "work", usedPercent: 10, resetsAt: NOW + 40 * 3_600_000 },
+      ] },
+    }));
+    expect(snapshotRouting(snapshot, NOW).stateOf("claude")).toMatchObject({ burn: true, left: 20, pace: 2 });
+  });
+
+  it("keeps version 1, drops malformed meters and ignores expired readings", () => {
+    const old = { v: 1, savedAt: NOW, until: {}, pools: {} };
+    expect(parseQuotaSnapshot(JSON.stringify(old))).toEqual(old);
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      ...old, routing: { pace: false, reserve: {} },
+      meters: { claude: [meter, null, { ...meter, updatedAt: "bad" }], bad: [meter] },
+    }));
+    expect(snapshot?.meters).toEqual({ claude: [meter] });
+    expect(snapshot?.routing).toMatchObject({ pace: false, reserve: {} });
+    expect(snapshotRouting(snapshot, NOW, undefined, snapshot?.routing).stateOf("claude")).toMatchObject({ burn: true, pace: 1 });
+    const later = NOW + 3_600_001;
+    expect(snapshotRouting({ ...snapshot!, savedAt: later }, later).stateOf("claude").unknown).toBe(true);
+    expect(snapshotRouting(snapshot, later).stateOf("claude").unknown).toBe(true);
+  });
+
+  it("keeps the client login and model pools in their own scope", () => {
+    const snapshot = parseQuotaSnapshot(JSON.stringify({
+      v: 1, savedAt: NOW, auto: { codex: true }, meters: {
+        codex: [{ ...meter, id: "meter-3" }],
+        antigravity: [{ ...meter, id: "Claude and GPT" }],
+        opencode: [{ ...meter, id: "OpenRouter" }],
+      },
+    }));
+    const { stateOf } = snapshotRouting(snapshot, NOW, "/other");
+    expect(stateOf("codex").burn).toBe(false);
+    expect(snapshotRouting(snapshot, NOW, PANOPTIC).stateOf("codex").burn).toBe(true);
+    expect(stateOf("antigravity", "antigravity:claude-a").burn).toBe(true);
+    expect(stateOf("antigravity", "gemini-b").burn).toBe(false);
+    expect(stateOf("opencode", "local/m").burn).toBe(false);
+  });
+});
 const agy: QuotaPool[] = [
   { group: "Gemini", usedPercent: 40, resetsAt: NOW + 10 },
   { group: "Gemini", usedPercent: 77, resetsAt: NOW + 20 },

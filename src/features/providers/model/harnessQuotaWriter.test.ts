@@ -9,6 +9,151 @@ afterEach(() => {
 });
 
 describe("slot 11c: quota writer readings", () => {
+  it("syncs Auto toggles per provider and ignores malformed flags", async () => {
+    vi.useFakeTimers();
+    const { setAutoAccount } = await import("./autoAccount");
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { parseQuotaSnapshot } = await import("./harnessQuotaSnapshot");
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null);
+    try {
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(parseQuotaSnapshot(saved[0])?.auto).toEqual({ claude: true, codex: true });
+      setAutoAccount("claude", false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(parseQuotaSnapshot(saved[1])?.auto).toEqual({ claude: false, codex: true });
+      const bad = { v: 1, savedAt: Date.now(), auto: { codex: "true", claude: false, unknown: true } };
+      expect(parseQuotaSnapshot(JSON.stringify(bad))?.auto).toEqual({ claude: false });
+    } finally {
+      stop();
+      localStorage.clear();
+    }
+  });
+
+  it("does not carry future meters into a fresh snapshot", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const { startQuotaSnapshotSync, buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    const future = { id: "cursor", usedPercent: 62, headroom: 38, updatedAt: now + 600_000,
+      resetsAt: now + 3_600_000, windowMinutes: 43_200 };
+    const old = { v: 1, savedAt: now, meters: { cursor: [future] } };
+    const stop = startQuotaSnapshotSync(async () => undefined, async () => JSON.stringify(old));
+    try {
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(buildQuotaSnapshot().meters?.cursor ?? []).toEqual([]);
+    } finally {
+      stop();
+    }
+  });
+
+  it("carries an old Cursor reading past its share into a new window, and asks for a fresh one", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const hour = 3_600_000;
+    const { startQuotaSnapshotSync, buildQuotaSnapshot, resetQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { windowRouting } = await import("./routingMeters");
+    const cursor = (usedPercent: number) => ({ id: "cursor", usedPercent, headroom: 100 - usedPercent,
+      updatedAt: now - 5 * hour, resetsAt: now + 240 * hour, windowMinutes: 43_200 });
+    for (const [used, kept] of [[80, 1], [30, 0]] as const) {
+      resetQuotaSnapshotSync();
+      const old = { v: 1, savedAt: now - 4 * hour, until: { claude: now + hour }, meters: { cursor: [cursor(used)] } };
+      const refresh = vi.fn();
+      const stop = startQuotaSnapshotSync(async () => undefined, async () => JSON.stringify(old), refresh);
+      try {
+        await vi.advanceTimersByTimeAsync(1_500);
+        const snapshot = buildQuotaSnapshot();
+        expect(snapshot.meters?.cursor ?? []).toHaveLength(kept);
+        // The window's own picks hold Cursor back from that reading too, before any new one arrives.
+        const state = windowRouting("/p", Date.now()).stateOf("cursor");
+        expect([state.reserve, state.unknown]).toEqual(kept ? [true, false] : [false, true]);
+        // Nothing else from a snapshot that old comes along.
+        expect(snapshot.until.claude).toBeUndefined();
+        expect(refresh).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(20 * 60_000);
+        expect(refresh).toHaveBeenCalledTimes(2);
+      } finally {
+        stop();
+      }
+    }
+  });
+
+  it("blocks a client-only login in the shared file and exposes it only inside its folder", async () => {
+    const { buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    const { parseQuotaSnapshot, snapshotRouting } = await import("./harnessQuotaSnapshot");
+    const { saveProviderAccount } = await import("./providerAccounts");
+    saveProviderAccount({ id: "meter-client", provider: "codex", label: "codex-3" });
+    const now = Date.now();
+    localStorage.setItem("monocode.smoke.accounts", JSON.stringify({
+      "codex:meter-client": { usedPercent: 40, windowMinutes: 10_080, resetsAt: "+14h" },
+    }));
+    try {
+      const snapshot = parseQuotaSnapshot(JSON.stringify(buildQuotaSnapshot(now)));
+      expect(snapshot?.meters?.codex?.find((m) => m.id === "meter-client")?.blocked).toBe(true);
+      expect(snapshotRouting(snapshot, now, "/other").stateOf("codex").burn).toBe(false);
+      const project = "/Users/test/Documents/projects/upwork/panoptic";
+      expect(snapshotRouting(snapshot, now, project).stateOf("codex").burn).toBe(true);
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it("reopens a login after a short limit even if another login was available all along", async () => {
+    const { buildQuotaSnapshot } = await import("./harnessQuotaWriter");
+    const { parseQuotaSnapshot, snapshotRouting } = await import("./harnessQuotaSnapshot");
+    const { saveProviderAccount } = await import("./providerAccounts");
+    const { idleRateLimits } = await import("./rateLimits");
+    const { setCachedRateLimits } = await import("./rateLimitsCache");
+    const now = Date.now();
+    saveProviderAccount({ id: "work", provider: "codex", label: "Work" });
+    setCachedRateLimits("codex", "default", {
+      ...idleRateLimits("codex"), status: "ok", updatedAt: now,
+      weekly: { usedPercent: 60, windowMinutes: 10_080, resetsAt: now + 14 * 3_600_000 },
+      session: { usedPercent: 100, windowMinutes: 300, resetsAt: now + 60_000 },
+    });
+    try {
+      const snapshot = parseQuotaSnapshot(JSON.stringify(buildQuotaSnapshot(now)));
+      expect(snapshotRouting(snapshot, now).stateOf("codex").burn).toBe(false);
+      expect(snapshotRouting(snapshot, now + 61_000).stateOf("codex").burn).toBe(true);
+    } finally {
+      localStorage.clear();
+    }
+  });
+
+  it("writes long windows, the fullest Cursor bar and live settings as they change", async () => {
+    vi.useFakeTimers();
+    const now = 1_800_000_000_000;
+    vi.setSystemTime(now);
+    const { startQuotaSnapshotSync } = await import("./harnessQuotaWriter");
+    const { loadCursorUsage } = await import("./cursorUsage");
+    const { setCachedRateLimits } = await import("./rateLimitsCache");
+    const { idleRateLimits } = await import("./rateLimits");
+    const { saveOperatorPolicy, cachedRoutingSettings } = await import("../../agent-app/data/operatorPolicyStore");
+    const saved: string[] = [];
+    const stop = startQuotaSnapshotSync(async (text) => void saved.push(text), async () => null);
+    try {
+      localStorage.setItem("monocode.smoke.cursorUsage", '{"planUsage":{"autoPercentUsed":20,"apiPercentUsed":62}}');
+      await loadCursorUsage();
+      const weekly = { usedPercent: 57, resetsAt: now + 14 * 3_600_000, windowMinutes: 10_080 };
+      setCachedRateLimits("codex", "default", {
+        ...idleRateLimits("codex"), updatedAt: now, status: "ok", weekly,
+        monthly: { ...weekly, usedPercent: 78, windowMinutes: 43_200 },
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      const first = JSON.parse(saved[0]);
+      expect(first.meters.codex[0]).toMatchObject({ ...weekly, headroom: 22 });
+      expect(first.meters.cursor[0]).toMatchObject({ usedPercent: 62, windowMinutes: 43_200 });
+      expect(first.routing.reserve.cursor.keep).toBe(50);
+      await saveOperatorPolicy({
+        version: 1, clientFolders: [], projects: {}, routing: { ...cachedRoutingSettings(), reserve: {} },
+      });
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(JSON.parse(saved[1]).routing.reserve).toEqual({});
+    } finally {
+      stop();
+      localStorage.clear();
+    }
+  });
+
   it("keeps a reading's own age across heartbeats", async () => {
     vi.resetModules();
     const usage = await import("./harnessUsage");

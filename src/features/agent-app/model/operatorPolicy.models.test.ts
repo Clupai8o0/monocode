@@ -6,6 +6,18 @@ import {
 } from "./operatorPolicy";
 
 describe("Operator policy keeps the slot 8b model table", () => {
+  it("round-trips only global usage settings and repairs bad fields", () => {
+    const policy = parseOperatorPolicy({
+      routing: { reserve: {}, burn: { hours: 999 }, pace: false },
+      projects: { "/p": { client: true, routing: { pace: true } } },
+    });
+    expect(policy.routing).toEqual({
+      reserve: {}, burn: { enabled: true, hours: 336, minLeft: 10 }, pace: false,
+    });
+    expect(policy.projects["/p"]).toEqual({ client: true });
+    expect(parseOperatorPolicy(JSON.parse(JSON.stringify(policy)))).toEqual(policy);
+  });
+
   it("keeps global and per-project lists and drops bad rows only", () => {
     const policy = parseOperatorPolicy({
       version: 1,
