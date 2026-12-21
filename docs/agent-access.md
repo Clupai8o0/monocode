@@ -45,6 +45,10 @@ In **Settings > MCP access**, turn on **Allow outside agents**, add a client and
 | `monocode_learn_pack_read` | Read or Edit roadmaps | Send `{"pack":"demo"}` for steps and links. Add `"cards":true` for the full cards. |
 | `monocode_learn_roadmap_save` | Edit roadmaps | Send a `pack` object with `slug`, `units` and their `steps`. Include titles for new items. |
 
+A learning-only agent (no projects) sees these three tools and nothing else. It gets paths inside the Courses folder only, never where the folder sits on this Mac, and no machine names or file error text.
+
+Learning limits these three tools. A client with Supervised or Full access can still ask a session it starts to use Learn, as it can ask that session to do anything else. Give a learning agent Read only and no projects.
+
 These tools take no `project`. Saves merge by ID unless you set `mode` to `"create"` to require a new pack. Omitted fields stay unchanged. Use `links: []` to clear links. Keep each call within 256 KB, 60 units and 400 steps. For retries, reuse the same `requestId` and arguments.
 
 Agents can update roadmaps, links and cards. They cannot mark steps done, change progress, read note text or set commands or tutor prompts.

@@ -133,7 +133,7 @@ small change, leave it and say so in the handback.
 | 1 | `learn.status` lists packs with % done, due cards and this week's steps, from cache |
 | 2 | `learn.pack.read` returns links and progress, and never commands, tutor or note text |
 | 3 | `learn.roadmap.save` makes a new pack; the Learn screen shows it without a restart |
-| 4 | A merge adds a step and a link, keeps every existing step, card, command and tutor prompt byte for byte |
+| 4 | A merge adds a step and a link and keeps the value of every existing step, card, command and tutor prompt. The file itself is written again as 2-space JSON |
 | 5 | Input with `test`, `tutor`, `note` or an unknown field is refused and nothing is written |
 | 6 | Saving twice writes once; a backup exists after the second real change; only 20 backups are kept |
 | 7 | A slug or link that would leave the Courses folder is refused (Rust test, with a symlink) |
@@ -141,6 +141,17 @@ small change, leave it and say so in the handback.
 | 9 | A session in a client project is refused all three |
 | 10 | Step links show in the step panel and open in the browser |
 | 11 | The repo guard test (no course content in the repo) still passes |
+
+## Added after review (21 Dec)
+
+- Outside agents get paths inside the Courses folder only, `hub` as true or false, and a fixed message for a pack
+  that cannot be read. In-app sessions still get the full paths.
+- A learning-only client (no projects) is shown the three learn tools only.
+- A save that failed may be retried with the same request ID and the same input.
+- A replaced `pack.json` keeps its file mode; a new one is 0644.
+- Known limit: Learning limits the three tools, not what a session started by a Supervised or Full client can do.
+- Known limit: two laptops syncing to Notion at the same moment can each create a row for a new step. Nothing is
+  deleted and the oldest row wins.
 
 ## Left out
 

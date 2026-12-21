@@ -220,6 +220,14 @@ it("keeps earned XP intact while allowing XP for unfinished steps", async () => 
   expect(JSON.parse(disk()!).units[0].steps[1].xp).toBe(30);
 });
 
+it("keeps earned XP when a completed step id is added back", () => {
+  const again = (xp?: number) => ({ slug: "tiles", units: [{ id: "u", steps: [{ id: "gone", title: "Back", xp }] }] });
+  const done = new Set(["tiles/gone"]);
+  expect(() => mergeRoadmap(original, again(100000), done)).toThrow(/xp/i);
+  expect(mergeRoadmap(original, again(10), done).added.steps).toBe(1);
+  expect(mergeRoadmap(original, again(100000)).added.steps).toBe(1);
+});
+
 it("never overwrites a malformed or mismatched file", async () => {
   const { save, write, readText } = fixture({ ...original, slug: "other" });
   await expect(save(pack)).rejects.toThrow(/slug/);

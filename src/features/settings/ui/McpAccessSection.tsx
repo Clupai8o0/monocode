@@ -59,7 +59,7 @@ export const MCP_LEVELS: readonly {
 ];
 
 const LEARNING = {
-  off: { label: "Off", note: "The agent cannot see your roadmaps or progress." },
+  off: { label: "Off", note: "The agent gets no learning tools." },
   read: { label: "Read", note: "The agent can read roadmaps, cards and progress." },
   edit: {
     label: "Edit roadmaps",

@@ -168,8 +168,8 @@ export function mergeRoadmap(raw: unknown, input: unknown, stepsDone?: ReadonlyS
 
   function applyStep(row: Fields, patch: Fields)
   {
-    if (row.xp !== undefined && patch.xp !== undefined && patch.xp !== row.xp &&
-        stepsDone?.has(`${slug}/${row.id}`)) {
+    // A step added back under an id that was already completed counts as completed too.
+    if (patch.xp !== undefined && patch.xp !== (row.xp ?? 10) && stepsDone?.has(`${slug}/${row.id}`)) {
       throw new Error(`Leave out xp for completed step "${row.id}" to keep its earned XP.`);
     }
     row.cards ??= [];

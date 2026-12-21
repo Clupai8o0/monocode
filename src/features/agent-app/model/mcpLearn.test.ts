@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { McpCaller } from "./mcpAccess";
-import { runMcpLearnCall, type McpLearnDeps, type McpReceipts } from "./mcpLearn";
+import { outsideLearnResult, runMcpLearnCall, type McpLearnDeps, type McpReceipts } from "./mcpLearn";
 import { EMPTY_OPERATOR_POLICY, type OperatorPolicy } from "./operatorPolicy";
 
 const caller = (over: Partial<McpCaller> = {}): McpCaller => ({
@@ -29,6 +29,49 @@ function deps(over: Partial<McpLearnDeps> = {}, policy: Partial<OperatorPolicy> 
   return { all, receipts, run: all.run as typeof run };
 }
 
+describe("outsideLearnResult", () => {
+  const folder = "/Users/sam/Vault/sources/courses";
+
+  it("gives status with no local path, machine name or file error text", () => {
+    const status = {
+      folder, hub: "Vivobook", notion: true, xp: 40, packs: [{ slug: "demo", steps: 3 }],
+      problems: [
+        { file: `${folder}/bad/pack.json`, message: "Unexpected token 'Be strict with' in JSON" },
+        { file: folder, message: "EACCES: /Users/sam/Vault" },
+      ],
+    };
+    const view = outsideLearnResult("learn.status", status);
+    expect(view).toEqual({
+      folder: "courses", hub: true, notion: true, xp: 40, packs: [{ slug: "demo", steps: 3 }],
+      problems: [
+        { file: "bad/pack.json", message: "This pack could not be read. Open Learn in MonoCode to see why." },
+        { file: ".", message: "This pack could not be read. Open Learn in MonoCode to see why." },
+      ],
+    });
+    expect(JSON.stringify(view)).not.toMatch(/Users|Vault|Vivobook|strict/);
+    expect(outsideLearnResult("learn.status", { folder: null, hub: null, problems: [] }))
+      .toEqual({ folder: null, hub: false, problems: [] });
+  });
+
+  it("gives a save result with paths inside the Courses folder only", () => {
+    const saved = {
+      slug: "demo", created: false, added: { steps: 1 },
+      file: `${folder}/demo/pack.json`, backup: `${folder}/demo/.history/pack-20261221T110000Z.json`,
+    };
+    expect(outsideLearnResult("learn.roadmap.save", saved)).toEqual({
+      slug: "demo", created: false, added: { steps: 1 },
+      file: "demo/pack.json", backup: "demo/.history/pack-20261221T110000Z.json",
+    });
+    expect(outsideLearnResult("learn.roadmap.save", { ...saved, backup: null }))
+      .toMatchObject({ backup: null });
+  });
+
+  it("leaves a pack read as it is", () => {
+    const pack = { slug: "demo", units: [] };
+    expect(outsideLearnResult("learn.pack.read", pack)).toBe(pack);
+  });
+});
+
 describe("runMcpLearnCall", () => {
   it("runs a read for a client whose Learning is Read, and keeps no receipt", async () => {
     const { all, receipts, run } = deps();
@@ -37,7 +80,7 @@ describe("runMcpLearnCall", () => {
       { action: "learn.status", input: {}, requestId: "r1" },
       all,
     );
-    expect(result).toEqual({ action: "learn.status" });
+    expect(result).toMatchObject({ action: "learn.status" });
     expect(run).toHaveBeenCalledWith("learn.status", {});
     expect(receipts.size).toBe(0);
   });
@@ -122,7 +165,7 @@ describe("runMcpLearnCall", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it("forgets a failed save, so the same request ID can try again", async () => {
+  it("lets the same request try again after a failed save, as the host marks every retry", async () => {
     const run = vi.fn<McpLearnDeps["run"]>()
       .mockRejectedValueOnce(new Error("Pick a Courses folder in Settings > Learn first."))
       .mockResolvedValueOnce({ slug: "demo" });
@@ -130,8 +173,24 @@ describe("runMcpLearnCall", () => {
     const request = { action: "learn.roadmap.save", input: save, requestId: "save-1" };
     await expect(runMcpLearnCall(caller(), request, all)).rejects.toThrow("Pick a Courses folder");
     await Promise.resolve();
-    expect(receipts.size).toBe(0);
-    await expect(runMcpLearnCall(caller(), request, all)).resolves.toEqual({ slug: "demo" });
+    expect(receipts.get("mcp-c1:save-1")?.failed).toBe(true);
+    const retry = { ...request, receiptOnly: true };
+    await expect(runMcpLearnCall(caller(), retry, all)).resolves.toMatchObject({ slug: "demo" });
+    // The retry worked, so a third call gets its receipt and does not write again.
+    await expect(runMcpLearnCall(caller(), retry, all)).resolves.toMatchObject({ slug: "demo" });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses different input for a request ID whose save failed", async () => {
+    const run = vi.fn<McpLearnDeps["run"]>().mockRejectedValueOnce(new Error("Too many steps."));
+    const { all } = deps({ run });
+    const request = { action: "learn.roadmap.save", input: save, requestId: "save-1" };
+    await expect(runMcpLearnCall(caller(), request, all)).rejects.toThrow("Too many steps.");
+    await Promise.resolve();
+    const other = { ...request, input: { pack: { slug: "other", units: [] } }, receiptOnly: true };
+    await expect(runMcpLearnCall(caller(), other, all))
+      .rejects.toThrow("Request ID was already used with different input");
+    expect(run).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a save with a malformed request ID", async () => {

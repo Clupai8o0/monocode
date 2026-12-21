@@ -823,7 +823,8 @@ mod tests {
             };
             let list = rpc("tools/list", json!({}), &mut forward);
             let tools = list["result"]["tools"].as_array().unwrap();
-            assert_eq!(tools.len(), 3 + count);
+            // The learning clients have no project, so they see learning tools only.
+            assert_eq!(tools.len(), if learn == Learn::Off { 3 } else { count });
             for (index, (action, arguments)) in [
                 ("learn.status", json!({})),
                 ("learn.pack.read", json!({"pack":"demo","cards":true})),

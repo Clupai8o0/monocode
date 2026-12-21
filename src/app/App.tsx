@@ -14330,8 +14330,11 @@ function Workspace({
         const key = `${source.id}:${payload.requestId}`;
         const signature = JSON.stringify([payload.action, payload.input]);
         // Recheck access even if a habit retries after a policy change.
+        // A Learn read also runs again: the project may now be a client's.
         const freshRead = isChatAction(payload.action) ||
-          (payload.action === "projects.look" && isHabitRun(source.id));
+          (payload.action === "projects.look" && isHabitRun(source.id)) ||
+          payload.action === "learn.status" ||
+          payload.action === "learn.pack.read";
         const previous = appReceipts.current.get(key);
         if (previous) {
           if (previous.signature !== signature)

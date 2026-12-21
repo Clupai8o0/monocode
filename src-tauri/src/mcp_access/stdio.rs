@@ -325,9 +325,13 @@ pub fn handle_line(line: &str, forward: &mut Forward<'_>) -> Option<Value> {
                     Ok(level) => {
                         let learn = serde_json::from_value::<Learn>(who["learn"].clone())
                             .unwrap_or_default();
+                        // A learning-only client has no project, so session tools could only fail.
+                        let learning_only = learn != Learn::Off
+                            && who["projects"].as_array().is_some_and(Vec::is_empty);
                         let tools: Vec<_> = TOOLS
                             .iter()
                             .filter(|tool| action_allowed(level, learn, tool.action))
+                            .filter(|tool| !learning_only || tool.action.starts_with("learn."))
                             .map(|tool| {
                                 json!({"name": tool.name, "description": tool.description,
                             "inputSchema": tool.schema()})

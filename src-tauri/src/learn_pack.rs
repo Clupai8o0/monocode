@@ -136,6 +136,15 @@ fn replace(dir: &Path, expected: Option<&str>, text: &str) -> io::Result<PackWri
         if current(&file)?.as_deref() != expected {
             return Err(io::Error::other(CONFLICT));
         }
+        // The temp file starts private. The pack keeps its mode, or gets a normal file's.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file)
+                .map(|meta| meta.permissions())
+                .unwrap_or_else(|_| fs::Permissions::from_mode(0o644));
+            fs::set_permissions(&temp, mode)?;
+        }
         fs::rename(&temp, file)?;
         Ok(PackWrite { backup })
     })();
@@ -199,6 +208,20 @@ mod tests {
         assert!(backup.ends_with("Z.json"));
         assert_eq!(fs::read_to_string(backup).unwrap(), "{\r\n}\r\n");
         assert!(save(Some("{}\n"), "{}\n").backup.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_pack_is_a_normal_file_and_a_replaced_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempdir().unwrap();
+        write_pack(root.path(), "demo", None, "1").unwrap();
+        let file = root.path().join("demo/pack.json");
+        let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o644);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+        write_pack(root.path(), "demo", Some("1"), "2").unwrap();
+        assert_eq!(mode(&file), 0o640);
     }
 
     #[test]

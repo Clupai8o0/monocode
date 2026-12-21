@@ -1,0 +1,178 @@
+{
+  "name": "learn-agents",
+  "timeoutMs": 240000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n",
+      "courses/demo/pack.json": "{\n  \"schema\": 1,\n  \"slug\": \"demo\",\n  \"title\": \"Demo course\",\n  \"units\": [\n    {\n      \"id\": \"u1\",\n      \"title\": \"Unit one\",\n      \"steps\": [\n        {\n          \"id\": \"s1\",\n          \"title\": \"First step\",\n          \"xp\": 10,\n          \"cards\": []\n        }\n      ]\n    }\n  ]\n}\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.learn.settings": "{\"folder\": \"{{project}}/courses\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "write",
+      "path": "{{appData}}/mcp-access.json",
+      "text": "{\"enabled\": true, \"clients\": [{\"id\": \"l1\", \"name\": \"grok-bot\", \"learn\": \"edit\", \"level\": \"read\", \"projects\": [], \"tokenHash\": \"560d5824638f4691399500260ee2a604f5328139a24291d1273d5bed1d1daab6\", \"createdAt\": 1}, {\"id\": \"l2\", \"name\": \"reader\", \"learn\": \"read\", \"level\": \"read\", \"projects\": [], \"tokenHash\": \"28d84316ade073de8e319f066f50cafc7b301a50a91f5d8fb150c1e3055c5d75\", \"createdAt\": 1}, {\"id\": \"l3\", \"name\": \"client-side\", \"learn\": \"edit\", \"level\": \"read\", \"projects\": [\"{{project}}-client\"], \"tokenHash\": \"e32d6452c8730272b430e3b88045cc03964424a4860048bebfc4425b4f368b09\", \"createdAt\": 1}]}"
+    },
+    {
+      "do": "write",
+      "path": "{{appData}}/operator-policy.json",
+      "text": "{\"version\":1,\"clientFolders\":[],\"projects\":{\"{{project}}-client\":{\"client\":true}}}"
+    },
+    {
+      "do": "mcp",
+      "name": "learn-read",
+      "token": "mcm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "calls": [
+        {
+          "tool": "monocode_learn_status",
+          "arguments": {},
+          "expect": "Demo course"
+        },
+        {
+          "tool": "monocode_learn_pack_read",
+          "arguments": {
+            "pack": "demo"
+          },
+          "expect": "First step"
+        }
+      ]
+    },
+    {
+      "do": "mcp",
+      "name": "learn-save",
+      "token": "mcm_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "calls": [
+        {
+          "tool": "monocode_learn_roadmap_save",
+          "arguments": {
+            "pack": {
+              "slug": "demo",
+              "links": [
+                {
+                  "url": "https://example.com/course",
+                  "label": "Course home"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u1",
+                  "steps": [
+                    {
+                      "id": "s2",
+                      "title": "Added by the agent",
+                      "links": [
+                        {
+                          "url": "https://example.com/added",
+                          "label": "Added link"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "requestId": "smoke-save-1"
+          },
+          "expect": "\"steps\":1"
+        },
+        {
+          "tool": "monocode_learn_roadmap_save",
+          "arguments": {
+            "pack": {
+              "slug": "demo",
+              "links": [
+                {
+                  "url": "https://example.com/course",
+                  "label": "Course home"
+                }
+              ],
+              "units": [
+                {
+                  "id": "u1",
+                  "steps": [
+                    {
+                      "id": "s2",
+                      "title": "Added by the agent",
+                      "links": [
+                        {
+                          "url": "https://example.com/added",
+                          "label": "Added link"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "requestId": "smoke-save-1"
+          },
+          "expect": "\"steps\":1"
+        },
+        {
+          "tool": "monocode_learn_pack_read",
+          "arguments": {
+            "pack": "demo"
+          },
+          "expect": "https://example.com/added"
+        }
+      ]
+    },
+    {
+      "do": "file",
+      "path": "{{project}}/courses/demo/.history/*.json",
+      "equals": "{\n  \"schema\": 1,\n  \"slug\": \"demo\",\n  \"title\": \"Demo course\",\n  \"units\": [\n    {\n      \"id\": \"u1\",\n      \"title\": \"Unit one\",\n      \"steps\": [\n        {\n          \"id\": \"s1\",\n          \"title\": \"First step\",\n          \"xp\": 10,\n          \"cards\": []\n        }\n      ]\n    }\n  ]\n}\n"
+    },
+    {
+      "do": "mcp",
+      "name": "learn-reader",
+      "token": "mcm_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "calls": [
+        {
+          "tool": "monocode_learn_pack_read",
+          "arguments": {
+            "pack": "demo"
+          },
+          "expect": "Added by the agent"
+        },
+        {
+          "tool": "monocode_learn_roadmap_save",
+          "arguments": {
+            "pack": {
+              "slug": "demo",
+              "units": []
+            }
+          },
+          "expect": "Learning setting",
+          "expectError": true
+        }
+      ]
+    },
+    {
+      "do": "mcp",
+      "name": "learn-client-wall",
+      "token": "mcm_cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "calls": [
+        {
+          "tool": "monocode_learn_status",
+          "arguments": {},
+          "expect": "client project",
+          "expectError": true
+        }
+      ]
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
