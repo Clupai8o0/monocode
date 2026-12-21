@@ -86,6 +86,11 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
 
   const reach = () => Math.max(0, cols - width);
 
+  const cameraTarget = () => Math.max(
+    0,
+    (levels.length + 1) * blockHeight() - Math.floor(boardRows() * 0.55),
+  );
+
   const chooseAim = () => {
     const t = top();
     let target = t.x;
@@ -177,11 +182,7 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
     }
     debris = debris.filter((it) => it.fall < boardRows() + 6);
 
-    const target = Math.max(
-      0,
-      (levels.length + 1) * blockHeight() - Math.floor(boardRows() * 0.55),
-    );
-    camera += (target - camera) * Math.min(1, seconds * CAMERA_EASE);
+    camera += (cameraTarget() - camera) * Math.min(1, seconds * CAMERA_EASE);
   };
 
   const bootAlpha = () => Math.min(1, booted / BOOT_FADE_MS);
@@ -191,9 +192,26 @@ export function createStackArcade(random: Random = Math.random): GridArcade {
   return {
     resize(nextCols: number, nextRows: number) {
       if (nextCols === cols && nextRows === rows) return;
+      if (nextCols <= 0 || nextRows <= 0) return;
+      const shift = Math.floor(nextCols / 2) - Math.floor(cols / 2);
       cols = nextCols;
       rows = nextRows;
-      reset();
+      if (!player || !width) {
+        reset();
+        return;
+      }
+
+      // Move the tower and slider together, clipping only if the board is narrower.
+      for (const level of levels) {
+        level.w = Math.min(level.w, cols);
+        level.x = clamp(level.x + shift, 0, cols - level.w);
+      }
+      for (const piece of debris) {
+        piece.x += shift;
+      }
+      width = top().w;
+      slide = clamp(slide + shift, 0, reach());
+      camera = cameraTarget();
     },
 
     takeControl() {

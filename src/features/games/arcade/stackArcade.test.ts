@@ -58,6 +58,23 @@ describe("stack tower", () => {
     expect(arcade.score()).toBe(1);
   });
 
+  it("keeps the tower, score and moving block when the board shrinks", () => {
+    const arcade = start();
+    const first = mover(arcade)!;
+    dropAt(arcade, Math.floor((COLS - first.w) / 2) + 4);
+    const cols = 30;
+    const rows = 24;
+    arcade.resize(cols, rows);
+    expect(arcade.score()).toBe(1);
+    const out = new Float32Array(cols * rows);
+    arcade.stamp(out, cols, rows);
+    const cells = (value: number) => out.filter(cell => Math.abs(cell - value) < 1e-6).length;
+    // Two rows per block at this height, with the overhang still cut off.
+    expect(cells(0.55)).toBe(first.w * 2);
+    expect(cells(0.75)).toBe((first.w - 4) * 2);
+    expect(cells(MOVER_VALUE)).toBe((first.w - 4) * 2);
+  });
+
   it("keeps the width and scores a bonus on a perfect drop", () => {
     const arcade = start();
     const first = mover(arcade)!;

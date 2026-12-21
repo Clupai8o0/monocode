@@ -159,7 +159,7 @@ export function startHand(
     minRaise: bigBlind,
     result: null,
   };
-  state.toAct = firstToAct(state, bbSeat);
+  setNextTurn(state, bbSeat);
   return state;
 }
 
@@ -172,26 +172,28 @@ function needsAction(state: PokerState, seat: PokerSeat) {
   );
 }
 
-/** The next seat after `from` with something to do, or -1. */
-function firstToAct(state: PokerState, from: number) {
+/** Set the next actor on a newly dealt or updated state. */
+function setNextTurn(state: PokerState, from: number) {
   const { seats } = state;
   const inHand = seats.filter((seat) => !seat.out && !seat.folded);
   const canAct = inHand.filter((seat) => !seat.allIn);
-  // Everyone else is all in and this seat has matched: no one left to bet with.
-  if (
-    canAct.length === 1 &&
-    inHand.length > 1 &&
-    canAct[0]!.bet >= state.currentBet
-  ) {
-    return -1;
+  state.toAct = -1;
+  if (canAct.length === 1) {
+    // Once everyone else is all in, even a short blind only needs matching
+    // up to the chips actually posted. No further betting is possible.
+    state.currentBet = Math.max(...inHand.map(seat => seat.bet));
+    if (canAct[0]!.bet < state.currentBet) {
+      state.toAct = seats.indexOf(canAct[0]!);
+    }
+    return;
   }
   for (let step = 1; step <= seats.length; step++) {
     const index = (from + step) % seats.length;
     if (needsAction(state, seats[index]!)) {
-      return index;
+      state.toAct = index;
+      return;
     }
   }
-  return -1;
 }
 
 export function legalActions(state: PokerState, index = state.toAct): Legal {
@@ -302,7 +304,7 @@ export function applyAction(
   if (inHand.length === 1) {
     return finish(next);
   }
-  next.toAct = firstToAct(next, state.toAct);
+  setNextTurn(next, state.toAct);
   return next;
 }
 
@@ -343,7 +345,7 @@ export function advance(state: PokerState): PokerState {
     toAct: -1,
   };
   // Heads-up too, the first to act after the flop is left of the button.
-  next.toAct = firstToAct(next, state.button);
+  setNextTurn(next, state.button);
   return next;
 }
 

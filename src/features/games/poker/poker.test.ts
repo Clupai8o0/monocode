@@ -90,6 +90,22 @@ describe("blinds and order", () => {
     expect(next.toAct).toBe(1);
   });
 
+  it("runs out heads-up when the small blind covers a short all-in big blind", () => {
+    const state = startHand(players(1000, 10), -1, 25, 50, seeded(1));
+    expect(state.seats.map(seat => seat.bet)).toEqual([25, 10]);
+    expect(state.toAct).toBe(-1);
+    const done = runOut(state);
+    expect(done.street).toBe("done");
+    expect(done.result!.pots[1].payouts).toEqual({ 0: 15 });
+  });
+
+  it("only asks the last player to match the live all-in bet", () => {
+    const state = startHand(players(1000, 35), -1, 25, 50, seeded(1));
+    expect(state.toAct).toBe(0);
+    expect(legalActions(state).callAmount).toBe(10);
+    expect(applyAction(state, { type: "call" }).toAct).toBe(-1);
+  });
+
   it("moves the button past a seat with no chips", () => {
     const state = hand([1000, 0, 1000, 1000], 0);
     expect(state.button).toBe(2);

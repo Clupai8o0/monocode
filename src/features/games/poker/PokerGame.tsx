@@ -6,8 +6,8 @@ import { Avatar, Chips, PixelCard } from "./kit";
 import { STACK_BIGS, blindsForHand, resultLine } from "./match";
 import { legalActions, potTotal, type PokerAction } from "./poker";
 import { PokerTable } from "./PokerTable";
-import { BUMP_TOKENS, recalledSeats, rivalLine, save, type Bankroll } from "./tokens";
-import { MAX_AGENTS, usePoker } from "./usePoker";
+import { BUMP_TOKENS, MAX_AGENTS, recalledSeats, rivalLine, save, type Bankroll } from "./tokens";
+import { usePoker } from "./usePoker";
 import "./table.css";
 
 const levels = { low: "Low", mid: "Mid", hard: "Hard" } as const;
@@ -58,10 +58,10 @@ function initialSeats()
 export default function PokerGame({ active }: { active: boolean })
 {
   const root = useRef<HTMLDivElement>(null);
-  const [mode, setMode] = useState<TableMode>("mid");
+  const { table, bankroll, line, running, deal, play, leave, refill } = usePoker(active);
+  const [mode, setMode] = useState<TableMode>(table?.mode ?? "mid");
   const [picked, setPicked] = useState(initialSeats);
   const [raiseTo, setRaiseTo] = useState(0);
-  const { table, bankroll, line, running, deal, play, leave, refill } = usePoker(active);
   const hand = table?.hand;
   const setup = !table || table.game.result === "left";
   const stakes = POKER_STAKES[mode];
@@ -179,7 +179,7 @@ export default function PokerGame({ active }: { active: boolean })
         <header className="flex items-center gap-3">
           <span className="flex items-center gap-1 font-medium">Tokens <Chips amount={bankroll.tokens} /></span>
           <span className="text-content/60">Best {bankroll.peak.toLocaleString("en-US")}</span>
-          <select aria-label="Difficulty" value={mode} disabled={running}
+          <select aria-label="Difficulty" value={running && table ? table.mode : mode} disabled={running}
             title={running ? "Difficulty stays fixed for this game" : "Difficulty"}
             className="ml-auto h-7 rounded-full bg-selection-strong px-2 font-medium enabled:cursor-pointer enabled:hover:bg-selection-emphasis"
             onChange={event => setMode(event.target.value as TableMode)}>

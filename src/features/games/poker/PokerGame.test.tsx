@@ -3,7 +3,7 @@ import { StrictMode, act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import PokerGame from "./PokerGame";
-import { loadBankroll, save } from "./tokens";
+import { loadBankroll, loadSession, save } from "./tokens";
 
 let panel: HTMLDivElement;
 let root: Root;
@@ -130,6 +130,130 @@ it.each([
   expect(status()).toBe("Claude is thinking…");
 });
 
+it("resumes an all-in hand after unmount and settles it just once", () => {
+  save("bankroll", { tokens: 50, peak: 10000, rivals: {} });
+  show();
+  click("Deal");
+  const dealt = cards();
+  click("All in");
+  expect(loadBankroll().tokens).toBe(0);
+  act(() => root.render(null));
+  vi.mocked(Math.random).mockReturnValue(0.7);
+  show();
+  expect(cards()).toEqual(dealt);
+  expect(status()).toBe("Claude is thinking…");
+  expect(panel.querySelector('[data-seat="you"]')?.textContent).toContain("All in");
+  expect(loadBankroll().tokens).toBe(0);
+  for (let i = 0; i < 100 && phase() !== "done"; i++) {
+    tick();
+  }
+  expect(phase()).toBe("done");
+  const settled = loadBankroll();
+  expect(localStorage.getItem("monocode.games.poker.recovery")).toBeNull();
+  expect(Object.values(settled.rivals).reduce((a, b) => a + b, 0)).toBe(settled.tokens - 50);
+  act(() => root.render(null));
+  show();
+  expect(phase()).toBe("idle");
+  expect(loadBankroll()).toEqual(settled);
+});
+
+it("keeps the flop and the remaining deck across a second mount", () => {
+  save("bankroll", { tokens: 50, peak: 10000, rivals: {} });
+  show();
+  click("Deal");
+  click("All in");
+  tick();
+  tick();
+  tick();
+  expect(phase()).toBe("flop");
+  const flop = loadSession().table!.hand;
+  expect(flop.board).toHaveLength(3);
+  act(() => root.render(null));
+  show();
+  expect(phase()).toBe("flop");
+  expect(loadSession().table!.hand).toEqual(flop);
+  for (let i = 0; i < 100 && phase() === "flop"; i++) {
+    tick();
+  }
+  expect(phase()).toBe("turn");
+  expect(loadSession().table!.hand.board).toEqual([...flop.board, flop.deck[flop.deck.length - 2]]);
+  expect(loadBankroll().tokens).toBe(0);
+});
+
+it.each([
+  "missing hand", "all folded", "missing balance and deck", "missing peak and hand", "unreadable JSON",
+])("refunds only the committed chips once for a damaged save (%s)", damage => {
+  save("bankroll", { tokens: 7200, peak: 11000, rivals: { claude: -100 } });
+  show();
+  click("Deal");
+  click("Raise");
+  expect(loadBankroll().tokens).toBe(7100);
+  act(() => root.render(null));
+  const key = "monocode.games.poker.bankroll";
+  const saved = JSON.parse(localStorage.getItem(key)!);
+  if (damage === "missing hand") {
+    saved.table.hand = null;
+    localStorage.removeItem("monocode.games.poker.recovery");
+  } else if (damage === "missing peak and hand") {
+    delete saved.peak;
+    delete saved.table.hand;
+  } else if (damage === "all folded") {
+    for (const seat of saved.table.hand.seats) {
+      seat.folded = true;
+    }
+    saved.table.hand.toAct = -1;
+  } else if (damage === "missing balance and deck") {
+    delete saved.beforeHand;
+    delete saved.table.hand.deck;
+  }
+  localStorage.setItem(key, damage === "unreadable JSON" ? "{" : JSON.stringify(saved));
+  show();
+  expect(phase()).toBe("idle");
+  expect(loadBankroll()).toEqual({ tokens: 7200, peak: 11000, rivals: { claude: -100 } });
+  expect(localStorage.getItem("monocode.games.poker.recovery")).toBeNull();
+  act(() => root.render(null));
+  show();
+  expect(loadBankroll().tokens).toBe(7200);
+});
+
+it("keeps the match when the dock opens between hands on Play", () => {
+  show();
+  click("Deal");
+  click("Fold");
+  for (let i = 0; i < 100 && phase() !== "done"; i++) {
+    tick();
+  }
+  expect(button("Next hand")).toBeTruthy();
+  show(false);
+  const dockRoot = createRoot(document.createElement("div"));
+  act(() => dockRoot.render(<PokerGame active />));
+  act(() => dockRoot.unmount());
+  show();
+  expect(button("Next hand")).toBeTruthy();
+  click("Next hand");
+  expect(panel.textContent).toContain("Hand 2");
+  expect(loadBankroll().tokens).toBe(9950);
+});
+
+it("resumes the dock's latest wager when the paused Play page becomes active again", () => {
+  show();
+  click("Deal");
+  show(false);
+  const dock = document.createElement("div");
+  const dockRoot = createRoot(dock);
+  act(() => dockRoot.render(<PokerGame active />));
+  try {
+    const allIn = dock.querySelector<HTMLButtonElement>('[aria-keyshortcuts="A"]');
+    expect(allIn).toBeTruthy();
+    act(() => allIn!.click());
+  } finally {
+    act(() => dockRoot.unmount());
+  }
+  show();
+  expect(status()).toBe("Claude is thinking…");
+  expect(loadBankroll().tokens).toBe(5000);
+});
+
 it("sizes bets with the pot presets and locks the chosen difficulty until the game ends", () => {
   show();
   const difficulty = panel.querySelector("select")!;
@@ -146,6 +270,10 @@ it("sizes bets with the pot presets and locks the chosen difficulty until the ga
   expect(panel.querySelector("input")?.value).toBe("700");
   click("Raise");
   expect(loadBankroll().tokens).toBe(9300);
+  act(() => root.render(null));
+  show();
+  expect(panel.querySelector("select")?.value).toBe("hard");
+  expect(panel.textContent).toContain("Blinds 100/200");
 });
 
 it("settles once, persists the bankroll and opponent records, and offers another game", () => {
@@ -257,5 +385,10 @@ it("loads only valid poker records and leaves other games' keys alone", () => {
   click("Call");
   expect(loadBankroll()).toEqual({ tokens: 17950, peak: 18000, rivals: { codex: 1500 } });
   expect(localStorage.getItem("monocode.games.best.blocks")).toBe("120");
-  expect(localStorage.length).toBe(3);
+  expect(Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).sort()).toEqual([
+    "monocode.games.best.blocks",
+    "monocode.games.poker.bankroll",
+    "monocode.games.poker.recovery",
+    "monocode.games.poker.seats",
+  ]);
 });

@@ -1,27 +1,52 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   AGENTS, POKER_STAKES, fillSeats, pickLine,
   type AgentId, type ChatterEvent, type TableMode,
 } from "./agents";
 import {
-  blindsForHand, finishedStacks, gameOver, nextHandPlayers, startGame, type PokerGame,
+  blindsForHand, finishedStacks, gameOver, nextHandPlayers, startGame,
 } from "./match";
 import {
   advance, applyAction, legalActions, startHand, type PokerAction, type PokerState,
 } from "./poker";
 import { decidePoker, equityRuns } from "./pokerAi";
 import { seeded } from "./seeded";
-import { BUMP_TOKENS, loadBankroll, save, updateBankroll } from "./tokens";
+import {
+  BUMP_TOKENS, MAX_AGENTS, loadSession, saveSession, updateBankroll, type PokerSession, type Table,
+} from "./tokens";
 
-export const MAX_AGENTS = 5;
 const EQUITY_RUNS = 300;
 const STREET_MS = 700;
 
-type Table = {
-  ids: AgentId[];
-  game: PokerGame;
-  hand: PokerState;
-};
+// Play can stay mounted behind the dock. Both views use one table until the
+// last one closes, at which point only an unfinished hand survives in storage.
+const listeners = new Set<() => void>();
+let liveSession: PokerSession | null = null;
+
+function subscribe(listener: () => void)
+{
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      liveSession = null;
+    }
+  };
+}
+
+function getSession()
+{
+  return liveSession ??= loadSession();
+}
+
+function setSession(session: PokerSession)
+{
+  liveSession = session;
+  saveSession(session);
+  for (const notify of listeners) {
+    notify();
+  }
+}
 
 function randomStreams()
 {
@@ -57,15 +82,15 @@ export function usePoker(active: boolean)
 {
   const [random] = useState(randomStreams);
   const { line, setLine, say } = useChatter(random.talk);
-  const [bankroll, setBankroll] = useState(loadBankroll);
-  const [table, setTable] = useState<Table | null>(null);
+  const { bankroll, table } = useSyncExternalStore(subscribe, getSession);
   const tilt = useRef(new Map<AgentId, number>());
   const bluffs = useRef(new Set<AgentId>());
   const running = table?.game.result === "playing";
 
-  useEffect(() => {
-    save("bankroll", bankroll);
-  }, [bankroll]);
+  // Persist a recovered balance even if the player never deals again.
+  useLayoutEffect(() => {
+    saveSession(getSession());
+  }, []);
 
   function deal(mode: TableMode, picked: AgentId[])
   {
@@ -87,8 +112,10 @@ export function usePoker(active: boolean)
     }
     bluffs.current.clear();
     setLine(null);
-    setBankroll(before => updateBankroll(before, hand.seats[0].stack - players[0].stack));
-    setTable({ ids, game: { ...game, hands }, hand });
+    setSession({
+      bankroll: updateBankroll(bankroll, hand.seats[0].stack - players[0].stack),
+      table: { ids, mode: running ? table.mode : mode, game: { ...game, hands }, hand },
+    });
   }
 
   // Charge each bet as it happens. The final step includes the payout, even
@@ -97,9 +124,9 @@ export function usePoker(active: boolean)
     const { ids, game } = current;
     const delta = hand.seats[0].stack - current.hand.seats[0].stack;
     const { result, bigBlind } = hand;
-    setBankroll(before => updateBankroll(before, delta, result, ids));
+    const nextBankroll = updateBankroll(bankroll, delta, result, ids);
     if (!result) {
-      setTable({ ...current, hand });
+      setSession({ bankroll: nextBankroll, table: { ...current, hand } });
       return;
     }
 
@@ -124,11 +151,14 @@ export function usePoker(active: boolean)
     });
     const stacks = finishedStacks(hand.seats);
     const end = gameOver(stacks);
-    setTable({
-      ids, hand,
-      game: { ...game, stacks, result: !end.over ? "playing" : end.winner === "you" ? "won" : "lost" },
+    setSession({
+      bankroll: nextBankroll,
+      table: {
+        ...current, hand,
+        game: { ...game, stacks, result: !end.over ? "playing" : end.winner === "you" ? "won" : "lost" },
+      },
     });
-  }, [say]);
+  }, [bankroll, say]);
 
   // Only one pending timer per turn, including while slicing the simulation.
   // Cancel it before paint when the dock hides or switches games.
@@ -196,14 +226,14 @@ export function usePoker(active: boolean)
   function leave()
   {
     if (active && table?.hand.street === "done") {
-      setTable(running ? { ...table, game: { ...table.game, result: "left" } } : null);
+      setSession({ bankroll, table: running ? { ...table, game: { ...table.game, result: "left" } } : null });
     }
   }
 
   function refill()
   {
     if (active && !running) {
-      setBankroll(before => updateBankroll(before, BUMP_TOKENS));
+      setSession({ table, bankroll: updateBankroll(bankroll, BUMP_TOKENS) });
     }
   }
 
