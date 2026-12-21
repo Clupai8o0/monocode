@@ -4,9 +4,9 @@ import { createMono, removeMono, saveMonoSessionId } from "../model/mono";
 import { dueHabits, loadHabits, QUIET_MARKER, serializeHabits } from "../model/monoHabits";
 import { saveMonosEnabled } from "../../settings/model/settings";
 import { MOVE_IN_KEY } from "../../moveIn/model/moveIn";
-import { GRAFT_MONO } from "./graftMono";
+import { COACH_MONO } from "./coachMono";
+import { FIXER_MONO } from "./fixerMono";
 import { SWEEP_MONO } from "./sweepMono";
-import { WORKFLOW_COACH_MONO } from "./workflowCoachMono";
 import { seedStarterMonos, starterMonoId } from "./starterMono";
 import { seedStarterHabits } from "./starterHabits";
 
@@ -45,9 +45,9 @@ it("prepares quiet chats once, then adds supervised habits due strictly in the f
   expect(prepare).toHaveBeenCalledTimes(3);
   expect(markers()).toHaveLength(3);
   for (const [spec, name, dayOfWeek, time, command] of [
-    [WORKFLOW_COACH_MONO, "Weekly workflow review", 1, "09:00", "app chats.read"],
+    [COACH_MONO, "Weekly workflow review", 1, "09:00", "app chats.read"],
     [SWEEP_MONO, "Disk check", 0, "10:00", "df -k /"],
-    [GRAFT_MONO, "Worktree check", 5, "16:00", "worktree list --porcelain"],
+    [FIXER_MONO, "Worktree check", 5, "16:00", "worktree list --porcelain"],
   ] as const) {
     const id = starterMonoId(spec)!;
     const list = await loadHabits(id);
@@ -72,12 +72,12 @@ it("prepares quiet chats once, then adds supervised habits due strictly in the f
 it("preserves pauses, deletions and existing same-name habits without preparing them", async () => {
   await seedStarterHabits(prepare);
   const disk = starterMonoId(SWEEP_MONO)!;
-  const review = starterMonoId(WORKFLOW_COACH_MONO)!;
+  const review = starterMonoId(COACH_MONO)!;
   files.delete(disk);
   const [habit] = await loadHabits(review);
   files.set(review, serializeHabits([{ ...habit, enabled: false }]));
   const existing = createMono([]).id;
-  localStorage.setItem(GRAFT_MONO.legacyKey!, JSON.stringify({ id: existing }));
+  localStorage.setItem(FIXER_MONO.legacyKey!, JSON.stringify({ id: existing }));
   files.set(existing, serializeHabits([{ ...habit, name: "Worktree check", instructions: "Mine" }]));
   prepare.mockClear();
   await seedStarterHabits(prepare);
@@ -93,7 +93,7 @@ it("preserves pauses, deletions and existing same-name habits without preparing 
 });
 
 it("skips deleted Monos, retries failures and seeds a replacement under its imported id", async () => {
-  removeMono(starterMonoId(WORKFLOW_COACH_MONO)!);
+  removeMono(starterMonoId(COACH_MONO)!);
   prepare.mockRejectedValueOnce(new Error("busy"));
   await seedStarterHabits(prepare);
   expect(markers()).toHaveLength(1);
@@ -122,7 +122,7 @@ it("waits while disabled, during a move-in offer and when its status cannot be r
 });
 
 it("does not overwrite a broken file or mark a failed save", async () => {
-  const id = starterMonoId(WORKFLOW_COACH_MONO)!;
+  const id = starterMonoId(COACH_MONO)!;
   files.set(id, "broken");
   await seedStarterHabits(prepare);
   expect(files.get(id)).toBe("broken");

@@ -17,8 +17,8 @@ import {
   serializeHabits,
   type Habit,
 } from "../../monos/model/monoHabits";
-import { MONO_MAKER } from "../../monos/starters/makerMono";
-import { GRAFT_MONO } from "../../monos/starters/graftMono";
+import { COACH_MONO } from "../../monos/starters/coachMono";
+import { FIXER_MONO } from "../../monos/starters/fixerMono";
 import { visibleLocalProjects } from "./agentAppChats";
 import { DEFAULT_PROJECTS_PARENT } from "../../monos/starters/projectFolders";
 import {
@@ -110,7 +110,7 @@ export async function handleAgentAppStarters(
     case "projects.look": {
       const mono = host.monoOf?.(source.id);
       if (mono && !mono.projects.length && input.project === undefined &&
-          host.isHabitRun?.(source.id) && mono.id === starterMonoId(GRAFT_MONO)) {
+          host.isHabitRun?.(source.id) && mono.id === starterMonoId(FIXER_MONO)) {
         const rail = [...loadRecents().map(({ path }) => path), ...loadPinnedProjects()];
         return { projects: await visibleLocalProjects(host, rail) };
       }
@@ -440,21 +440,21 @@ async function handleMonoMaker(
   input: Record<string, unknown>,
   host: AgentAppHost,
 ): Promise<unknown> {
-  const makerId = starterMonoId(MONO_MAKER);
+  const coachId = starterMonoId(COACH_MONO);
   if (
-    !makerId ||
+    !coachId ||
     !host.isMono(source.id) ||
     host.isHabitRun?.(source.id) ||
-    host.monoOf?.(source.id)?.id !== makerId
+    host.monoOf?.(source.id)?.id !== coachId
   ) {
-    throw new Error(`${action} is only for the Mono Builder's own chat`);
+    throw new Error(`${action} is only for the Coach's own chat`);
   }
   if (!host.habits) {
     throw new Error("Mono configuration is unavailable in this window");
   }
   if (action === "monos.all") return monosAll(input, host);
   return withMonoConfigurationLock(() =>
-    monosMake(source, makerId, input, host),
+    monosMake(source, coachId, input, host),
   );
 }
 
@@ -493,12 +493,12 @@ async function monosAll(
 
 async function monosMake(
   source: Session,
-  makerId: string,
+  coachId: string,
   input: Record<string, unknown>,
   host: AgentAppHost,
 ): Promise<unknown> {
   const id = input.id === undefined ? undefined : text(input.id, "id", 128);
-  if (id === makerId) {
+  if (id === coachId) {
     throw new Error("Change your own instructions with soul.update");
   }
   const existing = id ? findMono(id) : undefined;

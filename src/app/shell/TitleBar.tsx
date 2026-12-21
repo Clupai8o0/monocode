@@ -1179,6 +1179,7 @@ function TitleBarComponent({
   // exempts buttons, links and inputs on its own.
   return (
     <header
+      data-title-bar
       data-inset-title-bar={inset || undefined}
       className={`flex h-10 shrink-0 select-none items-stretch${
         inset ? "" : " border-b border-stroke"

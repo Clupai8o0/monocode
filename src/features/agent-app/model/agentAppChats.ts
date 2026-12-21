@@ -1,7 +1,7 @@
 import { pathKey, projectName } from "../../../shared/lib/paths";
 import { isPastMonoChat } from "../../monos/model/monoPastChats";
 import { starterMonoId } from "../../monos/starters/starterMono";
-import { WORKFLOW_COACH_MONO } from "../../monos/starters/workflowCoachMono";
+import { COACH_MONO } from "../../monos/starters/coachMono";
 import { isLocalProject } from "../../projects/model/recents";
 import type { Session } from "../../sessions/model/session";
 import type { AgentAppHost } from "./agentApp";
@@ -21,9 +21,9 @@ export function isChatAction(action: string) {
   return action === "chats.recent" || action === "chats.read";
 }
 
-export function isWorkflowCoach(source: Session, host: AgentAppHost) {
+export function isCoach(source: Session, host: AgentAppHost) {
   const id = host.monoOf?.(source.id)?.id;
-  return !!id && id === starterMonoId(WORKFLOW_COACH_MONO);
+  return !!id && id === starterMonoId(COACH_MONO);
 }
 
 /** Never reached from another project: these chats can hold any project's work. */
@@ -125,8 +125,8 @@ export async function handleAgentAppChats(
   input: Record<string, unknown>,
   host: AgentAppHost,
 ) {
-  if (!isWorkflowCoach(source, host)) {
-    throw new Error(`${action} is only for the Workflow Coach`);
+  if (!isCoach(source, host)) {
+    throw new Error(`${action} is only for the Coach`);
   }
   const access = await projectAccess(host);
   if (!host.chatSummaries) throw new Error("Chat history is unavailable");

@@ -15,8 +15,7 @@ import { saveMonosEnabled } from "../../settings/model/settings";
 import type { Worktree } from "../../source-control/model/worktrees";
 import { findMono, saveMonoSessionId } from "../model/mono";
 import { clearHabitRun, markHabitRun } from "../model/monoHabits";
-import { AUDITOR_MONO } from "../starters/auditorMono";
-import { GRAFT_MONO } from "../starters/graftMono";
+import { FIXER_MONO } from "../starters/fixerMono";
 import { seedStarterMonos, starterMonoId } from "../starters/starterMono";
 import { MonoSuggestionChip } from "./MonoSuggestionChip";
 import { readMonoSnoozes, type ProjectSigns } from "./monoSuggestions";
@@ -153,7 +152,7 @@ it("shares in-flight reads, throttles focus and visibility, and refreshes after 
 it("does no reads in hidden, busy, remote, Mono, side, inbox, worker or habit panes", async () => {
   const base = chat("/skipped");
   const mono = chat("/mono");
-  saveMonoSessionId(starterMonoId(GRAFT_MONO)!, mono.session.id);
+  saveMonoSessionId(starterMonoId(FIXER_MONO)!, mono.session.id);
   const habit = chat("/habit");
   markHabitRun(habit.session.id, "run");
   await render(
@@ -198,11 +197,11 @@ it("checks both real paths, fails closed and checks again before handing a proje
   api.policy.mockResolvedValue(JSON.stringify({ clientFolders: ["/public"] }));
   await act(async () => button.click());
   expect(open).not.toHaveBeenCalled();
-  expect(findMono(starterMonoId(GRAFT_MONO)!)?.projects).toEqual([]);
+  expect(findMono(starterMonoId(FIXER_MONO)!)?.projects).toEqual([]);
   expect(container.textContent).toBe("");
   api.policy.mockResolvedValue(null);
   await act(async () => api.changed());
-  expect(container.textContent).toContain("Ask Git Fixer");
+  expect(container.textContent).toContain("Ask Fixer");
   api.policy.mockResolvedValue(JSON.stringify({ clientFolders: ["/public"] }));
   await act(async () => api.changed());
   expect(container.textContent).toBe("");
@@ -211,7 +210,7 @@ it("checks both real paths, fails closed and checks again before handing a proje
 it("looks again after Git changes and before handing over", async () => {
   const base = chat("/moving");
   await render(base);
-  expect(container.textContent).toContain("Ask Git Fixer");
+  expect(container.textContent).toContain("Ask Fixer");
   api.signs.mockResolvedValue(clear);
   await act(async () => container.querySelector("button")!.click());
   expect(open).not.toHaveBeenCalled();
@@ -223,7 +222,7 @@ it("looks again after Git changes and before handing over", async () => {
     await vi.advanceTimersByTimeAsync(1000);
   });
   expect(api.signs).toHaveBeenCalledTimes(1);
-  expect(container.textContent).toContain("Ask Git Fixer");
+  expect(container.textContent).toContain("Ask Fixer");
 });
 
 it("keeps the offer and the Mono's projects when the Mono never opened", async () => {
@@ -231,9 +230,9 @@ it("keeps the offer and the Mono's projects when the Mono never opened", async (
   open.mockResolvedValueOnce(false);
   await act(async () => container.querySelector("button")!.click());
   expect(open).toHaveBeenCalledOnce();
-  expect(findMono(starterMonoId(GRAFT_MONO)!)?.projects).toEqual([]);
+  expect(findMono(starterMonoId(FIXER_MONO)!)?.projects).toEqual([]);
   expect(readMonoSnoozes()).toEqual({});
-  expect(container.textContent).toContain("Ask Git Fixer");
+  expect(container.textContent).toContain("Ask Fixer");
 });
 
 it("shows one quiet, dismissible row and shares the 14 day snooze across checkouts", async () => {
@@ -243,7 +242,7 @@ it("shows one quiet, dismissible row and shares the 14 day snooze across checkou
   const row = container.querySelector('[role="status"]')!;
   expect(row.getAttribute("data-mono-suggestion")).toBe("conflict");
   expect(row.querySelector("svg.pixel-mascot")).toBeTruthy();
-  expect(row.textContent).toContain("Ask Git Fixer");
+  expect(row.textContent).toContain("Ask Fixer");
   await act(async () =>
     row.querySelector<HTMLButtonElement>('[aria-label="Hide this suggestion"]')!.click(),
   );
@@ -256,7 +255,7 @@ it("debounces typing, keeps the latest prompt without rendering again, and never
   api.signs.mockResolvedValue(clear);
   const base = chat("/audit");
   const source = base.session.id;
-  const id = starterMonoId(AUDITOR_MONO)!;
+  const id = starterMonoId(FIXER_MONO)!;
   setComposerDraft("target", "Unfinished");
   open.mockImplementation((_id, prompt) => draftMonoSuggestion("target", prompt));
   await render({ ...base, session: { ...base.session, worktreeCwd: "/side" } });
@@ -300,7 +299,7 @@ it("puts the offer first in Ready to start and closes home only on click", async
   expect(open).not.toHaveBeenCalled();
   await act(async () => row.querySelector("button")!.click());
   expect(open).toHaveBeenCalledWith(
-    starterMonoId(GRAFT_MONO),
+    starterMonoId(FIXER_MONO),
     "Fix this conflict in /home-click.",
   );
   expect(document.querySelector("[data-project-home]")).toBeNull();

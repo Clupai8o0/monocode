@@ -1,18 +1,17 @@
 import { projectKey } from "../../../shared/lib/paths";
 import { loadMonosEnabled } from "../../settings/model/settings";
 import { findMono, monoLook } from "../model/mono";
-import { AUDITOR_MONO } from "../starters/auditorMono";
-import { GRAFT_MONO } from "../starters/graftMono";
+import { FIXER_MONO } from "../starters/fixerMono";
 import { KICKOFF_MONO } from "../starters/kickoffMono";
 import { starterMonoId } from "../starters/starterMono";
 import { SWEEP_MONO } from "../starters/sweepMono";
 
 const starters = {
-  conflict: GRAFT_MONO,
-  audit: AUDITOR_MONO,
+  conflict: FIXER_MONO,
+  audit: FIXER_MONO,
   "empty-folder": KICKOFF_MONO,
   "disk-low": SWEEP_MONO,
-  "stray-worktrees": GRAFT_MONO,
+  "stray-worktrees": FIXER_MONO,
 };
 
 export type MonoSuggestionKind = keyof typeof starters;

@@ -4,5 +4,5 @@
  */
 export const DEFAULT_PROJECTS_PARENT = "~/Documents/projects";
 
-/** Everything Coding Coach and the Games panel's Code tab share lives here. */
+/** Everything Coach and the Games panel's Code tab share lives here. */
 export const DOJO_FOLDER = `${DEFAULT_PROJECTS_PARENT}/dojo`;

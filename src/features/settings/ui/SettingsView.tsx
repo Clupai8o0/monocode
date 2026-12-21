@@ -68,6 +68,11 @@ import {
   type WorkspaceThemeId,
 } from "../model/workspaceThemes";
 import {
+  CRAYON_DEFAULT_PALETTE,
+  type CrayonPalette,
+} from "../model/crayonTheme";
+import { CrayonPaletteEditor } from "./CrayonPaletteEditor";
+import {
   applyChatBackground,
   applyChatBackgroundEmptyOpacity,
   applyChatBackgroundSessionOpacity,
@@ -81,6 +86,12 @@ import {
   applyThemePreference,
   applyThemeTint,
   applyWorkspaceTheme,
+  applyCrayonTheme,
+  CRAYON_THEME_DEFAULT,
+  loadCrayonPalette,
+  loadCrayonTheme,
+  saveCrayonPalette,
+  saveCrayonTheme,
   BODY_GLASS_DEFAULT,
   INSET_LAYOUT_DEFAULT,
   INSET_GLASS_DEFAULT,
@@ -125,10 +136,12 @@ import {
   saveThemeDarkLightness,
   saveThemePreference,
   saveSidebarBlur,
+  saveSidebarDensity,
   saveSidebarOpacity,
   saveThemeHue,
   saveThemeSaturation,
   saveWorkspaceTheme,
+  useSidebarDensity,
   isLightScheme,
   saveTranscriptLayout,
   saveTranscriptAnchor,
@@ -140,6 +153,7 @@ import {
   SIDEBAR_BLUR_DEFAULT,
   SIDEBAR_BLUR_MAX,
   SIDEBAR_BLUR_MIN,
+  SIDEBAR_DENSITY_DEFAULT,
   SIDEBAR_OPACITY_DEFAULT,
   SIDEBAR_OPACITY_MAX,
   SIDEBAR_OPACITY_MIN,
@@ -210,10 +224,13 @@ import {
   loadDefaultModels,
   loadHiddenPickerProviders,
   loadLastModelChoice,
+  loadNewChatModelMode,
   modelsFor,
   resolveModel,
   saveDefaultModel,
   saveLastModelChoice,
+  saveLastUsedModel,
+  saveNewChatModelMode,
   savePickerProviderVisible,
   subscribeModels,
 } from "../../sessions/model/models";
@@ -529,6 +546,7 @@ export function SettingsView({
 }: Props) {
   const lockOverscroll = useLockOverscroll<HTMLDivElement>();
   const [revealed, setRevealed] = useState<string | null>(anchor);
+  const [providerScope, setProviderScope] = useState(GLOBAL_PROVIDER_SCOPE);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const appearance = useAppearanceSettings(
@@ -537,6 +555,10 @@ export function SettingsView({
   );
 
   useEffect(() => setRevealed(anchor), [anchor, notificationSettingsRequest]);
+
+  useEffect(() => {
+    if (section !== "providers") setProviderScope(GLOBAL_PROVIDER_SCOPE);
+  }, [section]);
 
   // Section is a dependency so a search result on another page scrolls once
   // that page has mounted the row.
@@ -555,6 +577,9 @@ export function SettingsView({
   const onReveal = useCallback(
     (next: SettingsSectionId, settingId: string | null) => {
       if (next !== section) onSelectSection?.(next);
+      if (settingId === NEW_CHAT_MODEL_SETTING.id) {
+        setProviderScope(GLOBAL_PROVIDER_SCOPE);
+      }
       setRevealed(settingId);
     },
     [onSelectSection, section],
@@ -695,7 +720,12 @@ export function SettingsView({
                 <McpSettings cwd={cwd} recents={recents} />
               ) : null}
               {section === "providers" ? (
-                <ProvidersPage cwd={cwd} recents={recents} />
+                <ProvidersPage
+                  cwd={cwd}
+                  recents={recents}
+                  scope={providerScope}
+                  setScope={setProviderScope}
+                />
               ) : null}
               {section === "worktrees" ? (
                 <WorktreesPage
@@ -2049,6 +2079,8 @@ function useAppearanceSettings(
   );
   const [bodyGlass, setBodyGlass] = useState(loadBodyGlass);
   const [insetGlass, setInsetGlass] = useState(loadInsetGlass);
+  const [crayonTheme, setCrayonTheme] = useState(loadCrayonTheme);
+  const [crayonPalette, setCrayonPalette] = useState(loadCrayonPalette);
   const insetLayout = useSyncExternalStore(
     subscribeInsetLayout,
     loadInsetLayout,
@@ -2092,6 +2124,8 @@ function useAppearanceSettings(
     setThemeDarkLightness(loadThemeDarkLightness());
     setBodyGlass(loadBodyGlass());
     setInsetGlass(loadInsetGlass());
+    setCrayonTheme(loadCrayonTheme());
+    setCrayonPalette(loadCrayonPalette());
     setShowExcludedFiles(loadShowExcludedFiles());
     setChatBackgroundEmptyOpacity(loadChatBackgroundEmptyOpacity());
     setChatBackgroundSessionOpacity(loadChatBackgroundSessionOpacity());
@@ -2161,6 +2195,20 @@ function useAppearanceSettings(
     saveInsetGlass(next);
     setInsetGlass(next);
     syncNativeGlass(isLightScheme() ? "light" : "dark");
+  }, []);
+
+  const onCrayonTheme = useCallback((next: boolean) => {
+    applyCrayonTheme(next, loadCrayonPalette());
+    saveCrayonTheme(next);
+    setCrayonTheme(next);
+  }, []);
+
+  // The colours are kept while the theme is off, so turning it back on
+  // brings the same palette.
+  const onCrayonPalette = useCallback((value: CrayonPalette) => {
+    const next = applyCrayonTheme(true, value) ?? value;
+    saveCrayonPalette(next);
+    setCrayonPalette(next);
   }, []);
 
   const onShowExcludedFiles = useCallback((next: boolean) => {
@@ -2260,7 +2308,13 @@ function useAppearanceSettings(
     onDarkLightness(THEME_DARK_LIGHTNESS_DEFAULT);
     onBodyGlass(BODY_GLASS_DEFAULT);
     onInsetLayout(INSET_LAYOUT_DEFAULT);
+    saveSidebarDensity(SIDEBAR_DENSITY_DEFAULT);
     onInsetGlass(INSET_GLASS_DEFAULT);
+    // After the accent: turning Crayon off repaints the saved one. Its
+    // colours go back to the first palette too.
+    saveCrayonPalette(CRAYON_DEFAULT_PALETTE);
+    setCrayonPalette(loadCrayonPalette());
+    onCrayonTheme(CRAYON_THEME_DEFAULT);
     onShowExcludedFiles(SHOW_EXCLUDED_FILES_DEFAULT);
     onChatBackgroundEmptyOpacity(
       Math.round(CHAT_BACKGROUND_EMPTY_OPACITY_DEFAULT * 100),
@@ -2280,6 +2334,7 @@ function useAppearanceSettings(
     onBodyGlass,
     onInsetLayout,
     onInsetGlass,
+    onCrayonTheme,
     onChatBackgroundEmptyOpacity,
     onChatBackgroundSessionOpacity,
     onChatBackgroundScope,
@@ -2308,6 +2363,8 @@ function useAppearanceSettings(
     themeDarkLightness,
     bodyGlass,
     insetGlass,
+    crayonTheme,
+    crayonPalette,
     insetLayout,
     showExcludedFiles,
     chatBackgroundPath,
@@ -2330,6 +2387,8 @@ function useAppearanceSettings(
     onBodyGlass,
     onInsetLayout,
     onInsetGlass,
+    onCrayonTheme,
+    onCrayonPalette,
     onShowExcludedFiles,
     onChooseChatBackground,
     onClearChatBackground,
@@ -2345,27 +2404,37 @@ function useAppearanceSettings(
 }
 
 function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
+  const sidebarDensity = useSidebarDensity();
   const percent = Math.round(appearance.opacity * 100);
   const glassDisabled = useColorScheme() === "light";
   // The inset workspace takes its colours from the workspace theme and has a
   // fixed tint and blur, so the tint and translucency groups only belong to
   // the classic layout. Its one glass switch lives with the theme instead.
   const inset = appearance.insetLayout;
+  // Crayon paints every area itself, so the tint, glass, workspace theme and
+  // accent controls have nothing left to change while it is on.
+  const crayon = appearance.crayonTheme;
 
   return (
     <>
       <Group
         title="Theme"
         description={
-          inset
-            ? "Each workspace theme has its own dark and light palette."
-            : "Dark and light share the same tint, so the color settings below apply to both."
+          crayon
+            ? "Crayon fills each area with its own solid color."
+            : inset
+              ? "Each workspace theme has its own dark and light palette."
+              : "Dark and light share the same tint, so the color settings below apply to both."
         }
       >
         <Row
           id="theme"
           label="Theme"
-          description="System follows the OS appearance."
+          description={
+            crayon
+              ? "Crayon picks dark or light from its chat color. Your choice returns when Crayon is off."
+              : "System follows the OS appearance."
+          }
         >
           <Segmented
             label="Theme"
@@ -2378,7 +2447,30 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             onChange={appearance.onThemePreference}
           />
         </Row>
-        {inset ? (
+        <Row
+          id="crayon-theme"
+          label="Crayon"
+          description="Fill every area with a solid, loud color of its own. The window stops being see-through."
+        >
+          <Toggle
+            label="Crayon"
+            on={crayon}
+            onChange={appearance.onCrayonTheme}
+          />
+        </Row>
+        {crayon ? (
+          <Row
+            id="crayon-colors"
+            label="Crayon colors"
+            description="Pick a palette, shuffle a new one, or change any area. Text switches between dark and light to stay readable."
+          >
+            <CrayonPaletteEditor
+              palette={appearance.crayonPalette}
+              onChange={appearance.onCrayonPalette}
+            />
+          </Row>
+        ) : null}
+        {inset && !crayon ? (
           <Row
             id="workspace-theme"
             label="Workspace theme"
@@ -2405,7 +2497,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             </div>
           </Row>
         ) : null}
-        {inset ? (
+        {inset && !crayon ? (
           <Row
             id="inset-glass"
             label="Transparent window"
@@ -2425,16 +2517,18 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             />
           </Row>
         ) : null}
-        <Row
-          id="accent-color"
-          label="Accent color"
-          description="Used for the composer send button and your message bubbles."
-        >
-          <AccentColorPicker
-            value={appearance.accentColor}
-            onChange={appearance.onAccentColor}
-          />
-        </Row>
+        {crayon ? null : (
+          <Row
+            id="accent-color"
+            label="Accent color"
+            description="Used for the composer send button and your message bubbles."
+          >
+            <AccentColorPicker
+              value={appearance.accentColor}
+              onChange={appearance.onAccentColor}
+            />
+          </Row>
+        )}
         <Row
           id="diff-colors"
           label="Diff colors"
@@ -2453,7 +2547,7 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
         </Row>
       </Group>
 
-      {inset ? null : (
+      {inset || crayon ? null : (
         <>
           <Group
             title="Color"
@@ -2584,6 +2678,23 @@ function AppearancePage({ appearance }: { appearance: AppearanceSettings }) {
             onChange={(value) => appearance.onInsetLayout(value === "focused")}
           />
         </Row>
+        {inset ? null : (
+          <Row
+            id="sidebar-density"
+            label="Sidebar density"
+            description="Compact shows one line per chat and Mono. Comfortable shows more detail."
+          >
+            <Segmented
+              label="Sidebar density"
+              value={sidebarDensity}
+              options={[
+                { value: "compact", label: "Compact" },
+                { value: "comfortable", label: "Comfortable" },
+              ]}
+              onChange={saveSidebarDensity}
+            />
+          </Row>
+        )}
         <Row
           id="collapsed-project-rail"
           label="Collapsed project rail"
@@ -3467,12 +3578,21 @@ function ProviderBinaryControl({
   );
 }
 
+const NEW_CHAT_MODEL_SETTING = {
+  id: "new-chat-last-used-model",
+  label: "Start new chats with the last used model",
+} as const;
+
 function ProvidersPage({
   cwd,
   recents,
+  scope,
+  setScope,
 }: {
   cwd?: string;
   recents?: RecentProject[];
+  scope: string;
+  setScope: (scope: string) => void;
 }) {
   useSyncExternalStore(subscribeModels, getModelSnapshot, getModelSnapshot);
   useSyncExternalStore(
@@ -3487,11 +3607,11 @@ function ProvidersPage({
   );
   void providersRevision;
   const [choice, setChoice] = useState(loadLastModelChoice);
+  const [newChatMode, setNewChatMode] = useState(loadNewChatModelMode);
   const [defaultModels, setDefaultModels] = useState(loadDefaultModels);
   const [claudeHooks, setClaudeHooks] = useState(loadClaudeHooks);
   const [idleAgentLimit, setIdleAgentLimit] =
     useState<IdleAgentLimit>(loadIdleAgentLimit);
-  const [scope, setScope] = useState<string>(GLOBAL_PROVIDER_SCOPE);
   const [hiddenGlobally, setHiddenGlobally] = useState(
     loadHiddenPickerProviders,
   );
@@ -3526,13 +3646,15 @@ function ProvidersPage({
 
   const project = scope === GLOBAL_PROVIDER_SCOPE ? null : scope;
   const projectSettings = project ? loadProjectProviderSettings(project) : {};
-  // A project without overrides inherits the global default provider, the same
-  // way `defaultSessionChoice` resolves it for new conversations.
+  // A project with no default of its own follows the last pick when that is
+  // on, so it inherits no provider and any can be pinned to it.
   const effectiveDefaultHarness = project
-    ? firstEnabledHarness(
-        project,
-        projectSettings.defaultHarness ?? choice?.harness ?? "cursor",
-      )
+    ? projectSettings.defaultHarness == null && newChatMode === "last-used"
+      ? null
+      : firstEnabledHarness(
+          project,
+          projectSettings.defaultHarness ?? choice?.harness ?? "cursor",
+        )
     : (choice?.harness ?? null);
 
   useEffect(() => {
@@ -3543,7 +3665,7 @@ function ProvidersPage({
     if (!scopeOptions.some((option) => option.value === scope)) {
       setScope(GLOBAL_PROVIDER_SCOPE);
     }
-  }, [scope, scopeOptions]);
+  }, [scope, scopeOptions, setScope]);
 
   const onClaudeHooks = (next: boolean) => {
     saveClaudeHooks(next);
@@ -3558,6 +3680,12 @@ function ProvidersPage({
     enforceHarnessIdleLimit();
   };
 
+  const onNewChatMode = (on: boolean) => {
+    const mode = on ? "last-used" : "default";
+    saveNewChatModelMode(mode);
+    setNewChatMode(mode);
+  };
+
   const onModelChange = (harness: HarnessId, model: string) => {
     if (project) {
       setProjectDefaultModel(project, harness, model);
@@ -3567,6 +3695,7 @@ function ProvidersPage({
     setDefaultModels((prev) => ({ ...prev, [harness]: model }));
     if (choice?.harness === harness) {
       saveLastModelChoice(harness, model);
+      saveLastUsedModel(harness, model);
       setChoice({ harness, model });
     }
   };
@@ -3577,6 +3706,7 @@ function ProvidersPage({
       return;
     }
     saveLastModelChoice(harness, model);
+    saveLastUsedModel(harness, model);
     setDefaultModels((prev) => ({ ...prev, [harness]: model }));
     setChoice({ harness, model });
   };
@@ -3657,6 +3787,19 @@ function ProvidersPage({
             />
           );
         })}
+        {!project ? (
+          <Row
+            id={NEW_CHAT_MODEL_SETTING.id}
+            label={NEW_CHAT_MODEL_SETTING.label}
+            description="New chats open with the provider and model you last picked. Turn this off to always start with the default above. A project's own default still wins."
+          >
+            <Toggle
+              label={NEW_CHAT_MODEL_SETTING.label}
+              on={newChatMode === "last-used"}
+              onChange={onNewChatMode}
+            />
+          </Row>
+        ) : null}
         {project ? (
           <Row
             id="project-full-access"

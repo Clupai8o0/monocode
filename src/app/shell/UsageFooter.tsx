@@ -140,6 +140,7 @@ export function UsageFooter({
 
   return (
     <footer
+      data-usage-footer
       aria-label={ariaLabel}
       // Inset: the card's edge above reads as part of the gap, so a little
       // room below keeps the chips optically centred. The pills line up with

@@ -196,9 +196,10 @@ pub(super) fn has_merge_in_progress(
     checkout: &Path,
     extra_env: &[EnvOverride<'_>],
 ) -> Result<bool, String> {
+    // Not REBASE_HEAD: git can leave it behind after a rebase ends, and its own
+    // status only counts the rebase-merge and rebase-apply folders.
     for name in [
         "MERGE_HEAD",
-        "REBASE_HEAD",
         "rebase-merge",
         "rebase-apply",
         "CHERRY_PICK_HEAD",

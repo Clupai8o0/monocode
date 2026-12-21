@@ -80,7 +80,7 @@ import {
   handleAgentAppChats,
   hiddenAcrossProjects,
   isChatAction,
-  isWorkflowCoach,
+  isCoach,
   type ChatSummary,
 } from "./agentAppChats";
 import {
@@ -862,7 +862,7 @@ async function startLaunch(
   host: AgentAppHost,
   suggestion = false,
 ): Promise<QuickLaunch> {
-  const cwd = suggestion && isWorkflowCoach(source, host)
+  const cwd = suggestion && isCoach(source, host)
     ? await coachSuggestionProject(
         host,
         optionalString(input.project, "project", 4096) ?? await requireProject(source, input, host),

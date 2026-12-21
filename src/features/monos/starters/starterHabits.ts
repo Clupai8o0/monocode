@@ -13,15 +13,16 @@ import {
   serializeHabits,
 } from "../model/monoHabits";
 import { findMono } from "../model/mono";
+import { COACH_MONO } from "./coachMono";
+import { FIXER_MONO } from "./fixerMono";
 import { GRAFT_MONO } from "./graftMono";
 import { starterMonoId, withMonoConfigurationLock } from "./starterMono";
 import { SWEEP_MONO } from "./sweepMono";
-import { WORKFLOW_COACH_MONO } from "./workflowCoachMono";
 
 const KEY = "monocode.starterHabits.v1";
 const WEEKLY = [
   {
-    mono: WORKFLOW_COACH_MONO,
+    mono: COACH_MONO,
     key: "review",
     name: "Weekly workflow review",
     dayOfWeek: 1,
@@ -38,7 +39,7 @@ const WEEKLY = [
       'Survey only. Run `df -k /` and `du -k -d 1 "$HOME/Library/Caches" "$HOME/Library/Developer/Xcode/DerivedData"`. Show a short table of free space, safe items and sizes only if less than 40 GB is free or an item over 5 GB looks safe to clear. Change nothing. Delete nothing.',
   },
   {
-    mono: GRAFT_MONO,
+    mono: FIXER_MONO,
     key: "worktrees",
     name: "Worktree check",
     dayOfWeek: 5,
@@ -49,9 +50,21 @@ const WEEKLY = [
 
 type Prepare = (monoId: string) => Promise<unknown>;
 
+/** Even a renamed or deleted check has already been offered once. */
+export function moveWorktreeMarker(from: string, to: string) {
+  const done: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
+  if (Array.isArray(done) && done.includes(`${from}:worktrees`) && !done.includes(`${to}:worktrees`))
+    localStorage.setItem(KEY, JSON.stringify([...done, `${to}:worktrees`]));
+}
+
 async function seedHabit(spec: (typeof WEEKLY)[number], prepare: Prepare) {
   const id = starterMonoId(spec.mono);
   if (!id || !loadMonosEnabled()) return;
+  // A failed merge leaves the old check active until the next launch.
+  if (spec.mono === FIXER_MONO) {
+    const pending = starterMonoId(GRAFT_MONO);
+    if (pending && pending !== id) return;
+  }
   const marker = `${id}:${spec.key}`;
   const done: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
   if (!Array.isArray(done) || done.includes(marker)) return;
