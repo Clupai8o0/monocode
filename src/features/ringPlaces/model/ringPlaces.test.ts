@@ -227,3 +227,30 @@ it("retries the start after a failed first try", async () => {
   await vi.waitFor(() => expect(listen).toHaveBeenCalledTimes(2));
   await vi.waitFor(() => expect(ringStatus()).toEqual(initial));
 });
+
+it("drops an action reply older than the latest event", async () => {
+  let emit: ((event: { payload: RingStatus }) => void) | undefined;
+  listen.mockImplementation(async (_name, fn) => {
+    emit = fn;
+    return vi.fn();
+  });
+  let reply: ((value: RingStatus) => void) | undefined;
+  invoke.mockImplementation(async (cmd) => {
+    if (cmd === "ring_places_status") return { ...initial, rev: 1 };
+    if (cmd === "ring_places_add_here") {
+      return new Promise<RingStatus>((resolve) => {
+        reply = resolve;
+      });
+    }
+    return undefined;
+  });
+  subscribeRing(vi.fn());
+  await vi.waitFor(() => expect(ringStatus()?.rev).toBe(1));
+  const adding = addHere("Cafe");
+  await vi.waitFor(() => expect(reply).toBeDefined());
+  emit?.({ payload: { ...away, rev: 3 } });
+  reply?.({ ...home, rev: 2 });
+  await adding;
+  expect(ringStatus()?.reason).toBe("away");
+  expect(ringAllowed()).toBe(false);
+});

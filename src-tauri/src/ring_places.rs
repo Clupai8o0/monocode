@@ -106,7 +106,8 @@ impl Config {
 
 fn write(dir: &Path, name: &str, value: impl Serialize) -> io::Result<()> {
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("{name}.tmp"));
+    // One temp file per process, so the old app and Next never share one.
+    let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
     fs::write(&tmp, serde_json::to_vec(&value)?)?;
     fs::rename(tmp, dir.join(name))
 }
@@ -203,6 +204,7 @@ struct State<'a> {
 static ROOT: OnceLock<PathBuf> = OnceLock::new();
 static STATE: LazyLock<Mutex<State<'static>>> = LazyLock::new(Default::default);
 static WAKE: Condvar = Condvar::new();
+static REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn state() -> MutexGuard<'static, State<'static>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -259,7 +261,9 @@ impl State<'_> {
         let details = json!({
             "mode":self.config.mode, "permission":self.permission, "fixAgeSecs":age,
             "accuracy":fix.map(|f| f.accuracy), "places":places, "error":error,
-            "saving":self.saving, "pollSecs":self.poll().as_secs_f64()
+            "saving":self.saving, "pollSecs":self.poll().as_secs_f64(),
+            // Built under the state lock, so a higher rev is always newer state.
+            "rev":REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
         });
         Status { decision, details }
     }

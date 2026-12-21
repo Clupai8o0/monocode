@@ -28,6 +28,8 @@ export type RingStatus = {
   error: string | null;
   saving: boolean;
   pollSecs: number;
+  /** Rises with every status the app builds; an older reply is dropped. */
+  rev?: number;
 };
 
 let status: RingStatus | null = null;
@@ -40,6 +42,14 @@ export function hasRingBridge() {
 }
 
 function publish(next: RingStatus) {
+  // A slow action reply must not undo a newer location event.
+  if (
+    status?.rev !== undefined &&
+    next.rev !== undefined &&
+    next.rev < status.rev
+  ) {
+    return status;
+  }
   status = next;
   listeners.forEach((fn) => fn());
   return next;
