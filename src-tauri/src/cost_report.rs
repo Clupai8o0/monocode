@@ -349,7 +349,7 @@ impl Log {
             if msg["role"] != "assistant" || !tokens.is_object() {
                 continue;
             }
-            self.calls.push(Call {
+            let call = Call {
                 id: Id::OpenCode(row.get(0)?),
                 utc: row.get::<_, i64>(1)? / 1000,
                 model: base_model(msg["modelID"].as_str().unwrap_or("unknown")).into(),
@@ -359,7 +359,11 @@ impl Log {
                 write: count(&tokens["cache"]["write"]),
                 usd: msg["cost"].as_f64().filter(|cost| *cost > 0.),
                 saved: 0.,
-            });
+            };
+            // A failed request is logged with no tokens and no cost: nothing was spent.
+            if call.usd.is_some() || call.input + call.output + call.read + call.write > 0 {
+                self.calls.push(call);
+            }
         }
         Ok(bytes)
     }
@@ -1380,6 +1384,16 @@ mod tests {
             )
             .unwrap();
         };
+        db.execute(
+            "INSERT INTO message VALUES ('failed', ?, ?)",
+            rusqlite::params![
+                parse_timestamp(WHEN).unwrap() * 1000,
+                json!({"role":"assistant","modelID":"failed","cost":0,
+                    "tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}}})
+                .to_string()
+            ],
+        )
+        .unwrap();
         add("a", "mix", 0.);
         add("b", "plan", 0.);
         assert!(scan(&h, &mut cache).rows.iter().all(|r| r.usd.is_none()));
@@ -1388,6 +1402,7 @@ mod tests {
         let r = scan(&h, &mut cache);
         let rows: Vec<_> = r.rows.iter().filter(|r| r.model == "mix").collect();
         assert_eq!(rows.len(), 2);
+        assert!(r.rows.iter().all(|r| r.model != "failed"));
         let priced = rows.iter().find(|r| r.usd.is_some()).unwrap();
         let plan = rows.iter().find(|r| r.usd.is_none()).unwrap();
         assert_eq!(
