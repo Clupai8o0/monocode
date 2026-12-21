@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { dropMachineLinks, holdMachineLink, machineLink } from "../model/machineLink";
 import { invoke } from "@tauri-apps/api/core";
+import { subscribeGitChanged } from "../../../platform/tauri/fs";
 import {
   SessionPane,
   type SessionPaneProps,
@@ -464,6 +465,32 @@ it("uses the normal composer with the host branch in its top row", async () => {
   expect(document.body.textContent).toContain("Draft");
   expect(document.body.textContent).not.toContain("Operator");
   expect(byLabel("Project ")).toBeNull();
+});
+
+it("refreshes just the host worktree when a remote tool completes", async () => {
+  host = {
+    projectId: "project", revision: 1, status: "running", updatedAt: 0,
+    session: { ...shell(), id: "remote-tool", cwd: "/worktree", busy: true },
+  };
+  rememberRemoteSession("shell", host.session.id);
+  await render();
+  const refresh = vi.fn();
+  const stop = subscribeGitChanged(refresh);
+  try {
+    host = {
+      ...host, revision: 2,
+      session: {
+        ...host.session,
+        blocks: [{ id: "edit", role: "tool", text: "", tool: { kind: "edit", status: "completed" } }],
+      },
+    };
+    await render(shell(), { visible: false });
+    await render();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith({ cwd: "remote://env/worktree" }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+  }
 });
 
 it("opens transcript files and diffs through the shared remote tabs", async () => {

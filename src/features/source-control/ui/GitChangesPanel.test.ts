@@ -29,7 +29,7 @@ vi.mock("../../../platform/tauri/fs", () => ({
   gitPrCreate: vi.fn(async () => ""),
   gitRangeContext: vi.fn(),
   notifyGitChanged: vi.fn(),
-  subscribeGitChanged: () => () => {},
+  subscribeGitChanged: vi.fn(() => () => {}),
   basename: (path: string) => path.split("/").pop() ?? path,
 }));
 
@@ -57,6 +57,7 @@ import {
   gitStageFile,
   gitUnstageFile,
   notifyGitChanged,
+  subscribeGitChanged,
 } from "../../../platform/tauri/fs";
 import {
   generateCommitMessage,
@@ -201,6 +202,42 @@ async function renderPanel(cwd = "/repo") {
   );
   await act(async () => {});
 }
+
+it("publishes a newly discovered index only in its checkout and never echoes a Git signal", async () => {
+  const cwd = "/index-poll";
+  vi.mocked(gitDiffIndex)
+    .mockResolvedValueOnce(index())
+    .mockResolvedValueOnce(index({ head: "second" }))
+    .mockResolvedValueOnce(index({ head: "third" }));
+  await renderPanel(cwd);
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(notifyGitChanged).toHaveBeenCalledWith({ cwd, invalidatePending: false });
+  vi.mocked(notifyGitChanged).mockClear();
+  const [listener] = vi.mocked(subscribeGitChanged).mock.lastCall!;
+  await act(async () => listener({ cwd }));
+  expect(gitDiffIndex).toHaveBeenCalledTimes(3);
+  expect(notifyGitChanged).not.toHaveBeenCalled();
+});
+
+it("does not broadcast a child folder's change from a poll already in flight", async () => {
+  let finish!: (value: GitDiffIndex) => void;
+  vi.mocked(gitDiffIndex)
+    .mockResolvedValueOnce(index())
+    .mockImplementationOnce(
+      () => new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+  await renderPanel("/parent");
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  const [listener] = vi.mocked(subscribeGitChanged).mock.lastCall!;
+  await act(async () => {
+    listener({ cwd: "/parent/child" });
+    finish(index({ head: "updated" }));
+  });
+  expect(notifyGitChanged).not.toHaveBeenCalled();
+  expect(gitDiffIndex).toHaveBeenCalledTimes(2);
+});
 
 async function openBranchMenu() {
   const toggle = container.querySelector<HTMLButtonElement>(

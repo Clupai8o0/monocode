@@ -1644,7 +1644,7 @@ function useDiffIndex(
     let cancelled = false;
     let inFlight = false;
     let pending = false;
-    let publishing = false;
+    let alreadyNotified = false;
 
     const load = async () => {
       if (inFlight) {
@@ -1669,20 +1669,14 @@ function useDiffIndex(
         if (prev) {
           const paths = changedFilePaths(prev, next);
           invalidateWatchedFiles(paths);
-          // Our own publication is not a new disk change requiring a second
-          // index immediately after the one we just read.
-          publishing = true;
-          try {
-            notifyGitChanged({ invalidatePending: false });
-          } finally {
-            publishing = false;
-          }
+          if (!alreadyNotified) notifyGitChanged({ cwd, invalidatePending: false });
         }
       } catch {
         // A slow/unavailable checkout keeps its last useful snapshot.
         // Never replace it with another checkout's data.
       } finally {
         inFlight = false;
+        alreadyNotified = false;
         if (pending && !cancelled) {
           pending = false;
           void load();
@@ -1692,12 +1686,18 @@ function useDiffIndex(
 
     void load();
     const onResume = () => {
-      if (!publishing && !document.hidden) void load();
+      if (!document.hidden) void load();
     };
     const stopTimer = powerTimer(onResume, GIT_POLL_MS, "poll");
     window.addEventListener("focus", onResume);
     document.addEventListener("visibilitychange", onResume);
-    const unsubGit = subscribeGitChanged(onResume);
+    const unsubGit = subscribeGitChanged(() => {
+      if (!inFlight && document.hidden) return;
+      // An in-flight index already retries on mutation. Don't echo a child's
+      // notification from this (possibly wider) checkout when that read lands.
+      alreadyNotified = true;
+      if (!inFlight) void load();
+    }, cwd);
     return () => {
       cancelled = true;
       stopTimer();

@@ -1,4 +1,4 @@
-import { subscribeGitChanged } from "../../../platform/tauri/fs";
+import { sameGitCheckout, subscribeGitChanged } from "../../../platform/tauri/fs";
 import {
   sessionCheckpointStatus,
   subscribeReviewChanged,
@@ -83,9 +83,10 @@ function load(entry: Entry): Promise<void> {
   return promise;
 }
 
-function changed(sessionId?: string) {
+function changed(sessionId?: string, cwd?: string) {
   for (const entry of entries.values()) {
     if (sessionId && entry.sessionId !== sessionId) continue;
+    if (cwd && !sameGitCheckout(entry.cwd, cwd)) continue;
     invalidate(entry);
     cancelTimer(entry);
     if (!entry.listeners.size) continue;
@@ -101,7 +102,7 @@ function watchChanges() {
   // Keep invalidations while every view is closed; reopening only reads again
   // if a turn or Git mutation changed the cached result.
   const stopReview = subscribeReviewChanged(changed);
-  const stopGit = subscribeGitChanged(() => changed());
+  const stopGit = subscribeGitChanged(({ cwd }) => changed(undefined, cwd));
   unsubscribe = () => {
     stopReview();
     stopGit();

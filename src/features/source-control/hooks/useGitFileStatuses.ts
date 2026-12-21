@@ -4,7 +4,8 @@ import {
   subscribeGitChanged,
   type GitDiffIndex,
 } from "../../../platform/tauri/fs";
-import { subscribeDirsChanged } from "../../files/model/fileTree";
+import { powerTimer } from "../../power/model/powerTimers";
+import { REMOTE_PATH_PREFIX } from "../../../shared/lib/remotePaths";
 import { parentPath } from "../../../shared/lib/paths";
 
 export type GitStatusMap = {
@@ -28,7 +29,7 @@ type Entry = {
   inFlight: boolean;
   pending: boolean;
   unsubscribeGit: (() => void) | null;
-  unsubscribeDirs: (() => void) | null;
+  stopPoll: (() => void) | null;
   onResume: (() => void) | null;
 };
 
@@ -44,7 +45,7 @@ function entryFor(cwd: string): Entry {
     inFlight: false,
     pending: false,
     unsubscribeGit: null,
-    unsubscribeDirs: null,
+    stopPoll: null,
     onResume: null,
   };
   entries.set(cwd, entry);
@@ -123,8 +124,15 @@ function start(entry: Entry) {
   };
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(entry.onResume);
-  entry.unsubscribeDirs = subscribeDirsChanged(entry.onResume);
+  entry.unsubscribeGit = subscribeGitChanged(() => {
+    // gitDiffIndex already retries an in-flight read on mutation.
+    if (!entry.inFlight) entry.onResume?.();
+  }, entry.cwd);
+  // Directory refreshes are app-wide. Keep the remote explorer's polling cadence
+  // without reading Git whenever an unrelated chat nudges the file tree.
+  if (entry.cwd.startsWith(REMOTE_PATH_PREFIX)) {
+    entry.stopPoll = powerTimer(entry.onResume, 5000, "poll");
+  }
 }
 
 function stop(entry: Entry) {
@@ -133,10 +141,10 @@ function stop(entry: Entry) {
     document.removeEventListener("visibilitychange", entry.onResume);
   }
   entry.unsubscribeGit?.();
-  entry.unsubscribeDirs?.();
+  entry.stopPoll?.();
   entry.onResume = null;
   entry.unsubscribeGit = null;
-  entry.unsubscribeDirs = null;
+  entry.stopPoll = null;
 }
 
 export function useGitFileStatuses(

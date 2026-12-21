@@ -71,7 +71,9 @@ async function load(entry: Entry, force = false) {
     entry.inFlight = false;
     if (entry.pending) {
       entry.pending = false;
-      void load(entry, true);
+      // gitDiffStats already retries mutations. Only read again if a fuller
+      // index superseded this request and prevented its result from publishing.
+      if (epoch !== entry.epoch) void load(entry, true);
     }
   }
 }
@@ -81,6 +83,7 @@ export function applyProjectDiffStats(cwd: string, stats: GitDiffStats) {
   if (!cwd || cwd === "~") return;
   const entry = entryFor(cwd);
   entry.epoch += 1;
+  entry.pending = false;
   entry.loadedAt = Date.now();
   publish(entry, stats);
 }
@@ -102,7 +105,7 @@ function start(entry: Entry) {
   entry.onGitChanged = () => void load(entry, true);
   window.addEventListener("focus", entry.onResume);
   document.addEventListener("visibilitychange", entry.onResume);
-  entry.unsubscribeGit = subscribeGitChanged(entry.onGitChanged);
+  entry.unsubscribeGit = subscribeGitChanged(entry.onGitChanged, entry.cwd);
 }
 
 function stop(entry: Entry) {
