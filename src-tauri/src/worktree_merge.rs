@@ -348,7 +348,7 @@ fn resolve_inputs(
     })
 }
 
-fn ahead_behind(
+pub(crate) fn ahead_behind(
     repo_root: &Path,
     target: &str,
     branch: &str,

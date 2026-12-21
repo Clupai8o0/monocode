@@ -37,7 +37,7 @@ pub enum WorktreeStatus {
     All,
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git_output(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let mut command = Command::new("git");
     crate::hide_window_console(&mut command);
     let output = command
@@ -53,6 +53,11 @@ fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
     }
+    Ok(output)
+}
+
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = git_output(root, args)?;
     String::from_utf8(output.stdout).map_err(|_| "Git returned a non-UTF-8 path".into())
 }
 
@@ -87,7 +92,7 @@ pub(crate) fn list(root: &Path) -> Result<Vec<Worktree>, String> {
     )?))
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let a = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
     let b = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
     if cfg!(windows) {
@@ -111,8 +116,29 @@ pub(crate) fn contains_working_dir(root: &Path, cwd: &Path) -> bool {
 }
 
 fn session_ids(conn: &rusqlite::Connection, path: &Path) -> Result<Vec<String>, String> {
+    matching_session_ids(conn, path, SessionScope::Attached)
+}
+
+pub(crate) enum SessionScope {
+    Attached,
+    Open,
+    Removed,
+}
+
+pub(crate) fn matching_session_ids(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    scope: SessionScope,
+) -> Result<Vec<String>, String> {
+    let filter = match scope {
+        SessionScope::Attached => "worktree_removed = 0",
+        SessionScope::Open => "archived = 0",
+        SessionScope::Removed => "worktree_removed = 1",
+    };
     let mut query = conn
-        .prepare("SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions WHERE worktree_removed = 0")
+        .prepare(&format!(
+            "SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions WHERE {filter}"
+        ))
         .map_err(|e| e.to_string())?;
     let rows = query
         .query_map([], |row| {
@@ -123,7 +149,12 @@ fn session_ids(conn: &rusqlite::Connection, path: &Path) -> Result<Vec<String>, 
     for row in rows {
         let (id, cwd) = row.map_err(|e| e.to_string())?;
         let cwd = expand_home(&cwd);
-        if contains_working_dir(path, &cwd) {
+        // A separate removed worktree may sit below the one being restored.
+        let matches = match scope {
+            SessionScope::Removed => same_path(path, &cwd),
+            SessionScope::Attached | SessionScope::Open => contains_working_dir(path, &cwd),
+        };
+        if matches {
             ids.push(id);
         }
     }
@@ -780,7 +811,7 @@ pub(crate) fn reconcile_removals(conn: &rusqlite::Connection) -> Result<(), Stri
     Ok(())
 }
 
-fn remove_with_sessions(
+pub(crate) fn remove_with_sessions(
     conn: &rusqlite::Connection,
     root: &Path,
     path: &Path,
