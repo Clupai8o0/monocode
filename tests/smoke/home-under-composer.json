@@ -109,6 +109,19 @@
       "name": "03-gone-after-send"
     },
     {
+      "do": "press",
+      "key": "Meta+d"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-split-header] ~ * [data-project-home-sections=\"inline\"] [data-home-section=\"roadmap\"] [data-plan-phase=\"3\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-split-pane-home"
+    },
+    {
       "do": "quit"
     }
   ]

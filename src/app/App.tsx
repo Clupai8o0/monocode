@@ -147,7 +147,10 @@ import { flushSync } from "react-dom";
 import { addReadyItem, markReadyStarted } from "../features/projectHome/model/readyList";
 import { checkedReadyLaunch, readySessionId, setReadyStarter } from "../features/projectHome/model/readyStart";
 import { ProjectHomeHost } from "../features/projectHome/ui/ProjectHomeHost";
-import { registerProjectHomeActions } from "../features/projectHome/model/homeActions";
+import {
+  notifyProjectHomeSessionsChanged,
+  registerProjectHomeActions,
+} from "../features/projectHome/model/homeActions";
 import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -17275,6 +17278,9 @@ function Workspace({
       }),
     [lookupSession, onNewChatWithPrompt, onOpenApprovalSession],
   );
+  useEffect(() => {
+    notifyProjectHomeSessionsChanged();
+  }, [sessions]);
   const needsSessionIds = useMemo(
     () => new Set(needs.bySession.keys()),
     [needs.bySession],

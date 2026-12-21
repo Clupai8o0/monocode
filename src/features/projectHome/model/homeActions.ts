@@ -27,3 +27,22 @@ export function registerProjectHomeActions(next: ProjectHomeActions): () => void
 export function projectHomeActions(): ProjectHomeActions | null {
   return actions;
 }
+
+// Session titles change after a Needs you row is first drawn (a chat gets
+// renamed), and the empty chat's pane is memoized, so the sections subscribe
+// here and App pings on every session list change. Rows re-render only when
+// a shown title actually changes (see `useNeedsTitles`).
+const sessionListeners = new Set<() => void>();
+
+export function notifyProjectHomeSessionsChanged(): void {
+  for (const listener of sessionListeners) {
+    listener();
+  }
+}
+
+export function subscribeProjectHomeSessions(listener: () => void): () => void {
+  sessionListeners.add(listener);
+  return () => {
+    sessionListeners.delete(listener);
+  };
+}
