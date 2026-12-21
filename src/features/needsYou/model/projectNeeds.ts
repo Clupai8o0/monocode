@@ -1,5 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { pathKey } from "../../../shared/lib/paths";
 import { sameProjectPath } from "../../projects/model/recents";
+import type { NeedsItem } from "./needsYou";
 
 /**
  * Slot 5: needs-you counts per project, published by `useNeedsYou` so any
@@ -38,4 +40,60 @@ export function projectNeedsCount(
 export function useProjectNeeds(path: string): number {
   const read = useCallback(() => projectNeedsCount(counts, path), [path]);
   return useSyncExternalStore(subscribe, read);
+}
+
+const empty: readonly NeedsItem[] = [];
+let items: readonly NeedsItem[] = empty;
+const snapshots = new Map<string, readonly NeedsItem[]>();
+const itemListeners = new Set<() => void>();
+
+function subscribeItems(listener: () => void) {
+  itemListeners.add(listener);
+  return () => itemListeners.delete(listener);
+}
+
+function sameItem(a: NeedsItem, b: NeedsItem) {
+  return (
+    a.key === b.key &&
+    a.kind === b.kind &&
+    a.sessionId === b.sessionId &&
+    a.requestId === b.requestId &&
+    a.projectPath === b.projectPath
+  );
+}
+
+function refreshProject(project: string): readonly NeedsItem[] {
+  const rows = items.filter((item) =>
+    sameProjectPath(project, item.projectPath),
+  );
+  if (!rows.length) {
+    snapshots.delete(project);
+    return empty;
+  }
+  // A change in another project rebuilds every case in useNeedsYou.
+  const previous = snapshots.get(project);
+  if (
+    previous?.length === rows.length &&
+    rows.every((item, index) => sameItem(item, previous[index]))
+  ) {
+    return previous;
+  }
+  snapshots.set(project, rows);
+  return rows;
+}
+
+export function publishNeedsItems(next: readonly NeedsItem[]): void {
+  if (items === next) return;
+  items = next;
+  for (const project of snapshots.keys()) refreshProject(project);
+  for (const listener of [...itemListeners]) listener();
+}
+
+export function useProjectNeedsItems(project: string): readonly NeedsItem[] {
+  const key = pathKey(project);
+  const read = useCallback(
+    () => snapshots.get(key) ?? refreshProject(key),
+    [key],
+  );
+  return useSyncExternalStore(subscribeItems, read, read);
 }
