@@ -41,6 +41,26 @@ vi.mock("../../core/child", () => ({
   writeChild,
 }));
 
+const { readFileBase64, saveGeneratedImage, deleteGeneratedImages } = vi.hoisted(
+  () => ({
+    readFileBase64: vi.fn(async (_path: string) => "aGk="),
+    saveGeneratedImage: vi.fn(
+      async (input: { data: string; name: string }) => ({
+        path: `/store/${input.name}`,
+        mimeType: "image/png",
+        size: 2,
+      }),
+    ),
+    deleteGeneratedImages: vi.fn(async (_paths: string[]) => undefined),
+  }),
+);
+vi.mock("../../../../platform/tauri/fs", async (original) => ({
+  ...(await original<typeof import("../../../../platform/tauri/fs")>()),
+  readFileBase64,
+  saveGeneratedImage,
+  deleteGeneratedImages,
+}));
+
 const {
   bindClaudeSession,
   cancelClaudeTurn,
@@ -1924,5 +1944,210 @@ describe("claude manual compaction", () => {
       text: "Compacted context",
     });
     expect(events.some((event) => event.type === "message.delta")).toBe(false);
+  });
+});
+
+describe("files the agent sends", () => {
+  function sendFiles(input: Record<string, unknown>, id = "toolu_send") {
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: {
+        content: [{ type: "tool_use", id, name: "SendUserFile", input }],
+      },
+    });
+    emit({
+      type: "user",
+      session_id: "sess_1",
+      message: {
+        content: [
+          { type: "tool_result", tool_use_id: id, content: "delivered" },
+        ],
+      },
+    });
+  }
+  const say = (text: string) =>
+    emit({
+      type: "stream_event",
+      session_id: "sess_1",
+      event: {
+        type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text },
+      },
+    });
+  const shown = (events: HarnessEvent[]) =>
+    events
+      .reduce(applyHarnessEvent, newSession("claude", "/repo"))
+      .blocks.filter((block) => block.role !== "tool")
+      .map((block) =>
+        block.role === "image" ? `image:${block.image?.path}` : block.text,
+      );
+
+  beforeEach(() => {
+    readFileBase64.mockClear();
+    saveGeneratedImage.mockClear();
+    deleteGeneratedImages.mockClear();
+  });
+
+  it("shows a sent picture in the chat, above what the agent says next", async () => {
+    let saved: (() => void) | undefined;
+    saveGeneratedImage.mockImplementationOnce(
+      (input) =>
+        new Promise((resolve) => {
+          saved = () =>
+            resolve({ path: "/store/copy.png", mimeType: "image/png", size: 2 });
+          void input;
+        }),
+    );
+    const { events, turn } = await startTurn("s1");
+    sendFiles({
+      files: ["shots/classic.png", "/repo/out/report.pdf"],
+      caption: "Classic layout",
+      status: "normal",
+    });
+    say("Sent you the shot.");
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await waitFor(() => !!saved, "the copy to start");
+    expect(readFileBase64).toHaveBeenCalledWith("/repo/shots/classic.png");
+    expect(saveGeneratedImage).toHaveBeenCalledWith({
+      data: "aGk=",
+      name: "classic.png",
+    });
+    // Nothing the process said after the file has been handled yet.
+    expect(shown(events)).toEqual([
+      "Classic layout\n\n- [report.pdf](/repo/out/report.pdf)",
+    ]);
+
+    saved!();
+    await turn;
+    expect(events).toContainEqual({
+      type: "image.generated",
+      itemId: "toolu_send:0",
+      path: "/store/copy.png",
+      name: "classic.png",
+      mimeType: "image/png",
+      size: 2,
+      alt: "Classic layout",
+    });
+    expect(shown(events)).toEqual([
+      "Classic layout\n\n- [report.pdf](/repo/out/report.pdf)",
+      "image:/store/copy.png",
+      "Sent you the shot.",
+    ]);
+  });
+
+  it("links a picture it could not copy", async () => {
+    readFileBase64.mockRejectedValueOnce(new Error("No such file"));
+    const { events, turn } = await startTurn("s1");
+    sendFiles({ files: ["/gone/a.png", "/repo/b.png"], status: "normal" });
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    expect(shown(events)).toEqual([
+      "image:/store/b.png",
+      "- [a.png](/gone/a.png)",
+    ]);
+  });
+
+  it("keeps two sends in the order they were made", async () => {
+    const { events, turn } = await startTurn("s1");
+    sendFiles({ files: ["/repo/one.png"], status: "normal" }, "toolu_1");
+    sendFiles({ files: ["/repo/two.png"], caption: "Second" }, "toolu_2");
+    say("Both sent.");
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    expect(shown(events)).toEqual([
+      "image:/store/one.png",
+      "Second",
+      "image:/store/two.png",
+      "Both sent.",
+    ]);
+  });
+
+  it("lets the chat go on when a copy hangs, and adds the picture late", async () => {
+    let saved: (() => void) | undefined;
+    saveGeneratedImage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          saved = () =>
+            resolve({ path: "/store/slow.png", mimeType: "image/png", size: 2 });
+        }),
+    );
+    const { events, turn } = await startTurn("s1");
+    vi.useFakeTimers();
+    try {
+      sendFiles({ files: ["/repo/slow.png"], status: "normal" });
+      say("Carrying on.");
+      emit({ type: "result", subtype: "success", session_id: "sess_1" });
+      await vi.advanceTimersByTimeAsync(3999);
+      expect(shown(events)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await turn;
+      expect(shown(events)).toEqual(["Carrying on."]);
+      saved!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(shown(events)).toEqual(["Carrying on.", "image:/store/slow.png"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the copy of a picture when the chat was stopped meanwhile", async () => {
+    let saved: (() => void) | undefined;
+    saveGeneratedImage.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          saved = () =>
+            resolve({ path: "/store/late.png", mimeType: "image/png", size: 2 });
+        }),
+    );
+    const { events, turn } = await startTurn("s1");
+    sendFiles({ files: ["/repo/late.png"], status: "normal" });
+    await waitFor(() => !!saved, "the copy to start");
+    void turn.catch(() => undefined);
+    await stopClaudeSession("s1");
+    saved!();
+    await waitFor(
+      () => deleteGeneratedImages.mock.calls.length > 0,
+      "the copy to be removed",
+    );
+    expect(deleteGeneratedImages).toHaveBeenCalledWith(["/store/late.png"]);
+    expect(events.some((event) => event.type === "image.generated")).toBe(false);
+  });
+
+  it("shows nothing for a send that failed", async () => {
+    const { events, turn } = await startTurn("s1");
+    emit({
+      type: "assistant",
+      session_id: "sess_1",
+      message: {
+        content: [
+          {
+            type: "tool_use",
+            id: "toolu_bad",
+            name: "SendUserFile",
+            input: { files: ["/repo/a.png"], caption: "Nope" },
+          },
+        ],
+      },
+    });
+    emit({
+      type: "user",
+      session_id: "sess_1",
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_bad",
+            content: "File not found",
+            is_error: true,
+          },
+        ],
+      },
+    });
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+    expect(saveGeneratedImage).not.toHaveBeenCalled();
+    expect(shown(events)).toEqual([]);
   });
 });

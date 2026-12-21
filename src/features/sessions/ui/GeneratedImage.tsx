@@ -41,7 +41,7 @@ export function GeneratedImage({ image }: { image: GeneratedImageMeta }) {
   if (state.status === "loading") {
     return (
       <div className="px-4 py-3 text-xs text-content/45" role="status">
-        Loading generated image…
+        Loading image…
       </div>
     );
   }
@@ -49,7 +49,7 @@ export function GeneratedImage({ image }: { image: GeneratedImageMeta }) {
   if (state.status === "error") {
     return (
       <div className="px-4 py-3 text-xs text-content/50" role="alert">
-        Could not open generated image.
+        Could not open image.
       </div>
     );
   }

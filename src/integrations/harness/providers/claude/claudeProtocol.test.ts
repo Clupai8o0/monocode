@@ -41,7 +41,10 @@ import {
   isUsageLimitResult,
   usageLimitFromRateLimitEvent,
   isReplayedTaskNotificationResult,
+  sentFilesFromTool,
+  sentFilesMarkdown,
 } from "./claudeProtocol";
+import { resolveWorkspaceFileReference } from "../../../../shared/lib/paths";
 
 describe("runtimeModeToPermission", () => {
   it("maps runtime modes onto Claude permission flags", () => {
@@ -1038,5 +1041,74 @@ describe("isReplayedTaskNotificationResult", () => {
     expect(
       isReplayedTaskNotificationResult({ type: "result", num_turns: 0 }),
     ).toBe(false);
+  });
+});
+
+describe("files sent with SendUserFile", () => {
+  it("splits pictures the chat can show from other files", () => {
+    expect(
+      sentFilesFromTool({
+        files: [
+          "/repo/shots/Classic box.PNG",
+          "/repo/out/report.pdf",
+          "/repo/shots/Classic box.PNG",
+          "  ",
+          7,
+          "/repo/art/logo.svg",
+          "photo.jpeg",
+        ],
+        caption: "  Two layouts  ",
+        status: "normal",
+      }),
+    ).toEqual({
+      caption: "Two layouts",
+      images: [
+        { path: "/repo/shots/Classic box.PNG", name: "Classic box.PNG" },
+        { path: "photo.jpeg", name: "photo.jpeg" },
+      ],
+      others: [
+        { path: "/repo/out/report.pdf", name: "report.pdf" },
+        { path: "/repo/art/logo.svg", name: "logo.svg" },
+      ],
+    });
+  });
+
+  it("is nothing without a file", () => {
+    expect(sentFilesFromTool({ caption: "hi" })).toBeNull();
+    expect(sentFilesFromTool({ files: [], caption: "hi" })).toBeNull();
+    expect(sentFilesFromTool({ files: "a.png" })).toBeNull();
+  });
+
+  it("writes the caption and one link per file", () => {
+    expect(
+      sentFilesMarkdown("The report", [
+        { path: "/repo/out/report.pdf", name: "report.pdf" },
+        { path: "/repo/out/data.csv", name: "data.csv" },
+      ]),
+    ).toBe(
+      "The report\n\n- [report.pdf](/repo/out/report.pdf)\n- [data.csv](/repo/out/data.csv)",
+    );
+    expect(sentFilesMarkdown("Just a caption", [])).toBe("Just a caption");
+    expect(sentFilesMarkdown("", [])).toBe("");
+  });
+
+  it("links open the same file, whatever is in its name", () => {
+    for (const path of [
+      "/repo/My Files/notes (final) [v2].md",
+      "/repo/a#b/100% done.txt",
+      "/repo/log:12",
+      "~/Desktop/it's *new*.pdf",
+    ]) {
+      const name = path.split("/").pop()!;
+      const markdown = sentFilesMarkdown("", [{ path, name }]);
+      const href = /\]\((.*)\)$/.exec(markdown)?.[1] ?? "";
+      expect(href).not.toMatch(/[\s()[\]]/);
+      expect(resolveWorkspaceFileReference(href, "/Users/me/repo")?.path).toBe(
+        path.replace(/^~/, "/Users/me"),
+      );
+    }
+    expect(
+      sentFilesMarkdown("", [{ path: "/repo/a_b[1].txt", name: "a_b[1].txt" }]),
+    ).toBe("- [a\\_b\\[1\\].txt](/repo/a_b%5B1%5D.txt)");
   });
 });

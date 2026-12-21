@@ -1053,6 +1053,62 @@ export function toolKindFromName(toolName: string): string {
   return toolName;
 }
 
+/** Claude Code's tool for handing the user a file: a screenshot, a report. */
+export const SEND_USER_FILE_TOOL = "SendUserFile";
+
+export type SentFile = { path: string; name: string };
+
+export type SentFiles = {
+  caption: string;
+  /** Pictures the chat shows inline: the kinds the app's image store keeps. */
+  images: SentFile[];
+  others: SentFile[];
+};
+
+const SENT_IMAGE_NAME = /\.(?:png|jpe?g|gif|webp)$/i;
+
+/** The files and caption of one `SendUserFile` call, or null when it has none. */
+export function sentFilesFromTool(
+  input: Record<string, unknown>,
+): SentFiles | null {
+  const seen = new Set<string>();
+  const images: SentFile[] = [];
+  const others: SentFile[] = [];
+  for (const value of Array.isArray(input.files) ? input.files : []) {
+    const path = typeof value === "string" ? value.trim() : "";
+    if (!path || seen.has(path)) continue;
+    seen.add(path);
+    const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+    (SENT_IMAGE_NAME.test(name) ? images : others).push({ path, name });
+  }
+  if (!images.length && !others.length) return null;
+  return { caption: stringField(input, "caption")?.trim() ?? "", images, others };
+}
+
+/**
+ * The caption and a link per file, as the Markdown of one chat message. A list
+ * keeps the links in view when the turn's work folds away.
+ */
+export function sentFilesMarkdown(caption: string, files: SentFile[]): string {
+  const links = files.map((file) => `- ${sentFileLink(file)}`).join("\n");
+  return [caption.trim(), links].filter(Boolean).join("\n\n");
+}
+
+function sentFileLink(file: SentFile): string {
+  const label = file.name.replace(/[\\`*_[\]<>]/g, "\\$&");
+  // Encoded, so a space, bracket or `:12` in a name survives as part of it.
+  const href = file.path
+    .split("/")
+    .map((part) =>
+      encodeURIComponent(part).replace(
+        /[()!'*]/g,
+        (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+      ),
+    )
+    .join("/");
+  return `[${label}](${href})`;
+}
+
 export function toolTitle(
   name: string,
   input: Record<string, unknown>,
