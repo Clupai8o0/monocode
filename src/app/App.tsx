@@ -281,6 +281,7 @@ import {
   recordHandbackMessage,
   sendToAllAdapter,
 } from "../features/messages/model/sendCandidates";
+import { setMessageProjectResolver } from "../features/messages/model/messageLog";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
 import {
@@ -17475,6 +17476,12 @@ function Workspace({
     />
   );
 
+  // Messages walls go by project folder, never a worktree path.
+  useEffect(() => {
+    setMessageProjectResolver(
+      (id) => sessionsRef.current.find((s) => s.id === id)?.cwd,
+    );
+  }, []);
   const messagesSendToAll = useMemo(
     () =>
       sendToAllAdapter(

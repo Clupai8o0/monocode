@@ -1,3 +1,4 @@
+import { PEER_MESSAGE_TYPE } from "../../messages/model/peerMessage";
 import {
   composeToolTitle,
   isAgentTool,
@@ -556,7 +557,14 @@ export function groupTurnItems(
       else items.push({ type: "subagents", blocks: [block] });
       return;
     }
-    if (isActivityBlock(block) || (settled && !!block.interjection)) {
+    // A message from another session is what started the turn, like a
+    // prompt: it stays its own card even once the turn settles.
+    if (
+      isActivityBlock(block) ||
+      (settled &&
+        !!block.interjection &&
+        block.interjection.customType !== PEER_MESSAGE_TYPE)
+    ) {
       activity.push(block);
       return;
     }

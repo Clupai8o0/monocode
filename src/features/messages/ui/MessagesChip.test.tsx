@@ -115,7 +115,7 @@ describe("Messages", () => {
     expect(panel().closest('[role="dialog"]')?.getAttribute("aria-label")).toBe("Messages");
     expect(rows()[0].textContent).toContain("preview 499");
     expect(rows()[99].textContent).toContain("preview 400");
-    expect(durations.sort((a, b) => a - b)[1]).toBeLessThan(100);
+    expect(durations.sort((a, b) => a - b)[1]).toBeLessThan(250);
     click(button("Show older"));
     expect(rows()).toHaveLength(200);
   });

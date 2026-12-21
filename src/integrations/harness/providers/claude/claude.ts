@@ -109,6 +109,7 @@ import {
   PEER_MESSAGE_TYPE,
 } from "../../../../features/messages/model/peerMessage";
 import {
+  messageProject,
   recordPeerReceive,
   recordPeerSend,
 } from "../../../../features/messages/model/messageLog";
@@ -1105,7 +1106,7 @@ function notePeerTraffic(
     });
     try {
       recordPeerReceive({
-        to: { sessionId, cwd: live.cwd },
+        to: { sessionId, cwd: messageProject(sessionId, live.cwd) },
         fromName: arrival.name,
         ...(fromSessionId && fromSessionId !== sessionId ? { fromSessionId } : {}),
         body: arrival.body,
@@ -1127,7 +1128,7 @@ function notePeerTraffic(
     }
     try {
       recordPeerSend({
-        from: { sessionId, cwd: live.cwd },
+        from: { sessionId, cwd: messageProject(sessionId, live.cwd) },
         toName: send.to,
         body: send.body,
         ok: send.ok,

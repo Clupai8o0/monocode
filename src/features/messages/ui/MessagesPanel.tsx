@@ -92,6 +92,17 @@ function SendHeader({ project, sendToAll: adapter, isClient }: SendProps)
   const plan = useMemo(() => planSendToAll(candidates, scope, project, isClient),
     [candidates, scope, project, isClient]);
   const count = plan.reach.length;
+  // Built once per plan, so typing the message never redoes the list.
+  const preview = useMemo(() => (
+    <div className="break-words text-content/55">
+      <p className="font-medium text-content/75">
+        Gets it ({plan.reach.length}): {plan.reach.map((session) => session.title).join(", ")}
+      </p>
+      {plan.skipped.map(({ session, reason }) => (
+        <p key={session.id} data-send-skipped>{session.title}: {reason}</p>
+      ))}
+    </div>
+  ), [plan]);
 
   async function send()
   {
@@ -182,14 +193,7 @@ function SendHeader({ project, sendToAll: adapter, isClient }: SendProps)
               setSummary("");
             }}
           />
-          <div className="break-words text-content/55">
-            <p className="font-medium text-content/75">
-              Gets it ({count}): {plan.reach.map((session) => session.title).join(", ")}
-            </p>
-            {plan.skipped.map(({ session, reason }) => (
-              <p key={session.id} data-send-skipped>{session.title}: {reason}</p>
-            ))}
-          </div>
+          {preview}
           <div className="flex items-center justify-between gap-2">
             <span role="status" className="text-content/55">{summary}</span>
             <button

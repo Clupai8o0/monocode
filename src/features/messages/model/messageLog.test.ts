@@ -245,3 +245,21 @@ it("counts only newer peer, app and handback entries", () => {
   expect(unseenCount(messageLog(), 150)).toBe(1);
   expect(unseenCount(messageLog(), 200)).toBe(0);
 });
+
+describe("review fixes", () => {
+  it("never pairs a receive with a send from a different known session", async () => {
+    const log = await import("./messageLog");
+    log.resetMessageLogForTest();
+    log.recordPeerSend({ from: { sessionId: "a", cwd: "/p" }, toName: "c", body: "same text", ok: true, at: 1_000 });
+    log.recordPeerReceive({ to: { sessionId: "c", cwd: "/p" }, fromName: "b", fromSessionId: "b", body: "same text", at: 2_000 });
+    expect(log.messageLog()).toHaveLength(2);
+  });
+
+  it("uses the session's project folder when it knows it", async () => {
+    const log = await import("./messageLog");
+    log.setMessageProjectResolver((id) => (id === "s" ? "/project" : undefined));
+    expect(log.messageProject("s", "/project-worktrees/w")).toBe("/project");
+    expect(log.messageProject("t", "/elsewhere")).toBe("/elsewhere");
+    log.setMessageProjectResolver(() => undefined);
+  });
+});

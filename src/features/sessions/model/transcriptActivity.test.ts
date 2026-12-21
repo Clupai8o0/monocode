@@ -1231,6 +1231,17 @@ describe("the settled work trail", () => {
     });
   });
 
+  it("keeps a message from another session on its own row once settled", () => {
+    const peer: Block = {
+      id: "p1",
+      role: "system",
+      text: '<cross-session-message from-name="a" at="1">hi</cross-session-message>',
+      interjection: { customType: "peer-message" },
+    };
+    const items = groupTurnItems([peer, shell("a")], { settled: true });
+    expect(items.map((item) => item.type)).toEqual(["block", "activity"]);
+  });
+
   it("pins a delegated run while live, folds it into the trail once settled", () => {
     const turn = [shell("a"), agent("ag"), shell("b")];
     expect(groupTurnItems(turn).map((item) => item.type)).toEqual([

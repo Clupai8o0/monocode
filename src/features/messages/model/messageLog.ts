@@ -180,6 +180,24 @@ function persist(key: string, value: string): void
   }
 }
 
+let projectOf: (sessionId: string) => string | undefined = () => undefined;
+
+/** How the log finds a session's project folder (not its worktree) for the walls. */
+export function setMessageProjectResolver(resolve: (sessionId: string) => string | undefined): void
+{
+  projectOf = resolve;
+}
+
+/** The project folder of a session in this window, else `fallback`. */
+export function messageProject(sessionId: string, fallback: string): string
+{
+  try {
+    return projectOf(sessionId) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function messageLog(): readonly MessageEntry[]
 {
   if (!entries) {
@@ -281,9 +299,11 @@ function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): Messag
     if (row.kind !== "peer" || row.key !== key || row.status === "failed" || Math.abs(row.at - at) > PAIR_WINDOW) {
       return false;
     }
-    return paired?.receive
+    // Two known, different senders are never the same message.
+    const sameSender = !row.from.sessionId || !from.sessionId || row.from.sessionId === from.sessionId;
+    return sameSender && (paired?.receive
       ? row.paired?.send && !row.paired.receive
-      : row.paired?.receive && !row.paired.send && (!row.from.sessionId || row.from.sessionId === from.sessionId);
+      : row.paired?.receive && !row.paired.send);
   });
   // Two sessions can send identical text. Prefer the known sender on a tie.
   const previous = from.sessionId
