@@ -276,6 +276,12 @@ import {
   type Worktree,
 } from "../features/source-control/model/worktrees";
 import { UsageFooter } from "./shell/UsageFooter";
+import { MessagesChip } from "../features/messages/ui/MessagesChip";
+import {
+  recordHandbackMessage,
+  sendToAllAdapter,
+} from "../features/messages/model/sendCandidates";
+import { setMessageProjectResolver } from "../features/messages/model/messageLog";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
 import {
@@ -10281,6 +10287,7 @@ function Workspace({
         if (next === latest) return;
         if (!current) {
           await upsertSession(next);
+          recordHandbackMessage(meta, workerCwd, latest);
           return;
         }
         sessionsRef.current = sessionsRef.current.map((s) =>
@@ -10288,6 +10295,7 @@ function Workspace({
         );
         setSessions(sessionsRef.current);
         persistSession(next);
+        recordHandbackMessage(meta, workerCwd, latest);
       })
       .catch(console.error);
     writes.set(leadId, queued);
@@ -17491,6 +17499,34 @@ function Workspace({
     />
   );
 
+  // Messages walls go by project folder, never a worktree path.
+  useEffect(() => {
+    setMessageProjectResolver(
+      (id) => sessionsRef.current.find((s) => s.id === id)?.cwd,
+    );
+  }, []);
+  const messagesSendToAll = useMemo(
+    () =>
+      sendToAllAdapter(
+        () => sessionsRef.current,
+        {
+          isMono: isMonoSession,
+          isOrchestration: (s) =>
+            !!s.orchestrationLeadId || !!orchestrator.run(s.id),
+        },
+        (id, text, requestId) =>
+          submitSessionRef.current(id, text, [], { appRequestId: requestId }),
+        async (target, from) => {
+          const origin = from ?? projectCwdRef.current;
+          const access = await loadProjectAccess(target.cwd, origin, target.worktreeCwd);
+          // A client chat (by project or checkout) only hears from its own project.
+          return access.denial || (access.client && target.cwd !== origin)
+            ? "Another project's walls keep it out"
+            : undefined;
+        },
+      ),
+    [],
+  );
   const usageFooter =
     (chromeSurfaceOpen && !(insetLayout && activeAppView)) ||
     (monoCovers && !insetLayout) ? null : (
@@ -17520,6 +17556,14 @@ function Workspace({
         }
         projectTerminalOpen={!monoCovers && !!currentProjectDock?.open}
         inset={insetLayout}
+        messages={
+          <MessagesChip
+            variant={insetLayout ? "inset" : "footer"}
+            project={projectCwd}
+            sendToAll={messagesSendToAll}
+            nameOf={(id) => sessionsRef.current.find((s) => s.id === id)?.title}
+          />
+        }
       />
     );
 

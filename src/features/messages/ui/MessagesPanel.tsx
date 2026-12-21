@@ -1,0 +1,221 @@
+import { useClientCheck } from "../hooks/useClientCheck";
+import { useMemo, useState } from "react";
+import { openSessionRef } from "../../sessions/model/sessionRefs";
+import { recordMessage, type MessageEntry, type MessageParty } from "../model/messageLog";
+import { planSendToAll, sendToAll, type SendScope } from "../model/sendToAll";
+import type { MessagesChipProps } from "./MessagesChip";
+
+type SendProps = Pick<MessagesChipProps, "project" | "sendToAll"> & {
+  isClient(path: string): boolean;
+};
+type MessagesPanelProps = SendProps & {
+  entries: readonly MessageEntry[];
+  nameOf?: MessagesChipProps["nameOf"];
+  onClose(): void;
+};
+
+const PAGE_SIZE = 100;
+const kinds = { peer: "Message", app: "App send", handback: "Handback", all: "Send to all" };
+const statuses = { delivered: "Delivered", sent: "Sent", failed: "Failed" };
+const textButton = "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50";
+
+export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: MessagesPanelProps)
+{
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const today = new Date().toDateString();
+  const label = (party: MessageParty, fallback = "Outside session") =>
+    (party.sessionId ? nameOf?.(party.sessionId) : undefined) ?? party.name ?? fallback;
+
+  return (
+    <div data-messages-panel className="flex flex-col gap-3.5">
+      <SendHeader {...sendProps} />
+      {entries.length === 0 ? (
+        <p className="text-content/55">No messages between sessions yet.</p>
+      ) : (
+        <div className="-mx-1.5 flex flex-col gap-1">
+          {entries.slice(0, limit).map((row) => {
+            const id = row.to.sessionId ?? row.from.sessionId;
+            const date = new Date(row.at);
+            return (
+              <button
+                key={row.id}
+                type="button"
+                data-message-row
+                data-message-kind={row.kind}
+                data-message-status={row.status}
+                disabled={!id}
+                onClick={() => {
+                  if (id) {
+                    openSessionRef(id);
+                    onClose();
+                  }
+                }}
+                className="rounded-md px-1.5 py-1 text-left enabled:hover:bg-content/5 focus-visible:outline-accent"
+              >
+                <span className="flex items-baseline gap-1.5 text-[11.5px] font-medium">
+                  <span className="truncate">{label(row.from, row.kind === "all" ? "You" : undefined)}</span>
+                  <span className="text-content/55">→</span>
+                  <span className="truncate">{label(row.to)}</span>
+                  <time className="ml-auto shrink-0 text-[11px] font-normal tabular-nums text-content/55">
+                    {date.toDateString() !== today ? date.toLocaleDateString() + " " : null}
+                    {date.toTimeString().slice(0, 5)}
+                  </time>
+                </span>
+                <span className="mt-0.5 line-clamp-2 break-words leading-snug text-content/75">{row.text}</span>
+                <span className="mt-0.5 flex gap-2 text-content/55">
+                  {kinds[row.kind]}
+                  <span className={row.status === "failed" ? "text-red-400" : undefined} title={row.error}>
+                    {statuses[row.status]}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {limit < entries.length ? (
+        <button type="button" className={textButton} onClick={() => setLimit(limit + PAGE_SIZE)}>
+          Show older
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function SendHeader({ project, sendToAll: adapter }: SendProps)
+{
+  const [expanded, setExpanded] = useState(false);
+  const [scope, setScope] = useState<SendScope>("project");
+  const [candidates, setCandidates] = useState(() => adapter.candidates());
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [summary, setSummary] = useState("");
+  // Recipients are checked at their real location; until known, a folder is left out.
+  const recipientPaths = useMemo(() => [project, ...candidates.map((candidate) => candidate.cwd)]
+    .filter((path): path is string => !!path), [project, candidates]);
+  const recipientCheck = useClientCheck(recipientPaths);
+  const planClient = useMemo(() => recipientCheck ?? (() => true), [recipientCheck]);
+  const plan = useMemo(() => planSendToAll(candidates, scope, project, planClient),
+    [candidates, scope, project, planClient]);
+  const count = plan.reach.length;
+  // Built once per plan, so typing the message never redoes the list.
+  const preview = useMemo(() => (
+    <div className="break-words text-content/55">
+      <p className="font-medium text-content/75">
+        Gets it ({plan.reach.length}): {plan.reach.map((session) => session.title).join(", ")}
+      </p>
+      {plan.skipped.map(({ session, reason }) => (
+        <p key={session.id} data-send-skipped>{session.title}: {reason}</p>
+      ))}
+    </div>
+  ), [plan]);
+
+  async function send()
+  {
+    const message = text.trim();
+    if (!message || sending) {
+      return;
+    }
+    const fresh = adapter.candidates();
+    setCandidates(fresh);
+    const current = planSendToAll(fresh, scope, project, planClient);
+    if (!current.reach.length) {
+      return;
+    }
+    // The project this batch started in, even if the window moves on mid-send.
+    const origin = project;
+    setSending(true);
+    setSummary("");
+    try {
+      const results = await sendToAll(current, message, crypto.randomUUID(),
+        (id, body, requestId) => adapter.submit(id, body, requestId, origin));
+      let failed = 0;
+      for (const [index, result] of results.entries()) {
+        const session = current.reach[index];
+        if (!result.ok) {
+          failed++;
+        }
+        recordMessage({
+          kind: "all",
+          from: { name: "You", cwd: origin },
+          to: { sessionId: result.id, name: session.title, cwd: session.cwd },
+          status: result.ok ? "delivered" : "failed",
+          text: message,
+          error: result.error,
+        });
+      }
+      setSummary(`Sent to ${results.length - failed}` + (failed ? `, ${failed} failed` : ""));
+      setText("");
+      setCandidates(adapter.candidates());
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[12px] font-medium tracking-[-0.01em] text-content">Messages</h2>
+        <button
+          type="button"
+          className={textButton}
+          aria-expanded={expanded}
+          onClick={() => {
+            if (!expanded) {
+              setCandidates(adapter.candidates());
+            }
+            setExpanded(!expanded);
+          }}
+        >
+          Send to all
+        </button>
+      </div>
+      {expanded ? (
+        <div data-send-to-all className="flex flex-col gap-2">
+          <div className="flex gap-1">
+            {(["project", "all"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={`${textButton} aria-pressed:bg-selection aria-pressed:text-content`}
+                aria-pressed={scope === value}
+                disabled={sending}
+                onClick={() => {
+                  setScope(value);
+                  setCandidates(adapter.candidates());
+                  setSummary("");
+                }}
+              >
+                {value === "project" ? "This project" : "All projects"}
+              </button>
+            ))}
+          </div>
+          <textarea
+            aria-label="Message to send"
+            rows={3}
+            className="w-full resize-y rounded-md border border-content/10 bg-content/[0.03] px-2 py-1.5 text-[11.5px] focus-visible:outline-accent"
+            value={text}
+            disabled={sending}
+            onChange={(event) => {
+              setText(event.target.value);
+              setSummary("");
+            }}
+          />
+          {preview}
+          <div className="flex items-center justify-between gap-2">
+            <span role="status" className="text-content/55">{summary}</span>
+            <button
+              type="button"
+              data-send-to-all-submit
+              className={`${textButton} bg-content/5`}
+              disabled={!count || !text.trim() || sending}
+              onClick={send}
+            >
+              Send to {count} sessions
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </>
+  );
+}

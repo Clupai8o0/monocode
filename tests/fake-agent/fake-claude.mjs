@@ -1,5 +1,10 @@
 #!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import {
+  appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync,
+  statSync, unlinkSync, writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   abortable,
   argValue,
@@ -61,6 +66,24 @@ let active = null;
 const queue = [];
 const pending = new Map();
 const jobs = new Map();
+const peerDir = process.env.FAKE_AGENT_PEER_DIR ?? join(tmpdir(), "fake-agent-peers");
+let peerWatcher;
+mkdirSync(peerDir, { recursive: true });
+for (const name of readdirSync(peerDir)) {
+  if (!/^peer-.*\.json(?:\.writing|\.claimed-\d+)?$/.test(name)) {
+    continue;
+  }
+  const file = join(peerDir, name);
+  try {
+    if (Date.now() - statSync(file).mtimeMs > 10 * 60_000) {
+      unlinkSync(file);
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+}
 const startupScenario = scenarioFor();
 const startup =
   startupScenario.name === "slow-start"
@@ -209,7 +232,7 @@ function init() {
     model,
     effort,
     permissionMode: mode,
-    tools: ["Bash", "Write", "AskUserQuestion"],
+    tools: ["Bash", "Write", "AskUserQuestion", "SendMessage"],
     mcp_servers: [],
     cwd: process.cwd(),
   });
@@ -264,6 +287,51 @@ function toolResult(id, content, is_error = false) {
   });
 }
 
+function peerSend(to, body) {
+  const toolId = tool("SendMessage", { to, message: body });
+  const id = uniqueId("peer");
+  const file = join(peerDir, `${id}.json`);
+  const packet = { id, fromPid: process.pid, name: `fake-${process.pid}`, body };
+  writeFileSync(`${file}.writing`, JSON.stringify(packet));
+  renameSync(`${file}.writing`, file);
+  toolResult(toolId, JSON.stringify({ success: true, message: "Message sent" }));
+}
+
+function checkPeers() {
+  if (active || queue.length) {
+    return;
+  }
+  for (const file of readdirSync(peerDir)) {
+    if (!file.startsWith("peer-") || !file.endsWith(".json")) {
+      continue;
+    }
+    const path = join(peerDir, file);
+    const claimed = `${path}.claimed-${process.pid}`;
+    let packet;
+    try {
+      packet = JSON.parse(readFileSync(path, "utf8"));
+      if (packet.fromPid === process.pid) {
+        continue;
+      }
+      // Readers may see the same packet. Only the first rename can succeed.
+      renameSync(path, claimed);
+    } catch (error) {
+      if (error.code === "ENOENT" || error instanceof SyntaxError) {
+        continue;
+      }
+      throw error;
+    }
+    unlinkSync(claimed);
+    const { id, fromPid, name, body } = packet;
+    const from = `uds:/tmp/cc-socks/${fromPid}.sock`;
+    const origin = { kind: "peer", from, verifiedPeerPid: fromPid, name, body, msg_id: id };
+    const prompt = `Another Claude session sent a message:\n<cross-session-message from="${from}" from-name="${name}">\n${body}\n</cross-session-message>`;
+    queue.push({ prompt, origin });
+    pump();
+    return;
+  }
+}
+
 function backgroundList() {
   emit({
     type: "system",
@@ -292,6 +360,7 @@ function pump() {
     .catch(fatal)
     .finally(() => {
       active = null;
+      peerWatcher ??= setInterval(checkPeers, 250).unref();
       pump();
     });
 }
@@ -367,12 +436,21 @@ async function run(turn) {
   }
   try {
     await abortable(startup, signal);
-    const scenario = scenarioFor(turn.prompt);
+    const scenario = scenarioFor(turn.origin ? "" : turn.prompt);
     if (scenario.name === "slow-start" && scenario.explicit) {
       await delay(scenario.secs, signal);
     }
     init();
-    if (turn.origin) {
+    if (turn.origin?.kind === "peer") {
+      emit({
+        type: "user",
+        session_id,
+        isMeta: true,
+        origin: turn.origin,
+        message: { role: "user", content: turn.prompt },
+      });
+      await say(`Got message: ${turn.origin.body}`, 0);
+    } else if (turn.origin) {
       await say("Job finished.", 0);
     } else {
       status = await play(scenario, {
@@ -384,6 +462,7 @@ async function run(turn) {
           mode === "bypassPermissions" ||
           args.includes("--dangerously-skip-permissions"),
         say,
+        peerSend,
         hang: () => say("Waiting for interrupt.\n", 0, undefined, true),
         long: (secs) => say("", 0, secs),
         shell: async (secs) => {

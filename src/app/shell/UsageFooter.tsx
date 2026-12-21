@@ -92,6 +92,7 @@ export function UsageFooter({
   onManageAccounts,
   inset = false,
   pressureSlot,
+  messages,
 }: {
   providers: RateLimitProvider[];
   session?: UsageFooterSession;
@@ -112,6 +113,8 @@ export function UsageFooter({
   inset?: boolean;
   /** Receives the slot beside the terminal button for the pressure chip. */
   pressureSlot?: (element: HTMLSpanElement | null) => void;
+  /** The Messages chip, on the right before the terminal button. */
+  messages?: ReactNode;
 }) {
   const opencode = useCachedRateLimits("opencode");
   const costOn = useFeature("cost");
@@ -175,6 +178,7 @@ export function UsageFooter({
         }
       />
       <div className="ml-auto flex shrink-0 items-center gap-2 empty:hidden">
+        {messages}
         <RingButton inset={inset} />
         {showTerminals || showTerminalButton || pressureSlot ? (
           <>

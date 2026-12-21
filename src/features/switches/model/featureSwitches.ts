@@ -23,6 +23,7 @@ export type FeatureId =
   | "games"
   | "cost"
   | "inbox"
+  | "messages"
   | "notes"
   | "ringPlaces"
   | "elsewhere";
@@ -158,6 +159,14 @@ export const FEATURES: readonly FeatureDef[] = [
     needsRestart: true,
   },
   {
+    id: "messages",
+    label: "Messages",
+    description: "Messages between sessions and Send to all in the footer.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: false,
+  },
+  {
     id: "notes",
     label: "Notes",
     description: "Project notes on the rail and in the composer.",
@@ -268,7 +277,7 @@ function defaultFor(id: FeatureId): boolean {
   return FEATURE_BY_ID[id].defaultOn;
 }
 
-// A switch takes effect at the next launch: the value read first in this run
+// For switches that need a restart, the value read first in this run
 // stays fixed, so turning a feature off never leaves it half running.
 const launchValues = new Map<FeatureId, boolean>();
 
@@ -322,6 +331,7 @@ export function captureLaunchFeatures(): void {
 /** Whether the feature runs in this app session. */
 export function isFeatureOn(id: FeatureId): boolean {
   if (testForceAll !== null) return testForceAll;
+  if (!FEATURE_BY_ID[id].needsRestart) return pendingFeatureOn(id);
   const launched = launchValues.get(id);
   if (launched !== undefined) return launched;
   const value = recordedLaunchValues()[id] ?? pendingFeatureOn(id);

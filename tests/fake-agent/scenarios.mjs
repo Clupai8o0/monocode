@@ -60,6 +60,7 @@ const names = new Set([
   "app",
   "control",
   "checklist-tool",
+  "peer-send",
 ]);
 const token = /\[\[fake:([\s\S]*?)\]\]/;
 const started = performance.now();
@@ -100,7 +101,7 @@ export function abortable(promise, signal) {
 // Title and branch-name prompts quote the user's message and say "Do not call
 // tools." A real agent obeys, so file-writing scenarios must not run there:
 // they would change the worktree before the turn's before snapshot.
-const WRITING = new Set(["edit", "shell-write", "shell-rm", "app", "control"]);
+const WRITING = new Set(["edit", "shell-write", "shell-rm", "app", "control", "peer-send"]);
 const NO_TOOLS = "Do not call tools.";
 
 export function scenarioFor(text = "") {
@@ -563,6 +564,12 @@ export async function play(scenario, driver) {
     const op = JSON.parse(scenario.json);
     await driver.checklist(op);
     await driver.say(`Checklist tool ran. ${driver.describe()}\n`);
+  } else if (name === "peer-send") {
+    if (!driver.peerSend || !scenario.to) {
+      throw new Error("peer-send needs Claude and a recipient");
+    }
+    driver.peerSend(scenario.to, scenario.text);
+    await driver.say(`Sent to ${scenario.to}`, 0);
   } else {
     await driver.say(
       `**Fake reply**\n\n${driver.describe()}\n\nYou said: ${cleanPrompt(driver.prompt)}\n${

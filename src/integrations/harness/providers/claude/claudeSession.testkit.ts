@@ -17,6 +17,7 @@ const wire = vi.hoisted(() => ({
 }));
 vi.mock("../../core/child", () => ({
   resolveClaudeBinary: async () => ({ path: "/fake/claude" }),
+  sessionIdForPid: (pid: number) => (pid === 4242 ? "sender" : undefined),
   watchChild: (_id: string, line: typeof wire.line, exit: typeof wire.exit) => {
     wire.line = line;
     wire.exit = exit;

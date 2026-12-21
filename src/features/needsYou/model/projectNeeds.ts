@@ -82,6 +82,12 @@ function refreshProject(project: string): readonly NeedsItem[] {
   return rows;
 }
 
+/** Every needs-you case right now, for callers outside React. */
+export function needsItemsNow(): readonly NeedsItem[]
+{
+  return items;
+}
+
 export function publishNeedsItems(next: readonly NeedsItem[]): void {
   if (items === next) return;
   items = next;

@@ -71,6 +71,7 @@ export async function launch(
       env: {
         ...process.env,
         FAKE_AGENT_HOME: options.home ?? join(cwd, "home"),
+        FAKE_AGENT_PEER_DIR: join(cwd, "peers"),
         FAKE_AGENT_LOG: log,
         FAKE_AGENT_SCENARIO: "reply",
         FAKE_AGENT_SPEED: "0.05",
