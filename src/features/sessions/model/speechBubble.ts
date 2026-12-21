@@ -27,7 +27,7 @@ type Point = [number, number];
 
 /**
  * Outlines the bubble clockwise from the top-left chamfer. The tail is a
- * staircase hanging off whichever edge faces the snake, with its tip at
+ * staircase hanging off whichever edge faces the speaker, with its tip at
  * `x + tailX` so it can be aimed at the head.
  */
 function outline(

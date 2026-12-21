@@ -20,6 +20,7 @@ export type FeatureId =
   | "reminders"
   | "automations"
   | "learn"
+  | "games"
   | "inbox"
   | "notes";
 
@@ -125,6 +126,14 @@ export const FEATURES: readonly FeatureDef[] = [
     id: "learn",
     label: "Learn & Play",
     description: "Study packs, card reviews and Pattern Rush.",
+    group: "Workspace",
+    defaultOn: true,
+    needsRestart: true,
+  },
+  {
+    id: "games",
+    label: "Games",
+    description: "Arcade games and poker to play while agents work.",
     group: "Workspace",
     defaultOn: true,
     needsRestart: true,

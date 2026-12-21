@@ -1137,9 +1137,9 @@ const PlayView = lazySurface(
   },
   { suspense: false },
 );
-const PlayDock = lazySurface(async () => {
-  const module = await import("../features/learning/ui/PlayDock");
-  return { default: module.PlayDock };
+const GamesDock = lazySurface(async () => {
+  const module = await import("../features/games/ui/GamesDock");
+  return { default: module.GamesDock };
 });
 
 // Keep the pack subscription out of App and off entirely when disabled.
@@ -1711,6 +1711,7 @@ function Workspace({
   const notesFeatureOn = useFeature("notes");
   const automationsFeatureOn = useFeature("automations");
   const learnFeatureOn = useFeature("learn");
+  const gamesFeatureOn = useFeature("games");
   const remindersFeatureOn = useFeature("reminders");
   const notesUiEnabled = notesFeatureOn && notesEnabled;
   const liveAgentsEnabled = useSyncExternalStore(
@@ -2144,10 +2145,15 @@ function Workspace({
   }, [notesUiEnabled]);
 
   useEffect(() => {
+    if (!gamesFeatureOn) {
+      setPlayDockOpen(false);
+    }
+  }, [gamesFeatureOn]);
+
+  useEffect(() => {
     if (!learnFeatureOn) {
       setLearnViewOpen(false);
       setPlayViewOpen(false);
-      setPlayDockOpen(false);
       return;
     }
     // Each service can be unavailable independently. Learn still works offline.
@@ -17178,9 +17184,9 @@ function Workspace({
   const workspaceTitleBar = (
     <TitleBar
       needsCount={needs.count}
-      onTogglePlayDock={learnFeatureOn ? togglePlayDock : undefined}
+      onTogglePlayDock={gamesFeatureOn ? togglePlayDock : undefined}
       playDockOpen={playDockOpen}
-      agentsBusy={learnFeatureOn && busySessionIds.size > 0}
+      agentsBusy={gamesFeatureOn && busySessionIds.size > 0}
       // A Mono in full view stands apart from the project's tabs, except
       // in the inset layout, where it is one of them.
       tabs={monoCovers && !insetLayout ? NO_TITLE_TABS : titleTabs}
@@ -17491,7 +17497,7 @@ function Workspace({
           {/* The Play dock pushes the app over, so the composer stays usable beside it. */}
           <div
             className={`flex min-h-0 min-w-0 flex-1 ${
-              learnFeatureOn && playDockOpen ? "min-[900px]:pr-[360px]" : ""
+              gamesFeatureOn && playDockOpen ? "min-[900px]:pr-[360px]" : ""
             }`}
           >
             {insetLayout ? (
@@ -18060,8 +18066,8 @@ function Workspace({
             </div>
           </div>
 
-          {learnFeatureOn && playDockOpen && (
-            <PlayDock
+          {gamesFeatureOn && playDockOpen && (
+            <GamesDock
               busy={busyTurnIds.size > 0}
               belowMenu={!IS_MAC && titleBarInBody && !chromeSurfaceOpen}
               onClose={closePlayDock}

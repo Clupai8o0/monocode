@@ -63,7 +63,7 @@ const box = (path: Point[]) => ({
 });
 
 describe("speech bubble", () => {
-  it("points its tail at the snake's head", () => {
+  it("points its tail at the speaker's head", () => {
     const headX = 300;
     const path = bubblePath(headX, 90);
     // The tail's tip is the lowest point, and its leading edge sits on the head.

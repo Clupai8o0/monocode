@@ -1,46 +1,27 @@
+import { GRID_CATALOG, type GridGameMeta } from "../../games/arcade/catalog";
 import type { GridArcade } from "./gridArcade";
-import { createPacmanArcade } from "./pacmanArcade";
-import { createSnakeArcade } from "./snakeArcade";
 
 /** How long an idle board stays up before the slider moves on. */
 export const SLIDE_HOLD_MS = 16_000;
 
-export type GridGame = {
-  id: string;
-  label: string;
-  playLabel: string;
-  /**
-   * Idle-band brightness vs a full game. Maze games fill the grid, so they
-   * run quieter than a sparse one like snake.
-   */
-  idleDim: number;
-  /** Whether the HUD should show lives. */
-  lives: boolean;
-  create: () => GridArcade;
+type ArcadeFactory = () => GridArcade;
+const LOADERS: Record<GridGameMeta["id"], () => Promise<ArcadeFactory>> = {
+  pacman: () => import("./pacmanArcade").then((m) => m.createPacmanArcade),
+  blocks: () => import("../../games/arcade/blocksArcade").then((m) => m.createBlocksArcade),
+  runner: () => import("../../games/arcade/runnerArcade").then((m) => m.createRunnerArcade),
+  stack: () => import("../../games/arcade/stackArcade").then((m) => m.createStackArcade),
 };
 
-/**
- * Games the empty-session slider rotates through. Push another entry to add
- * one — the track, dots, and take-control path all follow this list.
- */
-export const GRID_GAMES: readonly GridGame[] = [
-  {
-    id: "pacman",
-    label: "pac-man",
-    playLabel: "Pac-man. Arrow keys or WASD to move. Escape to release.",
-    idleDim: 0.2,
-    lives: true,
-    create: createPacmanArcade,
-  },
-  {
-    id: "snake",
-    label: "snake",
-    playLabel: "Snake. Arrow keys or WASD to move. Escape to release.",
-    idleDim: 0.65,
-    lives: false,
-    create: createSnakeArcade,
-  },
-];
+export function loadGridGame(id: GridGameMeta["id"]) {
+  return LOADERS[id]();
+}
+
+export type GridGame = GridGameMeta & { load: () => Promise<ArcadeFactory> };
+
+export const GRID_GAMES: readonly GridGame[] = GRID_CATALOG.map((game) => ({
+  ...game,
+  load: () => loadGridGame(game.id),
+}));
 
 /**
  * Next stop on the idle slider. Walks to the end and back so a wrap never

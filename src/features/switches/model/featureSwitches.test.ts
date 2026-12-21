@@ -38,6 +38,7 @@ describe("featureSwitches", () => {
     expect(isFeatureOn("provider.devin")).toBe(false);
     expect(isFeatureOn("inbox")).toBe(true);
     expect(isFeatureOn("automations")).toBe(true);
+    expect(isFeatureOn("games")).toBe(true);
   });
 
   it("persists overrides and resets to default", () => {
