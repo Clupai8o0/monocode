@@ -1,5 +1,5 @@
 import { composeToolTitle } from "../../../integrations/harness/core/preview";
-import { sessionWorking } from "./modelRuns";
+import { liveModelRuns, modelRunLabel, sessionWorking } from "./modelRuns";
 import { displayPath } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
@@ -41,7 +41,7 @@ export function liveAgentsFromSessions(
     const live = !session.worktreeRemoved &&
       (sessionWorking(session, now) || sessionNeedsInput(session));
     if (live || unseenFinishedIds.has(session.id)) {
-      agents.push(toLiveAgent(session, !live));
+      agents.push(toLiveAgent(session, !live, now));
     }
   }
   return agents.sort(compareLiveAgents);
@@ -58,12 +58,25 @@ export function formatLiveElapsed(startedAt: number, now: number): string {
   return minRest ? `${hours}h ${minRest}m` : `${hours}h`;
 }
 
-function toLiveAgent(session: Session, done: boolean): LiveAgent {
+function backgroundActivity(session: Session, now: number) {
+  const runs = liveModelRuns(session.modelRuns, now);
+  const jobs = session.jobs ?? [];
+  return {
+    activity: runs.length
+      ? `Waiting on ${modelRunLabel(runs[0].route)}`
+      : jobs.find((job) => job.description.trim())?.description || "Background work",
+    startedAt: Math.min(...runs.map((run) => run.startedAt), ...jobs.map((job) => job.startedAt)),
+  };
+}
+
+function toLiveAgent(session: Session, done: boolean, now: number): LiveAgent {
   const pending = session.blocks.find(
     (block) => block.approval && !block.approval.decided,
   );
   const pendingQuestion = session.pendingQuestion;
-  const activityBlock = pending ?? lastActivityBlock(session.blocks);
+  const background = !done && !session.busy && !pending && !pendingQuestion
+    ? backgroundActivity(session, now)
+    : undefined;
   return {
     id: session.id,
     cwd: session.cwd,
@@ -75,8 +88,8 @@ function toLiveAgent(session: Session, done: boolean): LiveAgent {
         ? pendingQuestion.title ||
           pendingQuestion.questions[0]?.prompt ||
           "Question"
-        : activityLabel(activityBlock, session.cwd),
-    startedAt: turnStartedAt(session.blocks),
+        : background?.activity ?? activityLabel(pending ?? lastActivityBlock(session.blocks), session.cwd),
+    startedAt: background?.startedAt ?? turnStartedAt(session.blocks),
     durationMs: done ? turnDurationMs(session.blocks) : undefined,
     needsApproval: Boolean(pending) || Boolean(pendingQuestion),
     done,

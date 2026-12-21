@@ -88,4 +88,18 @@ describe("model run expiry", () => {
     expect(pruned).toEqual(["b"]);
     expect(vi.getTimerCount()).toBe(1);
   });
+
+  it("still reaches the next deadline when the first prune causes no render", () => {
+    const prune = vi.fn();
+    function NoUpdate() {
+      useModelRunExpiry([chat("gone", 100), chat("later", 200)], prune);
+      return null;
+    }
+    act(() => root.render(createElement(NoUpdate)));
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => { vi.advanceTimersByTime(100); });
+    expect(prune).toHaveBeenCalledWith("later", { action: "prune" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

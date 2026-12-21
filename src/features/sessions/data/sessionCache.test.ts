@@ -62,9 +62,31 @@ describe("WindowModelRuns", () => {
     runs.forgetProject((cwd) => cwd === session.cwd);
     expect(runs.get(session.id)).toBeUndefined();
   });
+
+  it("prunes detached runs without a report source and publishes the next deadline", () => {
+    let reported: ReturnType<typeof chat>[] = [];
+    const runs = new WindowModelRuns((sessions) => { reported = sessions; });
+    const later = { ...run, id: "r2", expiresAt: 60_001 };
+    runs.remember({ ...chat("a"), modelRuns: [run, later] }, 1);
+    runs.remember({ ...chat("b"), modelRuns: [run] }, 1);
+    runs.prune("a", run.expiresAt);
+    runs.prune("b", run.expiresAt);
+    expect(reported).toMatchObject([{ id: "a", modelRuns: [later] }]);
+    runs.prune("a", later.expiresAt);
+    expect(reported).toEqual([]);
+  });
 });
 
 describe("rememberLoadedSession", () => {
+  it("leaves live jobs alone but never caches them with a released transcript", () => {
+    const cache = new Map();
+    const job = { id: "j", kind: "shell", description: "Build", startedAt: 1 } as const;
+    const session = { ...chat("a"), jobs: [job] };
+    rememberLoadedSession(cache, session);
+    expect(session.jobs).toEqual([job]);
+    expect(cache.get(session.id).jobs).toBeUndefined();
+  });
+
   it("keeps the newest session and drops the oldest past the limit", () => {
     const cache = new Map();
     rememberLoadedSession(cache, chat("a"), 2);

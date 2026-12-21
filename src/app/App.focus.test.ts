@@ -2,8 +2,10 @@
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import { expect, it, vi } from "vitest";
 import { newSession, type Session } from "../features/sessions/model/session";
+import type { SessionSummary } from "../features/sessions/data/sessionStore";
 import { CONTINUE_PROMPT } from "../features/sessions/model/inFlight";
 import { lastProjectPath } from "../features/projects/model/recents";
 import { newTab } from "../features/workspace/model/layout";
@@ -29,16 +31,22 @@ vi.mock("../features/automations/ui/AutomationsView", () => ({ AutomationsView: 
 vi.mock("../features/learning/ui/LearnView", () => ({ LearnView: () => null }));
 vi.mock("../features/learning/ui/PlayView", () => ({ PlayView: () => null }));
 
-async function withWorkspace(sessions: Session[], check: () => Promise<void>) {
+async function withWorkspace(
+  sessions: Session[],
+  check: () => Promise<void>,
+  history: SessionSummary[] = [],
+  ipc: Parameters<typeof mockIPC>[0] = () => new Promise(() => {}),
+) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mockWindows("main");
-  mockIPC(() => new Promise(() => {}), { shouldMockEvents: true });
+  mockIPC(ipc, { shouldMockEvents: true });
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);
   try {
     const { default: App } = await import("./App");
     const tabs = sessions.map((session) => newTab(session.id));
     await act(async () => root.render(createElement(App, {
+      history,
       resumed: { sessions, tabs, activeTabId: tabs[0].id, projectCwd: sessions[0].cwd },
     })));
     await check();
@@ -51,6 +59,111 @@ async function withWorkspace(sessions: Session[], check: () => Promise<void>) {
     vi.unstubAllGlobals();
   }
 }
+
+function sendReport(sessionId: string, action = "start", runId = "r") {
+  const id = crypto.randomUUID();
+  return emit("monocode-control-request", {
+    id, requestId: id, sessionId, namespace: "app", action: "runs.report",
+    input: { action, id: runId, ...(action === "start" ? { route: "codex" } : {}) },
+  });
+}
+
+async function reportRun(sessionId: string, action = "start") {
+  await act(async () => sendReport(sessionId, action));
+}
+
+it("marks only finished turns unseen while background runs keep their working mark", async () => {
+  const other = newSession("claude", "/repo");
+  const turn = { ...newSession("claude", "/repo"), busy: true };
+  const props = () => sidebar.mock.lastCall![0];
+  await withWorkspace([newSession("codex", "/repo"), other, turn], async () => {
+    await reportRun(turn.id);
+    await act(async () => { pane.mock.lastCall![0].onStop(turn.id); });
+    expect(props().busySessionIds.has(turn.id)).toBe(true);
+    expect(props().unseenFinishedIds).toEqual(new Set([turn.id]));
+    await reportRun(other.id);
+    expect(props().busySessionIds.has(other.id)).toBe(true);
+    await reportRun(other.id, "end");
+    expect(props().busySessionIds.has(other.id)).toBe(false);
+    expect(props().unseenFinishedIds).toEqual(new Set([turn.id]));
+  });
+}, 30_000);
+
+it("accepts a first report from an unvisited project only for a saved, unarchived chat", async () => {
+  const saved = newSession("claude", "/unvisited");
+  const archived = newSession("claude", saved.cwd);
+  const deleted = newSession("claude", saved.cwd);
+  const replies: boolean[] = [];
+  await withWorkspace([newSession("codex", "/repo")], async () => {
+    // The transcript was prefetched before deletion. The current listing omits it.
+    await act(async () => sidebar.mock.lastCall![0].onPrefetchSession!(deleted.id));
+    await reportRun(saved.id);
+    await reportRun(archived.id);
+    await reportRun(deleted.id);
+    await reportRun("missing");
+    expect(replies).toEqual([true, false, false, false]);
+    expect(sidebar.mock.lastCall![0].busySessionIds).toEqual(new Set([saved.id]));
+    expect(pane.mock.lastCall![0].sessions).toHaveLength(1);
+  }, [], (cmd, args) => {
+    const { sessionId, cwd, response } = args as { sessionId: string; cwd: string; response: { ok: boolean } };
+    if (cmd === "control_reply") return replies.push(response.ok);
+    if (cmd === "session_get") return [saved, archived, deleted].find((s) => s.id === sessionId) ?? null;
+    if (cmd === "session_list_by_project" && cwd === saved.cwd)
+      return [saved, { ...archived, archived: true }];
+    return new Promise(() => {});
+  });
+}, 30_000);
+
+it("rejects late reports from purged history while storage deletion is pending", async () => {
+  const row = { ...newSession("claude", "/purged"), createdAt: 1, updatedAt: 1 };
+  const props = () => sidebar.mock.lastCall![0];
+  const replies: boolean[] = [];
+  await withWorkspace([newSession("codex", "/repo")], async () => {
+    await reportRun(row.id);
+    expect(props().busySessionIds.has(row.id)).toBe(true);
+    await act(async () => props().onRemoveProject!(row.cwd, { purgeData: true }));
+    await reportRun(row.id);
+    expect(replies).toEqual([true, false]);
+    expect(props().busySessionIds.has(row.id)).toBe(false);
+  }, [row], (cmd, args) => {
+    if (cmd === "control_reply") return replies.push((args as { response: { ok: boolean } }).response.ok);
+    return new Promise(() => {});
+  });
+}, 30_000);
+
+it.each(["archived", "deleted"])("drops a detached run when refreshed history shows its chat was %s", async (status) => {
+  const row = { ...newSession("claude", "/repo"), createdAt: 1, updatedAt: 1 };
+  let refresh!: (rows: SessionSummary[]) => void;
+  const history = new Promise<SessionSummary[]>((resolve) => { refresh = resolve; });
+  let lists = 0;
+  const props = () => sidebar.mock.lastCall![0];
+  await withWorkspace([newSession("codex", row.cwd)], async () => {
+    await reportRun(row.id);
+    expect(props().busySessionIds.has(row.id)).toBe(true);
+    await act(async () => refresh(status === "archived" ? [{ ...row, archived: true }] : []));
+    expect(props().busySessionIds.has(row.id)).toBe(false);
+  }, [], (cmd) => {
+    if (cmd === "session_get") return row;
+    if (cmd === "session_list_by_project") return ++lists === 1 ? history : [row];
+    return new Promise(() => {});
+  });
+}, 30_000);
+
+it("keeps overlapping reports in order for a detached chat", async () => {
+  const row = { ...newSession("claude", "/other"), createdAt: 1, updatedAt: 1 };
+  const replies: string[][] = [];
+  await withWorkspace([newSession("codex", "/repo")], async () => {
+    await reportRun(row.id);
+    await act(async () => {
+      await Promise.all([sendReport(row.id, "end"), sendReport(row.id, "start", "next")]);
+    });
+    expect(replies).toEqual([["r"], [], ["next"]]);
+  }, [row], (cmd, args) => {
+    if (cmd !== "control_reply") return new Promise(() => {});
+    const { response } = args as { response: { result: { runs: { id: string }[] } } };
+    return replies.push(response.result.runs.map((run) => run.id));
+  });
+}, 30_000);
 
 it("opens a suggested Mono with an unsent prompt after its existing draft", async () => {
   const source = newSession("codex", "/repo");

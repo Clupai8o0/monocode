@@ -2237,15 +2237,13 @@ function Workspace({
   const loadedSessionCache = useRef(new Map<string, Session>());
   const [reportedSessions, setReportedSessions] = useState<Session[]>([]);
   const [windowRuns] = useState(() => new WindowModelRuns(setReportedSessions));
-  // A shell can report after its idle chat has left the pane or even after
-  // its transcript was evicted. Only runs.report can use this fallback.
-  const runReportSource = (id: string): Session | undefined => {
-    const row = historyRef.current.find((entry) => entry.id === id);
-    if (row?.archived) return undefined;
-    return sessionState.session(id) ?? windowRuns.get(id) ??
-      loadedSessionCache.current.get(id) ??
-      (row && { ...row, blocks: [], modelSettings: {} });
-  };
+  // History and outstanding reads can outlive a removal.
+  const removedRunSessionIds = useRef(new Set<string>());
+  const purgingProjects = useRef(new Set<string>());
+  const removeRunSource = useCallback((id: string) => {
+    removedRunSessionIds.current.add(id);
+    windowRuns.forget(id);
+  }, [windowRuns]);
   const sessionLoads = useRef(new Map<string, Promise<Session | null>>());
   const sessionLoadEpochs = useRef(new Map<string, number>());
   const openingSessionIds = useRef(new Set<string>());
@@ -2281,15 +2279,6 @@ function Workspace({
               (event) => event.type === "message.delta" || event.type === "reasoning.delta",
             ),
           );
-          if (!textOnly) {
-            for (const [id, events] of batches) {
-              if (sessionState.session(id)) continue;
-              const reports = events.filter((event) => event.type === "modelRuns.op");
-              if (!reports.length) continue;
-              const detached = runReportSource(id);
-              if (detached) windowRuns.remember(applyHarnessEvents(detached, reports));
-            }
-          }
           sessionState.update(
             (current) => {
               const updated = current.map((session) => {
@@ -2402,11 +2391,21 @@ function Workspace({
 
   const enqueueHarnessEvent = harnessEvents.enqueue;
   const reportRun = useCallback(
-    (sessionId: string, op: ModelRunOp) => {
-      enqueueHarnessEvent(sessionId, { type: "modelRuns.op", op });
-      harnessEvents.flushSession(sessionId);
-      const updated = sessionState.session(sessionId);
-      if (updated) windowRuns.remember(updated);
+    (sessionId: string, op: ModelRunOp, source?: Session) => {
+      const event = { type: "modelRuns.op", op } as const;
+      if (sessionState.session(sessionId)) {
+        enqueueHarnessEvent(sessionId, event);
+        harnessEvents.flushSession(sessionId);
+        const updated = sessionState.session(sessionId);
+        if (updated) windowRuns.remember(updated);
+      } else if (op.action === "prune") {
+        windowRuns.prune(sessionId, Date.now());
+      } else if (source) {
+        // A released chat has no pane queue. Apply the same reducer to its
+        // latest runs, even if another report landed during the storage read.
+        const detached = windowRuns.get(sessionId) ?? { ...source, modelRuns: undefined };
+        windowRuns.remember(applyHarnessEvents(detached, [event]));
+      }
       return windowRuns.get(sessionId)?.modelRuns ?? [];
     },
     [enqueueHarnessEvent, harnessEvents, sessionState, windowRuns],
@@ -2935,7 +2934,7 @@ function Workspace({
   }, []);
   const finishedIds = useUnseenFinishedSessions(
     sessions,
-    busySessionIds,
+    busyTurnIds,
     activeSessionId,
   );
   // A failed turn or a limit is not "done": it shows as its needs-you kind.
@@ -3149,6 +3148,13 @@ function Workspace({
     try {
       const rows = await listSessionsByProject(cwd);
       if (cwd !== sidebarCwdRef.current) return;
+      // Other windows can archive or delete a chat while its shell is running.
+      for (const session of windowRuns.values()) {
+        if (!sameProjectPath(session.cwd, cwd) || sessionState.session(session.id)) continue;
+        const row = rows.find((entry) => entry.id === session.id);
+        if (!row) removeRunSource(session.id);
+        else if (row.archived) windowRuns.forget(session.id);
+      }
       setHistory((current) => replaceProjectHistory(current, cwd, rows));
       setLoadedProjects((prev) =>
         prev.has(key) ? prev : new Set(prev).add(key),
@@ -3159,7 +3165,7 @@ function Workspace({
       // good list with an error.
       if (!loadedProjectsRef.current.has(key)) setHistoryErrorCwd(key);
     }
-  }, []);
+  }, [removeRunSource, sessionState, windowRuns]);
 
   useEffect(() => {
     void refreshHistory(sidebarCwd);
@@ -5434,6 +5440,32 @@ function Workspace({
     [],
   );
 
+  // Only runs.report can resolve a caller outside the open workspace.
+  const reportLoads = useRef(new Map<string, Promise<Session | undefined>>());
+  const runReportSource = (id: string) => {
+    const pending = reportLoads.current.get(id);
+    if (pending) return pending;
+    if (removedRunSessionIds.current.has(id) || removingSessionIds.current.has(id)) return;
+    const known = sessionState.session(id) ?? windowRuns.get(id);
+    if (known) return known;
+    const row = historyRef.current.find((entry) => entry.id === id);
+    const cached = loadedSessionCache.current.get(id);
+    if (row) return cached ?? { ...row, blocks: [], modelSettings: {} };
+
+    // Share both reads so a fast end cannot overtake the first start.
+    const epoch = sessionLoadEpochs.current.get(id);
+    const transcript = cached ? Promise.resolve(cached) : loadStoredSession(id);
+    const loading = transcript.then(async (loaded) => {
+      if (!loaded || purgingProjects.current.has(pathKey(loaded.cwd))) return;
+      // session_get omits the archive flag. Require a current project listing.
+      const rows = await listSessionsByProject(loaded.cwd);
+      if (sessionLoadEpochs.current.get(id) !== epoch) return;
+      if (rows.some((entry) => entry.id === id && !entry.archived)) return loaded;
+    }).finally(() => reportLoads.current.delete(id));
+    reportLoads.current.set(id, loading);
+    return loading;
+  };
+
   const ensureOpenSession = useCallback(
     async (sessionId: string): Promise<Session | null> => {
       const open = sessionsRef.current.find(
@@ -5453,7 +5485,11 @@ function Workspace({
         (session) => session.id === sessionId,
       );
       if (appeared) return appeared;
-      const restored = windowRuns.restore(loaded);
+      // An existing runtime keeps its watcher while the pane is detached.
+      const jobs = chatRuntime(sessionId, loaded)?.snapshot().jobs;
+      const restored = windowRuns.restore(
+        jobs?.length ? { ...loaded, jobs: [...jobs] } : loaded,
+      );
       if (
         !restored.worktreeRemoved &&
         restored.providerSessionId &&
@@ -5883,7 +5919,7 @@ function Workspace({
             );
           },
           replace: (fresh) => {
-            windowRuns.forget(sessionId);
+            removeRunSource(sessionId);
             pendingPersist.current.delete(sessionId);
             lastPersisted.current.delete(sessionId);
             lastPersistedUserBlock.current.delete(sessionId);
@@ -5920,7 +5956,7 @@ function Workspace({
         removingSessionIds.current.delete(sessionId);
       }
     },
-    [invalidateLoadedSession, stopSessionForRemoval],
+    [invalidateLoadedSession, removeRunSource, stopSessionForRemoval],
   );
 
   const onSelectHistorySession = useCallback(
@@ -6581,7 +6617,7 @@ function Workspace({
               }
 
               const { removal } = change;
-              windowRuns.forget(sessionId);
+              removeRunSource(sessionId);
               lastPersisted.current.delete(sessionId);
               pendingPersist.current.delete(sessionId);
               const closingFiles = filesInWorkspaceTabs(removal.closedTabs);
@@ -6687,6 +6723,7 @@ function Workspace({
       history,
       invalidateLoadedSession,
       refreshHistory,
+      removeRunSource,
       sidebarCwd,
       stopSessionForRemoval,
       tabCloseScope,
@@ -6700,6 +6737,7 @@ function Workspace({
       if (removingSessionIds.current.has(sessionId)) return false;
       try {
         await setSessionArchived(sessionId, false);
+        removedRunSessionIds.current.delete(sessionId);
         setHistory((current) =>
           current.map((entry) =>
             entry.id === sessionId ? { ...entry, archived: false } : entry,
@@ -7465,10 +7503,21 @@ function Workspace({
       );
 
       if (options.purgeData) {
-        windowRuns.forgetProject((cwd) => sameProjectPath(cwd, normalized));
+        const key = pathKey(normalized);
+        purgingProjects.current.add(key);
+        const belongs = (cwd: string) => sameProjectPath(cwd, normalized);
+        for (const session of [
+          ...historyRef.current, ...projectSessions,
+          ...loadedSessionCache.current.values(), ...windowRuns.values(),
+        ]) {
+          if (belongs(session.cwd)) removedRunSessionIds.current.add(session.id);
+        }
+        windowRuns.forgetProject(belongs);
+        setHistory((current) => current.filter((row) => !belongs(row.cwd)));
         const cachedOrLoading = new Set([
           ...loadedSessionCache.current.keys(),
           ...sessionLoads.current.keys(),
+          ...reportLoads.current.keys(),
         ]);
         for (const sessionId of cachedOrLoading) {
           invalidateLoadedSession(sessionId);
@@ -7489,7 +7538,7 @@ function Workspace({
           }
           lastPersisted.current.delete(session.id);
         }
-        void removeProjectData(normalized);
+        void removeProjectData(normalized).finally(() => purgingProjects.current.delete(key));
       } else {
         for (const session of projectSessions) {
           if (session.busy) continue;
@@ -7556,7 +7605,7 @@ function Workspace({
         }
       }
     },
-    [activeTabId, invalidateLoadedSession, onSelectProject, persistSession],
+    [activeTabId, invalidateLoadedSession, onSelectProject, persistSession, windowRuns],
   );
 
   const onRestoreProject = useCallback(
@@ -10309,6 +10358,7 @@ function Workspace({
           ),
         );
       await deleteSession(id, []);
+      removeRunSource(id);
       sessionsRef.current = sessionsRef.current.filter(
         (session) => session.id !== id,
       );
@@ -14198,12 +14248,18 @@ function Workspace({
                 ...mcpSource(payload.mcpCaller, mcpCall.cwd, mcpCall.runtimeMode),
               }
             : runReport
-              ? runReportSource(payload.sessionId)
+              ? await runReportSource(payload.sessionId)
               : sessionsRef.current.find(
                   (session) => session.id === payload.sessionId,
                 );
         if (
           !source ||
+          (runReport && (
+            removedRunSessionIds.current.has(source.id) ||
+            removingSessionIds.current.has(source.id) ||
+            purgingProjects.current.has(pathKey(source.cwd)) ||
+            historyRef.current.some((row) => row.id === source.id && row.archived)
+          )) ||
           source.inboxAsk ||
           source.orchestrationLeadId ||
           orchestrator.run(source.id)
@@ -14374,7 +14430,7 @@ function Workspace({
             suggest: (item) => addReadyItem(
               sourceMono ? { ...item, fromMonoId: sourceMono.id } : item,
             ),
-            reportRun,
+            reportRun: (id, op) => reportRun(id, op, source),
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush
               // so back-to-back calls each see the list the last one left.
@@ -17968,7 +18024,7 @@ function Workspace({
 
           {learnFeatureOn && playDockOpen && (
             <PlayDock
-              busy={busySessionIds.size > 0}
+              busy={busyTurnIds.size > 0}
               belowMenu={!IS_MAC && titleBarInBody && !chromeSurfaceOpen}
               onClose={closePlayDock}
             />

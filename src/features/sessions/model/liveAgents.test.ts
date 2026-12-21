@@ -65,8 +65,30 @@ describe("liveAgentsFromSessions", () => {
       busy: false,
       jobs: [{ id: "j", description: "Build", kind: "shell", startedAt: 1 }],
     });
-    expect(liveAgentsFromSessions([session])[0]?.done).toBe(false);
+    expect(liveAgentsFromSessions([session])[0]).toMatchObject({
+      done: false, activity: "Build", startedAt: 1,
+    });
     expect(liveAgentsFromSessions([{ ...session, jobs: [] }])).toEqual([]);
+  });
+
+  it("describes live background work and times it from the oldest live job or run", () => {
+    const run = {
+      id: "r", route: "codex:gpt-6.3-astra", task: "review", startedAt: 4_000,
+      expiresAt: Date.now() + 60_000,
+    } as const;
+    const session = chat("/repo", {
+      blocks: [{ id: "u", role: "user", text: "go", startedAt: 1_000 }, edit("t")],
+      modelRuns: [{ ...run, id: "old", route: "grok", startedAt: 1, expiresAt: 2 }, run],
+      jobs: [{ id: "j", description: "", kind: "shell", startedAt: 3_000 }],
+    });
+    expect(liveAgentsFromSessions([session])[0]).toMatchObject({
+      activity: "Waiting on GPT-6.3 Astra", startedAt: 3_000,
+    });
+    expect(liveAgentsFromSessions([{ ...session, jobs: [] }])[0].startedAt).toBe(4_000);
+    expect(liveAgentsFromSessions([{ ...session, modelRuns: [] }])[0].activity).toBe("Background work");
+    expect(liveAgentsFromSessions([{ ...session, busy: true }])[0]).toMatchObject({
+      activity: "Edited src/App.tsx", startedAt: 1_000,
+    });
   });
 
   it("maps a busy turn into a live agent", () => {

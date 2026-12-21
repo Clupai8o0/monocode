@@ -17,25 +17,30 @@ export function useModelRunExpiry(
 
   // More sessions may share the deadline by the time the timer fires.
   const prune = useEffectEvent((now: number) => {
+    let next = Infinity;
     for (const session of sessions) {
-      if (session.modelRuns?.some((run) => run.expiresAt <= now)) {
-        reportRun(session.id, { action: "prune" });
+      let due = false;
+      for (const run of session.modelRuns ?? []) {
+        if (run.expiresAt <= now) due = true;
+        else next = Math.min(next, run.expiresAt);
       }
+      if (due) reportRun(session.id, { action: "prune" });
     }
+    return next;
   });
 
   useEffect(() => {
-    if (!Number.isFinite(earliest)) return;
     let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      const delay = Math.max(0, Math.ceil(earliest - Date.now()));
+    const schedule = (deadline: number) => {
+      if (!Number.isFinite(deadline)) return;
+      const delay = Math.max(0, Math.ceil(deadline - Date.now()));
       timer = setTimeout(() => {
         const now = Date.now();
-        if (now < earliest) schedule();
-        else prune(now);
+        // A detached chat may disappear without the prune causing a render.
+        schedule(now < deadline ? deadline : prune(now));
       }, delay);
     };
-    schedule();
+    schedule(earliest);
     return () => clearTimeout(timer);
   }, [earliest]);
 }

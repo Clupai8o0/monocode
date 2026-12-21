@@ -20,8 +20,21 @@ export class WindowModelRuns {
     return this.sessions.get(id);
   }
 
+  values() {
+    return this.sessions.values();
+  }
+
   forget(id: string) {
     if (this.sessions.delete(id)) this.onChange?.([...this.sessions.values()]);
+  }
+
+  prune(id: string, now: number) {
+    const session = this.get(id);
+    if (!session) return;
+    const modelRuns = liveModelRuns(session.modelRuns, now);
+    if (modelRuns.length !== session.modelRuns?.length) {
+      this.remember({ ...session, modelRuns }, now);
+    }
   }
 
   forgetProject(matches: (cwd: string) => boolean) {
@@ -112,8 +125,10 @@ export function rememberLoadedSession(
   maxBytes = SESSION_LOAD_CACHE_MAX_BYTES,
 ) {
   cache.delete(session.id);
-  // A cached transcript must never restore a run that ended while detached.
-  if (session.modelRuns) session = { ...session, modelRuns: undefined };
+  // The runtime and window own live work. A released transcript can outlast both.
+  if (session.modelRuns || session.jobs) {
+    session = { ...session, modelRuns: undefined, jobs: undefined };
+  }
   const sessionBytes = estimateSessionCacheBytes(session);
   if (limit <= 0 || sessionBytes > maxBytes) return;
 
