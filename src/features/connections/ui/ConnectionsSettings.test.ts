@@ -46,6 +46,15 @@ beforeEach(() => {
     }
     if (command === "remote_ssh_cancel" || command === "remote_ssh_answer")
       return;
+    if (command === "cloud_status")
+      return {
+        hasHetznerToken: false,
+        hasClaudeToken: false,
+        servers: [],
+        unknown: [],
+      };
+    if (command === "cloud_offers") return [];
+    if (command === "remote_ssh_hosts") return [];
     throw new Error(`Unexpected command ${command}`);
   });
   container = document.createElement("div");
@@ -164,6 +173,28 @@ async function openSecrets(tokenPresent = false) {
   expect(requested("secrets.check")).toBe(false);
   await act(async () => button("Secrets").click());
 }
+
+it("labels a machine with its own SSH identity as a cloud server on the Next engine", async () => {
+  machines = [
+    machine,
+    {
+      ...machine,
+      id: "cloud",
+      name: "Singapore",
+      ssh: {
+        target: "monocode@203.0.113.7",
+        remotePort: 3775,
+        engine: "next",
+        identity: { keyFile: "/cloud/key", knownHostsFile: "/cloud/known" },
+      },
+    },
+  ];
+  await render();
+  expect(container.textContent).toContain("Cloud server");
+  expect(container.textContent).not.toContain("SSH · monocode@203.0.113.7");
+  expect(container.textContent).toContain("SSH · me@home");
+  expect(container.textContent).not.toContain("Added by an older MonoCode");
+});
 
 it("hides Secrets without the capability or a Next SSH connection", async () => {
   machines = [machine];
