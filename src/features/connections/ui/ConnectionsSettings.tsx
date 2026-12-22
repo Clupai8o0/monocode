@@ -794,11 +794,21 @@ export function ConnectionsSettings() {
                   <p className="text-[13px] font-medium text-content">
                     Remove {machine.name} from this desktop?
                   </p>
-                  <p>
-                    This closes this desktop’s connection to the machine. It
-                    does not stop the host, and its sessions keep running and
-                    stay on that machine. You can add it again later.
-                  </p>
+                  {machine.ssh?.identity ? (
+                    <p>
+                      This closes this desktop’s connection to the cloud
+                      server. The server keeps running and keeps billing, and
+                      this connection cannot be added again. To stop paying
+                      for it, delete it in the “Rent a Hetzner server” section
+                      instead.
+                    </p>
+                  ) : (
+                    <p>
+                      This closes this desktop’s connection to the machine. It
+                      does not stop the host, and its sessions keep running and
+                      stay on that machine. You can add it again later.
+                    </p>
+                  )}
                   {onOldEngine(machine) ? (
                     <p>
                       This connection points at the old engine, which this app

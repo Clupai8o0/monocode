@@ -261,9 +261,10 @@ export function CloudMachines() {
             setNotice(
               `${next.machine.name} is ready. Open folder on a machine → /home/monocode/work`,
             );
-            void refreshStatus();
-            refreshRemoteMachines();
           }
+          // After a failure too: a server that could not be deleted again still bills and must show.
+          void refreshStatus();
+          refreshRemoteMachines();
           return;
         }
       } catch (reason) {
@@ -547,7 +548,7 @@ export function CloudMachines() {
         <button
           type="button"
           className={`${button} self-start`}
-          disabled={!tokensReady || !selectedOffer || busy}
+          disabled={!tokensReady || !selectedOffer || busy || savingTokens}
           onClick={() => void create()}
         >
           {busy

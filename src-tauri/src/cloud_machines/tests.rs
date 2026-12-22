@@ -8,7 +8,14 @@ fn cloud_api_override_requires_debug_and_smoke() {
     let base = || Some("http://127.0.0.1:4321/v1".into());
     assert_eq!(cloud_api_base(false, true, base), HETZNER_DEFAULT_BASE);
     assert_eq!(cloud_api_base(true, false, base), HETZNER_DEFAULT_BASE);
-    assert_eq!(cloud_api_base(true, true, || None), HETZNER_DEFAULT_BASE);
+}
+
+#[test]
+fn a_smoke_run_without_a_test_server_has_no_cloud_api() {
+    assert_eq!(cloud_api_base(true, true, || None), NO_CLOUD_API);
+    let client = HetznerClient::new(NO_CLOUD_API, "token");
+    let error = client.request("GET", "/servers", None).unwrap_err();
+    assert!(error.contains("off in this test run"), "{error}");
 }
 
 #[test]
@@ -27,7 +34,7 @@ fn cloud_api_override_rejects_other_hosts_and_invalid_ports() {
     ] {
         assert_eq!(
             cloud_api_base(true, true, || Some(base.into())),
-            HETZNER_DEFAULT_BASE
+            NO_CLOUD_API
         );
     }
 }

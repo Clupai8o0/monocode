@@ -196,6 +196,8 @@ fn update_store<T>(
 ) -> Result<T, String> {
     let _guard = STORE_LOCK.lock().map_err(|_| "Cloud store is locked")?;
     let path = store_path(app)?;
+    // A second copy of the app on the same data folder must not overwrite this change.
+    let _file_lock = remote::lock_store_file(&path)?;
     let mut store = read_store(&path)?;
     let value = change(&mut store)?;
     write_store(&path, &store)?;
@@ -274,10 +276,17 @@ fn repo_work_name(repo: &str) -> String {
     last.strip_suffix(".git").unwrap_or(last).to_string()
 }
 
-/// Only a debug smoke run may send requests to the local test server.
+/// What a smoke run gets without a usable test server: no API at all.
+const NO_CLOUD_API: &str = "";
+
+/// Only a debug smoke run may send requests to the local test server, and a
+/// smoke run never reaches the real API: without a usable override it gets none.
 fn cloud_api_base(debug: bool, smoke: bool, read_base: impl FnOnce() -> Option<String>) -> String {
-    let Some(base) = (debug && smoke).then(read_base).flatten() else {
+    if !(debug && smoke) {
         return HETZNER_DEFAULT_BASE.into();
+    }
+    let Some(base) = read_base() else {
+        return NO_CLOUD_API.into();
     };
     // Match the literal authority before any URL normalization (aliases,
     // credentials and alternate spellings of loopback are not allowed).
@@ -292,7 +301,7 @@ fn cloud_api_base(debug: bool, smoke: bool, read_base: impl FnOnce() -> Option<S
     {
         base
     } else {
-        HETZNER_DEFAULT_BASE.into()
+        NO_CLOUD_API.into()
     }
 }
 
@@ -326,6 +335,9 @@ impl HetznerClient {
     }
 
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        if self.base == NO_CLOUD_API {
+            return Err("Cloud servers are off in this test run: it has no local test server.".into());
+        }
         let url = format!("{}{}", self.base, path);
         let mut request = match method {
             "GET" => self.agent.get(&url),
@@ -869,25 +881,33 @@ fn cleanup_server(
     if let Some(key) = ssh_key_id {
         let _ = client.delete_ssh_key(key);
     }
-    forget_server(app, local_id, server_id)
+    forget_server(app, local_id, server_id).map_err(|error| {
+        format!("The server is deleted on Hetzner and no longer bills, but MonoCode couldn't finish removing it here ({error}). Delete it again to finish.")
+    })
 }
 
 /// Drops the app's own copy of a server: its record, local keys and saved
 /// connection. Nothing on Hetzner changes.
+///
+/// The saved connection goes first. If it cannot be removed, the record and
+/// the keys stay, so the same action can be tried again and finish the job;
+/// dropping them first would leave a connection nothing in the app can clear.
 fn forget_server(app: &AppHandle, local_id: Option<&str>, server_id: i64) -> Result<(), String> {
+    let dir = local_id.map(|id| server_dir(app, id)).transpose()?;
+    if let Some(dir) = &dir {
+        remote::forget_machines(app, |target| {
+            target
+                .identity
+                .as_ref()
+                .is_some_and(|id| PathBuf::from(&id.key_file).starts_with(dir))
+        })?;
+    }
     update_store(app, |store| {
         store.servers.retain(|s| s.server_id != server_id);
         Ok(())
     })?;
-    if let Some(local_id) = local_id {
-        let dir = server_dir(app, local_id)?;
-        let _ = remote::forget_machines(app, |target| {
-            target
-                .identity
-                .as_ref()
-                .is_some_and(|id| PathBuf::from(&id.key_file).starts_with(&dir))
-        });
-        let _ = std::fs::remove_dir_all(&dir);
+    if let Some(dir) = &dir {
+        let _ = std::fs::remove_dir_all(dir);
     }
     Ok(())
 }
@@ -939,8 +959,7 @@ else echo WAITING; fi\n"
             Ok(output) if output.contains("READY") => return Ok(()),
             Ok(output) if output.contains("FAILED") => {
                 return Err(
-                    "Cloud setup failed on the server (Claude install or repository clone). \
-The server was deleted; try again."
+                    "Cloud setup failed on the server (Claude install or repository clone)."
                         .into(),
                 );
             }
@@ -1159,7 +1178,8 @@ fn cloud_status_sync(app: &AppHandle) -> Result<CloudStatus, String> {
     let store = load_store(app)?;
     let mut servers = Vec::new();
     for entry in &store.servers {
-        let machine_id = machine_id_for_server(app, &entry.local_id)?;
+        // A connections file that cannot be read must not hide a server that bills.
+        let machine_id = machine_id_for_server(app, &entry.local_id).unwrap_or(None);
         servers.push(CloudServerView {
             server_id: entry.server_id,
             name: entry.name.clone(),

@@ -1,6 +1,6 @@
 // node tests/smoke/cloud-fake-hetzner.mjs <requests.json> [port]            serve until killed or 3 minutes pass
 // node tests/smoke/cloud-fake-hetzner.mjs <requests.json> <port> --detach    start that in the background, return once it answers
-// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> <port> --check     fail unless the app deleted the server and its key
+// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> <port> --check     fail unless the app deleted the server, then stop the fake server
 // cloud-machines.json uses 43861. Omit the port to let the OS pick one.
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -16,26 +16,38 @@ if (!logPath) {
 if (mode === "--check") {
   const seen = JSON.parse(readFileSync(logPath, "utf8"));
   const has = (method, path) => seen.some((r) => r.method === method && r.path === path && r.authorized);
-  const missing = [["DELETE", "/servers/42"], ["DELETE", "/ssh_keys/73"]].filter(([m, p]) => !has(m, p));
+  // The app holds no record of this server, so it does not know the key to delete with it.
+  const missing = [["DELETE", "/servers/42"]].filter(([m, p]) => !has(m, p));
+  // Stop the server this run started, so the next run does not meet its leftover state.
+  try {
+    process.kill(Number(readFileSync(`${logPath}.pid`, "utf8")));
+  } catch {
+    // It has already gone.
+  }
   const unauthorized = seen.filter((r) => !r.authorized);
   if (missing.length || unauthorized.length) {
     throw new Error(`missing ${JSON.stringify(missing)}, without the token ${JSON.stringify(unauthorized)}`);
   }
-  console.log(`${seen.length} requests, all with the token; server and key deleted`);
+  console.log(`${seen.length} requests, all with the token; server deleted`);
   process.exit(0);
 }
 
 if (mode === "--detach") {
-  spawn(process.execPath, [fileURLToPath(import.meta.url), logPath, port], {
-    detached: true,
-    stdio: "ignore",
-  }).unref();
-  const until = Date.now() + 5000;
   const answers = () => new Promise((done) => {
     const socket = connect(Number(port), "127.0.0.1");
     socket.once("connect", () => { socket.destroy(); done(true); });
     socket.once("error", () => done(false));
   });
+  if (await answers()) {
+    throw new Error(`port ${port} is already taken, maybe by an earlier run's fake Hetzner server`);
+  }
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), logPath, port], {
+    detached: true,
+    stdio: "ignore",
+  });
+  child.unref();
+  writeFileSync(`${logPath}.pid`, String(child.pid));
+  const until = Date.now() + 5000;
   while (!(await answers())) {
     if (Date.now() > until) {
       throw new Error(`the fake Hetzner server did not start on port ${port}`);
