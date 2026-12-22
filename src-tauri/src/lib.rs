@@ -9,6 +9,7 @@ mod file_lock;
 mod background_work;
 mod chat_background;
 mod checkpoint;
+mod cloud_machines;
 mod codex_mono_store;
 mod control;
 pub mod control_cli;
@@ -409,6 +410,13 @@ pub fn run() {
             remote::remote_ssh_poll,
             remote::remote_ssh_answer,
             remote::remote_ssh_cancel,
+            cloud_machines::cloud_status,
+            cloud_machines::cloud_save_tokens,
+            cloud_machines::cloud_forget,
+            cloud_machines::cloud_offers,
+            cloud_machines::cloud_create,
+            cloud_machines::cloud_delete,
+            cloud_machines::remote_ssh_hosts,
             local_engine::local_engine_status,
             local_engine::local_engine_restart,
             control::control_enable,
