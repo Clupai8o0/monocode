@@ -1,12 +1,52 @@
-// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> [port]
+// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> [port]            serve until killed or 3 minutes pass
+// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> <port> --detach    start that in the background, return once it answers
+// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> <port> --check     fail unless the app deleted the server and its key
 // cloud-machines.json uses 43861. Omit the port to let the OS pick one.
-import { writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect } from "node:net";
+import { fileURLToPath } from "node:url";
 
-const [, , logPath, port = "0"] = process.argv;
+const [, , logPath, port = "0", mode] = process.argv;
 if (!logPath) {
   throw new Error("Expected a request log path and an optional port");
 }
+
+if (mode === "--check") {
+  const seen = JSON.parse(readFileSync(logPath, "utf8"));
+  const has = (method, path) => seen.some((r) => r.method === method && r.path === path && r.authorized);
+  const missing = [["DELETE", "/servers/42"], ["DELETE", "/ssh_keys/73"]].filter(([m, p]) => !has(m, p));
+  const unauthorized = seen.filter((r) => !r.authorized);
+  if (missing.length || unauthorized.length) {
+    throw new Error(`missing ${JSON.stringify(missing)}, without the token ${JSON.stringify(unauthorized)}`);
+  }
+  console.log(`${seen.length} requests, all with the token; server and key deleted`);
+  process.exit(0);
+}
+
+if (mode === "--detach") {
+  spawn(process.execPath, [fileURLToPath(import.meta.url), logPath, port], {
+    detached: true,
+    stdio: "ignore",
+  }).unref();
+  const until = Date.now() + 5000;
+  const answers = () => new Promise((done) => {
+    const socket = connect(Number(port), "127.0.0.1");
+    socket.once("connect", () => { socket.destroy(); done(true); });
+    socket.once("error", () => done(false));
+  });
+  while (!(await answers())) {
+    if (Date.now() > until) {
+      throw new Error(`the fake Hetzner server did not start on port ${port}`);
+    }
+    await new Promise((wait) => setTimeout(wait, 50));
+  }
+  process.exit(0);
+}
+
+// A smoke run is over long before this, so a server nobody stopped still goes away.
+setTimeout(() => process.exit(0), 180_000);
 
 const location = { id: 1, name: "sin", city: "Singapore" };
 function offer(name, cores, hourly, monthly, deprecation = null) {

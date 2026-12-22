@@ -12,6 +12,8 @@
     }
   },
   "steps": [
+    { "do": "node", "name": "fake-hetzner", "script": "tests/smoke/cloud-fake-hetzner.mjs",
+      "args": ["{{appData}}/cloud-requests.json", "43861", "--detach"], "timeout": 10000 },
     { "do": "waitFor", "text": "New session", "timeout": 15000 },
     { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
     { "do": "waitFor", "text": "Connections" },
@@ -37,6 +39,8 @@
     { "do": "expect", "text": "Server deleted." },
     { "do": "expectNot", "text": "Also on your Hetzner account" },
     { "do": "snapshot", "name": "03-cloud-deleted" },
+    { "do": "node", "name": "deleted-on-hetzner", "script": "tests/smoke/cloud-fake-hetzner.mjs",
+      "args": ["{{appData}}/cloud-requests.json", "43861", "--check"], "timeout": 10000 },
     { "do": "quit" }
   ]
 }
