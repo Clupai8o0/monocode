@@ -28,6 +28,18 @@ pub struct SshTarget {
     /// port have none: they point at the old engine and must be moved before use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// Machines MonoCode created itself (cloud servers) carry their own
+    /// key and pinned host key, and ignore the user's SSH config.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<SshIdentity>,
+}
+
+/// A private key and a known_hosts file owned by MonoCode.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshIdentity {
+    pub key_file: String,
+    pub known_hosts_file: String,
 }
 
 pub const NEXT_ENGINE: &str = "next";
@@ -108,23 +120,32 @@ impl Job {
     pub fn message(&self, text: &str) {
         self.inner.lock().unwrap().view.message = text.into();
     }
-    pub fn complete(&self, action: impl FnOnce() -> Result<crate::remote::Machine, String>) {
+    /// Runs the final step and, if it works, marks the job connected. A cancel
+    /// takes the same lock, so it lands either before (and the step is
+    /// skipped) or after (and is ignored). On failure the job is left
+    /// running so the caller can clean up first, then call `fail`.
+    pub fn try_complete(
+        &self,
+        action: impl FnOnce() -> Result<crate::remote::Machine, String>,
+    ) -> Result<(), String> {
         let mut inner = self.inner.lock().unwrap();
-        let result = if self.cancelled.load(Ordering::Relaxed) {
-            Err("Connection cancelled".into())
-        } else {
-            action()
-        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err("Connection cancelled".into());
+        }
+        let machine = action()?;
         inner.view.done = true;
         inner.view.prompt = None;
         inner.answer = None;
-        match result {
-            Ok(machine) => {
-                inner.view.message = "Connected".into();
-                inner.view.machine = Some(machine);
-            }
-            Err(error) => inner.view.error = Some(error),
-        }
+        inner.view.message = "Connected".into();
+        inner.view.machine = Some(machine);
+        Ok(())
+    }
+    pub fn fail(&self, error: String) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.view.done = true;
+        inner.view.prompt = None;
+        inner.answer = None;
+        inner.view.error = Some(error);
     }
     pub fn cancel(&self) {
         let inner = self.inner.lock().unwrap();
@@ -184,8 +205,50 @@ impl Job {
     }
 }
 
+/// A path as an ssh `-o` value: quoted, because ssh splits on spaces
+/// ("Application Support"), and with `%` doubled, because ssh expands tokens.
+fn ssh_config_path(path: &str) -> String {
+    format!(
+        "\"{}\"",
+        path.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('%', "%%")
+    )
+}
+
 fn command(target: &SshTarget, interactive: bool) -> Command {
     let mut command = Command::new("ssh");
+    // OpenSSH keeps the first value of each option, so these come first.
+    if let Some(identity) = &target.identity {
+        command.args([
+            "-F",
+            "none",
+            "-o",
+            // Not `-i`: that checks the path before expanding % tokens.
+            &format!("IdentityFile={}", ssh_config_path(&identity.key_file)),
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "HostKeyAlgorithms=ssh-ed25519",
+            "-o",
+            &format!(
+                "UserKnownHostsFile={}",
+                ssh_config_path(&identity.known_hosts_file)
+            ),
+            "-o",
+            "GlobalKnownHostsFile=none",
+            "-o",
+            "UpdateHostKeys=no",
+        ]);
+    }
     command.args([
         "-T",
         "-o",
@@ -791,12 +854,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancelled_setup_stays_pending_until_cleanup_finishes() {
+        let job = Job::new();
+        job.cancel();
+        let error = job
+            .try_complete(|| panic!("cancelled setup must not save a machine"))
+            .unwrap_err();
+        assert_eq!(error, "Connection cancelled");
+        assert!(!job.view().done);
+        job.fail(error);
+        assert!(job.view().done);
+        assert_eq!(job.view().error.as_deref(), Some("Connection cancelled"));
+    }
+
+    #[test]
+    fn owned_identity_pins_key_and_host_before_user_defaults() {
+        let target = SshTarget {
+            target: "monocode@203.0.113.7".into(),
+            port: None,
+            remote_port: DEFAULT_PORT,
+            engine: None,
+            identity: Some(SshIdentity {
+                key_file: "/data/cloud/a/id_ed25519".into(),
+                known_hosts_file: "/data/cloud/a/known_hosts".into(),
+            }),
+        };
+        let args: Vec<String> = command(&target, true)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = |value: &str| args.iter().position(|a| a == value).unwrap();
+        assert_eq!(&args[..2], ["-F", "none"]);
+        assert!(at("IdentityFile=\"/data/cloud/a/id_ed25519\"") < at("IdentitiesOnly=yes"));
+        assert!(!args.contains(&"-i".to_string()));
+        // OpenSSH uses the first value given, so the pinned ones must win.
+        assert!(at("StrictHostKeyChecking=yes") < at("StrictHostKeyChecking=ask"));
+        assert!(args.contains(&"UserKnownHostsFile=\"/data/cloud/a/known_hosts\"".to_string()));
+        assert!(args.contains(&"PasswordAuthentication=no".to_string()));
+        let spaced = SshTarget {
+            identity: Some(SshIdentity {
+                key_file: "/Users/me/Library/Application Support/x/id_ed25519".into(),
+                known_hosts_file: "/Users/me/Library/Application Support/x/known_hosts".into(),
+            }),
+            ..target.clone()
+        };
+        let spaced_args: Vec<String> = command(&spaced, true)
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(spaced_args.contains(
+            &"UserKnownHostsFile=\"/Users/me/Library/Application Support/x/known_hosts\""
+                .to_string()
+        ));
+        assert!(spaced_args.contains(
+            &"IdentityFile=\"/Users/me/Library/Application Support/x/id_ed25519\"".to_string()
+        ));
+        assert_eq!(ssh_config_path("/a%b/\"c\""), "\"/a%%b/\\\"c\\\"\"");
+        let plain = SshTarget {
+            identity: None,
+            ..target
+        };
+        assert!(!command(&plain, true)
+            .get_args()
+            .any(|a| a == "-F" || a.to_string_lossy().starts_with("IdentityFile=")));
+        let stored: SshTarget =
+            serde_json::from_str(r#"{"target":"me@box","port":null,"remotePort":3774}"#).unwrap();
+        assert!(stored.identity.is_none());
+        let mut paired = spaced;
+        paired.engine = Some(NEXT_ENGINE.into());
+        let saved = serde_json::to_value(&paired).unwrap();
+        assert_eq!(
+            saved["identity"]["keyFile"],
+            paired.identity.as_ref().unwrap().key_file
+        );
+        let restored: SshTarget = serde_json::from_value(saved).unwrap();
+        assert!(restored.uses_next_engine());
+        assert_eq!(restored.identity, paired.identity);
+    }
+
+    #[test]
     fn op_install_uses_a_noninteractive_stdin_pipe_even_for_ssh_aliases() {
         let target = SshTarget {
             target: "pi".into(),
             port: Some(2222),
             remote_port: DEFAULT_PORT,
             engine: Some(NEXT_ENGINE.into()),
+            identity: None,
         };
         let ssh = op_install(&target, false);
         let args: Vec<_> = ssh.get_args().collect();
@@ -926,6 +1069,7 @@ mod tests {
             port: Some(required("MONOCODE_TEST_SSH_PORT").parse().unwrap()),
             remote_port: required("MONOCODE_TEST_HOST_PORT").parse().unwrap(),
             engine: Some(NEXT_ENGINE.into()),
+            identity: None,
         };
         let make_command = || {
             let mut command = command(&target, false);

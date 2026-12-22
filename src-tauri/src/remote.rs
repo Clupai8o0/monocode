@@ -480,6 +480,49 @@ pub fn remote_connect(
     Ok(machine.public())
 }
 
+/// Forget every saved machine `drop` matches and close its tunnel.
+/// Returns the removed machine ids. Used when a cloud server is deleted.
+pub(crate) fn forget_machines(
+    app: &AppHandle,
+    drop: impl Fn(&SshTarget) -> bool,
+) -> Result<Vec<String>, String> {
+    let state = app.state::<RemoteConnections>();
+    let _guard = state
+        .store
+        .lock()
+        .map_err(|_| "Connection store is locked")?;
+    let path = store_path(app)?;
+    let _file_lock = lock_store_file(&path)?;
+    let mut machines = read(&path)?;
+    let removed: Vec<String> = machines
+        .iter()
+        .filter(|m| m.ssh.as_ref().is_some_and(&drop))
+        .map(|m| m.id.clone())
+        .collect();
+    if removed.is_empty() {
+        return Ok(removed);
+    }
+    machines.retain(|m| !removed.contains(&m.id));
+    write(&path, &machines)?;
+    for id in &removed {
+        state.tunnels.remove(id);
+    }
+    Ok(removed)
+}
+
+/// Saved SSH targets by machine id, for the cloud list.
+pub(crate) fn ssh_targets(app: &AppHandle) -> Result<Vec<(String, SshTarget)>, String> {
+    let state = app.state::<RemoteConnections>();
+    let _guard = state
+        .store
+        .lock()
+        .map_err(|_| "Connection store is locked")?;
+    Ok(read(&store_path(app)?)?
+        .into_iter()
+        .filter_map(|m| m.ssh.map(|ssh| (m.id, ssh)))
+        .collect())
+}
+
 #[tauri::command(async)]
 pub fn remote_disconnect(
     app: AppHandle,
@@ -837,12 +880,39 @@ fn save_connected(
     (machine, dropped)
 }
 
+/// Runs on the setup thread and returns the SSH target to connect to.
+pub(crate) type PrepareRun = Box<dyn FnOnce(&Arc<Job>) -> Result<SshTarget, String> + Send>;
+
+/// Gets the setup error; an error it returns is shown after it.
+pub(crate) type PrepareCleanup = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
+
+/// Work that runs inside an SSH setup job before it connects, such as
+/// creating a cloud server. It returns the target to connect to. When the
+/// rest of the setup fails, `on_failure` gets the error and may clean up;
+/// an error it returns is added to the job's error, so the user sees it.
+pub(crate) struct PrepareTarget {
+    pub(crate) run: PrepareRun,
+    pub(crate) on_failure: PrepareCleanup,
+}
+
 fn start_ssh_job(
     app: AppHandle,
     target: SshTarget,
     name: String,
     existing: Option<StoredMachine>,
     upgrade: bool,
+) -> Result<String, String> {
+    start_ssh_job_prepared(app, target, name, existing, upgrade, None)
+}
+
+/// `start_ssh_job` with an optional `PrepareTarget` step first.
+pub(crate) fn start_ssh_job_prepared(
+    app: AppHandle,
+    target: SshTarget,
+    name: String,
+    existing: Option<StoredMachine>,
+    upgrade: bool,
+    prepare: Option<PrepareTarget>,
 ) -> Result<String, String> {
     let job = Job::new();
     let id = job.view().id;
@@ -857,9 +927,16 @@ fn start_ssh_job(
         jobs.insert(id.clone(), job.clone());
     }
     std::thread::spawn(move || {
+        let (run, on_failure) = match prepare {
+            Some(prepare) => (Some(prepare.run), Some(prepare.on_failure)),
+            None => (None, None),
+        };
         let prepared = (|| -> Result<(StoredMachine, Tunnel), String> {
+            let mut target = match run {
+                Some(run) => run(&job)?,
+                None => target,
+            };
             let askpass = job.askpass()?;
-            let mut target = target;
             let mut machine = if let Some(mut existing) = existing {
                 if upgrade && predates_own_identity(&target) {
                     // Saved before Next had its own folder and port: the host it points at is
@@ -962,24 +1039,37 @@ fn start_ssh_job(
             }
             Ok((machine, tunnel))
         })();
-        job.complete(|| {
-            let (machine, tunnel) = prepared?;
-            let state = app.state::<RemoteConnections>();
-            let _guard = state
-                .store
-                .lock()
-                .map_err(|_| "Connection store is locked")?;
-            let path = store_path(&app)?;
-            let _file_lock = lock_store_file(&path)?;
-            let mut machines = read(&path)?;
-            let (machine, dropped) = save_connected(&mut machines, machine);
-            write(&path, &machines)?;
-            if let Some(id) = dropped {
-                state.tunnels.remove(&id);
-            }
-            state.tunnels.insert(machine.id.clone(), tunnel);
-            Ok(machine.public())
+        // A cancel up to the moment the machine is saved still rolls back, and
+        // the job reports done only after the rollback (deleting a cloud
+        // server) has finished.
+        let result = prepared.and_then(|(machine, tunnel)| {
+            job.try_complete(|| {
+                let state = app.state::<RemoteConnections>();
+                let _guard = state
+                    .store
+                    .lock()
+                    .map_err(|_| "Connection store is locked")?;
+                let path = store_path(&app)?;
+                let _file_lock = lock_store_file(&path)?;
+                let mut machines = read(&path)?;
+                let (machine, dropped) = save_connected(&mut machines, machine);
+                write(&path, &machines)?;
+                if let Some(id) = dropped {
+                    state.tunnels.remove(&id);
+                }
+                state.tunnels.insert(machine.id.clone(), tunnel);
+                Ok(machine.public())
+            })
         });
+        if let Err(mut error) = result {
+            if let Some(cleanup) = on_failure {
+                job.message("Setup failed. Cleaning up…");
+                if let Err(cleanup_error) = cleanup(&error) {
+                    error = format!("{error} {cleanup_error}");
+                }
+            }
+            job.fail(error);
+        }
     });
     Ok(id)
 }
@@ -999,6 +1089,7 @@ pub fn remote_ssh_begin(
             port,
             remote_port: remote_ssh::DEFAULT_PORT,
             engine: None,
+            identity: None,
         },
         name.trim().chars().take(100).collect(),
         None,
@@ -1066,6 +1157,7 @@ mod tests {
             port: None,
             remote_port,
             engine: engine.map(Into::into),
+            identity: None,
         };
         assert!(super::predates_own_identity(&target(3774, None)));
         // Saved before the marker existed, even on the Next port.
@@ -1263,6 +1355,7 @@ mod tests {
             port: None,
             remote_port: 3775,
             engine: Some("next".into()),
+            identity: None,
         };
         for days in [1, 7, 30] {
             assert!(op_grant_target(Some(&target), days).is_ok());

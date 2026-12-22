@@ -1,0 +1,46 @@
+{
+  "name": "cloud-machines",
+  "timeoutMs": 60000,
+  "env": { "MONOCODE_CLOUD_API_BASE": "http://127.0.0.1:43861" },
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"codex\",\"model\":\"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.newLayoutPromptDismissed": "1",
+      "monocode.moveIn.v1": "{\"state\":\"dismissed\"}"
+    }
+  },
+  "steps": [
+    { "do": "node", "name": "fake-hetzner", "script": "tests/smoke/cloud-fake-hetzner.mjs",
+      "args": ["{{appData}}/cloud-requests.json", "43861", "--detach"], "timeout": 10000 },
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "selector": "button[aria-label^=\"Settings (\"]" },
+    { "do": "waitFor", "text": "Connections" },
+    { "do": "measure", "name": "cloud-section-visible", "timeout": 300,
+      "action": { "do": "click", "text": "Connections" },
+      "in": "[data-setting-id=\"remote-machines\"]", "text": "Rent a Hetzner server" },
+    { "do": "expect", "selector": "[data-setting-id=\"remote-machines\"] select", "value": "sin" },
+    { "do": "expectNot", "selector": "input[name=\"cloud-offer\"]" },
+    { "do": "type", "selector": "input[aria-label=\"Hetzner API token\"]", "text": "SmokeHetznerToken" },
+    { "do": "measure", "name": "cloud-offers-listed", "timeout": 500,
+      "action": { "do": "click", "text": "Save tokens" },
+      "selector": "fieldset:has(input[name=\"cloud-offer\"][value=\"cpx22\"]):has(input[name=\"cloud-offer\"][value=\"cpx32\"])" },
+    { "do": "expectNot", "text": "cpx11" },
+    { "do": "expect", "text": "Also on your Hetzner account" },
+    { "do": "expect", "text": "monocode-a1b2c3" },
+    { "do": "snapshot", "name": "01-cloud-offers" },
+    { "do": "click", "selector": "button[aria-label=\"Delete monocode-a1b2c3\"]" },
+    { "do": "waitFor", "in": "[role=\"group\"][aria-label=\"Confirm deleting monocode-a1b2c3\"]", "text": "Delete server" },
+    { "do": "snapshot", "name": "02-cloud-confirm" },
+    { "do": "measure", "name": "cloud-server-gone", "timeout": 2000, "gone": true,
+      "action": { "do": "click", "text": "Delete server" },
+      "text": "monocode-a1b2c3" },
+    { "do": "expect", "text": "Server deleted." },
+    { "do": "expectNot", "text": "Also on your Hetzner account" },
+    { "do": "snapshot", "name": "03-cloud-deleted" },
+    { "do": "node", "name": "deleted-on-hetzner", "script": "tests/smoke/cloud-fake-hetzner.mjs",
+      "args": ["{{appData}}/cloud-requests.json", "43861", "--check"], "timeout": 10000 },
+    { "do": "quit" }
+  ]
+}
