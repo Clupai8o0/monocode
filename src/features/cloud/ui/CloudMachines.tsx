@@ -170,6 +170,8 @@ export function CloudMachines() {
   const [hetznerInput, setHetznerInput] = useState("");
   const [claudeInput, setClaudeInput] = useState("");
   const [savingTokens, setSavingTokens] = useState(false);
+  // Counts Hetzner token saves, so the offers load again with the new token.
+  const [hetznerTokenSaves, setHetznerTokenSaves] = useState(0);
   const [location, setLocation] = useState("sin");
   const [offers, setOffers] = useState<CloudOffer[]>([]);
   const [offersLoading, setOffersLoading] = useState(false);
@@ -241,7 +243,7 @@ export function CloudMachines() {
     return () => {
       disposed = true;
     };
-  }, [location, status.hasHetznerToken]);
+  }, [location, status.hasHetznerToken, hetznerTokenSaves]);
 
   useEffect(() => {
     if (!jobId) return;
@@ -304,6 +306,7 @@ export function CloudMachines() {
         hetznerToken: hetznerInput.trim() || null,
         claudeToken: claudeInput.trim() || null,
       });
+      if (hetznerInput.trim()) setHetznerTokenSaves((count) => count + 1);
       setHetznerInput("");
       setClaudeInput("");
       await refreshStatus();

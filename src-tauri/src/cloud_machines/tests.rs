@@ -19,6 +19,17 @@ fn a_smoke_run_without_a_test_server_has_no_cloud_api() {
 }
 
 #[test]
+fn a_server_folder_name_is_a_plain_id() {
+    assert_eq!(
+        server_dir_name("0b9f2c1e-7d3a-4a55-9c0e-1f2a3b4c5d6e"),
+        Ok("0b9f2c1e-7d3a-4a55-9c0e-1f2a3b4c5d6e")
+    );
+    for bad in ["", ".", "..", "a/b", "/tmp", "a b"] {
+        assert!(server_dir_name(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
 fn cloud_api_override_rejects_other_hosts_and_invalid_ports() {
     for base in [
         "http://example.org:4321",

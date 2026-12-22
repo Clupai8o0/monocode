@@ -24,6 +24,12 @@ if (mode === "--check") {
   } catch {
     // It has already gone.
   }
+  // The app must look at the server before deleting it (is it ours?) and after (is it gone?).
+  const at = (method) => seen.findIndex((r) => r.method === method && r.path === "/servers/42");
+  const checkedAfter = seen.slice(at("DELETE") + 1).some((r) => r.method === "GET" && r.path === "/servers/42");
+  if (!missing.length && !(at("GET") >= 0 && at("GET") < at("DELETE") && checkedAfter)) {
+    missing.push(["GET before and after the DELETE", "/servers/42"]);
+  }
   const unauthorized = seen.filter((r) => !r.authorized);
   if (missing.length || unauthorized.length) {
     throw new Error(`missing ${JSON.stringify(missing)}, without the token ${JSON.stringify(unauthorized)}`);

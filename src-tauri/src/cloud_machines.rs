@@ -113,7 +113,20 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn server_dir(app: &AppHandle, local_id: &str) -> Result<PathBuf, String> {
-    Ok(cloud_root(app)?.join(local_id))
+    Ok(cloud_root(app)?.join(server_dir_name(local_id)?))
+}
+
+/// A server's folder is named by its local id, which the app makes as a UUID.
+/// Anything else in a damaged store (an empty id, a path) must not be joined
+/// to the cloud folder: forgetting that server would delete the wrong folder.
+fn server_dir_name(local_id: &str) -> Result<&str, String> {
+    let plain = !local_id.is_empty()
+        && local_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    plain
+        .then_some(local_id)
+        .ok_or_else(|| "Cloud store is invalid".to_string())
 }
 
 fn read_store(path: &Path) -> Result<CloudStore, String> {
@@ -368,7 +381,8 @@ impl HetznerClient {
             Err(ureq::Error::Status(status, response)) => {
                 let mut text = String::new();
                 let _ = response.into_reader().read_to_string(&mut text);
-                Err(self.redact(&hetzner_error(status, &text)))
+                // Redacted before it is shortened: a cut through the token would hide it from the match.
+                Err(self.redact(&hetzner_error(status, &self.redact(&text))))
             }
             Err(ureq::Error::Transport(error)) => {
                 Err(self.redact(&format!("{HETZNER_UNREACHABLE}{error}")))
