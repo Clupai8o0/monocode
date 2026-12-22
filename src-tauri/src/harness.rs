@@ -111,6 +111,36 @@ where
     (tx, done_rx)
 }
 
+/// Waits until both output streams have delivered everything, or `wait` has
+/// passed. One deadline covers both, so a pipe held open delays the exit once.
+fn wait_for_output(stdout: &mpsc::Receiver<()>, stderr: &mpsc::Receiver<()>, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    let _ = stdout.recv_timeout(wait);
+    // A stream that has already finished is still seen with no time left.
+    let _ = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+}
+
+/// Lets a child's stderr lines out until its exit has been announced. A
+/// grandchild can keep the pipe and write long after, and by then the session
+/// may be running another process that those lines would be taken for.
+#[derive(Clone, Default)]
+struct ExitGate(Arc<Mutex<bool>>);
+
+impl ExitGate {
+    /// Runs `emit` unless the exit is out. The lock is held across it, so
+    /// `close` returns only once a line already on its way has gone.
+    fn before_exit(&self, emit: impl FnOnce()) {
+        let closed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*closed {
+            emit();
+        }
+    }
+
+    fn close(&self) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HarnessSseEnd {
@@ -1076,17 +1106,25 @@ pub fn harness_spawn(
 
     let stderr_app = app.clone();
     let stderr_id = session_id.clone();
+    let (stderr_done, stderr_drained) = mpsc::channel();
+    let exit_gate = ExitGate::default();
+    let stderr_gate = exit_gate.clone();
     thread::spawn(move || {
+        // Reading goes on after the exit, so whoever kept the pipe never
+        // blocks on a full one; only the sending stops.
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
-            let _ = stderr_app.emit(
-                STDERR_EVENT,
-                HarnessLine {
-                    session_id: stderr_id.clone(),
-                    line,
-                },
-            );
+            stderr_gate.before_exit(|| {
+                let _ = stderr_app.emit(
+                    STDERR_EVENT,
+                    HarnessLine {
+                        session_id: stderr_id.clone(),
+                        line,
+                    },
+                );
+            });
         }
+        let _ = stderr_done.send(());
     });
 
     let wait_app = app.clone();
@@ -1094,8 +1132,9 @@ pub fn harness_spawn(
     let wait_pid = pid;
     thread::spawn(move || {
         let code = child.wait().ok().and_then(|status| status.code());
-        // Deliver the final batched lines before the exit that follows them.
-        let _ = stdout_drained.recv_timeout(OUTPUT_DRAIN_WAIT);
+        // Deliver the last lines of both streams before the exit that follows
+        // them: an agent's reason for stopping is often only on stderr.
+        wait_for_output(&stdout_drained, &stderr_drained, OUTPUT_DRAIN_WAIT);
         if let Some(store) = wait_store {
             store.sync_auth();
         }
@@ -1110,6 +1149,7 @@ pub fn harness_spawn(
         let tree_exited = stopped && confirm_taskkill(taskkill_status);
         #[cfg(not(windows))]
         let tree_exited = confirm_tree_exit(wait_pid, stopped);
+        exit_gate.close();
         let _ = wait_app.emit(
             EXIT_EVENT,
             HarnessExit {
@@ -4425,6 +4465,85 @@ mod output_batcher_tests {
         let sink = batches.clone();
         let (tx, drained) = spawn_output_batcher(move |batch| sink.lock().unwrap().push(batch));
         (tx, drained, batches)
+    }
+
+    #[test]
+    fn an_exit_waits_for_the_last_lines_of_both_streams() {
+        let (stdout_done, stdout) = mpsc::channel();
+        let (stderr_done, stderr) = mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        stdout_done.send(()).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            sink.lock().unwrap().push("stderr");
+            let _ = stderr_done.send(());
+        });
+        wait_for_output(&stdout, &stderr, Duration::from_secs(5));
+        seen.lock().unwrap().push("exit");
+        assert_eq!(*seen.lock().unwrap(), vec!["stderr", "exit"]);
+    }
+
+    #[test]
+    fn an_exit_sees_a_finished_stderr_after_stdout_used_the_whole_wait() {
+        let (_stdout_open, stdout) = mpsc::channel::<()>();
+        let (stderr_done, stderr) = mpsc::channel();
+        stderr_done.send(()).unwrap();
+        wait_for_output(&stdout, &stderr, Duration::from_millis(20));
+        assert!(stderr.try_recv().is_err(), "the finished stream was not taken");
+    }
+
+    #[test]
+    fn two_streams_held_open_delay_the_exit_only_once() {
+        let (_stdout_open, stdout) = mpsc::channel::<()>();
+        let (_stderr_open, stderr) = mpsc::channel::<()>();
+        let wait = Duration::from_millis(200);
+        let started = Instant::now();
+        wait_for_output(&stdout, &stderr, wait);
+        let took = started.elapsed();
+        assert!(took >= wait, "returned after {took:?}");
+        assert!(took < wait * 2, "waited {took:?} for a {wait:?} limit");
+    }
+
+    #[test]
+    fn a_reader_that_stopped_early_does_not_hold_the_exit() {
+        let (stdout_done, stdout) = mpsc::channel::<()>();
+        let (stderr_done, stderr) = mpsc::channel::<()>();
+        drop(stdout_done);
+        drop(stderr_done);
+        let started = Instant::now();
+        wait_for_output(&stdout, &stderr, Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn no_stderr_line_goes_out_after_the_exit() {
+        let gate = ExitGate::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        gate.before_exit(|| seen.lock().unwrap().push("before"));
+        gate.close();
+        gate.before_exit(|| seen.lock().unwrap().push("after"));
+        assert_eq!(*seen.lock().unwrap(), vec!["before"]);
+    }
+
+    #[test]
+    fn the_exit_waits_for_a_stderr_line_already_on_its_way() {
+        let gate = ExitGate::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started) = mpsc::channel();
+        let (line_gate, line_seen) = (gate.clone(), seen.clone());
+        let line = thread::spawn(move || {
+            line_gate.before_exit(|| {
+                started_tx.send(()).unwrap();
+                thread::sleep(Duration::from_millis(50));
+                line_seen.lock().unwrap().push("line");
+            });
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        gate.close();
+        seen.lock().unwrap().push("exit");
+        line.join().unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec!["line", "exit"]);
     }
 
     #[test]
