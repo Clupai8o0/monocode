@@ -120,6 +120,27 @@ fn wait_for_output(stdout: &mpsc::Receiver<()>, stderr: &mpsc::Receiver<()>, wai
     let _ = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()));
 }
 
+/// Lets a child's stderr lines out until its exit has been announced. A
+/// grandchild can keep the pipe and write long after, and by then the session
+/// may be running another process that those lines would be taken for.
+#[derive(Clone, Default)]
+struct ExitGate(Arc<Mutex<bool>>);
+
+impl ExitGate {
+    /// Runs `emit` unless the exit is out. The lock is held across it, so
+    /// `close` returns only once a line already on its way has gone.
+    fn before_exit(&self, emit: impl FnOnce()) {
+        let closed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*closed {
+            emit();
+        }
+    }
+
+    fn close(&self) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HarnessSseEnd {
@@ -1086,16 +1107,22 @@ pub fn harness_spawn(
     let stderr_app = app.clone();
     let stderr_id = session_id.clone();
     let (stderr_done, stderr_drained) = mpsc::channel();
+    let exit_gate = ExitGate::default();
+    let stderr_gate = exit_gate.clone();
     thread::spawn(move || {
+        // Reading goes on after the exit, so whoever kept the pipe never
+        // blocks on a full one; only the sending stops.
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
-            let _ = stderr_app.emit(
-                STDERR_EVENT,
-                HarnessLine {
-                    session_id: stderr_id.clone(),
-                    line,
-                },
-            );
+            stderr_gate.before_exit(|| {
+                let _ = stderr_app.emit(
+                    STDERR_EVENT,
+                    HarnessLine {
+                        session_id: stderr_id.clone(),
+                        line,
+                    },
+                );
+            });
         }
         let _ = stderr_done.send(());
     });
@@ -1122,6 +1149,7 @@ pub fn harness_spawn(
         let tree_exited = stopped && confirm_taskkill(taskkill_status);
         #[cfg(not(windows))]
         let tree_exited = confirm_tree_exit(wait_pid, stopped);
+        exit_gate.close();
         let _ = wait_app.emit(
             EXIT_EVENT,
             HarnessExit {
@@ -4486,6 +4514,36 @@ mod output_batcher_tests {
         let started = Instant::now();
         wait_for_output(&stdout, &stderr, Duration::from_secs(5));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn no_stderr_line_goes_out_after_the_exit() {
+        let gate = ExitGate::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        gate.before_exit(|| seen.lock().unwrap().push("before"));
+        gate.close();
+        gate.before_exit(|| seen.lock().unwrap().push("after"));
+        assert_eq!(*seen.lock().unwrap(), vec!["before"]);
+    }
+
+    #[test]
+    fn the_exit_waits_for_a_stderr_line_already_on_its_way() {
+        let gate = ExitGate::default();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started) = mpsc::channel();
+        let (line_gate, line_seen) = (gate.clone(), seen.clone());
+        let line = thread::spawn(move || {
+            line_gate.before_exit(|| {
+                started_tx.send(()).unwrap();
+                thread::sleep(Duration::from_millis(50));
+                line_seen.lock().unwrap().push("line");
+            });
+        });
+        started.recv_timeout(Duration::from_secs(5)).unwrap();
+        gate.close();
+        seen.lock().unwrap().push("exit");
+        line.join().unwrap();
+        assert_eq!(*seen.lock().unwrap(), vec!["line", "exit"]);
     }
 
     #[test]
