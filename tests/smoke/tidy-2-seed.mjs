@@ -14,8 +14,9 @@ try {
   const insert = db.prepare(`
     INSERT INTO sessions
       (id, cwd, harness, model, runtime_mode, title, blocks_json, has_user_message,
-       created_at, updated_at, branch, worktree_cwd, worktree_meta_json)
-    VALUES (?, ?, 'codex', 'codex:gpt-5.4', 'default', ?, ?, 1, ?, ?, ?, ?, ?)
+       created_at, updated_at, branch, worktree_cwd, worktree_meta_json,
+       provider_session_id, context_used, context_window)
+    VALUES (?, ?, 'codex', 'codex:gpt-5.4', 'default', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const id of ["stale-a", "stale-b", "stale-c", "clean"]) {
     const clean = id === "clean";
@@ -26,7 +27,9 @@ try {
       { id: "reply", role: "assistant", text },
     ]), at, at, clean ? "mc/tidy-clean" : "main",
     clean ? project + "-worktrees/clean" : null,
-    clean ? JSON.stringify({ mergeTarget: "main" }) : null);
+    clean ? JSON.stringify({ mergeTarget: "main" }) : null,
+    // The freed chat keeps its agent conversation to resume after a restore.
+    clean ? "smoke-conversation" : null, clean ? 1234 : null, clean ? 200000 : null);
   }
 } finally {
   db.close();

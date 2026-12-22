@@ -187,6 +187,7 @@ export type Live = {
   lastCostUsd: number;
   cwd: string;
   claudeSessionId: string;
+  pendingResume?: { missingMessage: string; missing: boolean };
   providerAccountId?: string;
   runtimeMode: RuntimeMode;
   planning: boolean;
@@ -291,8 +292,13 @@ function queueClaudeTurn(
   const start = async () => {
     try {
       const { work } = await serializeSettings(input.sessionId, async () => {
+        const before = liveByThread.get(input.sessionId);
         const live = await ensureLive(input);
-        if (cancelledThreads.delete(input.sessionId)) {
+        // A cancel that arrived while this turn was starting Claude must still stop the turn.
+        if (
+          cancelledThreads.delete(input.sessionId) ||
+          (live !== before && live.cancelled)
+        ) {
           return { work: Promise.resolve() };
         }
         live.sessionEvent = input.onEvent;
@@ -659,8 +665,6 @@ async function ensureLive(input: HarnessSessionInput): Promise<Live> {
 }
 
 async function spawnLive(input: HarnessSessionInput): Promise<Live> {
-  const settingsKey = settingsKeyFor(input);
-  const planning = input.intent === "plan";
   const existing = liveByThread.get(input.sessionId);
   if (existing) {
     if (existing.cwd !== input.cwd) {
@@ -722,9 +726,16 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     resumeByThread.delete(input.sessionId);
   }
   const { path } = await resolveClaudeBinaryImpl();
+  return startClaudeProcess(input, path, canResume ? resume?.sessionId : undefined);
+}
+
+async function startClaudeProcess(
+  input: HarnessSessionInput,
+  path: string,
+  resumeId?: string,
+): Promise<Live> {
   const liveRef: { current: Live | null } = { current: null };
-  const claudeSessionId =
-    canResume && resume ? resume.sessionId : crypto.randomUUID();
+  const claudeSessionId = resumeId ?? crypto.randomUUID();
   const retained = tasksByThread.get(input.sessionId);
   const claudeTasks =
     retained?.providerSessionId === claudeSessionId
@@ -734,11 +745,7 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     providerSessionId: claudeSessionId,
     tasks: claudeTasks,
   });
-  const launch = launchOptions(
-    input,
-    canResume ? resume?.sessionId : undefined,
-    claudeSessionId,
-  );
+  const launch = launchOptions(input, resumeId, claudeSessionId);
 
   const live: Live = {
     alive: true,
@@ -758,10 +765,16 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     lastCostUsd: 0,
     cwd: input.cwd,
     claudeSessionId,
+    pendingResume: resumeId
+      ? {
+          missingMessage: `No conversation found with session ID: ${claudeSessionId}`,
+          missing: false,
+        }
+      : undefined,
     providerAccountId: input.providerAccountId,
     runtimeMode: input.runtimeMode,
-    planning,
-    settingsKey,
+    planning: input.intent === "plan",
+    settingsKey: settingsKeyFor(input),
     sessionEvent: input.onEvent,
     onEvent: (event) => {
       if (live.muteUpdates) {
@@ -821,7 +834,7 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
         if (!other || other === current) {
           remoteControlEnded(input.sessionId);
         }
-        if (!current?.muteUpdates) {
+        if (!current?.muteUpdates && !current?.pendingResume?.missing) {
           (current?.onEvent ?? input.onEvent)({ type: "session.ended", code });
         }
         if (current) {
@@ -840,6 +853,11 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
         current.held.push(ended);
       } else {
         ended();
+      }
+    },
+    (line) => {
+      if (live.pendingResume && line.trim() === live.pendingResume.missingMessage) {
+        live.pendingResume.missing = true;
       }
     },
   );
@@ -872,6 +890,7 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
 
   try {
     const initReply = await live.control.request({ subtype: "initialize" });
+    live.pendingResume = undefined;
     startRemoteControlAfterInit(input.sessionId, live, initReply);
     live.onEvent({
       type: "session.providerBound",
@@ -880,6 +899,19 @@ async function spawnLive(input: HarnessSessionInput): Promise<Live> {
     live.onEvent({ type: "session.started" });
     return live;
   } catch (error) {
+    // Claude rejects a missing transcript before initialize, so the queued
+    // turn has not been written yet. A fresh spawn has no resume to retry.
+    if (live.pendingResume?.missing && !live.cancelled && !live.muteUpdates) {
+      // Forget stops the child and clears any cancellation queued before spawn.
+      const cancelled = cancelledThreads.has(input.sessionId);
+      await forgetClaudeSession(input.sessionId);
+      if (cancelled) cancelledThreads.add(input.sessionId);
+      input.onEvent({
+        type: "status",
+        text: "The earlier conversation is no longer available, so this continues in a new one.",
+      });
+      return startClaudeProcess(input, path);
+    }
     await stopClaudeSession(input.sessionId);
     throw error;
   }
@@ -939,6 +971,20 @@ function handleLine(sessionId: string, live: Live, line: string): void {
 
   const type = stringField(rec, "type");
   if (type === "keep_alive") return;
+
+  // stderr and stdout travel separately. A zero-turn failure alone could be auth.
+  if (
+    live.pendingResume &&
+    type === "result" &&
+    rec.subtype === "error_during_execution" &&
+    rec.is_error === true &&
+    rec.num_turns === 0 &&
+    Array.isArray(rec.errors) &&
+    rec.errors.includes(live.pendingResume.missingMessage)
+  ) {
+    live.pendingResume.missing = true;
+    return;
+  }
 
   const cancelId = parseControlCancelId(rec);
   if (cancelId) {

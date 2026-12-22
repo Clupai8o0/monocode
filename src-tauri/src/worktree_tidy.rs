@@ -784,11 +784,7 @@ fn restore(
     let conn = store.lock_conn()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     // Use Git's path, as prepare_removal did, even for a /var alias.
-    tx.execute(
-        "DELETE FROM worktree_removals WHERE path = ?1",
-        [&tree.path],
-    )
-    .map_err(|e| e.to_string())?;
+    crate::worktrees::close_removal_journal(&tx, &tree.path)?;
     for id in session_ids {
         let saved: Option<String> = tx
             .query_row(
@@ -814,6 +810,31 @@ fn restore(
             continue;
         }
         let restored = if cwd.is_dir() { &saved } else { &tree.path };
+        // Reattaching consumes the resume row even if the folder changed or
+        // the user started another conversation while detached.
+        let resume: Option<(String, String)> = tx
+            .query_row(
+                "SELECT r.path, r.cwd FROM worktree_resumes r JOIN sessions s ON s.id = r.session_id
+                 WHERE r.session_id = ?1 AND r.harness = s.harness
+                   AND r.provider_account_id = COALESCE(s.provider_account_id, 'default')",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if resume.is_some_and(|(root, folder)| {
+            same_path(Path::new(&root), path)
+                && same_path(&expand_home(&folder), &expand_home(restored))
+        }) {
+            tx.execute(
+                "UPDATE sessions SET (provider_session_id, context_used, context_window) = (
+                   SELECT provider_session_id, context_used, context_window
+                   FROM worktree_resumes WHERE session_id = ?1
+                 ) WHERE id = ?1 AND COALESCE(provider_session_id, '') = ''",
+                [id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         tx.execute(
             "UPDATE sessions SET worktree_removed = 0, branch = ?2, worktree_cwd = ?3 WHERE id = ?1",
             rusqlite::params![id, branch, restored],

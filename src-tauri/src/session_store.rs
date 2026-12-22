@@ -1016,7 +1016,25 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
          CREATE TABLE IF NOT EXISTS worktree_removals (
            path TEXT PRIMARY KEY,
            sessions_json TEXT NOT NULL
-         );",
+         );
+         CREATE TABLE IF NOT EXISTS worktree_resumes (
+           session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+           path TEXT NOT NULL,
+           cwd TEXT NOT NULL,
+           harness TEXT NOT NULL,
+           provider_account_id TEXT NOT NULL,
+           provider_session_id TEXT NOT NULL,
+           context_used INTEGER,
+           context_window INTEGER
+         );
+         CREATE TRIGGER IF NOT EXISTS clear_worktree_resume
+         AFTER UPDATE OF worktree_removed, harness, provider_account_id ON sessions
+         WHEN (OLD.worktree_removed = 1 AND NEW.worktree_removed = 0)
+           OR OLD.harness <> NEW.harness
+           OR COALESCE(OLD.provider_account_id, 'default') <> COALESCE(NEW.provider_account_id, 'default')
+         BEGIN
+           DELETE FROM worktree_resumes WHERE session_id = NEW.id;
+         END;",
     )?;
     // Compatibility only: earlier Inbox Ask builds saved temporary chats here.
     // Keep those records off normal surfaces without deleting their transcripts.
