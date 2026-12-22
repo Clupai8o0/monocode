@@ -111,6 +111,15 @@ where
     (tx, done_rx)
 }
 
+/// Waits until both output streams have delivered everything, or `wait` has
+/// passed. One deadline covers both, so a pipe held open delays the exit once.
+fn wait_for_output(stdout: &mpsc::Receiver<()>, stderr: &mpsc::Receiver<()>, wait: Duration) {
+    let deadline = Instant::now() + wait;
+    let _ = stdout.recv_timeout(wait);
+    // A stream that has already finished is still seen with no time left.
+    let _ = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+}
+
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct HarnessSseEnd {
@@ -1076,6 +1085,7 @@ pub fn harness_spawn(
 
     let stderr_app = app.clone();
     let stderr_id = session_id.clone();
+    let (stderr_done, stderr_drained) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(stderr).lines() {
             let Ok(line) = line else { break };
@@ -1087,6 +1097,7 @@ pub fn harness_spawn(
                 },
             );
         }
+        let _ = stderr_done.send(());
     });
 
     let wait_app = app.clone();
@@ -1094,8 +1105,9 @@ pub fn harness_spawn(
     let wait_pid = pid;
     thread::spawn(move || {
         let code = child.wait().ok().and_then(|status| status.code());
-        // Deliver the final batched lines before the exit that follows them.
-        let _ = stdout_drained.recv_timeout(OUTPUT_DRAIN_WAIT);
+        // Deliver the last lines of both streams before the exit that follows
+        // them: an agent's reason for stopping is often only on stderr.
+        wait_for_output(&stdout_drained, &stderr_drained, OUTPUT_DRAIN_WAIT);
         if let Some(store) = wait_store {
             store.sync_auth();
         }
@@ -4425,6 +4437,55 @@ mod output_batcher_tests {
         let sink = batches.clone();
         let (tx, drained) = spawn_output_batcher(move |batch| sink.lock().unwrap().push(batch));
         (tx, drained, batches)
+    }
+
+    #[test]
+    fn an_exit_waits_for_the_last_lines_of_both_streams() {
+        let (stdout_done, stdout) = mpsc::channel();
+        let (stderr_done, stderr) = mpsc::channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = seen.clone();
+        stdout_done.send(()).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            sink.lock().unwrap().push("stderr");
+            let _ = stderr_done.send(());
+        });
+        wait_for_output(&stdout, &stderr, Duration::from_secs(5));
+        seen.lock().unwrap().push("exit");
+        assert_eq!(*seen.lock().unwrap(), vec!["stderr", "exit"]);
+    }
+
+    #[test]
+    fn an_exit_sees_a_finished_stderr_after_stdout_used_the_whole_wait() {
+        let (_stdout_open, stdout) = mpsc::channel::<()>();
+        let (stderr_done, stderr) = mpsc::channel();
+        stderr_done.send(()).unwrap();
+        wait_for_output(&stdout, &stderr, Duration::from_millis(20));
+        assert!(stderr.try_recv().is_err(), "the finished stream was not taken");
+    }
+
+    #[test]
+    fn two_streams_held_open_delay_the_exit_only_once() {
+        let (_stdout_open, stdout) = mpsc::channel::<()>();
+        let (_stderr_open, stderr) = mpsc::channel::<()>();
+        let wait = Duration::from_millis(200);
+        let started = Instant::now();
+        wait_for_output(&stdout, &stderr, wait);
+        let took = started.elapsed();
+        assert!(took >= wait, "returned after {took:?}");
+        assert!(took < wait * 2, "waited {took:?} for a {wait:?} limit");
+    }
+
+    #[test]
+    fn a_reader_that_stopped_early_does_not_hold_the_exit() {
+        let (stdout_done, stdout) = mpsc::channel::<()>();
+        let (stderr_done, stderr) = mpsc::channel::<()>();
+        drop(stdout_done);
+        drop(stderr_done);
+        let started = Instant::now();
+        wait_for_output(&stdout, &stderr, Duration::from_secs(5));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[test]
