@@ -8,6 +8,7 @@ import {
   Plus,
   Trash2,
 } from "../../../shared/ui/icons";
+import { CloudMachines } from "../../cloud/ui/CloudMachines";
 import { PhoneHubSettings } from "../../phoneHub/ui/PhoneHubSettings";
 import {
   connectMachine,
@@ -291,6 +292,7 @@ export function ConnectionsSettings() {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
+  const [sshHosts, setSshHosts] = useState<string[]>([]);
   const [port, setPort] = useState("");
   const [jobId, setJobId] = useState<string>();
   const [job, setJob] = useState<SshSetup>();
@@ -326,6 +328,21 @@ export function ConnectionsSettings() {
         );
     };
   }, []);
+  useEffect(() => {
+    if (!adding) {
+      setSshHosts([]);
+      return;
+    }
+    let disposed = false;
+    void invoke<string[]>("remote_ssh_hosts")
+      .then((hosts) => {
+        if (!disposed && Array.isArray(hosts)) setSshHosts(hosts);
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+    };
+  }, [adding]);
   useEffect(() => {
     if (!hasNextSsh) return;
     void invoke<{ version: string; id: string | null }>("remote_host_build")
@@ -675,7 +692,9 @@ export function ConnectionsSettings() {
                   </div>
                   <div className="mt-1 truncate text-[12px] text-content/45">
                     {machine.ssh
-                      ? `SSH · ${machine.ssh.target}${machine.ssh.port ? ` · port ${machine.ssh.port}` : ""}`
+                      ? machine.ssh.identity
+                        ? "Cloud server"
+                        : `SSH · ${machine.ssh.target}${machine.ssh.port ? ` · port ${machine.ssh.port}` : ""}`
                       : machine.endpoint}
                   </div>
                   <div className="mt-1 text-[12px] text-content/50">
@@ -844,6 +863,7 @@ export function ConnectionsSettings() {
           Add your always-on Windows, Mac, or Linux machine to get started.
         </div>
       ) : null}
+      <CloudMachines />
       {adding && (
         <form
           className="flex flex-col gap-4 rounded-xl border border-stroke p-5"
@@ -872,6 +892,22 @@ export function ConnectionsSettings() {
               spellCheck={false}
             />
           </label>
+          {sshHosts.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-content/65">
+              <span>From your SSH config:</span>
+              {sshHosts.map((host) => (
+                <button
+                  key={host}
+                  type="button"
+                  disabled={busy}
+                  className="rounded-lg border border-content/15 bg-content/3 px-2 py-1 text-[12px] hover:bg-selection disabled:opacity-40"
+                  onClick={() => setTarget(host)}
+                >
+                  {host}
+                </button>
+              ))}
+            </div>
+          )}
           <label className="flex flex-col gap-1.5 text-[12px] text-content/65">
             Name <span className="sr-only">(optional)</span>
             <input

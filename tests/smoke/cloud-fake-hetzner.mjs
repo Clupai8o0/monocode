@@ -1,0 +1,85 @@
+// node tests/smoke/cloud-fake-hetzner.mjs <requests.json> [port]
+// cloud-machines.json uses 43861. Omit the port to let the OS pick one.
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+
+const [, , logPath, port = "0"] = process.argv;
+if (!logPath) {
+  throw new Error("Expected a request log path and an optional port");
+}
+
+const location = { id: 1, name: "sin", city: "Singapore" };
+function offer(name, cores, hourly, monthly, deprecation = null) {
+  return {
+    name, cores, architecture: "x86", memory: cores * 2, disk: cores * 40,
+    locations: [{ ...location, available: true, deprecation }],
+    prices: [{
+      location: location.name,
+      price_hourly: { gross: hourly },
+      price_monthly: { gross: monthly },
+    }],
+  };
+}
+
+const types = [
+  offer("cpx32", 4, "0.024", "16.00"),
+  offer("cpx22", 2, "0.012", "8.00"),
+  offer("cpx11", 2, "0.006", "4.00", { announced: "2026-01-01T00:00:00Z" }),
+];
+const server = {
+  id: 42, name: "monocode-a1b2c3", labels: { monocode: "cloud" },
+  server_type: { name: "cpx22" }, location,
+  public_net: { ipv4: { ip: "203.0.113.7" } },
+};
+const key = { id: 73, name: server.name, labels: server.labels };
+let serverExists = true;
+let keyExists = true;
+const requests = [];
+const api = createServer((req, res) => {
+  const { method, url } = req;
+  const authorized = req.headers.authorization === "Bearer SmokeHetznerToken";
+  // Keep the pagination and selector for inspection, never the request headers.
+  requests.push({ method, path: url, authorized });
+  writeFileSync(logPath, JSON.stringify(requests, null, 2));
+
+  function reply(status, body) {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  }
+  if (!authorized) {
+    return reply(401, { error: { code: "unauthorized", message: "Invalid token" } });
+  }
+  const { pathname, searchParams } = new URL(url, "http://127.0.0.1");
+  if (method === "GET") {
+    if (pathname === "/locations") {
+      return reply(200, { locations: [location] });
+    }
+    if (pathname === "/server_types") {
+      return reply(200, { server_types: types });
+    }
+    if (pathname === "/servers" && searchParams.get("label_selector") === "monocode=cloud") {
+      return reply(200, { servers: serverExists ? [server] : [] });
+    }
+    // The app checks ownership before deleting and polls for not_found afterwards.
+    if (pathname === "/servers/42" && serverExists) {
+      return reply(200, { server });
+    }
+    if (pathname === "/ssh_keys") {
+      return reply(200, { ssh_keys: keyExists ? [key] : [] });
+    }
+  }
+  if (method === "DELETE" && pathname === "/servers/42" && serverExists) {
+    serverExists = false;
+    return reply(200, { action: { status: "success" } });
+  }
+  if (method === "DELETE" && pathname === "/ssh_keys/73" && keyExists) {
+    keyExists = false;
+    return reply(204);
+  }
+  return reply(404, { error: { code: "not_found", message: "Resource not found" } });
+});
+
+api.listen(Number(port), "127.0.0.1", () => {
+  writeFileSync(logPath, "[]");
+  console.log(api.address().port);
+});

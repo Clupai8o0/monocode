@@ -331,6 +331,8 @@ export type RemoteMachine = {
     remotePort: number;
     /** "next" once paired with this app's engine; missing on connections saved before it had one. */
     engine?: string | null;
+    /** Cloud servers use a dedicated key and a pinned host key. */
+    identity?: { keyFile: string; knownHostsFile: string } | null;
   } | null;
 };
 

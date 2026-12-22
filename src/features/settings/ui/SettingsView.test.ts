@@ -112,10 +112,17 @@ beforeEach(() => {
   document.body.append(container);
   root = createRoot(container);
   onSelectSection = vi.fn();
-  vi.mocked(invoke).mockReset().mockImplementation(async command => command === "mobile_status" ? {
-    enabled: false, listening: false, name: "Desktop", fingerprint: null,
-    openRouter: true, remoteAddress: "", routerStatus: "Off", addresses: [], devices: [],
-  } : undefined);
+  vi.mocked(invoke).mockReset().mockImplementation(async command => {
+    if (command === "cloud_status") {
+      return { hasHetznerToken: false, hasClaudeToken: false, servers: [], unknown: [] };
+    }
+    if (command === "mobile_status") {
+      return {
+        enabled: false, listening: false, name: "Desktop", fingerprint: null,
+        openRouter: true, remoteAddress: "", routerStatus: "Off", addresses: [], devices: [],
+      };
+    }
+  });
 });
 
 afterEach(async () => {
