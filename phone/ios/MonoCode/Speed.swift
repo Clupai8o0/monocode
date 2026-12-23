@@ -10,6 +10,22 @@ final class Speed {
         let ms = (CACurrentMediaTime() - start) * 1_000
         log.notice("speed \(name.description, privacy: .public) \(ms, format: .fixed(precision: 2), privacy: .public)")
     }
+
+    nonisolated static func note(_ text: String)
+    {
+        log.notice("speed \(text, privacy: .public)")
+    }
+
+    // From the moment iOS created the process, which `launch` can't see.
+    nonisolated static func sinceProcessStart() -> Double
+    {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&query, 4, &info, &size, nil, 0) == 0 else { return -1 }
+        let start = info.kp_proc.p_un.__p_starttime
+        return (Date().timeIntervalSince1970 - Double(start.tv_sec) - Double(start.tv_usec) / 1_000_000) * 1_000
+    }
     #endif
     private let start = CACurrentMediaTime()
     private let name: StaticString
@@ -48,6 +64,9 @@ final class Speed {
         #if DEBUG || SPEED_LOG
         if drawn {
             let elapsed = (CACurrentMediaTime() - start) * 1_000
+            if name.description == "launch" {
+                Self.note(String(format: "process %.2f", Self.sinceProcessStart()))
+            }
             Self.log.notice("speed \(self.name.description, privacy: .public) \(elapsed, format: .fixed(precision: 2), privacy: .public)")
         }
         #endif

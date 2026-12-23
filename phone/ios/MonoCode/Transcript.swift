@@ -73,6 +73,7 @@ enum TranscriptPosition: Equatable {
 
 final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     private typealias Source = UICollectionViewDiffableDataSource<Int, String>
+    private let transcriptLayout = TranscriptLayout()
     private var source: Source!
     private var rows: [String: ChatRow] = [:]
     private var expanded = Set<String>()
@@ -89,25 +90,27 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     init(replies: ReplyStatus)
     {
         self.replies = replies
-        let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
-        let item = NSCollectionLayoutItem(layoutSize: size)
-        let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
-        let section = NSCollectionLayoutSection(group: group)
-        section.contentInsets.bottom = 12
-        super.init(frame: .zero, collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
+        super.init(frame: .zero, collectionViewLayout: transcriptLayout)
+        // display() restores its own reading anchor. layoutSubviews() owns
+        // following and fold offsets, including intermediate animation frames.
+        transcriptLayout.isReading = { [weak self] in
+            self?.position == .reading && self?.applying == false
+        }
         backgroundColor = UIColor(Mono.background)
         contentInsetAdjustmentBehavior = .never
+        selfSizingInvalidation = .enabled
         allowsSelection = false
         alwaysBounceVertical = true
         keyboardDismissMode = .interactive
         delegate = self
-        register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+        register(TranscriptCell.self, forCellWithReuseIdentifier: "row")
         source = Source(collectionView: self) { [weak self] collection, index, id in
             let cell = collection.dequeueReusableCell(withReuseIdentifier: "row", for: index)
             self?.configure(cell, id: id)
             return cell
         }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: TranscriptView, _) in
+            for cell in view.visibleCells { cell.invalidateIntrinsicContentSize() }
             view.categoryChanged?()
         }
         loading()
@@ -164,7 +167,8 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         frames.removeAll()
         if !rows.isEmpty {
             rows = [:]
-            source.apply(NSDiffableDataSourceSnapshot<Int, String>(), animatingDifferences: false)
+            transcriptLayout.setIDs([])
+            source.applySnapshotUsingReloadData(NSDiffableDataSourceSnapshot<Int, String>())
         }
         let spinner = UIActivityIndicatorView(style: .medium)
         spinner.color = UIColor(Mono.accent)
@@ -181,6 +185,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         let anchor = position == .reading ? readingPosition() : nil
         applying = true
         UIView.performWithoutAnimation {
+            let reload = rows.isEmpty || (partial && position.stick && !isDragging && !isDecelerating)
             partial = update.hasEarlier
             if update.sameIDs {
                 for id in update.changed {
@@ -199,10 +204,15 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
                 snapshot.appendSections([0])
                 snapshot.appendItems(update.ids)
                 rows = update.rows
-                if !update.changed.isEmpty {
+                if !reload && !update.changed.isEmpty {
                     snapshot.reconfigureItems(update.changed)
                 }
-                source.apply(snapshot, animatingDifferences: false)
+                transcriptLayout.setIDs(update.ids)
+                if reload {
+                    source.applySnapshotUsingReloadData(snapshot)
+                } else {
+                    source.apply(snapshot, animatingDifferences: false)
+                }
             }
             if backgroundView != nil { backgroundView = nil }
             if let anchor, let index = source.indexPath(for: anchor.id) {
@@ -245,12 +255,6 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         defer { layingOut = false }
         super.layoutSubviews()
         guard !applying, bounds.height > 0, bounds.width > 0, backgroundView == nil else { return }
-        // A tail with many hidden blocks can be shorter than the viewport.
-        // Exposing it at the top would move it down when the prefix arrives.
-        if partial && contentSize.height < bounds.height {
-            alpha = 0
-            return
-        }
         if !isDragging && !isDecelerating {
             // Self-sizing estimates change as the last cells come into view.
             // Settle them in this layout transaction, before the first frame.
@@ -273,6 +277,12 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
                 super.layoutSubviews()
             }
         }
+        // A tail with hidden blocks can shrink below the viewport as the
+        // last cells settle. Showing it now would jump when the prefix arrives.
+        if partial && contentSize.height < bounds.height {
+            alpha = 0
+            return
+        }
         if alpha == 0 { alpha = 1 }
         if window != nil {
             for speed in frames { speed.afterFrame() }
@@ -284,7 +294,18 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     {
         super.didMoveToWindow()
         if window != nil { setNeedsLayout() }
+        #if DEBUG || SPEED_LOG
+        if window != nil { SpeedProbe.start(self) }
+        #endif
     }
+
+    #if DEBUG || SPEED_LOG
+    func probeScroll(by distance: CGFloat)
+    {
+        position = .reading
+        contentOffset.y = max(0, contentOffset.y + distance)
+    }
+    #endif
 
     func followEnd()
     {

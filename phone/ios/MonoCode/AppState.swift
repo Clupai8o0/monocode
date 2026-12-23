@@ -124,6 +124,9 @@ final class AppState: ObservableObject {
         if let launch {
             launch.afterFrame()
             self.launch = nil
+            #if DEBUG || SPEED_LOG
+            SpeedProbe.open(self)
+            #endif
         }
     }
 

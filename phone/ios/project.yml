@@ -36,6 +36,8 @@ targets:
           NSAllowsLocalNetworking: true
         UIUserInterfaceStyle: Dark
         # Sideways, the keyboard covers a waiting question.
+        # Without this an iPhone Pro holds the app's own animations to 60 frames a second.
+        CADisableMinimumFrameDurationOnPhone: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UILaunchScreen:
