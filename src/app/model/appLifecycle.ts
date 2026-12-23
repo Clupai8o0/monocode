@@ -146,6 +146,8 @@ async function sessionsToSave(
     return [
       ...workspace.sessions(),
       ...closed.flatMap(({ id, modelRuns }) => {
+        // Nothing saved means nothing to reopen (a deleted chat, an Inbox Ask):
+        // blocking the quit for it would only trap the user in the app.
         const session = saved.get(id);
         return session ? [{ ...session, modelRuns }] : [];
       }),
@@ -163,6 +165,8 @@ export async function handleQuitRequested(): Promise<boolean> {
     quitting = true;
     try {
       const sessions = await sessionsToSave(liveWorkspace);
+      // Another window called the quit off during the reads.
+      if (!quitting) return false;
       quitSaving = true;
       await persistQuitState(
         sessions,

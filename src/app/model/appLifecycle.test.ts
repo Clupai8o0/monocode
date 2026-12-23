@@ -451,6 +451,13 @@ describe("coordinated quit", () => {
       const { handleQuitRequested } = await import("./appLifecycle");
       vi.mocked(getSession).mockRejectedValueOnce(new Error("disk"));
       expect(await handleQuitRequested()).toBe(false);
+      // Another window calls it off mid-read: saving must stay on here.
+      vi.mocked(getSession).mockImplementationOnce(async () => {
+        abortQuit();
+        return saved;
+      });
+      expect(await handleQuitRequested()).toBe(false);
+      expect(isQuitSaving()).toBe(false);
       vi.mocked(getSession).mockImplementationOnce(async () => {
         closed = [];
         return saved;
