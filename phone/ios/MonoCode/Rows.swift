@@ -3,7 +3,7 @@ import SwiftUI
 struct TranscriptRow: View {
     let row: ChatRow
     let expanded: Bool
-    let remember: (Bool) -> Void
+    let beginFold: (Bool) -> () -> Void
     let decide: (ApprovalRow, Bool) -> Void
 
     var body: some View {
@@ -33,7 +33,7 @@ struct TranscriptRow: View {
         case .markdown(let piece):
             MarkdownText(piece: piece)
         case .reasoning(let text):
-            FoldRow(open: expanded, remember: remember) {
+            FoldRow(open: expanded, beginFold: beginFold) {
                 Text("Thinking")
             } detail: {
                 if let text {
@@ -44,7 +44,7 @@ struct TranscriptRow: View {
             ApprovalCard(row: approval) { decide(approval, $0) }
         case .tool(let tool):
             if let detail = tool.detail {
-                FoldRow(open: expanded, remember: remember) {
+                FoldRow(open: expanded, beginFold: beginFold) {
                     ToolTitle(tool: tool)
                 } detail: {
                     ScrollView(.horizontal) {
@@ -104,7 +104,7 @@ private struct ToolTitle: View {
 
 private struct FoldRow<Label: View, Detail: View>: View {
     @LocalState var open: Bool
-    let remember: (Bool) -> Void
+    let beginFold: (Bool) -> () -> Void
     @ViewBuilder let label: () -> Label
     @ViewBuilder let detail: () -> Detail
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -112,8 +112,12 @@ private struct FoldRow<Label: View, Detail: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                remember(!open)
-                withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+                let finish = beginFold(!open)
+                withAnimation(.easeOut(duration: 0.15), completionCriteria: .removed) {
+                    open.toggle()
+                } completion: {
+                    finish()
+                }
             } label: {
                 label()
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

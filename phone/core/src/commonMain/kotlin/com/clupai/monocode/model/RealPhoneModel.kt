@@ -74,6 +74,8 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         recallJob?.cancel()
         recall.value = RecallState()
         projectActivity = ProjectActivity()
+        sending.clear()
+        pendingReplies.value = emptySet()
         cacheId = id
         cache = DiskCache(cachePath(id))
     }
@@ -112,10 +114,11 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     override val session = MutableStateFlow<HostSession?>(null)
     override val notice = MutableStateFlow<String?>(null)
     override val pairingBusy = MutableStateFlow(false)
-    override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
+    private val drafts = Drafts(scope, cacheThread)
+    override val unsent: StateFlow<Map<String, Unsent>> = drafts.unsent
     override val newSession = MutableStateFlow<NewSessionState?>(null)
-    private var unsentSerial = 0L
-    private val drafts = mutableMapOf<String, String>()
+    override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
+    private val sending = mutableSetOf<ReplyKey>()
 
     init {
         val saved = prefs.get("pairing")?.let {
@@ -129,6 +132,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 useCache(id)
             }
             pairing.value = saved
+            drafts.restore(Path(this.cacheRoot, cacheId))
             client = HostClient(saved)
             host.value = prefs.get("host")?.let {
                 runCatching { HostJson.decodeFromString(HostDescriptor.serializer(), it) }.getOrNull()
@@ -175,11 +179,14 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     }
 
     /** The activity left the front. Every connection closes. */
-    fun pause()
+    fun pause() = pause(null)
+
+    fun pause(onPaused: (() -> Unit)?)
     {
         foreground = false
         recallModel?.pause()
         stopLoops()
+        drafts.flush(onPaused)
     }
 
     /** `monocode://pair?url=...&token=...&name=...` */
@@ -235,8 +242,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 dropNewSession()
                 unanswered.clear()
                 useCache(newCacheId)
-                unsent.value = emptyMap()
-                drafts.clear()
+                drafts.reset(Path(cacheRoot, newCacheId))
                 client = next
                 pairing.value = candidate
                 host.value = described
@@ -310,8 +316,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         dropNewSession()
         unanswered.clear()
         stopLoops()
-        unsent.value = emptyMap()
-        drafts.clear()
+        drafts.reset(null)
         useCache(NO_CACHE)
         pruneCaches()
         client = null
@@ -428,34 +433,30 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         if (text.isBlank()) {
             return
         }
-        command("Couldn't send", onFailed = { restoreUnsent(id, text) }) { it.send(id, text) }
-    }
-
-    /** Keep a refused message until its chat merges it into the composer; several refusals pile up in order. */
-    private fun restoreUnsent(sessionId: String, text: String)
-    {
-        unsent.update { pending ->
-            val earlier = pending[sessionId]?.text
-            pending + (sessionId to Unsent(if (earlier == null) text else "$earlier\n\n$text", ++unsentSerial))
+        val current = client ?: return
+        val commandId = HostClient.newCommandId()
+        // On disk first, so an ended app can bring it back. A full disk must not stop the send.
+        drafts.sending(commandId, id, text) {
+            if (client !== current) {
+                return@sending
+            }
+            command("Couldn't send", onFailed = { drafts.finish(commandId, refused = true) }) { host ->
+                host.send(id, text, commandId)
+                drafts.finish(commandId, refused = false)
+            }
         }
     }
 
-    override fun draft(sessionId: String): String = drafts[sessionId].orEmpty()
+    override fun draft(sessionId: String): String = drafts.draft(sessionId)
 
     override fun saveDraft(sessionId: String, text: String)
     {
-        if (text.isEmpty()) {
-            drafts.remove(sessionId)
-        } else {
-            drafts[sessionId] = text
-        }
+        drafts.save(sessionId, text)
     }
 
     override fun takeUnsent(sessionId: String): String?
     {
-        val text = unsent.value[sessionId]?.text ?: return null
-        unsent.update { it - sessionId }
-        return text
+        return drafts.take(sessionId)
     }
 
     override fun stop(runId: String)
@@ -466,20 +467,59 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
 
     override fun approve(runId: String, requestId: Int, decision: Decision)
     {
-        val id = openSessionId() ?: return
-        command("Couldn't answer the approval") { it.approve(id, runId, requestId, decision) }
+        reply(ReplyKey(runId, requestId, question = false), "Couldn't answer the approval") { host, id ->
+            host.approve(id, runId, requestId, decision)
+        }
     }
 
     override fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
     {
-        val id = openSessionId() ?: return
-        command("Couldn't send the answer") { it.answer(id, runId, requestId, answers, custom) }
+        reply(ReplyKey(runId, requestId, question = true), "Couldn't send the answer") { host, id ->
+            host.answer(id, runId, requestId, answers, custom)
+        }
     }
 
     override fun skipQuestion(runId: String, requestId: Int)
     {
+        reply(ReplyKey(runId, requestId, question = true), "Couldn't skip the question") { host, id ->
+            host.skipQuestion(id, runId, requestId)
+        }
+    }
+
+    private fun reply(key: ReplyKey, failure: String, send: suspend (HostClient, String) -> Unit)
+    {
         val id = openSessionId() ?: return
-        command("Couldn't skip the question") { it.skipQuestion(id, runId, requestId) }
+        if (key in pendingReplies.value) {
+            return
+        }
+        sending.add(key)
+        pendingReplies.value += key
+        command(failure, onFailed = {
+            sending.remove(key)
+            pendingReplies.value -= key
+        }) { host ->
+            send(host, id)
+            if (client === host) {
+                sending.remove(key)
+                reconcileReplies(session.value)
+            }
+        }
+    }
+
+    // A receipt can arrive before the watch removes the card, or vice versa.
+    private fun reconcileReplies(chat: HostSession?)
+    {
+        if (pendingReplies.value.isEmpty()) {
+            return
+        }
+        pendingReplies.value = pendingReplies.value.filterTo(mutableSetOf()) { key ->
+            key in sending || (chat != null && chat.runId == key.runId &&
+                if (key.question) {
+                    chat.meta.pendingQuestion?.requestId == key.requestId
+                } else {
+                    chat.blocks.any { it.approval?.requestId == key.requestId && it.approval.decided == null }
+                })
+        }
     }
 
     override fun showNotice(message: String)
@@ -520,7 +560,9 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                     return@launch
                 }
                 host.value = described
-                save(mapOf("host" to HostJson.encodeToString(HostDescriptor.serializer(), described)))
+                runCatching {
+                    prefs.put(mapOf("host" to HostJson.encodeToString(HostDescriptor.serializer(), described)))
+                }
                 // Keep what the user already picked on the cached list when the fresh list still allows it.
                 showCatalog(fresh, newSession.value?.pick ?: last)
                 newSession.update { it?.copy(loading = false, loadError = null) }
@@ -665,7 +707,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
             screen.value = Screen.Chat(project.id, id, "New session")
             startLoops()
             if (firstMessage.isNotBlank()) {
-                command("Couldn't send", onFailed = { restoreUnsent(id, firstMessage) }) { it.send(id, firstMessage) }
+                send(firstMessage)
             }
             // Its own job, so leaving the new chat at once can't cancel the save.
             scope.launch { saveQuietly(store) { it.putLastPick(pick) } }
@@ -684,7 +726,9 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         scope.launch {
             try {
                 run(current)
-                liveChat?.refresh()
+                if (client === current) {
+                    liveChat?.refresh()
+                }
             } catch (error: HostError) {
                 if (client !== current) {
                     return@launch
@@ -805,7 +849,12 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 live.start(session.value)
                 mirror = scope.launch {
                     launch { live.link.collect { link.value = it } }
-                    launch { live.state.collect { session.value = it } }
+                    launch {
+                        live.state.collect {
+                            session.value = it
+                            reconcileReplies(it)
+                        }
+                    }
                     launch {
                         live.state.filterNotNull().debounce(1_000).collect {
                             saveQuietly(store) { disk -> disk.putSession(it) }

@@ -12,7 +12,7 @@ struct Transcript: UIViewRepresentable {
 
     func makeUIView(context: Context) -> TranscriptView
     {
-        let collection = TranscriptView()
+        let collection = TranscriptView(replies: feed.replies)
         collection.decide = { approval, allow in approve(approval, allow ? .allow : .deny) }
         feed.attach(collection)
         return collection
@@ -28,12 +28,55 @@ struct Transcript: UIViewRepresentable {
     }
 }
 
+enum TranscriptPosition: Equatable {
+    case following
+    case reading
+    case fold(id: String, y: CGFloat, expanding: Bool)
+
+    var stick: Bool { self == .following }
+
+    mutating func atRest(distanceToEnd: CGFloat)
+    {
+        if distanceToEnd <= 2 { self = .following }
+    }
+
+    // A new line can arrive while a flick settles at the end. Following starts
+    // on arrival, or the reply would grow out of view before the scroll rests.
+    mutating func scrolled(from old: CGFloat, to new: CGFloat, end: CGFloat, dragging: Bool)
+    {
+        if case .fold = self { return }
+        if new >= old && end - new <= 2 {
+            self = .following
+        } else if dragging && end > 0 && new < min(old, end) {
+            self = .reading
+        }
+    }
+
+    mutating func scrollToTop(end: CGFloat)
+    {
+        if end > 0 { self = .reading }
+    }
+
+    func foldOffset(top: CGFloat, end: CGFloat) -> CGFloat?
+    {
+        guard case let .fold(_, y, _) = self else { return nil }
+        return min(end, max(0, top - y))
+    }
+
+    mutating func finishFold(distanceToEnd: CGFloat)
+    {
+        guard case .fold = self else { return }
+        self = .reading
+        atRest(distanceToEnd: distanceToEnd)
+    }
+}
+
 final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     private typealias Source = UICollectionViewDiffableDataSource<Int, String>
     private var source: Source!
     private var rows: [String: ChatRow] = [:]
     private var expanded = Set<String>()
-    private var stick = true
+    private var position = TranscriptPosition.following
     private var layingOut = false
     private var applying = false
     private var partial = false
@@ -41,9 +84,11 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     private var dragOffset: CGFloat = 0
     var categoryChanged: (() -> Void)?
     var decide: ((ApprovalRow, Bool) -> Void)?
+    private let replies: ReplyStatus
 
-    init()
+    init(replies: ReplyStatus)
     {
+        self.replies = replies
         let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(60))
         let item = NSCollectionLayoutItem(layoutSize: size)
         let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [item])
@@ -59,27 +104,50 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
         source = Source(collectionView: self) { [weak self] collection, index, id in
             let cell = collection.dequeueReusableCell(withReuseIdentifier: "row", for: index)
-            guard let self, let row = self.rows[id] else { return cell }
-            let open = self.expanded.contains(id)
-            cell.contentConfiguration = UIHostingConfiguration {
-                TranscriptRow(row: row, expanded: open) { [weak self] value in
-                    if value {
-                        self?.expanded.insert(id)
-                    } else {
-                        self?.expanded.remove(id)
-                    }
-                } decide: { [weak self] approval, allow in
-                    self?.decide?(approval, allow)
-                }
-                .id(id)
-            }
-            .margins(.all, 0)
+            self?.configure(cell, id: id)
             return cell
         }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: TranscriptView, _) in
             view.categoryChanged?()
         }
         loading()
+    }
+
+    private func configure(_ cell: UICollectionViewCell, id: String)
+    {
+        guard let row = rows[id] else { return }
+        let open = expanded.contains(id)
+        cell.contentConfiguration = UIHostingConfiguration { [replies] in
+            TranscriptRow(row: row, expanded: open) { [weak self] value in
+                self?.beginFold(id: id, expanding: value) ?? {}
+            } decide: { [weak self] approval, allow in
+                self?.decide?(approval, allow)
+            }
+            .id(id)
+            .environmentObject(replies)
+        }
+        .margins(.all, 0)
+    }
+
+    private func beginFold(id: String, expanding: Bool) -> () -> Void
+    {
+        if expanding {
+            expanded.insert(id)
+        } else {
+            expanded.remove(id)
+        }
+        guard let index = source.indexPath(for: id), let frame = layoutAttributesForItem(at: index)?.frame else {
+            return {}
+        }
+        let anchor = TranscriptPosition.fold(id: id, y: frame.minY - contentOffset.y, expanding: expanding)
+        position = anchor
+        return { [weak self] in
+            guard let self, position == anchor else { return }
+            setNeedsLayout()
+            layoutIfNeeded()
+            position.finishFold(distanceToEnd: end - contentOffset.y)
+            if position.stick { setNeedsLayout() }
+        }
     }
 
     @available(*, unavailable)
@@ -106,26 +174,39 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
 
     func display(_ update: RowUpdate, tap: Speed?, speed: Speed?)
     {
-        let anchor = stick ? nil : readingPosition()
+        #if DEBUG || SPEED_LOG
+        let began = CACurrentMediaTime()
+        defer { Speed.elapsed("display", since: began) }
+        #endif
+        let anchor = position == .reading ? readingPosition() : nil
         applying = true
         UIView.performWithoutAnimation {
             partial = update.hasEarlier
-            rows = update.rows
-            if !update.sameIDs || !update.changed.isEmpty {
-                var snapshot = source.snapshot()
-                if !update.sameIDs {
-                    snapshot.deleteAllItems()
-                    snapshot.appendSections([0])
-                    snapshot.appendItems(update.ids)
+            if update.sameIDs {
+                for id in update.changed {
+                    rows[id] = update.rows[id]
                 }
+                // A diffable data source forbids reconfigureItems(at:), and a snapshot costs a diff of every row.
+                // Rows off screen pick up their new content when they are next dequeued.
+                for id in update.changed {
+                    if let index = source.indexPath(for: id), let cell = cellForItem(at: index) {
+                        configure(cell, id: id)
+                        cell.invalidateIntrinsicContentSize()
+                    }
+                }
+            } else {
+                var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
+                snapshot.appendSections([0])
+                snapshot.appendItems(update.ids)
+                rows = update.rows
                 if !update.changed.isEmpty {
                     snapshot.reconfigureItems(update.changed)
                 }
                 source.apply(snapshot, animatingDifferences: false)
             }
-            backgroundView = nil
-            layoutIfNeeded()
+            if backgroundView != nil { backgroundView = nil }
             if let anchor, let index = source.indexPath(for: anchor.id) {
+                layoutIfNeeded()
                 for _ in 0..<3 {
                     guard let frame = layoutAttributesForItem(at: index)?.frame else { break }
                     let offset = frame.minY - anchor.y
@@ -134,12 +215,18 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
                     layoutIfNeeded()
                 }
             }
+            applying = false
+            if let tap { frames.append(tap) }
+            if let speed { frames.append(speed) }
+            #if DEBUG || SPEED_LOG
+            let layoutStart = CACurrentMediaTime()
+            #endif
+            setNeedsLayout()
+            layoutIfNeeded()
+            #if DEBUG || SPEED_LOG
+            Speed.elapsed("layout", since: layoutStart)
+            #endif
         }
-        applying = false
-        if let tap { frames.append(tap) }
-        if let speed { frames.append(speed) }
-        setNeedsLayout()
-        layoutIfNeeded()
     }
 
     private func readingPosition() -> (id: String, y: CGFloat)?
@@ -164,11 +251,23 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
             alpha = 0
             return
         }
-        if stick && !isDragging && !isDecelerating {
+        if !isDragging && !isDecelerating {
             // Self-sizing estimates change as the last cells come into view.
             // Settle them in this layout transaction, before the first frame.
             for _ in 0..<3 {
-                let target = end
+                let target: CGFloat
+                if case let .fold(id, _, _) = position {
+                    guard let index = source.indexPath(for: id), let frame = layoutAttributesForItem(at: index)?.frame,
+                          let offset = position.foldOffset(top: frame.minY, end: end) else {
+                        position = .reading
+                        break
+                    }
+                    target = offset
+                } else if position.stick {
+                    target = end
+                } else {
+                    break
+                }
                 if abs(contentOffset.y - target) < 0.5 { break }
                 contentOffset.y = target
                 super.layoutSubviews()
@@ -190,20 +289,21 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     func followEnd()
     {
         stopScrollingAndZooming()
-        stick = true
+        position = .following
         setNeedsLayout()
         layoutIfNeeded()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView)
     {
+        if case .fold = position { position = .reading }
         dragOffset = contentOffset.y
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView)
     {
-        guard isDragging, !applying, !layingOut else { return }
-        if contentOffset.y < dragOffset && end > 0 { stick = false }
+        guard isDragging || isDecelerating, !applying, !layingOut else { return }
+        position.scrolled(from: dragOffset, to: contentOffset.y, end: end, dragging: isDragging)
         dragOffset = contentOffset.y
     }
 
@@ -219,13 +319,18 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
 
     private func atRest()
     {
-        stick = end - contentOffset.y <= 2
-        if stick { setNeedsLayout() }
+        position.atRest(distanceToEnd: end - contentOffset.y)
+        if position.stick { setNeedsLayout() }
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool
     {
-        stick = false
+        position.scrollToTop(end: end)
         return true
+    }
+
+    func scrollViewDidScrollToTop(_ scrollView: UIScrollView)
+    {
+        atRest()
     }
 }

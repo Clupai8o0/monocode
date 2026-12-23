@@ -164,6 +164,12 @@ fun parseInline(text: String): List<MdSpan>
     }
     val spans = mutableListOf<MdSpan>()
     val plain = StringBuilder()
+    var links: LinkMatcher? = null
+    // A successful scan consumes the whole match. After a valid opener scans to
+    // the end, no later opener of that kind can find a closer in that suffix.
+    var boldLeft = true
+    var starsLeft = true
+    var underscoresLeft = true
 
     fun flushPlain()
     {
@@ -188,7 +194,10 @@ fun parseInline(text: String): List<MdSpan>
         }
 
         if (c == '[') {
-            val link = matchLink(text, i)
+            if (links == null) {
+                links = LinkMatcher(text)
+            }
+            val link = links.matchLink(i)
             if (link != null) {
                 flushPlain()
                 spans.add(MdSpan.Link(label = link.label, url = link.url))
@@ -197,7 +206,7 @@ fun parseInline(text: String): List<MdSpan>
             }
         }
 
-        if (c == '*' && i + 1 < text.length && text[i + 1] == '*') {
+        if (boldLeft && c == '*' && i + 2 < text.length && text[i + 1] == '*' && !text[i + 2].isWhitespace()) {
             val end = findClosingBold(text, i + 2)
             if (end != -1) {
                 flushPlain()
@@ -205,15 +214,21 @@ fun parseInline(text: String): List<MdSpan>
                 i = end + 2
                 continue
             }
+            boldLeft = false
         }
 
-        if (c == '*' || c == '_') {
+        if (((c == '*' && starsLeft) || (c == '_' && underscoresLeft)) && opensItalic(text, i, c)) {
             val end = findClosingItalic(text, i, c)
             if (end != -1) {
                 flushPlain()
                 spans.add(MdSpan.Italic(text.substring(i + 1, end)))
                 i = end + 1
                 continue
+            }
+            if (c == '*') {
+                starsLeft = false
+            } else {
+                underscoresLeft = false
             }
         }
 
@@ -224,60 +239,60 @@ fun parseInline(text: String): List<MdSpan>
     return spans
 }
 
-private data class LinkMatch(val label: String, val url: String, val endIndex: Int)
+internal data class LinkMatch(val label: String, val url: String, val endIndex: Int)
 
-private fun matchLink(text: String, start: Int): LinkMatch?
+internal class LinkMatcher(private val text: String)
 {
-    var closeBracket = -1
-    for (idx in (start + 1) until text.length) {
-        val ch = text[idx]
-        if (ch == '\n' || ch == '[') {
-            return null
-        }
-        if (ch == ']') {
-            closeBracket = idx
-            break
+    private val closing = IntArray(text.length)
+
+    init {
+        val opens = ArrayDeque<Int>()
+        for (i in text.indices) {
+            when (text[i]) {
+                '\n' -> opens.clear()
+                '(' -> opens.addLast(i)
+                ')' -> if (opens.isNotEmpty()) {
+                    closing[opens.removeLast()] = i
+                }
+            }
         }
     }
-    if (closeBracket <= start + 1) {
-        return null
-    }
-    if (closeBracket + 1 >= text.length || text[closeBracket + 1] != '(') {
-        return null
-    }
-    var depth = 0
-    var closeParen = -1
-    for (idx in (closeBracket + 2) until text.length) {
-        val ch = text[idx]
-        if (ch == '\n') {
-            return null
-        }
-        if (ch == '(') {
-            depth++
-        } else if (ch == ')') {
-            if (depth == 0) {
-                closeParen = idx
+
+    fun matchLink(start: Int): LinkMatch?
+    {
+        // Label scans never overlap because another '[' stops the scan.
+        var closeBracket = -1
+        for (idx in (start + 1) until text.length) {
+            val ch = text[idx]
+            if (ch == '\n' || ch == '[') {
+                return null
+            }
+            if (ch == ']') {
+                closeBracket = idx
                 break
             }
-            depth--
         }
+        if (closeBracket <= start + 1) {
+            return null
+        }
+        if (closeBracket + 1 >= text.length || text[closeBracket + 1] != '(') {
+            return null
+        }
+        val closeParen = closing[closeBracket + 1]
+        if (closeParen <= closeBracket + 2) {
+            return null
+        }
+        val label = text.substring(start + 1, closeBracket)
+        val url = text.substring(closeBracket + 2, closeParen).trim()
+        if (url.isEmpty()) {
+            return null
+        }
+        return LinkMatch(label = label, url = url, endIndex = closeParen + 1)
     }
-    if (closeParen <= closeBracket + 2) {
-        return null
-    }
-    val label = text.substring(start + 1, closeBracket)
-    val url = text.substring(closeBracket + 2, closeParen).trim()
-    if (url.isEmpty()) {
-        return null
-    }
-    return LinkMatch(label = label, url = url, endIndex = closeParen + 1)
 }
 
 private fun findClosingBold(text: String, contentStart: Int): Int
 {
-    if (contentStart >= text.length || text[contentStart].isWhitespace()) {
-        return -1
-    }
     var idx = contentStart + 1
     while (idx + 1 < text.length) {
         if (text[idx] == '*' && text[idx + 1] == '*' && !text[idx - 1].isWhitespace()) {
@@ -288,17 +303,14 @@ private fun findClosingBold(text: String, contentStart: Int): Int
     return -1
 }
 
+private fun opensItalic(text: String, start: Int, marker: Char): Boolean
+{
+    return start + 1 < text.length && text[start + 1] != marker && !text[start + 1].isWhitespace() &&
+        !(marker == '_' && start > 0 && text[start - 1].isLetterOrDigit())
+}
+
 private fun findClosingItalic(text: String, start: Int, marker: Char): Int
 {
-    if (start + 1 >= text.length) {
-        return -1
-    }
-    if (text[start + 1] == marker || text[start + 1].isWhitespace()) {
-        return -1
-    }
-    if (marker == '_' && start > 0 && text[start - 1].isLetterOrDigit()) {
-        return -1
-    }
     var idx = start + 2
     while (idx < text.length) {
         if (text[idx] == marker) {

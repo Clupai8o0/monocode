@@ -12,6 +12,9 @@ internal actual fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInsta
 internal actual fun listCacheFiles(dir: Path): Collection<Path>? =
     File(dir.toString()).list()?.map { Path(dir, it) }
 
+// Android disables backups in its manifest.
+internal actual fun excludeDraftsFromBackup(directory: Path): Boolean = true
+
 internal actual fun writeSynced(file: Path, text: String)
 {
     File(file.toString()).outputStream().use { output ->

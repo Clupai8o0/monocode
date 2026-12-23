@@ -12,10 +12,19 @@ import kotlinx.io.files.SystemFileSystem
 import kotlinx.io.writeString
 import platform.CoreCrypto.CC_SHA256
 import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
+import platform.Foundation.NSNumber
+import platform.Foundation.NSURL
+import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.posix.O_WRONLY
 import platform.posix.close
 import platform.posix.fsync
 import platform.posix.open
+
+internal actual fun excludeDraftsFromBackup(directory: Path): Boolean
+{
+    val url = NSURL.fileURLWithPath(directory.toString(), isDirectory = true)
+    return url.setResourceValue(NSNumber(bool = true), NSURLIsExcludedFromBackupKey, null)
+}
 
 internal actual fun sha256(bytes: ByteArray): ByteArray
 {

@@ -470,17 +470,37 @@ class FakePhoneModel(
         )
     }
 
+    private val replyWords by lazy {
+        ("in the chat view. I’ll start with the first screen of messages, then scroll back through the history " +
+            "while the reply is still arriving. The heading should stay in place as the text wraps onto more " +
+            "lines. When I return to the bottom, the last line should stay just above the keyboard. " +
+            "Next I’ll run the same check with a longer block of Swift code, adding each result as it comes in.").split(' ')
+    }
+
     fun advanceBigChat()
     {
+        val summary = bigChat ?: return
         val current = _session.value ?: return
-        if (current.meta.id != bigChat?.id || current.status != "running" || _screen.value !is Screen.Chat) {
+        if (current.meta.id != summary.id || current.status != "running" || _screen.value !is Screen.Chat) {
             return
         }
         val revision = current.revision + 1
         val blocks = current.blocks.toMutableList()
         val i = blocks.indexOfLast { it.streaming }
         if (i >= 0) {
-            blocks[i] = blocks[i].copy(text = "Reviewing changes\n\nFile $revision" + ".".repeat((revision % 12).toInt()))
+            val step = ((revision - summary.revision) % (replyWords.size + 301)).toInt()
+            val line = step - replyWords.size
+            val previous = blocks[i].text
+            val text = when {
+                step == 0 -> "Reviewing changes"
+                line <= 0 -> "$previous ${replyWords[step - 1]}"
+                else -> {
+                    val prefix = if (line == 1) "$previous\n\n```swift" else previous
+                    val suffix = if (line == 300) "\n```" else ""
+                    "$prefix\nlet value$line = transform(input: sample$line, index: $line)$suffix"
+                }
+            }
+            blocks[i] = blocks[i].copy(text = text)
             _session.value = current.copy(blocks = blocks, revision = revision)
         }
     }
@@ -628,6 +648,7 @@ class FakePhoneModel(
     }
 
     override val unsent: StateFlow<Map<String, Unsent>> = MutableStateFlow(emptyMap())
+    override val pendingReplies: StateFlow<Set<ReplyKey>> = MutableStateFlow(emptySet())
 
     override fun takeUnsent(sessionId: String): String? = null
 

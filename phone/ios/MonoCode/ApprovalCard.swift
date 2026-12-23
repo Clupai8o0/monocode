@@ -1,4 +1,22 @@
+import MonoCore
 import SwiftUI
+
+final class ReplyStatus: ObservableObject {
+    @Published var pending: Set<ReplyKey> = []
+}
+
+struct ReplyButtons: ViewModifier {
+    @EnvironmentObject private var status: ReplyStatus
+    let run: String?
+    let request: Int32
+    let question: Bool
+
+    func body(content: Content) -> some View
+    {
+        let busy = run.map { status.pending.contains(ReplyKey(runId: $0, requestId: request, question: question)) } ?? false
+        content.disabled(busy).opacity(busy ? 0.45 : 1)
+    }
+}
 
 struct ChatButtonStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -64,5 +82,6 @@ struct ApprovalCard: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(ChatButtonStyle())
+        .modifier(ReplyButtons(run: row.runID, request: row.requestID, question: false))
     }
 }

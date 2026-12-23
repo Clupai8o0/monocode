@@ -32,6 +32,18 @@ nonisolated final class MarkdownTests: XCTestCase {
         XCTAssertEqual(rows.map(\.label), ["val x = 1 * 2\nprintln(x)", "Here is code:", "echo hello\n"])
     }
 
+    @MainActor func testLongCodeKeepsEveryLineAndOnlyItsTailChanges()
+    {
+        let lines = (1...95).map { $0 % 7 == 0 ? "" : "line \($0)" }
+        let code = lines.joined(separator: "\n")
+        let chunks = MarkdownPiece.codeChunks(code)
+        XCTAssertEqual(chunks.count, 3)
+        XCTAssertEqual(chunks.joined(separator: "\n"), code)
+        XCTAssertEqual(MarkdownPiece.codeChunks(code + "\nnext").prefix(2), chunks.prefix(2))
+        XCTAssertEqual(parse("```swift\n\(code)\n```").first?.code, chunks)
+        XCTAssertEqual(MarkdownPiece.codeChunks(""), [""])
+    }
+
     @MainActor func testInlineStylesLinksAndLiteralMarkers() throws
     {
         let text = "Use **bold**, *star*, _under_, `raw *code*`, and [Mono](https://example.com/a(b))."

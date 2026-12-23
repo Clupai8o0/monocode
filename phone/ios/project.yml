@@ -35,6 +35,9 @@ targets:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIUserInterfaceStyle: Dark
+        # Sideways, the keyboard covers a waiting question.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
         UILaunchScreen:
           UIColorName: LaunchBackground
         UIApplicationSceneManifest:

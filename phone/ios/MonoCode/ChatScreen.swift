@@ -23,6 +23,7 @@ struct ChatScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay(alignment: .bottom) { NoticeBubble(bottom: 8) }
                     QuestionSlot(state: state.question, available: space.size.height, model: state.model)
+                        .environmentObject(state.feed.replies)
                 }
             }
             Composer(state: state.composer)
@@ -30,7 +31,12 @@ struct ChatScreen: View {
         .background(Mono.background)
         .modifier(ChatBar(header: state.header))
         .task { await state.collect() }
-        #if DEBUG
+        .task {
+            for await pending in state.model.pendingReplies {
+                state.feed.replies.pending = pending
+            }
+        }
+        #if DEBUG || SPEED_LOG
         .task {
             guard state.chat.sessionId == "bigchat", let demo = state.model as? FakePhoneModel else { return }
             while !Task.isCancelled && state.isCurrent {

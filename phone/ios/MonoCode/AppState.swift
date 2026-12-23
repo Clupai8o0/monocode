@@ -5,6 +5,7 @@ enum Route: Hashable {
     case sessions(HostProject)
     case chat(ScreenChat)
     case recall
+    case courses
 }
 
 @MainActor
@@ -17,6 +18,9 @@ final class AppState: ObservableObject {
     @Published private(set) var link: any MonoCore.Link
     @Published private(set) var pairingBusy: Bool
     @Published private(set) var newSession: NewSessionState?
+    @Published private(set) var recall: RecallState
+    @Published private var coursesOpen = false
+    private var sheetVisible = false
     @Published private(set) var notice: String?
     @Published private(set) var confirmation: PhonePrompt? {
         didSet { oldValue?.answer(false) }
@@ -36,7 +40,7 @@ final class AppState: ObservableObject {
     static func load() -> AppState?
     {
         let launch = Speed("launch")
-        #if DEBUG
+        #if DEBUG || SPEED_LOG
         let arguments = ProcessInfo.processInfo.arguments
         // Maestro passes a bare key for Boolean arguments. Xcode uses a leading dash.
         func enabled(_ key: String) -> Bool
@@ -71,6 +75,7 @@ final class AppState: ObservableObject {
         hostName = model.host.value?.name.nonBlank ?? "MonoCode"
         link = model.link.value
         pairingBusy = model.pairingBusy.value.boolValue
+        recall = model.recall.value
         notice = model.notice.value
         self.launch = screen is ScreenProjects ? launch : nil
         if self.launch == nil { launch.finish(drawn: false) }
@@ -89,6 +94,7 @@ final class AppState: ObservableObject {
         }
         observe(model.pairingBusy) { $0.pairingBusy = $1.boolValue }
         observe(model.newSession) { $0.newSession = $1 }
+        observe(model.recall) { $0.recall = $1 }
         observe(model.notice) { $0.notice = $1 }
         observe(model.pairingConfirmation) { $0.confirmation = $1.map(PhonePrompt.init(replacing:)) }
         observe(model.discardRecall) { $0.discardRecall = $1.map(PhonePrompt.init(discarding:)) }
@@ -140,12 +146,16 @@ final class AppState: ObservableObject {
             phone.resume()
         } else if phase == .background && running {
             running = false
-            phone.pause()
+            BackgroundPause().start(phone)
         }
     }
 
     private func show(_ next: any Screen)
     {
+        // The model closes the sheet and starts a chat together. Let UIKit finish
+        // dismissal before asking the same navigation controller to push.
+        if next is ScreenChat && sheetVisible { return }
+        if !(next is ScreenRecall) && coursesOpen { coursesOpen = false }
         if !(next is ScreenChat), screen is ScreenChat {
             chatTap?.finish(drawn: false)
             chatTap = nil
@@ -177,7 +187,7 @@ final class AppState: ObservableObject {
         case .pair, .projects:
             return []
         case .recall:
-            return [.recall]
+            return coursesOpen ? [.recall, .courses] : [.recall]
         case .sessions(let list):
             return [.sessions(lastProject ?? list.project)]
         case .chat(let chat):
@@ -194,10 +204,40 @@ final class AppState: ObservableObject {
             return
         }
         poppingFrom = depth
+        if coursesOpen && screen is ScreenRecall {
+            coursesOpen = false
+            finishPop()
+            return
+        }
         if !model.back() || path(for: model.screen.value).count >= depth {
             poppingFrom = nil
         } else {
             finishPop()
+        }
+    }
+
+    func openCourses()
+    {
+        guard poppingFrom == nil, model.screen.value is ScreenRecall else { return }
+        coursesOpen = true
+    }
+
+    func sheetAppeared()
+    {
+        sheetVisible = true
+    }
+
+    func closeSheet()
+    {
+        guard let sheet = model.newSession.value, !sheet.starting else { return }
+        model.closeNewSession()
+    }
+
+    func sheetDismissed()
+    {
+        sheetVisible = false
+        if screen is ScreenSessions, let chat = model.screen.value as? ScreenChat {
+            show(chat)
         }
     }
 
@@ -223,5 +263,22 @@ final class AppState: ObservableObject {
         while model.link.value is LinkConnecting && !Task.isCancelled && ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(100))
         }
+    }
+}
+
+private final class BackgroundPause {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    func start(_ phone: RealPhoneModel)
+    {
+        task = UIApplication.shared.beginBackgroundTask { [weak self] in self?.finish() }
+        phone.pause { self.finish() }
+    }
+
+    private func finish()
+    {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
     }
 }

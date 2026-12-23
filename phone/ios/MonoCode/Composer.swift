@@ -122,7 +122,8 @@ struct Composer: View {
         let send = state.text.nonBlank != nil
         let run = state.runID
         HStack(alignment: .bottom, spacing: 8) {
-            MessageField(state: state, text: state.text)
+            MessageField(delegate: state, text: state.text, identifier: "composer", label: "Message",
+                         lines: 6, editable: true) { state.field = $0 }
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(Mono.surface, in: .rect(cornerRadius: 22))
                 .overlay(alignment: .topLeading) {
@@ -169,9 +170,14 @@ struct Composer: View {
     }
 }
 
-private struct MessageField: UIViewRepresentable {
-    let state: ComposerState
+struct MessageField: UIViewRepresentable {
+    let delegate: any UITextViewDelegate
     let text: String
+    let identifier: String
+    let label: String
+    let lines: Int
+    let editable: Bool
+    let attach: (UITextView) -> Void
 
     func makeUIView(context: Context) -> UITextView
     {
@@ -185,17 +191,18 @@ private struct MessageField: UIViewRepresentable {
         field.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
         field.textContainer.lineFragmentPadding = 0
         field.scrollsToTop = false
-        field.accessibilityIdentifier = "composer"
-        field.accessibilityLabel = "Message"
+        field.accessibilityIdentifier = identifier
+        field.accessibilityLabel = label
         ComposerText.set(text, in: field)
-        field.delegate = state
-        state.field = field
+        field.delegate = delegate
+        attach(field)
         return field
     }
 
     func updateUIView(_ field: UITextView, context: Context)
     {
         // The delegate owns edits. Reassigning text here interrupts marked input.
+        if field.isEditable != editable { field.isEditable = editable }
         field.invalidateIntrinsicContentSize()
     }
 
@@ -204,7 +211,7 @@ private struct MessageField: UIViewRepresentable {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let font = field.font ?? UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: field.traitCollection)
         let measured = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let maximum = ceil(6 * font.lineHeight) + 5 * 2 + 24
+        let maximum = ceil(CGFloat(lines) * font.lineHeight) + CGFloat(lines - 1) * 2 + 24
         return CGSize(width: width, height: max(48, min(measured.height, maximum)))
     }
 }

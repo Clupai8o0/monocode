@@ -15,12 +15,17 @@ struct RootView: View {
         }
     }
 
-    private var sheet: Binding<Bool> {
+    private struct Sheet: Identifiable {
+        let value: NewSessionState
+        var id: String { value.draftKey }
+    }
+
+    private var sheet: Binding<Sheet?> {
         Binding {
-            state.newSession != nil && state.screen is ScreenSessions
+            state.screen is ScreenSessions ? state.newSession.map(Sheet.init) : nil
         } set: { presented in
-            if !presented {
-                state.model.closeNewSession()
+            if presented == nil {
+                state.closeSheet()
             }
         }
     }
@@ -39,31 +44,19 @@ struct RootView: View {
                             case .chat(let chat):
                                 ChatScreen(chat: chat, model: state.model, tap: state.chatTap)
                             case .recall:
-                                Mono.background.ignoresSafeArea()
-                                    .backBar(title: "Recall")
+                                RecallScreen()
+                            case .courses:
+                                Courses()
                             }
                         }
                 }
             }
         }
-        .modifier(PhoneMessages(visible: !sheet.wrappedValue))
-        .sheet(isPresented: sheet) {
-            NavigationStack {
-                Mono.background.ignoresSafeArea()
-                    .navigationTitle("New session")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(action: state.model.closeNewSession) {
-                                Text("Close")
-                                    .frame(minWidth: 44, minHeight: 44)
-                                    .contentShape(Rectangle())
-                            }
-                        }
-                    }
-            }
-            .tint(Mono.accent)
-            .modifier(PhoneMessages(visible: true))
+        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil))
+        .sheet(item: sheet, onDismiss: state.sheetDismissed) { item in
+            NewSessionSheet(initial: item.value, model: state.model)
+                .onAppear(perform: state.sheetAppeared)
+                .modifier(PhoneMessages(visible: true))
         }
         .task(id: state.notice) {
             guard let message = state.notice else {

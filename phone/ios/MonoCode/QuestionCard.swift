@@ -72,6 +72,7 @@ private struct QuestionCard: View {
                     questionBody(question)
                 }
                 actions
+                    .modifier(ReplyButtons(run: key.runID, request: key.requestID, question: true))
             }
             .font(.subheadline)
             .lineSpacing(2)
@@ -120,9 +121,9 @@ private struct QuestionCard: View {
             if question.allowCustom {
                 let custom = Binding(get: { answers.typed[question.id] ?? "" },
                                      set: { answers.typed[question.id] = $0 })
-                TextField("Other", text: custom,
-                          prompt: Text("Other").foregroundStyle(Mono.textFaint))
+                OtherField(text: custom)
                     .padding(.horizontal, 12)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44)
                     .background(Mono.surfaceRaised, in: .rect(cornerRadius: 10))
             }
@@ -156,6 +157,45 @@ private struct QuestionCard: View {
             .buttonStyle(ChatButtonStyle())
             .accessibilityIdentifier("question-send")
         }
+    }
+}
+
+struct OtherField: UIViewRepresentable {
+    @Binding var text: String
+
+    func makeUIView(context: Context) -> UITextField
+    {
+        makeField()
+    }
+
+    func makeField() -> UITextField
+    {
+        let field = UITextField()
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
+        field.smartInsertDeleteType = .no
+        field.autocorrectionType = .default
+        field.autocapitalizationType = .none
+        field.returnKeyType = .default
+        field.font = .preferredFont(forTextStyle: .subheadline)
+        field.adjustsFontForContentSizeCategory = true
+        field.textColor = UIColor(Mono.text)
+        field.tintColor = UIColor(Mono.accent)
+        field.attributedPlaceholder = NSAttributedString(string: "Other", attributes: [.foregroundColor: UIColor(Mono.textFaint)])
+        field.accessibilityLabel = "Other"
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.text = text
+        field.addAction(UIAction { [weak field] _ in
+            text = field?.text ?? ""
+        }, for: .editingChanged)
+        field.addAction(UIAction { _ in }, for: .editingDidEndOnExit)
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context)
+    {
+        if field.markedTextRange == nil && field.text != text { field.text = text }
     }
 }
 

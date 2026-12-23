@@ -103,6 +103,8 @@ class DiskCache(directory: String)
 
 internal expect fun sha256(bytes: ByteArray): ByteArray
 
+internal expect fun excludeDraftsFromBackup(directory: Path): Boolean
+
 /** Null indicates a failed directory listing. */
 internal expect fun listCacheFiles(dir: Path): Collection<Path>?
 

@@ -80,6 +80,7 @@ interface PhoneModel
      * run A's card can't act on run B (request ids restart per run). The host refuses a stale runId.
      */
     fun stop(runId: String)
+    val pendingReplies: StateFlow<Set<ReplyKey>>
     fun approve(runId: String, requestId: Int, decision: Decision)
     /** [answers]: question id -> chosen option ids; [custom]: question id -> typed text. */
     fun answer(runId: String, requestId: Int, answers: Map<String, List<String>>, custom: Map<String, String>)
@@ -124,6 +125,8 @@ data class NewSessionState(
 
 /** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */
 data class Unsent(val text: String, val serial: Long)
+
+data class ReplyKey(val runId: String, val requestId: Int, val question: Boolean)
 
 data class RecallState(
     val queue: ReviewQueue? = null,

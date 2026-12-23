@@ -1,5 +1,6 @@
 import MonoCore
 import Foundation
+import QuartzCore
 
 // Kotlin's HostSession, its list and the contained data classes are immutable
 // snapshots. No PhoneModel or mutable flow crosses this boundary.
@@ -68,6 +69,7 @@ nonisolated struct ChatRow: Equatable, Sendable {
 
 nonisolated struct RowUpdate: Sendable {
     let ids: [String]
+    // With stable IDs, only replacements need to cross to the collection.
     let rows: [String: ChatRow]
     let changed: [String]
     let sameIDs: Bool
@@ -86,9 +88,20 @@ actor RowBuilder {
     private var cache: [String: Entry] = [:]
     private var previousIDs: [String] = []
     private var previousFonts: RowFonts?
+    private var previous: HostSession?
 
     func build(_ input: SessionInput, fonts: RowFonts, tailOnly: Bool) -> RowUpdate
     {
+        #if DEBUG || SPEED_LOG
+        let began = CACurrentMediaTime()
+        defer { Speed.elapsed("build", since: began) }
+        #endif
+        if !tailOnly, previousFonts == fonts, let previous,
+           let blocks = input.session.changedBlocks(previous: previous),
+           let patch = replace(blocks, runID: input.session.runId) {
+            self.previous = input.session
+            return patch
+        }
         let blocks = input.session.blocks
         let runID = input.session.runId
         let start = tailOnly ? max(0, blocks.count - 40) : 0
@@ -97,10 +110,15 @@ actor RowBuilder {
         var ids: [String] = []
         var changed: [String] = []
         var reused = 0
+        var unique = true
         for block in blocks[start...] {
             if Task.isCancelled { break }
             let id = block.id
-            guard !block.internal, next[id] == nil else { continue }
+            guard !block.internal else { continue }
+            guard next[id] == nil else {
+                unique = false
+                continue
+            }
             let old = cache[id]
             let approvalRun = block.approval != nil && block.approval?.decided == nil ? runID : nil
             let entry: Entry
@@ -117,7 +135,11 @@ actor RowBuilder {
                 }
             }
             next[id] = entry
-            for row in entry.rows where rows[row.id] == nil {
+            for row in entry.rows {
+                guard rows[row.id] == nil else {
+                    unique = false
+                    continue
+                }
                 ids.append(row.id)
                 rows[row.id] = row
             }
@@ -125,9 +147,37 @@ actor RowBuilder {
         let sameIDs = ids == previousIDs
         previousIDs = ids
         previousFonts = fonts
+        previous = unique && start == 0 ? input.session : nil
         cache = next
         return RowUpdate(ids: ids, rows: rows, changed: changed, sameIDs: sameIDs,
                          hasEarlier: start > 0, reusedBlocks: reused)
+    }
+
+    private func replace(_ blocks: [Block], runID: String?) -> RowUpdate?
+    {
+        guard let fonts = previousFonts else { return nil }
+        var entries: [String: Entry] = [:]
+        var rows: [String: ChatRow] = [:]
+        var changed: [String] = []
+        for block in blocks {
+            let id = block.id
+            guard let old = cache[id] else { return nil }
+            let approvalRun = block.approval != nil && block.approval?.decided == nil ? runID : nil
+            let entry = makeEntry(block, id: id, runID: approvalRun, fonts: fonts, old: old)
+            guard old.rows.count == entry.rows.count else { return nil }
+            for (before, after) in zip(old.rows, entry.rows) {
+                guard before.id == after.id else { return nil }
+                if before != after {
+                    changed.append(after.id)
+                    rows[after.id] = after
+                }
+            }
+            entries[id] = entry
+        }
+        // Commit only after every row matched. A fallback needs the original cache.
+        for (id, entry) in entries { cache[id] = entry }
+        return RowUpdate(ids: previousIDs, rows: rows, changed: changed, sameIDs: true,
+                         hasEarlier: false, reusedBlocks: cache.count - entries.count)
     }
 
     private func makeEntry(_ block: Block, id: String, runID: String?, fonts: RowFonts, old: Entry?) -> Entry

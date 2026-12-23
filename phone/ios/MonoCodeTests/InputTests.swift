@@ -5,6 +5,22 @@ import UIKit
 @testable import MonoCode
 
 nonisolated final class InputTests: XCTestCase {
+    @MainActor func testOtherFieldKeepsLiteralAnswerAcrossRecreation()
+    {
+        var answer = ""
+        let other = OtherField(text: Binding(get: { answer }, set: { answer = $0 }))
+        let field = other.makeField()
+        XCTAssertEqual(field.accessibilityLabel, "Other")
+        XCTAssertEqual(field.smartDashesType, .no)
+        XCTAssertEqual(field.smartQuotesType, .no)
+        XCTAssertEqual(field.smartInsertDeleteType, .no)
+        XCTAssertEqual(field.autocapitalizationType, .none)
+        field.text = "--force \"hello\""
+        field.sendActions(for: .editingChanged)
+        XCTAssertEqual(answer, "--force \"hello\"")
+        XCTAssertEqual(other.makeField().text, answer)
+    }
+
     @MainActor func testLiteralCommandAndKeyboardTraits()
     {
         let field = UITextView()

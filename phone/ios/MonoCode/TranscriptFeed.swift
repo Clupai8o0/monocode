@@ -20,6 +20,7 @@ struct Latest<Value> {
 }
 
 final class TranscriptFeed {
+    let replies = ReplyStatus()
     private struct Request {
         let input: SessionInput
         let speed: Speed?

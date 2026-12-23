@@ -14,7 +14,7 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - assertVisible: "Working with arrays"
 - assertVisible: "1 of 3 steps done"
 - assertVisible: "Fixed-size windows"
-- tapOn: "Back"
+- tapOn: "Back|←"
 - assertVisible: "Which pattern\\?"
 - tapOn:
     id: "recall-show"

@@ -33,6 +33,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
     var text: AttributedString
     let label: String
     var separateCursor = false
+    var code: [String] = []
 
     static func parse(_ source: String, fonts: RowFonts) -> [Self]
     {
@@ -49,8 +50,18 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
             case .quote(let q):
                 formatted(.quote, q.spans, fonts)
             case .code(let c):
-                Self(kind: .code(language: c.lang?.nonBlank), text: AttributedString(c.text), label: c.text)
+                Self(kind: .code(language: c.lang?.nonBlank), text: AttributedString(c.text), label: c.text,
+                     code: codeChunks(c.text))
             }
+        }
+    }
+
+    // One Text for a long block is measured and drawn again for every streamed line.
+    static func codeChunks(_ text: String, size: Int = 40) -> [String]
+    {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return stride(from: 0, to: lines.count, by: size).map { start in
+            lines[start..<min(start + size, lines.count)].joined(separator: "\n")
         }
     }
 
@@ -138,9 +149,12 @@ struct MarkdownText: View {
                         Text(verbatim: language).font(.caption2.monospaced()).foregroundStyle(Mono.textFaint)
                     }
                     ScrollView(.horizontal) {
-                        Text(verbatim: piece.label)
-                            .font(.footnote.monospaced())
-                            .fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(piece.code.indices, id: \.self) { index in
+                                Text(verbatim: piece.code[index]).fixedSize()
+                            }
+                        }
+                        .font(.footnote.monospaced())
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

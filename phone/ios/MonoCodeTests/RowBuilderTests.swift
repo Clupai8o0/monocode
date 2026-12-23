@@ -4,6 +4,78 @@ import XCTest
 
 nonisolated final class RowBuilderTests: XCTestCase {
     private let builder = RowBuilder()
+
+    @MainActor func testGrowthDuringDragDoesNotCancelFollowAtRest()
+    {
+        var position = TranscriptPosition.following
+        position.atRest(distanceToEnd: 50)
+        XCTAssertEqual(position, .following)
+        position = .reading
+        position.atRest(distanceToEnd: 50)
+        XCTAssertEqual(position, .reading)
+        position.atRest(distanceToEnd: 2)
+        XCTAssertEqual(position, .following)
+    }
+
+    @MainActor func testReachingTheEndFollowsEvenWhenALineArrivesBeforeRest()
+    {
+        var position = TranscriptPosition.reading
+        position.scrolled(from: 700, to: 900, end: 1_000, dragging: false)
+        XCTAssertFalse(position.stick)
+        position.scrolled(from: 900, to: 1_004, end: 1_000, dragging: false)
+        XCTAssertTrue(position.stick)
+        position.scrolled(from: 1_004, to: 1_001, end: 1_020, dragging: false)
+        position.atRest(distanceToEnd: 19)
+        XCTAssertTrue(position.stick)
+        position.scrolled(from: 1_020, to: 1_010, end: 1_020, dragging: true)
+        XCTAssertFalse(position.stick)
+        position = .fold(id: "a", y: 0, expanding: true)
+        position.scrolled(from: 0, to: 1_020, end: 1_020, dragging: false)
+        XCTAssertFalse(position.stick)
+    }
+
+    @MainActor func testStatusBarTapWithAndWithoutScrollableContent()
+    {
+        var position = TranscriptPosition.following
+        position.scrollToTop(end: 0)
+        XCTAssertEqual(position, .following)
+        position.scrollToTop(end: 400)
+        XCTAssertEqual(position, .reading)
+        position.atRest(distanceToEnd: 0)
+        XCTAssertEqual(position, .following)
+    }
+
+    @MainActor func testFoldHoldsHeaderAndFollowsAgainOnlyAtTheEnd()
+    {
+        var position = TranscriptPosition.fold(id: "row", y: 180, expanding: true)
+        XCTAssertEqual(position.foldOffset(top: 500, end: 800), 320)
+        XCTAssertEqual(position.foldOffset(top: 500, end: 320), 320)
+        position.finishFold(distanceToEnd: 120)
+        XCTAssertEqual(position, .reading)
+        let collapse = TranscriptPosition.fold(id: "row", y: 180, expanding: false)
+        position = collapse
+        XCTAssertEqual(position.foldOffset(top: 510, end: 500), 330)
+        position.finishFold(distanceToEnd: 170)
+        XCTAssertEqual(position, .reading)
+        position = collapse
+        XCTAssertEqual(position.foldOffset(top: 510, end: 300), 300)
+        position.finishFold(distanceToEnd: 0)
+        XCTAssertTrue(position.stick)
+    }
+
+    @MainActor func testOneBlockChangedWithSameIDsOnlyReturnsThatRow() async
+    {
+        var blocks = (0..<2_000).map { block("b\($0)", "user", "hello") }
+        let original = await builder.build(input(blocks), fonts: fonts, tailOnly: false)
+        blocks[400] = block("b400", "user", "updated\nand taller")
+        let patch = await builder.build(input(blocks), fonts: fonts, tailOnly: false)
+        XCTAssertEqual(patch.ids, original.ids)
+        XCTAssertTrue(patch.sameIDs)
+        XCTAssertEqual(patch.reusedBlocks, 1_999)
+        XCTAssertEqual(patch.changed, ["b400"])
+        XCTAssertEqual(Array(patch.rows.keys), patch.changed)
+        XCTAssertEqual(patch.rows["b400"]?.content, .user("updated\nand taller", draft: false))
+    }
     @MainActor private var fonts: RowFonts { RowFonts(category: .large) }
 
     @MainActor private func block(_ id: String, _ role: String, _ text: String, streaming: Bool = false,
