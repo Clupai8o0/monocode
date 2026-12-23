@@ -1106,6 +1106,7 @@ import {
   hasInFlightSessions,
   hideCurrentWindow,
   isAppQuitting,
+  isQuitSaving,
   persistLiveTranscripts,
   persistQuitState,
   reapWindowRuntime,
@@ -3243,8 +3244,7 @@ function Workspace({
   const persistSession = useCallback((session: Session | undefined) => {
     if (
       !session ||
-      // The quit already saved every chat, with a note this copy lacks.
-      isAppQuitting() ||
+      isQuitSaving() ||
       !shouldPersistSession(session) ||
       removingSessionIds.current.has(session.id) ||
       switchingWorktrees.current.has(session.id)
@@ -3323,9 +3323,12 @@ function Workspace({
       if (pendingPersist.current.size === 0) return;
 
       if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        // Would overwrite the quit's note. Kept pending in case it is called off.
-        if (isAppQuitting()) return;
+      const save = () => {
+        // Wait, so nothing is lost if the quit is called off.
+        if (isQuitSaving()) {
+          timer = window.setTimeout(save, 650);
+          return;
+        }
         const dirty = [...pendingPersist.current.values()];
         pendingPersist.current.clear();
         void Promise.all(
@@ -3347,7 +3350,8 @@ function Workspace({
             }
           }),
         );
-      }, 650);
+      };
+      timer = window.setTimeout(save, 650);
     };
     observe();
     const unsubscribe = sessionState.observe(observe);
@@ -3358,8 +3362,12 @@ function Workspace({
   }, [persistSession, sessionState]);
 
   useEffect(() => {
-    // The quit wrote the final list; chats going idle now must not clear it.
-    if (isAppQuitting()) return;
+    // The quit writes the final list; chats going idle now must not clear it.
+    // Forget the last key, so a called-off quit writes the list again.
+    if (isQuitSaving()) {
+      inFlightSyncKey.current = null;
+      return;
+    }
     const refs = inFlightRefs(sessions, tabs);
     if (refs.length > 0) sawInFlight.current = true;
     const key = inFlightSnapshotKey(refs);

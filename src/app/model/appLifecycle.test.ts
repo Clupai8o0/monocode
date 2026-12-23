@@ -6,10 +6,12 @@ import { killAllChildren } from "../../integrations/harness/core/child";
 import { newSession } from "../../features/sessions/model/session";
 import { newTab, newTerminalFile, newTerminalWorkspaceTab } from "../../features/workspace/model/layout";
 import {
+  abortQuit,
   askQuitConfirmation,
   closeBusyWindow,
   commitQuit,
   confirmReload,
+  isQuitSaving,
   reapWindowRuntime,
   reportQuitPoll,
   setQuitWorkspace,
@@ -455,10 +457,15 @@ describe("coordinated quit", () => {
       session.blocks = [{ id: "user", role: "user", text: "build it" }];
     }
     const tab = newTab(late.id);
+    // An earlier test's quit went through, and nothing exits here.
+    abortQuit();
+    let savingDuringRead = true;
     let open = [{ ...late, modelRuns: [run] }];
     let closed = [{ ...first, blocks: [], modelRuns: [run] }];
     vi.mocked(getSession)
       .mockImplementationOnce(async () => {
+        // Its last messages must still reach the disk here.
+        savingDuringRead = isQuitSaving();
         open = [];
         closed = [...closed, { ...late, blocks: [], modelRuns: [run] }];
         return first;
@@ -483,6 +490,10 @@ describe("coordinated quit", () => {
       expect(refs.map((ref) => ref.sessionId).sort()).toEqual(
         [first.id, late.id].sort(),
       );
+      expect(savingDuringRead).toBe(false);
+      expect(isQuitSaving()).toBe(true);
+      abortQuit();
+      expect(isQuitSaving()).toBe(false);
     } finally {
       release();
     }

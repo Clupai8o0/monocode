@@ -25,6 +25,7 @@ import {
 import { canReplaceSessionTitle, sessionWorkCwd, type Session } from "../../features/sessions/model/session";
 import { sessionChildHarnesses } from "../../features/sessions/model/handoff";
 import {
+  flushSessionWrites,
   getSession,
   listInFlightSessions,
   listSessionsByProject,
@@ -59,6 +60,7 @@ export type BootWorkspace = {
 let resumedPromise: Promise<ResumedWorkspace | null> | null = null;
 let bootPromise: Promise<BootWorkspace> | null = null;
 let quitting = false;
+let quitSaving = false;
 let quitDialogOpen = false;
 let bootingResumed: ResumedWorkspace | null = null;
 let liveWorkspace: {
@@ -77,6 +79,14 @@ let liveWorkspace: {
 
 export function isAppQuitting(): boolean {
   return quitting;
+}
+
+/**
+ * The quit is writing its final copy of every chat, with its notes. Any other
+ * save from here on would put back a copy without them.
+ */
+export function isQuitSaving(): boolean {
+  return quitSaving;
 }
 
 export function setQuitWorkspace(
@@ -137,6 +147,8 @@ async function sessionsToSave(
         }),
       ];
     }
+    // A chat that just closed may still be writing its last messages.
+    await flushSessionWrites();
     await Promise.all(
       unread.map(async ({ id }) => saved.set(id, await getSession(id))),
     );
@@ -152,8 +164,10 @@ export async function handleQuitRequested(): Promise<boolean> {
     liveWorkspace.flush();
     quitting = true;
     try {
+      const sessions = await sessionsToSave(liveWorkspace);
+      quitSaving = true;
       await persistQuitState(
-        await sessionsToSave(liveWorkspace),
+        sessions,
         liveWorkspace.tabs(),
         liveWorkspace.activeTabId(),
         liveWorkspace.projectCwd(),
@@ -165,7 +179,7 @@ export async function handleQuitRequested(): Promise<boolean> {
       );
       return true;
     } catch {
-      quitting = false;
+      abortQuit();
       return false;
     }
   }
@@ -230,6 +244,7 @@ export async function commitQuit(id: number): Promise<void> {
  */
 export function abortQuit(): void {
   quitting = false;
+  quitSaving = false;
 }
 
 /** Confirm and stop this window's work without terminating other windows. */
@@ -531,6 +546,7 @@ async function confirmAndCloseWindow(
       if (!ok) return;
     }
     quitting = true;
+    quitSaving = true;
     try {
       await persistQuitState(
         sessions,
@@ -545,7 +561,7 @@ async function confirmAndCloseWindow(
       await reapWindowRuntime(sessions, tabs, projectTerminals);
       await closeCurrentWindow();
     } catch {
-      quitting = false;
+      abortQuit();
     }
   } finally {
     quitDialogOpen = false;
