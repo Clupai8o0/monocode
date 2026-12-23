@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
+import com.clupai.monocode.model.PhoneModel
+import com.clupai.monocode.model.machineLabel
 
 @Composable
 fun ProjectsScreen(model: PhoneModel)

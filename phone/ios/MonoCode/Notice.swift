@@ -1,0 +1,168 @@
+import MonoCore
+import SwiftUI
+
+// A second link may replace an unanswered prompt, even for the same address.
+final class PhonePrompt: Identifiable {
+    let id = UUID()
+    private let address: String?
+    private var respond: ((Bool) -> Void)?
+
+    init(replacing prompt: PairingConfirmation)
+    {
+        address = prompt.address
+        respond = { _ = prompt.respond(KotlinBoolean(bool: $0)) }
+    }
+
+    init(discarding respond: @escaping (KotlinBoolean) -> KotlinUnit)
+    {
+        address = nil
+        self.respond = { _ = respond(KotlinBoolean(bool: $0)) }
+    }
+
+    func answer(_ accepted: Bool)
+    {
+        let callback = respond
+        respond = nil
+        callback?(accepted)
+    }
+
+    @discardableResult
+    func dismissed() -> Task<Void, Never>
+    {
+        // SwiftUI can clear the item just before invoking the button action.
+        Task { @MainActor in self.answer(false) }
+    }
+
+    var alert: Alert {
+        let cancel = Alert.Button.cancel(Text("Keep pairing")) { self.answer(false) }
+        if let address {
+            return Alert(
+                title: Text("Replace current pairing?"),
+                message: Text("This link will connect your phone to \(address). Only continue if you trust this host."),
+                primaryButton: .default(Text("Replace pairing")) { self.answer(true) },
+                secondaryButton: cancel
+            )
+        }
+        return Alert(
+            title: Text("Discard unsynced answers?"),
+            message: Text("Removing this pairing will delete Recall answers saved only on this phone."),
+            primaryButton: .destructive(Text("Discard answers")) { self.answer(true) },
+            secondaryButton: cancel
+        )
+    }
+}
+
+struct PhoneMessages: ViewModifier {
+    @EnvironmentObject private var state: AppState
+    @LocalState private var presented: PhonePrompt?
+    let visible: Bool
+
+    private var prompt: PhonePrompt? {
+        visible ? state.discardRecall ?? state.confirmation : nil
+    }
+
+    func body(content: Content) -> some View
+    {
+        content
+            .overlay(alignment: .bottom) {
+                if visible && !(state.screen is ScreenChat) {
+                    NoticeBubble(bottom: 12)
+                }
+            }
+            .onChange(of: prompt?.id, initial: true) { _, _ in
+                presented?.answer(false)
+                presented = prompt
+            }
+            .alert(item: Binding(get: { presented }, set: { [shown = presented] value in
+                if value == nil { shown?.dismissed() }
+                if shown?.id == presented?.id {
+                    presented = value
+                }
+            })) { $0.alert }
+            .onDisappear { _ = presented?.dismissed() }
+    }
+}
+
+struct NoticeBubble: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let bottom: CGFloat
+
+    var body: some View {
+        ZStack {
+            if let message = state.notice {
+                Text(verbatim: message)
+                    .font(.subheadline)
+                    .lineSpacing(2)
+                    .foregroundStyle(Mono.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(Mono.surfaceRaised, in: .rect(cornerRadius: 12))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, bottom)
+                    .accessibilityIdentifier("notice")
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: state.notice != nil)
+        .allowsHitTesting(false)
+    }
+}
+
+struct OfflineMachineLine: View {
+    @EnvironmentObject private var state: AppState
+    let projectID: String
+
+    var body: some View {
+        if let project = state.projects?.first(where: { $0.id == projectID }), project.machine?.online == false {
+            let message = project.machineLabel(hostName: state.hostName)
+            Text(verbatim: message)
+                .font(.caption)
+                .foregroundStyle(Mono.textMuted)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+                .background(Mono.surface)
+                .onChange(of: message, initial: true) { _, text in
+                    AccessibilityNotification.Announcement(text).post()
+                }
+        }
+    }
+}
+
+struct ChatLinkLine: View {
+    @EnvironmentObject private var state: AppState
+
+    var body: some View {
+        switch onEnum(of: state.link) {
+        case .connecting, .online:
+            EmptyView()
+        case .offline:
+            Text("Offline · retrying")
+                .font(.caption)
+                .foregroundStyle(Mono.needsYou)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .onAppear { AccessibilityNotification.Announcement("Offline · retrying").post() }
+        case .unauthorized:
+            HStack(spacing: 12) {
+                Text("This phone was unpaired.")
+                    .font(.caption)
+                    .foregroundStyle(Mono.error)
+                Spacer(minLength: 0)
+                Button(action: state.model.unpair) {
+                    Text("Pair again")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(Mono.accent)
+                        .contentShape(Rectangle())
+                }
+            }
+            .padding(.horizontal, 16)
+            .onAppear { AccessibilityNotification.Announcement("This phone was unpaired. Pair again").post() }
+        }
+    }
+}

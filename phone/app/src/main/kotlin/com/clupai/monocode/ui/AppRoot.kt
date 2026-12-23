@@ -27,6 +27,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.model.PhoneModel
+import com.clupai.monocode.model.Screen
 
 @Composable
 fun AppRoot(model: PhoneModel, onExit: () -> Unit)

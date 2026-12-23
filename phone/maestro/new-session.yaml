@@ -1,6 +1,6 @@
 # Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent, project "proj").
 # Starts a Codex session at low reasoning from the phone and sends a first message.
-appId: com.clupai.monocode
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp
 - tapOn: "proj"

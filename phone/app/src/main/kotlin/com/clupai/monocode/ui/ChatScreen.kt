@@ -81,6 +81,9 @@ import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.QuestionPrompt
+import com.clupai.monocode.model.PhoneModel
+import com.clupai.monocode.model.Screen
+import com.clupai.monocode.model.parseMarkdown
 
 @Composable
 fun ChatScreen(model: PhoneModel, screen: Screen.Chat)

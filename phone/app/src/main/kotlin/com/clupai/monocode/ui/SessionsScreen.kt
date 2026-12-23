@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.model.PhoneModel
 import kotlinx.coroutines.delay
 
 @Composable

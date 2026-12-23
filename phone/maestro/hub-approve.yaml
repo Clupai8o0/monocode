@@ -1,6 +1,6 @@
 # Run by tests/phone-hub/android.mjs inside tests/smoke/phone-hub-android.json:
 # the Mac window is hidden and its chat is waiting on an approval.
-appId: com.clupai.monocode
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp
 # One list: the hub's own project and the Mac's project, labelled by machine.

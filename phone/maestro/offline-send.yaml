@@ -1,5 +1,5 @@
 # Run with the host stopped (`./dev.sh stop`) after one pass of chat.yaml: a failed send keeps the text.
-appId: com.clupai.monocode
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp
 - tapOn: "proj"

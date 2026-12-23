@@ -1,5 +1,5 @@
 # The debug demo has a fresh pair of cards on every launch, with no real pairing or host writes.
-appId: com.clupai.monocode
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp:
     arguments:
@@ -14,7 +14,7 @@ appId: com.clupai.monocode
 - assertVisible: "Working with arrays"
 - assertVisible: "1 of 3 steps done"
 - assertVisible: "Fixed-size windows"
-- tapOn: "Back"
+- tapOn: "Back|←"
 - assertVisible: "Which pattern\\?"
 - tapOn:
     id: "recall-show"
