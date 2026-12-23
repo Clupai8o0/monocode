@@ -1078,6 +1078,7 @@ import {
 import {
   CONTINUE_PROMPT,
   canAutoContinue,
+  continuePrompt,
   markTurnCutOff,
   inFlightRefs,
   inFlightSnapshotKey,
@@ -12980,7 +12981,7 @@ function Workspace({
         ) {
           continue;
         }
-        onSubmit(id, CONTINUE_PROMPT, [], { continuation: true });
+        onSubmit(id, continuePrompt(session), [], { continuation: true });
       }
     }, 0);
     return () => window.clearTimeout(timer);

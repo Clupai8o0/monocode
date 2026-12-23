@@ -4,8 +4,10 @@ import {
   CONTINUE_PROMPT,
   INTERRUPT_MESSAGE,
   canAutoContinue,
+  continuePrompt,
   hasInFlightSessions,
   inFlightRefs,
+  isContinuePrompt,
   isInFlightSession,
   markTurnInterrupted,
   quitWhileBusyMessage,
@@ -275,5 +277,82 @@ describe("shouldWriteInFlightSnapshot", () => {
     expect(
       shouldWriteInFlightSnapshot("a", [{ sessionId: "a", cwd: "/tmp" }], "a", true),
     ).toBe(false);
+  });
+});
+
+describe("background work at quit", () => {
+  const job = (id: string, description: string) => ({
+    id,
+    description,
+    kind: "shell" as const,
+    startedAt: 1_000,
+  });
+  const run = (route: string, expiresAt: number) => ({
+    id: route,
+    route,
+    task: "build" as const,
+    startedAt: 1_000,
+    expiresAt,
+  });
+
+  it("counts an idle chat with a job or a live outside model as in flight", () => {
+    const withJob = chat("/tmp/a", { jobs: [job("j1", "Builder D")] });
+    const withRun = chat("/tmp/b", {
+      modelRuns: [run("codex:gpt-6.1-sol", Date.now() + 60_000)],
+    });
+    const expired = chat("/tmp/c", {
+      modelRuns: [run("codex:gpt-6.1-sol", Date.now() - 1)],
+    });
+    const removed = chat("/tmp/d", {
+      jobs: [job("j1", "Builder D")],
+      worktreeRemoved: true,
+    });
+    expect(
+      inFlightRefs([withJob, withRun, expired, removed], []).map((r) => r.cwd),
+    ).toEqual(["/tmp/a", "/tmp/b"]);
+  });
+
+  it("names what stopped, once, and resumes with that", () => {
+    const marked = markTurnInterrupted(
+      chat("/tmp/a", {
+        providerSessionId: "p1",
+        jobs: ["A", "B", "C", "D", "E", "F"].map((n) => job(n, `Builder ${n}`)),
+        modelRuns: [run("codex:gpt-6.1-sol", Date.now() + 60_000)],
+      }),
+    );
+    const note =
+      "Background work stopped when MonoCode quit: Builder A; Builder B; Builder C; Builder D; and 2 more.";
+    expect(marked.blocks[marked.blocks.length - 1]).toMatchObject({
+      role: "system",
+      notice: "interrupt",
+      text: note,
+    });
+    // Reopening loads the chat without its jobs and marks it again.
+    const reopened = markTurnInterrupted({ ...marked, jobs: undefined });
+    expect(reopened.blocks).toHaveLength(marked.blocks.length);
+    expect(canAutoContinue(reopened)).toBe(true);
+    expect(continuePrompt(reopened)).toBe(
+      `${note} Check what it finished, then start again only what is still needed.`,
+    );
+    expect(isContinuePrompt(continuePrompt(reopened))).toBe(true);
+  });
+
+  it("names outside models when no job is known", () => {
+    const marked = markTurnInterrupted(
+      chat("/tmp/a", {
+        modelRuns: [run("codex:gpt-6.1-sol", Date.now() + 60_000)],
+      }),
+    );
+    expect(marked.blocks[marked.blocks.length - 1]?.text).toBe(
+      "Background work stopped when MonoCode quit: GPT-6.1 Sol.",
+    );
+  });
+
+  it("keeps the cut-off note when a reply was running too", () => {
+    const marked = markTurnInterrupted(
+      chat("/tmp/a", { busy: true, jobs: [job("j1", "Builder D")] }),
+    );
+    expect(marked.blocks[marked.blocks.length - 1]?.text).toBe(INTERRUPT_MESSAGE);
+    expect(continuePrompt(marked)).toBe(CONTINUE_PROMPT);
   });
 });

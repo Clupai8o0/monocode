@@ -1,11 +1,17 @@
 import { leafIds, newTab, type WorkspaceTab } from "../../workspace/model/layout";
 import type { DockSide, ProjectTerminalDock } from "../../projects/model/projectTerminal";
+import { liveModelRuns, modelRunLabel, sessionWorking } from "./modelRuns";
 import { sessionNeedsInput, type Session } from "./session";
 import { stopStreaming } from "../../../integrations/harness/core/apply";
 import type { ProjectReturnMemory } from "../../projects/model/projectReturn";
 
 export const INTERRUPT_MESSAGE =
   "Turn interrupted when MonoCode quit.";
+
+/** Opens the note on a chat whose reply was done but whose background work
+ * (shells, agents, outside models) died with the app. */
+export const BACKGROUND_STOPPED =
+  "Background work stopped when MonoCode quit";
 
 export const CONTINUE_PROMPT = "Continue from where you left off.";
 
@@ -28,10 +34,11 @@ export type ResumedWorkspace = {
   lastDockSide?: DockSide;
 };
 
-/** A turn or approval that would be lost if this webview died. */
+/** A turn, approval or background job that would be lost if this webview died. */
 export function isInFlightSession(session: Session): boolean {
   return (
-    !session.worktreeRemoved && (!!session.busy || sessionNeedsInput(session))
+    !session.worktreeRemoved &&
+    (sessionWorking(session, Date.now()) || sessionNeedsInput(session))
   );
 }
 
@@ -67,9 +74,9 @@ export function inFlightRefs(
 
 export function quitWhileBusyMessage(count: number): string {
   if (count === 1) {
-    return "1 chat is still running. Quit anyway? It will resume when you reopen MonoCode.";
+    return "1 chat is still running, counting background work. Quit anyway? Its work stops now, and the chat resumes when you reopen MonoCode.";
   }
-  return `${count} chats are still running. Quit anyway? They will resume when you reopen MonoCode.`;
+  return `${count} chats are still running, counting background work. Quit anyway? Their work stops now, and the chats resume when you reopen MonoCode.`;
 }
 
 /**
@@ -101,6 +108,7 @@ export function markTurnCutOff(session: Session): Session {
 }
 
 export function markTurnInterrupted(session: Session): Session {
+  const text = interruptNote(session);
   const sealed = { ...sealOpenWork(stopStreaming(session)), busy: false };
   if (lastBlockIsInterrupt(sealed)) return sealed;
   return {
@@ -110,11 +118,43 @@ export function markTurnInterrupted(session: Session): Session {
       {
         id: crypto.randomUUID(),
         role: "system",
-        text: INTERRUPT_MESSAGE,
+        text,
         notice: "interrupt",
       },
     ],
   };
+}
+
+const NAMED_JOBS = 4;
+
+/** A cut-off reply, or the background work an idle chat was waiting on. */
+function interruptNote(session: Session): string {
+  if (session.busy || sessionNeedsInput(session)) return INTERRUPT_MESSAGE;
+  // An outside model usually runs inside one of the jobs: name it once.
+  const names = session.jobs?.length
+    ? session.jobs.map((job) => job.description)
+    : liveModelRuns(session.modelRuns, Date.now()).map((run) =>
+        modelRunLabel(run.route),
+      );
+  if (names.length === 0) return INTERRUPT_MESSAGE;
+  const more = names.length - NAMED_JOBS;
+  return `${BACKGROUND_STOPPED}: ${names.slice(0, NAMED_JOBS).join("; ")}${
+    more > 0 ? `; and ${more} more` : ""
+  }.`;
+}
+
+/** What to send when a chat picks up after a quit. */
+export function continuePrompt(session: Session): string {
+  const last = session.blocks[session.blocks.length - 1];
+  return last?.role === "system" && last.text.startsWith(BACKGROUND_STOPPED)
+    ? `${last.text} Check what it finished, then start again only what is still needed.`
+    : CONTINUE_PROMPT;
+}
+
+/** The app's own nudge after a quit, not something the user asked for. */
+export function isContinuePrompt(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed === CONTINUE_PROMPT || trimmed.startsWith(BACKGROUND_STOPPED);
 }
 
 export function workspaceFromResumed(
@@ -150,7 +190,11 @@ export function canAutoContinue(session: Session): boolean {
 
 function lastBlockIsInterrupt(session: Session): boolean {
   const last = session.blocks[session.blocks.length - 1];
-  return last?.role === "system" && last.text === INTERRUPT_MESSAGE;
+  return (
+    last?.role === "system" &&
+    (last.text === INTERRUPT_MESSAGE ||
+      last.text.startsWith(BACKGROUND_STOPPED))
+  );
 }
 
 export function inFlightSnapshotKey(refs: InFlightRef[]): string {

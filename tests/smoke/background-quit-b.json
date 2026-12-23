@@ -1,0 +1,30 @@
+{
+  "name": "background-quit-b",
+  "timeoutMs": 120000,
+  "steps": [
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Background work stopped when MonoCode quit",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "start again only what is still needed",
+      "timeout": 15000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-reopened-and-resumed"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

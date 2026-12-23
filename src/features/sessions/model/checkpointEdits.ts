@@ -1,5 +1,5 @@
 import { isEditTool } from "../../../integrations/harness/core/preview";
-import { CONTINUE_PROMPT } from "./inFlight";
+import { isContinuePrompt } from "./inFlight";
 import type { Block } from "./session";
 
 /** Successful edits from the latest turn and its interrupted continuations. */
@@ -14,7 +14,7 @@ export function sessionEditPaths(blocks: readonly Block[]): string[] {
     )
       continue;
     start = index;
-    if (block.text.trim() !== CONTINUE_PROMPT) break;
+    if (!isContinuePrompt(block.text)) break;
   }
   const paths = new Set<string>();
   for (let index = start; index < blocks.length; index++) {
