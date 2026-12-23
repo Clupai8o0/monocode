@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum Mono {
+nonisolated enum Mono {
     static let background = color(0x171717)
     static let surface = color(0x1F1F1F)
     static let surfaceRaised = color(0x262626)
@@ -24,7 +24,7 @@ enum Mono {
         )
     }
 
-    static func configureBars()
+    @MainActor static func configureBars()
     {
         let appearance = UINavigationBarAppearance()
         appearance.configureWithOpaqueBackground()
@@ -40,7 +40,7 @@ enum Mono {
 }
 
 extension String {
-    var nonBlank: String? {
+    nonisolated var nonBlank: String? {
         trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : self
     }
 }

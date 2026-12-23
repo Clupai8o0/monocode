@@ -1,9 +1,9 @@
 import SwiftUI
 
 extension View {
-    func backBar(title: String, truncation: Text.TruncationMode = .tail) -> some View
+    func backBar(title: String, truncation: Text.TruncationMode = .tail, depth: Int = 1) -> some View
     {
-        modifier(BackBar(title: title, truncation: truncation))
+        modifier(BackBar(title: title, truncation: truncation, depth: depth))
     }
 }
 
@@ -23,6 +23,7 @@ private struct BackBar: ViewModifier {
     @EnvironmentObject private var state: AppState
     let title: String
     let truncation: Text.TruncationMode
+    let depth: Int
 
     func body(content: Content) -> some View
     {
@@ -32,7 +33,7 @@ private struct BackBar: ViewModifier {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
-                        _ = state.model.back()
+                        state.back(from: depth)
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.headline)
@@ -62,9 +63,13 @@ private struct BackBar: ViewModifier {
 // A hidden system back button disables UIKit's edge swipe. Let UIKit handle its
 // progress and cancellation; only NavigationStack's completed pop calls back().
 struct PopGesture: UIViewControllerRepresentable {
+    @EnvironmentObject private var state: AppState
+
     func makeUIViewController(context: Context) -> Controller
     {
-        Controller()
+        let controller = Controller()
+        controller.state = state
+        return controller
     }
 
     func updateUIViewController(_ controller: Controller, context: Context)
@@ -72,6 +77,8 @@ struct PopGesture: UIViewControllerRepresentable {
     }
 
     final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        weak var state: AppState?
+
         override func viewDidAppear(_ animated: Bool)
         {
             super.viewDidAppear(animated)
@@ -80,6 +87,7 @@ struct PopGesture: UIViewControllerRepresentable {
             }
             pop.delegate = self
             pop.isEnabled = navigationController.viewControllers.count > 1
+            state?.appeared(depth: navigationController.viewControllers.count - 1)
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool

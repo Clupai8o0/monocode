@@ -1,6 +1,7 @@
 import SwiftUI
 
-// Keep the same first responder when Show/Hide changes the secure-entry mode.
+// Secure entry triggers Password AutoFill even with a one-time-code content type.
+// Keep only the mask in the text field while hidden, including during paste.
 struct TokenField: UIViewRepresentable {
     @Binding var text: String
     let secure: Bool
@@ -17,9 +18,7 @@ struct TokenField: UIViewRepresentable {
     {
         let field = UITextField()
         field.delegate = context.coordinator
-        field.addTarget(context.coordinator, action: #selector(Coordinator.changed), for: .editingChanged)
         field.textContentType = .oneTimeCode
-        field.isSecureTextEntry = secure
         field.keyboardType = .asciiCapable
         field.returnKeyType = .next
         field.autocapitalizationType = .none
@@ -27,6 +26,8 @@ struct TokenField: UIViewRepresentable {
         field.spellCheckingType = .no
         field.smartDashesType = .no
         field.smartQuotesType = .no
+        field.inlinePredictionType = .no
+        field.writingToolsBehavior = .none
         field.textColor = UIColor(Mono.text)
         field.tintColor = UIColor(Mono.accent)
         let font = UIFont.monospacedSystemFont(ofSize: 15, weight: .regular)
@@ -43,17 +44,18 @@ struct TokenField: UIViewRepresentable {
     func updateUIView(_ field: UITextField, context: Context)
     {
         context.coordinator.input = self
-        if field.isSecureTextEntry != secure {
+        if field.text != displayText {
             let selection = field.selectedTextRange
-            field.isSecureTextEntry = secure
-            field.text = text
+            field.text = displayText
             field.selectedTextRange = selection
-        } else if field.text != text {
-            field.text = text
         }
         if focused && !field.isFirstResponder && field.window != nil {
             field.becomeFirstResponder()
         }
+    }
+
+    private var displayText: String {
+        secure ? String(repeating: "•", count: text.utf16.count) : text
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
@@ -64,9 +66,17 @@ struct TokenField: UIViewRepresentable {
             self.input = input
         }
 
-        @objc func changed(_ field: UITextField)
+        func textField(_ field: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool
         {
-            input.text = field.text ?? ""
+            guard let edit = Range(range, in: input.text) else {
+                return false
+            }
+            input.text.replaceSubrange(edit, with: string)
+            field.text = input.displayText
+            if let cursor = field.position(from: field.beginningOfDocument, offset: range.location + string.utf16.count) {
+                field.selectedTextRange = field.textRange(from: cursor, to: cursor)
+            }
+            return false
         }
 
         func textFieldDidBeginEditing(_ textField: UITextField)

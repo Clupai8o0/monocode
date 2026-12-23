@@ -5,11 +5,12 @@ struct RootView: View {
     @ObservedObject var state: AppState
 
     private var path: Binding<[Route]> {
-        Binding {
+        let depth = state.path.count
+        return Binding {
             state.path
         } set: { next in
-            if next.count < state.path.count {
-                _ = state.model.back()
+            if next.count < depth {
+                state.back(from: depth)
             }
         }
     }
@@ -36,7 +37,7 @@ struct RootView: View {
                             case .sessions(let project):
                                 SessionsScreen(project: project)
                             case .chat(let chat):
-                                ChatPlaceholder(chat: chat)
+                                ChatScreen(chat: chat, model: state.model, tap: state.chatTap)
                             case .recall:
                                 Mono.background.ignoresSafeArea()
                                     .backBar(title: "Recall")
@@ -74,21 +75,5 @@ struct RootView: View {
                 state.model.dismissNotice()
             }
         }
-    }
-}
-
-private struct ChatPlaceholder: View {
-    @EnvironmentObject private var state: AppState
-    let chat: ScreenChat
-
-    var body: some View {
-        VStack(spacing: 0) {
-            ChatLinkLine()
-            OfflineMachineLine(projectID: chat.projectId)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-        .background(Mono.background)
-        .backBar(title: state.chatTitle ?? chat.title.nonBlank ?? "Session")
     }
 }

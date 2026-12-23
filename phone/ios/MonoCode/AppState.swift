@@ -1,5 +1,4 @@
 import MonoCore
-import os
 import SwiftUI
 
 enum Route: Hashable {
@@ -14,34 +13,49 @@ final class AppState: ObservableObject {
     @Published private(set) var screen: any Screen
     @Published private(set) var projects: [HostProject]?
     @Published private(set) var sessions: [SessionSummary]?
-    @Published private(set) var chatTitle: String?
     @Published private(set) var hostName: String
     @Published private(set) var link: any MonoCore.Link
     @Published private(set) var pairingBusy: Bool
     @Published private(set) var newSession: NewSessionState?
     @Published private(set) var notice: String?
-    @Published private(set) var confirmation: PhonePrompt?
-    @Published private(set) var discardRecall: PhonePrompt?
+    @Published private(set) var confirmation: PhonePrompt? {
+        didSet { oldValue?.answer(false) }
+    }
+    @Published private(set) var discardRecall: PhonePrompt? {
+        didSet { oldValue?.answer(false) }
+    }
 
     private var lastProject: HostProject?
+    private var poppingFrom: Int?
+    private var visibleDepth = 0
     private var running = false
     private var collectors: [Task<Void, Never>] = []
-    private static let signposter = OSSignposter(subsystem: "com.clupai.monocode.next", category: "Launch")
-    private var launch: OSSignpostIntervalState?
+    private var launch: Speed?
+    private(set) var chatTap: Speed?
 
     static func load() -> AppState?
     {
-        let launch = signposter.beginInterval("Launch to first project row")
+        let launch = Speed("launch")
         #if DEBUG
         let arguments = ProcessInfo.processInfo.arguments
         // Maestro passes a bare key for Boolean arguments. Xcode uses a leading dash.
-        if let index = arguments.firstIndex(where: { $0 == "demo" || $0 == "-demo" }),
-           arguments.dropFirst(index + 1).first == "true" {
+        func enabled(_ key: String) -> Bool
+        {
+            guard let index = arguments.firstIndex(where: { $0 == key || $0 == "-" + key }) else {
+                return false
+            }
+            return arguments.dropFirst(index + 1).first == "true"
+        }
+        if enabled("demo") {
             let demo = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
+            if enabled("bigchat") {
+                demo.enableBigChat()
+            }
             return AppState(model: demo, launch: launch)
         }
         #endif
         guard let store = try? PairingStore() else {
+            launch.finish(drawn: false)
             return nil
         }
         let root = URL.applicationSupportDirectory.appending(path: "host-cache", directoryHint: .isDirectory)
@@ -49,7 +63,7 @@ final class AppState: ObservableObject {
         return AppState(model: phone, launch: launch)
     }
 
-    private init(model: any PhoneModel, launch: OSSignpostIntervalState)
+    init(model: any PhoneModel, launch: Speed)
     {
         self.model = model
         screen = model.screen.value
@@ -59,6 +73,7 @@ final class AppState: ObservableObject {
         pairingBusy = model.pairingBusy.value.boolValue
         notice = model.notice.value
         self.launch = screen is ScreenProjects ? launch : nil
+        if self.launch == nil { launch.finish(drawn: false) }
 
         observe(model.screen) { $0.show($1) }
         observe(model.projects) { $0.projects = $1 }
@@ -73,16 +88,6 @@ final class AppState: ObservableObject {
             }
         }
         observe(model.pairingBusy) { $0.pairingBusy = $1.boolValue }
-        observe(model.session) { state, session in
-            guard let chat = model.screen.value as? ScreenChat, let session,
-                  session.meta.id == chat.sessionId, session.projectId == chat.projectId else {
-                return
-            }
-            let title = session.meta.title.nonBlank
-            if title != state.chatTitle {
-                state.chatTitle = title
-            }
-        }
         observe(model.newSession) { $0.newSession = $1 }
         observe(model.notice) { $0.notice = $1 }
         observe(model.pairingConfirmation) { $0.confirmation = $1.map(PhonePrompt.init(replacing:)) }
@@ -111,9 +116,18 @@ final class AppState: ObservableObject {
     func firstProjectAppeared()
     {
         if let launch {
-            Self.signposter.endInterval("Launch to first project row", launch)
+            launch.afterFrame()
             self.launch = nil
         }
+    }
+
+    func open(_ summary: SessionSummary)
+    {
+        guard model.screen.value is ScreenSessions, poppingFrom == nil else { return }
+        chatTap = Speed("chat")
+        let call = Speed("openSession")
+        model.openSession(summary: summary)
+        call.finish()
     }
 
     func update(phase: ScenePhase)
@@ -132,6 +146,10 @@ final class AppState: ObservableObject {
 
     private func show(_ next: any Screen)
     {
+        if !(next is ScreenChat), screen is ScreenChat {
+            chatTap?.finish(drawn: false)
+            chatTap = nil
+        }
         if let list = next as? ScreenSessions {
             // Preserve the middle path entry and its rows while returning from chat.
             if !(screen is ScreenChat && lastProject?.id == list.project.id) {
@@ -140,18 +158,21 @@ final class AppState: ObservableObject {
             } else if let rows = model.sessions.value {
                 sessions = rows
             }
-        } else if let chat = next as? ScreenChat {
-            let session = model.session.value
-            chatTitle = session?.meta.id == chat.sessionId ? session?.meta.title.nonBlank : nil
         } else if next is ScreenPair {
+            poppingFrom = nil
             sessions = nil
             lastProject = nil
-            chatTitle = nil
         }
         screen = next
+        finishPop()
     }
 
     var path: [Route] {
+        path(for: screen)
+    }
+
+    private func path(for screen: any Screen) -> [Route]
+    {
         switch onEnum(of: screen) {
         case .pair, .projects:
             return []
@@ -164,6 +185,34 @@ final class AppState: ObservableObject {
                 return []
             }
             return [.sessions(project), .chat(chat)]
+        }
+    }
+
+    func back(from depth: Int)
+    {
+        guard poppingFrom == nil, depth == path.count, path == path(for: model.screen.value) else {
+            return
+        }
+        poppingFrom = depth
+        if !model.back() || path(for: model.screen.value).count >= depth {
+            poppingFrom = nil
+        } else {
+            finishPop()
+        }
+    }
+
+    func appeared(depth: Int)
+    {
+        visibleDepth = depth
+        finishPop()
+    }
+
+    // In a swipe, UIKit can finish before NavigationStack writes the shorter path.
+    private func finishPop()
+    {
+        if let poppingFrom, visibleDepth < poppingFrom, visibleDepth == path.count,
+           path == path(for: model.screen.value) {
+            self.poppingFrom = nil
         }
     }
 

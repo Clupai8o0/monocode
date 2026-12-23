@@ -434,11 +434,63 @@ class FakePhoneModel(
         _screen.value = Screen.Pair
     }
 
+    private var bigChat: SessionSummary? = null
+
+    fun enableBigChat()
+    {
+        val summary = sampleSessions.first().copy(
+            id = "bigchat", title = "2,000 blocks", pinned = false, needsInput = false,
+        )
+        bigChat = summary
+        _sessions.value = listOf(summary) + sampleSessions
+    }
+
+    private fun bigSession(summary: SessionSummary): HostSession
+    {
+        val blocks = List(2_000) { i ->
+            val id = "demo-$i"
+            when {
+                i == 1_999 -> Block(id, "assistant", "Reviewing changes", streaming = true)
+                i == 1_980 -> {
+                    val code = (1..300).joinToString("\n") { "let value$it = transform(input: sample$it, index: $it)" }
+                    Block(id, "assistant", "```swift\n$code\n```")
+                }
+                i % 5 == 0 -> Block(id, "user", "Check the changes in file $i and run its tests.")
+                i % 5 == 1 -> Block(id, "reasoning", "Looking for the test target and build settings.")
+                i % 5 == 2 -> Block(id, "tool", tool = ToolInfo(
+                    callId = id, title = "swift test --filter Case$i", status = "completed", detail = "Tests passed",
+                ))
+                i % 5 == 3 -> Block(id, "assistant", "## File $i\n\n**Verified** the changes.\n- Build passed\n- Tests passed")
+                else -> Block(id, "system", "Run completed")
+            }
+        }
+        return sampleSession.copy(
+            meta = sampleSession.meta.copy(id = summary.id, title = summary.title, pendingQuestion = null),
+            blocks = blocks, runId = "demo-run", revision = summary.revision,
+        )
+    }
+
+    fun advanceBigChat()
+    {
+        val current = _session.value ?: return
+        if (current.meta.id != bigChat?.id || current.status != "running" || _screen.value !is Screen.Chat) {
+            return
+        }
+        val revision = current.revision + 1
+        val blocks = current.blocks.toMutableList()
+        val i = blocks.indexOfLast { it.streaming }
+        if (i >= 0) {
+            blocks[i] = blocks[i].copy(text = "Reviewing changes\n\nFile $revision" + ".".repeat((revision % 12).toInt()))
+            _session.value = current.copy(blocks = blocks, revision = revision)
+        }
+    }
+
     override fun openProject(project: HostProject)
     {
         if (_sessions.value?.firstOrNull()?.projectId != project.id) {
             val prefix = project.machine?.let { "node:${it.id}:" }.orEmpty()
-            _sessions.value = sampleSessions.map { it.copy(id = prefix + it.id, projectId = project.id) }
+            _sessions.value = listOfNotNull(bigChat?.takeIf { it.projectId == project.id }) +
+                sampleSessions.map { it.copy(id = prefix + it.id, projectId = project.id) }
         }
         _screen.value = Screen.Sessions(project)
     }
@@ -446,10 +498,14 @@ class FakePhoneModel(
     override fun openSession(summary: SessionSummary)
     {
         if (_session.value?.meta?.id != summary.id || _session.value?.projectId != summary.projectId) {
-            _session.value = sampleSession.copy(
-                projectId = summary.projectId,
-                meta = sampleSession.meta.copy(id = summary.id, title = summary.title),
-            )
+            _session.value = if (summary.id == bigChat?.id) {
+                bigSession(summary)
+            } else {
+                sampleSession.copy(
+                    projectId = summary.projectId,
+                    meta = sampleSession.meta.copy(id = summary.id, title = summary.title),
+                )
+            }
         }
         _screen.value = Screen.Chat(
             projectId = summary.projectId,

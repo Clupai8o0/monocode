@@ -1,0 +1,111 @@
+import MonoCore
+import SwiftUI
+import XCTest
+import UIKit
+@testable import MonoCode
+
+nonisolated final class InputTests: XCTestCase {
+    @MainActor func testLiteralCommandAndKeyboardTraits()
+    {
+        let field = UITextView()
+        ComposerText.configure(field)
+        XCTAssertEqual(field.smartDashesType, .no)
+        XCTAssertEqual(field.smartQuotesType, .no)
+        XCTAssertEqual(field.autocorrectionType, .default)
+        XCTAssertEqual(field.returnKeyType, .default)
+        field.insertText("--flag \"x\"")
+        XCTAssertEqual(ComposerText.message(field.text), "--flag \"x\"")
+        ComposerText.set("", in: field)
+        XCTAssertEqual(field.text, "")
+        ComposerText.set("keep me", in: field)
+        XCTAssertEqual(field.accessibilityValue, "keep me")
+        XCTAssertEqual(ComposerText.message("  first\nsecond \n"), "first\nsecond")
+    }
+
+    @MainActor func testTokenEditsKeepOnlyBulletsInHiddenField()
+    {
+        var value = ""
+        let text = Binding(get: { value }, set: { value = $0 })
+        let hidden = TokenField(text: text, secure: true, focused: true, editing: { _ in }, next: {})
+        let coordinator = hidden.makeCoordinator()
+        let field = UITextField()
+        let insert = NSRange(location: 0, length: 0)
+        XCTAssertFalse(coordinator.textField(field, shouldChangeCharactersIn: insert, replacementString: "a_b"))
+        XCTAssertEqual(field.text, "•••")
+        let edit = NSRange(location: 1, length: 1)
+        XCTAssertFalse(coordinator.textField(field, shouldChangeCharactersIn: edit, replacementString: "-"))
+        XCTAssertEqual(value, "a-b")
+        XCTAssertEqual(field.text, "•••")
+    }
+
+    @MainActor func testRefusalNeverReplacesNewTyping()
+    {
+        XCTAssertEqual(ComposerText.restoring("old", before: " \n"), "old")
+        XCTAssertEqual(ComposerText.restoring("old", before: " new "), "old\n\n new ")
+    }
+
+    @MainActor func testPicksAndCustomAnswers()
+    {
+        var answers = QuestionAnswers()
+        answers.pick("red", for: "a", multiple: false)
+        answers.pick("blue", for: "a", multiple: false)
+        answers.pick("blue", for: "a", multiple: false)
+        answers.pick("x", for: "b", multiple: true)
+        answers.pick("y", for: "b", multiple: true)
+        XCTAssertEqual(answers.picks, ["a": ["blue"], "b": ["x", "y"]])
+        answers.pick("x", for: "b", multiple: true)
+        answers.pick("y", for: "b", multiple: true)
+        answers.typed = ["a": "  ", "b": "  custom \n"]
+        XCTAssertEqual(answers.picks, ["a": ["blue"]])
+        XCTAssertEqual(answers.custom, ["b": "custom"])
+    }
+
+    @MainActor func testDismissalAndButtonRaceAnswersOnce() async
+    {
+        var answers: [Bool] = []
+        func prompt() -> PhonePrompt
+        {
+            PhonePrompt(discarding: { value in
+                answers.append(value.boolValue)
+                return KotlinUnit.shared
+            })
+        }
+        let accepted = prompt()
+        let dismissal = accepted.dismissed()
+        accepted.answer(true)
+        let cancelled = prompt()
+        await cancelled.dismissed().value
+        await cancelled.dismissed().value
+        await dismissal.value
+        XCTAssertEqual(answers, [true, false])
+    }
+
+    @MainActor func testBackWaitsForDestinationRegardlessOfSwipeCallbackOrder() async throws
+    {
+        for earlyAppearance in [true, false] {
+            let model = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
+            let project = try XCTUnwrap(model.projects.value?.first)
+            model.openProject(project: project)
+            let summary = try XCTUnwrap(model.sessions.value?.first)
+            model.openSession(summary: summary)
+            let state = AppState(model: model, launch: Speed("test"))
+            state.appeared(depth: 2)
+            if earlyAppearance { state.appeared(depth: 1) }
+            state.back(from: 2)
+            state.back(from: 2)
+            let deadline = ContinuousClock.now + .seconds(1)
+            while state.path.count != 1 && ContinuousClock.now < deadline {
+                await Task.yield()
+            }
+            XCTAssertEqual(state.path.count, 1)
+            state.back(from: 2)
+            if !earlyAppearance {
+                state.back(from: 1)
+                state.appeared(depth: 1)
+            }
+            XCTAssertTrue(model.screen.value is ScreenSessions)
+            state.open(summary)
+            XCTAssertTrue(model.screen.value is ScreenChat)
+        }
+    }
+}

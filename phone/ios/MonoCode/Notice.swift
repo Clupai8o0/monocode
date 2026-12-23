@@ -2,34 +2,58 @@ import MonoCore
 import SwiftUI
 
 // A second link may replace an unanswered prompt, even for the same address.
-struct PhonePrompt: Identifiable {
+final class PhonePrompt: Identifiable {
     let id = UUID()
-    let alert: Alert
+    private let address: String?
+    private var respond: ((Bool) -> Void)?
 
     init(replacing prompt: PairingConfirmation)
     {
-        alert = Alert(
-            title: Text("Replace current pairing?"),
-            message: Text("This link will connect your phone to \(prompt.address). Only continue if you trust this host."),
-            primaryButton: .default(Text("Replace pairing")) { prompt.respond(KotlinBoolean(bool: true)) },
-            secondaryButton: .cancel(Text("Keep pairing")) { prompt.respond(KotlinBoolean(bool: false)) }
-        )
+        address = prompt.address
+        respond = { _ = prompt.respond(KotlinBoolean(bool: $0)) }
     }
 
     init(discarding respond: @escaping (KotlinBoolean) -> KotlinUnit)
     {
-        alert = Alert(
+        address = nil
+        self.respond = { _ = respond(KotlinBoolean(bool: $0)) }
+    }
+
+    func answer(_ accepted: Bool)
+    {
+        let callback = respond
+        respond = nil
+        callback?(accepted)
+    }
+
+    @discardableResult
+    func dismissed() -> Task<Void, Never>
+    {
+        // SwiftUI can clear the item just before invoking the button action.
+        Task { @MainActor in self.answer(false) }
+    }
+
+    var alert: Alert {
+        let cancel = Alert.Button.cancel(Text("Keep pairing")) { self.answer(false) }
+        if let address {
+            return Alert(
+                title: Text("Replace current pairing?"),
+                message: Text("This link will connect your phone to \(address). Only continue if you trust this host."),
+                primaryButton: .default(Text("Replace pairing")) { self.answer(true) },
+                secondaryButton: cancel
+            )
+        }
+        return Alert(
             title: Text("Discard unsynced answers?"),
             message: Text("Removing this pairing will delete Recall answers saved only on this phone."),
-            primaryButton: .destructive(Text("Discard answers")) { _ = respond(KotlinBoolean(bool: true)) },
-            secondaryButton: .cancel(Text("Keep pairing")) { _ = respond(KotlinBoolean(bool: false)) }
+            primaryButton: .destructive(Text("Discard answers")) { self.answer(true) },
+            secondaryButton: cancel
         )
     }
 }
 
 struct PhoneMessages: ViewModifier {
     @EnvironmentObject private var state: AppState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @LocalState private var presented: PhonePrompt?
     let visible: Bool
 
@@ -41,27 +65,48 @@ struct PhoneMessages: ViewModifier {
     {
         content
             .overlay(alignment: .bottom) {
-                ZStack {
-                    if visible, let message = state.notice {
-                        Text(verbatim: message)
-                            .font(.subheadline)
-                            .lineSpacing(2)
-                            .foregroundStyle(Mono.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(Mono.surfaceRaised, in: .rect(cornerRadius: 12))
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 12)
-                            .accessibilityIdentifier("notice")
-                            .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
-                    }
+                if visible && !(state.screen is ScreenChat) {
+                    NoticeBubble(bottom: 12)
                 }
-                .animation(.easeOut(duration: 0.2), value: state.notice != nil)
-                .allowsHitTesting(false)
             }
-            .onChange(of: prompt?.id, initial: true) { _, _ in presented = prompt }
-            .alert(item: $presented) { $0.alert }
+            .onChange(of: prompt?.id, initial: true) { _, _ in
+                presented?.answer(false)
+                presented = prompt
+            }
+            .alert(item: Binding(get: { presented }, set: { [shown = presented] value in
+                if value == nil { shown?.dismissed() }
+                if shown?.id == presented?.id {
+                    presented = value
+                }
+            })) { $0.alert }
+            .onDisappear { _ = presented?.dismissed() }
+    }
+}
+
+struct NoticeBubble: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let bottom: CGFloat
+
+    var body: some View {
+        ZStack {
+            if let message = state.notice {
+                Text(verbatim: message)
+                    .font(.subheadline)
+                    .lineSpacing(2)
+                    .foregroundStyle(Mono.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(Mono.surfaceRaised, in: .rect(cornerRadius: 12))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, bottom)
+                    .accessibilityIdentifier("notice")
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: state.notice != nil)
+        .allowsHitTesting(false)
     }
 }
 

@@ -11,7 +11,7 @@ struct SessionsScreen: View {
             TimelineView(.periodic(from: .now, by: 60)) { timeline in
                 PhoneList(items: state.sessions, id: \.id, identifier: "sessions-list") { summary in
                     SessionRow(summary: summary, now: timeline.date) {
-                        state.model.openSession(summary: summary)
+                        state.open(summary)
                     }
                 } empty: {
                     VStack(spacing: 12) {
