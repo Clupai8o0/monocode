@@ -1,6 +1,5 @@
-package com.clupai.monocode.ui
+package com.clupai.monocode.model
 
-import com.clupai.monocode.PairingConfirmation
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.HostProject

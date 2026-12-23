@@ -1,8 +1,5 @@
-package com.clupai.monocode.ui
+package com.clupai.monocode.model
 
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.tooling.preview.Preview
-import com.clupai.monocode.PairingConfirmation
 import com.clupai.monocode.core.Approval
 import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Decision
@@ -32,6 +29,7 @@ import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
 import com.clupai.monocode.core.learn.StepOutline
 import com.clupai.monocode.core.learn.UnitOutline
+import kotlin.time.Clock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +39,7 @@ class FakePhoneModel(
     initialLink: Link = Link.Online,
 ) : PhoneModel
 {
-    private val now = System.currentTimeMillis()
+    private val now = Clock.System.now().toEpochMilliseconds()
 
     private val sampleProjects = listOf(
         HostProject(
@@ -526,7 +524,7 @@ class FakePhoneModel(
             return
         }
         _newSession.value = state.copy(starting = true, error = null)
-        val newId = "sess-${System.currentTimeMillis()}"
+        val newId = "sess-${Clock.System.now().toEpochMilliseconds()}"
         val title = firstMessage.lineSequence().firstOrNull()?.trim()?.take(80)?.takeIf { it.isNotEmpty() }
             ?: "New session"
         val summary = SessionSummary(
@@ -537,7 +535,7 @@ class FakePhoneModel(
             model = pick.model,
             status = "idle",
             revision = 0,
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = Clock.System.now().toEpochMilliseconds(),
         )
         val currentList = _sessions.value.orEmpty()
         _sessions.value = listOf(summary) + currentList
@@ -569,7 +567,7 @@ class FakePhoneModel(
             revision = 0,
             runId = null,
             status = "idle",
-            updatedAt = System.currentTimeMillis(),
+            updatedAt = Clock.System.now().toEpochMilliseconds(),
         )
     }
 
@@ -607,7 +605,7 @@ class FakePhoneModel(
         val decided = if (decision == Decision.Allow) "allow" else "deny"
         val updated = current.blocks.map { block ->
             if (block.approval?.requestId == requestId) {
-                block.copy(approval = block.approval!!.copy(decided = decided))
+                block.copy(approval = block.approval.copy(decided = decided))
             } else {
                 block
             }
@@ -640,74 +638,5 @@ class FakePhoneModel(
     override fun dismissNotice()
     {
         _notice.value = null
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF171717)
-@Composable
-private fun PairScreenPreview()
-{
-    MonoTheme {
-        PairScreen(model = FakePhoneModel(initialScreen = Screen.Pair))
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF171717)
-@Composable
-private fun RecallScreenPreview()
-{
-    MonoTheme {
-        RecallScreen(model = FakePhoneModel(initialScreen = Screen.Recall))
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF171717)
-@Composable
-private fun ProjectsScreenPreview()
-{
-    MonoTheme {
-        ProjectsScreen(model = FakePhoneModel(initialScreen = Screen.Projects))
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF171717)
-@Composable
-private fun SessionsScreenPreview()
-{
-    val model = FakePhoneModel()
-    val project = model.projects.value!!.first()
-    MonoTheme {
-        SessionsScreen(model = model, project = project)
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF171717)
-@Composable
-private fun NewSessionSheetPreview()
-{
-    val model = FakePhoneModel()
-    val project = model.projects.value!!.first()
-    model.openProject(project)
-    model.openNewSession()
-    val state = model.newSession.value!!
-    MonoTheme {
-        NewSessionSheet(model = model, state = state)
-    }
-}
-
-@Preview(showBackground = true, backgroundColor = 0xFF171717)
-@Composable
-private fun ChatScreenPreview()
-{
-    val screen = Screen.Chat(
-        projectId = "proj-monocode",
-        sessionId = "sess-1",
-        title = "Build native Android phone screens",
-    )
-    MonoTheme {
-        ChatScreen(
-            model = FakePhoneModel(initialScreen = screen),
-            screen = screen,
-        )
     }
 }

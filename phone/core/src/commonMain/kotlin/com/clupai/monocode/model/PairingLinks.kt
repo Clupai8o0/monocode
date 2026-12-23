@@ -1,8 +1,9 @@
-package com.clupai.monocode
+package com.clupai.monocode.model
 
 import com.clupai.monocode.core.Pairing
-import java.net.URI
 import kotlinx.coroutines.flow.MutableStateFlow
+
+internal expect fun validPairingUrl(url: String, authority: String): Boolean
 
 class PairingConfirmation(val address: String, val respond: (Boolean) -> Unit)
 
@@ -14,10 +15,11 @@ internal class PairingLinks(private val pair: (String, String, String) -> Unit)
     {
         // Never use the link's display name to identify a host. Reject
         // ambiguous addresses before offering a choice or sending a token.
-        val uri = runCatching { URI(candidate.baseUrl.trim()) }.getOrNull() ?: return false
-        if (uri.scheme !in listOf("http", "https") || uri.host.isNullOrBlank() ||
-            uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ||
-            uri.port == 0 || uri.port > 65535) {
+        val url = candidate.baseUrl.trim()
+        val scheme = url.substringBefore("://", "")
+        val authority = url.substringAfter("://").substringBefore('/')
+        if (scheme !in listOf("http", "https") || authority.isBlank() ||
+            '@' in authority || '?' in url || '#' in url || !validPairingUrl(url, authority)) {
             return false
         }
         fun connect()
@@ -29,7 +31,7 @@ internal class PairingLinks(private val pair: (String, String, String) -> Unit)
             connect()
         } else {
             lateinit var prompt: PairingConfirmation
-            prompt = PairingConfirmation("${uri.scheme}://${uri.rawAuthority}") { accepted ->
+            prompt = PairingConfirmation("$scheme://$authority") { accepted ->
                 if (confirmation.compareAndSet(prompt, null) && accepted) {
                     connect()
                 }

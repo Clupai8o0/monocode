@@ -1,4 +1,4 @@
-package com.clupai.monocode
+package com.clupai.monocode.model
 
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.HostError
@@ -98,7 +98,7 @@ internal class ProjectActivity
                 record(project.id, sessions(project.id))
             } catch (error: HostError) {
                 // Ranking is best effort. The project watch owns the host link.
-                System.err.println("Could not rank project ${project.id}: ${error.message}")
+                println("Could not rank project ${project.id}")
                 if (error !is HostError.Remote) {
                     return
                 }

@@ -50,6 +50,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.model.PhoneModel
 
 @Composable
 fun PairScreen(model: PhoneModel)

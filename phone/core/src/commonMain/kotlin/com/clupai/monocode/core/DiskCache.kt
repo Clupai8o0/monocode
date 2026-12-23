@@ -73,17 +73,6 @@ class DiskCache(directory: String)
         deleteContents(dir)
     }
 
-    private fun deleteContents(directory: Path)
-    {
-        val children = listCacheFiles(directory) ?: return
-        for (child in children) {
-            if (SystemFileSystem.metadataOrNull(child)?.isDirectory == true) {
-                deleteContents(child)
-            }
-            deleteIfPossible(child)
-        }
-    }
-
     private fun cacheKey(id: String): String = "v2." + sha256(id.encodeToByteArray()).toHexString()
 
     private inline fun <reified T> read(name: String): T?
@@ -116,6 +105,20 @@ internal expect fun sha256(bytes: ByteArray): ByteArray
 
 /** Null indicates a failed directory listing. */
 internal expect fun listCacheFiles(dir: Path): Collection<Path>?
+
+internal fun deleteContents(directory: Path, keep: String? = null)
+{
+    val children = listCacheFiles(directory) ?: return
+    for (child in children) {
+        if (child.name == keep) {
+            continue
+        }
+        if (SystemFileSystem.metadataOrNull(child)?.isDirectory == true) {
+            deleteContents(child)
+        }
+        deleteIfPossible(child)
+    }
+}
 
 internal fun readCacheFile(file: Path): String?
 {

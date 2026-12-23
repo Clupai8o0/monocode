@@ -3,6 +3,13 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.apple.XCFramework
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.skie)
+}
+
+skie {
+    analytics {
+        enabled.set(false)
+    }
 }
 
 kotlin {

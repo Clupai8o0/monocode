@@ -2,55 +2,80 @@ import Foundation
 import MonoCore
 import Security
 
-enum PairingStore {
-    private static let key = "pairing"
-    private static let query: [String: Any] = [
+nonisolated final class PairingStore: PhoneStore {
+    private enum StoreError: Error {
+        case unavailable
+    }
+
+    private let query: [String: Any] = [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: "com.clupai.monocode.next.pairing"
     ]
+    private let account = "pairing"
+    private var saved: [String: String]
 
-    static var hasPairing: Bool {
-        UserDefaults.standard.dictionary(forKey: key) != nil
-    }
-
-    static func load() throws -> Pairing?
+    init() throws
     {
-        guard let stored = UserDefaults.standard.dictionary(forKey: key),
-              let baseURL = stored["url"] as? String, let name = stored["name"] as? String else {
-            return nil
-        }
-        // Bind the credential to the saved host even if a write was interrupted.
+        // Read one snapshot. A temporarily locked Keychain must not look like an unpaired phone.
         var lookup = query
-        lookup[kSecAttrAccount as String] = baseURL
+        lookup[kSecAttrAccount as String] = account
         lookup[kSecReturnData as String] = true
         var result: CFTypeRef?
-        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data,
-              let token = String(data: data, encoding: .utf8) else {
+        switch SecItemCopyMatching(lookup as CFDictionary, &result) {
+        case errSecItemNotFound:
+            saved = [:]
+        case errSecSuccess:
+            guard let data = result as? Data,
+                  let values = try? JSONDecoder().decode([String: String].self, from: data) else {
+                throw StoreError.unavailable
+            }
+            saved = values
+        default:
             throw StoreError.unavailable
         }
-        return Pairing(baseUrl: baseURL, token: token, name: name)
     }
 
-    static func save(_ pairing: Pairing) throws
+    func get(key: String) -> String?
     {
-        let values: [String: Any] = [
-            kSecAttrAccount as String: pairing.baseUrl,
+        saved[key]
+    }
+
+    func put(values: [String: Any]) throws
+    {
+        var next = saved
+        // Kotlin's nullable map entries cross NSDictionary as NSNull.
+        for (key, value) in values {
+            if value is NSNull {
+                next.removeValue(forKey: key)
+            } else if let string = value as? String {
+                next[key] = string
+            } else {
+                throw StoreError.unavailable
+            }
+        }
+        let attributes: [String: Any] = [
+            kSecAttrAccount as String: account,
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-            kSecValueData as String: Data(pairing.token.utf8)
+            kSecValueData as String: try JSONEncoder().encode(next)
         ]
-        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+        // The spike used the URL as the account. Replace its item in place on the first pairing.
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
-            let item = query.merging(values) { _, new in new }
+            let item = query.merging(attributes) { _, new in new }
             status = SecItemAdd(item as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
             throw StoreError.unavailable
         }
-        UserDefaults.standard.set(["url": pairing.baseUrl, "name": pairing.name], forKey: key)
+        saved = next
     }
 
-    enum StoreError: Error {
-        case unavailable
+    func clear() throws
+    {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw StoreError.unavailable
+        }
+        saved.removeAll()
     }
 }

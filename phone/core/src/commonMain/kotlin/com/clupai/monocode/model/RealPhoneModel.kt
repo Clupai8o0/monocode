@@ -1,6 +1,5 @@
-package com.clupai.monocode
+package com.clupai.monocode.model
 
-import android.content.Context
 import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.DiskCache
 import com.clupai.monocode.core.HostClient
@@ -17,19 +16,18 @@ import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.NewSessionPicker
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
 import com.clupai.monocode.core.learn.LearnSync
 import com.clupai.monocode.core.learn.ReviewItem
-import com.clupai.monocode.ui.NewSessionState
-import com.clupai.monocode.ui.PhoneModel
-import com.clupai.monocode.ui.RecallState
-import com.clupai.monocode.ui.Screen
-import com.clupai.monocode.ui.Unsent
+import kotlin.concurrent.Volatile
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,8 +38,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.UUID
+import kotlinx.io.files.Path
 
 /**
  * The app's one [PhoneModel]. It owns the pairing, the disk cache and at most one live loop: the open project's
@@ -49,37 +46,43 @@ import java.util.UUID
  * holds no connection.
  */
 @OptIn(FlowPreview::class)
-class RealPhoneModel(context: Context) : PhoneModel
+class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val prefs = context.getSharedPreferences("pairing", Context.MODE_PRIVATE)
+    private val prefs = store
     /**
      * One cache folder per pairing: a write from the old pairing's loops that is still running when the pairing
      * changes lands in the old folder, never the new one. Loops capture the cache they started with.
      */
-    private val cacheRoot = File(context.filesDir, "host-cache")
-    @Volatile private var cacheId = prefs.getString("cacheId", null) ?: NO_CACHE
-    @Volatile private var cache = DiskCache(File(cacheRoot, cacheId))
+    private val cacheRoot = Path(cacheRoot)
+    @Volatile private var cacheId = prefs.get("cacheId") ?: NO_CACHE
+    @Volatile private var cache = DiskCache(cachePath(cacheId))
+
     /**
      * Every cache write and prune runs here, one at a time. A write whose cache is no longer current is dropped, and
      * a folder only appears through a write, so a prune can never race a write or delete the current folder.
      */
     private val cacheThread = Dispatchers.IO.limitedParallelism(1)
 
+    private fun cachePath(id: String): String = Path(cacheRoot, id).toString()
+
     /** Swaps to a cache folder; call on the main thread. Old loops' writes are dropped from then on. */
     private fun useCache(id: String)
     {
         recallModel?.close()
         recallModel = null
+        recallJob?.cancel()
+        recall.value = RecallState()
         projectActivity = ProjectActivity()
         cacheId = id
-        cache = DiskCache(File(cacheRoot, id))
+        cache = DiskCache(cachePath(id))
     }
 
     private var client: HostClient? = null
     private var recallModel: RecallModel? = null
-    private val emptyRecall = MutableStateFlow(RecallState())
-    override val recall: StateFlow<RecallState> get() = recallModel?.state ?: emptyRecall
+    // Keep observers attached when the per-pairing RecallModel changes.
+    private var recallJob: Job? = null
+    override val recall = MutableStateFlow(RecallState())
     override val discardRecall = MutableStateFlow<((Boolean) -> Unit)?>(null)
     private var liveList: LiveSessionList? = null
     private var liveChat: LiveSession? = null
@@ -115,19 +118,19 @@ class RealPhoneModel(context: Context) : PhoneModel
     private val drafts = mutableMapOf<String, String>()
 
     init {
-        val saved = prefs.getString("pairing", null)?.let {
+        val saved = prefs.get("pairing")?.let {
             runCatching { HostJson.decodeFromString(Pairing.serializer(), it) }.getOrNull()
         }
         if (saved != null) {
-            if (prefs.getString("cacheId", null) == null) {
+            if (prefs.get("cacheId") == null) {
                 // Paired by an older build: give this pairing its own folder.
-                val id = UUID.randomUUID().toString()
-                prefs.edit().putString("cacheId", id).apply()
+                val id = Uuid.random().toString()
+                save(mapOf("cacheId" to id))
                 useCache(id)
             }
             pairing.value = saved
             client = HostClient(saved)
-            host.value = prefs.getString("host", null)?.let {
+            host.value = prefs.get("host")?.let {
                 runCatching { HostJson.decodeFromString(HostDescriptor.serializer(), it) }.getOrNull()
             }
             // Drawn from disk before the first frame; the network refreshes it on resume.
@@ -143,10 +146,20 @@ class RealPhoneModel(context: Context) : PhoneModel
         scope.launch {
             withContext(cacheThread) {
                 runCatching {
-                    val keep = cacheId
-                    cacheRoot.listFiles()?.filter { it.name != keep }?.forEach { it.deleteRecursively() }
+                    deleteContents(cacheRoot, keep = cacheId)
                 }
             }
+        }
+    }
+
+    private fun save(values: Map<String, String>): Boolean
+    {
+        return try {
+            prefs.put(values)
+            true
+        } catch (_: Exception) {
+            notice.value = "Couldn't save the pairing."
+            false
         }
     }
 
@@ -208,20 +221,22 @@ class RealPhoneModel(context: Context) : PhoneModel
                 if (!canChangePairing(renew)) {
                     return@launch
                 }
-                // Nothing from here on suspends, so no other attempt or navigation can slip in between stopping
-                // the old loops and starting the new ones. The clear is a few small files, so it runs inline.
+                // Commit before switching caches. If the Keychain is locked, keep the old pairing intact.
+                val newCacheId = if (renew) cacheId else Uuid.random().toString()
+                val values = mapOf(
+                    "pairing" to HostJson.encodeToString(Pairing.serializer(), candidate),
+                    "host" to HostJson.encodeToString(HostDescriptor.serializer(), described),
+                    "cacheId" to newCacheId,
+                )
+                if (!save(values)) {
+                    return@launch
+                }
                 stopLoops()
                 dropNewSession()
                 unanswered.clear()
-                val newCacheId = if (renew) cacheId else UUID.randomUUID().toString()
                 useCache(newCacheId)
                 unsent.value = emptyMap()
                 drafts.clear()
-                prefs.edit()
-                    .putString("pairing", HostJson.encodeToString(Pairing.serializer(), candidate))
-                    .putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described))
-                    .putString("cacheId", newCacheId)
-                    .apply()
                 client = next
                 pairing.value = candidate
                 host.value = described
@@ -286,12 +301,17 @@ class RealPhoneModel(context: Context) : PhoneModel
 
     private fun clearPairing()
     {
+        try {
+            prefs.clear()
+        } catch (_: Exception) {
+            notice.value = "Couldn't remove the pairing."
+            return
+        }
         dropNewSession()
         unanswered.clear()
         stopLoops()
         unsent.value = emptyMap()
         drafts.clear()
-        prefs.edit().clear().apply()
         useCache(NO_CACHE)
         pruneCaches()
         client = null
@@ -306,7 +326,7 @@ class RealPhoneModel(context: Context) : PhoneModel
     private fun recallFor(current: HostClient): RecallModel
     {
         recallModel?.let { return it }
-        val store = LearnStore(File(cacheRoot, cacheId))
+        val store = LearnStore(cachePath(cacheId))
         val sync = LearnSync(current, store)
         return RecallModel(cacheThread, store, sync::sync) { message ->
             scope.launch {
@@ -314,7 +334,10 @@ class RealPhoneModel(context: Context) : PhoneModel
                     notice.value = message
                 }
             }
-        }.also { recallModel = it }
+        }.also { model ->
+            recallModel = model
+            recallJob = scope.launch { model.state.collect { recall.value = it } }
+        }
     }
 
     override fun openRecall()
@@ -497,7 +520,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                     return@launch
                 }
                 host.value = described
-                prefs.edit().putString("host", HostJson.encodeToString(HostDescriptor.serializer(), described)).apply()
+                save(mapOf("host" to HostJson.encodeToString(HostDescriptor.serializer(), described)))
                 // Keep what the user already picked on the cached list when the fresh list still allows it.
                 showCatalog(fresh, newSession.value?.pick ?: last)
                 newSession.update { it?.copy(loading = false, loadError = null) }
@@ -594,7 +617,7 @@ class RealPhoneModel(context: Context) : PhoneModel
         newSession.value = state.copy(starting = true, error = null)
         // Same project and pick as an earlier tap that got no answer: same command id, so the host answers it once.
         val key = Triple(current, project.id, pick)
-        val commandId = unanswered.getOrPut(key) { UUID.randomUUID().toString() }
+        val commandId = unanswered.getOrPut(key) { HostClient.newCommandId() }
         startJob = scope.launch {
             val receipt = try {
                 current.create(project.id, pick, commandId)
@@ -738,7 +761,7 @@ class RealPhoneModel(context: Context) : PhoneModel
                 try {
                     publish(activity.sorted(current.projects()))
                 } catch (error: HostError) {
-                    System.err.println("Could not refresh project machines: ${error.message}")
+                    println("Could not refresh project machines")
                 }
             }
         }

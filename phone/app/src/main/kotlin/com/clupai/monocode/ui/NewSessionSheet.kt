@@ -55,6 +55,8 @@ import com.clupai.monocode.core.NewSessionPicker
 import com.clupai.monocode.core.RUNTIME_MODE_LABELS
 import com.clupai.monocode.core.RUNTIME_MODES
 import com.clupai.monocode.core.SettingChoice
+import com.clupai.monocode.model.NewSessionState
+import com.clupai.monocode.model.PhoneModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

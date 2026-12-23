@@ -1,5 +1,8 @@
+@file:OptIn(kotlin.experimental.ExperimentalObjCName::class)
+
 package com.clupai.monocode.core
 
+import kotlin.native.ObjCName
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -124,7 +127,7 @@ data class Block(
 )
 
 @Serializable
-data class QuestionOption(val id: String, val label: String, val description: String? = null)
+data class QuestionOption(val id: String, val label: String, @ObjCName("detail") val description: String? = null)
 
 @Serializable
 data class Question(
@@ -266,7 +269,7 @@ data class ModelSetting(
     val kind: String = "select",
     val value: String = "",
     val options: List<SettingChoice> = emptyList(),
-    val description: String? = null,
+    @ObjCName("detail") val description: String? = null,
 )
 
 /** The upstream provider inside a multi-provider harness such as OpenCode. */

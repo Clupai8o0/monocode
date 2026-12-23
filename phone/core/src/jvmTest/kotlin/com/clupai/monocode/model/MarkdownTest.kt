@@ -1,4 +1,4 @@
-package com.clupai.monocode.ui
+package com.clupai.monocode.model
 
 import org.junit.Assert.assertEquals
 import org.junit.Test

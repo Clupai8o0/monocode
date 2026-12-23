@@ -1,4 +1,4 @@
-package com.clupai.monocode
+package com.clupai.monocode.model
 
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.HostError

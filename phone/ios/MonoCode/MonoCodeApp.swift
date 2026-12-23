@@ -1,6 +1,8 @@
 import MonoCore
 import SwiftUI
 
+extension PairingConfirmation: @retroactive Identifiable {}
+
 @main
 struct MonoCodeApp: App {
     var body: some Scene {
@@ -10,134 +12,120 @@ struct MonoCodeApp: App {
     }
 }
 
-private struct ProjectsView: View {
-    @StateObject private var model = ProjectsModel()
+@MainActor
+private final class ViewState: ObservableObject {
+    @Published private(set) var model: RealPhoneModel?
+    @Published var screen: any Screen = ScreenPair.shared
+    @Published var projects: [HostProject]?
+    @Published var sessions: [SessionSummary]?
+    @Published var hostName = ""
+    @Published var notice: String?
+    @Published var confirmation: PairingConfirmation?
+    private var running = false
 
-    var body: some View {
-        Group {
-            if case .unpaired = model.screen {
-                Text("Not paired")
-                    .accessibilityIdentifier("pair-needed")
-            } else {
-                List {
-                    switch model.screen {
-                    case .unpaired:
-                        EmptyView()
-                    case .loading:
-                        ProgressView("Loading projects")
-                    case .error(let message):
-                        Text(message)
-                            .accessibilityIdentifier("projects-error")
-                    case .projects(let projects):
-                        ForEach(projects, id: \.id) { project in
-                            VStack(alignment: .leading) {
-                                Text(project.name)
-                                Text(project.machine?.name ?? model.hostName)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("project-row-\(project.id)")
-                        }
-                    }
-                }
-                .accessibilityIdentifier("projects-list")
-                .refreshable { await model.load() }
-            }
+    func update(phase: ScenePhase, link: URL? = nil)
+    {
+        if phase == .background && running {
+            model?.pause()
+            running = false
         }
-        .task {
-            if model.request == nil {
-                await model.load()
-            }
+        guard phase == .active || link != nil, let phone = loadIfNeeded() else {
+            return
         }
-        .onOpenURL(perform: model.receive)
-        .alert(item: $model.confirmation) { link in
-            Alert(
-                title: Text("Replace pairing?"),
-                message: Text(verbatim: link.address),
-                primaryButton: .default(Text("Connect")) { model.connect(link) },
-                secondaryButton: .cancel()
-            )
+        if phase == .active && !running {
+            running = true
+            phone.resume()
         }
+        if let link {
+            phone.receive(link)
+        }
+    }
+
+    private func loadIfNeeded() -> RealPhoneModel?
+    {
+        if let model {
+            return model
+        }
+        guard let store = try? PairingStore() else {
+            notice = "Couldn't read the pairing. Unlock this iPhone and try again."
+            return nil
+        }
+        let root = URL.applicationSupportDirectory.appending(path: "host-cache", directoryHint: .isDirectory)
+        let phone = RealPhoneModel(store: store, cacheRoot: root.path(percentEncoded: false))
+        screen = phone.screen.value
+        projects = phone.projects.value
+        hostName = phone.host.value?.name ?? ""
+        notice = phone.notice.value
+        model = phone
+        return phone
     }
 }
 
-@MainActor
-private final class ProjectsModel: ObservableObject {
-    enum Screen {
-        case unpaired
-        case loading
-        case projects([HostProject])
-        case error(String)
-    }
+private struct ProjectsView: View {
+    @Environment(\.scenePhase) private var phase
+    @StateObject private var state = ViewState()
 
-    @Published private(set) var screen = Screen.unpaired
-    private var client: HostClient?
-    private(set) var hostName = ""
-    @Published var confirmation: PairingLink?
-    private var latestLink: UUID?
-    private(set) var request: UUID?
-
-    func receive(_ url: URL)
-    {
-        guard let link = PairingLink(url) else {
-            return
-        }
-        latestLink = link.id
-        if PairingStore.hasPairing {
-            confirmation = link
-        } else {
-            connect(link)
-        }
-    }
-
-    func connect(_ link: PairingLink)
-    {
-        Task {
-            guard latestLink == link.id else { return }
-            latestLink = nil
-            await load(candidate: Pairing(baseUrl: link.baseURL, token: link.token, name: link.name))
-        }
-    }
-
-    func load(candidate: Pairing? = nil) async
-    {
-        if candidate == nil, case .loading = screen {
-            return
-        }
-        let id = UUID()
-        request = id
-        screen = .loading
-        do {
-            let host: HostClient
-            if let candidate {
-                host = HostClient(pairing: candidate)
-            } else if let client {
-                host = client
-            } else if let stored = try PairingStore.load() {
-                host = HostClient(pairing: stored)
+    var body: some View {
+        Group {
+            if let model = state.model {
+                content(model)
+            } else if let notice = state.notice {
+                Text(verbatim: notice)
+                    .accessibilityIdentifier("notice")
             } else {
-                screen = .unpaired
-                return
+                Color.clear
             }
-            if host !== client {
-                let description = try await host.describe()
-                guard request == id else { return }
-                if let candidate {
-                    try PairingStore.save(candidate)
+        }
+        .onChange(of: phase, initial: true) { _, phase in state.update(phase: phase) }
+        .onOpenURL { state.update(phase: phase, link: $0) }
+    }
+
+    private func content(_ model: RealPhoneModel) -> some View
+    {
+        VStack {
+            if let notice = state.notice {
+                Text(verbatim: notice)
+                    .accessibilityIdentifier("notice")
+            }
+            switch onEnum(of: state.screen) {
+            case .pair:
+                Text("Not paired")
+                    .accessibilityIdentifier("pair-needed")
+            case .sessions:
+                Button("Back") { _ = model.back() }
+                List(state.sessions ?? [], id: \.id) { session in
+                    Text(verbatim: session.title)
                 }
-                client = host
-                hostName = description.name
+                .accessibilityIdentifier("sessions-list")
+            case .projects, .recall, .chat:
+                List(state.projects ?? [], id: \.id) { project in
+                    Button {
+                        model.openProject(project: project)
+                    } label: {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: project.name)
+                            Text(verbatim: project.machineLabel(hostName: state.hostName))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("project-row-\(project.id)")
+                }
+                .accessibilityIdentifier("projects-list")
             }
-            let projects = try await host.projects()
-            guard request == id else { return }
-            screen = .projects(projects)
-        } catch {
-            guard request == id else { return }
-            if error is PairingStore.StoreError {
-                screen = .error("Could not access the saved pairing. Pair again.")
-            } else {
-                screen = .error("Could not load projects. Check the host or pair again.")
-            }
+        }
+        .task { for await value in model.screen { state.screen = value } }
+        .task { for await value in model.projects { state.projects = value } }
+        .task { for await value in model.sessions { state.sessions = value } }
+        .task { for await value in model.host { state.hostName = value?.name ?? "" } }
+        .task { for await value in model.notice { state.notice = value } }
+        .task { for await value in model.pairingConfirmation { state.confirmation = value } }
+        .alert(item: $state.confirmation) { prompt in
+            Alert(
+                title: Text("Replace pairing?"),
+                message: Text(verbatim: prompt.address),
+                primaryButton: .default(Text("Connect")) { prompt.respond(KotlinBoolean(bool: true)) },
+                secondaryButton: .cancel { prompt.respond(KotlinBoolean(bool: false)) }
+            )
         }
     }
 }

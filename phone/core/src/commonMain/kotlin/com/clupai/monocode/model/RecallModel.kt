@@ -1,4 +1,4 @@
-package com.clupai.monocode
+package com.clupai.monocode.model
 
 import com.clupai.monocode.core.HostDescriptor
 import com.clupai.monocode.core.Pairing
@@ -8,11 +8,14 @@ import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.fold
 import com.clupai.monocode.core.learn.outline
 import com.clupai.monocode.core.learn.review
-import com.clupai.monocode.ui.RecallState
-import java.time.LocalDate
-import java.time.ZoneId
+import kotlin.time.Clock
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.TimeZoneContext
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
 
 /** A renewed token can reach the same host. A matching display name alone proves nothing. */
 internal fun sameRecallHost(old: Pairing?, host: HostDescriptor?, next: Pairing, described: HostDescriptor): Boolean =
@@ -125,8 +128,9 @@ internal class RecallModel(
 
     private fun load()
     {
-        val now = System.currentTimeMillis()
-        val zone = ZoneId.systemDefault()
+        val instant = Clock.System.now()
+        val now = instant.toEpochMilliseconds()
+        val zone = TimeZoneContext.System.currentTimeZone()
         val queue = try {
             val snapshot = store.snapshot()
             val (review, courses) = snapshot.deck?.let { deck ->
@@ -141,7 +145,8 @@ internal class RecallModel(
         }
         wake?.cancel()
         if (visible && queue != null) {
-            val tomorrow = LocalDate.now(zone).plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val tomorrow = instant.toLocalDateTime(zone).date.plus(1, DateTimeUnit.DAY)
+                .atStartOfDayIn(zone).toEpochMilliseconds()
             wake = scope.launch {
                 delay(minOf(queue.nextDue ?: tomorrow, tomorrow) - now)
                 load()
