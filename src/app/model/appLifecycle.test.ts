@@ -20,7 +20,13 @@ import {
   hydrateWorkspaceSnapshot,
   parseWorkspaceSnapshot,
 } from "../../features/workspace/model/workspaceSnapshot";
-import { loadWorkspaceSnapshot, saveWorkspaceSnapshot } from "../../features/sessions/data/sessionStore";
+import {
+  getSession,
+  loadWorkspaceSnapshot,
+  replaceInFlightSessions,
+  saveWorkspaceSnapshot,
+  upsertSession,
+} from "../../features/sessions/data/sessionStore";
 import { reconcileProjectReturn } from "../../features/projects/model/projectReturn";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -40,6 +46,8 @@ vi.mock("../../features/sessions/data/sessionStore", async (importOriginal) => {
     listInFlightSessions: vi.fn().mockResolvedValue([]),
     listSessionsByProject: vi.fn().mockResolvedValue([]),
     getSession: vi.fn().mockResolvedValue(null),
+    upsertSession: vi.fn(actual.upsertSession),
+    replaceInFlightSessions: vi.fn(actual.replaceInFlightSessions),
   };
 });
 vi.mock("../../integrations/harness/core/registry", () => ({
@@ -342,6 +350,52 @@ describe("coordinated quit", () => {
     try {
       await reportQuitPoll(1);
       expect(invokedWith("quit_poll_reply")).toEqual({ id: 1, inFlight: 1 });
+    } finally {
+      release();
+    }
+  });
+
+  it("counts, notes and resumes a closed chat whose outside model is running", async () => {
+    const saved = newSession("claude", "/tmp/closed");
+    saved.blocks = [{ id: "user", role: "user", text: "build it" }];
+    const run = {
+      id: "r1",
+      route: "codex:gpt-6.1-sol",
+      task: "build" as const,
+      startedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+    const open = newSession("claude", "/tmp/open");
+    const tab = newTab(open.id);
+    vi.mocked(getSession).mockResolvedValueOnce(saved);
+    const release = setQuitWorkspace(
+      () => [open],
+      () => [tab],
+      () => tab.id,
+      () => open.cwd,
+      () => [],
+      () => new Map(),
+      vi.fn(),
+      () => null,
+      undefined,
+      () => [{ ...saved, blocks: [], modelRuns: [run] }],
+    );
+    try {
+      await reportQuitPoll(9);
+      expect(invokedWith("quit_poll_reply")).toEqual({ id: 9, inFlight: 1 });
+      const { handleQuitRequested } = await import("./appLifecycle");
+      expect(await handleQuitRequested()).toBe(true);
+      expect(vi.mocked(replaceInFlightSessions)).toHaveBeenLastCalledWith([
+        { sessionId: saved.id, cwd: "/tmp/closed" },
+      ]);
+      const written = vi
+        .mocked(upsertSession)
+        .mock.calls.map(([session]) => session)
+        .find((session) => session.id === saved.id);
+      expect(written?.blocks.map((block) => block.text)).toEqual([
+        "build it",
+        "Background work stopped when MonoCode quit: GPT-6.1 Sol.",
+      ]);
     } finally {
       release();
     }

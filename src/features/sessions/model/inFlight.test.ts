@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { newTab } from "../../workspace/model/layout";
 import {
+  BACKGROUND_CONTINUE_PROMPT,
   CONTINUE_PROMPT,
   INTERRUPT_MESSAGE,
   canAutoContinue,
@@ -331,9 +332,7 @@ describe("background work at quit", () => {
     const reopened = markTurnInterrupted({ ...marked, jobs: undefined });
     expect(reopened.blocks).toHaveLength(marked.blocks.length);
     expect(canAutoContinue(reopened)).toBe(true);
-    expect(continuePrompt(reopened)).toBe(
-      `${note} Check what it finished, then start again only what is still needed.`,
-    );
+    expect(continuePrompt(reopened)).toBe(BACKGROUND_CONTINUE_PROMPT);
     expect(isContinuePrompt(continuePrompt(reopened))).toBe(true);
   });
 

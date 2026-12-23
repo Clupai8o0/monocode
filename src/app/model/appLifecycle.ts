@@ -70,6 +70,8 @@ let liveWorkspace: {
   projectReturnMemory: () => ProjectReturnMemory;
   lastDockSide: () => DockSide | null;
   keepTab?: (tab: WorkspaceTab) => boolean;
+  /** Chats with no pane that still own a running outside model. */
+  closedRuns?: () => Session[];
   flush: () => void;
 } | null = null;
 
@@ -87,6 +89,7 @@ export function setQuitWorkspace(
   flush: () => void,
   lastDockSide: () => DockSide | null = () => null,
   keepTab?: (tab: WorkspaceTab) => boolean,
+  closedRuns?: () => Session[],
 ): () => void {
   liveWorkspace = {
     sessions,
@@ -97,12 +100,33 @@ export function setQuitWorkspace(
     projectReturnMemory,
     lastDockSide,
     keepTab,
+    closedRuns,
     flush,
   };
   bootingResumed = null;
   return () => {
     if (liveWorkspace?.sessions === sessions) liveWorkspace = null;
   };
+}
+
+function closedChatsAtWork(workspace: NonNullable<typeof liveWorkspace>) {
+  const open = new Set(workspace.sessions().map((session) => session.id));
+  return (workspace.closedRuns?.() ?? []).filter(
+    (session) => !open.has(session.id) && isInFlightSession(session),
+  );
+}
+
+/** Open chats, plus closed ones still at work with their saved transcript. */
+async function sessionsToSave(
+  workspace: NonNullable<typeof liveWorkspace>,
+): Promise<Session[]> {
+  const closed = await Promise.all(
+    closedChatsAtWork(workspace).map(async ({ id, modelRuns }) => {
+      const saved = await getSession(id).catch(() => null);
+      return saved ? [{ ...saved, modelRuns }] : [];
+    }),
+  );
+  return [...workspace.sessions(), ...closed.flat()];
 }
 
 /**
@@ -115,7 +139,7 @@ export async function handleQuitRequested(): Promise<boolean> {
     quitting = true;
     try {
       await persistQuitState(
-        liveWorkspace.sessions(),
+        await sessionsToSave(liveWorkspace),
         liveWorkspace.tabs(),
         liveWorkspace.activeTabId(),
         liveWorkspace.projectCwd(),
@@ -151,7 +175,9 @@ export async function reportQuitPoll(id: number): Promise<void> {
     liveWorkspace.flush();
     // Every running turn, not just the resumable ones `inFlightRefs` keeps:
     // an Inbox Ask still counts as work nobody agreed to throw away.
-    inFlight = liveWorkspace.sessions().filter(isInFlightSession).length;
+    inFlight =
+      liveWorkspace.sessions().filter(isInFlightSession).length +
+      closedChatsAtWork(liveWorkspace).length;
   }
   await invoke("quit_poll_reply", { id, inFlight }).catch(() => undefined);
 }
@@ -197,7 +223,7 @@ export async function closeBusyWindow(): Promise<void> {
   if (!liveWorkspace) return;
   liveWorkspace.flush();
   await confirmAndCloseWindow(
-    liveWorkspace.sessions(),
+    await sessionsToSave(liveWorkspace),
     liveWorkspace.tabs(),
     liveWorkspace.activeTabId(),
     liveWorkspace.projectCwd(),

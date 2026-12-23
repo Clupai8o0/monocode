@@ -125,10 +125,11 @@ export function markTurnInterrupted(session: Session): Session {
   };
 }
 
-const NAMED_JOBS = 4;
+/** Fixed text: job names come from the agent, so they stay in the note. */
+export const BACKGROUND_CONTINUE_PROMPT =
+  "MonoCode quit and stopped this chat's background work. Check what it finished, then start again only what is still needed.";
 
-const CHECK_BACKGROUND =
-  "Check what it finished, then start again only what is still needed.";
+const NAMED_JOBS = 4;
 
 /** The app's own note, never a provider's status that happens to read alike. */
 function isBackgroundNote(block: Session["blocks"][number] | undefined) {
@@ -158,19 +159,13 @@ function interruptNote(session: Session): string {
 /** What to send when a chat picks up after a quit. */
 export function continuePrompt(session: Session): string {
   const last = session.blocks[session.blocks.length - 1];
-  return isBackgroundNote(last)
-    ? `${last.text} ${CHECK_BACKGROUND}`
-    : CONTINUE_PROMPT;
+  return isBackgroundNote(last) ? BACKGROUND_CONTINUE_PROMPT : CONTINUE_PROMPT;
 }
 
 /** The app's own nudge after a quit, not something the user asked for. */
 export function isContinuePrompt(text: string): boolean {
   const trimmed = text.trim();
-  return (
-    trimmed === CONTINUE_PROMPT ||
-    (trimmed.startsWith(BACKGROUND_STOPPED) &&
-      trimmed.endsWith(CHECK_BACKGROUND))
-  );
+  return trimmed === CONTINUE_PROMPT || trimmed === BACKGROUND_CONTINUE_PROMPT;
 }
 
 export function workspaceFromResumed(

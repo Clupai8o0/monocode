@@ -3132,6 +3132,7 @@ function Workspace({
       flushHarnessEvents,
       () => lastDockSideRef.current,
       keepWorkspaceTab,
+      () => [...windowRuns.values()],
     );
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
@@ -3148,7 +3149,9 @@ function Workspace({
           return;
         }
         const toTray = loadCloseToTray();
-        if (hasInFlightSessions(sessionsRef.current)) {
+        if (
+          hasInFlightSessions([...sessionsRef.current, ...windowRuns.values()])
+        ) {
           flushHarnessEvents();
           if (!toTray && !IS_MAC) {
             void closeBusyWindow();
@@ -3180,7 +3183,7 @@ function Workspace({
       releaseQuit();
       unlistenClose?.();
     };
-  }, [flushHarnessEvents, keepWorkspaceTab, readProjectReturnMemory]);
+  }, [flushHarnessEvents, keepWorkspaceTab, readProjectReturnMemory, windowRuns]);
 
   const refreshHistory = useCallback(async (cwd: string) => {
     if (!cwd || cwd === "~") return;
