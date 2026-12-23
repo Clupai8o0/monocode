@@ -283,6 +283,25 @@ describe("closing a busy window", () => {
     }
   });
 
+  it("saves what finished while the question was open, without a stop note", async () => {
+    const { session, release } = workspace();
+    vi.mocked(ask).mockImplementationOnce(async () => {
+      session.busy = false;
+      session.blocks.push({ id: "reply", role: "assistant", text: "done" });
+      return true;
+    });
+    try {
+      await closeBusyWindow();
+      expect(
+        vi.mocked(upsertSession).mock.lastCall?.[0].blocks.map((b) => b.text),
+      ).toEqual(["test", "done"]);
+      expect(vi.mocked(replaceInFlightSessions)).toHaveBeenLastCalledWith([]);
+    } finally {
+      release();
+      abortQuit();
+    }
+  });
+
   it("leaves the window and sessions running when closing is cancelled", async () => {
     const { release } = workspace();
     vi.mocked(ask).mockResolvedValue(false);
@@ -470,6 +489,7 @@ describe("coordinated quit", () => {
         closed = [...closed, { ...late, blocks: [], modelRuns: [run] }];
         return first;
       })
+      .mockResolvedValueOnce(first)
       .mockResolvedValueOnce(late);
     const release = setQuitWorkspace(
       () => open,

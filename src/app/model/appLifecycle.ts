@@ -133,25 +133,23 @@ function closedChatsAtWork(workspace: NonNullable<typeof liveWorkspace>) {
 async function sessionsToSave(
   workspace: NonNullable<typeof liveWorkspace>,
 ): Promise<Session[]> {
-  const saved = new Map<string, Session | null>();
-  // Look again after each read: a chat may close, reopen or finish meanwhile.
   for (;;) {
-    const closed = closedChatsAtWork(workspace);
-    const unread = closed.filter(({ id }) => !saved.has(id));
-    if (unread.length === 0) {
-      return [
-        ...workspace.sessions(),
-        ...closed.flatMap(({ id, modelRuns }) => {
-          const session = saved.get(id);
-          return session ? [{ ...session, modelRuns }] : [];
-        }),
-      ];
-    }
+    const ids = closedChatsAtWork(workspace).map(({ id }) => id);
     // A chat that just closed may still be writing its last messages.
-    await flushSessionWrites();
-    await Promise.all(
-      unread.map(async ({ id }) => saved.set(id, await getSession(id))),
+    if (ids.length > 0) await flushSessionWrites();
+    const saved = new Map(
+      await Promise.all(ids.map(async (id) => [id, await getSession(id)] as const)),
     );
+    // Look again: a chat may have closed, reopened or finished meanwhile.
+    const closed = closedChatsAtWork(workspace);
+    if (closed.some(({ id }) => !saved.has(id))) continue;
+    return [
+      ...workspace.sessions(),
+      ...closed.flatMap(({ id, modelRuns }) => {
+        const session = saved.get(id);
+        return session ? [{ ...session, modelRuns }] : [];
+      }),
+    ];
   }
 }
 
@@ -249,19 +247,47 @@ export function abortQuit(): void {
 
 /** Confirm and stop this window's work without terminating other windows. */
 export async function closeBusyWindow(): Promise<void> {
-  if (!liveWorkspace) return;
-  liveWorkspace.flush();
-  const sessions = await sessionsToSave(liveWorkspace).catch(() => null);
-  if (!sessions || !liveWorkspace) return;
-  await confirmAndCloseWindow(
-    sessions,
-    liveWorkspace.tabs(),
-    liveWorkspace.activeTabId(),
-    liveWorkspace.projectCwd(),
-    liveWorkspace.projectReturnMemory(),
-    liveWorkspace.projectTerminals(),
-    liveWorkspace.lastDockSide() ?? undefined,
-  );
+  const workspace = liveWorkspace;
+  if (!workspace || quitDialogOpen) return;
+  quitDialogOpen = true;
+  try {
+    workspace.flush();
+    if (
+      inFlightRefs(workspace.sessions(), workspace.tabs()).length > 0 ||
+      closedChatsAtWork(workspace).length > 0
+    ) {
+      const ok = await ask(
+        "Close this window and stop its running chats? Other windows will stay open.",
+        { title: "MonoCode", kind: "warning", okLabel: "Close window" },
+      );
+      if (!ok) return;
+    }
+    // Read everything after the answer: work may have finished meanwhile.
+    workspace.flush();
+    quitting = true;
+    try {
+      const sessions = await sessionsToSave(workspace);
+      const tabs = workspace.tabs();
+      const projectTerminals = workspace.projectTerminals();
+      quitSaving = true;
+      await persistQuitState(
+        sessions,
+        tabs,
+        workspace.activeTabId(),
+        workspace.projectCwd(),
+        workspace.projectReturnMemory(),
+        "quit",
+        projectTerminals,
+        workspace.lastDockSide() ?? undefined,
+      );
+      await reapWindowRuntime(sessions, tabs, projectTerminals);
+      await closeCurrentWindow();
+    } catch {
+      abortQuit();
+    }
+  } finally {
+    quitDialogOpen = false;
+  }
 }
 
 export function loadResumedWorkspace(): Promise<ResumedWorkspace | null> {
@@ -523,49 +549,6 @@ async function persistBootingResume(workspace: ResumedWorkspace): Promise<void> 
         cwd: session.cwd,
       })),
   ).catch(() => undefined);
-}
-
-async function confirmAndCloseWindow(
-  sessions: Session[],
-  tabs: WorkspaceTab[],
-  activeTabId: string,
-  projectCwd: string,
-  memory: ProjectReturnMemory,
-  projectTerminals: ProjectTerminalDock[] = [],
-  lastDockSide?: DockSide,
-): Promise<void> {
-  if (quitDialogOpen) return;
-  quitDialogOpen = true;
-  try {
-    const refs = inFlightRefs(sessions, tabs);
-    if (refs.length > 0) {
-      const ok = await ask(
-        "Close this window and stop its running chats? Other windows will stay open.",
-        { title: "MonoCode", kind: "warning", okLabel: "Close window" },
-      );
-      if (!ok) return;
-    }
-    quitting = true;
-    quitSaving = true;
-    try {
-      await persistQuitState(
-        sessions,
-        tabs,
-        activeTabId,
-        projectCwd,
-        memory,
-        "quit",
-        projectTerminals,
-        lastDockSide,
-      );
-      await reapWindowRuntime(sessions, tabs, projectTerminals);
-      await closeCurrentWindow();
-    } catch {
-      abortQuit();
-    }
-  } finally {
-    quitDialogOpen = false;
-  }
 }
 
 /** App-wide children belong to the native quit handler, never a window unload. */
