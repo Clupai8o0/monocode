@@ -1,24 +1,26 @@
 package com.clupai.monocode.core
 
-import java.io.IOException
-import java.util.concurrent.TimeUnit
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlin.concurrent.Volatile
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.IO
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.io.IOException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
+
+internal data class HubAnswer(val status: Int, val text: String)
+
+internal interface HubTransport {
+    suspend fun post(url: String, token: String, body: String): HubAnswer
+}
+
+internal expect fun defaultTransport(): HubTransport
+
+internal const val READ_TIMEOUT_MS = SESSION_WATCH_MAX_MS + 15_000
 
 /**
  * Calls one host over `POST {baseUrl}/rpc`.
@@ -29,18 +31,20 @@ import okhttp3.Response
  *   (call it lazily on first use and cache it; `describe()` refreshes it).
  * - HTTP 401 -> [HostError.Unauthorized]. `{error: "..."}` (any status) -> [HostError.Remote].
  *   IO, timeout or a body that isn't JSON -> [HostError.Network].
- * - The OkHttp read timeout must outlast a watch: [SESSION_WATCH_MAX_MS] + 15 s.
+ * - The transport timeout must outlast a watch: [SESSION_WATCH_MAX_MS] + 15 s.
  * - Commands go through `commands.dispatch` with `params` = the command object, e.g.
  *   `{"type":"send","commandId":C,"sessionId":S,"text":T}`. Command ids are random UUIDs unless given,
  *   so a retry with the same id is answered once by the host.
  * - All functions are main-safe (do IO on Dispatchers.IO).
  */
-class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
+class HostClient internal constructor(val pairing: Pairing, private val transport: HubTransport)
 {
-    private val http = http
+    constructor(pairing: Pairing) : this(pairing, defaultTransport())
+
     private val descriptionMutex = Mutex()
     @Volatile private var environmentId: String? = null
 
+    @Throws(Exception::class)
     suspend fun describe(): HostDescriptor
     {
         return decoding {
@@ -51,11 +55,13 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
     }
 
     /** `projects.list` */
+    @Throws(Exception::class)
     suspend fun projects(): List<HostProject>
     {
         return decoding { HostJson.decodeFromJsonElement(rpc("projects.list", buildJsonObject {})) }
     }
 
+    @Throws(Exception::class)
     suspend fun syncGet(name: String): SyncDocument
     {
         return decoding {
@@ -66,10 +72,11 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
         }
     }
 
+    @Throws(Exception::class)
     suspend fun syncPut(name: String, body: String, baseRev: Long): SyncWrite
     {
         return decoding {
-            require(body.toByteArray(Charsets.UTF_8).size <= 2 * 1024 * 1024) { "Sync document too large" }
+            require(body.encodeToByteArray().size <= 2 * 1024 * 1024) { "Sync document too large" }
             val result = rpc("sync.put", buildJsonObject {
                 put("name", name)
                 put("body", body)
@@ -82,6 +89,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
     }
 
     /** `sessions.list {projectId}` */
+    @Throws(Exception::class)
     suspend fun sessions(projectId: String): List<SessionSummary>
     {
         return decoding {
@@ -94,6 +102,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
      * A "chunked" answer is read with `sessions.syncChunk` until `length` UTF-16 units are joined, then parsed
      * as the real answer. Never returns a chunked value.
      */
+    @Throws(Exception::class)
     suspend fun sync(sessionId: String, revision: Long?): SessionSync
     {
         return decoding {
@@ -139,6 +148,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
      * `sessions.watch {known, listRevision?, bootId?, timeoutMs}`. Long-polls up to [timeoutMs].
      * Omitting listRevision answers at once with the current one.
      */
+    @Throws(Exception::class)
     suspend fun watch(
         known: Map<String, Long>,
         listRevision: Long?,
@@ -164,6 +174,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
      * `models.list {projectId?}`: each offered harness's models (and per-harness errors). On a real host this probes the
      * CLIs, so it can take seconds; callers show a cached catalog meanwhile.
      */
+    @Throws(Exception::class)
     suspend fun models(projectId: String? = null): ModelCatalog
     {
         return decoding {
@@ -179,6 +190,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
      * `{type:"create", commandId, projectId, harness, model, modelSettings, runtimeMode}` from [pick]. The receipt's
      * sessionId is the new session. A retry with the same [commandId] is answered once.
      */
+    @Throws(Exception::class)
     suspend fun create(projectId: String, pick: NewSessionPick, commandId: String = newCommandId()): CommandReceipt
     {
         return dispatch(buildJsonObject {
@@ -195,6 +207,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
     }
 
     /** `{type:"send", commandId, sessionId, text}` */
+    @Throws(Exception::class)
     suspend fun send(sessionId: String, text: String, commandId: String = newCommandId()): CommandReceipt
     {
         return dispatch(buildJsonObject {
@@ -206,6 +219,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
     }
 
     /** `{type:"cancel", commandId, sessionId, runId}`: stops the running turn. */
+    @Throws(Exception::class)
     suspend fun cancel(sessionId: String, runId: String, commandId: String = newCommandId()): CommandReceipt
     {
         return dispatch(buildJsonObject {
@@ -217,6 +231,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
     }
 
     /** `{type:"approve", commandId, sessionId, runId, requestId, decision:"allow"|"deny"}` */
+    @Throws(Exception::class)
     suspend fun approve(
         sessionId: String,
         runId: String,
@@ -239,6 +254,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
      * `{type:"answer", commandId, sessionId, runId, requestId, reply:{kind:"answered", answers, custom?}}`.
      * `answers` maps a question id to the chosen option ids; `custom` maps a question id to typed text.
      */
+    @Throws(Exception::class)
     suspend fun answer(
         sessionId: String,
         runId: String,
@@ -256,6 +272,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
     }
 
     /** `{type:"answer", ..., reply:{kind:"skipped"}}` */
+    @Throws(Exception::class)
     suspend fun skipQuestion(
         sessionId: String,
         runId: String,
@@ -318,12 +335,7 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
             put("method", method)
             put("params", params)
         }
-        val request = Request.Builder()
-            .url("${pairing.baseUrl.trimEnd('/')}/rpc")
-            .header("Authorization", "Bearer ${pairing.token}")
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-        val (status, text) = execute(request)
+        val (status, text) = transport.post("${pairing.baseUrl.trimEnd('/')}/rpc", pairing.token, body.toString())
         if (status == 401) {
             val message = try {
                 HostJson.parseToJsonElement(text).jsonObject["error"]?.jsonPrimitive?.content
@@ -341,30 +353,6 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
             throw HostError.Remote("Host returned HTTP $status")
         }
         return envelope.required("result")
-    }
-
-    private suspend fun execute(request: Request): Pair<Int, String>
-    {
-        return suspendCancellableCoroutine { continuation ->
-            val call = http.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException)
-                {
-                    continuation.resumeWithException(e)
-                }
-
-                override fun onResponse(call: Call, response: Response)
-                {
-                    try {
-                        val answer = response.use { it.code to (it.body?.string() ?: "") }
-                        continuation.resume(answer)
-                    } catch (error: IOException) {
-                        continuation.resumeWithException(error)
-                    }
-                }
-            })
-        }
     }
 
     private fun decodeSession(element: JsonElement, snapshot: Boolean): HostSession
@@ -404,13 +392,6 @@ class HostClient(val pairing: Pairing, http: OkHttpClient = defaultHttp())
 
     companion object
     {
-        fun defaultHttp(): OkHttpClient
-        {
-            return OkHttpClient.Builder()
-                .readTimeout(SESSION_WATCH_MAX_MS + 15_000, TimeUnit.MILLISECONDS)
-                .build()
-        }
-
-        fun newCommandId(): String = java.util.UUID.randomUUID().toString()
+        fun newCommandId(): String = Uuid.random().toString()
     }
 }

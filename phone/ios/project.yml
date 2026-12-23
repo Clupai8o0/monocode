@@ -1,0 +1,44 @@
+name: MonoCode
+options:
+  deploymentTarget:
+    iOS: "18.0"
+targets:
+  MonoCode:
+    type: application
+    platform: iOS
+    sources:
+      - MonoCode
+    dependencies:
+      - framework: Frameworks/MonoCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.clupai.monocode.next
+        SWIFT_VERSION: "6.0"
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        SWIFT_APPROACHABLE_CONCURRENCY: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+        SUPPORTS_MACCATALYST: NO
+        MARKETING_VERSION: "0.1"
+        CURRENT_PROJECT_VERSION: 1
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: MonoCode
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes:
+              - monocode
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+schemes:
+  MonoCode:
+    build:
+      targets:
+        MonoCode: all

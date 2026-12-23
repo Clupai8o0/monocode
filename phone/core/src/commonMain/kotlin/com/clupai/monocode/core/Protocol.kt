@@ -224,7 +224,7 @@ data class WatchResult(
 data class CommandReceipt(val commandId: String, val sessionId: String, val revision: Long)
 
 /** What a failed call means for the UI. */
-sealed class HostError(message: String) : Exception(message) {
+sealed class HostError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     /** 401: the token was revoked or is wrong. The phone must pair again. */
     class Unauthorized(message: String) : HostError(message)
 
@@ -232,11 +232,7 @@ sealed class HostError(message: String) : Exception(message) {
     class Remote(message: String) : HostError(message)
 
     /** No answer: offline, timeout, TLS, DNS. Safe to retry. */
-    class Network(message: String, cause: Throwable? = null) : HostError(message) {
-        init {
-            if (cause != null) initCause(cause)
-        }
-    }
+    class Network(message: String, cause: Throwable? = null) : HostError(message, cause)
 }
 
 /** Where the phone reaches a host and the credential it uses. */

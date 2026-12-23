@@ -1,8 +1,12 @@
 package com.clupai.monocode.core.learn
 
-import java.net.URI
-import java.time.Instant
-import java.time.ZoneId
+import kotlin.time.Instant
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.TimeZoneContext
+import kotlinx.datetime.atStartOfDayIn
+import kotlinx.datetime.plus
+import kotlinx.datetime.toLocalDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,6 +20,8 @@ data class LearnDeck(val schema: Int, val updatedAt: Long, val newPerDay: Int, v
     }
 }
 
+internal expect fun linkHost(url: String): String?
+
 @Serializable
 data class DeckLink(val url: String, val label: String? = null) {
     val title: String
@@ -23,12 +29,7 @@ data class DeckLink(val url: String, val label: String? = null) {
             if (!label.isNullOrBlank()) {
                 return label
             }
-            val host = try {
-                URI.create(url).host
-            } catch (_: IllegalArgumentException) {
-                null
-            }
-            return host?.lowercase()?.removePrefix("www.")?.ifEmpty { url } ?: url
+            return linkHost(url)?.lowercase()?.removePrefix("www.")?.ifEmpty { url } ?: url
         }
 }
 
@@ -132,7 +133,7 @@ fun mergeEvents(first: List<JsonObject>, second: List<JsonObject>): List<JsonObj
     return (first + second).distinctBy { it.eventId }.sortedWith(compareBy({ it.at }, { it.eventId }))
 }
 
-fun LearnDeck.fold(events: List<JsonObject>, now: Long, zone: ZoneId = ZoneId.systemDefault()): Progress
+fun LearnDeck.fold(events: List<JsonObject>, now: Long, zone: TimeZone = TimeZoneContext.System.currentTimeZone()): Progress
 {
     val steps = buildMap {
         for (pack in packs) {
@@ -145,7 +146,7 @@ fun LearnDeck.fold(events: List<JsonObject>, now: Long, zone: ZoneId = ZoneId.sy
     }
     val done = mutableSetOf<String>()
     val cards = mutableMapOf<String, CardState>()
-    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val today = Instant.fromEpochMilliseconds(now).toLocalDateTime(zone).date
     var newToday = 0
     for (event in mergeEvents(events, emptyList())) {
         val pack = event.string("pack") ?: continue
@@ -169,7 +170,7 @@ fun LearnDeck.fold(events: List<JsonObject>, now: Long, zone: ZoneId = ZoneId.sy
                 }
                 val at = event.at
                 // An exercise can introduce a card as a review even with zero prior answers.
-                if (before == null && Instant.ofEpochMilli(at).atZone(zone).toLocalDate() == today) {
+                if (before == null && Instant.fromEpochMilliseconds(at).toLocalDateTime(zone).date == today) {
                     newToday++
                 }
                 val due = if (stage == 3) Long.MAX_VALUE else at + intervals[stage]
@@ -184,7 +185,7 @@ private fun DeckPack.currentStep(progress: Progress): DeckStep? = units.firstNot
     unit.steps.firstOrNull { "$slug/${it.id}" !in progress.stepsDone }
 }
 
-fun LearnDeck.outline(events: List<JsonObject>, now: Long, zone: ZoneId = ZoneId.systemDefault()): List<CourseOutline> =
+fun LearnDeck.outline(events: List<JsonObject>, now: Long, zone: TimeZone = TimeZoneContext.System.currentTimeZone()): List<CourseOutline> =
     outline(fold(events, now, zone))
 
 fun LearnDeck.outline(progress: Progress): List<CourseOutline> = packs.map { pack ->
@@ -206,16 +207,17 @@ fun LearnDeck.outline(progress: Progress): List<CourseOutline> = packs.map { pac
 }
 
 /** A failed exercise can make even a locked step due. Only introductions follow the course path. */
-fun LearnDeck.review(events: List<JsonObject>, now: Long, zone: ZoneId = ZoneId.systemDefault()): ReviewQueue =
+fun LearnDeck.review(events: List<JsonObject>, now: Long, zone: TimeZone = TimeZoneContext.System.currentTimeZone()): ReviewQueue =
     review(fold(events, now, zone), now, zone)
 
-fun LearnDeck.review(progress: Progress, now: Long, zone: ZoneId): ReviewQueue
+fun LearnDeck.review(progress: Progress, now: Long, zone: TimeZone): ReviewQueue
 {
     val due = mutableListOf<Pair<Long, ReviewItem>>()
     val fresh = mutableListOf<ReviewItem>()
     val remaining = newPerDay - progress.newToday
     var next = Long.MAX_VALUE
-    val tomorrow = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone)
+    val tomorrow = Instant.fromEpochMilliseconds(now).toLocalDateTime(zone).date
+        .plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone)
     for (pack in packs) {
         val current = pack.currentStep(progress)
         for (unit in pack.units) {
@@ -234,7 +236,7 @@ fun LearnDeck.review(progress: Progress, now: Long, zone: ZoneId): ReviewQueue
                     } else if (eligible && fresh.size < remaining) {
                         fresh.add(ReviewItem(pack.slug, card, step.title, true, links = links))
                     } else if (eligible && newPerDay > 0) {
-                        next = minOf(next, tomorrow.toInstant().toEpochMilli())
+                        next = minOf(next, tomorrow.toEpochMilliseconds())
                     }
                 }
             }

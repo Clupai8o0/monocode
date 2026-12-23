@@ -1,0 +1,55 @@
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+package com.clupai.monocode.core
+
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.reinterpret
+import kotlinx.cinterop.usePinned
+import kotlinx.io.IOException
+import kotlinx.io.buffered
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
+import kotlinx.io.writeString
+import platform.CoreCrypto.CC_SHA256
+import platform.CoreCrypto.CC_SHA256_DIGEST_LENGTH
+import platform.posix.O_WRONLY
+import platform.posix.close
+import platform.posix.fsync
+import platform.posix.open
+
+internal actual fun sha256(bytes: ByteArray): ByteArray
+{
+    val digest = ByteArray(CC_SHA256_DIGEST_LENGTH)
+    bytes.usePinned { input ->
+        digest.usePinned { output ->
+            val data = if (bytes.isEmpty()) null else input.addressOf(0)
+            CC_SHA256(data, bytes.size.toUInt(), output.addressOf(0).reinterpret())
+        }
+    }
+    return digest
+}
+
+internal actual fun listCacheFiles(dir: Path): Collection<Path>?
+{
+    return try {
+        SystemFileSystem.list(dir)
+    } catch (_: IOException) {
+        null
+    }
+}
+
+internal actual fun writeSynced(file: Path, text: String)
+{
+    SystemFileSystem.sink(file).buffered().use { it.writeString(text) }
+    val fd = open(file.toString(), O_WRONLY)
+    if (fd < 0) {
+        throw IOException("Cannot open cache file for sync")
+    }
+    try {
+        if (fsync(fd) != 0) {
+            throw IOException("Cannot sync cache file")
+        }
+    } finally {
+        close(fd)
+    }
+}

@@ -2,15 +2,16 @@ package com.clupai.monocode.core.learn
 
 import com.clupai.monocode.core.HostClient
 import com.clupai.monocode.core.SyncDocument
-import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.io.IOException
 
 /** Run on the pairing's cache dispatcher. Serialize refreshes, but let offline answers proceed during IO. */
 class LearnSync(private val host: HostClient, private val store: LearnStore)
 {
     private val mutex = Mutex()
 
+    @Throws(Exception::class)
     suspend fun sync()
     {
         mutex.withLock {

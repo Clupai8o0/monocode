@@ -1,10 +1,16 @@
 package com.clupai.monocode.core.learn
 
 import com.clupai.monocode.core.HostJson
+import com.clupai.monocode.core.listCacheFiles
+import com.clupai.monocode.core.readCacheFile
 import com.clupai.monocode.core.writeCacheFile
-import java.io.File
-import java.io.IOException
-import java.util.UUID
+import kotlin.time.Clock
+import kotlin.uuid.Uuid
+import kotlinx.atomicfu.locks.SynchronizedObject
+import kotlinx.atomicfu.locks.synchronized
+import kotlinx.io.IOException
+import kotlinx.io.files.Path
+import kotlinx.io.files.SystemFileSystem
 import kotlinx.serialization.json.*
 
 data class LearnSnapshot(val deck: LearnDeck?, val events: List<JsonObject>, val outbox: List<JsonObject>)
@@ -41,39 +47,41 @@ internal class LearnLog(body: String?)
 }
 
 /** One store per pairing. Call on a worker thread. Never hold this lock across a host request. */
-class LearnStore(private val dir: File)
+class LearnStore(directory: String)
 {
+    private val dir = Path(directory)
+    private val lock = SynchronizedObject()
     private var cached: LearnSnapshot? = null
     private var retryOutbox = false
 
-    @Synchronized
-    fun snapshot(): LearnSnapshot
-    {
+    fun snapshot(): LearnSnapshot = synchronized(lock) {
         if (!retryOutbox) {
-            cached?.let { return it }
+            cached?.let { return@synchronized it }
         }
         val pending = readOutbox()
         val deck = recoverable { read(DECK)?.let { HostJson.decodeFromString<LearnDeck>(it) } }
         val events = recoverable { mergeEvents(LearnLog(read(LOG)).events, pending) } ?: pending
-        return LearnSnapshot(deck, events, pending).also { cached = it }
+        LearnSnapshot(deck, events, pending).also { cached = it }
     }
 
-    @Synchronized
-    fun hasAnswersToDiscard(): Boolean
-    {
+    fun hasAnswersToDiscard(): Boolean = synchronized(lock) {
         if (snapshot().outbox.isNotEmpty() || retryOutbox) {
-            return true
+            return@synchronized true
         }
         // Removing the pairing deletes backups too, even after a restart.
-        return dir.list()?.any { it.startsWith(BAD_OUTBOX) } ?: dir.exists()
+        listCacheFiles(dir)?.any { it.name.startsWith(BAD_OUTBOX) } ?: SystemFileSystem.exists(dir)
     }
 
-    @Synchronized
-    fun answer(pack: String, card: String, result: CardResult, now: Long = System.currentTimeMillis())
-    {
+    @Throws(IOException::class)
+    fun answer(
+        pack: String,
+        card: String,
+        result: CardResult,
+        now: Long = Clock.System.now().toEpochMilliseconds(),
+    ): Unit = synchronized(lock) {
         val current = snapshot()
         val event = buildJsonObject {
-            put("id", UUID.randomUUID().toString())
+            put("id", Uuid.random().toString())
             put("at", now)
             put("type", "card")
             put("pack", pack)
@@ -92,9 +100,7 @@ class LearnStore(private val dir: File)
         }
     }
 
-    @Synchronized
-    internal fun saveDeck(body: String)
-    {
+    internal fun saveDeck(body: String) = synchronized(lock) {
         val deck = HostJson.decodeFromString<LearnDeck>(body)
         val current = snapshot()
         if (deck != current.deck) {
@@ -103,9 +109,7 @@ class LearnStore(private val dir: File)
         }
     }
 
-    @Synchronized
-    internal fun acknowledge(merged: List<JsonObject>, sent: Set<String>)
-    {
+    internal fun acknowledge(merged: List<JsonObject>, sent: Set<String>) = synchronized(lock) {
         val current = snapshot()
         // A second answer may have landed during the request. Include it locally without acknowledging it.
         val pending = current.outbox.filterNot { it.eventId in sent }
@@ -133,8 +137,13 @@ class LearnStore(private val dir: File)
 
     private fun backUpOutbox(): Boolean
     {
-        val backup = File(dir, "$BAD_OUTBOX${UUID.randomUUID()}.json")
-        return File(dir, OUTBOX).renameTo(backup)
+        val backup = Path(dir, "$BAD_OUTBOX${Uuid.random()}.json")
+        return try {
+            SystemFileSystem.atomicMove(Path(dir, OUTBOX), backup)
+            true
+        } catch (_: IOException) {
+            false
+        }
     }
 
     private fun writeOutbox(pending: List<JsonObject>)
@@ -147,7 +156,7 @@ class LearnStore(private val dir: File)
         writeCacheFile(dir, OUTBOX, LearnLog(null).encode(pending))
     }
 
-    private fun read(name: String): String? = File(dir, name).takeIf { it.exists() }?.readText()
+    private fun read(name: String): String? = readCacheFile(Path(dir, name))
 
     private fun <T> recoverable(read: () -> T): T?
     {
