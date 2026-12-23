@@ -1,5 +1,5 @@
 # The debug demo has a fresh pair of cards on every launch, with no real pairing or host writes.
-appId: com.clupai.monocode
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp:
     arguments:

@@ -1,5 +1,5 @@
 # Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent and a session in "proj").
-appId: com.clupai.monocode
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp
 - tapOn: "proj"
@@ -41,5 +41,5 @@ appId: com.clupai.monocode
 - extendedWaitUntil:
     notVisible: "■"
     timeout: 10000
-- back
+- tapOn: "←"
 - assertVisible: "claude · .*"

@@ -1,0 +1,55 @@
+# Run after ios/dev.sh has paired the app to the local dev host.
+appId: com.clupai.monocode.next
+---
+- assertVisible:
+    id: "projects-list"
+- assertVisible: "proj"
+- tapOn: "proj"
+- assertVisible:
+    id: "sessions-list"
+- tapOn:
+    id: "new-session"
+- assertVisible: "New session"
+- tapOn: "Close"
+- assertNotVisible: "New session"
+- extendedWaitUntil:
+    visible:
+      id: "session-row-.*|sessions-empty"
+    timeout: 15000
+- runFlow:
+    when:
+      visible:
+        id: "session-row-.*"
+    commands:
+      - tapOn:
+          id: "session-row-.*"
+          index: 0
+      - assertNotVisible:
+          id: "new-session"
+      - tapOn: "←"
+      - assertVisible:
+          id: "sessions-list"
+- tapOn: "←"
+- assertVisible:
+    id: "projects-list"
+- tapOn: "⋯"
+- tapOn: "Unpair"
+- assertVisible:
+    id: "pair-needed"
+- assertVisible:
+    id: "pair-submit"
+    enabled: false
+- tapOn:
+    id: "pair-address"
+- inputText: "https://example.invalid"
+- tapOn:
+    id: "pair-token"
+- inputText: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+- scrollUntilVisible:
+    element:
+      id: "pair-submit"
+      enabled: true
+    direction: DOWN
+- assertVisible:
+    id: "pair-submit"
+    enabled: true
