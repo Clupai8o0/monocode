@@ -140,7 +140,7 @@ describe("account health notice", () => {
     vi.mocked(probeNotificationPermission).mockResolvedValueOnce("prompt");
     vi.mocked(requestNotificationPermission).mockResolvedValue("denied");
     await render([issue]);
-    expect(card()?.textContent).toContain("Banners are off, so this only shows in the app.");
+    expect(card()?.textContent).toContain("Banners are off, so this only shows here.");
     await act(async () => button("Turn on").click());
     expect(requestNotificationPermission).toHaveBeenCalledOnce();
     expect(openNotificationSettings).toHaveBeenCalledOnce();

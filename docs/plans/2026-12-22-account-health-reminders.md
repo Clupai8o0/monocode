@@ -141,7 +141,7 @@ focus if the last check is over 60 seconds old, and straight after a sign-in fro
   - Buttons, right-aligned: `Later` (quiet), then the fix: `Sign in` or `Open Settings`. No fix button for `none`.
   - `Sign in` opens `ProviderSignInDialog` for that harness and account (the dialog gains an optional `accountId`).
     A harness with no sign-in flow in the app shows `Open Settings` instead.
-  - When the OS permission is not granted: one 12 px line `Banners are off, so this only shows in the app.` with a
+  - When the OS permission is not granted: one 12 px line `Banners are off, so this only shows here.` with a
     `Turn on` text button (the existing permission request, then the OS settings page).
   - `role="status"`, focus-visible rings on both buttons, enter/exit 160 ms opacity and 4 px translate, none with
     `prefers-reduced-motion`.

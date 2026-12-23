@@ -31,7 +31,7 @@ function BannerPermission() {
   };
   return (
     <p className="text-[12px] text-content/60">
-      Banners are off, so this only shows in the app.{" "}
+      Banners are off, so this only shows here.{" "}
       <button
         type="button"
         disabled={requesting}
@@ -102,22 +102,27 @@ export function AccountHealthNotice({
         className="relative z-[1] flex flex-col gap-2 overflow-y-auto overscroll-contain break-words p-3"
         style={{ maxHeight: `calc(100dvh - ${bottomOffset + 12}px)` }}
       >
-        <div>
-          <p data-health-issue={top.id} className="flex items-baseline gap-2 text-[13px] font-semibold">
-            <span aria-hidden="true" className={`size-1.5 shrink-0 self-center rounded-full ${top.severity === 2 ? "bg-red-400" : "bg-amber-400"}`} />
-            <span className="min-w-0">{top.title}</span>
-          </p>
-          <p className="mt-1 text-[12px] leading-relaxed text-content/60">{top.detail}</p>
-        </div>
-        {shown.length > 1 && (
-          <div className="space-y-1 text-[12px]">
-            {shown.slice(1, 4).map(({ id, title }) => (
-              <p key={id} data-health-issue={id}>{title}</p>
-            ))}
-            {shown.length > 4 && <p className="text-content/60">and {shown.length - 4} more</p>}
+        <div className="flex gap-2">
+          {/* One title line tall, so the dot stays on the first line when the title wraps. */}
+          <span className="flex h-[1lh] shrink-0 items-center text-[13px]">
+            <span aria-hidden="true" className={`size-1.5 rounded-full ${top.severity === 2 ? "bg-red-400" : "bg-amber-400"}`} />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <div>
+              <p data-health-issue={top.id} className="text-[13px] font-semibold text-balance">{top.title}</p>
+              <p className="mt-1 text-[12px] leading-relaxed text-content/60">{top.detail}</p>
+            </div>
+            {shown.length > 1 && (
+              <div className="space-y-1 text-[12px]">
+                {shown.slice(1, 4).map(({ id, title }) => (
+                  <p key={id} data-health-issue={id}>{title}</p>
+                ))}
+                {shown.length > 4 && <p className="text-content/60">and {shown.length - 4} more</p>}
+              </div>
+            )}
+            <BannerPermission />
           </div>
-        )}
-        <BannerPermission />
+        </div>
         <div className="flex justify-end gap-2">
           <HealthActions
             issue={top}
