@@ -127,6 +127,18 @@ export function markTurnInterrupted(session: Session): Session {
 
 const NAMED_JOBS = 4;
 
+const CHECK_BACKGROUND =
+  "Check what it finished, then start again only what is still needed.";
+
+/** The app's own note, never a provider's status that happens to read alike. */
+function isBackgroundNote(block: Session["blocks"][number] | undefined) {
+  return (
+    block?.role === "system" &&
+    block.notice === "interrupt" &&
+    block.text.startsWith(BACKGROUND_STOPPED)
+  );
+}
+
 /** A cut-off reply, or the background work an idle chat was waiting on. */
 function interruptNote(session: Session): string {
   if (session.busy || sessionNeedsInput(session)) return INTERRUPT_MESSAGE;
@@ -146,15 +158,19 @@ function interruptNote(session: Session): string {
 /** What to send when a chat picks up after a quit. */
 export function continuePrompt(session: Session): string {
   const last = session.blocks[session.blocks.length - 1];
-  return last?.role === "system" && last.text.startsWith(BACKGROUND_STOPPED)
-    ? `${last.text} Check what it finished, then start again only what is still needed.`
+  return isBackgroundNote(last)
+    ? `${last.text} ${CHECK_BACKGROUND}`
     : CONTINUE_PROMPT;
 }
 
 /** The app's own nudge after a quit, not something the user asked for. */
 export function isContinuePrompt(text: string): boolean {
   const trimmed = text.trim();
-  return trimmed === CONTINUE_PROMPT || trimmed.startsWith(BACKGROUND_STOPPED);
+  return (
+    trimmed === CONTINUE_PROMPT ||
+    (trimmed.startsWith(BACKGROUND_STOPPED) &&
+      trimmed.endsWith(CHECK_BACKGROUND))
+  );
 }
 
 export function workspaceFromResumed(
@@ -191,9 +207,8 @@ export function canAutoContinue(session: Session): boolean {
 function lastBlockIsInterrupt(session: Session): boolean {
   const last = session.blocks[session.blocks.length - 1];
   return (
-    last?.role === "system" &&
-    (last.text === INTERRUPT_MESSAGE ||
-      last.text.startsWith(BACKGROUND_STOPPED))
+    (last?.role === "system" && last.text === INTERRUPT_MESSAGE) ||
+    isBackgroundNote(last)
   );
 }
 

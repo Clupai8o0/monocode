@@ -337,6 +337,27 @@ describe("background work at quit", () => {
     expect(isContinuePrompt(continuePrompt(reopened))).toBe(true);
   });
 
+  it("ignores look-alike text that is not the app's own note", () => {
+    const status = chat("/tmp/a", {
+      providerSessionId: "p1",
+      blocks: [
+        { id: "u1", role: "user", text: "hello" },
+        {
+          id: "s1",
+          role: "system",
+          text: "Background work stopped when MonoCode quit: x.",
+        },
+      ],
+    });
+    expect(canAutoContinue(status)).toBe(false);
+    expect(continuePrompt(status)).toBe(CONTINUE_PROMPT);
+    expect(
+      isContinuePrompt(
+        "Background work stopped when MonoCode quit: x. Why do I see this?",
+      ),
+    ).toBe(false);
+  });
+
   it("names outside models when no job is known", () => {
     const marked = markTurnInterrupted(
       chat("/tmp/a", {
