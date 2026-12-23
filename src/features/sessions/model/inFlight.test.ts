@@ -357,6 +357,27 @@ describe("background work at quit", () => {
     ).toBe(false);
   });
 
+  it("tells a finished reply from a cut-off one after a crash", () => {
+    const after = (durationMs?: number) =>
+      markTurnInterrupted(
+        chat("/tmp/a", {
+          providerSessionId: "p1",
+          blocks: [
+            { id: "u1", role: "user", text: "go", startedAt: 1, durationMs },
+            { id: "u2", role: "user", text: "and this", sentAt: 2 },
+            { id: "a1", role: "assistant", text: "builders are running" },
+          ],
+        }),
+      );
+    const finished = after(5);
+    expect(finished.blocks[finished.blocks.length - 1]?.text).toBe(
+      "Background work stopped when MonoCode quit.",
+    );
+    expect(canAutoContinue(finished)).toBe(true);
+    expect(continuePrompt(finished)).toBe(BACKGROUND_CONTINUE_PROMPT);
+    expect(continuePrompt(after())).toBe(CONTINUE_PROMPT);
+  });
+
   it("names outside models when no job is known", () => {
     const marked = markTurnInterrupted(
       chat("/tmp/a", {

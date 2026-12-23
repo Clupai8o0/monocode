@@ -441,6 +441,53 @@ describe("coordinated quit", () => {
     }
   });
 
+  it("saves a chat that closes with a running model while others are read", async () => {
+    const run = {
+      id: "r1",
+      route: "codex:gpt-6.1-sol",
+      task: "build" as const,
+      startedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+    const first = newSession("claude", "/tmp/first");
+    const late = newSession("claude", "/tmp/late");
+    for (const session of [first, late]) {
+      session.blocks = [{ id: "user", role: "user", text: "build it" }];
+    }
+    const tab = newTab(late.id);
+    let open = [{ ...late, modelRuns: [run] }];
+    let closed = [{ ...first, blocks: [], modelRuns: [run] }];
+    vi.mocked(getSession)
+      .mockImplementationOnce(async () => {
+        open = [];
+        closed = [...closed, { ...late, blocks: [], modelRuns: [run] }];
+        return first;
+      })
+      .mockResolvedValueOnce(late);
+    const release = setQuitWorkspace(
+      () => open,
+      () => [tab],
+      () => tab.id,
+      () => late.cwd,
+      () => [],
+      () => new Map(),
+      vi.fn(),
+      () => null,
+      undefined,
+      () => closed,
+    );
+    try {
+      const { handleQuitRequested } = await import("./appLifecycle");
+      expect(await handleQuitRequested()).toBe(true);
+      const refs = vi.mocked(replaceInFlightSessions).mock.lastCall?.[0] ?? [];
+      expect(refs.map((ref) => ref.sessionId).sort()).toEqual(
+        [first.id, late.id].sort(),
+      );
+    } finally {
+      release();
+    }
+  });
+
   it("reports nothing from a window with no workspace yet", async () => {
     await reportQuitPoll(2);
     expect(invokedWith("quit_poll_reply")).toEqual({ id: 2, inFlight: 0 });

@@ -123,19 +123,24 @@ function closedChatsAtWork(workspace: NonNullable<typeof liveWorkspace>) {
 async function sessionsToSave(
   workspace: NonNullable<typeof liveWorkspace>,
 ): Promise<Session[]> {
-  const saved = new Map(
+  const saved = new Map<string, Session | null>();
+  // Look again after each read: a chat may close, reopen or finish meanwhile.
+  for (;;) {
+    const closed = closedChatsAtWork(workspace);
+    const unread = closed.filter(({ id }) => !saved.has(id));
+    if (unread.length === 0) {
+      return [
+        ...workspace.sessions(),
+        ...closed.flatMap(({ id, modelRuns }) => {
+          const session = saved.get(id);
+          return session ? [{ ...session, modelRuns }] : [];
+        }),
+      ];
+    }
     await Promise.all(
-      closedChatsAtWork(workspace).map(
-        async ({ id }) => [id, await getSession(id)] as const,
-      ),
-    ),
-  );
-  // Look again: a chat may have reopened or finished during the reads.
-  const closed = closedChatsAtWork(workspace).flatMap(({ id, modelRuns }) => {
-    const session = saved.get(id);
-    return session ? [{ ...session, modelRuns }] : [];
-  });
-  return [...workspace.sessions(), ...closed];
+      unread.map(async ({ id }) => saved.set(id, await getSession(id))),
+    );
+  }
 }
 
 /**

@@ -140,6 +140,18 @@ function isBackgroundNote(block: Session["blocks"][number] | undefined) {
   );
 }
 
+/** The last message's turn was timed, which only happens when it ends. */
+function replyFinished(session: Session): boolean {
+  for (let i = session.blocks.length - 1; i >= 0; i--) {
+    const block = session.blocks[i];
+    // A message sent mid-turn joined it; only the one that opened it is timed.
+    if (block.role === "user" && block.sentAt == null) {
+      return block.durationMs != null;
+    }
+  }
+  return false;
+}
+
 /** A cut-off reply, or the background work an idle chat was waiting on. */
 function interruptNote(session: Session): string {
   if (session.busy || sessionNeedsInput(session)) return INTERRUPT_MESSAGE;
@@ -149,7 +161,10 @@ function interruptNote(session: Session): string {
     : liveModelRuns(session.modelRuns, Date.now()).map((run) =>
         modelRunLabel(run.route),
       );
-  if (names.length === 0) return INTERRUPT_MESSAGE;
+  if (names.length === 0) {
+    // Read back after a crash: jobs are not stored, but a finished reply is.
+    return replyFinished(session) ? `${BACKGROUND_STOPPED}.` : INTERRUPT_MESSAGE;
+  }
   const more = names.length - NAMED_JOBS;
   return `${BACKGROUND_STOPPED}: ${names.slice(0, NAMED_JOBS).join("; ")}${
     more > 0 ? `; and ${more} more` : ""

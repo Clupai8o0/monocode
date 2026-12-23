@@ -3243,6 +3243,8 @@ function Workspace({
   const persistSession = useCallback((session: Session | undefined) => {
     if (
       !session ||
+      // The quit already saved every chat, with a note this copy lacks.
+      isAppQuitting() ||
       !shouldPersistSession(session) ||
       removingSessionIds.current.has(session.id) ||
       switchingWorktrees.current.has(session.id)
@@ -3322,6 +3324,8 @@ function Workspace({
 
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
+        // Would overwrite the quit's note. Kept pending in case it is called off.
+        if (isAppQuitting()) return;
         const dirty = [...pendingPersist.current.values()];
         pendingPersist.current.clear();
         void Promise.all(
@@ -3354,6 +3358,8 @@ function Workspace({
   }, [persistSession, sessionState]);
 
   useEffect(() => {
+    // The quit wrote the final list; chats going idle now must not clear it.
+    if (isAppQuitting()) return;
     const refs = inFlightRefs(sessions, tabs);
     if (refs.length > 0) sawInFlight.current = true;
     const key = inFlightSnapshotKey(refs);
