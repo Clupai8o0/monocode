@@ -148,6 +148,48 @@ nonisolated final class TranscriptLayoutTests: XCTestCase {
         XCTAssertEqual(try list.resize(0, to: 95), .zero)
     }
 
+    @MainActor func testRowAcrossTheTopKeepsTheEdgeBeingRead() throws
+    {
+        let list = LayoutFixture(["a", "b", "c", "d", "e", "f"])
+        list.view.contentOffset.y = 90
+        list.view.layoutIfNeeded()
+        // First met on the way up: only its bottom half shows, so that stays.
+        XCTAssertEqual(try list.resize(1, to: 200).y, 140)
+        XCTAssertEqual(try list.row(2).frame.minY - list.view.contentOffset.y, 30, accuracy: 0.5)
+        // Already read, now growing at its end: the text at the top stays.
+        XCTAssertEqual(try list.resize(1, to: 260), .zero)
+        XCTAssertEqual(try list.resize(1, to: 240), .zero)
+        // A new text size makes every height an estimate again.
+        list.layout.forgetMeasurements()
+        XCTAssertEqual(try list.resize(1, to: 300).y, 60)
+        // So does a new width. A height that comes back the same still counts.
+        list.view.bounds.size.width = 400
+        list.view.layoutIfNeeded()
+        let same = try list.row(1)
+        XCTAssertFalse(list.layout.shouldInvalidateLayout(forPreferredLayoutAttributes: same,
+                                                          withOriginalAttributes: same))
+        XCTAssertEqual(try list.resize(1, to: 310), .zero)
+    }
+
+    @MainActor func testUpdatesThroughUIKitKeepHeightsWithTheirRows() throws
+    {
+        let list = LayoutFixture(["a", "b", "c"])
+        try list.resize(1, to: 100)
+        func check(_ ids: [String], _ heights: [CGFloat]) throws
+        {
+            list.apply(ids, reload: false)
+            XCTAssertEqual(try ids.indices.map { try list.row($0).frame.height }, heights)
+            XCTAssertEqual(list.layout.collectionViewContentSize.height, heights.reduce(12, +))
+            XCTAssertEqual(list.view.numberOfItems(inSection: 0), ids.count)
+        }
+        try check(["b", "x", "c"], [100, 60, 60])
+        try check(["x", "b"], [60, 100])
+        try check(["x", "b", "y", "z", "w"], [60, 100, 60, 60, 60])
+        list.view.contentOffset.y = 200
+        list.view.layoutIfNeeded()
+        try check(["b"], [100])
+    }
+
     @MainActor func testMeasurementsInOnePassUseOriginalTops() throws
     {
         let list = LayoutFixture(["a", "b", "c", "d", "e"])

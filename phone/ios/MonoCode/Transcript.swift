@@ -110,6 +110,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
             return cell
         }
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: TranscriptView, _) in
+            view.transcriptLayout.forgetMeasurements()
             for cell in view.visibleCells { cell.invalidateIntrinsicContentSize() }
             view.categoryChanged?()
         }

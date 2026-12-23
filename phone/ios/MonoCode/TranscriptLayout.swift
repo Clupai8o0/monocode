@@ -5,6 +5,8 @@ import UIKit
 private struct TranscriptGeometry {
     private(set) var ids: [String] = []
     private var heights: [String: CGFloat] = [:]
+    // Rows whose height is known at the current width and text size.
+    private var measured = Set<String>()
     private var tops: [CGFloat] = [0]
     #if DEBUG
     private(set) var boundaryWrites = 0
@@ -16,7 +18,10 @@ private struct TranscriptGeometry {
     {
         guard ids != next else { return }
         ids = next
-        if ids.isEmpty { heights.removeAll() }
+        if ids.isEmpty {
+            heights.removeAll()
+            measured.removeAll()
+        }
         tops.removeAll(keepingCapacity: true)
         tops.reserveCapacity(ids.count + 1)
         tops.append(0)
@@ -50,8 +55,24 @@ private struct TranscriptGeometry {
         return low
     }
 
+    func isMeasured(_ item: Int) -> Bool
+    {
+        measured.contains(ids[item])
+    }
+
+    mutating func forgetMeasurements()
+    {
+        measured.removeAll()
+    }
+
+    mutating func confirm(_ item: Int)
+    {
+        measured.insert(ids[item])
+    }
+
     mutating func measure(_ item: Int, height: CGFloat) -> CGFloat
     {
+        confirm(item)
         let delta = height - (tops[item + 1] - tops[item])
         guard abs(delta) >= 0.5 else { return 0 }
         heights[ids[item]] = height
@@ -80,6 +101,12 @@ final class TranscriptLayout: UICollectionViewLayout {
         pendingIDs = ids
     }
 
+    // The old heights stay as estimates, better than 60 for every row.
+    func forgetMeasurements()
+    {
+        geometry.forgetMeasurements()
+    }
+
     private var itemCount: Int {
         guard let collectionView, collectionView.numberOfSections > 0 else { return 0 }
         return collectionView.numberOfItems(inSection: 0)
@@ -88,7 +115,11 @@ final class TranscriptLayout: UICollectionViewLayout {
     override func prepare()
     {
         super.prepare()
-        width = collectionView?.bounds.width ?? 0
+        let next = collectionView?.bounds.width ?? 0
+        if next != width {
+            width = next
+            geometry.forgetMeasurements()
+        }
         // A batch update can ask for the old layout before applying the diff.
         if let pendingIDs, pendingIDs.count == itemCount {
             geometry.replaceIDs(pendingIDs)
@@ -149,8 +180,10 @@ final class TranscriptLayout: UICollectionViewLayout {
                                          withOriginalAttributes original: UICollectionViewLayoutAttributes) -> Bool
     {
         let height = preferred.size.height
-        return height.isFinite && height > 0 && abs(height - original.size.height) >= 0.5
-            && original.size.width == width && contains(original.indexPath)
+        guard height.isFinite, height > 0, original.size.width == width, contains(original.indexPath) else { return false }
+        if abs(height - original.size.height) >= 0.5 { return true }
+        geometry.confirm(original.indexPath.item)
+        return false
     }
 
     override func invalidationContext(forPreferredLayoutAttributes preferred: UICollectionViewLayoutAttributes,
@@ -160,11 +193,15 @@ final class TranscriptLayout: UICollectionViewLayout {
         let context = super.invalidationContext(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original)
         guard shouldInvalidateLayout(forPreferredLayoutAttributes: preferred, withOriginalAttributes: original),
               let collectionView else { return context }
+        let known = geometry.isMeasured(original.indexPath.item)
         let delta = geometry.measure(original.indexPath.item, height: preferred.size.height)
         context.invalidateItems(at: [original.indexPath])
         // UIKit can fit several original frames before applying their offsets.
         // Earlier measurements in the same pass have already moved our tops.
-        if original.frame.minY < collectionView.bounds.minY && isReading() {
+        // A row met on the way up shows its bottom edge first, so that edge stays.
+        // A row already read that grows keeps its top, where the reader is.
+        let edge = known ? original.frame.maxY : original.frame.minY
+        if edge < collectionView.bounds.minY && isReading() {
             context.contentOffsetAdjustment.y = delta
         }
         return context
