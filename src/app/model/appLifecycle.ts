@@ -116,17 +116,26 @@ function closedChatsAtWork(workspace: NonNullable<typeof liveWorkspace>) {
   );
 }
 
-/** Open chats, plus closed ones still at work with their saved transcript. */
+/**
+ * Open chats, plus closed ones still at work with their saved transcript. A
+ * failed read rejects, so the caller calls the quit off like a failed write.
+ */
 async function sessionsToSave(
   workspace: NonNullable<typeof liveWorkspace>,
 ): Promise<Session[]> {
-  const closed = await Promise.all(
-    closedChatsAtWork(workspace).map(async ({ id, modelRuns }) => {
-      const saved = await getSession(id).catch(() => null);
-      return saved ? [{ ...saved, modelRuns }] : [];
-    }),
+  const saved = new Map(
+    await Promise.all(
+      closedChatsAtWork(workspace).map(
+        async ({ id }) => [id, await getSession(id)] as const,
+      ),
+    ),
   );
-  return [...workspace.sessions(), ...closed.flat()];
+  // Look again: a chat may have reopened or finished during the reads.
+  const closed = closedChatsAtWork(workspace).flatMap(({ id, modelRuns }) => {
+    const session = saved.get(id);
+    return session ? [{ ...session, modelRuns }] : [];
+  });
+  return [...workspace.sessions(), ...closed];
 }
 
 /**
@@ -222,8 +231,10 @@ export function abortQuit(): void {
 export async function closeBusyWindow(): Promise<void> {
   if (!liveWorkspace) return;
   liveWorkspace.flush();
+  const sessions = await sessionsToSave(liveWorkspace).catch(() => null);
+  if (!sessions || !liveWorkspace) return;
   await confirmAndCloseWindow(
-    await sessionsToSave(liveWorkspace),
+    sessions,
     liveWorkspace.tabs(),
     liveWorkspace.activeTabId(),
     liveWorkspace.projectCwd(),

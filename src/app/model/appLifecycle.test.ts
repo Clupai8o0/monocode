@@ -401,6 +401,46 @@ describe("coordinated quit", () => {
     }
   });
 
+  it("calls the quit off when a closed chat cannot be read, and skips one that finished meanwhile", async () => {
+    const saved = newSession("claude", "/tmp/closed");
+    saved.blocks = [{ id: "user", role: "user", text: "build it" }];
+    const run = {
+      id: "r1",
+      route: "codex:gpt-6.1-sol",
+      task: "build" as const,
+      startedAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    };
+    const open = newSession("claude", "/tmp/open");
+    const tab = newTab(open.id);
+    let closed = [{ ...saved, blocks: [], modelRuns: [run] }];
+    const release = setQuitWorkspace(
+      () => [open],
+      () => [tab],
+      () => tab.id,
+      () => open.cwd,
+      () => [],
+      () => new Map(),
+      vi.fn(),
+      () => null,
+      undefined,
+      () => closed,
+    );
+    try {
+      const { handleQuitRequested } = await import("./appLifecycle");
+      vi.mocked(getSession).mockRejectedValueOnce(new Error("disk"));
+      expect(await handleQuitRequested()).toBe(false);
+      vi.mocked(getSession).mockImplementationOnce(async () => {
+        closed = [];
+        return saved;
+      });
+      expect(await handleQuitRequested()).toBe(true);
+      expect(vi.mocked(replaceInFlightSessions)).toHaveBeenLastCalledWith([]);
+    } finally {
+      release();
+    }
+  });
+
   it("reports nothing from a window with no workspace yet", async () => {
     await reportQuitPoll(2);
     expect(invokedWith("quit_poll_reply")).toEqual({ id: 2, inFlight: 0 });
