@@ -60,7 +60,7 @@ describe("Mac mirror", () => {
     expect(entry.summary.runId).toBeNull();
     expect(entry.content?.runId).toBeNull();
     await expect(JSON.stringify(entry, null, 2) + "\n").toMatchFileSnapshot(
-      "../../../../phone/core/src/test/resources/mac-idle-session.json",
+      "../../../../phone/core/src/jvmTest/resources/mac-idle-session.json",
     );
   });
 
