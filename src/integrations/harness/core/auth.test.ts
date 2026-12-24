@@ -175,7 +175,6 @@ describe("harness login", () => {
     child.stopAndWaitForChildExit.mockImplementationOnce(async (_id, stop) => {
       await stop();
       await new Promise<void>((resolve) => { gone = resolve; });
-      throw new Error("Child exit was not confirmed");
     });
     const login = loginHarness("claude");
     await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
@@ -196,7 +195,7 @@ describe("harness login", () => {
     const login = loginHarness("claude");
     await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
     browserHadItsChance();
-    child.killChild.mockRejectedValueOnce(new Error("no"));
+    child.stopAndWaitForChildExit.mockRejectedValueOnce(new Error("Child exit was not confirmed"));
     const failed = expect(login).rejects.toThrow("Could not restart");
     await reopenHarnessLogin("claude");
     await failed;
