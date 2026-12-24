@@ -3242,6 +3242,26 @@ function Workspace({
     prefetchProjectFiles(gitCwd);
   }, [gitCwd]);
 
+  // Saving reads the branch from the folder. Keep it on the open chat too: an
+  // agent can switch branches, and a deleted folder comes back from this one.
+  const keepSavedBranch = useCallback(
+    (saved: Session, branch: string | null | undefined) => {
+      const switched = (s: Session) =>
+        s.id === saved.id &&
+        !!s.worktreeCwd &&
+        !s.worktreeRemoved &&
+        s.worktreeCwd === saved.worktreeCwd &&
+        s.branch === saved.branch &&
+        s.branch !== branch;
+      if (!branch || !sessionsRef.current.some(switched)) return;
+      const synced = (list: Session[]) =>
+        list.map((s) => (switched(s) ? { ...s, branch } : s));
+      sessionsRef.current = synced(sessionsRef.current);
+      setSessions(synced);
+    },
+    [],
+  );
+
   const persistSession = useCallback((session: Session | undefined) => {
     if (
       !session ||
@@ -3259,28 +3279,13 @@ function Workspace({
       .then((summary) => {
         if (!summary) return;
         lastPersisted.current.set(session.id, fingerprint);
-        // Saving reads the branch from the folder. Keep it here too: an agent
-        // can switch branches, and a deleted folder comes back from this one.
-        const { branch } = summary;
-        const switched = (s: Session) =>
-          s.id === session.id &&
-          !!s.worktreeCwd &&
-          !s.worktreeRemoved &&
-          s.worktreeCwd === session.worktreeCwd &&
-          s.branch === session.branch &&
-          s.branch !== branch;
-        if (branch && sessionsRef.current.some(switched)) {
-          const synced = (list: Session[]) =>
-            list.map((s) => (switched(s) ? { ...s, branch } : s));
-          sessionsRef.current = synced(sessionsRef.current);
-          setSessions(synced);
-        }
+        keepSavedBranch(session, summary.branch);
         if (summary.cwd === sidebarCwdRef.current) {
           setHistory((current) => mergeProjectHistorySummary(current, summary));
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [keepSavedBranch]);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -3360,6 +3365,7 @@ function Workspace({
             const summary = await upsertSession(session).catch(() => null);
             if (!summary) return;
             lastPersisted.current.set(session.id, fingerprint);
+            keepSavedBranch(session, summary.branch);
             if (summary.cwd === sidebarCwdRef.current) {
               setHistory((current) =>
                 mergeProjectHistorySummary(current, summary),
@@ -3376,7 +3382,7 @@ function Workspace({
       unsubscribe();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [persistSession, sessionState]);
+  }, [keepSavedBranch, persistSession, sessionState]);
 
   useEffect(() => {
     // The quit writes the final list; chats going idle now must not clear it.
