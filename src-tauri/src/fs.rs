@@ -813,12 +813,11 @@ pub(crate) fn git_info_for(root: &Path) -> GitInfo {
     info
 }
 
-/// The folder just changed under us, so its remembered branch is wrong.
-pub(crate) fn forget_git_info(root: &Path) {
+/// The app just changed a branch, so remembered ones may be wrong. Forgets all
+/// of them: one folder can be known under several paths.
+pub(crate) fn forget_git_info() {
     if let Ok(mut guard) = GIT_INFO_CACHE.lock() {
-        if let Some(cache) = guard.as_mut() {
-            cache.remove(root);
-        }
+        *guard = None;
     }
 }
 
@@ -4972,7 +4971,9 @@ fn git_stash_for(root: &Path, message: Option<&str>) -> Result<(), String> {
 }
 
 fn git_switch(root: &Path, args: &[&str]) -> Result<(), String> {
-    git_checked(root, args).map_err(map_local_changes_err)
+    git_checked(root, args).map_err(map_local_changes_err)?;
+    forget_git_info();
+    Ok(())
 }
 
 fn map_local_changes_err(err: String) -> String {

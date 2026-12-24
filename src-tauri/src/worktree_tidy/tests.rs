@@ -261,7 +261,7 @@ fn a_restored_folder_shows_its_branch_at_once() {
     let repo = Repo::new();
     let branch = crate::fs::git_info_for(&repo.path).branch;
     assert!(branch.is_some());
-    crate::fs::forget_git_info(&repo.path);
+    crate::fs::forget_git_info();
     fs::remove_dir_all(&repo.path).unwrap();
     assert_eq!(crate::fs::git_info_for(&repo.path).branch, None);
     repo.restore(&[]).unwrap();
