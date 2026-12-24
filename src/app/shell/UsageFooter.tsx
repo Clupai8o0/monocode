@@ -460,8 +460,13 @@ export function UsageChips({
   );
 
   const addAccount = useCallback(
-    async (provider: ProviderAccountProvider, label: string) => {
+    async (
+      provider: ProviderAccountProvider,
+      label: string,
+      onPending: (accountId: string) => void,
+    ) => {
       const account = newProviderAccount(provider, label);
+      onPending(account.id);
       await loginHarness(provider, account.id);
       saveProviderAccount(account);
       selectAccount(provider, account.id);
@@ -478,7 +483,8 @@ export function UsageChips({
         accountId: claudeAccountId,
         onSelectAccount: (accountId: string) =>
           selectAccount("claude", accountId),
-        onAddAccount: (label: string) => addAccount("claude", label),
+        onAddAccount: (label: string, onPending: (accountId: string) => void) =>
+          addAccount("claude", label, onPending),
         onManageAccounts: onManageAccounts
           ? () => onManageAccounts("claude")
           : undefined,
@@ -490,7 +496,8 @@ export function UsageChips({
         accountId: codexAccountId,
         onSelectAccount: (accountId: string) =>
           selectAccount("codex", accountId),
-        onAddAccount: (label: string) => addAccount("codex", label),
+        onAddAccount: (label: string, onPending: (accountId: string) => void) =>
+          addAccount("codex", label, onPending),
         onManageAccounts: onManageAccounts
           ? () => onManageAccounts("codex")
           : undefined,

@@ -1,7 +1,7 @@
-import { reopenHarnessLogin } from "../../../integrations/harness/core/auth";
 import type { HarnessId } from "../model/session";
 import { HARNESS_TITLE } from "../model/session";
 import { HarnessIcon } from "./HarnessIcon";
+import { ReopenBrowserButton } from "./ReopenBrowserButton";
 import { Check, RefreshCw } from "../../../shared/ui/icons";
 
 export type ProviderSignInState = "idle" | "running" | "complete" | "error";
@@ -64,13 +64,11 @@ export function ProviderSignInPanel({
             : `Sign in to ${title}`}
       </button>
       {state === "running" ? (
-        <button
-          type="button"
-          className="mt-2.5 rounded text-[11px] leading-4 text-content/55 transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          onClick={() => void reopenHarnessLogin(harness, accountId)}
-        >
-          Browser didn’t open? Try again
-        </button>
+        <ReopenBrowserButton
+          harness={harness}
+          accountId={accountId}
+          className="mt-2.5"
+        />
       ) : null}
       {state === "error" && error ? (
         <p

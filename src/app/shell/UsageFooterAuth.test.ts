@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
-  loginHarness: vi.fn<(_harness: string) => Promise<void>>(),
+  loginHarness: vi.fn<(_harness: string, _accountId?: string) => Promise<void>>(),
+  reopenHarnessLogin: vi.fn(async () => undefined),
 }));
 const rateLimitsFetch = vi.hoisted(() => ({
   consumeCodexRateLimitResetCredit: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("../../integrations/harness/core/auth", async (importOriginal) => ({
     typeof import("../../integrations/harness/core/auth")
   >()),
   loginHarness: auth.loginHarness,
+  reopenHarnessLogin: auth.reopenHarnessLogin,
 }));
 vi.mock(
   "../../features/providers/model/rateLimitsFetch",
@@ -213,5 +215,32 @@ describe("UsageFooter provider authentication", () => {
     await vi.waitFor(() =>
       expect(auth.loginHarness).toHaveBeenCalledWith("codex"),
     );
+  });
+
+  it("opens the browser again for the account being added", async () => {
+    auth.loginHarness.mockReturnValue(new Promise<void>(() => undefined));
+    rateLimitsFetch.fetchCodexRateLimits.mockResolvedValue(
+      connectedLimits("codex"),
+    );
+    await act(async () =>
+      root.render(createElement(UsageFooter, { providers: ["codex"] })),
+    );
+    act(() => button("Codex usage details").click());
+    const manage = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((item) => /account/i.test(item.getAttribute("aria-label") ?? item.textContent ?? ""));
+    act(() => manage!.click());
+    act(() => button("Add account").click());
+    const input = document.querySelector<HTMLInputElement>('input[type="text"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(input, "Work");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain("Try again");
+    await act(async () => button("Sign in and add account").click());
+    act(() => button("Browser didn’t open? Try again").click());
+    const accountId = auth.loginHarness.mock.calls[0]?.[1];
+    expect(accountId).toBeTruthy();
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledExactlyOnceWith("codex", accountId);
   });
 });

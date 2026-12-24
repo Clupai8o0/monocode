@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loginHarness } from "../../../integrations/harness/core/auth";
+import { loginHarness, reopenHarnessLogin } from "../../../integrations/harness/core/auth";
 import {
   openNotificationSettings, probeNotificationPermission, requestNotificationPermission,
 } from "../../notifications/model/notifications";
@@ -13,7 +13,7 @@ import { HealthSignInProvider } from "./HealthActions";
 vi.mock("../model/healthStore", () => ({
   useHealthIssues: vi.fn(), recheckHealth: vi.fn(), snoozeIssues: vi.fn(),
 }));
-vi.mock("../../../integrations/harness/core/auth", () => ({ loginHarness: vi.fn() }));
+vi.mock("../../../integrations/harness/core/auth", () => ({ loginHarness: vi.fn(), reopenHarnessLogin: vi.fn() }));
 vi.mock("../../notifications/model/notifications", () => ({
   cachedNotificationPermission: () => "granted",
   probeNotificationPermission: vi.fn(),
@@ -108,11 +108,14 @@ describe("account health notice", () => {
     expect(loginHarness).toHaveBeenCalledWith("claude", "work");
     act(() => document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]')!.click());
     expect(button("Later").disabled).toBe(true);
-    expect(button("Sign in").disabled).toBe(true);
+    expect(button("Sign in")).toBeUndefined();
+    act(() => button("Browser didn’t open? Try again").click());
+    expect(reopenHarnessLogin).toHaveBeenCalledExactlyOnceWith("claude", "work");
     expect(recheckHealth).not.toHaveBeenCalled();
     await act(async () => finish());
     expect(recheckHealth).toHaveBeenCalledWith({ force: true, login: { harness: "claude", accountId: "work" } });
     expect(button("Later").disabled).toBe(false);
+    expect(button("Sign in").disabled).toBe(false);
   });
 
   it.each(["models", "agents", "providers"] as const)("opens %s for a setup issue", async (section) => {

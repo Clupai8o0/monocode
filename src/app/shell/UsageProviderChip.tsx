@@ -12,6 +12,7 @@ import {
   type ProviderRateLimits,
   type RateLimitResetCredit,
   type RateLimitWindow,
+  type RateLimitProvider,
 } from "../../features/providers/model/rateLimits";
 import type { CodexRateLimitResetOutcome } from "../../features/providers/model/rateLimitsFetch";
 import { mascotPath, projectMascot } from "../../features/projects/model/projectMascots";
@@ -27,6 +28,7 @@ import {
 import { HarnessIcon } from "../../features/sessions/ui/HarnessIcon";
 import { ArrowLeft, Check, ChevronRight, Plus, RefreshCw } from "../../shared/ui/icons";
 import { Popover, type PopoverDismissReason } from "../../shared/ui/Popover";
+import { ReopenBrowserButton } from "../../features/sessions/ui/ReopenBrowserButton";
 import {
   ProviderSignInPanel,
   type ProviderSignInState,
@@ -115,7 +117,10 @@ export function UsageProviderChip({
   accounts?: ProviderAccount[];
   accountId?: string;
   onSelectAccount?: (accountId: string) => void;
-  onAddAccount?: (label: string) => Promise<ProviderAccount>;
+  onAddAccount?: (
+    label: string,
+    onPending: (accountId: string) => void,
+  ) => Promise<ProviderAccount>;
   onManageAccounts?: () => void;
   onConsumeReset?: (creditId?: string) => Promise<CodexRateLimitResetOutcome>;
   onReconnect?: () => Promise<void>;
@@ -353,6 +358,7 @@ export function UsageProviderChip({
             />
           ) : accountView === "add" ? (
             <AddProviderAccount
+              provider={limits.provider}
               providerLabel={providerLabel}
               onBack={() => setAccountView("accounts")}
               onAdd={onAddAccount}
@@ -755,18 +761,24 @@ function SwitchSuggestion({
 }
 
 function AddProviderAccount({
+  provider,
   providerLabel,
   onBack,
   onAdd,
   onComplete,
 }: {
+  provider: RateLimitProvider;
   providerLabel: string;
   onBack: () => void;
-  onAdd?: (label: string) => Promise<ProviderAccount>;
+  onAdd?: (
+    label: string,
+    onPending: (accountId: string) => void,
+  ) => Promise<ProviderAccount>;
   onComplete: () => void;
 }) {
   const [label, setLabel] = useState("");
   const [running, setRunning] = useState(false);
+  const [pendingId, setPendingId] = useState<string>();
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent) => {
@@ -775,7 +787,7 @@ function AddProviderAccount({
     setRunning(true);
     setError(null);
     try {
-      await onAdd(label);
+      await onAdd(label, setPendingId);
       onComplete();
     } catch (caught) {
       setError(
@@ -825,6 +837,13 @@ function AddProviderAccount({
         ) : null}
         {running ? "Waiting for browser…" : "Sign in and add account"}
       </button>
+      {running && pendingId ? (
+        <ReopenBrowserButton
+          harness={provider}
+          accountId={pendingId}
+          className="mx-auto mt-2 block"
+        />
+      ) : null}
       {error ? (
         <p className="mt-2 text-[10px] leading-4 text-red-500" role="status">
           {error}

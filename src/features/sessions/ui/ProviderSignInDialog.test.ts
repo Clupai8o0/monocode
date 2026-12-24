@@ -92,6 +92,8 @@ describe("ProviderSignInDialog", () => {
     act(() => button("Sign in to Claude Code").click());
     act(() => button("Browser didn’t open? Try again").click());
     expect(auth.reopenHarnessLogin).toHaveBeenCalledWith("claude", "account-work");
+    act(() => button("Opening the browser…").click());
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledOnce();
     await act(async () => login.resolve());
     expect(document.body.textContent).not.toContain("Try again");
   });

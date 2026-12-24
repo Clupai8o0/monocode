@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { supportsHarnessLogin } from "../../../integrations/harness/core/authSupport";
+import { ReopenBrowserButton } from "../../sessions/ui/ReopenBrowserButton";
 import { ProviderSignInDialog } from "../../sessions/ui/ProviderSignInDialog";
 import type { HealthFix } from "../model/accountHealth";
 import { muteIssue, recheckHealth, type HealthRow } from "../model/healthStore";
@@ -7,23 +8,31 @@ import { muteIssue, recheckHealth, type HealthRow } from "../model/healthStore";
 export type HealthSection = Extract<HealthFix, { type: "settings" }>["section"];
 type Login = Extract<HealthFix, { type: "signIn" }>;
 
-const SignIn = createContext<((login: Login) => void) | null>(null);
+const SignIn = createContext<{
+  start: ((login: Login) => void) | null;
+  /** A browser login still running after its dialog was closed. */
+  waiting: Login | null;
+}>({ start: null, waiting: null });
 
 /** One dialog per window. The notice is above dialogs, so its buttons must
  * also be disabled for a login started on the Providers page. */
 export function HealthSignInProvider({ children }: { children: ReactNode }) {
   const [login, setLogin] = useState<Login | null>(null);
   // Closing the dialog does not cancel a browser login.
-  const [running, setRunning] = useState(false);
+  const [running, setRunning] = useState<Login | null>(null);
+  const context = useMemo(() => ({
+    start: running || login ? null : setLogin,
+    waiting: login ? null : running,
+  }), [running, login]);
   return (
-    <SignIn.Provider value={running || login ? null : setLogin}>
+    <SignIn.Provider value={context}>
       {children}
       {login && (
         <ProviderSignInDialog
           harness={login.harness}
           accountId={login.accountId}
           onClose={() => setLogin(null)}
-          onRunningChange={setRunning}
+          onRunningChange={(now) => setRunning(now ? login : null)}
           onSignedIn={() => {
             const { harness, accountId } = login;
             void recheckHealth({ force: true, login: { harness, accountId } });
@@ -41,9 +50,10 @@ export function HealthActions({ issue, onOpenSettings, onLater }: {
   onOpenSettings: (section: HealthSection) => void;
   onLater?: () => void;
 }) {
-  const signIn = useContext(SignIn);
+  const { start: signIn, waiting } = useContext(SignIn);
   const { fix } = issue;
   const canSignIn = fix.type === "signIn" && supportsHarnessLogin(fix.harness);
+  const canRetry = canSignIn && waiting?.harness === fix.harness && waiting.accountId === fix.accountId;
   const secondary = (
     <button
       type="button"
@@ -58,7 +68,9 @@ export function HealthActions({ issue, onOpenSettings, onLater }: {
   return (
     <>
       {onLater && secondary}
-      {fix.type !== "none" && (
+      {canRetry ? (
+        <ReopenBrowserButton harness={fix.harness} accountId={fix.accountId} />
+      ) : fix.type !== "none" && (
         <button
           type="button"
           disabled={!signIn}
