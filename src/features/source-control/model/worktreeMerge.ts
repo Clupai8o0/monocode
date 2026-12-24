@@ -14,6 +14,8 @@ export type MergeStatus = {
   /** Checkout that has the target branch checked out, if any. */
   targetCheckout: string | null;
   targetDirty: boolean;
+  /** The worktree's folder and branch are both gone, so nothing was compared. */
+  branchMissing?: boolean;
 };
 
 export type MergeResult = {
@@ -27,15 +29,18 @@ export type MergeResult = {
   removed: boolean;
 };
 
+/** With `branch`, a worktree folder that was deleted reports that branch instead of failing. */
 export function worktreeMergeStatus(
   cwd: string,
   path: string,
   target: string,
+  branch?: string,
 ): Promise<MergeStatus> {
   return invoke<MergeStatus>("git_worktree_merge_status", {
     cwd,
     path,
     target,
+    branch,
   });
 }
 
