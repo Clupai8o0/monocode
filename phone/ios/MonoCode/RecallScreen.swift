@@ -75,7 +75,7 @@ struct RecallScreen: View {
                     Button(action: app.openCourses) {
                         Text("Courses")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Mono.accent)
+                            .foregroundStyle(Mono.text)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }

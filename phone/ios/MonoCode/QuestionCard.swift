@@ -60,61 +60,85 @@ private struct QuestionCard: View {
     let limit: CGFloat
     let model: any PhoneModel
     @LocalState private var answers = QuestionAnswers()
-    @LocalState private var height: CGFloat = 340
+    @LocalState private var questionsHeight: CGFloat = 340
+    @LocalState private var headerHeight: CGFloat = 48
+    @LocalState private var actionsHeight: CGFloat = 68
 
+    /// Skip and Send stay in view; only the questions between them scroll.
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if let title = prompt.title?.nonBlank {
-                    Text(verbatim: title).fontWeight(.medium)
+        VStack(spacing: 0) {
+            header
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { headerHeight = $0 }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(prompt.questions, id: \.id) { question in
+                        questionBody(question)
+                    }
                 }
-                ForEach(prompt.questions, id: \.id) { question in
-                    questionBody(question)
-                }
-                actions
-                    .modifier(ReplyButtons(run: key.runID, request: key.requestID, question: true))
+                .padding(.horizontal, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { questionsHeight = $0 }
             }
-            .font(.subheadline)
-            .lineSpacing(2)
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: max(0, min(limit - headerHeight - actionsHeight, questionsHeight)))
+            actions
+                .modifier(ReplyButtons(run: key.runID, request: key.requestID, question: true))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { actionsHeight = $0 }
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .frame(height: min(limit, height))
-        .background(Mono.surface)
-        .clipShape(.rect(cornerRadius: 16))
+        .font(.subheadline)
+        .lineSpacing(2)
+        .background(Mono.surface, in: .mono(Mono.radiusCard))
+        .overlay { RoundedRectangle(cornerRadius: Mono.radiusCard, style: .continuous).strokeBorder(Mono.stroke) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question-card")
     }
 
+    private var header: some View {
+        HStack {
+            if let title = headerTitle {
+                Text(verbatim: title)
+                    .font(.caption)
+                    .foregroundStyle(Mono.textMuted)
+            }
+            Spacer(minLength: 0)
+            Button {
+                if let run = key.runID {
+                    model.skipQuestion(runId: run, requestId: key.requestID)
+                }
+            } label: {
+                Text("Skip").foregroundStyle(Mono.textMuted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("question-skip")
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 2)
+    }
+
+    private var headerTitle: String?
+    {
+        prompt.title?.nonBlank ?? prompt.questions.first?.header?.nonBlank
+    }
+
     private func questionBody(_ question: Question) -> some View
     {
-        VStack(alignment: .leading, spacing: 6) {
-            if let header = question.header?.nonBlank {
+        VStack(alignment: .leading, spacing: 8) {
+            if let header = question.header?.nonBlank, header != headerTitle {
                 Text(verbatim: header).font(.caption).foregroundStyle(Mono.textMuted)
             }
-            Text(verbatim: question.prompt).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: question.prompt).fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+            if question.multiSelect {
+                Text("Select all that apply")
+                    .font(.caption)
+                    .foregroundStyle(Mono.textMuted)
+            }
             if !question.options.isEmpty {
-                ChipLayout {
+                VStack(spacing: 8) {
                     ForEach(question.options, id: \.id) { option in
-                        let selected = answers.picks[question.id]?.contains(option.id) == true
-                        Button {
-                            answers.pick(option.id, for: question.id, multiple: question.multiSelect)
-                            UISelectionFeedbackGenerator().selectionChanged()
-                        } label: {
-                            Text(verbatim: option.label)
-                                .fontWeight(.medium)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .foregroundStyle(selected ? Mono.background : Mono.text)
-                                .background(selected ? Mono.accent : Mono.surfaceRaised, in: .rect(cornerRadius: 10))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(ChatButtonStyle())
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        optionRow(option, question: question)
                     }
                 }
             }
@@ -125,24 +149,62 @@ private struct QuestionCard: View {
                     .padding(.horizontal, 12)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 44)
-                    .background(Mono.surfaceRaised, in: .rect(cornerRadius: 10))
+                    .background(Mono.fill, in: .mono(Mono.radiusRow))
+                    .overlay { RoundedRectangle(cornerRadius: Mono.radiusRow).strokeBorder(Mono.stroke) }
             }
         }
+    }
+
+    private func optionRow(_ option: QuestionOption, question: Question) -> some View
+    {
+        let selected = answers.picks[question.id]?.contains(option.id) == true
+        return Button {
+            answers.pick(option.id, for: question.id, multiple: question.multiSelect)
+            UISelectionFeedbackGenerator().selectionChanged()
+        } label: {
+            HStack(alignment: .top, spacing: 12) {
+                ZStack {
+                    let mark = RoundedRectangle.mono(question.multiSelect ? 5 : 9)
+                    mark.fill(selected ? Mono.primary : .clear)
+                    mark.strokeBorder(selected ? Mono.primary : Mono.strokeStrong, lineWidth: 1.5)
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Mono.onPrimary)
+                    }
+                }
+                .frame(width: 18, height: 18)
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: option.label)
+                        .fontWeight(.medium)
+                        .foregroundStyle(Mono.text)
+                        .multilineTextAlignment(.leading)
+                    if let detail = option.detail?.nonBlank {
+                        Text(verbatim: detail)
+                            .font(.caption)
+                            .foregroundStyle(Mono.textMuted)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Mono.fillStrong : Mono.surface, in: .mono(Mono.radiusRow))
+            .overlay {
+                RoundedRectangle(cornerRadius: Mono.radiusRow, style: .continuous)
+                    .strokeBorder(selected ? Mono.strokeStrong : Mono.stroke)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(ChatButtonStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var actions: some View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
-            Button {
-                if let run = key.runID {
-                    model.skipQuestion(runId: run, requestId: key.requestID)
-                }
-            } label: {
-                Text("Skip").foregroundStyle(Mono.textMuted)
-                    .frame(minWidth: 44, minHeight: 48)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("question-skip")
             Button {
                 guard let run = key.runID else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -151,8 +213,8 @@ private struct QuestionCard: View {
                 Text("Send").fontWeight(.semibold)
                     .padding(.horizontal, 16)
                     .frame(minWidth: 44, minHeight: 48)
-                    .foregroundStyle(Mono.background)
-                    .background(Mono.accent, in: .rect(cornerRadius: 10))
+                    .foregroundStyle(Mono.onPrimary)
+                    .background(Mono.primary, in: .mono(Mono.radiusRow))
             }
             .buttonStyle(ChatButtonStyle())
             .accessibilityIdentifier("question-send")
@@ -196,40 +258,5 @@ struct OtherField: UIViewRepresentable {
     func updateUIView(_ field: UITextField, context: Context)
     {
         if field.markedTextRange == nil && field.text != text { field.text = text }
-    }
-}
-
-private struct ChipLayout: Layout {
-    private func arrange(_ subviews: Subviews, width: CGFloat, origin: CGPoint? = nil) -> CGSize
-    {
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var bottom: CGFloat = 0
-        var right: CGFloat = 0
-        for chip in subviews {
-            let size = chip.sizeThatFits(ProposedViewSize(width: width, height: nil))
-            if x > 0 && x + size.width > width {
-                x = 0
-                y = bottom + 4
-            }
-            if let origin {
-                chip.place(at: CGPoint(x: origin.x + x, y: origin.y + y), proposal: ProposedViewSize(size))
-            }
-            right = max(right, x + size.width)
-            bottom = max(bottom, y + size.height)
-            x += size.width + 8
-        }
-        return CGSize(width: width.isFinite ? width : right, height: bottom)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
-        -> CGSize
-    {
-        arrange(subviews, width: proposal.width ?? .infinity)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
-    {
-        _ = arrange(subviews, width: bounds.width, origin: bounds.origin)
     }
 }

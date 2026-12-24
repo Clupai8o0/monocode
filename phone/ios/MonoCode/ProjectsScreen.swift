@@ -18,7 +18,21 @@ struct ProjectsScreen: View {
             .accessibilityIdentifier("project-row-\(project.id)")
             .onAppear(perform: state.firstProjectAppeared)
         } empty: {
-            Text("No projects on this host yet.")
+            VStack(spacing: 12) {
+                ProjectMascotView(cwd: "/placeholder", size: 40)
+                    .opacity(0.45)
+                Text("No projects on this host yet.")
+                Text("Add a project from the Mac app.")
+                    .font(.caption)
+                    .foregroundStyle(Mono.textMuted)
+            }
+        } header: {
+            Text("Projects")
+                .font(.caption)
+                .foregroundStyle(Mono.textMuted)
+                .textCase(nil)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 4)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -29,12 +43,13 @@ struct ProjectsScreen: View {
                 Button {
                     state.model.openRecall()
                 } label: {
-                    Text("Recall")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Mono.accent)
+                    Image(systemName: "rectangle.on.rectangle.angled")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Mono.text)
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
+                .accessibilityLabel("Recall")
                 .accessibilityIdentifier("recall")
             }
             .plainBarItem()
@@ -91,22 +106,30 @@ private struct ProjectRow: View {
     let machine: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: project.displayName)
-                .font(.callout.weight(.medium))
-                .foregroundStyle(Mono.text)
-                .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                .truncationMode(project.name.nonBlank == nil ? .head : .tail)
-            HStack(spacing: 8) {
-                Text(verbatim: machine)
-                    .foregroundStyle(project.machine?.online == false ? Mono.textMuted : Mono.accent)
-                    .layoutPriority(1)
-                Text(verbatim: project.cwd)
-                    .foregroundStyle(Mono.textFaint)
-                    .truncationMode(.head)
+        HStack(alignment: .center, spacing: 12) {
+            ProjectMascotView(cwd: project.cwd, size: 40)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: project.displayName)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(Mono.text)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .truncationMode(project.name.nonBlank == nil ? .head : .tail)
+                HStack(spacing: 6) {
+                    Circle()
+                        .strokeBorder(project.machine?.online == false ? Mono.textMuted : Color.clear, lineWidth: 1)
+                        .background(Circle().fill(project.machine?.online == false ? Color.clear : Mono.accent))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(verbatim: machine)
+                        .foregroundStyle(Mono.textMuted)
+                        .layoutPriority(1)
+                    Text(verbatim: project.cwd)
+                        .foregroundStyle(Mono.textMuted)
+                        .truncationMode(.head)
+                }
+                .font(.caption)
+                .lineLimit(1)
             }
-            .font(.caption)
-            .lineLimit(1)
         }
     }
 }

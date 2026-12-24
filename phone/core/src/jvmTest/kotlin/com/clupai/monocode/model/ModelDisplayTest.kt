@@ -1,0 +1,42 @@
+package com.clupai.monocode.model
+
+import com.clupai.monocode.core.HostModel
+import com.clupai.monocode.core.ModelCatalog
+import org.junit.Assert.*
+import org.junit.Test
+
+class ModelDisplayTest
+{
+    private val catalog = ModelCatalog(
+        models = mapOf("claude" to listOf(HostModel(id = "claude:opus", harness = "claude", name = "Opus 5.5"))),
+    )
+
+    @Test fun catalogNameWins()
+    {
+        assertEquals("Opus 5.5", modelDisplayName(catalog, "claude", "claude:opus"))
+    }
+
+    @Test fun tidiesTheIdWithoutACatalog()
+    {
+        assertEquals("Opus", modelDisplayName(null, "claude", "claude:opus"))
+        assertEquals("Opus 5.5", modelDisplayName(null, "claude", "claude:opus-5-5"))
+        assertEquals("Opus 5.5", modelDisplayName(null, "claude", "claude:claude-opus-5-5"))
+        assertEquals("GPT 6.1 Sol", modelDisplayName(null, "codex", "codex:gpt-6.1-sol"))
+        assertEquals("", modelDisplayName(null, "claude", null))
+    }
+
+    @Test fun sessionTitleDropsTheAgentAndMarkdown()
+    {
+        assertEquals("Fix sidebar", sessionDisplayTitle("Claude · **Fix** sidebar", "claude"))
+        assertEquals("Run make now", sessionDisplayTitle("# Run `make`\n now", "claude"))
+        assertEquals("Untitled session", sessionDisplayTitle("", "claude"))
+        assertEquals("New session", sessionDisplayTitle("Claude", "claude"))
+    }
+
+    @Test fun effortIsFoundUnderEachAgentsName()
+    {
+        assertEquals("high", sessionEffort(mapOf("fast" to "true", "effort" to "high")))
+        assertEquals("low", sessionEffort(mapOf("reasoningEffort" to "low")))
+        assertNull(sessionEffort(mapOf("fast" to "true")))
+    }
+}

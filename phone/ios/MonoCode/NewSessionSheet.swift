@@ -6,6 +6,7 @@ struct NewSessionSheet: View {
     @StateObject private var message: FirstMessage
     @LocalState private var state: NewSessionState
     @LocalState private var footerHeight: CGFloat?
+    @LocalState private var showAgentErrors = false
 
     init(initial: NewSessionState, model: any PhoneModel)
     {
@@ -33,6 +34,7 @@ struct NewSessionSheet: View {
                     }
                     .scrollBounceBehavior(.basedOnSize)
                     .frame(height: min(footerHeight ?? limit, limit))
+                    .background(Mono.surface)
                 }
                 .padding(.horizontal, 20)
                 .font(.subheadline)
@@ -49,6 +51,7 @@ struct NewSessionSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(action: app.closeSheet) {
                         Text("Close")
+                            .foregroundStyle(Mono.text)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }
@@ -77,20 +80,7 @@ struct NewSessionSheet: View {
                 } else if let pick = state.pick {
                     SessionPickers(model: app.model, catalog: catalog, harnesses: state.harnesses, pick: pick)
                 }
-                if empty || state.pick != nil {
-                    let missing = catalog.errors.keys.filter { !state.harnesses.contains($0) }
-                    if !missing.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(missing.sorted(), id: \.self) { harness in
-                                let label = NewSessionKt.HARNESS_LABELS[harness] ?? harness
-                                Text(verbatim: "\(label): \(catalog.errors[harness] ?? "")")
-                                    .font(.footnote)
-                                    .foregroundStyle(Mono.textFaint)
-                                    .lineLimit(empty ? 3 : 2)
-                            }
-                        }
-                    }
-                }
+                unavailableAgents(catalog: catalog, empty: empty)
                 if state.loading {
                     Text("Refreshing…").font(.caption).foregroundStyle(Mono.textFaint)
                 }
@@ -105,22 +95,57 @@ struct NewSessionSheet: View {
         }
     }
 
+    nonisolated static func unavailable(_ count: Int) -> String
+    {
+        count == 1 ? "1 agent unavailable" : "\(count) agents unavailable"
+    }
+
+    @ViewBuilder private func unavailableAgents(catalog: ModelCatalog, empty: Bool) -> some View
+    {
+        let missing = catalog.errors.keys.filter { !state.harnesses.contains($0) }.sorted()
+        if missing.isEmpty {
+            EmptyView()
+        } else if empty || showAgentErrors {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(missing, id: \.self) { harness in
+                    let label = NewSessionKt.HARNESS_LABELS[harness] ?? harness
+                    Text(verbatim: "\(label): \(catalog.errors[harness] ?? "")")
+                        .font(.footnote)
+                        .foregroundStyle(Mono.textMuted)
+                        .lineLimit(empty ? 5 : 2)
+                }
+            }
+        } else {
+            Button {
+                showAgentErrors = true
+            } label: {
+                Text(verbatim: Self.unavailable(missing.count))
+                    .font(.footnote)
+                    .foregroundStyle(Mono.textMuted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     private var footer: some View {
         VStack(alignment: .leading, spacing: 20) {
             if state.catalog != nil {
-                SessionGroup(label: "First message (optional)") {
-                    MessageField(delegate: message, text: message.text, identifier: "new-session-message",
-                                 label: "First message (optional)", lines: 5, editable: !state.starting) {
-                        message.field = $0
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(Mono.surfaceRaised, in: .rect(cornerRadius: 12))
-                    .overlay {
-                        if message.focused {
-                            RoundedRectangle(cornerRadius: 12).strokeBorder(Mono.accent)
-                                .allowsHitTesting(false)
-                        }
-                    }
+                MessageField(delegate: message, text: message.text, identifier: "new-session-message",
+                             label: "First message (optional)", lines: 5, editable: !state.starting) {
+                    message.field = $0
+                }
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Mono.fill, in: .mono(Mono.radiusField))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Mono.radiusField, style: .continuous)
+                        .strokeBorder(message.focused ? Mono.strokeStrong : Mono.stroke)
+                        .allowsHitTesting(false)
+                }
+                .overlay(alignment: .topLeading) {
+                    if message.text.isEmpty { MessagePlaceholder(text: "First message (optional)") }
                 }
             }
             if let error = state.loadError {
@@ -129,7 +154,7 @@ struct NewSessionSheet: View {
                     Button(action: app.model.openNewSession) {
                         Text("Try again").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                     }
-                    .foregroundStyle(Mono.accent)
+                    .foregroundStyle(Mono.link)
                     .accessibilityIdentifier("new-session-retry")
                     .disabled(state.starting)
                 }
@@ -143,12 +168,12 @@ struct NewSessionSheet: View {
                 app.model.startNewSession(firstMessage: message.field?.text ?? message.text)
             } label: {
                 if state.starting {
-                    ProgressView().controlSize(.small).tint(Mono.textFaint).accessibilityLabel("Starting session")
+                    ProgressView().controlSize(.small).tint(Mono.textMuted).accessibilityLabel("Starting session")
                 } else {
                     Text("Start")
                 }
             }
-            .buttonStyle(FilledButtonStyle())
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(state.starting || state.pick == nil)
             .accessibilityIdentifier("new-session-start")
         }

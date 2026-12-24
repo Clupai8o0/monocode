@@ -169,7 +169,7 @@ nonisolated final class RowBuilderTests: XCTestCase {
         let allowed = block("a", "tool", "test", approval: Approval(requestId: 3, decided: "allow"))
         let decided = await builder.build(input([allowed]), fonts: fonts, tailOnly: false)
         XCTAssertEqual(decided.changed, ["a"])
-        XCTAssertEqual(decided.rows["a"]?.content, .tool(ToolRow(title: "test", detail: nil, status: nil, decision: "allow")))
+        XCTAssertEqual(decided.rows["a"]?.content, .tool(ToolRow(title: "test", detail: nil, kind: nil, status: nil, decision: "allow")))
     }
 
     @MainActor func testStandaloneCursorForEmptyAndCode() async

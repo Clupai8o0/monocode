@@ -1,9 +1,14 @@
 import SwiftUI
 
 extension View {
-    func backBar(title: String, truncation: Text.TruncationMode = .tail, depth: Int = 1) -> some View
+    func backBar<Accessory: View>(
+        title: String,
+        truncation: Text.TruncationMode = .tail,
+        depth: Int = 1,
+        @ViewBuilder accessory: @escaping () -> Accessory = { EmptyView() }
+    ) -> some View
     {
-        modifier(BackBar(title: title, truncation: truncation, depth: depth))
+        modifier(BackBar(title: title, truncation: truncation, depth: depth, accessory: accessory))
     }
 }
 
@@ -19,11 +24,12 @@ extension ToolbarContent {
     }
 }
 
-private struct BackBar: ViewModifier {
+private struct BackBar<Accessory: View>: ViewModifier {
     @EnvironmentObject private var state: AppState
     let title: String
     let truncation: Text.TruncationMode
     let depth: Int
+    @ViewBuilder let accessory: () -> Accessory
 
     func body(content: Content) -> some View
     {
@@ -48,12 +54,15 @@ private struct BackBar: ViewModifier {
                 }
                 .plainBarItem()
                 ToolbarItem(placement: .principal) {
-                    Text(verbatim: title)
-                        .font(.headline)
-                        .foregroundStyle(Mono.text)
-                        .lineLimit(1)
-                        .truncationMode(truncation)
-                        .accessibilityAddTraits(.isHeader)
+                    HStack(spacing: 8) {
+                        accessory()
+                        Text(verbatim: title)
+                            .font(.headline)
+                            .foregroundStyle(Mono.text)
+                            .lineLimit(1)
+                            .truncationMode(truncation)
+                    }
+                    .accessibilityAddTraits(.isHeader)
                 }
             }
             .background(PopGesture())

@@ -42,6 +42,11 @@ struct PairScreen: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                Image("AppMark")
+                    .resizable()
+                    .frame(width: 56, height: 56)
+                    .clipShape(.rect(cornerRadius: 13, style: .continuous))
+                    .accessibilityHidden(true)
                 Text("Pair with a host")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
@@ -89,12 +94,12 @@ struct PairScreen: View {
                 }
                 Button(action: submit) {
                     if state.pairingBusy {
-                        ProgressView().controlSize(.small).tint(Mono.accent)
+                        ProgressView().controlSize(.small).tint(Mono.textMuted)
                     } else {
                         Text("Pair")
                     }
                 }
-                .buttonStyle(FilledButtonStyle())
+                .buttonStyle(PrimaryButtonStyle())
                 .disabled(!canPair)
                 .accessibilityLabel("Pair")
                 .accessibilityIdentifier("pair-submit")
@@ -133,17 +138,15 @@ struct PairScreen: View {
                 .padding(.horizontal, 12)
                 .frame(minHeight: 50)
                 .background {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Mono.surface)
+                    RoundedRectangle(cornerRadius: Mono.radiusField, style: .continuous)
+                        .fill(Mono.fill)
                         .onTapGesture { focus = id }
                         .accessibilityHidden(true)
                 }
                 .overlay {
-                    if focus == id {
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(Mono.accent, lineWidth: 1.5)
-                            .allowsHitTesting(false)
-                    }
+                    RoundedRectangle(cornerRadius: Mono.radiusField, style: .continuous)
+                        .strokeBorder(focus == id ? Mono.strokeStrong : Mono.stroke, lineWidth: 1)
+                        .allowsHitTesting(false)
                 }
         }
     }

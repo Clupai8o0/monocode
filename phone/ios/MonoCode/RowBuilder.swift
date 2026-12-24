@@ -22,14 +22,16 @@ nonisolated struct ToolRow: Equatable, Sendable {
 
     let title: String
     let detail: String?
+    let kind: String?
     let suffix: String
     let status: Status
     let spoken: String
 
-    init(title: String, detail: String?, status: String?, decision: String?)
+    init(title: String, detail: String?, kind: String?, status: String?, decision: String?)
     {
         self.title = title
         self.detail = detail
+        self.kind = kind
         suffix = switch decision {
         case "allow": " · allowed"
         case "deny": " · denied"
@@ -218,8 +220,8 @@ actor RowBuilder {
             if let approval = block.approval, approval.decided == nil {
                 content = .approval(ApprovalRow(runID: runID, requestID: approval.requestId, title: title, detail: detail))
             } else {
-                content = .tool(ToolRow(title: title, detail: detail, status: block.tool?.status,
-                                        decision: block.approval?.decided))
+                content = .tool(ToolRow(title: title, detail: detail, kind: block.tool?.kind,
+                                        status: block.tool?.status, decision: block.approval?.decided))
             }
         default:
             content = block.text.nonBlank.map(ChatRow.Content.muted)

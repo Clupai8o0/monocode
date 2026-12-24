@@ -103,6 +103,9 @@ interface PhoneModel
      * closed while the create runs.
      */
     fun startNewSession(firstMessage: String)
+
+    /** Reads the last in-memory catalog for [projectId]; never touches disk or the network. */
+    fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
 }
 
 /**

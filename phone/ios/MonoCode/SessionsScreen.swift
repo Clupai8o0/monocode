@@ -10,17 +10,24 @@ struct SessionsScreen: View {
             OfflineMachineLine(projectID: project.id)
             TimelineView(.periodic(from: .now, by: 60)) { timeline in
                 PhoneList(items: state.sessions, id: \.id, identifier: "sessions-list") { summary in
-                    SessionRow(summary: summary, now: timeline.date) {
+                    SessionRow(projectId: project.id, summary: summary, now: timeline.date, model: state.model) {
                         state.open(summary)
                     }
                 } empty: {
                     VStack(spacing: 12) {
+                        IconTile(size: 40) {
+                            Image(systemName: "terminal")
+                                .foregroundStyle(Mono.textMuted)
+                        }
                         Text("No sessions yet.")
                             .accessibilityIdentifier("sessions-empty")
                         Button(action: state.model.openNewSession) {
                             Text("Start one")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(Mono.accent)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Mono.onPrimary)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 10)
+                                .background(Mono.primary, in: .mono(Mono.radiusField))
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
@@ -29,16 +36,16 @@ struct SessionsScreen: View {
             }
         }
         .background(Mono.background)
-        .backBar(title: project.displayName, truncation: project.name.nonBlank == nil ? .head : .tail)
+        .backBar(title: project.displayName, truncation: project.name.nonBlank == nil ? .head : .tail) {
+            ProjectMascotView(cwd: project.cwd, size: 22)
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: state.model.openNewSession) {
-                    Text("New")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Mono.accent)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                    SquareIcon(symbol: "plus", ready: true)
                 }
+                .buttonStyle(ChatButtonStyle())
+                .accessibilityLabel("New")
                 .accessibilityIdentifier("new-session")
             }
             .plainBarItem()
@@ -74,7 +81,10 @@ private enum SessionStatus: String {
                 .padding(.vertical, 4)
                 .background(Mono.needsYou.opacity(0.16), in: Capsule())
         case .running:
-            RunningDot()
+            HStack(spacing: 6) {
+                RunningDot(size: 7)
+                Text(rawValue).font(.caption2).foregroundStyle(Mono.textMuted)
+            }
         case .stopped:
             Text(rawValue)
                 .font(.caption2)
@@ -85,8 +95,10 @@ private enum SessionStatus: String {
 
 private struct SessionRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    let projectId: String
     let summary: SessionSummary
     let now: Date
+    let model: any PhoneModel
     let open: () -> Void
 
     private var age: String? {
@@ -103,54 +115,81 @@ private struct SessionRow: View {
     }
 
     var body: some View {
-        let title = summary.title.nonBlank ?? "Untitled session"
-        let metadata = [summary.harness.nonBlank, summary.model?.nonBlank, summary.branch?.nonBlank, age]
+        let title = DisplayNames.sessionTitle(summary.title, harness: summary.harness)
+        let spokenMetadata = [summary.harness.nonBlank, summary.model?.nonBlank, summary.branch?.nonBlank, age]
             .compactMap { $0 }.joined(separator: " · ")
         let status = SessionStatus(summary)
-        let value = [metadata.nonBlank, status?.rawValue, summary.pinned ? "Pinned" : nil]
+        let value = [spokenMetadata.nonBlank, status?.rawValue, summary.pinned ? "Pinned" : nil]
             .compactMap { $0 }.joined(separator: ", ")
+        let modelName = DisplayNames.modelName(model: model, projectId: projectId,
+                                               harness: summary.harness, modelId: summary.model)
 
         Button(action: open) {
-            label(title: title, metadata: metadata, status: status)
+            label(title: title, modelName: modelName, status: status, age: age)
         }
-        .buttonStyle(ListRowStyle(minimumHeight: 68))
+        .buttonStyle(SessionRowButtonStyle(highlighted: summary.needsInput))
         .accessibilityLabel(title)
         .accessibilityValue(value)
         .accessibilityIdentifier("session-row-\(summary.id)")
     }
 
-    private func label(title: String, metadata: String, status: SessionStatus?) -> some View
+    private func label(title: String, modelName: String, status: SessionStatus?, age: String?) -> some View
     {
         let large = typeSize.isAccessibilitySize
-        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                           : AnyLayout(HStackLayout(spacing: 12))
-
-        return layout {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.medium))
-                        .lineSpacing(2)
-                        .foregroundStyle(Mono.text)
-                        .lineLimit(large ? 2 : 1)
-                    if summary.pinned {
-                        Text("pinned")
-                            .font(.caption2)
-                            .foregroundStyle(Mono.textFaint)
-                            .layoutPriority(1)
-                    }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                HarnessIcon(harness: summary.harness, size: 14)
+                Text(verbatim: modelName)
+                    .font(.caption)
+                    .foregroundStyle(Mono.textMuted)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let status, !large {
+                    status.indicator
+                } else if let age {
+                    Text(verbatim: age)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Mono.textMuted)
                 }
-                if !metadata.isEmpty {
-                    Text(verbatim: metadata)
+            }
+            Text(verbatim: title)
+                .font(.subheadline.weight(.semibold))
+                .lineSpacing(2)
+                .foregroundStyle(Mono.text)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            if let branch = summary.branch?.nonBlank {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.caption2)
+                        .foregroundStyle(Mono.textMuted)
+                    Text(verbatim: branch)
                         .font(.caption)
                         .foregroundStyle(Mono.textMuted)
                         .lineLimit(1)
+                        .truncationMode(.middle)
+                    if summary.pinned {
+                        Spacer(minLength: 0)
+                        Image(systemName: "pin.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Mono.textMuted)
+                            .accessibilityHidden(true)
+                    }
+                }
+            } else if summary.pinned {
+                HStack {
+                    Spacer(minLength: 0)
+                    Image(systemName: "pin.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Mono.textMuted)
+                        .accessibilityHidden(true)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if let status {
-                status.indicator.layoutPriority(1)
+            if large, let status {
+                status.indicator
             }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
     }
 }

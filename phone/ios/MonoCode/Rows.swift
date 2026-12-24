@@ -24,7 +24,7 @@ struct TranscriptRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(Mono.surfaceRaised, in: .rect(cornerRadius: 18))
+                        .background(Mono.surfaceRaised, in: .mono(18))
                     if draft {
                         Text("Draft").font(.caption2).foregroundStyle(Mono.textFaint).padding(.trailing, 6)
                     }
@@ -34,7 +34,10 @@ struct TranscriptRow: View {
             MarkdownText(piece: piece)
         case .reasoning(let text):
             FoldRow(open: expanded, beginFold: beginFold) {
-                Text("Thinking")
+                HStack(spacing: 8) {
+                    RowSymbol(name: "brain")
+                    Text("Thinking")
+                }
             } detail: {
                 if let text {
                     Text(verbatim: text).lineSpacing(2)
@@ -56,7 +59,7 @@ struct TranscriptRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
-                    .background(Mono.surface, in: .rect(cornerRadius: 10))
+                    .background(Mono.fill, in: .mono(Mono.radiusRow))
                 }
             } else {
                 ToolTitle(tool: tool).padding(.vertical, 4)
@@ -73,29 +76,55 @@ struct TranscriptRow: View {
     }
 }
 
+private extension ToolRow {
+    var symbol: String {
+        switch kind?.lowercased() {
+        case "execute", "bash", "shell", "command", "terminal": "terminal"
+        case "read", "edit", "write", "delete", "move", "patch", "file": "doc.text"
+        case "search", "grep", "glob": "magnifyingglass"
+        case "fetch", "web", "browser": "globe"
+        case "think", "thinking": "brain"
+        default: "wrench"
+        }
+    }
+}
+
+private struct RowSymbol: View {
+    let name: String
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.footnote)
+            .foregroundStyle(Mono.textMuted)
+            .frame(minWidth: 18)
+            .accessibilityHidden(true)
+    }
+}
+
 private struct ToolTitle: View {
     let tool: ToolRow
 
     var body: some View {
-        let color: Color = switch tool.status {
-        case .completed: Mono.success
-        case .failed: Mono.error
-        case .running: Mono.accent
-        }
         HStack(spacing: 8) {
-            Circle().fill(color).frame(width: 7, height: 7).accessibilityHidden(true)
+            RowSymbol(name: tool.symbol)
             Text(verbatim: tool.title)
-                .font(.caption.monospaced())
+                .font(.subheadline)
                 .foregroundStyle(Mono.textMuted)
                 .lineLimit(1)
+            if tool.status != .completed {
+                Circle()
+                    .fill(tool.status == .failed ? Mono.error : Mono.accent)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+            }
             if !tool.suffix.isEmpty {
                 Text(verbatim: tool.suffix)
                     .font(.caption)
                     .foregroundStyle(Mono.textFaint)
                     .lineLimit(1)
                     .layoutPriority(1)
-                    .padding(.leading, -8)
             }
+            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: tool.spoken))
@@ -119,9 +148,17 @@ private struct FoldRow<Label: View, Detail: View>: View {
                     finish()
                 }
             } label: {
-                label()
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+                HStack(spacing: 8) {
+                    label()
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Mono.textFaint)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(open ? "Expanded" : "Collapsed")

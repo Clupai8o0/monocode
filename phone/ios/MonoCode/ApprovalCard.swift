@@ -37,12 +37,21 @@ struct ApprovalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Allow this?")
-                .font(.caption.weight(.medium))
-                .foregroundStyle(Mono.needsYou)
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.circle")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Mono.needsYou)
+                    .accessibilityHidden(true)
+                Text("Allow this?")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Mono.needsYou)
+            }
             Text(verbatim: row.title)
                 .font(.footnote.monospaced())
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Mono.fill, in: .mono(Mono.radiusRow))
             if let detail = row.detail {
                 Text(verbatim: detail)
                     .font(.caption.monospaced())
@@ -61,7 +70,8 @@ struct ApprovalCard: View {
             }
         }
         .padding(14)
-        .background(Mono.surface, in: .rect(cornerRadius: 14))
+        .background(Mono.surface, in: .mono(Mono.radiusCard))
+        .overlay { RoundedRectangle(cornerRadius: Mono.radiusCard, style: .continuous).strokeBorder(Mono.stroke) }
     }
 
     private func button(allow: Bool) -> some View
@@ -72,13 +82,8 @@ struct ApprovalCard: View {
             Text(allow ? "Allow" : "Deny")
                 .font(.subheadline.weight(allow ? .semibold : .medium))
                 .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(allow ? Mono.background : Mono.text)
-                .background(allow ? Mono.accent : .clear, in: .rect(cornerRadius: 10))
-                .overlay {
-                    if !allow {
-                        RoundedRectangle(cornerRadius: 10).strokeBorder(Mono.textFaint, lineWidth: 1)
-                    }
-                }
+                .foregroundStyle(allow ? Mono.onPrimary : Mono.text)
+                .background(allow ? Mono.primary : Mono.fillStrong, in: .mono(Mono.radiusRow))
                 .contentShape(Rectangle())
         }
         .buttonStyle(ChatButtonStyle())

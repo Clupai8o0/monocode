@@ -78,6 +78,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         pendingReplies.value = emptySet()
         cacheId = id
         cache = DiskCache(cachePath(id))
+        catalogMemory.clear()
     }
 
     private var client: HostClient? = null
@@ -95,6 +96,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     private val links = PairingLinks(::pair)
     override val pairingConfirmation: StateFlow<PairingConfirmation?> = links.confirmation
     private var catalogJob: Job? = null
+    private val catalogMemory = mutableMapOf<String, ModelCatalog>()
     private var startJob: Job? = null
     /**
      * Creates on the open sheet that got no answer -> their command id, keyed by host, project and pick, so a retry is
@@ -142,6 +144,39 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
             screen.value = Screen.Projects
         }
         pruneCaches()
+        warmCatalogMemory()
+    }
+
+    private fun warmCatalogMemory()
+    {
+        val ids = projects.value?.map { it.id } ?: return
+        val store = cache
+        scope.launch {
+            val loaded = withContext(cacheThread) {
+                ids.mapNotNull { id ->
+                    runCatching { store.catalog(id) }.getOrNull()?.let { id to it }
+                }
+            }
+            if (store !== cache) {
+                return@launch
+            }
+            for ((id, catalog) in loaded) {
+                catalogMemory[id] = catalog
+            }
+        }
+    }
+
+    override fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
+    {
+        // Projects on one host share their models, so any catalog beats a guess from the id.
+        val known = catalogMemory[projectId]
+            ?: catalogMemory.values.firstOrNull { catalog -> catalog.models[harness]?.any { it.id == modelId } == true }
+        return modelDisplayName(known, harness, modelId)
+    }
+
+    private fun rememberCatalog(projectId: String, catalog: ModelCatalog)
+    {
+        catalogMemory[projectId] = catalog
     }
 
     /** Deletes every cache folder (and any file from older builds) except the current pairing's. */
@@ -537,6 +572,9 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     {
         val store = cache
         val catalog = withContext(cacheThread) { runCatching { store.catalog(projectId) }.getOrNull() }
+        if (store === cache && catalog != null) {
+            rememberCatalog(projectId, catalog)
+        }
         return if (store === cache) catalog else null
     }
 
@@ -603,6 +641,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     private fun showCatalog(catalog: ModelCatalog, last: NewSessionPick?)
     {
         val providers = host.value?.providers.orEmpty()
+        (screen.value as? Screen.Sessions)?.project?.id?.let { rememberCatalog(it, catalog) }
         newSession.update {
             it?.copy(
                 catalog = catalog,

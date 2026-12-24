@@ -98,7 +98,8 @@ struct NoticeBubble: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
-                    .background(Mono.surfaceRaised, in: .rect(cornerRadius: 12))
+                    .background(Mono.surfaceRaised, in: .mono(12))
+                    .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Mono.stroke) }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottom)
                     .accessibilityIdentifier("notice")
@@ -157,7 +158,7 @@ struct ChatLinkLine: View {
                     Text("Pair again")
                         .font(.subheadline.weight(.medium))
                         .frame(minWidth: 44, minHeight: 44)
-                        .foregroundStyle(Mono.accent)
+                        .foregroundStyle(Mono.link)
                         .contentShape(Rectangle())
                 }
             }
