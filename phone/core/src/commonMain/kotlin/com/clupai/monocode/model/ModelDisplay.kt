@@ -40,7 +40,8 @@ fun sessionEffort(settings: Map<String, String>): String?
     return settings.entries.firstOrNull { it.key.lowercase() in EFFORT_IDS }?.value?.ifBlank { null }
 }
 
-private val EFFORT_IDS = setOf("effort", "reasoningeffort", "reasoning")
+/** `EFFORT_SETTING_IDS` in the Mac's `models.ts`: Pi and OMP say `thinking`, OpenCode says `variant`. */
+private val EFFORT_IDS = setOf("effort", "reasoningeffort", "reasoning", "thinking", "variant")
 
 /** `HARNESS_TITLE` in the Mac's `session.ts`: the title of a chat nobody has named yet. */
 private val HARNESS_TITLES = mapOf(
