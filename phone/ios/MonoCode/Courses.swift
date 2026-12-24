@@ -103,7 +103,7 @@ struct RecallLinks: View {
                     Text("↗").accessibilityHidden(true)
                 }
                 .font(.subheadline)
-                .foregroundStyle(Mono.accent)
+                .foregroundStyle(Mono.link)
             }
             .buttonStyle(ListRowStyle(minimumHeight: 44))
             .padding(.horizontal, -16)

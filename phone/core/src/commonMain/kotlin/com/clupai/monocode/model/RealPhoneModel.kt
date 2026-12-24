@@ -76,6 +76,10 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         projectActivity = ProjectActivity()
         sending.clear()
         pendingReplies.value = emptySet()
+        // Pairing the same host again keeps its folder, and its model names.
+        if (id != cacheId) {
+            catalogMemory.clear()
+        }
         cacheId = id
         cache = DiskCache(cachePath(id))
     }
@@ -95,6 +99,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     private val links = PairingLinks(::pair)
     override val pairingConfirmation: StateFlow<PairingConfirmation?> = links.confirmation
     private var catalogJob: Job? = null
+    private val catalogMemory = mutableMapOf<String, ModelCatalog>()
     private var startJob: Job? = null
     /**
      * Creates on the open sheet that got no answer -> their command id, keyed by host, project and pick, so a retry is
@@ -142,6 +147,43 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
             screen.value = Screen.Projects
         }
         pruneCaches()
+        warmCatalogMemory()
+    }
+
+    private fun warmCatalogMemory()
+    {
+        val ids = projects.value?.map { it.id } ?: return
+        val store = cache
+        val folder = cacheId
+        scope.launch {
+            val loaded = withContext(cacheThread) {
+                ids.mapNotNull { id ->
+                    runCatching { store.catalog(id) }.getOrNull()?.let { id to it }
+                }
+            }
+            if (folder != cacheId) {
+                return@launch
+            }
+            for ((id, catalog) in loaded) {
+                // The host may have answered while the disk was read.
+                if (id !in catalogMemory) {
+                    catalogMemory[id] = catalog
+                }
+            }
+        }
+    }
+
+    override fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
+    {
+        // Projects on one host share their models, so any catalog beats a guess from the id.
+        val known = (listOfNotNull(catalogMemory[projectId]) + catalogMemory.values)
+            .firstOrNull { catalog -> catalog.models[harness]?.any { it.id == modelId } == true }
+        return modelDisplayName(known, harness, modelId)
+    }
+
+    private fun rememberCatalog(projectId: String, catalog: ModelCatalog)
+    {
+        catalogMemory[projectId] = catalog
     }
 
     /** Deletes every cache folder (and any file from older builds) except the current pairing's. */
@@ -532,6 +574,17 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         notice.value = null
     }
 
+    /** Session labels can use the last catalog without opening a sheet or contacting the host. */
+    suspend fun cachedCatalog(projectId: String): ModelCatalog?
+    {
+        val store = cache
+        val catalog = withContext(cacheThread) { runCatching { store.catalog(projectId) }.getOrNull() }
+        if (store === cache && catalog != null) {
+            rememberCatalog(projectId, catalog)
+        }
+        return if (store === cache) catalog else null
+    }
+
     override fun openNewSession()
     {
         val current = client ?: return
@@ -595,6 +648,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     private fun showCatalog(catalog: ModelCatalog, last: NewSessionPick?)
     {
         val providers = host.value?.providers.orEmpty()
+        (screen.value as? Screen.Sessions)?.project?.id?.let { rememberCatalog(it, catalog) }
         newSession.update {
             it?.copy(
                 catalog = catalog,

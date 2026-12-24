@@ -210,6 +210,43 @@ class RealPhoneModelTest
         assertEquals("late", restart().takeUnsent("s"))
     }
 
+    @Test fun cachedCatalogIsProjectScopedAndWorksWithoutOpeningTheSheetAgain() = withChat { phone, server ->
+        assertNull(phone.cachedCatalog("p"))
+        server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
+        server.enqueue(MockResponse().setBody(result(MODEL_CATALOG)))
+        phone.openProject(HostProject("p", "/p", "Project"))
+        phone.openNewSession()
+        awaitIo { phone.newSession.value?.loading == false }
+        val expected = requireNotNull(phone.newSession.value?.catalog)
+        pauseAndWait(phone)
+        val restored = restart()
+        assertEquals(expected, restored.cachedCatalog("p"))
+        assertNull(restored.cachedCatalog("other"))
+        assertNull(restored.newSession.value)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test fun modelNamesSurviveARenewedPairingButNotAnotherHost() = withChat { phone, server ->
+        server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
+        server.enqueue(MockResponse().setBody(result(MODEL_CATALOG.replace("Fake Codex", "Named by the host"))))
+        phone.openProject(HostProject("p", "/p", "Project"))
+        phone.openNewSession()
+        awaitIo { phone.newSession.value?.loading == false }
+        val (harness, models) = requireNotNull(phone.newSession.value?.catalog).models.entries.first { it.value.isNotEmpty() }
+        val model = models.first()
+        pauseAndWait(phone)
+        for ((env, kept) in listOf("env-1" to true, "env-2" to false)) {
+            server.enqueue(MockResponse().setBody(result(DESCRIPTOR.replace("env-1", env))))
+            phone.pair(server.url("/").toString(), token, "Phone")
+            awaitIo { !phone.pairingBusy.value && phone.host.value?.environmentId == env }
+            // Any project on the host may use the name.
+            val name = phone.modelDisplayName("other", harness, model.id)
+            assertEquals(if (kept) model.name else modelDisplayName(null, harness, model.id), name)
+            pauseAndWait(phone)
+        }
+        assertNotEquals(model.name, modelDisplayName(null, harness, model.id))
+    }
+
     @Test fun firstMessageMovesFromSheetToNewChatBeforeSend() = withChat { phone, server ->
         server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
         server.enqueue(MockResponse().setBody(result(MODEL_CATALOG)))

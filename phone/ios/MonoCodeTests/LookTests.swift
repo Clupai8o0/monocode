@@ -1,0 +1,52 @@
+import MonoCore
+import XCTest
+@testable import MonoCode
+
+nonisolated final class LookTests: XCTestCase {
+    func testMascotMatchesTypeScriptSeeds() throws
+    {
+        let samples: [(cwd: String, name: String, color: Int)] = [
+            ("/home/dev/monocode", "invader", 1),
+            ("/home/dev/日本語", "cat", 8),
+            ("/var/www/my-app", "skull", 1),
+            ("/tmp/foo", "skull", 7),
+            ("/a/b/c", "frog", 4),
+            ("/projects/iphone-app", "frog", 2),
+            ("/home/dev/Documents", "mushroom", 1),
+        ]
+        for sample in samples {
+            let seed = ProjectMascot.seed(from: sample.cwd)
+            XCTAssertEqual(ProjectMascot.mascotName(project: seed), sample.name, sample.cwd)
+            XCTAssertEqual(ProjectMascot.colorIndex(project: seed), sample.color, sample.cwd)
+        }
+    }
+
+    func testSessionDisplayTitle() throws
+    {
+        XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "claude · **Fix** it", harness: "claude"), "Fix it")
+        XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "", harness: "claude"), "Untitled session")
+    }
+
+    @MainActor func testModelNameFromCatalog() throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
+        let name = model.modelDisplayName(projectId: "proj-monocode", harness: "claude", modelId: "claude:opus-5.5")
+        XCTAssertEqual(name, "Opus 5.5")
+        let fallback = model.modelDisplayName(projectId: "proj-monocode", harness: "claude", modelId: "claude:unknown-9")
+        XCTAssertFalse(fallback.isEmpty)
+    }
+
+    @MainActor func testEffortLevel() throws
+    {
+        XCTAssertEqual(EffortLevel.bars(for: "high"), 3)
+        XCTAssertNil(EffortLevel.bars(for: "turbo"))
+        XCTAssertEqual(EffortLevel.name(for: "high"), "High")
+        XCTAssertEqual(EffortLevel.name(for: "xhigh"), "Extra high")
+    }
+
+    func testUnavailableAgentsLine() throws
+    {
+        XCTAssertEqual(NewSessionSheet.unavailable(1), "1 agent unavailable")
+        XCTAssertEqual(NewSessionSheet.unavailable(2), "2 agents unavailable")
+    }
+}

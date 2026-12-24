@@ -111,7 +111,7 @@ nonisolated struct MarkdownPiece: Equatable, Sendable {
                 part = AttributedString(l.label)
                 part.font = font
                 part.link = URL(string: l.url)
-                part.foregroundColor = Mono.accent
+                part.foregroundColor = Mono.link
                 part.underlineStyle = .single
             }
             text += part
@@ -160,7 +160,8 @@ struct MarkdownText: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(12)
-                .background(Mono.surface, in: .rect(cornerRadius: 10))
+                .background(Mono.surface, in: .mono(Mono.radiusRow))
+                .overlay { RoundedRectangle(cornerRadius: Mono.radiusRow).strokeBorder(Mono.stroke) }
             case .cursor:
                 EmptyView()
             }
@@ -170,7 +171,7 @@ struct MarkdownText: View {
         }
         .font(.subheadline)
         .lineSpacing(2)
-        .tint(Mono.accent)
+        .tint(Mono.link)
     }
 
     private var content: some View {

@@ -7,7 +7,7 @@ struct SessionGroup<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: label).font(.caption).foregroundStyle(Mono.textFaint)
+            Text(verbatim: label).font(.caption).foregroundStyle(Mono.textMuted)
             content()
         }
     }
@@ -25,11 +25,11 @@ struct SessionPickers: View {
             Chips(options: harnesses.map { SettingChoice(value: $0, label: NewSessionKt.HARNESS_LABELS[$0] ?? $0) },
                   selected: pick.harness, prefix: "harness") { harness in
                 select(picker.withHarness(pick: pick, harness: harness, catalog: catalog))
-            }
+            } icon: { HarnessIcon(harness: $0, size: 16) }
         }
         if let models = catalog.models[pick.harness], !models.isEmpty {
             SessionGroup(label: "Model") {
-                VStack(spacing: 2) {
+                VStack(spacing: 4) {
                     ForEach(models, id: \.id) { entry in
                         modelButton(entry)
                     }
@@ -41,6 +41,8 @@ struct SessionPickers: View {
             SessionGroup(label: setting.label.nonBlank ?? "Reasoning") {
                 Chips(options: setting.options, selected: pick.modelSettings[setting.id], prefix: "effort") { value in
                     select(picker.withSetting(pick: pick, settingId: setting.id, value: value, catalog: catalog))
+                } icon: { value in
+                    if let level = EffortLevel.bars(for: value) { EffortMeterView(level: level) }
                 }
                 .id(current.id)
             }
@@ -50,6 +52,8 @@ struct SessionPickers: View {
                 SettingChoice(value: $0, label: NewSessionKt.RUNTIME_MODE_LABELS[$0] ?? $0)
             }, selected: pick.runtimeMode, prefix: "mode") { mode in
                 select(picker.withRuntimeMode(pick: pick, mode: mode))
+            } icon: { mode in
+                PermissionIcon(mode: mode)
             }
         }
     }
@@ -70,18 +74,29 @@ struct SessionPickers: View {
         return Button {
             select(picker.withModel(pick: pick, modelId: entry.id, catalog: catalog))
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: entry.name)
-                    .fontWeight(selected ? .medium : .regular)
-                    .foregroundStyle(selected ? Mono.accent : Mono.text)
-                if let provider {
-                    Text(verbatim: provider).font(.caption).foregroundStyle(Mono.textMuted)
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: entry.name)
+                        .fontWeight(selected ? .semibold : .regular)
+                        .foregroundStyle(Mono.text)
+                    if let provider {
+                        Text(verbatim: provider).font(.caption).foregroundStyle(Mono.textMuted)
+                    }
+                }
+                Spacer(minLength: 8)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(Mono.text)
                 }
             }
-            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Mono.fillStrong : .clear, in: .mono(Mono.radiusRow))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(ListRowStyle(minimumHeight: 44))
-        .padding(.horizontal, -16)
+        .buttonStyle(ChatButtonStyle())
         .accessibilityLabel(Text(verbatim: entry.name))
         .accessibilityValue(Text(verbatim: provider ?? ""))
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -89,31 +104,40 @@ struct SessionPickers: View {
     }
 }
 
-private struct Chips: View {
+private struct Chips<Icon: View>: View {
     let options: [SettingChoice]
     let selected: String?
     let prefix: String
     let select: (String) -> Void
+    @ViewBuilder let icon: (String) -> Icon
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(options, id: \.value) { option in
                     let active = option.value == selected
-                    let danger = active && prefix == "mode" && option.value == "full-access"
+                    let fullAccess = active && prefix == "mode" && option.value == "full-access"
                     Button {
                         select(option.value)
                     } label: {
-                        Text(verbatim: option.label)
-                            .fontWeight(.medium)
-                            .fixedSize()
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .foregroundStyle(danger ? Mono.error : active ? Mono.background : Mono.text)
-                            .background(danger ? Mono.error.opacity(0.2) : active ? Mono.accent : Mono.surfaceRaised,
-                                        in: .rect(cornerRadius: 10))
-                            .contentShape(Rectangle())
+                        HStack(spacing: 6) {
+                            icon(option.value)
+                            Text(verbatim: option.label)
+                                .fontWeight(.medium)
+                                .fixedSize()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .foregroundStyle(fullAccess ? Mono.needsYou : Mono.text)
+                        .background(active ? Mono.fillStrong : Mono.fill, in: .mono(Mono.radiusChip))
+                        .overlay {
+                            if active {
+                                RoundedRectangle(cornerRadius: Mono.radiusChip, style: .continuous)
+                                    .strokeBorder(Mono.strokeStrong)
+                            }
+                        }
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(ChatButtonStyle())
                     .accessibilityAddTraits(active ? .isSelected : [])

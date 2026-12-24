@@ -716,4 +716,10 @@ class FakePhoneModel(
     {
         _notice.value = null
     }
+
+    override fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
+    {
+        val catalog = _newSession.value?.catalog ?: sampleCatalog
+        return modelDisplayName(catalog, harness, modelId)
+    }
 }

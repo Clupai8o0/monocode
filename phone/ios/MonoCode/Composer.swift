@@ -42,6 +42,8 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
     @Published private(set) var text: String
     @Published private(set) var working = false
     @Published private(set) var runID: String?
+    @Published private(set) var meta: SessionMeta?
+    @Published private(set) var modelName = ""
     weak var field: UITextView?
     private let model: any PhoneModel
     private let chat: ScreenChat
@@ -59,8 +61,14 @@ final class ComposerState: NSObject, ObservableObject, UITextViewDelegate {
 
     private var current: Bool { model.screen.value as? ScreenChat == chat }
 
-    func update(working: Bool, runID: String?)
+    func update(session meta: SessionMeta?, modelName: String, working: Bool, runID: String?)
     {
+        if self.meta?.id != meta?.id || self.meta?.modelSettings != meta?.modelSettings
+            || self.meta?.runtimeMode != meta?.runtimeMode || self.meta?.model != meta?.model
+            || self.meta?.harness != meta?.harness {
+            self.meta = meta
+        }
+        if self.modelName != modelName { self.modelName = modelName }
         if self.working != working { self.working = working }
         if self.runID != runID { self.runID = runID }
     }
@@ -119,54 +127,115 @@ struct Composer: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let send = state.text.nonBlank != nil
         let run = state.runID
-        HStack(alignment: .bottom, spacing: 8) {
+        let ready = state.text.nonBlank != nil
+        VStack(spacing: 0) {
             MessageField(delegate: state, text: state.text, identifier: "composer", label: "Message",
-                         lines: 6, editable: true) { state.field = $0 }
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .background(Mono.surface, in: .rect(cornerRadius: 22))
+                         lines: 6, editable: true, bottomInset: 2) { state.field = $0 }
+                .frame(maxWidth: .infinity)
                 .overlay(alignment: .topLeading) {
-                    if state.text.isEmpty {
-                        Text("Message")
-                            .font(.subheadline)
-                            .foregroundStyle(Mono.textFaint)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 12)
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
-                    }
+                    if state.text.isEmpty { MessagePlaceholder(text: "Message") }
                 }
-            if send {
-                action(send: true, perform: state.send)
+            HStack(spacing: 0) {
+                SessionMetaStrip(meta: state.meta, name: state.modelName)
+                    .padding(.trailing, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if ready || !state.working {
+                    action(send: true, ready: ready, perform: state.send)
+                }
+                if state.working {
+                    action(send: false, ready: true) { state.stop(run) }
+                }
             }
-            if state.working {
-                action(send: false) { state.stop(run) }
-            }
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .background(Mono.surface, in: .mono(Mono.radiusComposer))
+        .overlay {
+            RoundedRectangle.mono(Mono.radiusComposer).strokeBorder(Mono.stroke).allowsHitTesting(false)
+        }
+        .padding(8)
         .background(Mono.background)
         .task { await state.restore() }
     }
 
-    private func action(send: Bool, perform: @escaping () -> Void) -> some View
+    private func action(send: Bool, ready: Bool, perform: @escaping () -> Void) -> some View
     {
         Button(action: perform) {
-            Image(systemName: send ? "arrow.up" : "stop.fill")
-                .font(.headline)
-                .frame(width: 48, height: 48)
-                .foregroundStyle(send ? Mono.background : Mono.text)
-                .background(send ? Mono.accent : Mono.surfaceRaised, in: Circle())
-                .contentShape(Rectangle())
+            SquareIcon(symbol: send ? "arrow.up" : "stop.fill", ready: ready)
         }
         .buttonStyle(ChatButtonStyle())
+        .disabled(!ready)
         .accessibilityIdentifier(send ? "send" : "stop")
         .accessibilityLabel(send ? "↑" : "■")
         .accessibilityHint(send ? "Sends the message" : "Stops the agent")
         .accessibilityInputLabels([send ? "Send" : "Stop"])
         .transition((reduceMotion ? AnyTransition.opacity : .opacity.combined(with: .scale(scale: 0.9)))
             .animation(.easeOut(duration: 0.15)))
+    }
+}
+
+/// What the session runs on. Drops details from the right when there is no room.
+private struct SessionMetaStrip: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let meta: SessionMeta?
+    let name: String
+
+    var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize {
+                Text(verbatim: name)
+            } else if let meta {
+                ViewThatFits(in: .horizontal) {
+                    strip(meta, effort: true, permission: true)
+                    strip(meta, effort: true, permission: false)
+                    strip(meta, effort: false, permission: false)
+                    Text(verbatim: name)
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Mono.textMuted)
+        .lineLimit(1)
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func strip(_ meta: SessionMeta, effort: Bool, permission: Bool) -> some View
+    {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                HarnessIcon(harness: meta.harness, size: 14)
+                Text(verbatim: name)
+            }
+            if effort, let value = ModelDisplayKt.sessionEffort(settings: meta.modelSettings) {
+                HStack(spacing: 6) {
+                    if let level = EffortLevel.bars(for: value) { EffortMeterView(level: level) }
+                    Text(verbatim: EffortLevel.name(for: value))
+                }
+            }
+            if permission, let label = NewSessionKt.RUNTIME_MODE_LABELS[meta.runtimeMode] {
+                HStack(spacing: 4) {
+                    PermissionIcon(mode: meta.runtimeMode)
+                    Text(verbatim: label)
+                }
+            }
+        }
+        .fixedSize()
+    }
+}
+
+struct MessagePlaceholder: View {
+    let text: String
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.subheadline)
+            .foregroundStyle(Mono.textFaint)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .accessibilityHidden(true)
+            .allowsHitTesting(false)
     }
 }
 
@@ -177,6 +246,7 @@ struct MessageField: UIViewRepresentable {
     let label: String
     let lines: Int
     let editable: Bool
+    var bottomInset: CGFloat = 12
     let attach: (UITextView) -> Void
 
     func makeUIView(context: Context) -> UITextView
@@ -188,7 +258,7 @@ struct MessageField: UIViewRepresentable {
         field.tintColor = UIColor(Mono.accent)
         field.font = .preferredFont(forTextStyle: .subheadline)
         field.adjustsFontForContentSizeCategory = true
-        field.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        field.textContainerInset = UIEdgeInsets(top: 12, left: 16, bottom: bottomInset, right: 16)
         field.textContainer.lineFragmentPadding = 0
         field.scrollsToTop = false
         field.accessibilityIdentifier = identifier
@@ -211,7 +281,7 @@ struct MessageField: UIViewRepresentable {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
         let font = field.font ?? UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: field.traitCollection)
         let measured = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let maximum = ceil(CGFloat(lines) * font.lineHeight) + CGFloat(lines - 1) * 2 + 24
-        return CGSize(width: width, height: max(48, min(measured.height, maximum)))
+        let maximum = ceil(CGFloat(lines) * font.lineHeight) + CGFloat(lines - 1) * 2 + 12 + bottomInset
+        return CGSize(width: width, height: max(36 + bottomInset, min(measured.height, maximum)))
     }
 }
