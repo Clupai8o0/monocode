@@ -532,6 +532,14 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         notice.value = null
     }
 
+    /** Session labels can use the last catalog without opening a sheet or contacting the host. */
+    suspend fun cachedCatalog(projectId: String): ModelCatalog?
+    {
+        val store = cache
+        val catalog = withContext(cacheThread) { runCatching { store.catalog(projectId) }.getOrNull() }
+        return if (store === cache) catalog else null
+    }
+
     override fun openNewSession()
     {
         val current = client ?: return

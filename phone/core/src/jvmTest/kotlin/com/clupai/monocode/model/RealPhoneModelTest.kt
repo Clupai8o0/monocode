@@ -210,6 +210,22 @@ class RealPhoneModelTest
         assertEquals("late", restart().takeUnsent("s"))
     }
 
+    @Test fun cachedCatalogIsProjectScopedAndWorksWithoutOpeningTheSheetAgain() = withChat { phone, server ->
+        assertNull(phone.cachedCatalog("p"))
+        server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
+        server.enqueue(MockResponse().setBody(result(MODEL_CATALOG)))
+        phone.openProject(HostProject("p", "/p", "Project"))
+        phone.openNewSession()
+        awaitIo { phone.newSession.value?.loading == false }
+        val expected = requireNotNull(phone.newSession.value?.catalog)
+        pauseAndWait(phone)
+        val restored = restart()
+        assertEquals(expected, restored.cachedCatalog("p"))
+        assertNull(restored.cachedCatalog("other"))
+        assertNull(restored.newSession.value)
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun firstMessageMovesFromSheetToNewChatBeforeSend() = withChat { phone, server ->
         server.enqueue(MockResponse().setBody(result(DESCRIPTOR)))
         server.enqueue(MockResponse().setBody(result(MODEL_CATALOG)))
