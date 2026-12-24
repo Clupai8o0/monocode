@@ -46,6 +46,8 @@ class ModelDisplayTest
         assertEquals("low", sessionEffort(mapOf("reasoningEffort" to "low")))
         assertEquals("high", sessionEffort(mapOf("thinking" to "high")))
         assertEquals("max", sessionEffort(mapOf("variant" to "max")))
+        assertEquals("high", sessionEffort(mapOf("thinking" to "true", "effort" to "high")))
+        assertNull(sessionEffort(mapOf("thinking" to "false")))
         assertNull(sessionEffort(mapOf("fast" to "true")))
     }
 }

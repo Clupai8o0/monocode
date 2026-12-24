@@ -37,11 +37,15 @@ private val ACRONYMS = setOf("gpt", "glm", "oss")
 /** The effort a session runs at, whatever its agent calls that setting. Null when it has none. */
 fun sessionEffort(settings: Map<String, String>): String?
 {
-    return settings.entries.firstOrNull { it.key.lowercase() in EFFORT_IDS }?.value?.ifBlank { null }
+    val values = settings.entries.associate { it.key.lowercase() to it.value }
+    return EFFORT_IDS.firstNotNullOfOrNull { id -> values[id]?.takeIf { it.isNotBlank() && it !in SWITCH_VALUES } }
 }
 
 /** `EFFORT_SETTING_IDS` in the Mac's `models.ts`: Pi and OMP say `thinking`, OpenCode says `variant`. */
-private val EFFORT_IDS = setOf("effort", "reasoningeffort", "reasoning", "thinking", "variant")
+private val EFFORT_IDS = listOf("effort", "reasoningeffort", "reasoning", "thinking", "variant")
+
+/** Claude and Cursor also have an on/off setting called `thinking`, which is not an effort. */
+private val SWITCH_VALUES = setOf("true", "false")
 
 /** `HARNESS_TITLE` in the Mac's `session.ts`: the title of a chat nobody has named yet. */
 private val HARNESS_TITLES = mapOf(
