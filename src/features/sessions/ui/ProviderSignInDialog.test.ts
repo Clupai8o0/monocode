@@ -5,12 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   loginHarness: vi.fn<(_harness: string, _accountId?: string) => Promise<void>>(),
-  reopenHarnessLogin: vi.fn(async () => undefined),
+  reopenHarnessLogin: vi.fn(async () => true),
 }));
 
 vi.mock("../../../integrations/harness/core/auth", () => ({
   loginHarness: auth.loginHarness,
   reopenHarnessLogin: auth.reopenHarnessLogin,
+  LOGIN_OPENING_MS: 5_000,
 }));
 
 import { ProviderSignInDialog } from "./ProviderSignInDialog";

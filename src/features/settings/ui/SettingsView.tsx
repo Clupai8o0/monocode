@@ -4077,7 +4077,6 @@ function ProviderAccountsSettings() {
                     key={account.id}
                     editor={editor}
                     working={Boolean(working)}
-                    pendingLoginId={pendingLoginId}
                     onLabel={(label) =>
                       setEditor((current) =>
                         current ? { ...current, label } : current,
@@ -4203,9 +4202,9 @@ function ProviderAccountEditor({
 }) {
   const adding = !editor.accountId;
   return (
-    <>
+    <div className="border-b border-content/5 last:border-b-0">
       <form
-        className="flex h-12 items-center border-b border-content/5 px-4 py-2 last:border-b-0"
+        className="flex h-12 items-center px-4 py-2"
         onSubmit={onSubmit}
       >
         <div
@@ -4256,7 +4255,7 @@ function ProviderAccountEditor({
           />
         </div>
       ) : null}
-    </>
+    </div>
   );
 }
 

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   loginHarness: vi.fn<(_harness: string, _accountId?: string) => Promise<void>>(),
-  reopenHarnessLogin: vi.fn(async () => undefined),
+  reopenHarnessLogin: vi.fn(async () => true),
 }));
 const rateLimitsFetch = vi.hoisted(() => ({
   consumeCodexRateLimitResetCredit: vi.fn(),
@@ -242,5 +242,31 @@ describe("UsageFooter provider authentication", () => {
     const accountId = auth.loginHarness.mock.calls[0]?.[1];
     expect(accountId).toBeTruthy();
     expect(auth.reopenHarnessLogin).toHaveBeenCalledExactlyOnceWith("codex", accountId);
+  });
+
+  it("joins a sign-in whose popover was closed, and says when a retry must wait", async () => {
+    let finish: (() => void) | undefined;
+    auth.loginHarness.mockImplementation(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    rateLimitsFetch.fetchCodexRateLimits
+      .mockResolvedValueOnce(signedOutLimits("codex"))
+      .mockResolvedValue(connectedLimits("codex"));
+    await act(async () =>
+      root.render(createElement(UsageFooter, { providers: ["codex"] })),
+    );
+    act(() => button("Codex usage details").click());
+    await act(async () => button("Sign in to Codex").click());
+    act(() => button("Codex usage details").click());
+    act(() => button("Codex usage details").click());
+    await act(async () => button("Sign in to Codex").click());
+
+    auth.reopenHarnessLogin.mockResolvedValueOnce(false);
+    await act(async () => button("Browser didn’t open? Try again").click());
+    expect(button("Waiting for another sign-in to finish")).toBeDefined();
+
+    await act(async () => finish?.());
+    await act(async () => undefined);
+    expect(auth.loginHarness).toHaveBeenCalledOnce();
   });
 });

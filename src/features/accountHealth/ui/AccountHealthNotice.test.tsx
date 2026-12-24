@@ -13,7 +13,7 @@ import { HealthSignInProvider } from "./HealthActions";
 vi.mock("../model/healthStore", () => ({
   useHealthIssues: vi.fn(), recheckHealth: vi.fn(), snoozeIssues: vi.fn(),
 }));
-vi.mock("../../../integrations/harness/core/auth", () => ({ loginHarness: vi.fn(), reopenHarnessLogin: vi.fn() }));
+vi.mock("../../../integrations/harness/core/auth", () => ({ loginHarness: vi.fn(), reopenHarnessLogin: vi.fn(async () => true), LOGIN_OPENING_MS: 5_000 }));
 vi.mock("../../notifications/model/notifications", () => ({
   cachedNotificationPermission: () => "granted",
   probeNotificationPermission: vi.fn(),

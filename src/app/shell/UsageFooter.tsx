@@ -393,7 +393,8 @@ export function UsageChips({
     [codexAccountId],
   );
 
-  const reconnectProvider = useCallback(
+  const reconnects = useRef(new Map<string, Promise<void>>());
+  const queueReconnect = useCallback(
     async (provider: RateLimitProvider, accountId: string) => {
       while (inflight.current) await inflight.current;
       setRefreshing(true);
@@ -434,6 +435,22 @@ export function UsageChips({
       await tracked;
     },
     [],
+  );
+
+  // Closing the popover forgets a waiting sign-in. Signing in to that account
+  // again must join it, or a second page opens once the first one succeeds.
+  const reconnectProvider = useCallback(
+    (provider: RateLimitProvider, accountId: string) => {
+      const key = `${provider}:${accountId}`;
+      const waiting = reconnects.current.get(key);
+      if (waiting) return waiting;
+      const run = queueReconnect(provider, accountId).finally(() =>
+        reconnects.current.delete(key),
+      );
+      reconnects.current.set(key, run);
+      return run;
+    },
+    [queueReconnect],
   );
 
   const reconnectClaude = useCallback(

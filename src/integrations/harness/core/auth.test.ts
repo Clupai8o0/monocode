@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const child = vi.hoisted(() => ({
   killChild: vi.fn(async () => undefined),
@@ -22,13 +22,22 @@ import {
   harnessLoginArgs,
   isHarnessAuthError,
   latestTurnNeedsHarnessLogin,
+  LOGIN_OPENING_MS,
   loginHarness,
   reopenHarnessLogin,
   resetHarnessLoginState,
   supportsHarnessLogin,
 } from "./auth";
 
+let clock = 0;
+/** Past the window in which a fresh sign-in is left alone. */
+const browserHadItsChance = () => { clock += LOGIN_OPENING_MS; };
+
+afterEach(() => vi.restoreAllMocks());
+
 beforeEach(() => {
+  clock = 1_000_000;
+  vi.spyOn(Date, "now").mockImplementation(() => clock);
   resetHarnessLoginState();
   vi.clearAllMocks();
 });
@@ -125,7 +134,10 @@ describe("harness login", () => {
     await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
     child.killChild.mockClear();
 
-    await reopenHarnessLogin("claude", "account-work");
+    expect(await reopenHarnessLogin("claude", "account-work")).toBe(true);
+    expect(child.killChild).not.toHaveBeenCalled();
+    browserHadItsChance();
+    expect(await reopenHarnessLogin("claude", "account-work")).toBe(true);
     expect(child.killChild).toHaveBeenCalledExactlyOnceWith(
       "monocode-provider-login-test-window-claude-account-work",
     );
@@ -136,14 +148,15 @@ describe("harness login", () => {
       ((code: number | null) => void) | undefined;
     onExit?.(0);
     await expect(login).resolves.toBeUndefined();
-    await reopenHarnessLogin("claude", "account-work");
+    expect(await reopenHarnessLogin("claude", "account-work")).toBe(false);
     expect(child.spawnChild).toHaveBeenCalledTimes(2);
   });
 
   it("restarts once when reopen is clicked twice, and only that account", async () => {
     const login = loginHarness("claude");
     await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
-    await reopenHarnessLogin("claude", "account-work");
+    browserHadItsChance();
+    expect(await reopenHarnessLogin("claude", "account-work")).toBe(false);
     expect(child.spawnChild).toHaveBeenCalledOnce();
     await Promise.all([
       reopenHarnessLogin("claude", "default"),
@@ -157,14 +170,16 @@ describe("harness login", () => {
   });
 
   it("gives a reopened sign-in a full ten minutes", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const login = loginHarness("claude");
       const failed = expect(login).rejects.toThrow("sign-in timed out");
       const settled = vi.fn();
       login.catch(settled);
       await vi.advanceTimersByTimeAsync(9 * 60_000);
+      browserHadItsChance();
       await reopenHarnessLogin("claude");
+      expect(child.spawnChild).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(9 * 60_000);
       expect(settled).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(60_000);

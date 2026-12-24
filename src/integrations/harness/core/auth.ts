@@ -13,6 +13,9 @@ export {
 } from "./authSupport";
 
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
+/** Long enough for a cold browser to show its window, so another click does
+ * not stop the sign-in whose page is just about to appear. */
+export const LOGIN_OPENING_MS = 5_000;
 const LOGIN_CHILD_PREFIX = "monocode-provider-login-";
 
 function loginChildId(harness: HarnessId, accountId?: string): string {
@@ -73,13 +76,17 @@ export function loginHarness(
 /**
  * Start the waiting sign-in again so the provider opens its page once more,
  * for when the browser quit or lost the tab. Everyone awaiting `loginHarness`
- * keeps the same promise. Does nothing when no sign-in is waiting.
+ * keeps the same promise. False when no sign-in is waiting, so nothing opens;
+ * one that only just started is left alone.
  */
 export async function reopenHarnessLogin(
   harness: HarnessId,
   accountId?: string,
-): Promise<void> {
-  await reopeners.get(loginKey(harness, accountId))?.();
+): Promise<boolean> {
+  const reopen = reopeners.get(loginKey(harness, accountId));
+  if (!reopen) return false;
+  await reopen();
+  return true;
 }
 
 async function runHarnessLogin(
@@ -109,6 +116,7 @@ async function runHarnessLogin(
     // True while an attempt is being stopped, by a reopen or by the timeout.
     let stopping = false;
     let lastError = "";
+    let startedAt = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let spawned: Promise<void> = Promise.resolve();
 
@@ -124,6 +132,7 @@ async function runHarnessLogin(
 
     const start = () => {
       lastError = "";
+      startedAt = Date.now();
       child.watchChild(
         childId,
         () => undefined,
@@ -176,6 +185,7 @@ async function runHarnessLogin(
 
     reopeners.set(key, async () => {
       if (settled || stopping) return;
+      if (Date.now() - startedAt < LOGIN_OPENING_MS) return;
       stopping = true;
       if (timer) clearTimeout(timer);
       // A kill sent before the spawn lands would miss the child.
