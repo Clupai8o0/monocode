@@ -3,12 +3,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { listWorktrees } from "../../source-control/model/worktrees";
+import { resolveProjectLocation } from "../../../platform/tauri/fs";
 import { deferFolderCleanup, folderBeingRemoved, removeFolders, restoreTidyFolder, UNDO_MS } from "./folderCleanup";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 vi.mock("../../sessions/data/sessionStore", () => ({ peekSession: vi.fn() }));
 vi.mock("../../source-control/model/worktrees", () => ({ listWorktrees: vi.fn() }));
-vi.mock("../../../platform/tauri/fs", () => ({ notifyGitChanged: vi.fn() }));
+vi.mock("../../../platform/tauri/fs", () => ({
+  notifyGitChanged: vi.fn(),
+  resolveProjectLocation: vi.fn(),
+}));
 
 const row = { id: "a", cwd: "/repo", worktreeCwd: "/tree", branch: "mc/x" } as SessionSummary;
 const tree = { path: "/tree", branch: "mc/x", sessionIds: ["a", "b"] };
@@ -17,6 +21,7 @@ beforeEach(() => {
   vi.mocked(peekSession).mockResolvedValue({ ...row, mergeTarget: "integration" } as never);
   vi.mocked(listWorktrees).mockResolvedValue({ worktrees: [tree] } as never);
   vi.mocked(invoke).mockResolvedValue(tree);
+  vi.mocked(resolveProjectLocation).mockResolvedValue({ path: "/tree" } as never);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -146,6 +151,13 @@ it("keeps the folder when a chat was reopened while Undo was offered", async () 
   expect(await removeFolders([row], (id) => id === "b")).toEqual({
     a: "another open chat uses it",
   });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it("has nothing to say about a folder that was already deleted", async () => {
+  vi.mocked(resolveProjectLocation).mockResolvedValue(null);
+  vi.mocked(listWorktrees).mockResolvedValue({ worktrees: [] } as never);
+  expect(await removeFolders([row])).toEqual({});
   expect(invoke).not.toHaveBeenCalled();
 });
 

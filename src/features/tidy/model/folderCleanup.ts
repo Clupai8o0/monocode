@@ -1,6 +1,7 @@
 import { isEqualOrInside, pathKey } from "../../../shared/lib/paths";
 import { peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { listWorktrees } from "../../source-control/model/worktrees";
+import { resolveProjectLocation } from "../../../platform/tauri/fs";
 import {
   removeWorktreeIfSafe,
   restoreWorktree,
@@ -59,6 +60,8 @@ export function folderBeingRemoved(path: string) {
 
 async function removeFolder(row: SessionSummary, isOpen: (id: string) => boolean, checkUse?: CheckFolderUse) {
   const folder = await readFolder(row);
+  // Already deleted outside the app: nothing is left to remove.
+  if (!(await resolveProjectLocation(folder.path))) return;
   const { worktrees } = await listWorktrees(folder.cwd);
   const tree = worktrees.find((item) => pathKey(item.path) === pathKey(folder.path));
   if (!tree?.branch || tree.isMain || !tree.sessionIds.includes(row.id) ||

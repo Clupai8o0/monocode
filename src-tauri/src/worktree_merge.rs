@@ -25,6 +25,8 @@ pub struct MergeStatus {
     pub dirty: bool,
     pub target_checkout: Option<String>,
     pub target_dirty: bool,
+    /// The folder and its branch are both gone, so nothing could be compared.
+    pub branch_missing: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -538,39 +540,77 @@ fn remove_worktree_and_branch(
     Ok(())
 }
 
-/// True only when the folder itself is gone. A missing parent may be a drive
-/// that is not mounted, so that does not count.
-fn folder_is_gone(path: &Path) -> bool {
-    matches!(std::fs::symlink_metadata(path), Err(err) if err.kind() == ErrorKind::NotFound)
-        && path.parent().is_some_and(Path::is_dir)
+/// A missing parent is more likely an unmounted drive, unless it would sit
+/// beside the project, which is there.
+fn folder_is_gone(cwd: &Path, path: &Path) -> bool {
+    if !matches!(std::fs::symlink_metadata(path), Err(err) if err.kind() == ErrorKind::NotFound) {
+        return false;
+    }
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    parent.is_dir()
+        || matches!((parent.parent(), cwd.parent()), (Some(a), Some(b)) if a.is_dir() && same_path(a, b))
+}
+
+/// `same_path` for a folder that no longer exists, so only what is left of it
+/// can be resolved.
+fn same_gone_path(a: &Path, b: &Path) -> bool {
+    fn resolve(path: &Path) -> PathBuf {
+        for base in path.ancestors().skip(1) {
+            if let (Ok(real), Ok(rest)) = (base.canonicalize(), path.strip_prefix(base)) {
+                return real.join(rest);
+            }
+        }
+        path.to_path_buf()
+    }
+    same_path(&resolve(a), &resolve(b))
 }
 
 /// Status for a chat whose worktree folder was deleted outside the app. No
-/// uncommitted files are left, so only the branch's own commits count.
-fn branch_status(cwd: &Path, branch: &str, target: &str) -> Result<MergeStatus, String> {
+/// uncommitted files are left, so only the branch's own commits count. Git's
+/// record of the folder beats the chat's saved branch, which can be out of date.
+fn branch_status(
+    cwd: &Path,
+    path: &Path,
+    saved_branch: &str,
+    target: &str,
+) -> Result<MergeStatus, String> {
     let trees = list_worktrees(cwd, &[])?;
     let main_tree = trees
         .first()
         .ok_or_else(|| "No working copies found in repository".to_string())?;
     let repo_root = Path::new(&main_tree.path);
-    if !branch.starts_with("mc/") || branch.len() <= 3 {
-        return Err(format!("Expected an mc/ branch (got '{branch}')"));
-    }
+    let registered = trees
+        .iter()
+        .find(|entry| same_gone_path(Path::new(&entry.path), path));
+    let branch = match registered {
+        Some(entry) if entry.is_main => {
+            return Err("The main working copy is not a chat worktree".into());
+        }
+        Some(entry) => entry
+            .branch
+            .as_deref()
+            .ok_or_else(|| "The deleted worktree was not on a branch".to_string())?,
+        None if saved_branch.starts_with("mc/") && saved_branch.len() > 3 => saved_branch,
+        None => return Err(format!("Expected an mc/ branch (got '{saved_branch}')")),
+    };
     git_stdout_env(repo_root, &["check-ref-format", "--branch", branch], &[])?;
     let target = target.trim();
     resolve_target(repo_root, target, branch, &[])?;
 
-    // An empty listing means the branch was deleted too; a failed one is an error.
+    // An empty listing means the branch is gone too; a failed one is an error.
     let branch_ref = format!("refs/heads/{branch}");
     let refs = git_stdout_env(
         repo_root,
         &["for-each-ref", "--format=%(refname)", "--", &branch_ref],
         &[],
     )?;
-    let (ahead, behind) = if refs.lines().any(|line| line == branch_ref) {
-        ahead_behind(repo_root, target, branch, &[])?
-    } else {
+    let branch_missing = !refs.lines().any(|line| line == branch_ref);
+    let (ahead, behind) = if branch_missing {
         (0, 0)
+    } else {
+        ahead_behind(repo_root, target, branch, &[])?
     };
     Ok(MergeStatus {
         branch: branch.to_string(),
@@ -580,6 +620,7 @@ fn branch_status(cwd: &Path, branch: &str, target: &str) -> Result<MergeStatus, 
         dirty: false,
         target_checkout: None,
         target_dirty: false,
+        branch_missing,
     })
 }
 
@@ -604,6 +645,7 @@ fn merge_status(cwd: &Path, path: &Path, target: &str) -> Result<MergeStatus, St
         dirty,
         target_checkout: resolved.target_checkout,
         target_dirty,
+        branch_missing: false,
     })
 }
 
@@ -788,7 +830,9 @@ pub async fn git_worktree_merge_status(
     tauri::async_runtime::spawn_blocking(move || {
         let (cwd, path) = (expand_home(&cwd), expand_home(&path));
         match branch {
-            Some(branch) if folder_is_gone(&path) => branch_status(&cwd, &branch, &target),
+            Some(branch) if folder_is_gone(&cwd, &path) => {
+                branch_status(&cwd, &path, &branch, &target)
+            }
             _ => merge_status(&cwd, &path, &target),
         }
     })

@@ -10,6 +10,7 @@ fn serializes_camel_case_contract_matching_typescript() {
         dirty: true,
         target_checkout: Some("/tmp/repo".into()),
         target_dirty: false,
+        branch_missing: false,
     };
     let status_json = serde_json::to_value(&status).unwrap();
     assert_eq!(
@@ -22,6 +23,7 @@ fn serializes_camel_case_contract_matching_typescript() {
             "dirty": true,
             "targetCheckout": "/tmp/repo",
             "targetDirty": false,
+            "branchMissing": false,
         })
     );
 
@@ -64,6 +66,7 @@ fn merge_status_reports_ahead_behind_dirty_ignored_and_target_checkout() {
             dirty: false,
             target_checkout: Some(path_to_js(&repo.root)),
             target_dirty: false,
+            branch_missing: false,
         }
     );
 
@@ -555,30 +558,57 @@ fn rejects_non_mc_branches_unregistered_paths_and_option_like_targets() {
 #[test]
 fn a_deleted_folder_reports_its_branch() {
     let repo = TempRepo::new();
+    let root = &repo.root;
     let wt = repo.add_worktree("mc/gone", "main");
-    assert!(!folder_is_gone(&wt));
+    assert!(!folder_is_gone(root, &wt));
     std::fs::remove_dir_all(&wt).unwrap();
-    git_checked(&repo.root, &["worktree", "prune"]).unwrap();
-    assert!(folder_is_gone(&wt));
-    // An unmounted drive takes the parent with it, so it does not count.
-    assert!(!folder_is_gone(&wt.join("nested")));
+    git_checked(root, &["worktree", "prune"]).unwrap();
+    assert!(folder_is_gone(root, &wt));
 
     // Everything landed: nothing to lose.
-    let status = branch_status(&repo.root, "mc/gone", "main").unwrap();
-    assert_eq!((status.ahead, status.dirty), (0, false));
+    let status = branch_status(root, &wt, "mc/gone", "main").unwrap();
+    assert_eq!((status.ahead, status.dirty, status.branch_missing), (0, false, false));
 
     // Commits only on the branch are still reported.
     let again = repo.add_worktree("mc/ahead", "main");
     commit_file(&again, "only_here.txt", "work\n", "unmerged");
     std::fs::remove_dir_all(&again).unwrap();
-    assert_eq!(branch_status(&repo.root, "mc/ahead", "main").unwrap().ahead, 1);
+    assert_eq!(branch_status(root, &again, "mc/ahead", "main").unwrap().ahead, 1);
 
-    // The branch went too: nothing is left for a close to lose.
-    git_checked(&repo.root, &["branch", "-D", "mc/gone"]).unwrap();
-    assert_eq!(branch_status(&repo.root, "mc/gone", "main").unwrap().ahead, 0);
+    // The branch went too: there is nothing to compare, so it says so.
+    git_checked(root, &["branch", "-D", "mc/gone"]).unwrap();
+    assert!(branch_status(root, &wt, "mc/gone", "main").unwrap().branch_missing);
 
     // Anything unclear still fails.
-    assert!(branch_status(&repo.root, "mc/ahead", "does-not-exist").is_err());
-    assert!(branch_status(&repo.root, "main", "main").is_err());
-    assert!(branch_status(&repo.dir, "mc/ahead", "main").is_err());
+    assert!(branch_status(root, &again, "mc/ahead", "does-not-exist").is_err());
+    assert!(branch_status(root, &wt, "main", "main").is_err());
+    assert!(branch_status(&repo.dir, &again, "mc/ahead", "main").is_err());
+}
+
+#[test]
+fn a_deleted_folder_uses_the_branch_git_recorded_for_it() {
+    let repo = TempRepo::new();
+    let root = &repo.root;
+    // The chat still has mc/old saved, but its work moved to another branch.
+    let wt = repo.add_worktree("mc/old", "main");
+    git_checked(&wt, &["switch", "-c", "fix/real"]).unwrap();
+    commit_file(&wt, "only_here.txt", "work\n", "unmerged");
+    std::fs::remove_dir_all(&wt).unwrap();
+    let status = branch_status(root, &wt, "mc/old", "main").unwrap();
+    assert_eq!((status.branch.as_str(), status.ahead), ("fix/real", 1));
+
+    // Commits on no branch at all cannot be counted, so it refuses.
+    let loose = repo.add_worktree("mc/loose", "main");
+    git_checked(&loose, &["switch", "--detach"]).unwrap();
+    std::fs::remove_dir_all(&loose).unwrap();
+    assert!(branch_status(root, &loose, "mc/loose", "main").is_err());
+}
+
+#[test]
+fn a_missing_parent_counts_only_beside_the_project() {
+    let repo = TempRepo::new();
+    let base = repo.root.parent().unwrap();
+    assert!(folder_is_gone(&repo.root, &base.join("app-worktrees/chat")));
+    // Anywhere else it is more likely an unmounted drive.
+    assert!(!folder_is_gone(&repo.root, &base.join("drive/app-worktrees/chat")));
 }

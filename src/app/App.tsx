@@ -6562,6 +6562,11 @@ function Workspace({
           removingSessionIds.current.delete(sessionId);
           throw new Error(`Could not check for unmerged work: ${statusError}`);
         }
+        if (quiet && status?.branchMissing) {
+          removingSessionIds.current.delete(sessionId);
+          noteArchiveRefusal(sessionId, `${NEEDS_ANSWER}its folder and branch ${status.branch} are gone`);
+          return false;
+        }
         if (status && hasUnmergedWork(status)) {
           if (quiet || !open) {
             removingSessionIds.current.delete(sessionId);

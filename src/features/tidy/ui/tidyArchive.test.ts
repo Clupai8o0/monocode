@@ -42,6 +42,7 @@ it("blocks file and working-copy opens during cleanup, then opens a restored cha
   const started = new Promise<void>((resolve) => {
     mockIPC((cmd, args) => {
       if (cmd === "session_get") return (args as { sessionId: string }).sessionId === row.id ? row : nested;
+      if (cmd === "resolve_project_location") return { path: row.worktreeCwd };
       if (cmd === "git_worktrees") return { worktrees: [tree] };
       if (cmd === "worktree_remove_if_safe") return new Promise((done) => {
         finish = () => done(tree);
@@ -99,13 +100,14 @@ it("asks only on Decide, fails closed on a lost status and never forces a discar
   };
   session.blocks.push({ id: "prompt", role: "user", text: "Hello" });
   let fail = false;
+  let branchMissing = false;
   const mutations = vi.fn();
   mockIPC((command, args) => {
     if (command === "git_worktree_merge_status") {
       // The branch lets a chat whose folder was deleted still be checked.
       expect(args).toMatchObject({ branch: "mc/x" });
       if (fail) throw new Error("unavailable");
-      return { branch: "mc/x", target: "main", ahead: 1, dirty: false };
+      return { branch: "mc/x", target: "main", ahead: branchMissing ? 0 : 1, dirty: false, branchMissing };
     }
     if (command === "git_worktree_remove" || command === "session_set_archived") {
       return mutations(command);
@@ -124,6 +126,13 @@ it("asks only on Decide, fails closed on a lost status and never forces a discar
       control.onArchive(id, true, { quiet: true, saved: session }));
     expect(result.reasons[session.id]).toBe("Needs your answer: unmerged work on mc/x");
     expect(document.querySelector("[data-close-unmerged]")).toBeNull();
+
+    branchMissing = true;
+    const missing = await archiveSelected([session.id], (id) =>
+      control.onArchive(id, true, { quiet: true, saved: session }));
+    expect(missing.reasons[session.id]).toBe("Needs your answer: its folder and branch mc/x are gone");
+    expect(mutations).not.toHaveBeenCalled();
+    branchMissing = false;
 
     fail = true;
     const decide = { quiet: false as const, keepFolder: vi.fn() };
