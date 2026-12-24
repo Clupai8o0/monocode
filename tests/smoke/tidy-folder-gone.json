@@ -27,6 +27,7 @@
     { "do": "snapshot", "name": "02-landed-archived-others-ask" },
     { "do": "wait", "ms": 9000 },
     { "do": "expectNot", "selector": "[data-tidy-undo]" },
+    { "do": "expect", "in": "[data-tidy-row=gone-ahead]", "text": "gone-ahead" },
     { "do": "expectNot", "text": "Kept gone-landed" },
     { "do": "expectNot", "text": "folder changed" },
     { "do": "snapshot", "name": "03-quiet-after-undo" },
