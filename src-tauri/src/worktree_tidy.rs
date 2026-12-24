@@ -789,6 +789,8 @@ fn restore(
         restored
     };
     sizes::invalidate(path);
+    crate::fs::forget_git_info(path);
+    crate::fs::forget_git_info(Path::new(&tree.path));
     let conn = store.lock_conn()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     // Use Git's path, as prepare_removal did, even for a /var alias.

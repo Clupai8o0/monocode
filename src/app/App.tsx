@@ -9251,6 +9251,7 @@ function Workspace({
             });
         if (turnGen.current.get(sessionId) !== gen) return;
         if (broughtBack) {
+          keepSavedBranch(current, broughtBack);
           enqueueHarnessEvent(sessionId, {
             type: "status",
             text: `This chat’s folder had been deleted. Brought it back from ${broughtBack}. Changes that were never committed are not in it.`,
@@ -10124,6 +10125,7 @@ function Workspace({
       return true;
     },
     [
+      keepSavedBranch,
       applyProjectLocationChange,
       countLateTurnCost,
       dismissNoticesForContinuedSession,

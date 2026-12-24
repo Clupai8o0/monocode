@@ -813,6 +813,15 @@ pub(crate) fn git_info_for(root: &Path) -> GitInfo {
     info
 }
 
+/// The folder just changed under us, so its remembered branch is wrong.
+pub(crate) fn forget_git_info(root: &Path) {
+    if let Ok(mut guard) = GIT_INFO_CACHE.lock() {
+        if let Some(cache) = guard.as_mut() {
+            cache.remove(root);
+        }
+    }
+}
+
 fn git_info_uncached(root: &Path) -> GitInfo {
     let Some(top) = git_stdout(root, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
