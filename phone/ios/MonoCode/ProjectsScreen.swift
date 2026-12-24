@@ -31,7 +31,7 @@ struct ProjectsScreen: View {
                 .font(.caption)
                 .foregroundStyle(Mono.textMuted)
                 .textCase(nil)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 24)
                 .padding(.bottom, 4)
         }
         .navigationBarTitleDisplayMode(.inline)

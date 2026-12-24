@@ -62,7 +62,9 @@ fun sessionDisplayTitle(title: String, harness: String): String
 {
     // The Mac stores `codex · Title`, with the agent's id in front. A chat bar can open before it knows the agent.
     var text = title.trim()
-    val id = harness.ifEmpty { HARNESS_TITLES.keys.firstOrNull { text == it || text.startsWith("$it · ") } }
+    val id = harness.ifEmpty {
+        HARNESS_TITLES.entries.firstOrNull { (id, name) -> text == id || text == name || text.startsWith("$id · ") }?.key
+    }
     if (id != null) {
         if (text == id || text == HARNESS_TITLES[id]) {
             return "New session"

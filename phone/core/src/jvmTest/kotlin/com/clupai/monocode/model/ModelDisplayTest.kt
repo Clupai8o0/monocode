@@ -36,6 +36,7 @@ class ModelDisplayTest
         assertEquals("Claude", sessionDisplayTitle("Claude", "claude"))
         // Before the chat's agent is known.
         assertEquals("Fix sidebar", sessionDisplayTitle("codex · Fix sidebar", ""))
+        assertEquals("New session", sessionDisplayTitle("Claude Code", ""))
         assertEquals("Untitled session", sessionDisplayTitle("", ""))
     }
 

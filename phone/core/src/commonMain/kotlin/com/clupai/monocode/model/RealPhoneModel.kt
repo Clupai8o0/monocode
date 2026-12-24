@@ -76,9 +76,12 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         projectActivity = ProjectActivity()
         sending.clear()
         pendingReplies.value = emptySet()
+        // Pairing the same host again keeps its folder, and its model names.
+        if (id != cacheId) {
+            catalogMemory.clear()
+        }
         cacheId = id
         cache = DiskCache(cachePath(id))
-        catalogMemory.clear()
     }
 
     private var client: HostClient? = null
@@ -151,13 +154,14 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     {
         val ids = projects.value?.map { it.id } ?: return
         val store = cache
+        val folder = cacheId
         scope.launch {
             val loaded = withContext(cacheThread) {
                 ids.mapNotNull { id ->
                     runCatching { store.catalog(id) }.getOrNull()?.let { id to it }
                 }
             }
-            if (store !== cache) {
+            if (folder != cacheId) {
                 return@launch
             }
             for ((id, catalog) in loaded) {
@@ -172,8 +176,8 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     override fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
     {
         // Projects on one host share their models, so any catalog beats a guess from the id.
-        val known = catalogMemory[projectId]
-            ?: catalogMemory.values.firstOrNull { catalog -> catalog.models[harness]?.any { it.id == modelId } == true }
+        val known = (listOfNotNull(catalogMemory[projectId]) + catalogMemory.values)
+            .firstOrNull { catalog -> catalog.models[harness]?.any { it.id == modelId } == true }
         return modelDisplayName(known, harness, modelId)
     }
 

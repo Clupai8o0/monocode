@@ -133,6 +133,13 @@ private struct SessionRow: View {
         .accessibilityIdentifier("session-row-\(summary.id)")
     }
 
+    private var pin: some View {
+        Image(systemName: "pin.fill")
+            .font(.caption2)
+            .foregroundStyle(Mono.textMuted)
+            .accessibilityHidden(true)
+    }
+
     private func label(title: String, modelName: String, status: SessionStatus?, age: String?) -> some View
     {
         let large = typeSize.isAccessibilitySize
@@ -152,12 +159,18 @@ private struct SessionRow: View {
                         .foregroundStyle(Mono.textMuted)
                 }
             }
-            Text(verbatim: title)
-                .font(.subheadline.weight(.semibold))
-                .lineSpacing(2)
-                .foregroundStyle(Mono.text)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineSpacing(2)
+                    .foregroundStyle(Mono.text)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if summary.pinned, summary.branch?.nonBlank == nil {
+                    Spacer(minLength: 0)
+                    pin
+                }
+            }
             if let branch = summary.branch?.nonBlank {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.triangle.branch")
@@ -170,19 +183,8 @@ private struct SessionRow: View {
                         .truncationMode(.middle)
                     if summary.pinned {
                         Spacer(minLength: 0)
-                        Image(systemName: "pin.fill")
-                            .font(.caption2)
-                            .foregroundStyle(Mono.textMuted)
-                            .accessibilityHidden(true)
+                        pin
                     }
-                }
-            } else if summary.pinned {
-                HStack {
-                    Spacer(minLength: 0)
-                    Image(systemName: "pin.fill")
-                        .font(.caption2)
-                        .foregroundStyle(Mono.textMuted)
-                        .accessibilityHidden(true)
                 }
             }
             if large, let status {
