@@ -263,7 +263,7 @@ describe("UsageFooter provider authentication", () => {
 
     auth.reopenHarnessLogin.mockResolvedValueOnce(false);
     await act(async () => button("Browser didn’t open? Try again").click());
-    expect(button("Waiting for another sign-in to finish")).toBeDefined();
+    expect(button("Still working, one moment…")).toBeDefined();
 
     await act(async () => finish?.());
     await act(async () => undefined);

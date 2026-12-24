@@ -11,7 +11,7 @@ export function ReopenBrowserButton({ harness, accountId, className = "" }: {
   accountId?: string;
   className?: string;
 }) {
-  const [result, setResult] = useState<"opening" | "queued" | null>(null);
+  const [result, setResult] = useState<"opening" | "notYet" | null>(null);
 
   useEffect(() => {
     if (!result) return;
@@ -29,15 +29,15 @@ export function ReopenBrowserButton({ harness, accountId, className = "" }: {
         if (result) return;
         setResult("opening");
         void reopenHarnessLogin(harness, accountId).then((waiting) => {
-          if (!waiting) setResult("queued");
+          if (!waiting) setResult("notYet");
         });
       }}
     >
       <span aria-live="polite">
         {result === "opening"
           ? "Opening the browser…"
-          : result === "queued"
-            ? "Waiting for another sign-in to finish"
+          : result === "notYet"
+            ? "Still working, one moment…"
             : "Browser didn’t open? Try again"}
       </span>
     </button>
