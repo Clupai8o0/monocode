@@ -1,0 +1,77 @@
+{
+  "name": "sign-in-retry",
+  "timeoutMs": 60000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\":\"claude\",\"model\":\"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\":\"{{repo}}/tests/fake-agent/bin/claude\",\"codex\":\"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.providerAccounts.v1": "{\"claude\":[{\"id\":\"account-work\",\"provider\":\"claude\",\"label\":\"Work\"}]}",
+      "monocode.smoke.accounts": "{\"claude:default\":{\"plan\":\"Pro\"},\"claude:account-work\":{\"plan\":\"Pro\",\"signedOut\":true}}",
+      "monocode.smoke.health": "{\"everySeconds\":4}",
+      "monocode.accountHealth.v1": "{\"snoozedUntil\":{\"signedOut:claude:account-work\":4102444800000}}",
+      "monocode.smoke.needsLedger": "1",
+      "monocode.newLayoutPromptDismissed": "1",
+      "monocode.powerMode": "never"
+    }
+  },
+  "steps": [
+    {
+      "do": "healthCheck",
+      "harness": "claude",
+      "accountId": "account-work",
+      "signedOut": true
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-account-health-notice]",
+      "text": "Claude (Work) is signed out"
+    },
+    {
+      "do": "click",
+      "text": "Sign in"
+    },
+    {
+      "do": "waitFor",
+      "text": "Sign in to Claude Code"
+    },
+    {
+      "do": "click",
+      "text": "Sign in to Claude Code"
+    },
+    {
+      "do": "waitFor",
+      "text": "Browser didn’t open? Try again"
+    },
+    {
+      "do": "wait",
+      "ms": 8000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-waiting"
+    },
+    {
+      "do": "measure",
+      "name": "retry-to-signed-in",
+      "action": {
+        "do": "click",
+        "text": "Browser didn’t open? Try again"
+      },
+      "text": "Signed in to Claude Code",
+      "timeout": 10000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-signed-in"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import {
-  appendFileSync, mkdirSync, readdirSync, readFileSync, renameSync,
-  statSync, unlinkSync, writeFileSync,
+  appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync,
+  rmSync, statSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,6 +35,17 @@ import {
 const args = process.argv.slice(2);
 if (args.includes("--version") || args.includes("-v")) {
   printVersion("2.1.999 (Claude Code fake-agent)");
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "login") {
+  // The first browser page never shows, so that login waits until it is
+  // stopped. The next one succeeds.
+  const tried = join(process.env.CLAUDE_CONFIG_DIR ?? tmpdir(), "fake-login-tried");
+  if (!existsSync(tried)) {
+    writeFileSync(tried, "");
+    await new Promise((resolve) => setTimeout(resolve, 600_000));
+  }
+  rmSync(tried, { force: true });
   process.exit(0);
 }
 if (process.env.FAKE_AGENT_LOG) {

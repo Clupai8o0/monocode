@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
-  loginHarness: vi.fn<(_harness: string) => Promise<void>>(),
+  loginHarness: vi.fn<(_harness: string, _accountId?: string) => Promise<void>>(),
+  reopenHarnessLogin: vi.fn(async () => true),
 }));
 const rateLimitsFetch = vi.hoisted(() => ({
   consumeCodexRateLimitResetCredit: vi.fn(),
@@ -18,6 +19,7 @@ vi.mock("../../integrations/harness/core/auth", async (importOriginal) => ({
     typeof import("../../integrations/harness/core/auth")
   >()),
   loginHarness: auth.loginHarness,
+  reopenHarnessLogin: auth.reopenHarnessLogin,
 }));
 vi.mock(
   "../../features/providers/model/rateLimitsFetch",
@@ -44,6 +46,7 @@ beforeEach(() => {
     },
   );
   auth.loginHarness.mockReset();
+  auth.reopenHarnessLogin.mockClear();
   rateLimitsFetch.consumeCodexRateLimitResetCredit.mockReset();
   rateLimitsFetch.fetchClaudeRateLimits.mockReset();
   rateLimitsFetch.fetchCodexRateLimits.mockReset();
@@ -213,5 +216,76 @@ describe("UsageFooter provider authentication", () => {
     await vi.waitFor(() =>
       expect(auth.loginHarness).toHaveBeenCalledWith("codex"),
     );
+  });
+
+  it("opens the browser again for the account being added", async () => {
+    auth.loginHarness.mockReturnValue(new Promise<void>(() => undefined));
+    rateLimitsFetch.fetchCodexRateLimits.mockResolvedValue(
+      connectedLimits("codex"),
+    );
+    await act(async () =>
+      root.render(createElement(UsageFooter, { providers: ["codex"] })),
+    );
+    act(() => button("Codex usage details").click());
+    const manage = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((item) => /account/i.test(item.getAttribute("aria-label") ?? item.textContent ?? ""));
+    act(() => manage!.click());
+    act(() => button("Add account").click());
+    const input = document.querySelector<HTMLInputElement>('input[type="text"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!
+        .set!.call(input, "Work");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(document.body.textContent).not.toContain("Try again");
+    await act(async () => button("Sign in and add account").click());
+    act(() => button("Browser didn’t open? Try again").click());
+    const accountId = auth.loginHarness.mock.calls[0]?.[1];
+    expect(accountId).toBeTruthy();
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledExactlyOnceWith("codex", accountId);
+  });
+
+  it("joins a sign-in whose popover was closed, and says when a retry must wait", async () => {
+    let finish: (() => void) | undefined;
+    auth.loginHarness.mockImplementation(
+      () => new Promise<void>((resolve) => { finish = resolve; }),
+    );
+    rateLimitsFetch.fetchCodexRateLimits
+      .mockResolvedValueOnce(signedOutLimits("codex"))
+      .mockResolvedValue(connectedLimits("codex"));
+    await act(async () =>
+      root.render(createElement(UsageFooter, { providers: ["codex"] })),
+    );
+    act(() => button("Codex usage details").click());
+    await act(async () => button("Sign in to Codex").click());
+    act(() => button("Codex usage details").click());
+    act(() => button("Codex usage details").click());
+    await act(async () => button("Sign in to Codex").click());
+
+    auth.reopenHarnessLogin.mockResolvedValueOnce(false);
+    await act(async () => button("Browser didn’t open? Try again").click());
+    expect(button("Still working, one moment…")).toBeDefined();
+
+    await act(async () => finish?.());
+    await act(async () => undefined);
+    expect(auth.loginHarness).toHaveBeenCalledOnce();
+  });
+
+  it("retries the account that is signing in after the chat moves to another", async () => {
+    auth.loginHarness.mockReturnValue(new Promise<void>(() => undefined));
+    rateLimitsFetch.fetchCodexRateLimits.mockResolvedValue(signedOutLimits("codex"));
+    const show = (providerAccountId: string) => act(async () =>
+      root.render(createElement(UsageFooter, {
+        providers: ["codex"],
+        session: { id: "chat", harness: "codex", providerAccountId, authRequired: false },
+      })),
+    );
+    await show("account-a");
+    act(() => button("Codex usage details").click());
+    await act(async () => button("Sign in to Codex").click());
+    expect(auth.loginHarness).toHaveBeenCalledExactlyOnceWith("codex", "account-a");
+    await show("account-b");
+    await act(async () => button("Browser didn’t open? Try again").click());
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledExactlyOnceWith("codex", "account-a");
   });
 });

@@ -6547,17 +6547,26 @@ function Workspace({
       const quiet = tidy?.quiet ? tidy : undefined;
       const mergeChat = open ?? quiet?.saved;
       if (!skipDeleteConfirm && origin === "ui" && mergeChat && canMergeBack(mergeChat)) {
+        let statusError = "";
         const status = await worktreeMergeStatus(
           mergeChat.cwd,
           mergeChat.worktreeCwd!,
           mergeChat.mergeTarget!,
+          // Tidy stops on a failed check, so a deleted folder must still answer.
+          tidy ? mergeChat.branch : undefined,
         ).catch((error: unknown) => {
           report(error, "slot3.closeMergeStatus");
+          statusError = error instanceof Error ? error.message : String(error);
           return null;
         });
         if (tidy && !status) {
           removingSessionIds.current.delete(sessionId);
-          throw new Error("Could not check for unmerged work.");
+          throw new Error(`Could not check for unmerged work: ${statusError}`);
+        }
+        if (quiet && status?.branchMissing) {
+          removingSessionIds.current.delete(sessionId);
+          noteArchiveRefusal(sessionId, `${NEEDS_ANSWER}its folder and branch ${status.branch} are gone`);
+          return false;
         }
         if (status && hasUnmergedWork(status)) {
           if (quiet || !open) {

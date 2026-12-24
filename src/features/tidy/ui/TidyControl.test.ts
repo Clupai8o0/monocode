@@ -18,7 +18,10 @@ const open = vi.fn();
 const checkFolderUse = vi.fn();
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
-vi.mock("../../../platform/tauri/fs", () => ({ notifyGitChanged: vi.fn() }));
+vi.mock("../../../platform/tauri/fs", () => ({
+  notifyGitChanged: vi.fn(),
+  resolveProjectLocation: async (path: string) => ({ path }),
+}));
 vi.mock("../../orchestration/model/orchestration", () => ({
   orchestrator: { subscribe: () => vi.fn(), snapshot: () => runs },
 }));

@@ -13,6 +13,7 @@ import { MobileSettings } from "../../mobile/ui/MobileSettings";
 import { LearnSettingsSection } from "../../learning/ui/LearnSettingsSection";
 import { recheckHealth } from "../../accountHealth/model/healthStore";
 import { AccountHealthSettings } from "../../accountHealth/ui/AccountHealthSettings";
+import { ReopenBrowserButton } from "../../sessions/ui/ReopenBrowserButton";
 import type { HealthSection } from "../../accountHealth/ui/HealthActions";
 import { ask } from "@tauri-apps/plugin-dialog";
 import {
@@ -3924,6 +3925,7 @@ function ProviderAccountsSettings() {
   const [version, setVersion] = useState(0);
   const [editor, setEditor] = useState<AccountEditor | null>(null);
   const [working, setWorking] = useState<string | null>(null);
+  const [pendingLoginId, setPendingLoginId] = useState<string>();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(
@@ -3958,6 +3960,7 @@ function ProviderAccountsSettings() {
         renameProviderAccount(editor.provider, editor.accountId, editor.label);
       } else {
         const account = newProviderAccount(editor.provider, editor.label);
+        setPendingLoginId(account.id);
         await loginHarness(editor.provider, account.id);
         saveProviderAccount(account);
         void recheckHealth({ force: true, login: { harness: editor.provider, accountId: account.id } });
@@ -3970,6 +3973,7 @@ function ProviderAccountsSettings() {
           : "Could not save this account",
       );
     } finally {
+      setPendingLoginId(undefined);
       setWorking(null);
     }
   };
@@ -4154,6 +4158,7 @@ function ProviderAccountsSettings() {
                 <ProviderAccountEditor
                   editor={editor}
                   working={Boolean(working)}
+                  pendingLoginId={pendingLoginId}
                   onLabel={(label) =>
                     setEditor((current) =>
                       current ? { ...current, label } : current,
@@ -4182,62 +4187,75 @@ function ProviderAccountsSettings() {
 function ProviderAccountEditor({
   editor,
   working,
+  pendingLoginId,
   onLabel,
   onCancel,
   onSubmit,
 }: {
   editor: AccountEditor;
   working: boolean;
+  /** The new account whose browser sign-in is waiting. */
+  pendingLoginId?: string;
   onLabel: (label: string) => void;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
 }) {
   const adding = !editor.accountId;
   return (
-    <form
-      className="flex h-12 items-center border-b border-content/5 px-4 py-2 last:border-b-0"
-      onSubmit={onSubmit}
-    >
-      <div
-        data-provider-account-editor-field
-        className="flex items-center pr-1 h-8 min-w-0 flex-1 overflow-hidden rounded-md border border-content/10 bg-content/[0.04] focus-within:border-accent/45"
+    <div className="border-b border-content/5 last:border-b-0">
+      <form
+        className="flex h-12 items-center px-4 py-2"
+        onSubmit={onSubmit}
       >
-        <label className="h-full min-w-0 flex-1">
-          <span className="sr-only">Account name</span>
-          <input
-            autoFocus
-            type="text"
-            maxLength={48}
-            value={editor.label}
+        <div
+          data-provider-account-editor-field
+          className="flex items-center pr-1 h-8 min-w-0 flex-1 overflow-hidden rounded-md border border-content/10 bg-content/[0.04] focus-within:border-accent/45"
+        >
+          <label className="h-full min-w-0 flex-1">
+            <span className="sr-only">Account name</span>
+            <input
+              autoFocus
+              type="text"
+              maxLength={48}
+              value={editor.label}
+              disabled={working}
+              placeholder="Work or Personal"
+              aria-label={`${adding ? "New" : "Rename"} ${HARNESS_TITLE[editor.provider]} account`}
+              onChange={(event) => onLabel(event.target.value)}
+              className="h-full w-full bg-transparent px-2.5 text-[12px] text-content outline-none placeholder:text-content/25 disabled:opacity-50"
+            />
+          </label>
+          <button
+            type="button"
             disabled={working}
-            placeholder="Work or Personal"
-            aria-label={`${adding ? "New" : "Rename"} ${HARNESS_TITLE[editor.provider]} account`}
-            onChange={(event) => onLabel(event.target.value)}
-            className="h-full w-full bg-transparent px-2.5 text-[12px] text-content outline-none placeholder:text-content/25 disabled:opacity-50"
+            onClick={onCancel}
+            className="flex h-6 shrink-0 items-center rounded-[4.5px] bg-content/[0.05] px-2.5 text-[11px] text-content/45 transition-transform duration-150 hover:bg-content/10 hover:text-content active:scale-[0.97] disabled:opacity-40"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={working || !editor.label.trim()}
+            className="ml-1 flex h-6 shrink-0 items-center gap-1.5 rounded-[4.5px] bg-content px-2.5 text-[11px] font-medium text-background-base transition-transform duration-150 hover:bg-content/85 active:scale-[0.97] disabled:cursor-default disabled:opacity-40"
+          >
+            {working ? <Loader className="size-3 animate-spin" /> : null}
+            {adding
+              ? working
+                ? "Waiting for browser…"
+                : "Sign in and add"
+              : "Save"}
+          </button>
+        </div>
+      </form>
+      {working && pendingLoginId ? (
+        <div className="px-4 pb-2.5">
+          <ReopenBrowserButton
+            harness={editor.provider}
+            accountId={pendingLoginId}
           />
-        </label>
-        <button
-          type="button"
-          disabled={working}
-          onClick={onCancel}
-          className="flex h-6 shrink-0 items-center rounded-[4.5px] bg-content/[0.05] px-2.5 text-[11px] text-content/45 transition-transform duration-150 hover:bg-content/10 hover:text-content active:scale-[0.97] disabled:opacity-40"
-        >
-          Cancel
-        </button>
-        <button
-          type="submit"
-          disabled={working || !editor.label.trim()}
-          className="ml-1 flex h-6 shrink-0 items-center gap-1.5 rounded-[4.5px] bg-content px-2.5 text-[11px] font-medium text-background-base transition-transform duration-150 hover:bg-content/85 active:scale-[0.97] disabled:cursor-default disabled:opacity-40"
-        >
-          {working ? <Loader className="size-3 animate-spin" /> : null}
-          {adding
-            ? working
-              ? "Waiting for browser…"
-              : "Sign in and add"
-            : "Save"}
-        </button>
-      </div>
-    </form>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

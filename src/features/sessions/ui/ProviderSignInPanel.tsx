@@ -1,12 +1,14 @@
 import type { HarnessId } from "../model/session";
 import { HARNESS_TITLE } from "../model/session";
 import { HarnessIcon } from "./HarnessIcon";
+import { ReopenBrowserButton } from "./ReopenBrowserButton";
 import { Check, RefreshCw } from "../../../shared/ui/icons";
 
 export type ProviderSignInState = "idle" | "running" | "complete" | "error";
 
 export function ProviderSignInPanel({
   harness,
+  accountId,
   state,
   error,
   onSignIn,
@@ -15,6 +17,8 @@ export function ProviderSignInPanel({
   autoFocus = false,
 }: {
   harness: HarnessId;
+  /** The account signing in, so "Try again" restarts the right one. */
+  accountId?: string;
   state: ProviderSignInState;
   error: string | null;
   onSignIn: () => void;
@@ -59,6 +63,13 @@ export function ProviderSignInPanel({
             ? (completeActionLabel ?? "Signed in")
             : `Sign in to ${title}`}
       </button>
+      {state === "running" ? (
+        <ReopenBrowserButton
+          harness={harness}
+          accountId={accountId}
+          className="mt-2.5"
+        />
+      ) : null}
       {state === "error" && error ? (
         <p
           className="mt-2.5 max-w-60 text-[10px] leading-4 text-red-500"

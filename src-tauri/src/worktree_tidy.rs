@@ -666,7 +666,9 @@ pub fn worktree_remove_if_safe(
     .remove(&app.state::<SessionStore>(), |p| in_use(&app, p, false))
 }
 
-fn check_stale_record(root: &Path, path: &Path) -> Result<(), String> {
+/// Refuses when git's record of a deleted folder still holds something, such as
+/// staged files.
+pub(crate) fn check_stale_record(root: &Path, path: &Path) -> Result<(), String> {
     // The checkout's .git file is gone. Git can suffix the record name,
     // so identify it by its backlink rather than the folder name.
     let link = resolve_prefix(&path.join(".git"));

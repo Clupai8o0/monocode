@@ -5,10 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const auth = vi.hoisted(() => ({
   loginHarness: vi.fn<(_harness: string, _accountId?: string) => Promise<void>>(),
+  reopenHarnessLogin: vi.fn(async () => true),
 }));
 
 vi.mock("../../../integrations/harness/core/auth", () => ({
   loginHarness: auth.loginHarness,
+  reopenHarnessLogin: auth.reopenHarnessLogin,
+  LOGIN_OPENING_MS: 5_000,
 }));
 
 import { ProviderSignInDialog } from "./ProviderSignInDialog";
@@ -78,5 +81,21 @@ describe("ProviderSignInDialog", () => {
     expect(signedIn).not.toHaveBeenCalled();
     await act(async () => login.resolve());
     expect(signedIn).toHaveBeenCalledOnce();
+  });
+
+  it("offers to open the browser again only while it waits", async () => {
+    const login = Promise.withResolvers<void>();
+    auth.loginHarness.mockReturnValue(login.promise);
+    act(() => root.render(createElement(ProviderSignInDialog, {
+      harness: "claude", accountId: "account-work", onClose: vi.fn(),
+    })));
+    expect(document.body.textContent).not.toContain("Try again");
+    act(() => button("Sign in to Claude Code").click());
+    act(() => button("Browser didn’t open? Try again").click());
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledWith("claude", "account-work");
+    act(() => button("Opening the browser…").click());
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledOnce();
+    await act(async () => login.resolve());
+    expect(document.body.textContent).not.toContain("Try again");
   });
 });
