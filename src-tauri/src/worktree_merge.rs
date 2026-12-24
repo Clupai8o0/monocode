@@ -11,6 +11,8 @@ mod safety;
 use safety::*;
 
 use crate::fs::{expand_home, path_to_js};
+use crate::session_store::resolve_prefix;
+use crate::worktree_tidy::check_stale_record;
 
 const FALLBACK_NAME: &str = "MonoCode";
 const FALLBACK_EMAIL: &str = "merge@monocode.local";
@@ -553,23 +555,9 @@ fn folder_is_gone(cwd: &Path, path: &Path) -> bool {
         || matches!((parent.parent(), cwd.parent()), (Some(a), Some(b)) if a.is_dir() && same_path(a, b))
 }
 
-/// `same_path` for a folder that no longer exists, so only what is left of it
-/// can be resolved.
-fn same_gone_path(a: &Path, b: &Path) -> bool {
-    fn resolve(path: &Path) -> PathBuf {
-        for base in path.ancestors().skip(1) {
-            if let (Ok(real), Ok(rest)) = (base.canonicalize(), path.strip_prefix(base)) {
-                return real.join(rest);
-            }
-        }
-        path.to_path_buf()
-    }
-    same_path(&resolve(a), &resolve(b))
-}
-
-/// Status for a chat whose worktree folder was deleted outside the app. No
-/// uncommitted files are left, so only the branch's own commits count. Git's
-/// record of the folder beats the chat's saved branch, which can be out of date.
+/// Status for a chat whose worktree folder was deleted outside the app. What can
+/// be left is the branch's own commits and staged files. Git's record of the
+/// folder beats the chat's saved branch, which can be out of date.
 fn branch_status(
     cwd: &Path,
     path: &Path,
@@ -581,9 +569,10 @@ fn branch_status(
         .first()
         .ok_or_else(|| "No working copies found in repository".to_string())?;
     let repo_root = Path::new(&main_tree.path);
+    let gone = resolve_prefix(path);
     let registered = trees
         .iter()
-        .find(|entry| same_gone_path(Path::new(&entry.path), path));
+        .find(|entry| same_path(&resolve_prefix(Path::new(&entry.path)), &gone));
     let branch = match registered {
         Some(entry) if entry.is_main => {
             return Err("The main working copy is not a chat worktree".into());
@@ -612,6 +601,10 @@ fn branch_status(
     } else {
         ahead_behind(repo_root, target, branch, &[])?
     };
+    // Git keeps staged files until it forgets the folder.
+    if registered.is_some() && ahead == 0 && !branch_missing {
+        check_stale_record(repo_root, path)?;
+    }
     Ok(MergeStatus {
         branch: branch.to_string(),
         target: target.to_string(),

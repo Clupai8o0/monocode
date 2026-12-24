@@ -597,6 +597,19 @@ fn a_deleted_folder_uses_the_branch_git_recorded_for_it() {
     let status = branch_status(root, &wt, "mc/old", "main").unwrap();
     assert_eq!((status.branch.as_str(), status.ahead), ("fix/real", 1));
 
+    // Landed and nothing staged: free to go while git still lists the folder.
+    let landed = repo.add_worktree("mc/landed", "main");
+    std::fs::remove_dir_all(&landed).unwrap();
+    assert_eq!(branch_status(root, &landed, "mc/landed", "main").unwrap().ahead, 0);
+
+    // Staged files outlive the folder, so they are not reported as nothing.
+    let staged = repo.add_worktree("mc/staged", "main");
+    std::fs::write(staged.join("staged.txt"), "work\n").unwrap();
+    git_checked(&staged, &["add", "staged.txt"]).unwrap();
+    std::fs::remove_dir_all(&staged).unwrap();
+    let error = branch_status(root, &staged, "mc/staged", "main").unwrap_err();
+    assert!(error.contains("staged changes"), "{error}");
+
     // Commits on no branch at all cannot be counted, so it refuses.
     let loose = repo.add_worktree("mc/loose", "main");
     git_checked(&loose, &["switch", "--detach"]).unwrap();
