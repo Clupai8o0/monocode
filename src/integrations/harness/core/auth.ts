@@ -191,9 +191,17 @@ async function runHarnessLogin(
       // A kill sent before the spawn lands would miss the child.
       await spawned;
       if (settled) return;
-      try {
-        await child.killChild(childId);
-      } catch {
+      let stopped = false;
+      // Wait until the old login is gone: it may still hold the port its page
+      // answers to. Its exit code is no proof of a sign-in, since a CLI may
+      // exit 0 when told to stop.
+      await child
+        .stopAndWaitForChildExit(childId, async () => {
+          await child.killChild(childId);
+          stopped = true;
+        })
+        .catch(() => undefined);
+      if (!stopped) {
         finish(
           new Error(
             `Could not restart ${HARNESS_TITLE[harness]} sign-in. Please try again.`,

@@ -141,6 +141,8 @@ export function UsageProviderChip({
   const [reconnectState, setReconnectState] =
     useState<ProviderSignInState>("idle");
   const [reconnectError, setReconnectError] = useState<string | null>(null);
+  // The viewed account can change while a sign-in waits.
+  const [signingInId, setSigningInId] = useState<string>();
   const loading =
     limits.status === "idle" ||
     (limits.status === "fetching" &&
@@ -247,6 +249,7 @@ export function UsageProviderChip({
   const reconnect = async () => {
     if (!onReconnect) return;
     setReconnectState("running");
+    setSigningInId(reconnectAccountId);
     setReconnectError(null);
     try {
       await onReconnect();
@@ -374,7 +377,7 @@ export function UsageProviderChip({
               ) : null}
               <ProviderSignInPanel
                 harness={limits.provider}
-                accountId={reconnectAccountId}
+                accountId={signingInId}
                 state={reconnectState}
                 error={reconnectError}
                 onSignIn={() => void reconnect()}

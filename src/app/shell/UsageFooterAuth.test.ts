@@ -46,6 +46,7 @@ beforeEach(() => {
     },
   );
   auth.loginHarness.mockReset();
+  auth.reopenHarnessLogin.mockClear();
   rateLimitsFetch.consumeCodexRateLimitResetCredit.mockReset();
   rateLimitsFetch.fetchClaudeRateLimits.mockReset();
   rateLimitsFetch.fetchCodexRateLimits.mockReset();
@@ -268,5 +269,23 @@ describe("UsageFooter provider authentication", () => {
     await act(async () => finish?.());
     await act(async () => undefined);
     expect(auth.loginHarness).toHaveBeenCalledOnce();
+  });
+
+  it("retries the account that is signing in after the chat moves to another", async () => {
+    auth.loginHarness.mockReturnValue(new Promise<void>(() => undefined));
+    rateLimitsFetch.fetchCodexRateLimits.mockResolvedValue(signedOutLimits("codex"));
+    const show = (providerAccountId: string) => act(async () =>
+      root.render(createElement(UsageFooter, {
+        providers: ["codex"],
+        session: { id: "chat", harness: "codex", providerAccountId, authRequired: false },
+      })),
+    );
+    await show("account-a");
+    act(() => button("Codex usage details").click());
+    await act(async () => button("Sign in to Codex").click());
+    expect(auth.loginHarness).toHaveBeenCalledExactlyOnceWith("codex", "account-a");
+    await show("account-b");
+    await act(async () => button("Browser didn’t open? Try again").click());
+    expect(auth.reopenHarnessLogin).toHaveBeenCalledExactlyOnceWith("codex", "account-a");
   });
 });

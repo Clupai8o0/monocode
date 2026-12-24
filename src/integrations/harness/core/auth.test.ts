@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const child = vi.hoisted(() => ({
   killChild: vi.fn(async () => undefined),
   spawnChild: vi.fn(async () => undefined),
+  stopAndWaitForChildExit: vi.fn(async (_id: string, stop: () => Promise<void>) => stop()),
   unwatchChild: vi.fn(),
   watchChild: vi.fn(),
   resolveClaudeBinary: vi.fn(async () => ({ path: "/bin/claude" })),
@@ -167,6 +168,39 @@ describe("harness login", () => {
       ((code: number | null) => void) | undefined;
     onExit?.(0);
     await login;
+  });
+
+  it("starts the next attempt only once the old login is gone", async () => {
+    let gone: (() => void) | undefined;
+    child.stopAndWaitForChildExit.mockImplementationOnce(async (_id, stop) => {
+      await stop();
+      await new Promise<void>((resolve) => { gone = resolve; });
+      throw new Error("Child exit was not confirmed");
+    });
+    const login = loginHarness("claude");
+    await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
+    browserHadItsChance();
+    const reopened = reopenHarnessLogin("claude");
+    await vi.waitFor(() => expect(gone).toBeDefined());
+    expect(child.spawnChild).toHaveBeenCalledOnce();
+    gone?.();
+    await reopened;
+    expect(child.spawnChild).toHaveBeenCalledTimes(2);
+    const onExit = child.watchChild.mock.calls[1]?.[2] as
+      ((code: number | null) => void) | undefined;
+    onExit?.(0);
+    await login;
+  });
+
+  it("fails the sign-in when the old login cannot be stopped", async () => {
+    const login = loginHarness("claude");
+    await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
+    browserHadItsChance();
+    child.killChild.mockRejectedValueOnce(new Error("no"));
+    const failed = expect(login).rejects.toThrow("Could not restart");
+    await reopenHarnessLogin("claude");
+    await failed;
+    expect(child.spawnChild).toHaveBeenCalledOnce();
   });
 
   it("gives a reopened sign-in a full ten minutes", async () => {
