@@ -1,0 +1,27 @@
+{
+  "name": "tidy-folder-gone",
+  "timeoutMs": 120000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "node", "name": "seed-tidy", "script": "tests/smoke/tidy-folder-gone-seed.mjs", "args": ["{{appData}}", "{{project}}"] },
+    { "do": "click", "selector": "[data-tidy-button]" },
+    { "do": "click", "selector": "[data-tidy-filter=safe]" },
+    { "do": "waitFor", "selector": "[data-tidy-row=gone-landed] input:checked", "timeout": 15000 },
+    { "do": "waitFor", "selector": "[data-tidy-row=gone-ahead] input:checked", "timeout": 15000 },
+    { "do": "snapshot", "name": "01-both-ticked" },
+    { "do": "click", "selector": "[data-tidy-archive]" },
+    { "do": "waitFor", "in": "[data-tidy-row=gone-ahead]", "text": "unmerged work on mc/gone-ahead", "timeout": 10000 },
+    { "do": "expectNot", "selector": "[data-tidy-row=gone-landed]" },
+    { "do": "snapshot", "name": "02-landed-archived-ahead-kept" },
+    { "do": "git", "args": ["branch", "--list", "mc/gone-*"], "expect": "mc/gone-landed" },
+    { "do": "quit" }
+  ]
+}
