@@ -44,6 +44,11 @@ const LOGIN_RESOLVERS: Partial<
 };
 
 const inflight = new Map<string, Promise<void>>();
+const reopeners = new Map<string, () => Promise<void>>();
+
+function loginKey(harness: HarnessId, accountId?: string): string {
+  return `${harness}:${accountId ?? "default"}`;
+}
 
 /**
  * Launch the provider's own login flow. The child owns browser opening and
@@ -54,7 +59,7 @@ export function loginHarness(
   harness: HarnessId,
   accountId?: string,
 ): Promise<void> {
-  const key = `${harness}:${accountId ?? "default"}`;
+  const key = loginKey(harness, accountId);
   const current = inflight.get(key);
   if (current) return current;
 
@@ -63,6 +68,18 @@ export function loginHarness(
   });
   inflight.set(key, run);
   return run;
+}
+
+/**
+ * Start the waiting sign-in again so the provider opens its page once more,
+ * for when the browser quit or lost the tab. Everyone awaiting `loginHarness`
+ * keeps the same promise. Does nothing when no sign-in is waiting.
+ */
+export async function reopenHarnessLogin(
+  harness: HarnessId,
+  accountId?: string,
+): Promise<void> {
+  await reopeners.get(loginKey(harness, accountId))?.();
 }
 
 async function runHarnessLogin(
@@ -81,72 +98,104 @@ async function runHarnessLogin(
   const childId = loginChildId(harness, accountId);
   await child.killChild(childId).catch(() => undefined);
 
+  const key = loginKey(harness, accountId);
+  const account =
+    accountId && accountId !== "default" && supportsAccountProfiles(harness)
+      ? { provider: harness, id: accountId }
+      : undefined;
+
   return new Promise<void>((resolve, reject) => {
     let settled = false;
+    // True while an attempt is being stopped, by a reopen or by the timeout.
+    let stopping = false;
     let lastError = "";
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let spawned: Promise<void> = Promise.resolve();
 
     const finish = (error?: Error) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
+      reopeners.delete(key);
       child.unwatchChild(childId);
       if (error) reject(error);
       else resolve();
     };
 
-    child.watchChild(
-      childId,
-      () => undefined,
-      (code) => {
-        if (code === 0) {
-          finish();
-          return;
-        }
-        const detail = safeLoginDetail(lastError);
-        finish(
-          new Error(
-            detail ||
-              `${HARNESS_TITLE[harness]} sign-in exited${code == null ? " unexpectedly" : ` with code ${code}`}.`,
-          ),
-        );
-      },
-      (line) => {
-        if (line.trim()) lastError = line.trim();
-      },
-    );
-
-    timer = setTimeout(() => {
-      // Keep the run in `inflight` until the old child is gone. Otherwise a
-      // quick retry can be spawned under the same id and then killed by this
-      // timeout's late cleanup.
-      void child
-        .killChild(childId)
-        .catch(() => undefined)
-        .finally(() => {
+    const start = () => {
+      lastError = "";
+      child.watchChild(
+        childId,
+        () => undefined,
+        (code) => {
+          if (code === 0) {
+            finish();
+            return;
+          }
+          const detail = safeLoginDetail(lastError);
           finish(
             new Error(
-              `${HARNESS_TITLE[harness]} sign-in timed out. Please try again.`,
+              detail ||
+                `${HARNESS_TITLE[harness]} sign-in exited${code == null ? " unexpectedly" : ` with code ${code}`}.`,
+            ),
+          );
+        },
+        (line) => {
+          if (line.trim()) lastError = line.trim();
+        },
+      );
+
+      timer = setTimeout(() => {
+        stopping = true;
+        // Keep the run in `inflight` until the old child is gone. Otherwise a
+        // quick retry can be spawned under the same id and then killed by this
+        // timeout's late cleanup.
+        void child
+          .killChild(childId)
+          .catch(() => undefined)
+          .finally(() => {
+            finish(
+              new Error(
+                `${HARNESS_TITLE[harness]} sign-in timed out. Please try again.`,
+              ),
+            );
+          });
+      }, LOGIN_TIMEOUT_MS);
+
+      spawned = child
+        .spawnChild(childId, path, [...args], cwd, account, harness)
+        .catch((error) => {
+          const message = error instanceof Error ? error.message : String(error);
+          finish(
+            new Error(
+              `Could not start ${HARNESS_TITLE[harness]} sign-in: ${message}`,
             ),
           );
         });
-    }, LOGIN_TIMEOUT_MS);
+    };
 
-    const account =
-      accountId && accountId !== "default" && supportsAccountProfiles(harness)
-        ? { provider: harness, id: accountId }
-        : undefined;
-    const spawn = account
-      ? child.spawnChild(childId, path, [...args], cwd, account, harness)
-      : child.spawnChild(childId, path, [...args], cwd, undefined, harness);
-    void spawn.catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      finish(
-        new Error(
-          `Could not start ${HARNESS_TITLE[harness]} sign-in: ${message}`,
-        ),
-      );
+    reopeners.set(key, async () => {
+      if (settled || stopping) return;
+      stopping = true;
+      if (timer) clearTimeout(timer);
+      // A kill sent before the spawn lands would miss the child.
+      await spawned;
+      if (settled) return;
+      try {
+        await child.killChild(childId);
+      } catch {
+        finish(
+          new Error(
+            `Could not restart ${HARNESS_TITLE[harness]} sign-in. Please try again.`,
+          ),
+        );
+        return;
+      }
+      stopping = false;
+      start();
     });
+
+    start();
   });
 }
 
@@ -161,4 +210,5 @@ function safeLoginDetail(value: string): string {
 /** Test seam. */
 export function resetHarnessLoginState(): void {
   inflight.clear();
+  reopeners.clear();
 }

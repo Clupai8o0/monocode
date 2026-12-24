@@ -23,6 +23,7 @@ import {
   isHarnessAuthError,
   latestTurnNeedsHarnessLogin,
   loginHarness,
+  reopenHarnessLogin,
   resetHarnessLoginState,
   supportsHarnessLogin,
 } from "./auth";
@@ -117,6 +118,60 @@ describe("harness login", () => {
     onExit?.(0);
     await first;
     expect(child.spawnChild).toHaveBeenCalledOnce();
+  });
+
+  it("restarts a waiting sign-in so the browser opens again", async () => {
+    const login = loginHarness("claude", "account-work");
+    await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
+    child.killChild.mockClear();
+
+    await reopenHarnessLogin("claude", "account-work");
+    expect(child.killChild).toHaveBeenCalledExactlyOnceWith(
+      "monocode-provider-login-test-window-claude-account-work",
+    );
+    expect(child.spawnChild).toHaveBeenCalledTimes(2);
+    expect(child.spawnChild.mock.calls[1]).toEqual(child.spawnChild.mock.calls[0]);
+
+    const onExit = child.watchChild.mock.calls[1]?.[2] as
+      ((code: number | null) => void) | undefined;
+    onExit?.(0);
+    await expect(login).resolves.toBeUndefined();
+    await reopenHarnessLogin("claude", "account-work");
+    expect(child.spawnChild).toHaveBeenCalledTimes(2);
+  });
+
+  it("restarts once when reopen is clicked twice, and only that account", async () => {
+    const login = loginHarness("claude");
+    await vi.waitFor(() => expect(child.spawnChild).toHaveBeenCalledOnce());
+    await reopenHarnessLogin("claude", "account-work");
+    expect(child.spawnChild).toHaveBeenCalledOnce();
+    await Promise.all([
+      reopenHarnessLogin("claude", "default"),
+      reopenHarnessLogin("claude"),
+    ]);
+    expect(child.spawnChild).toHaveBeenCalledTimes(2);
+    const onExit = child.watchChild.mock.calls[1]?.[2] as
+      ((code: number | null) => void) | undefined;
+    onExit?.(0);
+    await login;
+  });
+
+  it("gives a reopened sign-in a full ten minutes", async () => {
+    vi.useFakeTimers();
+    try {
+      const login = loginHarness("claude");
+      const failed = expect(login).rejects.toThrow("sign-in timed out");
+      const settled = vi.fn();
+      login.catch(settled);
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      await reopenHarnessLogin("claude");
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not invent one login flow for multi-provider harnesses", async () => {

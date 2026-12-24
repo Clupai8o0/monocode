@@ -1,3 +1,4 @@
+import { reopenHarnessLogin } from "../../../integrations/harness/core/auth";
 import type { HarnessId } from "../model/session";
 import { HARNESS_TITLE } from "../model/session";
 import { HarnessIcon } from "./HarnessIcon";
@@ -7,6 +8,7 @@ export type ProviderSignInState = "idle" | "running" | "complete" | "error";
 
 export function ProviderSignInPanel({
   harness,
+  accountId,
   state,
   error,
   onSignIn,
@@ -15,6 +17,8 @@ export function ProviderSignInPanel({
   autoFocus = false,
 }: {
   harness: HarnessId;
+  /** The account signing in, so "Try again" restarts the right one. */
+  accountId?: string;
   state: ProviderSignInState;
   error: string | null;
   onSignIn: () => void;
@@ -59,6 +63,15 @@ export function ProviderSignInPanel({
             ? (completeActionLabel ?? "Signed in")
             : `Sign in to ${title}`}
       </button>
+      {state === "running" ? (
+        <button
+          type="button"
+          className="mt-2.5 rounded text-[11px] leading-4 text-content/55 transition-colors hover:text-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          onClick={() => void reopenHarnessLogin(harness, accountId)}
+        >
+          Browser didn’t open? Try again
+        </button>
+      ) : null}
       {state === "error" && error ? (
         <p
           className="mt-2.5 max-w-60 text-[10px] leading-4 text-red-500"

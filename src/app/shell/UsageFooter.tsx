@@ -532,6 +532,7 @@ export function UsageChips({
           variant={variant}
           {...claudeAccountProps}
           onReconnect={reconnectClaude}
+          reconnectAccountId={claudeAccountId}
         />
       ) : null}
       {wantCodex ? (
@@ -543,6 +544,7 @@ export function UsageChips({
           {...codexAccountProps}
           onConsumeReset={consumeCodexReset}
           onReconnect={reconnectCodex}
+          reconnectAccountId={codexAccountId}
         />
       ) : null}
       {showOpencodeChip ? (

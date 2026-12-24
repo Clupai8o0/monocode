@@ -54,6 +54,7 @@ export function ProviderSignInDialog({ harness, accountId, onSignedIn, onRunning
     >
       <ProviderSignInPanel
         harness={harness}
+        accountId={accountId}
         state={state}
         error={error}
         onSignIn={signIn}

@@ -104,6 +104,7 @@ export function UsageProviderChip({
   onManageAccounts,
   onConsumeReset,
   onReconnect,
+  reconnectAccountId,
   presentation,
   variant = "footer",
 }: {
@@ -118,6 +119,8 @@ export function UsageProviderChip({
   onManageAccounts?: () => void;
   onConsumeReset?: (creditId?: string) => Promise<CodexRateLimitResetOutcome>;
   onReconnect?: () => Promise<void>;
+  /** The account `onReconnect` signs in; `accountId` is unset without a picker. */
+  reconnectAccountId?: string;
   /** `composer` matches the quiet tool buttons under a Mono's composer. */
   variant?: UsageChipVariant;
 }) {
@@ -365,6 +368,7 @@ export function UsageProviderChip({
               ) : null}
               <ProviderSignInPanel
                 harness={limits.provider}
+                accountId={reconnectAccountId}
                 state={reconnectState}
                 error={reconnectError}
                 onSignIn={() => void reconnect()}
