@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { invoke } from "@tauri-apps/api/core";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   gitLocateFiles,
   notifyGitChanged,
@@ -14,6 +14,7 @@ import {
   sessionInWorktree,
   detachSessionWorktree,
   assertWorktreeFilesClosed,
+  bringBackWorktree,
   listWorktrees,
   removeWorktree,
   worktreeDeletedExternally,
@@ -346,5 +347,79 @@ describe("worktrees removed outside the app", () => {
     // An unmounted volume takes the parent with it; keep the session bound.
     dirs.delete("/repo-worktrees");
     expect(await worktreeDeletedExternally(tree.path)).toBe(false);
+  });
+
+  describe("bringing a deleted worktree back", () => {
+    const chat = { id: "a", cwd: "/repo", worktreeCwd: tree.path, branch: "feature" };
+    const other = { ...chat, id: "b" };
+    let known: Worktree[];
+    let steps: string[];
+    const stop = async () => void steps.push("stop");
+    beforeEach(() => {
+      known = [];
+      steps = [];
+      dirs.clear();
+      dirs.add("/repo-worktrees");
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "git_worktrees") return { worktrees: known, defaultRoot: "" };
+        if (command === "git_worktree_restore") {
+          const { path, branch } = args as { path: string; branch: string };
+          expect(args).toEqual({ cwd: "/repo", path: tree.path, branch, sessionIds: [] });
+          steps.push(`restore ${branch}`);
+          dirs.add(path);
+          return tree;
+        }
+        const { path } = args as { path: string };
+        return dirs.has(path) ? { path, identity: "dir" } : null;
+      });
+    });
+
+    it("uses the chat's branch and restarts the agent", async () => {
+      expect(await bringBackWorktree(chat, stop)).toBe("feature");
+      expect(steps).toEqual(["restore feature", "stop"]);
+      expect(await bringBackWorktree(chat, stop)).toBeNull();
+      expect(steps).toHaveLength(2);
+    });
+
+    it("leaves other chats alone", async () => {
+      expect(await bringBackWorktree({ ...chat, branch: undefined }, stop)).toBeNull();
+      expect(await bringBackWorktree({ ...chat, worktreeRemoved: true }, stop)).toBeNull();
+      expect(await bringBackWorktree({ ...chat, orchestrationLeadId: "lead" }, stop)).toBeNull();
+      expect(await bringBackWorktree({ id: "a", cwd: "/repo", branch: "main" }, stop)).toBeNull();
+      // An unmounted volume must not be filled in.
+      dirs.clear();
+      expect(await bringBackWorktree(chat, stop)).toBeNull();
+      expect(steps).toEqual([]);
+    });
+
+    it("prefers the branch Git recorded for the folder", async () => {
+      known = [{ ...tree, branch: "switched", prunable: true }];
+      expect(await bringBackWorktree(chat, stop)).toBe("switched");
+      dirs.delete(tree.path);
+      known = [{ ...tree, branch: null, prunable: true }];
+      expect(await bringBackWorktree(chat, stop)).toBeNull();
+    });
+
+    it("restores a shared folder once and restarts both agents", async () => {
+      const both = [bringBackWorktree(chat, stop), bringBackWorktree(other, stop)];
+      expect(await Promise.all(both)).toEqual(["feature", "feature"]);
+      expect(steps).toEqual(["restore feature", "stop", "stop"]);
+    });
+
+    it("restarts another chat's agent when it writes later", async () => {
+      expect(await bringBackWorktree(chat, stop)).toBe("feature");
+      expect(await bringBackWorktree(other, stop)).toBeNull();
+      expect(await bringBackWorktree(other, stop)).toBeNull();
+      expect(steps).toEqual(["restore feature", "stop", "stop"]);
+    });
+
+    it("tries its own branch when the other chat has none", async () => {
+      const both = [
+        bringBackWorktree({ ...chat, branch: undefined }, stop),
+        bringBackWorktree(other, stop),
+      ];
+      expect((await Promise.all(both))[1]).toBe("feature");
+      expect(steps.filter((step) => step.startsWith("restore"))).toEqual(["restore feature"]);
+    });
   });
 });

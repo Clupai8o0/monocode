@@ -564,6 +564,7 @@ fn rename_branch(root: &Path, path: &Path, branch: &str) -> Result<Worktree, Str
         return Ok(tree);
     }
     git(Path::new(&tree.path), &["branch", "-m", branch])?;
+    crate::fs::forget_git_info();
     list(root)?
         .into_iter()
         .find(|entry| same_path(Path::new(&entry.path), path))
@@ -1318,8 +1319,12 @@ mod tests {
         let repo = repo();
         let root = repo.0.join("repo");
         let tree = create(&root, "mc/12345678", "main", false).unwrap();
+        let shown = || crate::fs::git_info_for(Path::new(&tree.path)).branch;
+        assert_eq!(shown().as_deref(), Some("mc/12345678"));
         let renamed = rename_branch(&root, Path::new(&tree.path), "mc/faster-worktrees").unwrap();
         assert_eq!(renamed.branch.as_deref(), Some("mc/faster-worktrees"));
+        // A save right after must not put the old name back on the chat.
+        assert_eq!(shown().as_deref(), Some("mc/faster-worktrees"));
         assert!(git(
             &root,
             &["rev-parse", "--verify", "refs/heads/mc/faster-worktrees"]

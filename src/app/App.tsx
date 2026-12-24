@@ -261,6 +261,7 @@ import {
 import { useProjectDiffStats } from "../features/source-control/hooks/useProjectDiffStats";
 import {
   assertWorktreeFilesClosed,
+  bringBackWorktree,
   createOrchestrationWorktree,
   createWorktree,
   detachSessionWorktree,
@@ -3241,6 +3242,28 @@ function Workspace({
     prefetchProjectFiles(gitCwd);
   }, [gitCwd]);
 
+  // Saving reads the branch from the folder. Keep it on the open chat too: an
+  // agent can switch branches, and a deleted folder comes back from this one.
+  const keepSavedBranch = useCallback(
+    (saved: Session, branch: string | null | undefined) => {
+      // Chats sharing the folder follow too. A detached HEAD reads as a commit
+      // id, which cannot bring a folder back, so the last real branch stays.
+      if (branch && /^[0-9a-f]{7,40}$/.test(branch)) return;
+      const switched = (s: Session) =>
+        !!s.worktreeCwd &&
+        !s.worktreeRemoved &&
+        s.worktreeCwd === saved.worktreeCwd &&
+        s.branch === saved.branch &&
+        s.branch !== branch;
+      if (!branch || !sessionsRef.current.some(switched)) return;
+      const synced = (list: Session[]) =>
+        list.map((s) => (switched(s) ? { ...s, branch } : s));
+      sessionsRef.current = synced(sessionsRef.current);
+      setSessions(synced);
+    },
+    [],
+  );
+
   const persistSession = useCallback((session: Session | undefined) => {
     if (
       !session ||
@@ -3258,12 +3281,13 @@ function Workspace({
       .then((summary) => {
         if (!summary) return;
         lastPersisted.current.set(session.id, fingerprint);
+        keepSavedBranch(session, summary.branch);
         if (summary.cwd === sidebarCwdRef.current) {
           setHistory((current) => mergeProjectHistorySummary(current, summary));
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [keepSavedBranch]);
 
   useEffect(() => {
     let timer: number | undefined;
@@ -3343,6 +3367,7 @@ function Workspace({
             const summary = await upsertSession(session).catch(() => null);
             if (!summary) return;
             lastPersisted.current.set(session.id, fingerprint);
+            keepSavedBranch(session, summary.branch);
             if (summary.cwd === sidebarCwdRef.current) {
               setHistory((current) =>
                 mergeProjectHistorySummary(current, summary),
@@ -3359,7 +3384,7 @@ function Workspace({
       unsubscribe();
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [persistSession, sessionState]);
+  }, [keepSavedBranch, persistSession, sessionState]);
 
   useEffect(() => {
     // The quit writes the final list; chats going idle now must not clear it.
@@ -9217,6 +9242,24 @@ function Workspace({
       void (async () => {
         let workCwd = initialWorkCwd;
         let draftTree: Awaited<ReturnType<typeof createWorktree>> | undefined;
+        const broughtBack = remoteProjectFor(current.cwd)
+          ? null
+          : await bringBackWorktree(current, () =>
+              stopHarnessSession(current.harness, sessionId),
+            ).catch((error: unknown) => {
+              // The turn then fails on the missing folder and offers another.
+              report(error, "slot3.bringBackWorktree");
+              return null;
+            });
+        if (turnGen.current.get(sessionId) !== gen) return;
+        if (broughtBack) {
+          keepSavedBranch(current, broughtBack);
+          enqueueHarnessEvent(sessionId, {
+            type: "status",
+            text: `This chat’s folder had been deleted. Brought it back from ${broughtBack}. Changes that were never committed are not in it.`,
+          });
+          flushHarnessEvents();
+        }
         // An automatic worktree needs a branch to merge back into; on a
         // detached HEAD the composer shows the project folder, so stay there.
         const autoTarget =
@@ -9726,6 +9769,11 @@ function Workspace({
           if (habitPosts.length) {
             appContext.push(habitPostsContext(habitPosts));
           }
+          if (broughtBack && !rawCommand) {
+            appContext.push(
+              `<restored_folder>\nThis chat's working folder had been deleted outside the app. MonoCode recreated it from the branch ${broughtBack}. Edits that were never committed, and ignored files such as node_modules, are not in it. Check the files before relying on earlier work.\n</restored_folder>`,
+            );
+          }
           // Slot 6b: handbacks from sessions this one started, since the
           // user last wrote, go out once with the next message.
           const handbacks: HandbackMeta[] = [];
@@ -10079,6 +10127,7 @@ function Workspace({
       return true;
     },
     [
+      keepSavedBranch,
       applyProjectLocationChange,
       countLateTurnCost,
       dismissNoticesForContinuedSession,

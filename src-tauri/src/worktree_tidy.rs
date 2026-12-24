@@ -777,12 +777,19 @@ fn restore(
         let destination = path_to_js(path);
         args.extend(["--", &destination, branch]);
         git_checked(root, &args)?;
-        list(root)?
+        let restored = list(root)?
             .into_iter()
             .find(|tree| valid(tree) && at_path(tree))
-            .ok_or("Could not find the restored working copy")?
+            .ok_or("Could not find the restored working copy")?;
+        // Git does not bring back ignored setup files such as `.env`.
+        crate::worktree_seed::seed_ignored_files(
+            Path::new(&trees[0].path),
+            Path::new(&restored.path),
+        );
+        restored
     };
     sizes::invalidate(path);
+    crate::fs::forget_git_info();
     let conn = store.lock_conn()?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     // Use Git's path, as prepare_removal did, even for a /var alias.

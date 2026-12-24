@@ -1,0 +1,213 @@
+{
+  "name": "worktree-deleted-outside-claude",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "remember-alpha"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: remember-alpha",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "node",
+      "name": "delete-folder-remove",
+      "script": "tests/smoke/worktree-deleted-outside.mjs",
+      "args": [
+        "{{project}}",
+        "remove"
+      ]
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-remove"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Brought it back from mc/",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 1 earlier",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-brought-back"
+    },
+    {
+      "do": "git",
+      "args": [
+        "worktree",
+        "list"
+      ],
+      "cwd": "{{project}}",
+      "expect": "mc/",
+      "timeout": 5000
+    },
+    {
+      "do": "wait",
+      "ms": 800
+    },
+    {
+      "do": "node",
+      "name": "delete-folder-rm",
+      "script": "tests/smoke/worktree-deleted-outside.mjs",
+      "args": [
+        "{{project}}",
+        "rm"
+      ]
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-rm"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "Brought it back from feat/switched",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 2 earlier",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "text": "No such file or directory"
+    },
+    {
+      "do": "expectNot",
+      "text": "No branch selected"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-brought-back-again"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "node",
+      "name": "delete-folder-remove-switched",
+      "script": "tests/smoke/worktree-deleted-outside.mjs",
+      "args": [
+        "{{project}}",
+        "remove"
+      ]
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 3 earlier",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "git",
+      "args": [
+        "worktree",
+        "list"
+      ],
+      "cwd": "{{project}}",
+      "expect": "feat/switched",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-brought-back-switched"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}
