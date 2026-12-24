@@ -3246,8 +3246,10 @@ function Workspace({
   // agent can switch branches, and a deleted folder comes back from this one.
   const keepSavedBranch = useCallback(
     (saved: Session, branch: string | null | undefined) => {
+      // Chats sharing the folder follow too. A detached HEAD reads as a commit
+      // id, which cannot bring a folder back, so the last real branch stays.
+      if (branch && /^[0-9a-f]{7,40}$/.test(branch)) return;
       const switched = (s: Session) =>
-        s.id === saved.id &&
         !!s.worktreeCwd &&
         !s.worktreeRemoved &&
         s.worktreeCwd === saved.worktreeCwd &&

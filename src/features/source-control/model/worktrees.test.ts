@@ -350,7 +350,8 @@ describe("worktrees removed outside the app", () => {
   });
 
   describe("bringing a deleted worktree back", () => {
-    const chat = { cwd: "/repo", worktreeCwd: tree.path, branch: "feature" };
+    const chat = { id: "a", cwd: "/repo", worktreeCwd: tree.path, branch: "feature" };
+    const other = { ...chat, id: "b" };
     let known: Worktree[];
     let steps: string[];
     const stop = async () => void steps.push("stop");
@@ -384,7 +385,7 @@ describe("worktrees removed outside the app", () => {
       expect(await bringBackWorktree({ ...chat, branch: undefined }, stop)).toBeNull();
       expect(await bringBackWorktree({ ...chat, worktreeRemoved: true }, stop)).toBeNull();
       expect(await bringBackWorktree({ ...chat, orchestrationLeadId: "lead" }, stop)).toBeNull();
-      expect(await bringBackWorktree({ cwd: "/repo", branch: "main" }, stop)).toBeNull();
+      expect(await bringBackWorktree({ id: "a", cwd: "/repo", branch: "main" }, stop)).toBeNull();
       // An unmounted volume must not be filled in.
       dirs.clear();
       expect(await bringBackWorktree(chat, stop)).toBeNull();
@@ -400,9 +401,25 @@ describe("worktrees removed outside the app", () => {
     });
 
     it("restores a shared folder once and restarts both agents", async () => {
-      const both = [bringBackWorktree(chat, stop), bringBackWorktree(chat, stop)];
+      const both = [bringBackWorktree(chat, stop), bringBackWorktree(other, stop)];
       expect(await Promise.all(both)).toEqual(["feature", "feature"]);
       expect(steps).toEqual(["restore feature", "stop", "stop"]);
+    });
+
+    it("restarts another chat's agent when it writes later", async () => {
+      expect(await bringBackWorktree(chat, stop)).toBe("feature");
+      expect(await bringBackWorktree(other, stop)).toBeNull();
+      expect(await bringBackWorktree(other, stop)).toBeNull();
+      expect(steps).toEqual(["restore feature", "stop", "stop"]);
+    });
+
+    it("tries its own branch when the other chat has none", async () => {
+      const both = [
+        bringBackWorktree({ ...chat, branch: undefined }, stop),
+        bringBackWorktree(other, stop),
+      ];
+      expect((await Promise.all(both))[1]).toBe("feature");
+      expect(steps.filter((step) => step.startsWith("restore"))).toEqual(["restore feature"]);
     });
   });
 });

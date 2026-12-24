@@ -159,6 +159,8 @@ export async function worktreeDeletedExternally(path: string) {
 
 /** Chats can share a folder: a second message waits for the first restore. */
 const bringingBack = new Map<string, Promise<string | null>>();
+/** Chats restarted since a folder came back. Others may still sit in the deleted one. */
+const restartedSince = new Map<string, Set<string>>();
 
 /**
  * Put a chat's worktree back at the same path when something outside the app
@@ -168,7 +170,12 @@ const bringingBack = new Map<string, Promise<string | null>>();
 export async function bringBackWorktree(
   session: Pick<
     Session,
-    "cwd" | "worktreeCwd" | "worktreeRemoved" | "branch" | "orchestrationLeadId"
+    | "id"
+    | "cwd"
+    | "worktreeCwd"
+    | "worktreeRemoved"
+    | "branch"
+    | "orchestrationLeadId"
   >,
   /** An idle agent still sits in the deleted folder and has to restart. */
   stopAgent: () => Promise<void>,
@@ -178,9 +185,13 @@ export async function bringBackWorktree(
   if (!worktreeCwd || session.worktreeRemoved || session.orchestrationLeadId)
     return null;
   const key = pathKey(worktreeCwd);
-  let restore = bringingBack.get(key);
-  if (!restore) {
-    restore = (async () => {
+  let branch: string | null = null;
+  // Another chat's restore can fail on its own branch, so then try this one's.
+  for (let other; !branch && (other = bringingBack.get(key)); ) {
+    branch = await other.catch(() => null);
+  }
+  if (!branch) {
+    const restore = (async () => {
       if (!(await worktreeDeletedExternally(worktreeCwd))) return null;
       // The agent may have switched branches since the chat last saved one.
       const { worktrees } = await listWorktrees(cwd);
@@ -188,12 +199,17 @@ export async function bringBackWorktree(
       const branch = known ? known.branch : session.branch;
       if (!branch) return null;
       await restoreWorktree(cwd, worktreeCwd, branch, []);
+      restartedSince.set(key, new Set());
       return branch;
     })().finally(() => bringingBack.delete(key));
     bringingBack.set(key, restore);
+    branch = await restore;
   }
-  const branch = await restore;
-  if (branch) await stopAgent();
+  const restarted = restartedSince.get(key);
+  if (restarted && !restarted.has(session.id)) {
+    await stopAgent();
+    restarted.add(session.id);
+  }
   return branch;
 }
 
