@@ -100,8 +100,10 @@ it("asks only on Decide, fails closed on a lost status and never forces a discar
   session.blocks.push({ id: "prompt", role: "user", text: "Hello" });
   let fail = false;
   const mutations = vi.fn();
-  mockIPC((command) => {
+  mockIPC((command, args) => {
     if (command === "git_worktree_merge_status") {
+      // The branch lets a chat whose folder was deleted still be checked.
+      expect(args).toMatchObject({ branch: "mc/x" });
       if (fail) throw new Error("unavailable");
       return { branch: "mc/x", target: "main", ahead: 1, dirty: false };
     }
@@ -125,7 +127,7 @@ it("asks only on Decide, fails closed on a lost status and never forces a discar
 
     fail = true;
     const decide = { quiet: false as const, keepFolder: vi.fn() };
-    await expect(control.onArchive(session.id, true, decide)).rejects.toThrow("Could not check");
+    await expect(control.onArchive(session.id, true, decide)).rejects.toThrow("Could not check for unmerged work: unavailable");
     fail = false;
     let decision!: Promise<boolean>;
     await act(async () => { decision = control.onArchive(session.id, true, decide); });

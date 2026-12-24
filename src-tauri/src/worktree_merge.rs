@@ -280,6 +280,32 @@ fn same_path(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Checks a merge target by name and returns the commit it points at.
+fn resolve_target(
+    repo_root: &Path,
+    target: &str,
+    branch: &str,
+    extra_env: &[EnvOverride<'_>],
+) -> Result<String, String> {
+    if target.is_empty() || target.starts_with('-') || target.starts_with('@') {
+        return Err("Enter a valid target branch name".into());
+    }
+    git_stdout_env(repo_root, &["check-ref-format", "--branch", target], extra_env)
+        .map_err(|err| format!("Invalid target branch '{target}': {err}"))?;
+    if target == branch {
+        return Err("Target branch cannot be the worktree's own branch".into());
+    }
+    let target_commit_spec = format!("refs/heads/{target}^{{commit}}");
+    Ok(git_stdout_env(
+        repo_root,
+        &["rev-parse", "--verify", "--end-of-options", &target_commit_spec],
+        extra_env,
+    )
+    .map_err(|err| format!("Target branch '{target}' does not exist: {err}"))?
+    .trim()
+    .to_string())
+}
+
 fn resolve_inputs(
     cwd: &Path,
     path: &Path,
@@ -315,23 +341,7 @@ fn resolve_inputs(
     }
 
     let target = target.trim();
-    if target.is_empty() || target.starts_with('-') || target.starts_with('@') {
-        return Err("Enter a valid target branch name".into());
-    }
-    git_stdout_env(&repo_root, &["check-ref-format", "--branch", target], extra_env)
-        .map_err(|err| format!("Invalid target branch '{target}': {err}"))?;
-    if target == branch {
-        return Err("Target branch cannot be the worktree's own branch".into());
-    }
-    let target_commit_spec = format!("refs/heads/{target}^{{commit}}");
-    let target_oid = git_stdout_env(
-        &repo_root,
-        &["rev-parse", "--verify", "--end-of-options", &target_commit_spec],
-        extra_env,
-    )
-    .map_err(|err| format!("Target branch '{target}' does not exist: {err}"))?
-    .trim()
-    .to_string();
+    let target_oid = resolve_target(&repo_root, target, &branch, extra_env)?;
 
     let target_checkout = trees
         .iter()
@@ -526,6 +536,51 @@ fn remove_worktree_and_branch(
         extra_env,
     )?;
     Ok(())
+}
+
+/// True only when the folder itself is gone. A missing parent may be a drive
+/// that is not mounted, so that does not count.
+fn folder_is_gone(path: &Path) -> bool {
+    matches!(std::fs::symlink_metadata(path), Err(err) if err.kind() == ErrorKind::NotFound)
+        && path.parent().is_some_and(Path::is_dir)
+}
+
+/// Status for a chat whose worktree folder was deleted outside the app. No
+/// uncommitted files are left, so only the branch's own commits count.
+fn branch_status(cwd: &Path, branch: &str, target: &str) -> Result<MergeStatus, String> {
+    let trees = list_worktrees(cwd, &[])?;
+    let main_tree = trees
+        .first()
+        .ok_or_else(|| "No working copies found in repository".to_string())?;
+    let repo_root = Path::new(&main_tree.path);
+    if !branch.starts_with("mc/") || branch.len() <= 3 {
+        return Err(format!("Expected an mc/ branch (got '{branch}')"));
+    }
+    git_stdout_env(repo_root, &["check-ref-format", "--branch", branch], &[])?;
+    let target = target.trim();
+    resolve_target(repo_root, target, branch, &[])?;
+
+    // An empty listing means the branch was deleted too; a failed one is an error.
+    let branch_ref = format!("refs/heads/{branch}");
+    let refs = git_stdout_env(
+        repo_root,
+        &["for-each-ref", "--format=%(refname)", "--", &branch_ref],
+        &[],
+    )?;
+    let (ahead, behind) = if refs.lines().any(|line| line == branch_ref) {
+        ahead_behind(repo_root, target, branch, &[])?
+    } else {
+        (0, 0)
+    };
+    Ok(MergeStatus {
+        branch: branch.to_string(),
+        target: target.to_string(),
+        ahead,
+        behind,
+        dirty: false,
+        target_checkout: None,
+        target_dirty: false,
+    })
 }
 
 fn merge_status(cwd: &Path, path: &Path, target: &str) -> Result<MergeStatus, String> {
@@ -728,9 +783,14 @@ pub async fn git_worktree_merge_status(
     cwd: String,
     path: String,
     target: String,
+    branch: Option<String>,
 ) -> Result<MergeStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        merge_status(&expand_home(&cwd), &expand_home(&path), &target)
+        let (cwd, path) = (expand_home(&cwd), expand_home(&path));
+        match branch {
+            Some(branch) if folder_is_gone(&path) => branch_status(&cwd, &branch, &target),
+            _ => merge_status(&cwd, &path, &target),
+        }
     })
     .await
     .map_err(|error| error.to_string())?

@@ -551,3 +551,34 @@ fn rejects_non_mc_branches_unregistered_paths_and_option_like_targets() {
     let _spawn_guard = crate::worktree_lifecycle::reserve_spawn(&mc_wt).unwrap();
     assert!(merge_back(&repo.root, &mc_wt, "main", "msg").is_err());
 }
+
+#[test]
+fn a_deleted_folder_reports_its_branch() {
+    let repo = TempRepo::new();
+    let wt = repo.add_worktree("mc/gone", "main");
+    assert!(!folder_is_gone(&wt));
+    std::fs::remove_dir_all(&wt).unwrap();
+    git_checked(&repo.root, &["worktree", "prune"]).unwrap();
+    assert!(folder_is_gone(&wt));
+    // An unmounted drive takes the parent with it, so it does not count.
+    assert!(!folder_is_gone(&wt.join("nested")));
+
+    // Everything landed: nothing to lose.
+    let status = branch_status(&repo.root, "mc/gone", "main").unwrap();
+    assert_eq!((status.ahead, status.dirty), (0, false));
+
+    // Commits only on the branch are still reported.
+    let again = repo.add_worktree("mc/ahead", "main");
+    commit_file(&again, "only_here.txt", "work\n", "unmerged");
+    std::fs::remove_dir_all(&again).unwrap();
+    assert_eq!(branch_status(&repo.root, "mc/ahead", "main").unwrap().ahead, 1);
+
+    // The branch went too: nothing is left for a close to lose.
+    git_checked(&repo.root, &["branch", "-D", "mc/gone"]).unwrap();
+    assert_eq!(branch_status(&repo.root, "mc/gone", "main").unwrap().ahead, 0);
+
+    // Anything unclear still fails.
+    assert!(branch_status(&repo.root, "mc/ahead", "does-not-exist").is_err());
+    assert!(branch_status(&repo.root, "main", "main").is_err());
+    assert!(branch_status(&repo.dir, "mc/ahead", "main").is_err());
+}

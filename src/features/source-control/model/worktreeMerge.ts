@@ -27,15 +27,18 @@ export type MergeResult = {
   removed: boolean;
 };
 
+/** With `branch`, a worktree folder that was deleted reports that branch instead of failing. */
 export function worktreeMergeStatus(
   cwd: string,
   path: string,
   target: string,
+  branch?: string,
 ): Promise<MergeStatus> {
   return invoke<MergeStatus>("git_worktree_merge_status", {
     cwd,
     path,
     target,
+    branch,
   });
 }
 
