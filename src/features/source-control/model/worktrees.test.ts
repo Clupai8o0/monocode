@@ -14,6 +14,7 @@ import {
   sessionInWorktree,
   detachSessionWorktree,
   assertWorktreeFilesClosed,
+  bringBackWorktree,
   listWorktrees,
   removeWorktree,
   worktreeDeletedExternally,
@@ -346,5 +347,34 @@ describe("worktrees removed outside the app", () => {
     // An unmounted volume takes the parent with it; keep the session bound.
     dirs.delete("/repo-worktrees");
     expect(await worktreeDeletedExternally(tree.path)).toBe(false);
+  });
+
+  it("brings a deleted worktree back from its branch, after stopping the agent", async () => {
+    const chat = { cwd: "/repo", worktreeCwd: tree.path, branch: "feature" };
+    const steps: string[] = [];
+    const stop = async () => void steps.push("stop");
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "git_worktree_restore") {
+        steps.push("restore");
+        expect(args).toEqual({ cwd: "/repo", path: tree.path, branch: "feature", sessionIds: [] });
+        return tree;
+      }
+      const { path } = args as { path: string };
+      return dirs.has(path) ? { path, identity: "dir" } : null;
+    });
+    dirs.clear();
+    dirs.add("/repo-worktrees");
+    dirs.add(tree.path);
+    expect(await bringBackWorktree(chat, stop)).toBeNull();
+    dirs.delete(tree.path);
+    expect(await bringBackWorktree({ ...chat, branch: undefined }, stop)).toBeNull();
+    expect(await bringBackWorktree({ ...chat, worktreeRemoved: true }, stop)).toBeNull();
+    expect(await bringBackWorktree({ cwd: "/repo", branch: "main" }, stop)).toBeNull();
+    expect(steps).toEqual([]);
+    expect(await bringBackWorktree(chat, stop)).toBe("feature");
+    expect(steps).toEqual(["stop", "restore"]);
+    // An unmounted volume must not be filled in.
+    dirs.clear();
+    expect(await bringBackWorktree(chat, stop)).toBeNull();
   });
 });

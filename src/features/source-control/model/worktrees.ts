@@ -5,6 +5,7 @@ import {
   notifyGitChanged,
   resolveProjectLocation,
 } from "../../../platform/tauri/fs";
+import { restoreWorktree } from "../../../platform/tauri/worktreeTidy";
 import { isFilesystemTab, type FilePaneTab } from "../../workspace/model/layout";
 import {
   recordWorktreeChange,
@@ -154,6 +155,24 @@ export async function worktreeDeletedExternally(path: string) {
     resolveProjectLocation(parentPath(path)),
   ]);
   return !tree && !!parent;
+}
+
+/**
+ * Put a chat's worktree back at the same path when something outside the app
+ * deleted the folder but left its branch, so the chat keeps its conversation.
+ * Returns the branch, or null when there is nothing to bring back.
+ */
+export async function bringBackWorktree(
+  session: Pick<Session, "cwd" | "worktreeCwd" | "worktreeRemoved" | "branch">,
+  /** An idle agent still sits in the deleted folder and has to restart. */
+  stopAgent: () => Promise<void>,
+): Promise<string | null> {
+  const { cwd, worktreeCwd, branch } = session;
+  if (!worktreeCwd || !branch || session.worktreeRemoved) return null;
+  if (!(await worktreeDeletedExternally(worktreeCwd))) return null;
+  await stopAgent();
+  await restoreWorktree(cwd, worktreeCwd, branch, []);
+  return branch;
 }
 
 export function assertWorktreeFilesClosed(

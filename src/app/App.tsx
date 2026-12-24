@@ -261,6 +261,7 @@ import {
 import { useProjectDiffStats } from "../features/source-control/hooks/useProjectDiffStats";
 import {
   assertWorktreeFilesClosed,
+  bringBackWorktree,
   createOrchestrationWorktree,
   createWorktree,
   detachSessionWorktree,
@@ -9208,6 +9209,23 @@ function Workspace({
       void (async () => {
         let workCwd = initialWorkCwd;
         let draftTree: Awaited<ReturnType<typeof createWorktree>> | undefined;
+        const broughtBack = remoteProjectFor(current.cwd)
+          ? null
+          : await bringBackWorktree(current, () =>
+              stopHarnessSession(current.harness, sessionId),
+            ).catch((error: unknown) => {
+              // The turn then fails on the missing folder and offers another.
+              report(error, "slot3.bringBackWorktree");
+              return null;
+            });
+        if (turnGen.current.get(sessionId) !== gen) return;
+        if (broughtBack) {
+          enqueueHarnessEvent(sessionId, {
+            type: "status",
+            text: `This chat’s folder had been deleted. Brought it back from ${broughtBack}. Changes that were never committed are gone.`,
+          });
+          flushHarnessEvents();
+        }
         // An automatic worktree needs a branch to merge back into; on a
         // detached HEAD the composer shows the project folder, so stay there.
         const autoTarget =
@@ -9716,6 +9734,11 @@ function Workspace({
           const habitPosts = mono ? unseenHabitPosts(current.blocks) : [];
           if (habitPosts.length) {
             appContext.push(habitPostsContext(habitPosts));
+          }
+          if (broughtBack && !rawCommand) {
+            appContext.push(
+              `<restored_folder>\nThis chat's working folder had been deleted outside the app. MonoCode recreated it from the branch ${broughtBack}. Edits that were never committed, and ignored files such as node_modules, are gone. Check the files before relying on earlier work.\n</restored_folder>`,
+            );
           }
           // Slot 6b: handbacks from sessions this one started, since the
           // user last wrote, go out once with the next message.
