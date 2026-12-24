@@ -30,7 +30,13 @@ class ModelDisplayTest
         assertEquals("Fix sidebar", sessionDisplayTitle("Claude · **Fix** sidebar", "claude"))
         assertEquals("Run make now", sessionDisplayTitle("# Run `make`\n now", "claude"))
         assertEquals("Untitled session", sessionDisplayTitle("", "claude"))
-        assertEquals("New session", sessionDisplayTitle("Claude", "claude"))
+        assertEquals("New session", sessionDisplayTitle("claude", "claude"))
+        assertEquals("New session", sessionDisplayTitle("Claude Code", "claude"))
+        assertEquals("New session", sessionDisplayTitle("Grok Build", "grok"))
+        assertEquals("Claude", sessionDisplayTitle("Claude", "claude"))
+        // Before the chat's agent is known.
+        assertEquals("Fix sidebar", sessionDisplayTitle("codex · Fix sidebar", ""))
+        assertEquals("Untitled session", sessionDisplayTitle("", ""))
     }
 
     @Test fun effortIsFoundUnderEachAgentsName()

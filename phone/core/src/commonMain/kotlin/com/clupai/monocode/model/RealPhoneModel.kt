@@ -161,7 +161,10 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 return@launch
             }
             for ((id, catalog) in loaded) {
-                catalogMemory[id] = catalog
+                // The host may have answered while the disk was read.
+                if (id !in catalogMemory) {
+                    catalogMemory[id] = catalog
+                }
             }
         }
     }

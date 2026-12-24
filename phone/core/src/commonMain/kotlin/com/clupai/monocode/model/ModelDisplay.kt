@@ -1,6 +1,5 @@
 package com.clupai.monocode.model
 
-import com.clupai.monocode.core.HARNESS_LABELS
 import com.clupai.monocode.core.ModelCatalog
 
 /** Display name from a catalog row, or a tidied id when the catalog is missing. */
@@ -43,16 +42,34 @@ fun sessionEffort(settings: Map<String, String>): String?
 
 private val EFFORT_IDS = setOf("effort", "reasoningeffort", "reasoning")
 
+/** `HARNESS_TITLE` in the Mac's `session.ts`: the title of a chat nobody has named yet. */
+private val HARNESS_TITLES = mapOf(
+    "claude" to "Claude Code",
+    "codex" to "Codex",
+    "cursor" to "Cursor",
+    "grok" to "Grok Build",
+    "opencode" to "OpenCode",
+    "pi" to "Pi",
+    "omp" to "omp",
+    "fx" to "fx",
+    "hermes" to "Hermes Agent",
+    "antigravity" to "Antigravity",
+    "devin" to "Devin",
+)
+
 /** Same title rule as the Mac tab strip, then strip Markdown marks for phone rows. */
 fun sessionDisplayTitle(title: String, harness: String): String
 {
-    // The Mac stores `codex · Title`, with the agent's id in front.
+    // The Mac stores `codex · Title`, with the agent's id in front. A chat bar can open before it knows the agent.
     var text = title.trim()
-    if (text.equals(harness, ignoreCase = true) || text == HARNESS_LABELS[harness]) {
-        return "New session"
-    }
-    if (text.startsWith("$harness · ", ignoreCase = true)) {
-        text = text.drop(harness.length + 3)
+    val id = harness.ifEmpty { HARNESS_TITLES.keys.firstOrNull { text == it || text.startsWith("$it · ") } }
+    if (id != null) {
+        if (text == id || text == HARNESS_TITLES[id]) {
+            return "New session"
+        }
+        if (text.startsWith("$id · ", ignoreCase = true)) {
+            text = text.drop(id.length + 3)
+        }
     }
     text = stripMarkdownMarks(text).trim()
     return text.ifEmpty { "Untitled session" }
