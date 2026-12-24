@@ -24,12 +24,8 @@ export type Worktree = {
 };
 export type Worktrees = { worktrees: Worktree[]; defaultRoot: string };
 
-/** dirty and unpushed are null unless status is requested. */
-export const listWorktrees = (cwd: string, status?: "own" | "all") =>
-  invokeWorkspace<Worktrees>(
-    "git_worktrees",
-    status ? { cwd, status } : { cwd },
-  );
+export const listWorktrees = (cwd: string) =>
+  invokeWorkspace<Worktrees>("git_worktrees", { cwd });
 
 export async function createWorktree(
   cwd: string,

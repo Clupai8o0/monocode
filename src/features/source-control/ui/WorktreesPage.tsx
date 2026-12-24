@@ -58,11 +58,7 @@ export function WorktreesPage({
   const [project, setProject] = useState(
     cwd === "~" ? (projects[0]?.path ?? "") : cwd,
   );
-  const {
-    data,
-    error: loadError,
-    refresh,
-  } = useProjectWorktrees(project, true, "all");
+  const { data, error: loadError, refresh } = useProjectWorktrees(project);
   const worktrees = data?.worktrees.filter((tree) => !tree.isMain) ?? [];
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);

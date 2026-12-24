@@ -297,7 +297,6 @@ it("keeps the settings rows mounted through focus refreshes and failures", async
       }),
     ),
   );
-  expect(listWorktrees).toHaveBeenCalledWith("/settings-refresh", "all");
   const reveal = container.querySelector('[aria-label="Reveal feature"]');
   expect(reveal).not.toBeNull();
   const request = deferred();

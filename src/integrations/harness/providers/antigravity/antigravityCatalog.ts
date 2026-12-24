@@ -1,13 +1,5 @@
 import { homeDir } from "../../../../platform/tauri/fs";
-import {
-  antigravityRoute,
-  isRoutePaused,
-  loadPausedRoutes,
-} from "../../../../fork/pausedRoutes/pausedRoutes";
-import {
-  type AgentModel,
-  setHarnessModels,
-} from "../../../../features/sessions/model/models";
+import { setHarnessModels } from "../../../../features/sessions/model/models";
 import { AcpClient } from "../../core/acp";
 import {
   killChild,
@@ -27,40 +19,18 @@ let inflight: Promise<void> | null = null;
 
 export function refreshAntigravityCatalog(): Promise<void> {
   if (inflight) return inflight;
-  // Read the pause list even when the probe fails, so the seed default skips paused routes.
-  const pausedLoad = loadPausedRoutes();
   inflight = discoverAntigravityModels()
-    .then(async (models) => {
-      const paused = await pausedLoad;
-      if (models.length === 0) return;
-      const suffix = " (paused)";
-      const annotated = models.map((model) =>
-        annotatePausedModel(model, paused, suffix),
-      );
-      setHarnessModels("antigravity", annotated);
+    .then((models) => {
+      if (models.length > 0) setHarnessModels("antigravity", models);
     })
-    .catch(async (error: unknown) => {
+    .catch((error: unknown) => {
       // Preserve the last live catalog (or startup seeds) when offline/logged out.
       console.debug("[monocode] antigravity catalog", error);
-      await pausedLoad;
     })
     .finally(() => {
       inflight = null;
     });
   return inflight;
-}
-
-function annotatePausedModel(
-  model: AgentModel,
-  paused: Record<string, string>,
-  suffix: string,
-): AgentModel {
-  const nativeId = model.nativeId;
-  if (!nativeId) return model;
-  const route = antigravityRoute(nativeId);
-  if (!isRoutePaused(route, paused)) return model;
-  if (model.name.endsWith(suffix)) return model;
-  return { ...model, name: `${model.name}${suffix}` };
 }
 
 export async function discoverAntigravityModels(workingDirectory?: string) {

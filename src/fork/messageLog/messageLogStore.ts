@@ -521,8 +521,7 @@ export function publishMonoSessions(sessions: readonly MonoSessionRef[]): void {
       (ref, index) =>
         ref.id === mono[index].id &&
         ref.providerSessionId === mono[index].providerSessionId &&
-        ref.placeId === mono[index].placeId &&
-        ref.cwd === mono[index].cwd,
+        ref.placeId === mono[index].placeId,
     );
   if (same) {
     return;

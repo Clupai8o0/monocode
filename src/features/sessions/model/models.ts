@@ -6,11 +6,6 @@ import {
   isHarnessAvailable,
 } from "../../../integrations/harness/core/availabilityState";
 import { HIDDEN_PROVIDERS } from "../../../fork/hiddenFeatures";
-import {
-  antigravityRoute,
-  isRoutePaused,
-  pausedRoutesSnapshot,
-} from "../../../fork/pausedRoutes/pausedRoutes";
 import { cappedStartSettings } from "../../../fork/effortAsk/effortCap";
 
 export type ModelSettingChoice = {
@@ -58,23 +53,6 @@ const DEEPSEEK_EFFORT: ModelSetting = {
     { value: "low", label: "Low" },
     { value: "high", label: "High" },
     { value: "max", label: "Max" },
-  ],
-};
-
-/**
- * `agy acp` advertises a `thought_level` option of `low`, `medium`, `high`
- * and `xhigh`, starting on `high`. Used until the live catalog lands.
- */
-const ANTIGRAVITY_EFFORT: ModelSetting = {
-  id: "effort",
-  label: "Effort",
-  kind: "select",
-  value: "high",
-  options: [
-    { value: "low", label: "Low" },
-    { value: "medium", label: "Medium" },
-    { value: "high", label: "High" },
-    { value: "xhigh", label: "Extra" },
   ],
 };
 
@@ -315,45 +293,11 @@ export const MODELS: AgentModel[] = [
     nativeId: "deepseek-official/deepseek-flash",
     settings: [DEEPSEEK_EFFORT],
   },
-  // `agy acp` model ids, as its `model` config option lists them.
-  {
-    id: "antigravity:gemini-4-neon",
-    harness: "antigravity",
-    name: "Gemini 4 Neon",
-    nativeId: "gemini-4-neon",
-    settings: [ANTIGRAVITY_EFFORT],
-  },
-  {
-    id: "antigravity:gemini-4-carbon",
-    harness: "antigravity",
-    name: "Gemini 4 Carbon",
-    nativeId: "gemini-4-carbon",
-    settings: [ANTIGRAVITY_EFFORT],
-  },
-  {
-    id: "antigravity:gemini-4-hydrogen",
-    harness: "antigravity",
-    name: "Gemini 4 Hydrogen",
-    nativeId: "gemini-4-hydrogen",
-    settings: [ANTIGRAVITY_EFFORT],
-  },
   {
     id: "antigravity:gemini-3.8-flash-high",
     harness: "antigravity",
     name: "Gemini 3.8 Flash (High)",
     nativeId: "gemini-3.8-flash-high",
-  },
-  {
-    id: "antigravity:claude-sonnet-5-5",
-    harness: "antigravity",
-    name: "Claude Sonnet 5.5",
-    nativeId: "claude-sonnet-5-5",
-  },
-  {
-    id: "antigravity:claude-opus-5-5",
-    harness: "antigravity",
-    name: "Claude Opus 5.5",
-    nativeId: "claude-opus-5-5",
   },
   {
     id: "devin:adaptive",
@@ -412,7 +356,7 @@ export const DEFAULT_MODEL_ID: Record<HarnessId, string> = {
   fx: "fx:zai/glm-5.2-fast",
   hermes: "hermes:default",
   deepseek: "deepseek:deepseek-official/deepseek-v4-flash",
-  antigravity: "antigravity:gemini-4-neon",
+  antigravity: "antigravity:gemini-3.8-flash-high",
   devin: "devin:adaptive",
   vivobook: "vivobook:opus-5-5",
 };
@@ -499,11 +443,7 @@ export function resetHarnessModelOverlays() {
 }
 
 export function defaultModelId(harness: HarnessId): string {
-  const overlay = overlayDefaults[harness];
-  if (overlay) return overlay;
-  // Before a live catalog lands, the bundled Antigravity seeds still honour paused routes.
-  if (harness === "antigravity") return pickDefaultId(harness, baseModelsFor(harness));
-  return DEFAULT_MODEL_ID[harness];
+  return overlayDefaults[harness] ?? DEFAULT_MODEL_ID[harness];
 }
 
 // `modelsFor`/`findModel` sit in render bodies (every session card, every
@@ -1312,26 +1252,6 @@ function pickDefaultId(harness: HarnessId, models: AgentModel[]): string {
       models[0]?.id ??
       DEFAULT_MODEL_ID.fx
     );
-  }
-  if (harness === "antigravity") {
-    const paused = pausedRoutesSnapshot();
-    const routePaused = (nativeId: string | undefined) =>
-      nativeId != null && isRoutePaused(antigravityRoute(nativeId), paused);
-    const anyPaused = models.some((model) => routePaused(model.nativeId));
-    if (anyPaused) {
-      // Same pick as with nothing paused (the bundled default, else the first
-      // model) while those are open; Sonnet only once the first model is paused.
-      const open = models.filter((model) => !routePaused(model.nativeId));
-      const first = models[0] && open.includes(models[0]) ? models[0] : undefined;
-      return (
-        open.find((model) => model.id === DEFAULT_MODEL_ID.antigravity)?.id ??
-        first?.id ??
-        open.find((model) => model.nativeId === "claude-sonnet-5-5")?.id ??
-        open[0]?.id ??
-        models[0]?.id ??
-        DEFAULT_MODEL_ID.antigravity
-      );
-    }
   }
   return (
     models.find((model) => model.id === DEFAULT_MODEL_ID[harness])?.id ??

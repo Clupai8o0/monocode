@@ -17,8 +17,6 @@ import {
   promoteLastAssistantToPlan,
   stopStreaming,
 } from "./apply";
-import type { HarnessEvent } from "./types";
-import { REMOTE_TURN_STATUS } from "../../../fork/remoteControl/remoteTurn";
 
 let now = 0;
 
@@ -28,100 +26,6 @@ it("keeps a delivery attached to its answer past a mid-turn follow-up", () => {
   session.blocks.push({ id: "follow-up", role: "user", text: "And?", sentAt: 10 });
   session = applyHarnessEvent(session, { type: "file.delivered", text: "[file](</tmp/a.html>)" });
   expect(session.blocks.filter((block) => block.role === "assistant").map((block) => block.text)).toEqual(["Answer\n\n[file](</tmp/a.html>)"]);
-});
-
-describe("a remote turn still running when a message is sent (fork)", () => {
-  const texts = (session: Session) => session.blocks.map((block) => block.text);
-  const earlier = (session: Session, event: HarnessEvent) =>
-    applyHarnessEvent(session, { type: "earlier.turn", event });
-  const remote = () => {
-    let session = appendUser(newSession("claude", "/tmp"), "Old question");
-    session = applyHarnessEvent(session, { type: "message.delta", text: "Old answer" });
-    session = stopStreaming(session);
-    return applyHarnessEvent(session, { type: "status", text: REMOTE_TURN_STATUS });
-  };
-
-  it("joins a reply cut by the message into one block", () => {
-    let session = applyHarnessEvent(remote(), { type: "message.delta", text: "```ts\nconst a" });
-    session = appendUser(session, "My question");
-    session = earlier(session, { type: "message.delta", text: " = 1;\n```" });
-    session = earlier(session, { type: "message.completed" });
-    expect(texts(session).slice(3)).toEqual(["```ts\nconst a = 1;\n```", "My question"]);
-    expect(session.blocks.some((block) => block.streaming)).toBe(false);
-  });
-
-  it("opens above the message it overtook, not at an older remote turn", () => {
-    let session = applyHarnessEvent(remote(), { type: "message.delta", text: "First reply" });
-    session = appendUser(stopStreaming(session), "Second question");
-    session = applyHarnessEvent(session, { type: "message.delta", text: "Second answer" });
-    session = appendUser(stopStreaming(session), "My question");
-    session = earlier(session, { type: "status", text: REMOTE_TURN_STATUS });
-    session = earlier(session, { type: "message.delta", text: "Second reply" });
-    expect(texts(session).slice(4)).toEqual([
-      "Second question", "Second answer", REMOTE_TURN_STATUS, "Second reply", "My question",
-    ]);
-  });
-
-  it("opens after a message that failed, not above it", () => {
-    let session = appendUser(newSession("claude", "/tmp"), "Failed question");
-    session = applyHarnessEvent(session, { type: "session.error", message: "No connection" });
-    session = earlier(session, { type: "status", text: REMOTE_TURN_STATUS });
-    expect(texts(session).at(0)).toBe("Failed question");
-    expect(texts(session).at(-1)).toBe(REMOTE_TURN_STATUS);
-  });
-
-  it("looks past messages still in the queue", () => {
-    let session = appendUser(newSession("claude", "/tmp"), "My question");
-    const queued = { id: "queued", role: "user" as const, text: "Later" };
-    session = {
-      ...session,
-      blocks: [...session.blocks, queued],
-      queuedMessages: [{ id: "q1", text: "Later", attachments: [], blockId: "queued" }],
-    };
-    session = earlier(session, { type: "status", text: REMOTE_TURN_STATUS });
-    expect(texts(session)).toEqual([REMOTE_TURN_STATUS, "My question", "Later"]);
-  });
-
-  it("leaves its approval open to answer when a message is sent", () => {
-    const approval = { type: "approval.requested", requestId: 7, title: "Run check" } as const;
-    const open = (session: Session) =>
-      session.blocks.some((block) => block.approval && !block.approval.decided);
-    const phone = applyHarnessEvent(remote(), approval);
-    expect(open(appendUser(phone, "My question"))).toBe(true);
-    const mine = applyHarnessEvent(appendUser(newSession("claude", "/tmp"), "Go"), approval);
-    expect(open(appendUser(mine, "Next"))).toBe(false);
-  });
-
-  it("keeps output at the end while no message has been added yet", () => {
-    let session: Session = { ...remote(), busy: true };
-    session = applyHarnessEvent(session, { type: "status", text: "Compacting context…" });
-    session = earlier(session, { type: "message.delta", text: "Reply to the phone" });
-    session = earlier(session, { type: "session.idle" });
-    expect(texts(session)).toEqual([
-      "Old question", "Old answer", REMOTE_TURN_STATUS, "Compacting context…", "Reply to the phone",
-    ]);
-    expect(session.busy).toBe(true);
-  });
-
-  it("puts an earlier turn's reply above the message waiting for it", () => {
-    let session = applyHarnessEvent(newSession("claude", "/tmp"), {
-      type: "status",
-      text: REMOTE_TURN_STATUS,
-    });
-    session = { ...appendUser(session, "My question"), busy: true };
-    session = earlier(session, { type: "message.delta", text: "Reply to " });
-    session = earlier(session, { type: "message.delta", text: "the phone" });
-    session = earlier(session, { type: "message.completed" });
-    session = earlier(session, { type: "session.idle" });
-    session = applyHarnessEvent(session, { type: "message.delta", text: "My answer" });
-    expect(session.blocks.map((block) => block.text)).toEqual([
-      REMOTE_TURN_STATUS,
-      "Reply to the phone",
-      "My question",
-      "My answer",
-    ]);
-    expect(session.busy).toBe(true);
-  });
 });
 
 it("keeps the answer and its delivered file in the same saved reply", () => {

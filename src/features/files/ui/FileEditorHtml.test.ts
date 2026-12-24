@@ -13,22 +13,11 @@ import {
 } from "../../workspace/model/layout";
 import { invalidateWatchedFiles } from "../model/fileWatch";
 import { HTML_PREVIEW_DELAY } from "../../../fork/html/HtmlPreview";
-import { withPreviewBridge } from "../../../fork/html/previewBridge"; // Fork
 
-// Fork: a rebuild can briefly remove the file.
-const disk = vi.hoisted(() => ({
-  content: "<h1>Original</h1>",
-  serial: 0,
-  missing: false,
-}));
+const disk = vi.hoisted(() => ({ content: "<h1>Original</h1>", serial: 0 }));
 const invoke = vi.hoisted(() =>
   vi.fn(async (command: string) => {
-    if (command === "read_text_file") {
-      if (disk.missing) {
-        throw new Error("File missing");
-      }
-      return disk.content;
-    }
+    if (command === "read_text_file") return disk.content;
     if (command === "stat_files") return [];
     if (command === "fork_html_preview_create") {
       const id = `preview-${++disk.serial}`;
@@ -66,7 +55,6 @@ describe("HTML editor integration", () => {
     vi.stubGlobal("localStorage", new Storage());
     localStorage.setItem("monocode.fileViewMode", "source");
     disk.content = "<h1>Original</h1>";
-    disk.missing = false;
     invoke.mockClear();
     container = document.createElement("div");
     document.body.append(container);
@@ -199,62 +187,7 @@ describe("HTML editor integration", () => {
     await act(async () => vi.advanceTimersByTimeAsync(HTML_PREVIEW_DELAY));
     await act(async () => vi.advanceTimersByTimeAsync(HTML_PREVIEW_DELAY));
     expect(invoke).toHaveBeenCalledWith("fork_html_preview_create", {
-      source: withPreviewBridge(disk.content),
-      path,
-      cwd: "/repo",
-    });
-  });
-
-  // Fork: recover on a disk change, even after an unsuccessful read.
-  it("recovers from a failed open and a failed re-read without looping", async () => {
-    const path = "/repo/rebuilt.html";
-    disk.missing = true;
-    await open(path);
-    await act(async () => vi.advanceTimersByTimeAsync(1000));
-    expect(container.textContent).toContain("File missing");
-    expect(
-      invoke.mock.calls.filter(([command]) => command === "read_text_file"),
-    ).toHaveLength(2);
-
-    async function changed() {
-      await act(async () => {
-        invalidateWatchedFiles([path]);
-        await vi.advanceTimersByTimeAsync(100);
-      });
-      await act(async () => vi.advanceTimersByTimeAsync(HTML_PREVIEW_DELAY));
-    }
-
-    disk.missing = false;
-    await changed();
-    expect(container.querySelector("iframe")).not.toBeNull();
-    disk.missing = true;
-    await changed();
-    expect(container.textContent).toContain("File missing");
-    disk.missing = false;
-    disk.content = "<h1>Rebuilt</h1>";
-    await changed();
-    expect(invoke).toHaveBeenCalledWith("fork_html_preview_create", {
-      source: withPreviewBridge(disk.content),
-      path,
-      cwd: "/repo",
-    });
-  });
-
-  async function reloadPreview() {
-    const reload = container.querySelector<HTMLButtonElement>(
-      '[aria-label="Reload HTML preview"]',
-    )!;
-    await act(async () => reload.click());
-    await act(async () => vi.advanceTimersByTimeAsync(HTML_PREVIEW_DELAY));
-  }
-
-  it("re-reads the file on manual reload without a watcher event", async () => {
-    const path = "/repo/manual.html";
-    await open(path);
-    disk.content = "<h1>New on disk</h1>";
-    await reloadPreview();
-    expect(invoke).toHaveBeenCalledWith("fork_html_preview_create", {
-      source: withPreviewBridge(disk.content),
+      source: disk.content,
       path,
       cwd: "/repo",
     });
@@ -280,19 +213,10 @@ describe("HTML editor integration", () => {
     );
     await act(async () => vi.advanceTimersByTimeAsync(HTML_PREVIEW_DELAY));
     expect(selected()).toBe("Split");
-    const draft = {
-      source: withPreviewBridge("<h1>Live edit</h1>"),
+    expect(invoke).toHaveBeenCalledWith("fork_html_preview_create", {
+      source: "<h1>Live edit</h1>",
       path: "/repo/live.html",
       cwd: "/repo",
-    };
-    expect(invoke).toHaveBeenCalledWith("fork_html_preview_create", draft);
-
-    // Fork: a preview reload must keep the unsaved document in both panes.
-    disk.content = "<h1>Changed on disk</h1>";
-    invoke.mockClear();
-    await reloadPreview();
-    expect(invoke).toHaveBeenCalledWith("read_text_file", { path: draft.path });
-    expect(view.state.doc.toString()).toBe("<h1>Live edit</h1>");
-    expect(invoke).toHaveBeenCalledWith("fork_html_preview_create", draft);
+    });
   });
 });

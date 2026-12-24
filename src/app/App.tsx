@@ -409,7 +409,6 @@ import {
   stopHarnessTextPrompts,
   stopStreaming,
   pickTextHarness,
-  TurnNotReadyError,
   type ApprovalDecision,
   type HarnessEvent,
   type UserQuestionReply,
@@ -453,7 +452,6 @@ import {
 } from "../features/sessions/model/btw";
 
 import { isEditTool } from "../integrations/harness/core/preview";
-import { takeOverRemoteTurn } from "../integrations/harness/providers/claude/claude"; // Fork
 import { sessionEditPaths } from "../features/sessions/model/checkpointEdits";
 import { useSessionChangeTotals } from "../features/sessions/ui/SessionReview";
 import {
@@ -603,7 +601,6 @@ import {
   queuedMessageForSubmit,
 } from "../features/sessions/model/messageQueue";
 import { deliverQueuedFollowUp } from "../features/sessions/model/queuedFollowUp";
-import { fallbackFailedSteer } from "../features/sessions/model/steerFallback";
 import {
   USAGE_LIMIT_RESUME_GRACE_MS,
   accountPickAction,
@@ -910,14 +907,6 @@ import type { HostSession } from "../features/connections/model/protocol";
 import { AddRemoteProjectDialog } from "../features/connections/ui/AddRemoteProjectDialog";
 import type { ConnectableInboxSource } from "../features/inbox/model/inboxFilters";
 import type { InboxSessionPortal } from "../features/inbox/ui/InboxDiscussionPanel";
-import {
-  forgetHtmlPreviewRules,
-  HTML_PREVIEW_RULES,
-  htmlPreviewRulesEpoch,
-  markHtmlPreviewRulesSent,
-  needsHtmlPreviewRules,
-  noteHtmlPreviewContext,
-} from "../fork/html/htmlPreviewRules";
 import { inboxAskKey, inboxAskPrompt } from "../features/inbox/model/inboxAsk";
 import {
   githubWorkItemThread,
@@ -1258,9 +1247,7 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
       tab.blank === other.blank &&
       tab.terminal === other.terminal &&
       tab.previewFileId === other.previewFileId &&
-      tab.groupId === other.groupId &&
-      tab.sessionIds?.monocode === other.sessionIds?.monocode &&
-      tab.sessionIds?.harness === other.sessionIds?.harness
+      tab.groupId === other.groupId
     );
   });
 }
@@ -2040,11 +2027,6 @@ function Workspace({
   // Fork: stops a turn that ran past its effort raise (set after onStop).
   // Fork (idleCompact): set beside onCompactContext, read by onSubmit.
   const compactContextRef = useRef<(sessionId: string) => boolean>(() => false);
-  // Counts Stop presses per chat, so a steer that fails after Stop is held,
-  // not sent on its own.
-  const stopCountRef = useRef(new Map<string, number>());
-  // Send order of steers, so ones that miss the turn's end queue in order.
-  const steerSeqRef = useRef(0);
   const skipIdleCompactRef = useRef<(session: Session) => boolean>(() => true);
   const effortStopRef = useRef<
     (sessionId: string) => Promise<unknown> | null
@@ -8131,9 +8113,6 @@ function Workspace({
         dismissNoticesForContinuedSession(sessionId);
         const visible = displayAttachments(attachments);
         const cards = userTurnCards(noteCard);
-        let steerBlockId: string | undefined;
-        const stopsAtSteer = stopCountRef.current.get(sessionId) ?? 0;
-        const steerSeq = ++steerSeqRef.current;
         const nextSessions = sessionsRef.current.map((s) => {
           if (s.id !== sessionId) return s;
           let next: Session = {
@@ -8145,14 +8124,12 @@ function Workspace({
           if (options?.queuedMessageId) {
             next = dequeueQueuedMessage(next, options.queuedMessageId);
           }
-          const steered = appendSteerUser(next, submittedText, visible, {
+          return appendSteerUser(next, submittedText, visible, {
             ...cards,
             ...(options?.appRequestId
               ? { appRequestId: options.appRequestId }
               : {}),
           });
-          steerBlockId = steered.blocks[steered.blocks.length - 1]?.id;
-          return steered;
         });
         sessionsRef.current = nextSessions;
         setSessions(nextSessions);
@@ -8177,35 +8154,6 @@ function Workspace({
               attachments: prepared,
             });
           } catch (error: unknown) {
-            if (error instanceof TurnNotReadyError) {
-              updateSessionState(sessionsRef, setSessions, (prev) =>
-                prev.map((s) =>
-                  s.id === sessionId
-                    ? (fallbackFailedSteer(
-                        s,
-                        {
-                          blockId: steerBlockId,
-                          text,
-                          attachments,
-                          noteCard,
-                          handoffCard,
-                          intent,
-                          appRequestId: options?.appRequestId,
-                          queuedMessageId: options?.queuedMessageId,
-                          seq: steerSeq,
-                        },
-                        error,
-                        {
-                          pause:
-                            (stopCountRef.current.get(sessionId) ?? 0) !==
-                            stopsAtSteer,
-                        },
-                      ) ?? s)
-                    : s,
-                ),
-              );
-              return;
-            }
             const message =
               error instanceof Error
                 ? error.message
@@ -8293,22 +8241,8 @@ function Workspace({
           )
         : undefined;
 
-      flushHarnessEvents(); // Fork: what was said before this stays above it.
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
-      // Fork: a phone turn still running reports through this message now.
-      takeOverRemoteTurn(sessionId, (event) => {
-        if (turnGen.current.get(sessionId) !== gen) {
-          return;
-        }
-        const work = event.type === "earlier.turn" ? event.event : event;
-        const cwd = sessionWorkCwd(current);
-        nudgeOpenEditors(work, cwd);
-        if (!orchestrator.forSession(sessionId)) {
-          trackSessionEdits(sessionId, cwd, work);
-        }
-        enqueueHarnessEvent(sessionId, event);
-      });
       const proposalId =
         intent === "orchestrate" ? crypto.randomUUID() : undefined;
       let proposalDraft: OrchestrationProposal | undefined = proposalId
@@ -8805,9 +8739,6 @@ function Workspace({
         let providerFailureSeen = false;
         const routePlanEvent = (event: HarnessEvent): HarnessEvent | null => {
           if (event.type === "session.error") providerFailureSeen = true;
-          if (event.type === "context" && event.used) {
-            noteHtmlPreviewContext(sessionId, event.used);
-          }
           if (proposalDraft) {
             if (event.type === "message.delta") {
               proposalText = (proposalText + event.text).slice(-200_000);
@@ -8851,11 +8782,9 @@ function Workspace({
           ) {
             revealHandoff(wrap.text);
           }
-          // Fork: a phone turn still finishing edits files like any other.
-          const work = event.type === "earlier.turn" ? event.event : event;
-          nudgeOpenEditors(work, workCwd);
+          nudgeOpenEditors(event, workCwd);
           if (!orchestrator.forSession(sessionId))
-            trackSessionEdits(sessionId, workCwd, work);
+            trackSessionEdits(sessionId, workCwd, event);
           const routed = routePlanEvent(event);
           if (routed) enqueueHarnessEvent(sessionId, routed);
         };
@@ -8998,8 +8927,6 @@ function Workspace({
               throw error;
             }
             editedResend.markProviderRewound();
-            // Fork: the rewind may take the turn that carried the rules with it.
-            forgetHtmlPreviewRules(sessionId);
             flushHarnessEvents();
             if (turnGen.current.get(sessionId) !== gen) {
               const latest = sessionsRef.current.find(
@@ -9135,40 +9062,12 @@ function Workspace({
               `<monocode_app>\n${handAgent ? "App access is always enabled in this thread." : "The user's Operator command enables app access in this thread, including later turns without the command."} You can start sessions, list and create project worktrees, choose a new session's checkout, read, continue, stop, archive or delete other project sessions, save unsent drafts, organize session folders, and read or write saved notes through its local CLI. Run \`${cli} --help\` when you need the exact commands and JSON fields. When reading another session, start with its latest two or three user/assistant exchanges. Request older exchanges with nextBefore or a larger excerpt only if needed. The CLI uses a session credential already in your environment; never print it. New sessions inherit this session's permission mode unless runtimeMode is set explicitly. For a new session with a draft, call sessions.start with its prompt and draft:true; do not submit a seed prompt. Sessions you start appear in the user's sidebar under this session without opening; the user opens them when they want. Only set placement right or down, or reveal:true, when the user asks to see a session open or side by side. The returned ID can be used as besideSessionId to split its pane again or moved into a folder immediately. A normal sessions.start submits its prompt but returns after acceptance, so do not wait for that agent to finish before organizing it.\n</monocode_app>`,
             );
           }
-          // Fork: every agent, with or without app access, learns what an HTML
-          // page needs to load in the preview. A handoff starts a fresh context,
-          // and an edited message rewinds the turn that may have carried the rules.
-          if (wrap || monoRotation || editedResend) {
-            forgetHtmlPreviewRules(sessionId);
-          }
-          const tellHtmlRules =
-            !rawCommand &&
-            !current.ephemeral &&
-            !current.inboxAsk &&
-            needsHtmlPreviewRules(
-              sessionId,
-              current.harness,
-              current.providerSessionId,
-            );
-          const htmlRulesEpoch = htmlPreviewRulesEpoch(sessionId);
-          if (tellHtmlRules) {
-            appContext.push(HTML_PREVIEW_RULES);
-          }
           // A Mono reads who it is ahead of the message, so it never takes it
           // for something the user pasted. A command must stay first.
           if (mono && !rawCommand) sendText = monoTurn(sendText, appContext);
           else if (appContext.length)
             sendText += `\n\n${appContext.join("\n\n")}`;
           await sendTurn(sendText);
-          if (tellHtmlRules && !providerFailureSeen) {
-            markHtmlPreviewRulesSent(
-              sessionId,
-              current.harness,
-              sessionsRef.current.find((session) => session.id === sessionId)
-                ?.providerSessionId ?? current.providerSessionId,
-              htmlRulesEpoch,
-            );
-          }
           if (agentFiles) {
             recordAgentContext(
               sessionId,
@@ -10274,12 +10173,10 @@ function Workspace({
                 ...(head.monoSessionCompletion
                   ? { monoSessionCompletion: head.monoSessionCompletion }
                   : {}),
-                ...(head.appRequestId
-                  ? { appRequestId: head.appRequestId }
-                  : head.monoSessionCompletion ||
-                      head.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
-                    ? { appRequestId: head.id }
-                    : {}),
+                ...(head.monoSessionCompletion ||
+                head.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
+                  ? { appRequestId: head.id }
+                  : {}),
               },
             );
             // A preflight rejection must not repeatedly retry or hide the message.
@@ -10431,11 +10328,9 @@ function Workspace({
         handoffCard: message.handoffCard,
         intent: message.intent,
         // Keeps the marker that stops a review note being reviewed again.
-        ...(message.appRequestId
-          ? { appRequestId: message.appRequestId, followsUp: true }
-          : message.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
-            ? { appRequestId: message.id, followsUp: true }
-            : {}),
+        ...(message.id.startsWith(CURSOR_MULTI_REVIEW_APP_PREFIX)
+          ? { appRequestId: message.id, followsUp: true }
+          : {}),
       });
     },
     [onSubmit, enqueueHarnessEvent, flushHarnessEvents],
@@ -11902,23 +11797,8 @@ function Workspace({
         return true;
       }
 
-      flushHarnessEvents(); // Fork: what was said before this stays above it.
       const gen = (turnGen.current.get(sessionId) ?? 0) + 1;
       turnGen.current.set(sessionId, gen);
-      // Fork: a phone turn still running reports through this message now.
-      const listen = (event: HarnessEvent) => {
-        if (turnGen.current.get(sessionId) !== gen) {
-          return;
-        }
-        const work = event.type === "earlier.turn" ? event.event : event;
-        const cwd = sessionWorkCwd(current);
-        nudgeOpenEditors(work, cwd);
-        if (!orchestrator.forSession(sessionId)) {
-          trackSessionEdits(sessionId, cwd, work);
-        }
-        enqueueHarnessEvent(sessionId, event);
-      };
-      takeOverRemoteTurn(sessionId, listen);
       const workCwd = sessionWorkCwd(current);
       const started = sessionsRef.current.map((session) =>
         session.id === sessionId
@@ -11953,7 +11833,10 @@ function Workspace({
               isMonoSession(sessionId) ||
               operatorEnabledInThread(current.blocks) ||
               orchestrator.run(sessionId)?.status === "active",
-            onEvent: listen,
+            onEvent: (event) => {
+              if (turnGen.current.get(sessionId) !== gen) return;
+              enqueueHarnessEvent(sessionId, event);
+            },
           });
           if (turnGen.current.get(sessionId) !== gen) return;
           noteCompacted(sessionId, current.context?.used); // Fork (idleCompact)
@@ -11961,7 +11844,6 @@ function Workspace({
             type: "status",
             text: "Compacted context",
           });
-          forgetHtmlPreviewRules(sessionId); // Fork
         } catch (error: unknown) {
           if (turnGen.current.get(sessionId) !== gen) return;
           enqueueHarnessEvent(sessionId, {
@@ -12022,10 +11904,6 @@ function Workspace({
   const onStop = useCallback(
     (sessionId: string, managed = false) => {
       noteEffortStop(sessionId); // Fork: a stopped turn is not sent on.
-      stopCountRef.current.set(
-        sessionId,
-        (stopCountRef.current.get(sessionId) ?? 0) + 1,
-      );
       const remote = sessionsRef.current.find((s) => s.id === sessionId);
       if (remote && remoteProjectFor(remote.cwd)) {
         remoteSessionActions(sessionId)?.stop();
@@ -16793,14 +16671,6 @@ function toTitleTab(
     terminal: hasTerminal && harnesses.length === 0,
     previewFileId: previewWorkspaceFile(tab)?.id,
     groupId: tab.groupId,
-    // Fork: hover the tab to see the session ID; right-click to copy it.
-    sessionIds:
-      focused && !fileFocused
-        ? {
-            monocode: focused.id,
-            harness: focused.providerSessionId || undefined,
-          }
-        : undefined,
   };
 }
 

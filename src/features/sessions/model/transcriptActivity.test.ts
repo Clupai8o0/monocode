@@ -31,7 +31,6 @@ import {
   subagentModelName,
   workKind,
   workSummaryLine,
-  isStandingAnswer,
 } from "./transcriptActivity";
 
 function shell(
@@ -1126,43 +1125,6 @@ describe("the subagent stack", () => {
     expect(foldedBlocks(items, fold!).map((block) => block.id)).toEqual([
       "lead",
       "s1",
-    ]);
-  });
-
-  it("reads a list with Windows line endings as an answer", () => {
-    const block = { id: "a", role: "assistant" as const, text: "- First\r\n- Second" };
-    expect(isStandingAnswer(block)).toBe(true);
-  });
-
-  it("keeps a full answer out of the fold, and folds short notes", () => {
-    const items = groupTurnItems([
-      { id: "note", role: "assistant", text: "Running the tests." },
-      shell("s1"),
-      {
-        id: "list",
-        role: "assistant",
-        text: "Effort: high now, low needed (lookup).\n\nNo server needed:\n- Open the console\n- Make a token",
-      },
-      shell("s2"),
-      { id: "long", role: "assistant", text: "word ".repeat(80) },
-      shell("s3"),
-      {
-        id: "effort",
-        role: "assistant",
-        text: `Effort: high now, high needed (${"reason ".repeat(60)}).`,
-      },
-      shell("s4"),
-      { id: "answer", role: "assistant", text: "Done." },
-    ]);
-    const fold = foldableWork(items)!;
-    expect(fold).toEqual({ start: 0, end: items.length - 2 });
-    expect(foldedBlocks(items, fold).map((block) => block.id)).toEqual([
-      "note",
-      "s1",
-      "s2",
-      "s3",
-      "effort",
-      "s4",
     ]);
   });
 

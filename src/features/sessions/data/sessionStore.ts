@@ -293,10 +293,6 @@ function sanitizeQueuedMessages(value: unknown): QueuedMessage[] {
         isPersistableId(message.blockId)
           ? { blockId: message.blockId }
           : {}),
-        ...(typeof message.appRequestId === "string" &&
-        /^[A-Za-z0-9_-]{1,512}$/.test(message.appRequestId)
-          ? { appRequestId: message.appRequestId }
-          : {}),
         text: message.text,
         attachments,
         ...(noteCard ? { noteCard } : {}),

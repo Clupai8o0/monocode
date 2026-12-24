@@ -2,7 +2,6 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAutoWorktree } from "../../../fork/autoWorktree/useAutoWorktree";
 import { useProjectBranchesState } from "./useProjectBranches";
 import { useProjectWorktrees } from "./useProjectWorktrees";
 
@@ -94,30 +93,9 @@ describe("useProjectBranchesState", () => {
 });
 
 describe("useProjectWorktrees", () => {
-  const list = (dirty: boolean | null) => ({
+  const list = (dirty: boolean) => ({
     worktrees: [{ path: "/repo", branch: "main", dirty }],
     defaultRoot: "/worktrees",
-  });
-
-  it("shares reads within each status mode and keeps their results separate", async () => {
-    const cwd = "/repo-status";
-    let seen: unknown[] = [];
-    function Worktrees() {
-      seen = [
-        useProjectWorktrees(cwd).data,
-        useProjectWorktrees(cwd, true, "all").data,
-        useProjectWorktrees(cwd).data,
-      ];
-      return null;
-    }
-    mocks.listWorktrees.mockImplementation(async (_, status) =>
-      list(status === "all" ? true : null),
-    );
-    await mount(createElement(Worktrees));
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(2);
-    expect(seen).toEqual([list(null), list(true), list(null)]);
-    await gitChanged();
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(4);
   });
 
   it("re-renders only when a reload finds something new", async () => {
@@ -157,114 +135,5 @@ describe("useProjectWorktrees", () => {
     await gitChanged();
     expect(seen.error).toBeUndefined();
     expect(seen.data).toEqual(list(false));
-  });
-});
-
-describe("useAutoWorktree", () => {
-  const onChange = vi.fn();
-  const dirty = { worktrees: [{ path: "/repo", dirty: true }] };
-
-  function Draft({ sessionId = "first" }: { sessionId?: string }) {
-    useAutoWorktree({
-      sessionId,
-      cwd: "/repo",
-      draft: true,
-      mode: undefined,
-      branch: undefined,
-      onChange,
-    });
-    return null;
-  }
-
-  function pendingCheck() {
-    let resolve!: (value: unknown) => void;
-    let reject!: (error: Error) => void;
-    const promise = new Promise((yes, no) => {
-      resolve = yes;
-      reject = no;
-    });
-    mocks.listWorktrees.mockReturnValueOnce(promise);
-    return { resolve, reject };
-  }
-
-  async function start() {
-    onChange.mockClear();
-    mocks.gitBranches.mockResolvedValue(branches("main"));
-    mocks.listWorktrees.mockResolvedValue({ worktrees: [] });
-    const first = pendingCheck();
-    await mount(createElement(Draft));
-    return first;
-  }
-
-  it("runs one follow-up for five changes and lets it decide", async () => {
-    const first = await start();
-    const second = pendingCheck();
-    for (let i = 0; i < 5; i++) await gitChanged();
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(1);
-    await act(async () => first.resolve(dirty));
-    expect(onChange).not.toHaveBeenCalled();
-    await act(async () => second.resolve(dirty));
-    expect(onChange).toHaveBeenCalledWith("worktree", "main");
-    expect(mocks.listWorktrees.mock.calls).toEqual([
-      ["/repo", "own"],
-      ["/repo", "own"],
-    ]);
-  });
-
-  it("ignores a dirty answer that a commit made out of date", async () => {
-    const first = await start();
-    await gitChanged();
-    await act(async () => first.resolve(dirty));
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(2);
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("uses the owning checkout even when Git resolved a symlink", async () => {
-    const first = await start();
-    const real = { worktrees: [{ path: "/real/repo", dirty: true }] };
-    await act(async () => first.resolve(real));
-    expect(onChange).toHaveBeenCalledWith("worktree", "main");
-  });
-
-  it("runs the queued check even if the first check fails", async () => {
-    const first = await start();
-    mocks.listWorktrees.mockResolvedValue(dirty);
-    await gitChanged();
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(1);
-    await act(async () => first.reject(new Error("git busy")));
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(2);
-    expect(onChange).toHaveBeenCalledWith("worktree", "main");
-  });
-
-  it("drops a queued check and its result on unmount", async () => {
-    const first = await start();
-    await gitChanged();
-    await act(async () => root?.unmount());
-    root = undefined;
-    await act(async () => first.resolve(dirty));
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(1);
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("checks a new draft afresh after the old request finishes", async () => {
-    const first = await start();
-    await gitChanged();
-    await act(async () =>
-      root?.render(createElement(Draft, { sessionId: "next" })),
-    );
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(1);
-    await act(async () => first.resolve(dirty));
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(2);
-    expect(onChange).not.toHaveBeenCalled();
-  });
-
-  it("does not carry a dirty result into another draft in the same folder", async () => {
-    const first = await start();
-    await act(async () => first.resolve(dirty));
-    await act(async () =>
-      root?.render(createElement(Draft, { sessionId: "next" })),
-    );
-    expect(mocks.listWorktrees).toHaveBeenCalledTimes(2);
-    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });

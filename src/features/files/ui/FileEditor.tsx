@@ -342,13 +342,9 @@ export function FileEditor({
 
   const gitDiff = gitBase?.path === path ? gitBase : null;
   const gitOriginal = gitDiff?.original ?? null;
-  // Fork: keep the same watcher through read errors during a rebuild.
-  const watchDisk = loadState.status !== "loading";
 
   useEffect(() => {
-    if (!watchDisk) {
-      return;
-    }
+    if (loadState.status !== "ready") return;
     let timer = 0;
     const stop = watchFile(path, () => {
       if (dirtyRef.current) {
@@ -364,7 +360,7 @@ export function FileEditor({
       window.clearTimeout(timer);
       stop();
     };
-  }, [watchDisk, path, reloadFromDisk]);
+  }, [loadState.status, path, reloadFromDisk]);
 
   const save = useCallback(
     async (content: string) => {
@@ -521,9 +517,6 @@ export function FileEditor({
                 path={path}
                 cwd={cwd}
                 active={visible}
-                // Fork: open sibling pages and re-read without forcing past edits.
-                onOpenFile={onOpenFile}
-                onReload={() => void reloadFromDisk()}
               />
             ) : table ? (
               <CsvPreview path={path} source={draft} cwd={cwd} />

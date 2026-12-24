@@ -287,15 +287,10 @@ pub fn create_branch(cwd: &Path, name: &str) -> Result<(), String> {
 pub const NO_COMMITS: &str = "This project's git repo has no commits yet, so there is nothing to copy into a new working copy. Make a first commit, or start the session in the main checkout.";
 
 /// Git's own error for an empty repo is "Needed a single revision", which
-/// means nothing to most people. Say what is wrong when no branch has a
-/// commit; any other failure keeps git's own error. Only branches count:
-/// MonoCode's own checkpoint refs (refs/monocode/...) hold commits even in a
-/// repo the user never committed to.
+/// means nothing to most people. Say what is wrong when no ref in the repo
+/// has a commit; any other failure keeps git's own error.
 fn no_commits_message(cwd: &Path) -> Option<String> {
-    if git(cwd, &["rev-parse", "--quiet", "--verify", "HEAD^{commit}"]).is_ok() {
-        return None;
-    }
-    git(cwd, &["rev-list", "--branches", "--max-count=1"])
+    git(cwd, &["rev-list", "--all", "--max-count=1"])
         .ok()
         .filter(|out| out.trim().is_empty())
         .map(|_| NO_COMMITS.to_owned())
@@ -464,23 +459,6 @@ mod tests {
         std::fs::create_dir(&cwd).unwrap();
         git(&cwd, &["init", "-b", "main"]).unwrap();
         assert_eq!(create_named_worktree(&cwd, "feature").unwrap_err(), NO_COMMITS);
-        assert_eq!(create_worktree(&cwd, "HEAD", 1).unwrap_err(), NO_COMMITS);
-        // MonoCode's checkpoint refs hold commits; they are not branches.
-        let checkpoint = git(
-            &cwd,
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit-tree",
-                "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
-                "-m",
-                "checkpoint",
-            ],
-        )
-        .unwrap();
-        git(&cwd, &["update-ref", "refs/monocode/checkpoints/s/t/before", checkpoint.trim()]).unwrap();
         assert_eq!(create_worktree(&cwd, "HEAD", 1).unwrap_err(), NO_COMMITS);
     }
     #[test]

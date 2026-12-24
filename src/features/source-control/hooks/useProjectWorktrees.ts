@@ -6,7 +6,6 @@ import { listWorktrees, type Worktrees } from "../model/worktrees";
 type Snapshot = { data?: Worktrees; error?: string };
 type Entry = {
   cwd: string;
-  status?: "all";
   snapshot: Snapshot;
   listeners: Set<() => void>;
   inFlight?: Promise<boolean>;
@@ -17,13 +16,12 @@ type Entry = {
 const EMPTY: Snapshot = {};
 const entries = new Map<string, Entry>();
 
-function entryFor(cwd: string, status?: "all"): Entry {
-  const key = `${status ?? ""}\0${pathKey(cwd)}`;
+function entryFor(cwd: string): Entry {
+  const key = pathKey(cwd);
   let entry = entries.get(key);
   if (!entry) {
     entry = {
       cwd,
-      status,
       snapshot: EMPTY,
       listeners: new Set(),
       invalidated: false,
@@ -48,9 +46,7 @@ function load(entry: Entry, invalidated = false): Promise<boolean> {
   entry.inFlight = (async () => {
     let loaded = false;
     try {
-      const data = entry.status
-        ? await listWorktrees(entry.cwd, entry.status)
-        : await listWorktrees(entry.cwd);
+      const data = await listWorktrees(entry.cwd);
       // Most reloads find nothing new; don't re-render every picker for those.
       if (
         entry.snapshot.error !== undefined ||
@@ -91,17 +87,14 @@ function start(entry: Entry) {
   };
 }
 
-/** Revalidation keeps the last successful list for each status mode across unmounts. */
-export function useProjectWorktrees(
-  cwd: string,
-  enabled = true,
-  status?: "all",
-) {
-  const entry =
-    enabled && cwd && cwd !== "~" ? entryFor(cwd, status) : undefined;
+/** Share cached working copies between settings and composers. Revalidation
+ * never clears the last successful result, including across unmounts. */
+export function useProjectWorktrees(cwd: string, enabled = true) {
+  const active = enabled && !!cwd && cwd !== "~";
   const subscribe = useCallback(
     (listener: () => void) => {
-      if (!entry) return () => {};
+      if (!active) return () => {};
+      const entry = entryFor(cwd);
       entry.listeners.add(listener);
       if (entry.listeners.size === 1) start(entry);
       return () => {
@@ -112,12 +105,15 @@ export function useProjectWorktrees(
         }
       };
     },
-    [entry],
+    [active, cwd],
   );
-  const getSnapshot = useCallback(() => entry?.snapshot ?? EMPTY, [entry]);
+  const getSnapshot = useCallback(
+    () => (active ? entryFor(cwd).snapshot : EMPTY),
+    [active, cwd],
+  );
   const refresh = useCallback(() => {
-    return entry ? load(entry, true) : Promise.resolve(false);
-  }, [entry]);
+    return active ? load(entryFor(cwd), true) : Promise.resolve(false);
+  }, [active, cwd]);
   return {
     ...useSyncExternalStore(subscribe, getSnapshot, getSnapshot),
     refresh,

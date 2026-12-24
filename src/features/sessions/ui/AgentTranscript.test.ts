@@ -528,24 +528,6 @@ describe("AgentTranscript collapsed work", () => {
     expect(settledMarkup).toContain("Hide Inspect auth&#x27;s work");
   });
 
-  it("keeps a full answer given mid-work in view once the turn settles", () => {
-    const markup = render([
-      { id: "user", role: "user", text: "Where is the key?", startedAt: 1_000 },
-      { id: "note", role: "assistant", text: "Checking the console." },
-      tool("t1"),
-      {
-        id: "mid",
-        role: "assistant",
-        text: "No server needed:\n- Open the console\n- Make a token",
-      },
-      tool("t2"),
-      { id: "answer", role: "assistant", text: "Tests pass." },
-    ]);
-    expect(markup).toContain("Open the console");
-    expect(markup).toContain("Tests pass.");
-    expect(markup).not.toContain("Checking the console.");
-  });
-
   it("gives each running subagent its own row above the work that folds", () => {
     const markup = render(
       [

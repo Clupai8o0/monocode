@@ -12,7 +12,6 @@ import { WorktreeStrip } from "../../../fork/autoWorktree/WorktreeStrip";
 import { GripVertical, X } from "../../../shared/ui/icons";
 import { ChecklistSidebar } from "../../../fork/checklist/ChecklistSidebar";
 import { CloseSessionButton } from "../../../fork/sessionClose/CloseSessionButton";
-import { autoCloseKey } from "../../../fork/sessionClose/autoClose";
 import { TaskPicksSession } from "../../../fork/taskPicks/TaskPicks"; // Fork
 import { MovedCard, MoveLine } from "../../../fork/sessionMove/SessionMoveUi"; // Fork
 import { isMoveLocked, useMovedRecord, useMoveView } from "../../../fork/sessionMove/sessionMoveStore"; // Fork
@@ -40,8 +39,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { Composer } from "./Composer";
-import { operatorEnabledInThread } from "../model/operatorCommand";
-import { orchestrationPlanningInThread } from "../../orchestration/model/orchestrationPlan";
 import type { Worktree } from "../../source-control/model/worktrees";
 import {
   orchestrationCheckoutCwd,
@@ -429,28 +426,6 @@ const LocalSessionPane = memo(function LocalSessionPane({
       (run.status === "active" || run.status === "paused") &&
       sameCheckout(orchestrationCheckoutCwd(run), sessionWorkCwd(session)),
   );
-  // Fork: modes that stay on for this thread, shown in the composer.
-  const leadRun = orchestrationRuns.find((run) => run.leadId === session.id);
-  const operatorOn = useMemo(
-    () => operatorEnabledInThread(session.blocks),
-    [session.blocks],
-  );
-  const planning = useMemo(
-    () => orchestrationPlanningInThread(session.blocks),
-    [session.blocks],
-  );
-  const threadModes = useMemo(
-    () => ({
-      operator: operatorOn,
-      orchestrator:
-        leadRun?.status === "active" || leadRun?.status === "paused"
-          ? leadRun.status
-          : planning
-            ? ("planning" as const)
-            : undefined,
-    }),
-    [operatorOn, leadRun?.status, planning],
-  );
   const title = sessionDisplayTitle(session.title, session.harness);
   const isEmpty = session.blocks.length === 0;
   const editedPaths = useMemo(
@@ -765,10 +740,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
     !draftTyped &&
     !draftAttached &&
     offersSafeClose(session, withRunningLeads(NO_SESSIONS, orchestrationRuns)) ? (
-      <CloseSessionButton
-        replyKey={autoCloseKey(session.id, session.blocks)}
-        onClose={() => onArchiveSession(session.id, true)}
-      />
+      <CloseSessionButton onClose={() => onArchiveSession(session.id, true)} />
     ) : undefined;
   // Fork: a moved session has a card here instead; a moving one a line above.
   const movedHere = useMovedRecord(session.id);
@@ -824,7 +796,6 @@ const LocalSessionPane = memo(function LocalSessionPane({
       key={session.id}
       disabled={workspaceSwitchingSessionId === session.id || isMoveLocked(session.id)}
       remoteSession={remoteSession}
-      threadModes={threadModes}
       remoteFeatures={remoteFeatures}
       allowedModelHarnesses={allowedModelHarnesses}
       enabled={visible}

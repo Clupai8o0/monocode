@@ -24,7 +24,6 @@ import { resolveModel } from "../../../features/sessions/model/models";
 import type { HarnessEvent } from "./types";
 import { usageLimitFromError } from "../../../features/sessions/model/usageLimit";
 import { setChecklistOp } from "../../../fork/checklist/apply";
-import { endsInRemoteTurn, REMOTE_TURN_STATUS, remoteTurnEnd } from "../../../fork/remoteControl/remoteTurn";
 import { cursorUsageResetsAt } from "../../../fork/usage/extraUsage";
 
 /** Apply one delivery batch without copying the transcript for every token. */
@@ -56,32 +55,11 @@ export function applyHarnessEvents(
   return next;
 }
 
-/** Fork: adds another sender's reply above the message that waits for it. */
-function applyEarlierTurn(session: Session, event: HarnessEvent): Session {
-  const end = remoteTurnEnd(
-    session,
-    event.type === "status" && event.text === REMOTE_TURN_STATUS,
-  );
-  const head = { ...session, blocks: session.blocks.slice(0, end) };
-  const next = applyHarnessEvent(head, event);
-  if (next === head) {
-    return session;
-  }
-  return {
-    ...next,
-    // What waits for the other turn keeps the session busy past its end.
-    busy: session.busy,
-    blocks: [...next.blocks, ...session.blocks.slice(end)],
-  };
-}
-
 export function applyHarnessEvent(
   session: Session,
   event: HarnessEvent,
 ): Session {
   switch (event.type) {
-    case "earlier.turn":
-      return applyEarlierTurn(session, event.event);
     case "message.delta":
       return patchStreaming(session, "assistant", event.text, true);
     case "message.completed":
@@ -552,25 +530,19 @@ export function appendUser(
   attachments: Attachment[] = [],
   extra?: UserTurnExtra,
 ): Session {
-  // Fork: a remote turn may still run. Its open reply goes on in the same
-  // block, and its approvals can still be answered.
-  const remote = endsInRemoteTurn(session);
-  if (!remote) {
-    session = settlePendingApprovals(session);
-  }
-  const started = { ...session, busy: true, turnReady: false };
-  const block: Block = {
-    id: crypto.randomUUID(),
-    role: "user",
-    text,
-    startedAt: Date.now(),
-    ...turnModelFields(session),
-    ...(attachments.length > 0 ? { attachments } : {}),
-    ...userTurnFields(extra),
-  };
-  return remote
-    ? { ...started, blocks: [...started.blocks, block] }
-    : appendBlock(started, block);
+  session = settlePendingApprovals(session);
+  return appendBlock(
+    { ...session, busy: true, turnReady: false },
+    {
+      id: crypto.randomUUID(),
+      role: "user",
+      text,
+      startedAt: Date.now(),
+      ...turnModelFields(session),
+      ...(attachments.length > 0 ? { attachments } : {}),
+      ...userTurnFields(extra),
+    },
+  );
 }
 
 /** Append a follow-up user message during an active turn without sealing streams. */

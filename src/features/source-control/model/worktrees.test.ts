@@ -1,5 +1,3 @@
-// @vitest-environment happy-dom
-import { invoke } from "@tauri-apps/api/core";
 import { describe, expect, it, vi } from "vitest";
 import { newFileTab, newTerminalFile } from "../../workspace/model/layout";
 import { newSession, sessionWorkCwd } from "../../sessions/model/session";
@@ -8,7 +6,6 @@ import {
   detachSessionWorktree,
   assertWorktreeFilesClosed,
   isNoCommitsError,
-  listWorktrees,
   worktreeDeletedExternally,
   worktreeSessionIds,
   type Worktree,
@@ -16,21 +13,9 @@ import {
 
 const dirs = vi.hoisted(() => new Set<string>());
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (_command: string, args: { path: string }) =>
+  invoke: async (_command: string, args: { path: string }) =>
     dirs.has(args.path) ? { path: args.path, identity: "dir" } : null,
-  ),
 }));
-
-it("only sends a worktree status mode when requested", async () => {
-  await listWorktrees("/repo");
-  await listWorktrees("/repo", "own");
-  await listWorktrees("/repo", "all");
-  expect(vi.mocked(invoke).mock.calls).toStrictEqual([
-    ["git_worktrees", { cwd: "/repo" }],
-    ["git_worktrees", { cwd: "/repo", status: "own" }],
-    ["git_worktrees", { cwd: "/repo", status: "all" }],
-  ]);
-});
 
 const tree: Worktree = {
   path: "/repo-worktrees/feature",

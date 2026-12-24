@@ -16,11 +16,9 @@ export function monoSessionRefs(
     }
     const remote = parseRemotePath(session.cwd);
     if (!remote) {
-      return [{ id: session.id, providerSessionId: session.providerSessionId, placeId: "local", cwd: session.cwd }];
+      return [{ id: session.id, providerSessionId: session.providerSessionId, placeId: "local" }];
     }
     const machine = knownRemoteMachine(remote.environmentId);
-    return machine
-      ? [{ id: session.id, providerSessionId: session.providerSessionId, placeId: machine.id, cwd: session.cwd }]
-      : [];
+    return machine ? [{ id: session.id, providerSessionId: session.providerSessionId, placeId: machine.id }] : [];
   });
 }
