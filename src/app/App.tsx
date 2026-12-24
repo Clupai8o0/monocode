@@ -3259,6 +3259,22 @@ function Workspace({
       .then((summary) => {
         if (!summary) return;
         lastPersisted.current.set(session.id, fingerprint);
+        // Saving reads the branch from the folder. Keep it here too: an agent
+        // can switch branches, and a deleted folder comes back from this one.
+        const { branch } = summary;
+        const switched = (s: Session) =>
+          s.id === session.id &&
+          !!s.worktreeCwd &&
+          !s.worktreeRemoved &&
+          s.worktreeCwd === session.worktreeCwd &&
+          s.branch === session.branch &&
+          s.branch !== branch;
+        if (branch && sessionsRef.current.some(switched)) {
+          const synced = (list: Session[]) =>
+            list.map((s) => (switched(s) ? { ...s, branch } : s));
+          sessionsRef.current = synced(sessionsRef.current);
+          setSessions(synced);
+        }
         if (summary.cwd === sidebarCwdRef.current) {
           setHistory((current) => mergeProjectHistorySummary(current, summary));
         }
@@ -9231,7 +9247,7 @@ function Workspace({
         if (broughtBack) {
           enqueueHarnessEvent(sessionId, {
             type: "status",
-            text: `This chat’s folder had been deleted. Brought it back from ${broughtBack}. Changes that were never committed are gone.`,
+            text: `This chat’s folder had been deleted. Brought it back from ${broughtBack}. Changes that were never committed are not in it.`,
           });
           flushHarnessEvents();
         }
@@ -9746,7 +9762,7 @@ function Workspace({
           }
           if (broughtBack && !rawCommand) {
             appContext.push(
-              `<restored_folder>\nThis chat's working folder had been deleted outside the app. MonoCode recreated it from the branch ${broughtBack}. Edits that were never committed, and ignored files such as node_modules, are gone. Check the files before relying on earlier work.\n</restored_folder>`,
+              `<restored_folder>\nThis chat's working folder had been deleted outside the app. MonoCode recreated it from the branch ${broughtBack}. Edits that were never committed, and ignored files such as node_modules, are not in it. Check the files before relying on earlier work.\n</restored_folder>`,
             );
           }
           // Slot 6b: handbacks from sessions this one started, since the

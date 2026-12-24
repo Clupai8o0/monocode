@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { invoke } from "@tauri-apps/api/core";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   gitLocateFiles,
   notifyGitChanged,
@@ -349,32 +349,60 @@ describe("worktrees removed outside the app", () => {
     expect(await worktreeDeletedExternally(tree.path)).toBe(false);
   });
 
-  it("brings a deleted worktree back from its branch, after stopping the agent", async () => {
+  describe("bringing a deleted worktree back", () => {
     const chat = { cwd: "/repo", worktreeCwd: tree.path, branch: "feature" };
-    const steps: string[] = [];
+    let known: Worktree[];
+    let steps: string[];
     const stop = async () => void steps.push("stop");
-    vi.mocked(invoke).mockImplementation(async (command, args) => {
-      if (command === "git_worktree_restore") {
-        steps.push("restore");
-        expect(args).toEqual({ cwd: "/repo", path: tree.path, branch: "feature", sessionIds: [] });
-        return tree;
-      }
-      const { path } = args as { path: string };
-      return dirs.has(path) ? { path, identity: "dir" } : null;
+    beforeEach(() => {
+      known = [];
+      steps = [];
+      dirs.clear();
+      dirs.add("/repo-worktrees");
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        if (command === "git_worktrees") return { worktrees: known, defaultRoot: "" };
+        if (command === "git_worktree_restore") {
+          const { path, branch } = args as { path: string; branch: string };
+          expect(args).toEqual({ cwd: "/repo", path: tree.path, branch, sessionIds: [] });
+          steps.push(`restore ${branch}`);
+          dirs.add(path);
+          return tree;
+        }
+        const { path } = args as { path: string };
+        return dirs.has(path) ? { path, identity: "dir" } : null;
+      });
     });
-    dirs.clear();
-    dirs.add("/repo-worktrees");
-    dirs.add(tree.path);
-    expect(await bringBackWorktree(chat, stop)).toBeNull();
-    dirs.delete(tree.path);
-    expect(await bringBackWorktree({ ...chat, branch: undefined }, stop)).toBeNull();
-    expect(await bringBackWorktree({ ...chat, worktreeRemoved: true }, stop)).toBeNull();
-    expect(await bringBackWorktree({ cwd: "/repo", branch: "main" }, stop)).toBeNull();
-    expect(steps).toEqual([]);
-    expect(await bringBackWorktree(chat, stop)).toBe("feature");
-    expect(steps).toEqual(["stop", "restore"]);
-    // An unmounted volume must not be filled in.
-    dirs.clear();
-    expect(await bringBackWorktree(chat, stop)).toBeNull();
+
+    it("uses the chat's branch and restarts the agent", async () => {
+      expect(await bringBackWorktree(chat, stop)).toBe("feature");
+      expect(steps).toEqual(["restore feature", "stop"]);
+      expect(await bringBackWorktree(chat, stop)).toBeNull();
+      expect(steps).toHaveLength(2);
+    });
+
+    it("leaves other chats alone", async () => {
+      expect(await bringBackWorktree({ ...chat, branch: undefined }, stop)).toBeNull();
+      expect(await bringBackWorktree({ ...chat, worktreeRemoved: true }, stop)).toBeNull();
+      expect(await bringBackWorktree({ ...chat, orchestrationLeadId: "lead" }, stop)).toBeNull();
+      expect(await bringBackWorktree({ cwd: "/repo", branch: "main" }, stop)).toBeNull();
+      // An unmounted volume must not be filled in.
+      dirs.clear();
+      expect(await bringBackWorktree(chat, stop)).toBeNull();
+      expect(steps).toEqual([]);
+    });
+
+    it("prefers the branch Git recorded for the folder", async () => {
+      known = [{ ...tree, branch: "switched", prunable: true }];
+      expect(await bringBackWorktree(chat, stop)).toBe("switched");
+      dirs.delete(tree.path);
+      known = [{ ...tree, branch: null, prunable: true }];
+      expect(await bringBackWorktree(chat, stop)).toBeNull();
+    });
+
+    it("restores a shared folder once and restarts both agents", async () => {
+      const both = [bringBackWorktree(chat, stop), bringBackWorktree(chat, stop)];
+      expect(await Promise.all(both)).toEqual(["feature", "feature"]);
+      expect(steps).toEqual(["restore feature", "stop", "stop"]);
+    });
   });
 });

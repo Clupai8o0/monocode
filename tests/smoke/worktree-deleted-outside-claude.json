@@ -132,6 +132,12 @@
     {
       "do": "waitFor",
       "in": "[data-transcript-content]",
+      "text": "Brought it back from feat/switched",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
       "text": "resumed, 2 earlier",
       "timeout": 20000
     },
@@ -151,6 +157,54 @@
     {
       "do": "snapshot",
       "name": "02-brought-back-again"
+    },
+    {
+      "do": "wait",
+      "ms": 1500
+    },
+    {
+      "do": "node",
+      "name": "delete-folder-remove-switched",
+      "script": "tests/smoke/worktree-deleted-outside.mjs",
+      "args": [
+        "{{project}}",
+        "remove"
+      ]
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "after-switch"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "resumed, 3 earlier",
+      "timeout": 20000
+    },
+    {
+      "do": "expectNot",
+      "selector": "button[aria-label=\"Stop\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "git",
+      "args": [
+        "worktree",
+        "list"
+      ],
+      "cwd": "{{project}}",
+      "expect": "feat/switched",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-brought-back-switched"
     },
     {
       "do": "quit"

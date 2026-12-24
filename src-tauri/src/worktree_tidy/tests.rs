@@ -257,6 +257,19 @@ fn reftable_checks_real_private_refs_in_live_and_stale_worktrees() {
 }
 
 #[test]
+fn restoring_a_deleted_folder_brings_ignored_setup_files() {
+    let repo = Repo::new();
+    fs::write(repo.root.join(".git/info/exclude"), ".env\n").unwrap();
+    fs::write(repo.root.join(".env"), "KEY=main\n").unwrap();
+    fs::remove_dir_all(&repo.path).unwrap();
+    repo.restore(&[]).unwrap();
+    assert_eq!(
+        fs::read_to_string(repo.path.join(".env")).unwrap(),
+        "KEY=main\n"
+    );
+}
+
+#[test]
 fn copied_worktree_config_is_safe_only_while_identical_even_on_restore() {
     let repo = Repo::new();
     git_checked(&repo.root, &["config", "extensions.worktreeConfig", "true"]).unwrap();
