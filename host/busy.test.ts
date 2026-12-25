@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { orchestrationFixture } from "./orchestration.testkit";
 import { TERMINALS_WORK } from "./terminals";
@@ -70,6 +71,30 @@ it.runIf(TERMINALS_WORK)("leaves a phone's open terminal running, and opens none
   expect(() => f.engine.terminals.open("phone", place, 80, 24)).toThrow("Host is stopping");
   await expect(f.engine.sources.clone("phone", { from: "me/app", folder: f.cwd }, { hides: () => false, hidesRepo: () => false }))
     .rejects.toThrow("Host is stopping");
+});
+
+it("counts a worker's check between turns as work", async () => {
+  const f = await orchestrationFixture();
+  cleanups.push(() => f.close());
+  writeFileSync(f.policyPath, JSON.stringify({ version: 1, projects: { [f.cwd]: { verifyCommand: "sleep 2" } } }));
+  const lead = f.create(true);
+  f.send(lead, "[[fake:hang]] coordinate");
+  await f.running(lead);
+  expect(f.engine.busyCount).toBe(1);
+  await f.call(lead, "delegate", { title: "done", harness: "claude", model: "claude:sonnet-5", files: ["done.txt"], prompt: "[[fake:reply]]" });
+  const task = () => f.engine.control.orchestrator.run(lead)!.tasks[0];
+  // The worker's own turn is over and only its check runs. An update now would stop the check half way.
+  await vi.waitFor(() => {
+    expect(f.store.session(task().sessionId!).status).toBe("idle");
+    expect(task().status).toBe("running");
+    expect(f.engine.control.orchestrator.working).toBe(true);
+    expect(f.engine.busyCount).toBe(2);
+  }, { timeout: 10_000, interval: 20 });
+  await vi.waitFor(() => expect(task().status).toBe("completed"), { timeout: 15_000 });
+  await vi.waitFor(() => expect(f.engine.busyCount).toBe(1), { timeout: 5_000 });
+  await f.engine.stopSession(lead);
+  await vi.waitFor(() => expect(f.engine.busyCount).toBe(0), { timeout: 5_000 });
+  expect(f.engine.closeIfIdle()).toBe(true);
 });
 
 it("closes for an update only while nothing runs, and then takes no new turn", async () => {

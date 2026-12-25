@@ -43,6 +43,11 @@ describe.runIf(TERMINALS_WORK)("terminals", () => {
       expect(own.inUseCount).toBe(0);
       await own.read("phone", id, 0, 0);
       expect(own.inUseCount).toBe(1);
+      clock += TERMINAL_QUIET_MS;
+      expect(own.inUseCount).toBe(0);
+      // The phone opens its page again and gets the same one back.
+      expect(own.open("phone", place, 80, 24, true).id).toBe(id);
+      expect(own.inUseCount).toBe(1);
       own.close("phone", id);
       expect(own.inUseCount).toBe(0);
     } finally {

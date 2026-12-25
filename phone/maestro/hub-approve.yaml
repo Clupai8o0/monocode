@@ -1,4 +1,4 @@
-# Run by tests/phone-hub/android.mjs and ios.mjs inside the phone-hub smoke runs:
+# Run by tests/phone-hub/android.mjs inside the phone-hub smoke runs (the iPhone has its own in phone/ios/maestro):
 # the Mac window is hidden and its chat is waiting on an approval.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---

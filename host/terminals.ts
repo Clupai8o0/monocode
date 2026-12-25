@@ -93,6 +93,8 @@ export class Terminals {
     const there = reuse && mine.filter((one) =>
       !one.ended && one.projectId === place.projectId && one.cwd === place.cwd).pop();
     if (there) {
+      // Handed out again, so it is in use from now.
+      there.usedAt = this.now();
       void this.resize(device, there.id, wide, high);
       return this.show(there);
     }

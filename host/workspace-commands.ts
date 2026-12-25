@@ -82,6 +82,37 @@ export const WORKSPACE_COMMANDS = [
 ] as const;
 export type WorkspaceCommand = (typeof WORKSPACE_COMMANDS)[number];
 
+/** Commands that only look. Every other one changes files or a repository. */
+const LOOKS: ReadonlySet<unknown> = new Set<WorkspaceCommand>([
+  "list_dir",
+  "list_project_files",
+  "read_text_file",
+  "read_binary_file",
+  "read_file_preview",
+  "stat_files",
+  "git_diff_index",
+  "git_diff_files",
+  "git_diff_stats",
+  "git_file_diff",
+  "git_locate_files",
+  "git_head_message",
+  "git_pr_status",
+  "git_history",
+  "git_commit_files",
+  "git_commit_file_diff",
+  "git_staged_context",
+  "git_range_context",
+  "git_branches",
+  "git_worktrees",
+  "search_project",
+]);
+
+/**
+ * Whether a stop would cut this command half way. A command this list does
+ * not know counts as one that changes something.
+ */
+export const changesWorkspace = (command: unknown): boolean => !LOOKS.has(command);
+
 // Remote RPC has bounded request and response bodies. Keep file operations
 // within those bounds even after JSON escaping or base64 encoding.
 const MAX_TEXT_FILE = 1024 * 1024;

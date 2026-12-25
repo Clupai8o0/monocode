@@ -330,6 +330,13 @@ export class Orchestrator {
     this.suspended = true;
     for (const controller of this.taskChecks.values()) controller.abort();
   }
+  /**
+   * Work between turns: a worker being started, its result being checked and
+   * folded in, or a lead about to be told. A stop would cut it half way.
+   */
+  get working(): boolean {
+    return this.pumping || this.starting.size > 0 || this.settlements.size > 0 || this.waking.size > 0;
+  }
   /** The background engine drains accepted work before closing its store. */
   async drain(): Promise<void> {
     await this.actions;

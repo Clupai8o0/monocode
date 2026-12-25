@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { HostStore } from "./store";
-import { WorkspaceCommands } from "./workspace-commands";
+import { changesWorkspace, WORKSPACE_COMMANDS, WorkspaceCommands } from "./workspace-commands";
 
 const cleanups: Array<() => void> = [];
 afterEach(() =>
@@ -301,3 +301,14 @@ it.skipIf(process.platform === "win32")(
     ).rejects.toThrow();
   },
 );
+
+it("knows which commands change something, and takes a new one for one that does", () => {
+  expect(WORKSPACE_COMMANDS.filter(changesWorkspace)).toEqual([
+    "write_text_file", "create_path", "rename_path", "delete_path", "copy_path", "move_path",
+    "git_stage_contents", "git_stage_file", "git_unstage_file", "git_discard_file", "git_discard_all",
+    "git_stage_all", "git_unstage_all", "git_commit", "git_push", "git_pull", "git_sync", "git_pr_create",
+    "git_checkout", "git_create_branch", "git_stash",
+  ]);
+  expect(changesWorkspace("git_new_thing")).toBe(true);
+  expect(changesWorkspace(undefined)).toBe(true);
+});

@@ -58,7 +58,7 @@ import {
   searchHostFiles,
   writeHostFile,
 } from "./workspace";
-import { WorkspaceCommands } from "./workspace-commands";
+import { changesWorkspace, WorkspaceCommands } from "./workspace-commands";
 import { discoverCodexModels } from "../src/integrations/harness/providers/codex/codexCatalog";
 import { discoverClaudeModels } from "../src/integrations/harness/providers/claude/claudeCatalog";
 import { discoverCursorModels } from "../src/integrations/harness/providers/cursor/cursorCatalog";
@@ -876,7 +876,10 @@ export function createHostRpc(
         break;
       }
       case "workspace.run":
-        result = (await workspace.run(params.command, params.args)) ?? null;
+        // What changes files or a repository is work an update waits for.
+        result = (await (changesWorkspace(params.command)
+          ? engine.whileBusy(() => workspace.run(params.command, params.args))
+          : workspace.run(params.command, params.args))) ?? null;
         break;
       case "files.search": {
         const project = engine.store.project(
@@ -902,25 +905,26 @@ export function createHostRpc(
         const project = engine.store.project(
           String(params.projectId ?? ""),
         );
-        result = await createHostPath(
+        result = await engine.whileBusy(async () => createHostPath(
           await resolveHostWorktreeAsync(project.cwd, params.cwd),
           params.parent,
           params.name,
           params.isDir,
-        );
+        ));
         break;
       }
       case "files.write": {
         const project = engine.store.project(
           String(params.projectId ?? ""),
         );
+        // A stop half way through would leave a cut-off file.
         result =
-          (await writeHostFile(
+          (await engine.whileBusy(async () => writeHostFile(
             await resolveHostWorktreeAsync(project.cwd, params.cwd),
             params.path,
             params.expected,
             params.content,
-          )) ?? null;
+          ))) ?? null;
         break;
       }
       case "git.index": {

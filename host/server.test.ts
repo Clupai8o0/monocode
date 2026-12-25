@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -776,6 +778,29 @@ describe("remote host API", () => {
       s.second.token,
     );
     expect(other.value.result.value.session.id).toBe(id);
+  });
+
+  it("still lets one look once it has closed for an update, and changes nothing more", async () => {
+    const s = await setup();
+    writeFileSync(join(s.directory, "hello.txt"), "from host");
+    const root = s.project.cwd.replace(/\\/g, "/");
+    const run = (command: string, args: Record<string, unknown>) => s.call("workspace.run", { command, args });
+    expect((await run("write_text_file", { path: `${root}/made.txt`, content: "before" })).status).toBe(200);
+    expect(s.engine.busyCount).toBe(0);
+    expect(s.engine.closeIfIdle()).toBe(true);
+    expect((await run("read_text_file", { path: `${root}/hello.txt` })).value.result).toBe("from host");
+    for (const refused of [
+      await run("write_text_file", { path: `${root}/made.txt`, content: "after" }),
+      await run("git_push", { cwd: root }),
+      await s.call("files.write", { projectId: s.project.id, path: "hello.txt", expected: "from host", content: "edited" }),
+      await s.call("files.create", { projectId: s.project.id, parent: "", name: "late.txt", isDir: false }),
+    ]) {
+      expect(refused.status).not.toBe(200);
+      expect(JSON.stringify(refused.value)).toContain("Host is stopping");
+    }
+    expect(readFileSync(join(s.directory, "made.txt"), "utf8")).toBe("before");
+    expect(readFileSync(join(s.directory, "hello.txt"), "utf8")).toBe("from host");
+    expect(existsSync(join(s.directory, "late.txt"))).toBe(false);
   });
 
   it("reads host files while rejecting traversal and symlink escapes", async () => {
