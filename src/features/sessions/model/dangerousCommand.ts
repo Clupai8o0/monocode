@@ -14,7 +14,7 @@ export function dangerReason(command: unknown, opts: { cwd?: string } = {}): str
   const text = commandText(command);
   if (!text) return null;
   const cwd = projectFolder(opts.cwd);
-  return scan(text, 0, { temps: new Set(), files: new Set(), cwd }, NO_INPUT);
+  return scan(text, 0, { temps: new Set(), poisoned: new Set(), files: new Set(), dirs: [], cwd }, NO_INPUT);
 }
 
 /** The `cwd` to count paths from; none for a home folder or anything above,
@@ -87,11 +87,23 @@ type Command = {
   or: boolean;
   /** Is in a `{ ... }` that may not run. */
   skippable: boolean;
+  /** The innermost `{ ... }` or `( ... )` it is in. */
+  scope: Scope | null;
+  /** Its `&&` chain runs off to the side. */
+  background: boolean;
+  /** Is the first command after a `case` pattern. */
+  branch: boolean;
 };
+
+/** `end` is how many commands had been read when the block closed. */
+type Scope = { end: number };
+
+/** A line found inside another, and where among its commands. */
+type Nested = { text: string; at: number };
 
 /** A `( ... )` and, once read, what is set inside it. */
 type Group = { parent: Group | null; frame?: Frame };
-type Frame = { temps: Set<string>; dir?: string };
+type Frame = { dirs: string[] };
 
 /** The frame of `group`: a copy of what surrounds it, made on first use. */
 function frameOf(group: Group | null, root: Frame): Frame {
@@ -100,7 +112,7 @@ function frameOf(group: Group | null, root: Frame): Frame {
   for (; at && !at.frame; at = at.parent) fresh.push(at);
   let frame = at?.frame ?? root;
   for (let i = fresh.length - 1; i >= 0; i--) {
-    frame = { temps: new Set(frame.temps), dir: frame.dir };
+    frame = { dirs: frame.dirs };
     fresh[i].frame = frame;
   }
   return frame;
@@ -116,12 +128,16 @@ const NO_INPUT: Input = { docs: [], echoed: [], remote: false };
 type State = {
   /** Variables that hold a temp folder. */
   temps: Set<string>;
+  /** Variables that are set to something else somewhere: never temp ones. */
+  poisoned: Set<string>;
   /** Files a download wrote. */
   files: Set<string>;
   /** Where `cd` went, when that matters. */
   where?: "temp" | "home";
-  /** The folder the last `cd` named, outside temp ones. */
-  dir?: string;
+  /** The folders a `cd` may have led to, outside temp ones. */
+  dirs: string[];
+  /** Arguments of this command that are paths into the project. */
+  project?: Set<string>;
   cwd: string;
 };
 
@@ -134,7 +150,8 @@ const MAX_DEPTH = 4;
 const MAX_CARRIED = 50;
 
 function copy(state: State): State {
-  return { ...state, temps: new Set(state.temps), files: new Set(state.files) };
+  const { temps, poisoned, files } = state;
+  return { ...state, temps: new Set(temps), poisoned: new Set(poisoned), files: new Set(files), project: undefined };
 }
 
 const KEYWORDS = new Set(["then", "do", "else", "if", "while", "until", "!"]);
@@ -143,29 +160,57 @@ const KEYWORDS = new Set(["then", "do", "else", "if", "while", "until", "!"]);
 function scan(line: string, depth: number, state: State, input: Input): string | null {
   if (depth > MAX_DEPTH) return null;
   const { commands, nested } = parse(line);
+  collectPoisoned(line, depth, state.poisoned);
+  const usable = (name: string) => !state.poisoned.has(name) && !state.poisoned.has(ANY);
+  // Temp variables set for the rest of the line, and those set for a while.
+  const lasting = new Set([...state.temps].filter(usable));
+  const brief = new Map<string, Brief>();
   let upstream: Input = NO_INPUT;
-  // What a `( ... )` sets is gone after it.
-  const root: Frame = { temps: state.temps, dir: state.dir };
+  // Where a `( ... )` goes with `cd` is forgotten after it.
+  const root: Frame = { dirs: state.dirs };
   let group: Group | null = null;
   let frame = root;
   const enter = (next: Group | null) => {
-    frame.dir = state.dir;
+    frame.dirs = state.dirs;
     group = next;
     frame = frameOf(next, root);
-    state.temps = frame.temps;
-    state.dir = frame.dir;
+    state.dirs = frame.dirs;
   };
-  // How many `if`, `case` and loops are open.
-  let compound = 0;
+  // The `if`, `case` and loops that are open.
+  const compounds: Compound[] = [];
+  const closeCompound = () => {
+    const last = compounds.pop();
+    if (last) last.open = false;
+  };
+  const nextBranch = () => {
+    closeCompound();
+    compounds.push({ open: true });
+  };
+  let chain = 0;
+  let inner = 0;
+  const scanNested = (upTo: number): string | null => {
+    for (; inner < nested.length && nested[inner].at <= upTo; inner++) {
+      const reason = scan(nested[inner].text, depth + 1, copy(state), NO_INPUT);
+      if (reason) return reason;
+    }
+    return null;
+  };
   for (let n = 0; n < commands.length; n++) {
     const command = commands[n];
     if (command.group !== group) enter(command.group);
+    if (!command.and) chain++;
+    if (command.branch) nextBranch();
     for (const word of command.words) {
-      if (/^(if|case|while|until|for|select)$/.test(word.text)) compound++;
-      else if (!/^(then|do|else|elif|time|!)$/.test(word.text)) break;
+      if (/^(if|case|while|until|for|select)$/.test(word.text)) compounds.push({ open: true });
+      else if (word.text === "else" || word.text === "elif") nextBranch();
+      else if (!/^(then|do|time|!)$/.test(word.text)) break;
     }
-    if (/^(fi|esac|done)$/.test(command.words[0]?.text ?? "")) compound = Math.max(0, compound - 1);
-    const skippable = compound > 0 || command.and || command.or || command.skippable;
+    if (/^(fi|esac|done)$/.test(command.words[0]?.text ?? "")) closeCompound();
+    state.temps = new Set(lasting);
+    for (const [name, at] of brief) {
+      const here = (at.chain ?? chain) === chain && (at.compound?.open ?? true) && n < (at.scope?.end ?? Infinity);
+      if (here) state.temps.add(name);
+    }
     if (!command.piped) upstream = NO_INPUT;
     // A `cd` to a temp folder may fail: only what `&&` joins to it is there.
     if (command.breaks || (state.where === "temp" && !command.and)) state.where = undefined;
@@ -175,12 +220,26 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       remote: input.remote || upstream.remote,
     };
     const reason =
+      scanNested(n) ??
       judgeEmptied(command, state) ??
       judge(command.words, { depth, state, input: reads, procs: command.procs, xargs: false });
     if (reason) return reason;
     const piped = command.piped || !!commands[n + 1]?.piped;
-    trackTemps(command.words, state.temps, !piped && !skippable);
-    if (!piped) trackCd(command.words, state, !command.breaks);
+    const compound = compounds[compounds.length - 1];
+    const chained = command.and || command.background;
+    const block = compound || command.scope;
+    // A pipe stage keeps what it sets to itself, and after `||` it holds only
+    // within a block.
+    const set = piped || (command.or && !block) ? [] : trackTemps(command.words).filter(usable);
+    for (const name of set) {
+      if (!chained && !command.or && !block) {
+        if (lasting.size < MAX_CARRIED) lasting.add(name);
+      } else if (brief.size < MAX_CARRIED) {
+        brief.set(name, { chain: chained || command.or ? chain : undefined, compound, scope: command.scope });
+      }
+    }
+    const sure = !chained && !command.or && !command.skippable && !compound;
+    if (!piped) trackCd(command.words, state, !command.breaks, sure);
     const texts = command.words.map((word) => word.text);
     const start = command.words.findIndex((word) => !assignment(word) && !WRAPPERS.has(base(word.text)));
     const name = base(texts[start] ?? "");
@@ -201,12 +260,14 @@ function scan(line: string, depth: number, state: State, input: Input): string |
     };
   }
   enter(null);
-  for (const inner of nested) {
-    const reason = scan(inner, depth + 1, copy(state), NO_INPUT);
-    if (reason) return reason;
-  }
-  return null;
+  state.temps = lasting;
+  return scanNested(Infinity);
 }
+
+type Compound = { open: boolean };
+
+/** Where a temp variable set for a while still holds. */
+type Brief = { chain?: number; compound?: Compound; scope: Scope | null };
 
 function local(path: string): string {
   return path.replace(/^(\.\/)+/, "");
@@ -244,26 +305,51 @@ const HOME = /^(~|\$HOME|\$\{HOME\}|\/(Users|home)\/[^/]+)?\/?$/;
 function folderAfter(from: string | undefined, to: string): string | undefined {
   if (to === "") return "~";
   if (TEMP_ROOT.test(to)) return undefined;
-  if (/^(\/|~|\$HOME\b|\$\{HOME\})/.test(to)) return to.length > 4096 ? "/" : to;
-  if (!from || /^[$-]/.test(to)) return undefined;
+  const rooted = /^(\/|~|\$HOME\b|\$\{HOME\})/.test(to);
+  if (!rooted && (!from || /^[$-]/.test(to))) return undefined;
+  const full = rooted ? to : `${from!.replace(/\/$/, "")}/${to}`;
   // Past any real path length, stop growing and stay unsafe.
-  return from.length + to.length > 4096 ? "/" : `${from.replace(/\/$/, "")}/${to}`;
+  if (full.length > 4096) return "/";
+  if (!full.split("/").includes("..")) return full;
+  const home = /^(~|\$HOME|\$\{HOME\})(?=\/)/.exec(full)?.[0] ?? "";
+  const rest = full.slice(home.length);
+  return climbs(rest.replace(/^\/+/, "")) ? "/" : home + normalize(rest);
+}
+
+const MAX_FOLDERS = 8;
+
+/** The folders after a `cd` (or, with no `to`, a `popd`): one that is `sure` to
+ * run replaces the ones before it, one that may be skipped adds to them. */
+function foldersAfter(from: string[], to: string | null, sure: boolean): string[] {
+  const reached: string[] = [];
+  if (to !== null) {
+    for (const at of from.length ? from : [undefined]) {
+      const folder = folderAfter(at, to);
+      if (folder !== undefined) reached.push(folder);
+    }
+  }
+  const all = [...new Set(sure ? reached : [...from, ...reached])];
+  return all.length > MAX_FOLDERS ? ["/"] : all;
 }
 
 /** Notes a `cd` into a temp folder, or to home or `/`. `certain` says the
- * command is not one that may be skipped or run off to the side. */
-function trackCd(words: Token[], state: State, certain: boolean) {
+ * command follows on from the one before, `sure` that it always runs. */
+function trackCd(words: Token[], state: State, certain: boolean, sure: boolean) {
   const at = words.findIndex(
     (word) => !KEYWORDS.has(word.text) && !/^(builtin|command|time|-.*)$/.test(word.text) && !assignment(word),
   );
   const name = words[at]?.text ?? "";
+  // Skip the options of `cd`.
+  let next = at + 1;
+  while (/^-[LPe@]+$/.test(words[next]?.text ?? "")) next++;
+  if (words[next]?.text === "--") next++;
+  const to = tidy(words[next]?.text ?? "");
   if (name === "pushd" || name === "popd") state.where = undefined;
-  if (name === "popd") state.dir = undefined;
-  if (name === "cd" || name === "pushd") state.dir = folderAfter(state.dir, tidy(words[at + 1]?.text ?? ""));
+  if (name === "popd") state.dirs = foldersAfter(state.dirs, null, sure);
+  if (name === "cd" || name === "pushd") state.dirs = foldersAfter(state.dirs, to, sure);
   // These may move elsewhere in ways not read here.
   if (/^(eval|source|\.)$/.test(name) && state.where === "temp") state.where = undefined;
   if (name !== "cd") return;
-  const to = tidy(words[at + 1]?.text ?? "");
   const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(to);
   const inside = !to.split("/").includes("..");
   if (HOME.test(to)) state.where = "home";
@@ -280,9 +366,10 @@ function trackCd(words: Token[], state: State, certain: boolean) {
  * `$(...)`, backticks and `<(...)`. Redirections and heredoc bodies are not
  * words.
  */
-function parse(line: string): { commands: Command[]; nested: string[] } {
+function parse(line: string): { commands: Command[]; nested: Nested[] } {
   const commands: Command[] = [];
-  const nested: string[] = [];
+  const nested: Nested[] = [];
+  const addNested = (text: string) => nested.push({ text, at: commands.length });
   const fresh = (piped: boolean): Command => ({
     words: [],
     piped,
@@ -295,10 +382,22 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     group: null,
     or: false,
     skippable: false,
+    scope: null,
+    background: false,
+    branch: false,
   });
   let group = null as Group | null;
   // Open `{ ... }`: whether each may not run.
   const blocks: boolean[] = [];
+  // Open `{ ... }` and `( ... )`.
+  const scopes: Scope[] = [];
+  const openScope = () => scopes.push({ end: Infinity });
+  const closeScope = () => {
+    const scope = scopes.pop();
+    if (scope) scope.end = commands.length;
+  };
+  // For each open `case`: whether a pattern comes next.
+  const cases: boolean[] = [];
   let current = fresh(false);
   let heredocs: Heredoc[] = [];
   let redirect = "";
@@ -308,6 +407,11 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
   const markQuoted = () => {
     quotedAt = Math.min(quotedAt, word.length);
     has = true;
+  };
+  const trackCase = (text: "in" | "esac") => {
+    const first = current.words.find((token) => !KEYWORDS.has(token.text))?.text;
+    if (text === "in" && first === "case") cases.push(true);
+    else if (text === "esac" && first === "esac") cases.pop();
   };
   const endWord = () => {
     if (has) {
@@ -319,6 +423,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
         current.docs.push(word);
       } else if (!redirect) {
         current.words.push({ text: word, quotedAt });
+        if (quotedAt === Infinity && (word === "in" || word === "esac")) trackCase(word);
       } else if (redirect === ">" || redirect === ">|" || redirect === ">>") {
         current.writes.push(word);
         if (redirect !== ">>") current.truncates.push(word);
@@ -341,6 +446,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     if (used) {
       current.group = group;
       current.skippable = blocks[blocks.length - 1] ?? false;
+      current.scope = scopes[scopes.length - 1] ?? null;
       commands.push(current);
       current = fresh(piped ?? false);
     } else if (piped !== undefined) {
@@ -382,14 +488,14 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
         j++;
       }
       // A command substitution runs even inside double quotes.
-      for (const sub of substitutions(inner)) nested.push(sub);
+      for (const sub of substitutions(inner)) addNested(sub);
       markQuoted();
       word += inner;
       i = j;
     } else if (ch === "$" && line[i + 1] === "(") {
       const end = closing(line, i + 1);
       const sub = line.slice(i + 2, end);
-      nested.push(sub);
+      addNested(sub);
       word += `$(${sub})`;
       has = true;
       i = end;
@@ -397,7 +503,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       const end = line.indexOf("`", i + 1);
       const stop = end < 0 ? line.length : end;
       const sub = line.slice(i + 1, stop);
-      nested.push(sub);
+      addNested(sub);
       word += `$(${sub})`;
       has = true;
       i = stop;
@@ -405,7 +511,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       endWord();
       const end = closing(line, i + 1);
       const sub = line.slice(i + 2, end);
-      nested.push(sub);
+      addNested(sub);
       current.procs.push(sub);
       current.words.push({ text: "<()", quotedAt: Infinity });
       i = end;
@@ -420,8 +526,13 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       i += redirect.length - 1;
     } else if (ch === ";" || ch === "\n") {
       endCommand(ch === ";" ? false : undefined);
+      // `;;`, `;&` and `;;&` end a `case` branch.
+      if (ch === ";" && (line[i + 1] === ";" || line[i + 1] === "&") && cases.length) {
+        cases[cases.length - 1] = true;
+        i += line[i + 1] === ";" && line[i + 2] === "&" ? 2 : 1;
+      }
       if (ch === "\n" && heredocs.length) {
-        i = readHeredocs(line, i, heredocs, nested);
+        i = readHeredocs(line, i, heredocs, addNested);
         heredocs = [];
       }
     } else if (ch === "|") {
@@ -439,15 +550,30 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
           current.and = true;
           i++;
         } else {
+          // The whole `&&` chain before a single `&` runs off to the side.
+          for (let k = commands.length - 1; k >= 0 && !commands[k].background; k--) {
+            commands[k].background = true;
+            if (!commands[k].and && !commands[k].or) break;
+          }
           current.breaks = true;
         }
       }
+    } else if (ch === "(" && cases[cases.length - 1] && !has) {
+      // The optional `(` before a `case` pattern.
     } else if (ch === "(" || ch === ")") {
+      endWord();
+      // A `case` pattern's `)` closes no group.
+      const pattern = ch === ")" && cases[cases.length - 1];
       endCommand();
-      if (ch === "(") {
+      if (pattern) {
+        cases[cases.length - 1] = false;
+        current.breaks = current.branch = true;
+      } else if (ch === "(") {
         group = { parent: group };
+        openScope();
       } else {
         group = group?.parent ?? null;
+        closeScope();
         current.breaks = true;
       }
     } else if (ch === "{" || ch === "}") {
@@ -456,8 +582,13 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
         !has && (ch === "}" || /\s/.test(line[i + 1] ?? " "));
       if (lone) {
         endCommand();
-        if (ch === "}") blocks.pop();
-        else blocks.push(current.or || current.and || current.breaks || (blocks[blocks.length - 1] ?? false));
+        if (ch === "}") {
+          blocks.pop();
+          closeScope();
+        } else {
+          blocks.push(current.or || current.and || current.breaks || (blocks[blocks.length - 1] ?? false));
+          openScope();
+        }
       } else {
         word += ch;
         has = true;
@@ -478,7 +609,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
 
 /** Moves the bodies after the newline at `from` to their commands, and returns
  * where reading goes on. A body with no closing line is read as commands. */
-function readHeredocs(line: string, from: number, heredocs: Heredoc[], nested: string[]): number {
+function readHeredocs(line: string, from: number, heredocs: Heredoc[], addNested: (text: string) => void): number {
   let at = from;
   for (const doc of heredocs) {
     const body: string[] = [];
@@ -491,7 +622,7 @@ function readHeredocs(line: string, from: number, heredocs: Heredoc[], nested: s
         const joined = body.join("\n");
         doc.command.docs.push(joined);
         if (!doc.literal) {
-          for (const sub of substitutions(joined)) nested.push(sub);
+          for (const sub of substitutions(joined)) addNested(sub);
         }
         at = stop;
         break;
@@ -604,35 +735,62 @@ function assignment(word: Token): RegExpExecArray | null {
   return match && match[0].length <= word.quotedAt ? match : null;
 }
 
-/** Remembers which variables hold a folder `mktemp` just made. */
-function trackTemps(all: Token[], temps: Set<string>, stays: boolean) {
+/** Stands for every name: something sets variables in ways not read here. */
+const ANY = "*";
+const DECLARES = /^(export|local|declare|readonly|typeset)$/;
+const SETS_NAMES = /^(unset|read|for|select|mapfile|readarray|getopts)$/;
+
+/** A value that is a throwaway folder or file. */
+function isTemp(value: string): boolean {
+  return (
+    /^\$\(\s*mktemp\b[^;&|]*\)$/.test(value) ||
+    (TEMP_ROOT.test(value) && value.replace(TEMP_ROOT, "") !== "" && !/\.\.|\$.*\$|[*?\s]/.test(value))
+  );
+}
+
+/** The command's words past `then`, `builtin` and the like, and its name. */
+function commandParts(all: Token[]): { words: Token[]; first: string } {
   const from = all.findIndex((word) => !KEYWORDS.has(word.text) && word.text !== "builtin" && word.text !== "command");
   const words = from < 0 ? [] : all.slice(from);
   // `IFS= read X` runs `read`.
-  const first = words.find((word) => !assignment(word))?.text ?? "";
-  // These can set variables in ways not read here.
-  if (/^(eval|source|\.|let)$/.test(first)) temps.clear();
-  const changes = /^(unset|read|for|select|mapfile|readarray|getopts|printf|export|local|declare|readonly|typeset)$/;
-  for (const word of words) {
-    const appended = /^(\w+)\+=/.exec(word.text);
-    if (appended) temps.delete(appended[1]);
-    else if (changes.test(first)) temps.delete(word.text.split(/[=[]/)[0]);
+  return { words, first: words.find((word) => !assignment(word))?.text ?? "" };
+}
+
+/** Adds the variables that the line, or a `$( ... )` in it, sets to anything
+ * but a temp path, or changes in another way. Where it happens does not matter. */
+function collectPoisoned(line: string, depth: number, into: Set<string>) {
+  if (depth > MAX_DEPTH) return;
+  const { commands, nested } = parse(line);
+  for (const command of commands) {
+    const { words, first } = commandParts(command.words);
+    if (/^(eval|source|\.|let)$/.test(first)) into.add(ANY);
+    const declares = DECLARES.test(first);
+    let leading = true;
+    words.forEach((word, i) => {
+      const match = assignment(word);
+      const appended = /^(\w+)\+=/.exec(word.text);
+      const defaulted = /\$\{(\w+):?=/.exec(word.text);
+      if (appended) into.add(appended[1]);
+      if (defaulted) into.add(defaulted[1]);
+      if (match && (leading || declares)) {
+        if (!isTemp(word.text.slice(match[0].length))) into.add(match[1]);
+      } else if (SETS_NAMES.test(first) || (declares && i > 0) || (first === "printf" && words[i - 1]?.text === "-v")) {
+        into.add(word.text.split(/[=[+]/)[0]);
+      }
+      leading &&= !!match;
+    });
   }
-  if (/^(unset|read|for|select)$/.test(first)) return;
-  const rest = /^(export|local|declare|readonly|typeset)$/.test(first ?? "") ? words.slice(1) : words;
+  for (const inside of nested) collectPoisoned(inside.text, depth + 1, into);
+}
+
+/** The variables a command sets to a folder `mktemp` just made, or the like. */
+function trackTemps(all: Token[]): string[] {
+  const { words, first } = commandParts(all);
+  const rest = DECLARES.test(first) ? words.slice(1) : words;
   const found = rest.map((word) => ({ word, match: assignment(word) }));
   // `X=1 command` only sets X for that command.
-  if (found.some(({ word, match }) => !match && !word.text.startsWith("-"))) return;
-  for (const { word, match } of found) {
-    if (!match) continue;
-    const value = word.text.slice(match[0].length);
-    const temp =
-      /^\$\(\s*mktemp\b[^;&|]*\)$/.test(value) ||
-      (TEMP_ROOT.test(value) && value.replace(TEMP_ROOT, "") !== "" && !/\.\.|\$.*\$|[*?\s]/.test(value));
-    // Capped: each `( ... )` and `$( ... )` takes a copy.
-    if (temp && stays && temps.size < MAX_CARRIED) temps.add(match[1]);
-    else temps.delete(match[1]);
-  }
+  if (found.some(({ word, match }) => !match && !word.text.startsWith("-"))) return [];
+  return found.flatMap(({ word, match }) => (match && isTemp(word.text.slice(match[0].length)) ? [match[1]] : []));
 }
 
 /** Where the first word that is not an option (or an option's value) is. */
@@ -747,11 +905,11 @@ function judge(words: Token[], ctx: Context): string | null {
   const paths = words.slice(at).map((token) => tidy(token.text));
   const argv = paths.map((path) => relative(path, ctx.state.cwd));
   if (argv.length === 0) return null;
-  // A path into the project stays one, wherever a `cd` went before it.
-  if ((ctx.state.where === "temp" || ctx.state.dir) && paths.some((path, i) => path !== argv[i])) {
-    const where = ctx.state.where === "temp" ? undefined : ctx.state.where;
-    ctx = { ...ctx, state: { ...ctx.state, where, dir: undefined } };
-  }
+  // A path into the project stays one, wherever a `cd` went before it. Only
+  // that argument: the others are still read from the `cd` folder.
+  const project = new Set(argv.filter((arg, i) => arg !== paths[i]));
+  argv.forEach((arg, i) => arg === paths[i] && project.delete(arg));
+  ctx = { ...ctx, state: { ...ctx.state, project } };
   const name = tool(argv[0]);
   const inside = (from: number, more: Partial<Context> = {}) =>
     from < argv.length ? judge(words.slice(at + from), { ...ctx, ...more, depth: ctx.depth + 1 }) : null;
@@ -790,7 +948,7 @@ function judge(words: Token[], ctx: Context): string | null {
   if (name === "ssh") {
     const host = positional(argv, 1, ["-p", "-i", "-o", "-l", "-L", "-R", "-D", "-J", "-F", "-b", "-c", "-m"]);
     const remote = argv.slice(host + 1);
-    const there: State = { temps: new Set(), files: new Set(), cwd: "" };
+    const there: State = { temps: new Set(), poisoned: new Set(), files: new Set(), dirs: [], cwd: "" };
     if (remote[0] === "--") remote.shift();
     if (remote.length === 0) {
       for (const doc of ctx.input.docs) {
@@ -951,6 +1109,7 @@ function deepEnough(path: string): boolean {
  * known to be safe. */
 function safeToDelete(path: string, state: State, braces = 0): boolean {
   if (path.length > 4096) return false;
+  if (state.project?.has(path)) state = { ...state, where: undefined, dirs: [], project: undefined };
   const group = /^([^{}]*)\{([^{}]*,[^{}]*)\}(.*)$/.exec(path);
   if (group) {
     const choices = group[2].split(",");
@@ -968,9 +1127,13 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
     return clean.replace(TEMP_ROOT, "").length > 0;
   }
   if (!/^[/~$]/.test(clean)) {
-    // After a `cd`, it must be safe there too, should the `cd` have worked.
-    const there = { ...state, where: undefined, dir: undefined };
-    if (state.dir && !safeToDelete(`${state.dir.replace(/\/$/, "")}/${clean}`, there, braces)) return false;
+    // After a `cd`, it must be safe in every folder that may have led to,
+    // unless this is a temp folder for sure. Project paths read as relative.
+    const there = { ...state, where: undefined, dirs: [], project: undefined };
+    for (const dir of state.where === "temp" ? [] : state.dirs) {
+      const joined = relative(`${dir.replace(/\/$/, "")}/${clean}`, state.cwd);
+      if (!safeToDelete(joined, there, braces)) return false;
+    }
     // Under home or `/`, a familiar name may still be someone's own folder.
     if (state.where === "home") return false;
     if (state.where === "temp" && !/^[.*?]|\$/.test(clean)) return true;

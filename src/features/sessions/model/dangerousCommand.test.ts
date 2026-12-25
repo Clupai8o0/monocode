@@ -587,6 +587,47 @@ describe("commands a full-access Mono still asks about", () => {
     expect(performance.now() - start).toBeLessThan(300);
   });
 
+  it.each([
+    "D=/Users/x/w; { D=/tmp/x; ls; } | cat; rm -rf $D",
+    "D=/Users/x/w; D=/tmp/x & rm -rf $D",
+    "D=/Users/x/w; function f { D=/tmp/x; }; rm -rf $D",
+    "X=/tmp/a; (X=/Users/x/w; case a in a) rm -rf $X;; esac)",
+    "X=/tmp/a; (X=/Users/x/w; (ls); rm -rf $X)",
+    "D=/Users/x/w; [ -d $D ] || D=/tmp/x; rm -rf $D",
+    "false && T=$(mktemp -d); rm -rf $T/sub",
+    "T=$(mktemp -d) & rm -rf $T",
+    "T=$(mktemp -d); rm -rf $T; T=/Users/x/w",
+    "T=$(mktemp -d); read T; rm -rf $T",
+    "T=$(mktemp -d); echo $(export T; rm -rf $T)",
+    "if x; then T=$(mktemp -d); else rm -rf $T; fi",
+    "case a in a) T=$(mktemp -d);; b) rm -rf $T;; esac",
+    "(T=$(mktemp -d)); rm -rf $T",
+    "{ T=$(mktemp -d); }; rm -rf $T",
+    "cd ~/Documents && rm -rf /Users/x/work/proj/dist build",
+    "cd ~/Documents || cd ~/code/app; rm -rf build",
+    "cd -P ~/Documents && rm -rf build",
+    "cd -L ~/Documents && rm -rf build",
+    "cd -- ~/Documents && rm -rf build",
+    "cd ~/code/app && cd ../../Documents && rm -rf build",
+  ])("asks after round 6: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).not.toBeNull();
+  });
+
+  it.each([
+    "cd /Users/x/work/proj && T=$(mktemp -d) && git clone . $T/a && rm -rf $T",
+    "set -euo pipefail && T=$(mktemp -d) && rm -rf $T",
+    "for i in 1 2; do T=$(mktemp -d); rm -rf $T; done",
+    "if [ -d x ]; then T=$(mktemp -d); cp -r x $T; rm -rf $T; fi",
+    "f() { T=$(mktemp -d); rm -rf $T; }; f",
+    "T=$(mktemp -d); cp a $T; rm -rf $T",
+    "case $x in (a|b) T=$(mktemp -d); rm -rf $T;; esac",
+    "cd /Users/x/work/proj && rm -rf packages/*/dist",
+    "cd ~/code/app/src && cd .. && rm -rf dist",
+    "cd ~/Documents && rm -rf /Users/x/work/proj/dist",
+  ])("runs after round 6: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
+  });
+
   it("stays fast with many temp variables", () => {
     const line = Array.from({ length: 20_000 }, (_, i) => `A${i}=/tmp/a; `).join("");
     const start = performance.now();
