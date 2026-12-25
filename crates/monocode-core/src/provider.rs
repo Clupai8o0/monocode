@@ -1550,6 +1550,9 @@ fn run_operation(
             command.args(["--settings", &config.to_string()]);
             if !settings.text_only {
                 command.arg("--setting-sources=user,project,local");
+                // Newer models send empty thinking blocks unless asked for
+                // summaries, and without a terminal only this flag asks.
+                command.args(["--thinking-display", "summarized"]);
             }
             if let Some(id) = &request.provider_id {
                 command.args(["--resume", id]);
@@ -2298,6 +2301,22 @@ mod process_tests {
                 stopped_at.elapsed() < Duration::from_secs(2),
                 "{} cancellation must not wait on provider output",
                 kind.label()
+            );
+        }
+    }
+    #[test]
+    fn claude_chats_ask_for_thinking_summaries() {
+        for text_only in [false, true] {
+            let (_tmp, mut request) = fixture("#!/bin/sh\nprintf '%s\\n' \"$@\" > args\n");
+            request.kind = Kind::Claude;
+            request.settings.text_only = text_only;
+            let args = request.cwd.join("args");
+            let _ = run(request, Arc::new(AtomicBool::new(false)), |_| Ok(()));
+            let args = std::fs::read_to_string(args).unwrap();
+            assert_eq!(
+                args.contains("--thinking-display\nsummarized\n"),
+                !text_only,
+                "{args}"
             );
         }
     }
