@@ -122,15 +122,16 @@ export async function stopIfIdle(
   ask: typeof askHost = askHost,
   alive: (pid: unknown) => boolean = processAlive,
 ): Promise<IdleStop> {
-  const answer = (text: string) => JSON.parse(text) as { busy?: unknown; stopping?: unknown };
+  type Answer = { busy?: unknown; stopping?: unknown; idleStop?: unknown };
+  const answer = (text: string) => JSON.parse(text) as Answer | null;
   const count = (value: unknown) =>
     typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
-  // An engine from before the question would stop on `ifIdle` whatever it is
-  // doing, so it is only sent to one that has shown it knows `busy`.
-  const before = await ask(state, { action: "busy" })
-    .then((text) => count(answer(text)?.busy))
-    .catch(() => undefined);
-  if (before === undefined) return alive(state.pid) ? "unsure" : "gone";
+  // An engine that does not know `ifIdle` would stop on it whatever it is
+  // doing, so it is only sent to one that says it honours it.
+  const first = await ask(state, { action: "busy" }).then(answer).catch(() => undefined);
+  const before = count(first?.busy);
+  if (before === undefined) return first === undefined && !alive(state.pid) ? "gone" : "unsure";
+  if (first?.idleStop !== true) return "unsure";
   if (before > 0) return "busy";
   const stopped = await ask(state, { action: "stop", reason, ifIdle: true })
     .then(answer)

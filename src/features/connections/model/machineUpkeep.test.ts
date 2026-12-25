@@ -386,7 +386,14 @@ describe("MachineUpkeep", () => {
     expect(state.jobs).toHaveLength(1);
     state.jobs.length = 0;
     state.outcomes.delete("behind");
-    for (const asked of ["behind", "silent"]) {
+    // The update is due again, so only their setup keeps it from starting.
+    state.time += BUSY_RETRY_MS;
+    for (const [asked, other] of [
+      ["behind", "silent"],
+      ["silent", "behind"],
+    ]) {
+      // The machine being asked goes first: nothing starts for the one after it either.
+      state.machines = [machine(asked), machine(other)];
       state.held = false;
       state.described.length = 0;
       state.during = (id) => {
@@ -394,9 +401,10 @@ describe("MachineUpkeep", () => {
       };
       await round();
       expect(state.described).toContain(asked);
-      expect(state.jobs.filter((job) => job.machineId === asked)).toEqual([]);
+      expect(state.jobs).toEqual([]);
     }
     // Their setup is over: both get what they were owed.
+    state.machines = [machine("behind"), machine("silent")];
     state.during = undefined;
     state.held = false;
     state.jobs.length = 0;

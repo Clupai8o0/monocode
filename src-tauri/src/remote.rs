@@ -43,10 +43,7 @@ impl RemoteConnections {
     /// finish or cancel work they did not start and cannot see.
     fn slot(&self, quiet: bool) -> Result<std::sync::MutexGuard<'_, ()>, String> {
         let (lock, busy) = if quiet {
-            (
-                &self.quiet_setup,
-                "Another machine is being looked after. Try again shortly.",
-            )
+            (&self.quiet_setup, UPKEEP_BUSY)
         } else {
             (
                 &self.ssh_setup,
@@ -90,6 +87,28 @@ impl RemoteConnections {
             job.cancel();
         }
         upkeep
+    }
+
+    /// Puts `job` among the running ones and returns the upkeep it stopped. One hold of the
+    /// lock covers the look and the entry, so a person's setup and the app's own never both
+    /// get in: theirs stops the app's, and the app's gives way to theirs.
+    fn admit(
+        jobs: &mut HashMap<String, Arc<Job>>,
+        job: &Arc<Job>,
+    ) -> Result<Vec<Arc<Job>>, String> {
+        // The other kind's last result may not have been read yet.
+        jobs.retain(|_, other| other.quiet != job.quiet || !other.view().done);
+        let upkeep = if job.quiet {
+            // A person's setup may have got in since the slot was looked at.
+            if jobs.values().any(|other| !other.view().done) {
+                return Err(UPKEEP_BUSY.into());
+            }
+            Vec::new()
+        } else {
+            Self::stop_upkeep(jobs)
+        };
+        jobs.insert(job.view().id, job.clone());
+        Ok(upkeep)
     }
 
     pub fn shutdown(&self) {
@@ -943,11 +962,15 @@ fn still_saved(machines: &[StoredMachine], known: Option<&str>) -> Result<(), St
     }
 }
 
+/// What the app's own work is told when it has to give way.
+const UPKEEP_BUSY: &str = "Another machine is being looked after. Try again shortly.";
+
 /// How long a person's setup lets the app's own stopped work tidy up before going ahead.
 const UPKEEP_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// Waits until the stopped `upkeep` has cleaned up after itself, so the two never work on a
-/// machine at once. One that will not end is left behind: the machine's own lock is the backstop.
+/// Waits until the stopped `upkeep` has let go on this desktop. Its script on the machine is not
+/// stopped with it and runs to the end; the setup that follows waits its turn there, behind the
+/// machine's own lock (`LOCK_WAIT` in the installer).
 fn wait_for_upkeep(job: &Job, upkeep: &[Arc<Job>], limit: std::time::Duration) {
     if upkeep.iter().all(|other| other.view().done) {
         return;
@@ -1028,15 +1051,7 @@ fn start_ssh_job(
             .jobs
             .lock()
             .map_err(|_| "Connection setup is unavailable")?;
-        // The other kind's last result may not have been read yet.
-        jobs.retain(|_, other| other.quiet != job.quiet || !other.view().done);
-        let upkeep = if job.quiet {
-            Vec::new()
-        } else {
-            RemoteConnections::stop_upkeep(&jobs)
-        };
-        jobs.insert(id.clone(), job.clone());
-        upkeep
+        RemoteConnections::admit(&mut jobs, &job)?
     };
     // An engine that was set up before and is only being reached again may have stopped.
     let restartable = existing.is_some() && !upgrade;
@@ -1136,7 +1151,7 @@ fn start_ssh_job(
                     let output = remote_ssh::run_script(
                         &target,
                         platform,
-                        remote_ssh::start_script(platform, target.remote_port),
+                        remote_ssh::start_script(platform, target.remote_port, job.quiet),
                         &job,
                         &askpass,
                     )?;
@@ -1351,6 +1366,28 @@ mod tests {
         assert!(state.setup_slot().is_ok());
         // Nothing left to stop: finished upkeep is not touched.
         assert!(super::RemoteConnections::stop_upkeep(&state.jobs.lock().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_persons_setup_and_upkeep_never_both_get_in() {
+        let state = super::RemoteConnections::default();
+        let mut jobs = state.jobs.lock().unwrap();
+        let admit = super::RemoteConnections::admit;
+        // Upkeep that found the slot free just before a person's setup got in still gives way.
+        let theirs = super::Job::new();
+        assert!(admit(&mut jobs, &theirs).unwrap().is_empty());
+        let late = super::Job::quiet();
+        let refused = admit(&mut jobs, &late).err().unwrap();
+        assert!(refused.contains("looked after"));
+        assert!(!jobs.contains_key(&late.view().id));
+        // And upkeep that got in first is stopped by the setup that follows it.
+        theirs.fail("over".into());
+        let first = super::Job::quiet();
+        assert!(admit(&mut jobs, &first).unwrap().is_empty());
+        let next = super::Job::new();
+        assert_eq!(admit(&mut jobs, &next).unwrap().len(), 1);
+        assert!(first.cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(jobs.contains_key(&next.view().id));
     }
 
     #[test]

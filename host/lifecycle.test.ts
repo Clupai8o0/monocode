@@ -79,28 +79,31 @@ describe("stopIfIdle", () => {
     return { asked, ask };
   }
   const stops = (asked: Array<Record<string, unknown>>) => asked.filter((body) => body.action === "stop");
+  const idle = '{"busy":0,"idleStop":true}';
 
   it("stops an idle engine with the question and the stop in one request", async () => {
-    const { asked, ask } = engine({ busy: ['{"busy":0}'], stop: ['{"stopping":true}'] });
+    const { asked, ask } = engine({ busy: [idle], stop: ['{"stopping":true}'] });
     expect(await stopIfIdle(state, "update", ask, () => true)).toBe("stopping");
     expect(stops(asked)).toEqual([{ action: "stop", reason: "update", ifIdle: true }]);
   });
 
   it("leaves a busy engine alone without sending a stop", async () => {
-    const { asked, ask } = engine({ busy: ['{"busy":2}'] });
+    const { asked, ask } = engine({ busy: ['{"busy":2,"idleStop":true}'] });
     expect(await stopIfIdle(state, "update", ask, () => true)).toBe("busy");
     expect(stops(asked)).toEqual([]);
   });
 
   it("is refused when a turn began after the first question", async () => {
-    const { ask } = engine({ busy: ['{"busy":0}'], stop: ['{"busy":1}'] });
+    const { ask } = engine({ busy: [idle], stop: ['{"busy":1}'] });
     expect(await stopIfIdle(state, "update", ask, () => true)).toBe("busy");
   });
 
   it.each([
     ["an engine from before the question", new Error("400")],
-    ["an answer that is not a count", '{"busy":"no"}'],
+    ["an engine that counts its turns but would stop whatever it is doing", '{"busy":0}'],
+    ["an answer that is not a count", '{"busy":"no","idleStop":true}'],
     ["an answer that is not JSON", "{}{"],
+    ["an empty answer", "null"],
   ])("never sends a stop to %s", async (_name, reply) => {
     // An older engine would stop on it whatever it is doing.
     const { asked, ask } = engine({ busy: [reply] });
@@ -115,7 +118,7 @@ describe("stopIfIdle", () => {
   });
 
   it("does not take a lost answer to the stop as a yes", async () => {
-    const { ask } = engine({ busy: ['{"busy":0}'], stop: [new Error("timed out")] });
+    const { ask } = engine({ busy: [idle], stop: [new Error("timed out")] });
     expect(await stopIfIdle(state, "update", ask, () => true)).toBe("unsure");
   });
 });

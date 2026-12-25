@@ -363,19 +363,32 @@ fn finished<T>(thread: std::thread::JoinHandle<T>, deadline: Instant) -> Option<
     thread.join().ok()
 }
 
-fn capture(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut output = Vec::new();
+/// A thread reading something to its end, and what it has read so far.
+type Capture = (std::thread::JoinHandle<()>, Arc<Mutex<Vec<u8>>>);
+
+fn capture(mut reader: impl Read + Send + 'static) -> Capture {
+    let output = Arc::new(Mutex::new(Vec::new()));
+    let shared = output.clone();
+    let thread = std::thread::spawn(move || {
         let mut buffer = [0; 4096];
         while let Ok(count) = reader.read(&mut buffer) {
             if count == 0 {
                 break;
             }
+            let Ok(mut output) = shared.lock() else { break };
             let remaining = (64 * 1024usize).saturating_sub(output.len());
             output.extend_from_slice(&buffer[..count.min(remaining)]);
         }
-        output
-    })
+    });
+    (thread, output)
+}
+
+/// What was read by `deadline`. A reader whose pipe is still open then is left to itself, and
+/// what it had read counts: a machine's last line says why an update did not happen.
+fn captured((thread, output): Capture, deadline: Instant) -> String {
+    let _ = finished(thread, deadline);
+    let bytes = output.lock().map(|bytes| bytes.clone()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).to_string()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,10 +531,8 @@ fn run_remote_command(
     // pipes open, so they get a moment and are then left behind.
     let patience = Instant::now() + Duration::from_secs(3);
     let _ = finished(writer, patience);
-    let text =
-        |bytes: Option<Vec<u8>>| String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string();
-    let output = text(finished(stdout, patience));
-    let errors = text(finished(stderr, patience));
+    let output = captured(stdout, patience);
+    let errors = captured(stderr, patience);
     if !result? {
         return Err(format!(
             "SSH setup failed: {}",
@@ -665,11 +676,25 @@ pub fn upgrade_script(
     })
 }
 
+/// The part of the Unix installer that takes the machine's setup lock, between its two marks.
+fn lock_block() -> String {
+    let script = include_str!("remote_bootstrap.sh");
+    let from = script.find("# lock:begin").unwrap_or(0);
+    let to = script.find("# lock:end").unwrap_or(from);
+    script[from..to].replace("\r\n", "\n")
+}
+
 /// Starts the installed engine if it is not running and prints its port, as the installer does.
 /// The service is registered again where it was lost, so the engine is back after a restart too.
-pub fn start_script(platform: HostPlatform, port: u16) -> String {
+/// It takes the installer's lock, so an engine is never started under an update still switching
+/// runtimes. A person's start waits for that update; a `quiet` one gives way at once.
+pub fn start_script(platform: HostPlatform, port: u16, quiet: bool) -> String {
     match platform {
-        HostPlatform::Unix => format!("set -eu\nENTRY=\"$HOME/{HOST_DIR_NAME}/bin/monocode-host\"\n\"$ENTRY\" service install --port {port} >/dev/null\n\"$ENTRY\" connection-info\n"),
+        HostPlatform::Unix => {
+            let wait = if quiet { 0 } else { 90 };
+            let lock = lock_block();
+            format!("set -eu\nBASE=\"$HOME/{HOST_DIR_NAME}\"\nENTRY=\"$BASE/bin/monocode-host\"\nif [ ! -x \"$ENTRY\" ]; then echo 'MonoCode Host is not installed on this machine.' >&2; exit 1; fi\nLOCK_WAIT={wait}\n{lock}trap drop_lock EXIT\ntrap 'exit 130' HUP INT TERM\n\"$ENTRY\" service install --port {port} >/dev/null\n\"$ENTRY\" connection-info\n")
+        }
         HostPlatform::Windows => format!("$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '{HOST_DIR_NAME}'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n$node = Join-Path $runtime 'node.exe'\n$entry = Join-Path $runtime 'host.mjs'\n& $node $entry service install --port {port} | Out-Null\nif ($LASTEXITCODE -ne 0) {{ throw 'The host could not be started.' }}\n& $node $entry connection-info\nif ($LASTEXITCODE -ne 0) {{ throw 'The host did not start.' }}\n"),
     }
 }
@@ -1353,7 +1378,10 @@ export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n\
 systemctl --user stop monocode-next-host.service\n";
         run(stop.into()).unwrap();
         assert!(e2e_describe(&target, &token).is_err());
-        assert_eq!(e2e_port(&run(start_script(unix, port)).unwrap()), port);
+        assert_eq!(
+            e2e_port(&run(start_script(unix, port, false)).unwrap()),
+            port
+        );
         assert_eq!(describe()["build"], second["build"]);
     }
 
@@ -1706,11 +1734,58 @@ esac
         );
         assert_ne!(pointer(), first);
 
-        let result = run_unix_script(home, &bin, &start_script(HostPlatform::Unix, 4321), "30");
+        let start = |quiet| {
+            run_unix_script(
+                home,
+                &bin,
+                &start_script(HostPlatform::Unix, 4321, quiet),
+                "30",
+            )
+        };
+        let result = start(false);
         assert_eq!(result.stdout, b"{\"port\":4000,\"pid\":123}\n");
-        assert!(fs::read_to_string(home.join("calls"))
-            .unwrap()
-            .ends_with("service install --port 4321\n"));
+        let calls = || fs::read_to_string(home.join("calls")).unwrap();
+        assert!(calls().ends_with("service install --port 4321\n"));
+
+        // A setup is still at work on the machine: it holds the lock the installer takes.
+        let hold = format!(
+            "LOCK_WAIT=0\nBASE=\"$HOME/{HOST_DIR_NAME}\"\n{}touch \"$HOME/held\"\nsleep 3\ndrop_lock\n",
+            lock_block()
+        );
+        assert!(hold.contains("take_lock"));
+        let mut holder = Command::new("/bin/sh")
+            .args(["-c", &hold])
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !home.join("held").exists() {
+            assert!(Instant::now() < deadline, "the lock was never taken");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // What the app does unasked gives way at once and starts nothing under it.
+        let before = calls();
+        let began = Instant::now();
+        let quiet = start(true);
+        assert!(!quiet.status.success());
+        assert!(
+            String::from_utf8_lossy(&quiet.stderr).contains("Another host installation is running")
+        );
+        assert_eq!(calls(), before);
+        // A person's start waits for it to finish, then goes ahead.
+        let own = start(false);
+        assert_eq!(own.stdout, b"{\"port\":4000,\"pid\":123}\n");
+        assert!(began.elapsed() >= Duration::from_secs(2));
+        assert!(holder.wait().unwrap().success());
+        // And the lock is free again afterwards.
+        assert!(start(true).status.success());
+
+        // A machine the engine was removed from says so instead of waiting for a lock.
+        fs::remove_file(home.join(HOST_DIR_NAME).join("bin/monocode-host")).unwrap();
+        let gone = start(false);
+        assert!(String::from_utf8_lossy(&gone.stderr).contains("is not installed on this machine"));
     }
 
     #[test]
@@ -1745,6 +1820,29 @@ esac
         assert_eq!(finished(stuck, soon()), None);
         assert!(started.elapsed() < Duration::from_secs(2));
         drop(release);
+
+        // What such a reader had read still counts: it says why an update did not happen.
+        struct Held(Option<&'static [u8]>, std::sync::mpsc::Receiver<()>);
+        impl Read for Held {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                match self.0.take() {
+                    Some(line) => {
+                        buffer[..line.len()].copy_from_slice(line);
+                        Ok(line.len())
+                    }
+                    None => {
+                        let _ = self.1.recv();
+                        Ok(0)
+                    }
+                }
+            }
+        }
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        let reader = capture(Held(Some(b"MONOCODE_HOST_BUSY: chats"), held));
+        assert_eq!(captured(reader, soon()), "MONOCODE_HOST_BUSY: chats");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(release);
     }
 
     #[test]
@@ -1758,7 +1856,7 @@ esac
             let bootstrap = bootstrap_script(platform, dir).unwrap();
             let upgrade = upgrade_script(platform, DEFAULT_PORT, dir, false).unwrap();
             let pairing = pairing_script(platform, "Test desktop");
-            let start = start_script(platform, DEFAULT_PORT);
+            let start = start_script(platform, DEFAULT_PORT, false);
             for script in [&bootstrap, &upgrade, &pairing, &start] {
                 assert!(script.contains(".monocode-next-host"));
                 assert!(!script.contains(".monocode-host"));

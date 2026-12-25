@@ -503,7 +503,8 @@ Connect another computer using an SSH forward to the loopback port.`);
             return;
           }
           if (action === "busy") {
-            response.end(JSON.stringify({ busy: engine?.busyCount ?? 0 }));
+            // `idleStop` says a stop with `ifIdle` is honoured here, not taken as a plain stop.
+            response.end(JSON.stringify({ busy: engine?.busyCount ?? 0, idleStop: true }));
             return;
           }
           if (action !== "status" && action !== "stop") {

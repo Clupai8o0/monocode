@@ -10,9 +10,22 @@ FORCE_UPGRADE=${MONOCODE_HOST_FORCE_UPGRADE:-0}
 ONLY_IF_IDLE=${MONOCODE_HOST_ONLY_IF_IDLE:-0}
 HOST_PORT=${MONOCODE_HOST_PORT:-@@DEFAULT_PORT@@}
 HEALTH_TIMEOUT=${MONOCODE_HOST_HEALTH_TIMEOUT:-30}
+# How long a person's setup waits for another one on this machine to finish.
+LOCK_WAIT=${MONOCODE_HOST_LOCK_WAIT:-90}
+if [ "$ONLY_IF_IDLE" = 1 ]; then LOCK_WAIT=0; fi
+
+# The desktop can go away while this runs (a cancelled setup, a dropped
+# connection), and the script carries on. A line nobody is left to read must not
+# end it halfway through a restart: the write fails instead of killing the shell.
+# A subshell does the writing, because sh on macOS (an old bash) keeps a line it
+# could not write and puts it into the next file the script writes.
+trap '' PIPE
+note() {
+  ( echo "$1" >&2 ) || :
+}
 
 fail() {
-  echo "$1" >&2
+  note "$1"
   exit 1
 }
 
@@ -154,15 +167,15 @@ stop_if_idle() {
     76) why='MONOCODE_HOST_UNSURE: this machine could not say whether chats are running, so it was not updated.' ;;
     *)
       cat "$TMP/idle-stop" >&2 || :
-      # Still answering as before: it was never stopped, so do not restart it.
-      deadline=$(( $(date +%s) + 10 ))
-      if probe connection-info --require-current; then ROLLBACK=0; fi
+      # The asking itself broke, so nobody knows whether the engine stopped.
+      # Starting it does nothing to one still running, and it is never stopped
+      # here: that would cut off its turns.
+      "$ENTRY" service install --port "$HOST_PORT" >/dev/null || :
       fail 'The running engine could not be stopped for the update.' ;;
   esac
   # Nothing on the machine has changed; the unpacked runtime stays for the next try.
-  ROLLBACK=0
   prune || :
-  echo "$why" >&2
+  note "$why"
   exit 75
 }
 
@@ -316,7 +329,7 @@ restore_database() {
   if ! "$PREVIOUS/bin/node" --no-warnings -e "$RESTORE_JS" "$BASE" "$copy" "$(date +%Y%m%dT%H%M%S)"; then
     return 1
   fi
-  echo "Restored the engine database from before the update ($copy)." >&2
+  note "Restored the engine database from before the update ($copy)."
 }
 
 # The service managers register absolute paths into the selected runtime.
@@ -331,19 +344,19 @@ rollback() {
     return
   fi
   if ! point_at "$PREVIOUS"; then
-    echo 'Update failed and the previous runtime could not be restored.' >&2
+    note 'Update failed and the previous runtime could not be restored.'
     return
   fi
   "$ENTRY" service uninstall --reason update >/dev/null || :
   if ! restore_database; then
-    echo "Update failed, and the engine database could not be put back as it was before the update, so the previous engine was not started. The copy from before the update is in $BASE/backups." >&2
+    note "Update failed, and the engine database could not be put back as it was before the update, so the previous engine was not started. The copy from before the update is in $BASE/backups."
     return
   fi
   if "$ENTRY" service install --port "$HOST_PORT" >/dev/null && "$ENTRY" connection-info --require-current >/dev/null; then
-    echo 'Update failed; the previous engine is running again.' >&2
+    note 'Update failed; the previous engine is running again.'
     if [ "$NEW_RUNTIME" = 1 ] && [ "$DEST" != "$PREVIOUS" ]; then rm -rf "$DEST"; fi
   else
-    echo 'Update failed; the previous runtime was restored but did not start.' >&2
+    note 'Update failed; the previous runtime was restored but did not start.'
   fi
 }
 
@@ -352,27 +365,47 @@ cleanup() {
   trap '' HUP INT TERM
   if [ "$ROLLBACK" = 1 ]; then rollback; fi
   if [ -n "$TMP" ]; then rm -rf "$TMP"; fi
-  if [ "$lock_type" = pid ]; then rm -f "$BASE/install.pid"; fi
-  if [ "$lock_type" = directory ]; then rmdir "$BASE/install.lock.d"; fi
+  drop_lock
 }
 
-# Serialize different desktops. Prefer locks that recover after a reboot.
 for path in "$BASE" "$BASE/bin" "$ROOT" "$BASE/runtime-path"; do
   [ ! -L "$path" ] || fail 'The Next host installation must not be a symlink.'
 done
 mkdir -p "$BASE/bin" "$ROOT"
-busy='Another host installation is running. Try again shortly.'
+# lock:begin (the script that only starts the engine runs this part too; see remote_ssh.rs)
+# One setup at a time on a machine, whichever desktop or job it comes from.
+# Prefer locks that recover after a reboot.
 if command -v flock >/dev/null 2>&1; then
   exec 9>> "$BASE/install.lock"
-  flock -n 9 || fail "$busy"
   lock_type=fd
 elif command -v shlock >/dev/null 2>&1; then
-  shlock -p "$$" -f "$BASE/install.pid" || fail "$busy"
   lock_type=pid
 else
-  mkdir "$BASE/install.lock.d" 2>/dev/null || fail "$busy"
   lock_type=directory
 fi
+take_lock() {
+  case "$lock_type" in
+    fd) flock -n 9 ;;
+    pid) shlock -p "$$" -f "$BASE/install.pid" ;;
+    *) mkdir "$BASE/install.lock.d" 2>/dev/null ;;
+  esac
+}
+drop_lock() {
+  if [ "$lock_type" = pid ]; then rm -f "$BASE/install.pid"; fi
+  if [ "$lock_type" = directory ]; then rmdir "$BASE/install.lock.d"; fi
+}
+# What the app does unasked gives way at once. A person's own setup waits for
+# one that is still finishing, such as upkeep the app has just called off: the
+# desktop let go of it, but its script here runs to the end.
+until take_lock; do
+  if [ "$LOCK_WAIT" -le 0 ]; then
+    ( echo 'Another host installation is running. Try again shortly.' >&2 ) || :
+    exit 1
+  fi
+  LOCK_WAIT=$((LOCK_WAIT - 1))
+  sleep 1
+done
+# lock:end
 TMP=
 ROLLBACK=0
 NEW_RUNTIME=0
@@ -388,7 +421,7 @@ DEST="$ROOT/$VERSION-$(printf '%.12s' "$PAYLOAD_SHA256")"
 if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$DEST" ]; then
   if [ "$FORCE_UPGRADE" = 1 ] && { [ ! -x "$PREVIOUS/monocode-host" ] || [ ! -x "$PREVIOUS/bin/node" ]; }; then
     # A damaged runtime of ours cannot run or be rolled back to: replace it.
-    echo 'The installed host runtime is damaged; installing a fresh one.' >&2
+    note 'The installed host runtime is damaged; installing a fresh one.'
     PREVIOUS=
   else
     check_host "$PREVIOUS/monocode-host"
@@ -456,10 +489,16 @@ activate() {
   done
   stopped=0
   if [ "$ONLY_IF_IDLE" = 1 ] && [ -n "$PREVIOUS" ] && [ "$FORCE_UPGRADE" = 1 ]; then
-    # From here the engine may be down, so a failure puts the previous one back.
-    ROLLBACK=1
+    # A signal while the engine is being asked waits for its answer. Putting the
+    # previous engine "back" before then would restart one that is busy.
+    signalled=0
+    trap 'signalled=1' HUP INT TERM
     stop_if_idle
+    # The engine is down from here, so a failure puts the previous one back.
+    ROLLBACK=1
     stopped=1
+    trap 'exit 130' HUP INT TERM
+    if [ "$signalled" = 1 ]; then exit 130; fi
   fi
   point_at "$DEST"
   if [ -z "$PREVIOUS" ]; then
@@ -471,7 +510,7 @@ activate() {
   "$ENTRY" service install --port "$HOST_PORT" --no-wait >/dev/null
   wait_for_host || fail 'The installed host did not report the expected version in time.'
   ROLLBACK=0
-  prune || echo 'Could not prune older host runtimes.' >&2
+  prune || note 'Could not prune older host runtimes.'
   printf '%s\n' "$info"
 }
 activate
