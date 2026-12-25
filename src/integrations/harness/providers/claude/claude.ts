@@ -10,7 +10,6 @@ import { ClaudeJobs } from "./claudeJobs";
 import {
   claudeSettings,
   claudeRestartReason,
-  GUARD_RESTART,
   updateClaudeSettings,
   launchOptions,
   type ClaudeSettings,
@@ -607,7 +606,7 @@ async function applyLiveSettings(
       // A change of access never waits: the mode applies now, and only the
       // guard's launch rules wait for the restart. Until then a session that
       // lost the guard is asked about every command, never fewer.
-      if (restart === GUARD_RESTART) {
+      if (live.settings.guarded !== next.guarded) {
         await updateClaudeSettings(live.settings, next, live.control);
         live.runtimeMode = input.runtimeMode;
         live.planning = input.intent === "plan";

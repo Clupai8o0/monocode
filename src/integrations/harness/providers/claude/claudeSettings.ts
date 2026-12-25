@@ -43,9 +43,6 @@ export type ClaudeSettings = ReturnType<typeof claudeSettings>;
 /** The Claude tools that take a command line. */
 const GUARDED_ASK_TOOLS = ["Bash", "Monitor"];
 
-/** Why a process restarts when only the guard's launch rules changed. */
-export const GUARD_RESTART = "Permission check change";
-
 /** Full access that still asks before a command that cannot be undone. */
 export function guardedFullAccess(
   input: Pick<HarnessSessionInput, "runtimeMode" | "sessionId">,
@@ -69,7 +66,7 @@ export function claudeRestartReason(
   // The launch settings carry the guard's ask rules, which only a new
   // process picks up.
   if (current.guarded !== next.guarded) {
-    return GUARD_RESTART;
+    return "Permission check change";
   }
   return undefined;
 }

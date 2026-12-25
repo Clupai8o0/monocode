@@ -13,8 +13,16 @@
 export function dangerReason(command: unknown, opts: { cwd?: string } = {}): string | null {
   const text = commandText(command);
   if (!text) return null;
-  const cwd = opts.cwd?.startsWith("/") ? normalize(opts.cwd).replace(/\/$/, "") : "";
+  const cwd = projectFolder(opts.cwd);
   return scan(text, 0, { temps: new Set(), files: new Set(), cwd }, NO_INPUT);
+}
+
+/** The `cwd` to count paths from; none for a home folder or anything above,
+ * where "inside" would cover someone's own files. */
+function projectFolder(cwd: string | undefined): string {
+  if (!cwd?.startsWith("/")) return "";
+  const path = normalize(cwd).replace(/\/$/, "");
+  return path.split("/").filter(Boolean).length >= 3 ? path : "";
 }
 
 /** Resolves `.` and `..` in an absolute path, keeping a trailing slash. */
@@ -64,6 +72,8 @@ type Command = {
   truncates: string[];
   /** May not run in the shell state the command before it left. */
   breaks: boolean;
+  /** Runs only if the command before it worked (`&&`). */
+  and: boolean;
 };
 
 /** What a command reads: documents, text `echo`ed into its pipe, and whether
@@ -105,7 +115,8 @@ function scan(line: string, depth: number, state: State, input: Input): string |
   for (let n = 0; n < commands.length; n++) {
     const command = commands[n];
     if (!command.piped) upstream = NO_INPUT;
-    if (command.breaks) state.where = undefined;
+    // A `cd` to a temp folder may fail: only what `&&` joins to it is there.
+    if (command.breaks || (state.where === "temp" && !command.and)) state.where = undefined;
     const reads: Input = {
       docs: [...input.docs, ...upstream.docs, ...command.docs],
       echoed: [...input.echoed, ...upstream.echoed],
@@ -208,6 +219,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     writes: [],
     truncates: [],
     breaks: false,
+    and: false,
   });
   let current = fresh(false);
   let heredocs: Heredoc[] = [];
@@ -343,8 +355,12 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
         endWord();
       } else {
         endCommand(false);
-        if (line[i + 1] === "&") i++;
-        else current.breaks = true;
+        if (line[i + 1] === "&") {
+          current.and = true;
+          i++;
+        } else {
+          current.breaks = true;
+        }
       }
     } else if (ch === "(" || ch === ")") {
       endCommand();
@@ -501,12 +517,20 @@ function assignment(word: Token): RegExpExecArray | null {
 }
 
 /** Remembers which variables hold a folder `mktemp` just made. */
-function trackTemps(words: Token[], temps: Set<string>) {
-  const first = words[0]?.text;
-  if (first === "for" || first === "read") {
-    for (const word of words.slice(1)) temps.delete(word.text);
-    return;
+function trackTemps(all: Token[], temps: Set<string>) {
+  const from = all.findIndex((word) => !KEYWORDS.has(word.text) && word.text !== "builtin" && word.text !== "command");
+  const words = from < 0 ? [] : all.slice(from);
+  const first = words[0]?.text ?? "";
+  // These can set variables in ways not read here.
+  if (/^(eval|source|\.|let)$/.test(first)) temps.clear();
+  const changes = /^(unset|read|for|mapfile|readarray|getopts|printf|export|local|declare|readonly|typeset)$/;
+  for (const name of temps) {
+    const changed = words.some(
+      (word) => word.text.startsWith(`${name}+=`) || (changes.test(first) && word.text.split(/[=[]/)[0] === name),
+    );
+    if (changed) temps.delete(name);
   }
+  if (/^(unset|read|for)$/.test(first)) return;
   const rest = /^(export|local|declare|readonly|typeset)$/.test(first ?? "") ? words.slice(1) : words;
   const found = rest.map((word) => ({ word, match: assignment(word) }));
   // `X=1 command` only sets X for that command.
@@ -633,6 +657,10 @@ function judge(words: Token[], ctx: Context): string | null {
   }
   const argv = words.slice(at).map((token) => relative(token.text, ctx.state.cwd));
   if (argv.length === 0) return null;
+  // A path into the project stays one, wherever a `cd` went before it.
+  if (ctx.state.where === "temp" && words.slice(at).some((token, i) => token.text !== argv[i])) {
+    ctx = { ...ctx, state: { ...ctx.state, where: undefined } };
+  }
   const name = tool(argv[0]);
   const inside = (from: number, more: Partial<Context> = {}) =>
     from < argv.length ? judge(words.slice(at + from), { ...ctx, ...more, depth: ctx.depth + 1 }) : null;
@@ -853,6 +881,7 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
     if (state.where === "home") return false;
     if (state.where === "temp" && !/^[.*?]|\$/.test(clean)) return true;
   }
+  const fromHome = /^(~|\$HOME|\$\{HOME\})\//.test(clean);
   clean = clean.replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, "/Users/_");
   parts = clean.split("/");
   if (clean.startsWith("~") || /[~$]/.test(parts.slice(0, -1).join("/"))) return false;
@@ -860,14 +889,23 @@ function safeToDelete(path: string, state: State, braces = 0): boolean {
   if (parts.some((part) => part.startsWith(".") && /[*?]/.test(part))) return false;
   const name = base(clean);
   const comesBack = REBUILDABLE.has(name) || LOCKFILES.has(name) || /(^|\/)\.git\/index\.lock$/.test(clean);
-  if (comesBack && deepEnough(clean)) return true;
+  // `/Users/<name>/` and then at least three parts.
+  if (fromHome && parts.length < 6) return false;
+  if (comesBack && deepEnough(clean)) return !inPersonalFolder(parts, parts.length - 1);
   return !/[~$]/.test(name) && insideBuild(parts);
 }
+
+/** Directly inside one of the folders where people keep their own things. */
+function inPersonalFolder(parts: string[], at: number): boolean {
+  return /^\/(Users|home)\//.test(parts.join("/")) && PERSONAL.has(parts[at - 1]);
+}
+
+const PERSONAL = new Set(["Documents", "Desktop", "Downloads", "Library", "Pictures", "Movies", "Music"]);
 
 /** Below a folder that holds only what a build or install wrote. */
 function insideBuild(parts: string[]): boolean {
   const at = parts.slice(0, -1).findIndex((part) => BUILD_ROOTS.has(part));
-  return at >= 0 && deepEnough(parts.slice(0, at + 1).join("/"));
+  return at >= 0 && deepEnough(parts.slice(0, at + 1).join("/")) && !inPersonalFolder(parts, at);
 }
 
 const BUILD_ROOTS = new Set(["node_modules", ".next", "target", "dist", ".cache", ".turbo", "DerivedData"]);
@@ -972,6 +1010,9 @@ const RUNNABLE = new Set([
   "changeset",
   "dotenv",
 ]);
+/** `rsync` options that take no value. */
+const RSYNC_PLAIN =
+  /^(-[avzrlptgoDhPnqucx]+|--(archive|verbose|compress|progress|dry-run|delete(-after|-before|-during)?|checksum|human-readable|stats|quiet))$/;
 const PACKAGE_VALUES = ["--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--cwd", "--registry"];
 const DOCKER_VALUES = [
   "-H",
@@ -1037,14 +1078,15 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
       return targets.some((target) => !TEMP_ROOT.test(target) && !target.endsWith(".log")) ? DATA : null;
     }
     case "rsync": {
-      if (!rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg)) || short.has("n") || long.has("dry-run")) {
-        return null;
-      }
-      const paths = positionals(rest, ["-e", "--exclude", "--include", "--filter", "-f"]);
+      if (!rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg))) return null;
+      // An option not listed may take a value or write files of its own.
+      if (!rest.every((arg) => !arg.startsWith("-") || RSYNC_PLAIN.test(arg))) return DELETES;
+      if (short.has("n") || long.has("dry-run")) return null;
+      const paths = rest.filter((arg) => !arg.startsWith("-"));
       const rebuilt =
-        paths.length > 1 &&
+        paths.length === 2 &&
         paths.every((path) => !path.includes(":")) &&
-        safeToDelete(paths[paths.length - 1], ctx.state);
+        safeToDelete(paths[1], ctx.state);
       return rebuilt ? null : DELETES;
     }
     case "shutdown":

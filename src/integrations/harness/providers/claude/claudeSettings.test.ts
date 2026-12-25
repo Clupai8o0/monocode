@@ -75,7 +75,12 @@ it("lowers a guarded session's access at once while its restart waits", async ()
     await flush();
     // The restart that drops the launch rules waits for the turn; the lower
     // mode must not.
-    const lowered = input({ runtimeMode: "auto-accept-edits" });
+    // Also when another change (here the account) is what the restart is
+    // named after.
+    const lowered = input({
+      runtimeMode: "auto-accept-edits",
+      providerAccountId: "other",
+    });
     expect(await claude.applyClaudeSettings(lowered)).toMatchObject({
       status: "deferred",
       reason: expect.stringContaining("active turn"),

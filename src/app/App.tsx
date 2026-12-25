@@ -8194,7 +8194,11 @@ function Workspace({
           markGuardLowered(sessionId);
           if (monoKey) markGuardLowered(monoKey);
           guardMode = "auto";
-        } else if (enforcesDangerGuard(harness) && guardLowered(sessionId)) {
+        } else if (
+          enforcesDangerGuard(harness) &&
+          // A fresh chat of the same Mono has a new id: the Mono's mark counts.
+          (guardLowered(sessionId) || (!!monoKey && guardLowered(monoKey)))
+        ) {
           clearGuardLowered(sessionId);
           if (monoKey) clearGuardLowered(monoKey);
           if (current.runtimeMode === "auto") guardMode = "full-access";
@@ -8794,7 +8798,9 @@ function Workspace({
             });
           },
           delivered: () => {
-            clearSteering(sessionId);
+            // The mark stays: until the shorter queue is saved, a restart
+            // would still find this message in it. Once it has left the
+            // saved queue the mark matches nothing.
             change((session) =>
               acknowledgeMonoMessage(session, message, {
                 mode: "follow-up",

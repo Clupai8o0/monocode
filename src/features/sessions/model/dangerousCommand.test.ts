@@ -414,7 +414,9 @@ describe("commands a full-access Mono still asks about", () => {
     'DIR=/tmp/x; rm -rf "$DIR"',
     "cd /tmp/x && rm -rf y",
     "cd /tmp && rm -rf build-x",
-    "T=$(mktemp -d); cd $T; rm -rf x",
+    "T=$(mktemp -d); cd $T && rm -rf x",
+    "rm -rf dist build",
+    "rm -rf ~/Documents/projects/app/node_modules",
     "git worktree remove --force /tmp/wt",
     "rm -rf .next/cache",
     "rm -rf .nuxt",
@@ -453,6 +455,52 @@ describe("commands a full-access Mono still asks about", () => {
     expect(dangerReason("rm /Users/x/proj/../other/a.ts", opts)).not.toBeNull();
     expect(dangerReason("rm /Users/x/proj/src/old.ts")).not.toBeNull();
   });
+
+  it.each([
+    "cd /tmp/nope; rm -rf src",
+    "cd /tmp/nope\nrm -rf src",
+    "cd /tmp/x || true; rm -rf src",
+    "cd /tmp/x & rm -rf src",
+    "rsync -a --delete src/ docs/ --exclude-from tmp",
+    "rsync -a --delete --log-file /tmp/log src/ docs/",
+    "rsync -a --delete --files-from /tmp/l src/ docs/",
+    "rsync -a --delete -e ssh dist/ build/",
+    "rm -rf ~/Documents/build",
+    "rm -rf ~/Desktop/out",
+    "rm -rf ~/Downloads/dist",
+    "rm -rf $HOME/Documents/build",
+    'X=/tmp/a; unset X; rm -rf "$X/src"',
+    "X=/tmp/a; X+=/../../Users/x; rm -rf $X",
+    "X=/tmp/a; X=/Users/x/work; rm -rf $X",
+    "X=/tmp/a; read X; rm -rf $X",
+    "X=/tmp/a; export X=$HOME; rm -rf $X",
+    "X=/tmp/a; rm -rf $X/../y",
+  ])("asks after review: %s", (command) => {
+    expect(asks(command)).toBe(true);
+  });
+
+  it.each([
+    "cd /tmp/x && rm -rf /Users/x/proj/src",
+    "cd /tmp/x && rm -f /Users/x/proj/src/*.ts",
+    "cd /tmp/x && rsync -a --delete out/ /Users/x/proj/src/",
+  ])("keeps a project path a project path after cd: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/proj" })).not.toBeNull();
+  });
+
+  it.each([
+    "cd /tmp/x && rm -rf /Users/x/proj/dist",
+    "rm /Users/x/proj/src/old.ts",
+    "rm -rf /Users/x/proj/node_modules",
+  ])("runs inside the folder: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/proj" })).toBeNull();
+  });
+
+  it.each(["rm -rf /Users/x/build", "chmod -R 777 /Users/x", "rm /Users/x/notes.txt"])(
+    "ignores a home folder as cwd: %s",
+    (command) => {
+      expect(dangerReason(command, { cwd: "/Users/x" })).not.toBeNull();
+    },
+  );
 
   it("stays fast on long input", () => {
     const start = performance.now();

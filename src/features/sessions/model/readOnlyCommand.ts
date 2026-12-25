@@ -53,6 +53,8 @@ function stages(command: string): string[][] | null {
       started = true;
       continue;
     }
+    // A comment runs to the end of the line whatever quotes it holds.
+    if (ch === "#" && !started) return null;
     if (ch === "\\") {
       if (i + 1 >= command.length) return null;
       word += command[++i];
@@ -105,6 +107,13 @@ function readOnlyGit(words: string[]): boolean {
   if (rest.some((arg) => arg === "--output" || arg.startsWith("--output=") || arg === "-o")) {
     return false;
   }
+  // `git grep -O` opens matches in a program of the caller's choosing.
+  if (sub === "grep" && rest.some((arg) => /^-[^-]*O/.test(arg) || arg.startsWith("--open-files-in-pager"))) {
+    return false;
+  }
+  if (rest.some((arg) => arg.startsWith("--ext-diff") || arg.startsWith("--textconv"))) {
+    return false;
+  }
   if (GIT_READERS.has(sub)) return true;
   if (sub === "branch") {
     return rest.every((arg) => /^(-a|-r|-v|-vv|--all|--remotes|--list|--show-current|--verbose)$/.test(arg));
@@ -123,18 +132,39 @@ function readOnlyStage(words: string[]): boolean {
   if (name.includes("=")) return false;
   if (name === "git") return readOnlyGit(words);
   if (name === "find") return !words.some((arg) => FIND_WRITERS.test(arg));
+  // Only the plain "print these lines" form: `sed -n 1,40p file`.
   if (name === "sed") {
-    return words.includes("-n") && !words.some((arg) => /^(-i|--in-place)/.test(arg) || /(^|[;\s}])w\s/.test(arg));
+    return (
+      words[1] === "-n" &&
+      /^(\d+|\$)(,(\d+|\$))?p$/.test(words[2] ?? "") &&
+      words.slice(3).every((arg) => !arg.startsWith("-"))
+    );
   }
-  if (name === "sort") return !words.some((arg) => arg === "-o" || arg.startsWith("--output"));
-  if (name === "fd") return !words.some((arg) => /^(-x|-X|--exec|--exec-batch)$/.test(arg));
-  if (name === "rg") return !words.some((arg) => arg.startsWith("--pre"));
+  if (name === "sort") {
+    return words
+      .slice(1)
+      .every((arg) => !arg.startsWith("-") || /^-([bdfghinrRuVMzs]+|k[\w.,]+|t.)$/.test(arg));
+  }
+  if (name === "fd") {
+    return !words.some((arg) => /^-[^-]*[xX]/.test(arg) || arg.startsWith("--exec"));
+  }
+  if (name === "rg") {
+    return !words.some((arg) => arg.startsWith("--pre") || arg.startsWith("--hostname-bin"));
+  }
   if (name === "date") return words.slice(1).every((arg) => arg.startsWith("+") || arg.startsWith("-"));
   if (name === "hostname") return words.length === 1;
-  if (name === "tree") return !words.includes("-o");
-  if (name === "file") return !words.some((arg) => arg === "-C" || arg === "--compile");
-  // `uniq in out` writes its second file.
-  if (name === "uniq") return words.slice(1).filter((arg) => !arg.startsWith("-")).length < 2;
+  if (name === "tree") {
+    return !words.some((arg) => /^-[^-]*o/.test(arg) || arg.startsWith("--output"));
+  }
+  if (name === "file") return !words.some((arg) => /^-[^-]*C/.test(arg) || arg === "--compile");
+  // `uniq in out` writes its second file, and `-` can stand for the first.
+  if (name === "uniq") {
+    const rest = words.slice(1);
+    return (
+      rest.every((arg) => !arg.startsWith("-") || /^-[cdiu]+$/.test(arg)) &&
+      rest.filter((arg) => !arg.startsWith("-")).length < 2
+    );
+  }
   return READERS.has(name);
 }
 
