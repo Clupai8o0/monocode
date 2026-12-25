@@ -67,10 +67,30 @@ internal fun modelTitle(pick: NewSessionPick, catalog: ModelCatalog): String
     return "${model.name} · $effort"
 }
 
-/** The project to move to when another machine is picked: the one with the same name, else its first. */
-internal fun projectOn(machineId: String, from: FeedProject, projects: List<FeedProject>): FeedProject?
+/** The chip's words: the model, and what it may do by itself when that is more than asking first. */
+internal fun chipTitle(pick: NewSessionPick, catalog: ModelCatalog): String
 {
-    val there = projects.filter { it.machineId == machineId }
+    val title = modelTitle(pick, catalog)
+    if (pick.runtimeMode == "supervised") {
+        return title
+    }
+    return "$title · ${modeName(pick.runtimeMode)}"
+}
+
+/** Where a project lives. The projects of machines seen through a hub share its id and differ by name. */
+internal data class Place(val machineId: String, val name: String)
+
+internal val FeedProject.place: Place get() = Place(machineId, machine)
+
+internal fun places(projects: List<FeedProject>): List<Place> = projects.map { it.place }.distinct()
+
+internal fun projectsAt(place: Place, projects: List<FeedProject>): List<FeedProject> =
+    projects.filter { it.place == place }
+
+/** The project to move to when another machine is picked: the one with the same name, else its first. */
+internal fun projectOn(place: Place, from: FeedProject, projects: List<FeedProject>): FeedProject?
+{
+    val there = projectsAt(place, projects)
     return there.firstOrNull { it.project.displayName == from.project.displayName } ?: there.firstOrNull()
 }
 
@@ -138,7 +158,7 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 state.project?.let { project ->
-                    val same = feed.projects.filter { it.machineId == project.machineId }
+                    val same = projectsAt(project.place, feed.projects)
                     MenuChip(
                         project.project.displayName,
                         "Project: ${project.project.displayName}",
@@ -149,16 +169,16 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                         ::move,
                         !state.starting,
                     ) { ProjectMascot(project.project.cwd, 24.dp) }
-                    val places = feed.projects.distinctBy { it.machineId }
+                    val places = places(feed.projects)
                     if (places.size > 1) {
                         MenuChip(
                             project.machine,
                             "Machine: ${project.machine}",
                             "new-chat-machine",
                             places,
-                            { it.machine },
-                            { it.machineId == project.machineId },
-                            { place -> projectOn(place.machineId, project, feed.projects)?.let(::move) },
+                            { it.name },
+                            { it == project.place },
+                            { place -> projectOn(place, project, feed.projects)?.let(::move) },
                             !state.starting,
                         ) { MonoIcon(R.drawable.ic_machine, 18.dp) }
                     }
@@ -166,7 +186,7 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                 val pick = state.pick
                 val catalog = state.catalog
                 if (pick != null && catalog != null) {
-                    val title = modelTitle(pick, catalog)
+                    val title = chipTitle(pick, catalog)
                     Chip(title, "Model: $title", "new-chat-model", !state.starting, { pickingModel = true }) {
                         HarnessIcon(pick.harness, 18.dp)
                     }

@@ -11,8 +11,16 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     visible: "Which color\\?"
     timeout: 20000
 - tapOn: "Blue"
-- tapOn:
-    id: "question-send"
+# A tap right after a request appeared doesn't count, so try until it does.
+- repeat:
+    times: 6
+    while:
+      visible:
+        id: "question-send"
+    commands:
+      - tapOn:
+          id: "question-send"
+          optional: true
 - extendedWaitUntil:
     visible: "You answered: \"Blue\".*"
     timeout: 15000
@@ -26,10 +34,21 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     visible:
       id: "approval-card"
     timeout: 15000
-- tapOn: "Allow"
+- repeat:
+    times: 6
+    while:
+      visible:
+        id: "approval-card"
+    commands:
+      - tapOn:
+          text: "Allow"
+          optional: true
 - extendedWaitUntil:
     notVisible:
       id: "approval-card"
+    timeout: 15000
+- extendedWaitUntil:
+    visible: ".*· allowed.*"
     timeout: 15000
 # Stop a long turn.
 - tapOn:

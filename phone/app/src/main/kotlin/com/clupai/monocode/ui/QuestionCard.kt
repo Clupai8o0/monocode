@@ -65,6 +65,10 @@ internal data class QuestionAnswers(
 
     fun type(text: String, question: Question): QuestionAnswers = copy(typed = typed + (question.id to text))
 
+    /** Every question has a pick or some text, so there is something to send. */
+    fun complete(questions: List<Question>): Boolean =
+        questions.all { !picks[it.id].isNullOrEmpty() || it.id in custom }
+
     companion object
     {
         val Saver = listSaver<QuestionAnswers, Any>(
@@ -132,9 +136,13 @@ internal fun QuestionCard(
                 }
             }
         }
-        Row(dim.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), horizontalArrangement = Arrangement.End) {
+        val ready = enabled && answers.complete(prompt.questions)
+        Row(
+            Modifier.alpha(if (ready) 1f else 0.45f).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
             Box(
-                Modifier.testTag("question-send").tap(enabled = enabled) { send(answers.picks, answers.custom) }
+                Modifier.testTag("question-send").tap(enabled = ready) { send(answers.picks, answers.custom) }
                     .background(Mono.Primary, Mono.RowShape).heightIn(min = 48.dp).padding(horizontal = 20.dp),
                 contentAlignment = Alignment.Center,
             ) {

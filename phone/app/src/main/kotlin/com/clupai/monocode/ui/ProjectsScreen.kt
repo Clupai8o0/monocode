@@ -197,11 +197,11 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
                 ) {
                     item("header") { ProjectHeader(project) }
                     items(chats, key = { it.id }, contentType = { "chat" }) { chat ->
-                        FeedChatRow(chat, now, showsProject = false) { model.openChat(chat) }
+                        FeedChatRow(chat, now, showsProject = false) { ui.openChat(chat) }
                     }
                     items(older, key = { "older/${it.id}" }, contentType = { "chat" }) { summary ->
                         OlderChatRow(summary, { model.modelDisplayName(summary.projectId, summary.harness, summary.model) }, now) {
-                            model.openSession(summary)
+                            ui.openSession(summary)
                         }
                     }
                     if (chats.isEmpty() && older.isEmpty()) {

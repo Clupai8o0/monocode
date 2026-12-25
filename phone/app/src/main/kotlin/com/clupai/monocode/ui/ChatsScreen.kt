@@ -102,12 +102,12 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
                 item("Needs you") { SectionTitle("Needs you") }
                 items(feed.needsYou, key = { "Needs you/${it.id}" }, contentType = { "card" }) { chat ->
                     NeedCard(chat, model, { cards.settled }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                        model.openChat(chat)
+                        ui.openChat(chat)
                     }
                 }
             }
-            chats("Working", feed.working, now, model)
-            chats("Earlier", feed.earlier, now, model)
+            chats("Working", feed.working, now, ui)
+            chats("Earlier", feed.earlier, now, ui)
             if (feed.needsYou.isEmpty() && feed.working.isEmpty() && feed.earlier.isEmpty()) {
                 item("nothing") { NoChats(feed) }
             }
@@ -116,14 +116,14 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
 }
 
 /** With one key for a chat in two sections, a chat that went from one to the other could keep its old place. */
-private fun LazyListScope.chats(section: String, chats: List<FeedChat>, now: Long, model: PhoneModel)
+private fun LazyListScope.chats(section: String, chats: List<FeedChat>, now: Long, ui: PhoneUi)
 {
     if (chats.isEmpty()) {
         return
     }
     item(section) { SectionTitle(section) }
     items(chats, key = { "$section/${it.id}" }, contentType = { "chat" }) { chat ->
-        FeedChatRow(chat, now, showsProject = true) { model.openChat(chat) }
+        FeedChatRow(chat, now, showsProject = true) { ui.openChat(chat) }
     }
 }
 

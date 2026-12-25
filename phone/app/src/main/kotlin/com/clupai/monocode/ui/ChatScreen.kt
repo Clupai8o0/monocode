@@ -23,8 +23,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -107,6 +109,11 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     fun canReply(request: Int, question: Boolean) =
         away == null && run != null && ReplyKey(run, request, question) !in pending
 
+    // The transcript stays at the bottom, so a new request's buttons can land where the last one's were.
+    val guard = remember(chat.sessionId) { CardGuard() }
+    val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId)
+    SideEffect { guard.seen(standing) }
+
     // What came in while the person reads further up must not move the text under their eyes.
     var follow by rememberSaveable(chat.sessionId) { mutableStateOf(true) }
 
@@ -132,7 +139,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                     } else {
                         Transcript(blocks, follow, { follow = it }) { block ->
                             TranscriptRow(block, { canReply(it, question = false) }) { request, decision ->
-                                if (run != null && model.shows(chat)) {
+                                if (run != null && model.shows(chat) && guard.settled) {
                                     haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                                     model.approve(run, request, decision)
                                 }
@@ -147,23 +154,26 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
                 }
                 val prompt = session?.meta?.pendingQuestion
                 if (prompt != null) {
-                    QuestionCard(
-                        run = run,
-                        prompt = prompt,
-                        enabled = canReply(prompt.requestId, question = true),
-                        modifier = Modifier.padding(horizontal = 12.dp).heightIn(max = minOf(340.dp, room)),
-                        skip = {
-                            if (run != null && model.shows(chat)) {
-                                model.skipQuestion(run, prompt.requestId)
-                            }
-                        },
-                        send = { answers, custom ->
-                            if (run != null && model.shows(chat)) {
-                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                                model.answer(run, prompt.requestId, answers, custom)
-                            }
-                        },
-                    )
+                    // A new question gets a new card: fresh buttons, scrolled to the top.
+                    key(run, prompt.requestId) {
+                        QuestionCard(
+                            run = run,
+                            prompt = prompt,
+                            enabled = canReply(prompt.requestId, question = true),
+                            modifier = Modifier.padding(horizontal = 12.dp).heightIn(max = minOf(340.dp, room)),
+                            skip = {
+                                if (run != null && model.shows(chat) && guard.settled) {
+                                    model.skipQuestion(run, prompt.requestId)
+                                }
+                            },
+                            send = { answers, custom ->
+                                if (run != null && model.shows(chat) && guard.settled) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                    model.answer(run, prompt.requestId, answers, custom)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -178,16 +188,36 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
 }
 
+/** The requests waiting for an answer in a chat, as [CardGuard] sees them. */
+internal fun standingRequests(blocks: List<Block>, run: String?, question: Int?): List<String> =
+    blocks.mapNotNull { block -> block.approval?.takeIf { it.decided == null }?.let { "$run/${it.requestId}" } } +
+        listOfNotNull(question?.let { "question $run/$it" })
+
 @Composable
 private fun Unpaired(host: String, last: Boolean, unpair: () -> Unit)
 {
+    var asking by remember { mutableStateOf(false) }
+    if (asking) {
+        AskDialog(
+            title = "Remove $host?",
+            text = "Its chats stay on it. To use it here again you need a new code from it.",
+            yes = "Remove",
+            no = "Cancel",
+            danger = true,
+        ) { sure ->
+            asking = false
+            if (sure) {
+                unpair()
+            }
+        }
+    }
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Hint("$host no longer lets this phone in.", Modifier.weight(1f), Mono.Error)
-        TextTap(if (last) "Pair again" else "Remove", unpair)
+        TextTap(if (last) "Pair again" else "Remove", { asking = true })
     }
 }
 

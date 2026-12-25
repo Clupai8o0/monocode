@@ -2,12 +2,15 @@ package com.clupai.monocode.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.clupai.monocode.core.HostProject
+import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.model.FeedChat
 import com.clupai.monocode.model.FeedProject
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.Screen
@@ -38,6 +41,16 @@ internal fun pageFor(screen: Screen, machinesOpen: Boolean, coursesOpen: Boolean
     is Screen.Sessions -> Page.Project(screen.project)
     is Screen.Chat -> Page.Chat(screen)
 }
+
+/** A chat opens only when none is up, so a second row tapped while the first slides in does nothing. */
+internal fun mayOpenChat(screen: Screen): Boolean = screen !is Screen.Chat
+
+/** A page's Back counts once that page has slid into place, and only while it is still the current one. */
+internal fun backCounts(pressedOn: String, current: String, slideDone: Boolean): Boolean =
+    slideDone && pressedOn == current
+
+/** Asked at the moment Back is tapped on a page. */
+internal val LocalBackCounts = compositionLocalOf<() -> Boolean> { { true } }
 
 /** Where the person is, beyond what [PhoneModel] knows: its screens have no More tab, machines page or courses page. */
 @Stable
@@ -90,6 +103,20 @@ class PhoneUi(
         if (model.screen.value == Screen.Projects) {
             this.project = project
             model.openProject(project)
+        }
+    }
+
+    fun openChat(chat: FeedChat)
+    {
+        if (mayOpenChat(model.screen.value)) {
+            model.openChat(chat)
+        }
+    }
+
+    fun openSession(summary: SessionSummary)
+    {
+        if (mayOpenChat(model.screen.value)) {
+            model.openSession(summary)
         }
     }
 

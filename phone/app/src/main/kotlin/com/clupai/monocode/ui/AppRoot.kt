@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -133,15 +135,25 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                 contentKey = { it.key },
                 label = "page",
             ) { shown ->
-                pages.SaveableStateProvider(shown.key) {
-                    when (shown) {
-                        Page.Pair -> PairScreen(model)
-                        Page.Home -> HomeScreen(ui)
-                        Page.Machines -> MachinesScreen(ui)
-                        Page.Recall -> RecallScreen(ui)
-                        Page.Courses -> CoursesScreen(ui)
-                        is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
-                        is Page.Chat -> ChatScreen(ui, shown.chat)
+                val slide = transition
+                val counts = {
+                    backCounts(
+                        shown.key,
+                        pageFor(model.screen.value, ui.machinesOpen, ui.coursesOpen).key,
+                        slide.currentState == EnterExitState.Visible && slide.targetState == EnterExitState.Visible,
+                    )
+                }
+                CompositionLocalProvider(LocalBackCounts provides counts) {
+                    pages.SaveableStateProvider(shown.key) {
+                        when (shown) {
+                            Page.Pair -> PairScreen(model)
+                            Page.Home -> HomeScreen(ui)
+                            Page.Machines -> MachinesScreen(ui)
+                            Page.Recall -> RecallScreen(ui)
+                            Page.Courses -> CoursesScreen(ui)
+                            is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
+                            is Page.Chat -> ChatScreen(ui, shown.chat)
+                        }
                     }
                 }
             }

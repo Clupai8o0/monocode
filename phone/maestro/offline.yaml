@@ -18,10 +18,14 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     visible:
       id: "composer-closed"
     timeout: 20000
-- assertVisible: "You answered: \"Blue\".*"
 - assertNotVisible:
     id: "send"
 - takeScreenshot: offline-02-chat
+# The long turn at the end of chat.yaml may have pushed the answer off the top.
+- scrollUntilVisible:
+    element: "You answered: \"Blue\".*"
+    direction: UP
+    timeout: 30000
 - tapOn:
     id: "back"
 - tapOn:

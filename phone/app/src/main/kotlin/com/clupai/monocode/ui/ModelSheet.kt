@@ -213,6 +213,8 @@ private val modes = mapOf(
     "full-access" to "Everything",
 )
 
+internal fun modeName(mode: String): String = modes[mode] ?: RUNTIME_MODE_LABELS[mode] ?: mode
+
 @Composable
 private fun Permissions(picked: String, pick: (String) -> Unit)
 {
@@ -229,7 +231,7 @@ private fun Permissions(picked: String, pick: (String) -> Unit)
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    modes[mode] ?: RUNTIME_MODE_LABELS[mode] ?: mode,
+                    modeName(mode),
                     color = when {
                         !on -> Mono.TextMuted
                         mode == "full-access" -> Mono.NeedsYou

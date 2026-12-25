@@ -9,6 +9,8 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     visible:
       id: "new-chat-model"
     timeout: 20000
+# Only ever the test project: on a phone that also has a real machine, stop before anything is sent.
+- assertVisible: "Project: proj"
 - tapOn:
     id: "new-chat-model"
 - tapOn:

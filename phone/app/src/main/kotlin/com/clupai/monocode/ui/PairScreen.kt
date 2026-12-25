@@ -87,9 +87,13 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
 
     LaunchedEffect(model, close != null) {
         var was = false
+        var before = model.pairing.value
         model.pairingBusy.collect { now ->
-            // A failure leaves its reason on screen, and the form with it.
-            if (was && !now && model.notice.value == null) {
+            if (!was && now) {
+                before = model.pairing.value
+            }
+            // A failure leaves its reason on screen, and the form with it. So does a "no" to a question on the way.
+            if (pairingDone(was, now, model.notice.value, before, model.pairing.value)) {
                 close?.invoke()
             }
             was = now
@@ -135,6 +139,10 @@ internal fun PairScreen(model: PhoneModel, close: (() -> Unit)? = null)
     }
 }
 
+/** Whether an attempt just ended with a new pairing in place. */
+internal fun pairingDone(wasBusy: Boolean, busy: Boolean, notice: String?, before: Pairing?, after: Pairing?): Boolean =
+    wasBusy && !busy && notice == null && before != after
+
 @Composable
 private fun AppMark()
 {
@@ -157,6 +165,7 @@ private fun CodeForm(model: PhoneModel, busy: Boolean)
         if (!model.pairingBusy.value && link.isNotBlank()) {
             focus.clearFocus()
             model.receive(link)
+            link = ""
         }
     }
 
@@ -167,7 +176,9 @@ private fun CodeForm(model: PhoneModel, busy: Boolean)
         model.dismissNotice()
         scan(context, model)
     }, Modifier.testTag("pair-scan"))
-    Field("Or paste the link", link, { link = it }, "pair-link", "monocode://connect…", KeyboardType.Uri, ImeAction.Go, ::connect)
+    // Masked like the token: a pasted link carries a secret.
+    Field("Or paste the link", link, { link = it }, "pair-link", "monocode://connect…", KeyboardType.Uri, ImeAction.Go,
+        ::connect, hidden = true)
     PrimaryButton("Connect", link.isNotBlank(), ::connect, Modifier.testTag("pair-connect"), busy)
 }
 
@@ -189,6 +200,10 @@ private fun AddressForm(model: PhoneModel, busy: Boolean)
         if (ready && !model.pairingBusy.value) {
             focus.clearFocus()
             model.dismissNotice()
+            if (!permitsAddress(url)) {
+                model.showNotice(NEEDS_HTTPS)
+                return
+            }
             model.pair(url, token.trim(), name.trim().ifEmpty { "Phone" })
         }
     }

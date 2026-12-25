@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -314,7 +315,10 @@ fun CoursesScreen(ui: PhoneUi)
 @Composable
 private fun CourseList(courses: List<CourseOutline>, openLink: (String) -> Unit)
 {
-    var expanded by remember(courses.map { it.slug }) { mutableStateOf(setOfNotNull(courses.singleOrNull()?.slug)) }
+    var expanded by rememberSaveable(
+        courses.map { it.slug },
+        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf(setOfNotNull(courses.singleOrNull()?.slug)) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
         for (course in courses) {
             val open = course.slug in expanded
@@ -324,6 +328,7 @@ private fun CourseList(courses: List<CourseOutline>, openLink: (String) -> Unit)
                         .tap(label = if (open) "Close" else "Open") {
                             expanded = if (open) expanded - course.slug else expanded + course.slug
                         }
+                        .semantics { stateDescription = if (open) "Open" else "Closed" }
                         .padding(vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {

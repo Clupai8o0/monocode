@@ -2,6 +2,12 @@
 # A chat that waits is answered from its card on the first tab, without opening it: first a command, then a question.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
+# A card that already waits isn't this flow's, and must not be allowed by it.
+- runFlow: open.yaml
+- waitForAnimationToEnd:
+    timeout: 5000
+- assertNotVisible:
+    id: "need-allow"
 - runFlow: new-chat-asks.yaml
 - inputText: "approve this [[fake:approval]]"
 - tapOn:
@@ -36,6 +42,10 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - tapOn:
     id: "chat-row-.*"
     index: 0
+# Gone from the list isn't enough: Deny would do that too.
+- extendedWaitUntil:
+    visible: ".*· allowed.*"
+    timeout: 15000
 - tapOn:
     id: "composer"
 - inputText: "pick [[fake:question]]"

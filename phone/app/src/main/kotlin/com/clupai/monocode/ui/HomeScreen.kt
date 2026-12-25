@@ -79,7 +79,7 @@ private fun HomeBar(ui: PhoneUi, waiting: FeedChat?, modifier: Modifier)
     ) {
         CappedText {
             if (waiting != null) {
-                NeedsYouBar(waiting) { ui.model.openChat(waiting) }
+                NeedsYouBar(waiting) { ui.openChat(waiting) }
             }
             Row(Modifier.widthIn(max = 520.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(

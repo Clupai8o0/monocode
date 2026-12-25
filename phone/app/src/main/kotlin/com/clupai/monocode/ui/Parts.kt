@@ -331,13 +331,18 @@ fun PageBar(
     trailing: @Composable RowScope.() -> Unit = {},
 )
 {
+    val counts = LocalBackCounts.current
     Row(
         Modifier.fillMaxWidth().background(Mono.Background).statusBarsPadding().heightIn(min = 56.dp)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        IconTap(R.drawable.ic_back, "Back", "back", onBack, size = 26.dp)
+        IconTap(R.drawable.ic_back, "Back", "back", {
+            if (counts()) {
+                onBack()
+            }
+        }, size = 26.dp)
         if (title.isEmpty()) {
             Spacer(Modifier.weight(1f))
         } else {

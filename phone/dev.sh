@@ -10,14 +10,17 @@
 set -eu
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
-D=${PHONE_HOST_DIR:-/tmp/phone-host}
-PORT=${PHONE_HOST_PORT:-3790}
-export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
+# dev.env first, then what was already set goes back over it: the command line wins.
 if [ -f dev.env ]; then
+    GIVEN=$(export -p)
     set -a
     . ./dev.env
     set +a
+    eval "$GIVEN"
 fi
+D=${PHONE_HOST_DIR:-/tmp/phone-host}
+PORT=${PHONE_HOST_PORT:-3790}
+export JAVA_HOME=${JAVA_HOME:-/opt/homebrew/opt/openjdk@17}
 
 # adb refuses to choose between devices, and its own message doesn't say how to.
 one_device()

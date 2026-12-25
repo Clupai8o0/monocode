@@ -84,8 +84,30 @@ class AgentTest
         val from = feedProject("a", "app", "1")
         val other = feedProject("b", "site", "2")
         val same = feedProject("b", "app", "3")
-        assertEquals(same, projectOn("b", from, listOf(from, other, same)))
-        assertEquals(other, projectOn("b", from, listOf(from, other)))
-        assertNull(projectOn("c", from, listOf(from, other)))
+        assertEquals(same, projectOn(same.place, from, listOf(from, other, same)))
+        assertEquals(other, projectOn(other.place, from, listOf(from, other)))
+        assertNull(projectOn(Place("c", "c"), from, listOf(from, other)))
+    }
+
+    @Test
+    fun machinesBehindOneHubStayApart()
+    {
+        val mac = feedProject("hub", "app", "1").copy(machine = "Mac")
+        val pi = feedProject("hub", "app", "2").copy(machine = "Pi")
+        val all = listOf(mac, pi)
+        assertEquals(listOf(Place("hub", "Mac"), Place("hub", "Pi")), places(all))
+        assertEquals(listOf(mac), projectsAt(mac.place, all))
+        assertEquals(pi, projectOn(pi.place, mac, all))
+    }
+
+    @Test
+    fun theChipSaysWhenItMayActAlone()
+    {
+        val opus = HostModel("claude:opus", "claude", "Opus")
+        val catalog = ModelCatalog(mapOf("claude" to listOf(opus)))
+        val pick = NewSessionPick("claude", "claude:opus", emptyMap())
+        assertEquals("Opus", chipTitle(pick.copy(runtimeMode = "supervised"), catalog))
+        assertEquals("Opus · Everything", chipTitle(pick.copy(runtimeMode = "full-access"), catalog))
+        assertEquals("Opus · Edit files", chipTitle(pick.copy(runtimeMode = "auto-accept-edits"), catalog))
     }
 }
