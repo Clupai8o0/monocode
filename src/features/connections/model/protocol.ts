@@ -215,9 +215,12 @@ export type HostChat = Pick<HostSessionSummary, "id" | "projectId" | "title" | "
   "revision" | "runId" | "updatedAt" | "pinned" | "needsInput" | "draft" | "runtimeMode" | "line" | "request">;
 
 /** Answers `chats.list {known?}`: this machine's newest chats of every project, those that need the person first.
- * `known` maps chat ids to revisions the caller has; `chats` leaves those out. `ids` is the whole list, in order. */
+ * `known` maps chat ids to revisions the caller has; `chats` leaves those out. `ids` is the whole list, in order.
+ * `bootId` and `listRevision` are what the next `sessions.watch` continues from. */
 export type HostChats = {
-  projects: { id: string; name: string; cwd: string }[];
+  bootId: string;
+  listRevision: number;
+  projects: { id: string; name: string; cwd: string; machine: { id: string; name: string; online: boolean } }[];
   ids: string[];
   chats: HostChat[];
 };
