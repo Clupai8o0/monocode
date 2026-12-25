@@ -1,6 +1,7 @@
 import { recordMessage, type MessageParty } from "../../messages/model/messageLog";
 import { isMcpSource, mcpCeiling } from "./mcpAccess";
 import { isHarnessAvailable } from "../../../integrations/harness/core/availability";
+import { dangerGuarded } from "../../../integrations/harness/core/dangerGuard";
 import { IS_WIN } from "../../../platform/tauri/platform";
 import { looksLikeProject } from "../../projects/model/recents";
 import type { AccountRole } from "../../providers/model/accountPick";
@@ -997,7 +998,13 @@ async function startLaunch(
         `Invalid model setting ${key}; run models.list for allowed values`,
       );
   }
-  const runtimeMode = input.runtimeMode ?? source.runtimeMode;
+  // A Mono or habit run on full access has its own check on commands that
+  // cannot be undone. A session it starts has none, so it runs at Auto.
+  const guardedSource =
+    dangerGuarded(source.id) && source.runtimeMode === "full-access";
+  const askedMode = input.runtimeMode ?? source.runtimeMode;
+  const runtimeMode =
+    guardedSource && askedMode === "full-access" ? "auto" : askedMode;
   if (!RUNTIME_MODES.includes(runtimeMode as Session["runtimeMode"]))
     throw new Error(`runtimeMode must be one of: ${RUNTIME_MODES.join(", ")}`);
   const limits = requireDelegationMode(

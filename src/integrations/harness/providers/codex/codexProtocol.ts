@@ -55,8 +55,18 @@ function withNetwork(
 export function runtimeModeToCodexConfig(
   mode: RuntimeMode,
   controlsAgents?: boolean,
+  /** Full access that still asks before a command that cannot be undone. */
+  dangerGuard?: boolean,
 ): CodexThreadConfig {
-  return withNetwork(baseCodexConfig(mode), controlsAgents);
+  const config = baseCodexConfig(mode);
+  return withNetwork(
+    dangerGuard && mode === "full-access"
+      ? // Every command comes back to the client, which allows all of them
+        // but one that cannot be undone. Nothing is sandboxed.
+        { ...config, approvalPolicy: "untrusted" }
+      : config,
+    controlsAgents,
+  );
 }
 
 function baseCodexConfig(mode: RuntimeMode): CodexThreadConfig {
@@ -98,12 +108,14 @@ export function buildThreadStartParams(input: {
   cwd: string;
   runtimeMode: RuntimeMode;
   controlsAgents?: boolean;
+  dangerGuard?: boolean;
   model?: string;
   serviceTier?: string;
 }): Record<string, unknown> {
   const config = runtimeModeToCodexConfig(
     input.runtimeMode,
     input.controlsAgents,
+    input.dangerGuard,
   );
   return {
     cwd: input.cwd,
@@ -135,6 +147,7 @@ export function buildTurnStartParams(input: {
   threadId: string;
   runtimeMode: RuntimeMode;
   controlsAgents?: boolean;
+  dangerGuard?: boolean;
   prompt?: string;
   attachments?: Attachment[];
   model?: string;
@@ -145,6 +158,7 @@ export function buildTurnStartParams(input: {
   const runtimeConfig = runtimeModeToCodexConfig(
     input.runtimeMode,
     input.controlsAgents,
+    input.dangerGuard,
   );
   const config: CodexThreadConfig =
     input.intent === "plan"

@@ -4,6 +4,7 @@ import {
   shouldOfferMoveIn,
 } from "../../moveIn/model/moveIn";
 import { loadMonosEnabled } from "../../settings/model/settings";
+import { enforcesDangerGuard } from "../../../integrations/harness/core/dangerGuard";
 import { readAgentFile, writeAgentFile } from "../model/monoFiles";
 import {
   HABITS_MAX,
@@ -84,7 +85,7 @@ async function seedHabit(spec: (typeof WEEKLY)[number], prepare: Prepare) {
       habits.length >= HABITS_MAX
     )
       return;
-    await prepare(id);
+    const chat = await prepare(id);
     if (!loadMonosEnabled() || starterMonoId(spec.mono) !== id) return;
     const habit = newHabit(
       {
@@ -100,7 +101,11 @@ async function seedHabit(spec: (typeof WEEKLY)[number], prepare: Prepare) {
       },
       Date.now(),
     );
-    habit.runtimeMode = "supervised";
+    // A provider without the check on commands that cannot be undone keeps
+    // this look-only habit asking first.
+    const harness =
+      chat && typeof chat === "object" && "harness" in chat ? chat.harness : undefined;
+    if (!enforcesDangerGuard(harness)) habit.runtimeMode = "supervised";
     await writeAgentFile(
       id,
       "habits.json",

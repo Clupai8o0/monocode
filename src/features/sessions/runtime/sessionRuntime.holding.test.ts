@@ -65,7 +65,7 @@ describe("SessionRuntime holding (review fixes)", () => {
     expect(h.ids()).toEqual(["q"]);
   });
 
-  it("after a quit, the restored queue is held but new follow-ups run", async () => {
+  it("after a quit, the restored queue goes on after the turn that picks the chat up", async () => {
     const h = setup({
       restore: {
         sessionId: "test",
@@ -81,13 +81,140 @@ describe("SessionRuntime holding (review fixes)", () => {
       queuePaused: true,
     });
     h.send("continue");
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: [], queuePaused: false });
     h.turns[0].sink.accepted();
     h.send("mine", "queue");
-    expect(h.ids()).toEqual(["mine", "old"]);
+    expect(h.ids()).toEqual(["old", "mine"]);
     h.turns[0].resolve({ status: "completed" });
     await flush();
-    expect(h.turns.map((t) => t.request.id)).toEqual(["continue", "mine"]);
-    expect(h.ids()).toEqual(["old"]);
+    h.turns[1].sink.accepted();
+    h.turns[1].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["continue", "old", "mine"]);
+    expect(h.ids()).toEqual([]);
+  });
+
+  it("a pause the user set before the quit outlasts the turn that picks the chat up", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("old")],
+        heldIds: ["old"],
+        holdReason: "paused",
+        queuePaused: true,
+      },
+    });
+    h.send("new");
+    h.turns[0].sink.accepted();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["new"]);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["old"], holdReason: "paused" });
+  });
+
+  it("an idle restore sends its saved follow-ups once the app lets go of the quit hold", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("one"), message("two")],
+        queuePaused: false,
+        savedAt: 0,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["one", "two"], holdReason: "quit" });
+    h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["one"]);
+    h.turns[0].sink.accepted();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["one", "two"]);
+  });
+
+  it("a restart never sends a queue nobody touched for a day", () => {
+    const old = (restore: object) =>
+      setup({
+        restore: {
+          sessionId: "test",
+          phase: "idle",
+          queue: [message("one"), message("two")],
+          queuePaused: false,
+          ...restore,
+        },
+      });
+    // Saved long ago, or by a version that kept no time at all.
+    for (const h of [old({ savedAt: -2 * 24 * 60 * 60 * 1000 }), old({})]) {
+      h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+      expect(h.turns).toHaveLength(0);
+      expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["one", "two"], holdReason: "quit" });
+      // The user's own Resume still sends it.
+      h.runtime.dispatch({ type: "queue.resume" });
+      expect(h.turns.map((t) => t.request.id)).toEqual(["one"]);
+    }
+    // An older save is dated by its last turn.
+    const dated = old({ lastEnding: { status: "completed", at: 0 } });
+    dated.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(dated.turns.map((t) => t.request.id)).toEqual(["one"]);
+  });
+
+  it("a restart leaves a steer the agent never confirmed for the user to resend", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "running",
+        turn: { seq: 1, request: message("a"), startedAt: 0 },
+        queue: [message("steer"), message("next")],
+        queuePaused: false,
+        savedAt: 0,
+        unconfirmed: ["steer"],
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({ phase: "interrupted", heldIds: ["steer", "next"] });
+    // The Continue lifts the quit hold: the follow-up goes on, the steer waits.
+    h.send("continue");
+    h.turns[0].sink.accepted();
+    h.turns[0].resolve({ status: "completed" });
+    await flush();
+    expect(h.turns.map((t) => t.request.id)).toEqual(["continue", "next"]);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer"], holdReason: "quit" });
+  });
+
+  it("a second restart holds back only what the first one kept", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("steer"), message("later")],
+        holds: [{ owner: "quit", key: "kept", ids: ["steer"], seq: 1 }],
+        heldIds: ["steer"],
+        holdReason: "quit",
+        queuePaused: true,
+        savedAt: 0,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer", "later"] });
+    // Continue lets the newer follow-up go on; the kept one waits for Resume.
+    h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["later"]);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer"], holdReason: "quit" });
+  });
+
+  it("letting go of the quit hold leaves a Stop hold in place", () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("steer"), message("next")],
+        heldIds: ["next"],
+        holdReason: "stopped",
+        queuePaused: true,
+        savedAt: 0,
+      },
+    });
+    h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(h.turns).toHaveLength(0);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer", "next"], holdReason: "stopped" });
   });
 
   it("after a quit with an empty queue, follow-ups run normally", async () => {
@@ -314,6 +441,7 @@ describe("SessionRuntime holding (review fixes)", () => {
           heldIds: holdReason ? ["next"] : [],
           holdReason,
           queuePaused: Boolean(holdReason),
+          savedAt: 0,
         },
       }).runtime.snapshot();
     expect(idle()).toMatchObject({ heldIds: ["steer", "next"], holdReason: "quit" });

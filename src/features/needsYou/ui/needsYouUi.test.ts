@@ -107,6 +107,23 @@ describe("NeedsYouListContent", () => {
     expect(html).not.toContain("Nothing needs you.");
   });
 
+  it("offers Clear only when a row can be cleared", () => {
+    const list = (shown: NeedsListRow[], onClear?: () => void) =>
+      renderToStaticMarkup(
+        createElement(NeedsYouListContent, {
+          rows: shown,
+          onOpen: vi.fn(),
+          onClose: vi.fn(),
+          onClear,
+        }),
+      );
+    expect(list(rows, vi.fn())).toContain("data-needs-clear");
+    // An approval and a question wait on an answer: nothing to clear.
+    expect(list(rows.slice(0, 2), vi.fn())).not.toContain("data-needs-clear");
+    expect(list([], vi.fn())).not.toContain("data-needs-clear");
+    expect(list(rows)).not.toContain("data-needs-clear");
+  });
+
   it("shows waited time and request preview on a row", () => {
     const now = 1_800_000_000_000;
     vi.spyOn(Date, "now").mockReturnValue(now);

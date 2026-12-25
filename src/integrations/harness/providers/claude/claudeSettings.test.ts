@@ -10,6 +10,7 @@ import {
   start,
   job,
 } from "./claudeSession.testkit";
+import { setDangerGuard } from "../../core/dangerGuard";
 
 it("applies model, context, flags and permission settings without respawning", async () => {
   const { turn } = await start();
@@ -64,6 +65,50 @@ it("applies model, context, flags and permission settings without respawning", a
       alwaysThinkingEnabled: false,
     },
   });
+});
+
+it("lowers a guarded session's access at once while its restart waits", async () => {
+  setDangerGuard((sessionId) => sessionId === "s");
+  try {
+    const guarded = input({ runtimeMode: "full-access" });
+    const turn = claude.sendClaudeTurn({ ...guarded, text: "hello" });
+    await flush();
+    // The restart that drops the launch rules waits for the turn; the lower
+    // mode must not.
+    // Also when another change (here the account) is what the restart is
+    // named after.
+    const lowered = input({
+      runtimeMode: "auto-accept-edits",
+      providerAccountId: "other",
+    });
+    expect(await claude.applyClaudeSettings(lowered)).toMatchObject({
+      status: "deferred",
+      reason: expect.stringContaining("active turn"),
+    });
+    expect(wire.spawns).toHaveLength(1);
+    expect(wire.sent.map((f) => f.request?.subtype)).toContain(
+      "set_permission_mode",
+    );
+    emit({
+      type: "control_request",
+      request_id: "bash_1",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        tool_use_id: "bash_1",
+        input: { command: "npm test" },
+      },
+    });
+    await flush();
+    expect(events.some((e) => e.type === "approval.requested")).toBe(true);
+    expect(
+      wire.sent.some((f) => f.response?.request_id === "bash_1"),
+    ).toBe(false);
+    result();
+    await turn;
+  } finally {
+    setDangerGuard(() => false);
+  }
 });
 
 it("defers an account restart until jobs finish, then resumes", async () => {

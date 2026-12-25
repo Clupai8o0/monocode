@@ -230,6 +230,8 @@ export function ensureRuntime(session: Session, hooks: () => AppTurnHooks): Sess
           queue: session.queuedMessages,
           queuePaused: session.queueStatus !== "active",
           holdReason: session.queueStatus !== "active" ? "paused" : undefined,
+          // The session store already judged this queue's age.
+          savedAt: Date.now(),
         }
       : undefined);
   let previous: RuntimeSnapshot | undefined;

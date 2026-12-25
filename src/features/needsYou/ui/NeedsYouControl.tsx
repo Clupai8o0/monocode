@@ -19,6 +19,8 @@ type Props = {
   /** Reads a session at open time (stable, so streaming never re-renders). */
   lookup: (sessionId: string) => Session | undefined;
   onOpenSession: (sessionId: string) => void;
+  /** Clears the done marks and every case that needs no answer. */
+  onClear?: () => void;
 };
 
 function needsRowSince(session: Session, item: NeedsItem): number | undefined {
@@ -61,6 +63,7 @@ export const NeedsYouControl = memo(function NeedsYouControl({
   doneIds,
   lookup,
   onOpenSession,
+  onClear,
 }: Props) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const open = anchor !== null;
@@ -121,6 +124,7 @@ export const NeedsYouControl = memo(function NeedsYouControl({
           rows={rows}
           onOpen={onOpenSession}
           onClose={() => setAnchor(null)}
+          onClear={onClear}
         />
       ) : null}
     </>

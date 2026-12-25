@@ -20,6 +20,7 @@ export async function runTurn(
     threadId: live.threadId,
     runtimeMode: input.runtimeMode,
     controlsAgents: input.controlsAgents,
+    dangerGuard: live.dangerGuard,
     prompt: input.text.trim() || undefined,
     attachments: input.attachments,
     model,

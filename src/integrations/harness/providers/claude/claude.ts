@@ -1,5 +1,8 @@
 import { TurnNotReadyError } from "../../core/types";
 import { habitAppRead } from "../../core/habitAppRead";
+import { dangerGuarded } from "../../core/dangerGuard";
+import { dangerReason } from "../../../../features/sessions/model/dangerousCommand";
+import { readOnlyCommand } from "../../../../features/sessions/model/readOnlyCommand";
 import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { report } from "../../../../platform/errors/report";
 import { ClaudeControl } from "./claudeControl";
@@ -599,6 +602,14 @@ async function applyLiveSettings(
       if (live.deferredReason !== reason) {
         live.deferredReason = reason;
         input.onEvent({ type: "status", text: reason });
+      }
+      // A change of access never waits: the mode applies now, and only the
+      // guard's launch rules wait for the restart. Until then a session that
+      // lost the guard is asked about every command, never fewer.
+      if (live.settings.guarded !== next.guarded) {
+        await updateClaudeSettings(live.settings, next, live.control);
+        live.runtimeMode = input.runtimeMode;
+        live.planning = input.intent === "plan";
       }
       return { status: "deferred", reason };
     }
@@ -1623,12 +1634,26 @@ async function handleControlRequest(
   const toolName = control.toolName ?? "tool";
   const input = control.input ?? {};
 
+  // A guarded session (a Mono) has full access but for one thing: a command
+  // that cannot be undone goes to the user like any other request.
+  const guardedAllow =
+    live.runtimeMode === "full-access" &&
+    dangerGuarded(sessionId) &&
+    dangerReason(input.command, { cwd: live.settings.cwd }) === null;
+  // A call the transcript has no row for comes from a background subagent.
+  const childCall =
+    !!control.toolUseId && !live.toolsById.has(control.toolUseId);
+
   if (live.cancelled || live.muteUpdates) {
+    // Stop ends the turn, not the background subagents: under plain full
+    // access they are never asked, so a guarded session lets them go on.
+    const decision =
+      !live.muteUpdates && guardedAllow && childCall ? "allow" : "deny";
     await writeJson(
       sessionId,
       buildControlResponse(
         control.requestId,
-        toClaudePermissionResult("deny", input),
+        toClaudePermissionResult(decision, input),
       ),
     ).catch(() => undefined);
     return;
@@ -1687,11 +1712,20 @@ async function handleControlRequest(
     return;
   }
 
-  applyKnownToolInput(live, toolName, input, control.toolUseId);
+  // A subagent's call that is allowed without asking gets no row of its own.
+  if (!(guardedAllow && childCall && !live.planning))
+    applyKnownToolInput(live, toolName, input, control.toolUseId);
 
   if (live.planning) {
     const kind = toolKindFromName(toolName);
-    const decision = kind === "read" || kind === "search" ? "allow" : "deny";
+    // The guard's launch rules send every command here, the ones a plan
+    // turn may run too; those are allowed as the CLI would by itself.
+    const looking =
+      live.settings.guarded &&
+      !input.dangerouslyDisableSandbox &&
+      readOnlyCommand(input.command);
+    const decision =
+      kind === "read" || kind === "search" || looking ? "allow" : "deny";
     await writeJson(
       sessionId,
       buildControlResponse(
@@ -1702,7 +1736,10 @@ async function handleControlRequest(
     return;
   }
 
-  if (live.runtimeMode === "full-access" ||
+  // The check reads any tool that carries a command (Bash, Monitor), not
+  // only Bash.
+  const undoable = !dangerGuarded(sessionId) || guardedAllow;
+  if ((live.runtimeMode === "full-access" && undoable) ||
       (toolName === "Bash" && !input.dangerouslyDisableSandbox &&
         habitAppRead(live.habitAppCli, input.command))) {
     await writeJson(

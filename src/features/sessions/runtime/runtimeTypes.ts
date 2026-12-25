@@ -219,6 +219,9 @@ export type RuntimeCommand =
   | { type: "queue.hold"; owner: "handoff" | "continue"; key: string }
   /** Releases only that owner's hold with that key. */
   | { type: "queue.release"; owner: "handoff" | "continue"; key: string }
+  /** Lets go of the hold a restart put on the saved queue; if idle-like, the
+   * first free message sends at once. */
+  | { type: "queue.release"; owner: "quit" }
   /** Send this queued message now: steer it if a turn runs, else start it.
    * Rejected with `held` while a handoff is copying it to another session. */
   | { type: "queue.sendNow"; id: string }
@@ -343,6 +346,11 @@ export type PersistedRuntime = {
   heldIds?: string[];
   holdReason?: HoldReason;
   queuePaused: boolean;
+  /** When this was saved. Missing in older saves: then the last turn's time. */
+  savedAt?: number;
+  /** Steers the agent had not confirmed when this was saved (they may have
+   * arrived, so a restart leaves them for the user to resend). */
+  unconfirmed?: string[];
 };
 
 export type RuntimeDeps = {

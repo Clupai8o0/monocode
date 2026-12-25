@@ -57,7 +57,18 @@ it("loads an existing resident conversation without creating a session", async (
   expect(host.add).not.toHaveBeenCalled();
 });
 
-it("starts a new Mono's conversation with Auto permissions in the home folder, once", async () => {
+it("starts a new Mono on Auto when its provider has no check on dangerous commands", async () => {
+  const monoId = createMono(["/project"]).id;
+  const host = {
+    home: vi.fn().mockResolvedValue("/home"),
+    load: vi.fn(),
+    create: vi.fn((cwd: string) => newSession("cursor", cwd)),
+    add: vi.fn(),
+  };
+  expect((await ensureMonoSession(monoId, host))!.runtimeMode).toBe("auto");
+});
+
+it("starts a new Mono's conversation with full access in the home folder, once", async () => {
   const monoId = createMono(["/project"]).id;
   const host = {
     home: vi.fn().mockResolvedValue("/home"),
@@ -67,7 +78,7 @@ it("starts a new Mono's conversation with Auto permissions in the home folder, o
   };
   const agent = (await ensureMonoSession(monoId, host))!;
   expect(agent.cwd).toBe("/home");
-  expect(agent.runtimeMode).toBe("auto");
+  expect(agent.runtimeMode).toBe("full-access");
   expect(sessionOf(monoId)).toBe(agent.id);
   expect(host.add).toHaveBeenCalledExactlyOnceWith(agent);
   host.load.mockResolvedValue(agent);

@@ -39,6 +39,20 @@ describe("runtimeModeToCodexConfig", () => {
     });
   });
 
+  it("guarded full access keeps the open sandbox but sends every command back to the client", () => {
+    expect(runtimeModeToCodexConfig("full-access", false, true)).toMatchObject({
+      approvalPolicy: "untrusted",
+      sandbox: "danger-full-access",
+      approvalsReviewer: "user",
+      sandboxPolicy: { type: "dangerFullAccess" },
+    });
+    // The guard changes nothing below full access.
+    for (const mode of ["supervised", "auto-accept-edits", "auto"] as const)
+      expect(runtimeModeToCodexConfig(mode, false, true)).toEqual(
+        runtimeModeToCodexConfig(mode),
+      );
+  });
+
   it("maps auto-accept-edits to workspace-write with user reviewer", () => {
     expect(runtimeModeToCodexConfig("auto-accept-edits")).toMatchObject({
       approvalPolicy: "on-request",

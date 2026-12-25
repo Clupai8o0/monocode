@@ -9,6 +9,8 @@ import {
   legacyReason,
   prune,
   reduceHolds,
+  KEPT_QUIT_HOLD,
+  STALE_QUEUE_MS,
   type HoldEvent,
   type QueueHolds,
 } from "../model/queueHolds";
@@ -211,6 +213,8 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
       heldIds: [...heldIds],
       holdReason,
       queuePaused: snapshot.queuePaused,
+      savedAt: now(),
+      unconfirmed: [...ids],
     });
   }
 
@@ -548,6 +552,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         turn: { seq, request: clean, startedAt: now() },
         failure: undefined,
         queue,
+        // The first turn after a restart ends the hold the restart put on the
+        // saved follow-ups: they go on after it, in order.
+        holds: holding(state.holds, { type: "release", owner: "quit" }),
         editingId: state.editingId === request.id ? undefined : state.editingId,
         requests: [],
       },
@@ -822,7 +829,7 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
             holds: holding(state.holds, {
               type: "release",
               owner: command.owner,
-              key: command.key,
+              key: "key" in command ? command.key : undefined,
             }),
           },
           `queue released: ${command.owner}`,
@@ -913,12 +920,41 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         holds: holding(state.holds, {
           type: "hold",
           owner: saved?.owner ?? "quit",
-          key: saved?.key,
+          // The kept hold is only for what an earlier restart must not
+          // send; newer rows go on with Continue.
+          key: saved?.key === KEPT_QUIT_HOLD ? undefined : saved?.key,
           ids: free,
         }),
       },
       "restored held queue",
     );
+  }
+
+  // What a restart must not send by itself: a steer the agent never confirmed
+  // (it may have arrived), and a queue nobody touched for a day.
+  if (deps.restore && state.queue.length) {
+    const savedAt =
+      deps.restore.savedAt ??
+      deps.restore.lastEnding?.at ??
+      deps.restore.turn?.startedAt;
+    const stale = savedAt === undefined || now() - savedAt > STALE_QUEUE_MS;
+    const waiting = new Set(state.queue.map((m) => m.id));
+    const kept = stale
+      ? [...waiting]
+      : (deps.restore.unconfirmed ?? []).filter((id) => waiting.has(id));
+    if (kept.length) {
+      change(
+        {
+          holds: holding(state.holds, {
+            type: "hold",
+            owner: "quit",
+            key: KEPT_QUIT_HOLD,
+            ids: kept,
+          }),
+        },
+        stale ? "restored an old queue" : "restored unconfirmed steers",
+      );
+    }
   }
 
   let unwatch = watchProviderSession({

@@ -74,6 +74,7 @@ export type ClaudeCliSettings = {
   fastMode?: boolean;
   ultracode?: boolean;
   disableAllHooks?: boolean;
+  permissions?: { ask: string[] };
 };
 
 export function asRecord(value: unknown): Record<string, unknown> | null {

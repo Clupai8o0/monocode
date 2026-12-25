@@ -237,6 +237,11 @@ import { applyReadableMonos } from "../features/monos/starters/readableMonos";
 import { mergeStarterMonos } from "../features/monos/starters/mergeStarterMonos";
 import { seedStarterMonos } from "../features/monos/starters/starterMono";
 import { seedStarterHabits } from "../features/monos/starters/starterHabits";
+import {
+  beginMonoAccessLift,
+  liftHabitAccess,
+  monoChatsToLift,
+} from "../features/monos/starters/monoFullAccess";
 import { draftMonoSuggestion } from "../features/monos/suggest/useMonoSuggestion";
 import { createPath } from "../platform/tauri/fs";
 import { MonoSettingsDialog } from "../features/monos/ui/MonoSettingsDialog";
@@ -473,6 +478,7 @@ import {
   stopHarnessJob,
   watchHarnessSession,
   applyHarnessSettings,
+  setDangerGuard,
   configureHarnessIdlePark,
   stopHarnessTextPrompts,
   stopStreaming,
@@ -482,6 +488,19 @@ import {
   type UserQuestionReply,
 } from "../integrations/harness";
 import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
+import {
+  dangerGuarded,
+  enforcesDangerGuard,
+} from "../integrations/harness/core/dangerGuard";
+import {
+  clearGuardLowered,
+  guardLowered,
+  markGuardLowered,
+} from "../features/sessions/model/guardLowered";
+import {
+  clearSteering,
+  markSteering,
+} from "../features/sessions/model/steeringMark";
 import {
   appendPreparingHandoff,
   buildDeterministicHandoff,
@@ -1087,6 +1106,7 @@ import {
 import {
   CONTINUE_PROMPT,
   canAutoContinue,
+  lastBlockIsInterrupt,
   continuePrompt,
   markTurnCutOff,
   inFlightRefs,
@@ -1438,6 +1458,15 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
 
 // Register capabilities before composer hooks choose their discovery strategy.
 registerBuiltinHarnesses();
+// A Mono and its habit runs have full access, but a shell command that
+// cannot be undone still asks first.
+// A chat a Mono set aside keeps the check with the access it had.
+setDangerGuard(
+  (sessionId) =>
+    isMonoSession(sessionId) ||
+    isHabitRun(sessionId) ||
+    isPastMonoChat(sessionId),
+);
 
 type AppProps = {
   windowTransfer?: WindowTransferPayload | null;
@@ -1865,8 +1894,19 @@ function Workspace({
     const ready = seedStarterMonos().then(applyReadableMonos);
     if (!monosEnabled) return;
     void ready.then(() => mergeStarterMonos(prepareMono)).then(() => {
+      beginMonoAccessLift();
       setStartersReady(true);
-      if (!windowTransfer) return seedStarterHabits(prepareMono);
+      if (!windowTransfer)
+        return seedStarterHabits(prepareMono).then(() =>
+          liftHabitAccess(async (monoId) => {
+            const chatId = findMono(monoId)?.sessionId;
+            if (!chatId) return undefined;
+            const chat =
+              sessionsRef.current.find((entry) => entry.id === chatId) ??
+              (await peekSession(chatId));
+            return chat?.harness;
+          }),
+        );
     });
   }, [monosEnabled, prepareMono, windowTransfer]);
   // A deleted Mono, or Monos turned off, drop their tabs.
@@ -1974,6 +2014,9 @@ function Workspace({
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
   const queueDispatchingRef = useRef(new Set<string>());
+  // Chats whose Continue after a quit was refused: their follow-ups stop
+  // waiting for it.
+  const continueRefused = useRef(new Set<string>());
   const [queueDispatchVersion, setQueueDispatchVersion] = useState(0);
   const mobileUsageActions = useRef<{ resume: (id: string) => Promise<boolean>; automatic: (id: string, enabled: boolean) => void } | null>(null);
   const mobileUsagePending = useRef(new Set<string>());
@@ -2989,10 +3032,18 @@ function Workspace({
   useEffect(() => {
     if (loadNotificationsEnabled()) void probeNotificationPermission();
   }, []);
+  // The bell's Clear: bumping this drops every "done, not looked at" mark.
+  const [doneClearToken, setDoneClearToken] = useState(0);
+  const clearNeedsYou = needs.clear;
+  const onClearNeedsList = useCallback(() => {
+    clearNeedsYou();
+    setDoneClearToken((token) => token + 1);
+  }, [clearNeedsYou]);
   const finishedIds = useUnseenFinishedSessions(
     sessions,
     busyTurnIds,
     activeSessionId,
+    doneClearToken,
   );
   // A failed turn or a limit is not "done": it shows as its needs-you kind.
   const nextUnseenFinishedIds = useMemo(() => {
@@ -8131,10 +8182,35 @@ function Workspace({
         applyLiveSettings(
           withHarnessChoice(current, harness, resolved.id, modelSettings),
         );
+      // Full access on a Mono leans on a check only some providers have:
+      // without it the chat goes to Auto, and comes back with it.
+      let guardMode: RuntimeMode | undefined;
+      const guardMono = monoForSession(sessionId)?.id;
+      const monoKey = guardMono ? `mono:${guardMono}` : undefined;
+      if (dangerGuarded(sessionId)) {
+        if (
+          current.runtimeMode === "full-access" &&
+          enforcesDangerGuard(current.harness) &&
+          !enforcesDangerGuard(harness)
+        ) {
+          markGuardLowered(sessionId);
+          if (monoKey) markGuardLowered(monoKey);
+          guardMode = "auto";
+        } else if (
+          enforcesDangerGuard(harness) &&
+          // A fresh chat of the same Mono has a new id: the Mono's mark counts.
+          (guardLowered(sessionId) || (!!monoKey && guardLowered(monoKey)))
+        ) {
+          clearGuardLowered(sessionId);
+          if (monoKey) clearGuardLowered(monoKey);
+          if (current.runtimeMode === "auto") guardMode = "full-access";
+        }
+      }
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
           let next = withHarnessChoice(s, harness, resolved.id, modelSettings);
+          if (guardMode) next = { ...next, runtimeMode: guardMode };
           if (plan.kind === "arm") {
             next = { ...next, pendingSwitch: plan.pending };
           } else if (plan.kind === "revert") {
@@ -8186,6 +8262,14 @@ function Workspace({
     },
     [applyLiveSettings],
   );
+
+  // Once: Monos that started on a lower mode move to full access.
+  useEffect(() => {
+    if (!startersReady) return;
+    for (const sessionId of monoChatsToLift(sessions)) {
+      onRuntimeModeChange(sessionId, "full-access");
+    }
+  }, [onRuntimeModeChange, sessions, startersReady]);
 
   const onSaveDraft = useCallback(
     (
@@ -8623,10 +8707,13 @@ function Workspace({
 
       // A Mono accepts consecutive messages before its provider is connected.
       // The pending head is delivered once ready; later messages cannot overtake it.
+      // The Continue after a quit picks the cut-off turn up first; the saved
+      // follow-ups wait behind it, so it never joins their queue.
       if (
         mono &&
         !options?.queuedMessageId &&
-        (current.busy || current.queuedMessages?.length)
+        (current.busy ||
+          (current.queuedMessages?.length && !options?.continuation))
       ) {
         // Never put a new relay behind a Mono's existing outbox.
         if (habitTurn) return false;
@@ -8695,8 +8782,11 @@ function Workspace({
               }),
             };
           },
-          steer: (prepared) =>
-            steerHarnessTurn({
+          steer: (prepared) => {
+            // From here the agent may have it: a quit before the answer
+            // must not send it a second time.
+            markSteering(sessionId, message.id);
+            return steerHarnessTurn({
               harness: current.harness,
               sessionId,
               cwd: initialWorkCwd,
@@ -8707,8 +8797,12 @@ function Workspace({
                 prepared.text,
               ),
               attachments: prepared.attachments,
-            }),
+            });
+          },
           delivered: () => {
+            // The mark stays: until the shorter queue is saved, a restart
+            // would still find this message in it. Once it has left the
+            // saved queue the mark matches nothing.
             change((session) =>
               acknowledgeMonoMessage(session, message, {
                 mode: "follow-up",
@@ -8719,16 +8813,20 @@ function Workspace({
             );
             flushHarnessEvents();
           },
-          deferred: () =>
-            change((session) => ({ ...session, turnReady: false })),
-          failed: (error) =>
+          deferred: () => {
+            clearSteering(sessionId);
+            change((session) => ({ ...session, turnReady: false }));
+          },
+          failed: (error) => {
+            clearSteering(sessionId);
             change((session) => ({
               ...session,
               queueStatus: "paused",
               queuedMessages: session.queuedMessages?.map((entry) =>
                 entry.id === message.id ? { ...entry, error } : entry,
               ),
-            })),
+            }));
+          },
         });
       }
 
@@ -11321,6 +11419,15 @@ function Workspace({
       if (queued.length === 0) continue;
       // The session's runtime sends its own queue.
       if (chatRuntime(session.id, session)) continue;
+      // A chat cut off by a quit picks its turn up first (auto-continue
+      // below); its follow-ups go after that.
+      if (
+        canAutoContinue(session) &&
+        isLiveHarness(session.harness) &&
+        !continueRefused.current.has(session.id)
+      ) {
+        continue;
+      }
 
       if (!session.busy && session.queueStatus === "resuming") {
         setSessions((prev) =>
@@ -11360,6 +11467,9 @@ function Workspace({
             !latest ||
             !head ||
             head.id !== next.id ||
+            (canAutoContinue(latest) &&
+              isLiveHarness(latest.harness) &&
+              !continueRefused.current.has(latest.id)) ||
             !(
               canDispatchQueuedHead(latest) ||
               (monoForSession(latest.id) &&
@@ -13082,11 +13192,30 @@ function Workspace({
         ) {
           continue;
         }
-        onSubmit(id, continuePrompt(session), [], { continuation: true });
+        // A refused Continue, at once or after preparing, must not leave
+        // the follow-ups waiting behind it.
+        const refused = () => {
+          continueRefused.current.add(id);
+          setQueueDispatchVersion((value) => value + 1);
+        };
+        if (workspaceNavigation.isSwitching(id)) {
+          refused();
+          continue;
+        }
+        const result = submitSession(id, continuePrompt(session), [], {
+          continuation: true,
+        });
+        if (result === false) {
+          refused();
+        } else if (typeof result !== "boolean") {
+          void result.then((accepted) => {
+            if (!accepted) refused();
+          }, refused);
+        }
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [autoContinueKey, onSubmit]);
+  }, [autoContinueKey, submitSession]);
 
   const onCompactContext = useCallback(
     (sessionId: string) => {
@@ -13637,13 +13766,23 @@ function Workspace({
       )
         continue;
       const runtime = ensureRuntime(session, runtimeHooks);
-      if (runtime.snapshot().phase !== "interrupted") continue;
+      if (runtime.snapshot().phase !== "interrupted") {
+        // No turn was cut off, so the saved follow-ups go on by themselves.
+        // (After a cut-off turn they follow the Continue that picks it up.)
+        runtime.dispatch({ type: "queue.release", owner: "quit" });
+        continue;
+      }
       // A normal quit already noted the cut-off turn; a crash or kill did not.
       const next = sessionsRef.current.map((s) =>
         s.id === session.id ? markTurnCutOff(s) : s,
       );
       sessionsRef.current = next;
       setSessions(next);
+      const cut = next.find((s) => s.id === session.id);
+      // The quit came before the agent had even started, so no Continue can
+      // pick the turn up: the saved follow-ups go on by themselves.
+      if (cut && lastBlockIsInterrupt(cut) && !cut.providerSessionId)
+        runtime.dispatch({ type: "queue.release", owner: "quit" });
     }
   }, [sessions, runtimeHooks]);
 
@@ -17528,6 +17667,7 @@ function Workspace({
           doneIds={unseenFinishedIds}
           lookup={lookupSession}
           onOpenSession={onOpenApprovalSession}
+          onClear={onClearNeedsList}
         />
         <TidyControl
           projectPaths={tidyProjectPaths}
@@ -17555,6 +17695,7 @@ function Workspace({
       unseenFinishedIds,
       lookupSession,
       onOpenApprovalSession,
+      onClearNeedsList,
       tidyProjectPaths,
       activeSessionId,
       busySessionIds,

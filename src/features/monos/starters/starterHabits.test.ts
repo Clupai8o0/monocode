@@ -16,7 +16,11 @@ vi.mock("@tauri-apps/api/core", async (original) => ({
 }));
 
 const files = new Map<string, string>();
-const prepare = vi.fn(async (id: string) => saveMonoSessionId(id, "chat-" + id));
+let chatHarness = "claude";
+const prepare = vi.fn(async (id: string) => {
+  saveMonoSessionId(id, "chat-" + id);
+  return { harness: chatHarness };
+});
 const markers = () => JSON.parse(localStorage.getItem("monocode.starterHabits.v1") ?? "[]");
 const now = new Date(2026, 9, 5, 9).getTime();
 
@@ -40,7 +44,18 @@ beforeEach(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-it("prepares quiet chats once, then adds supervised habits due strictly in the future", async () => {
+it("keeps a starter habit asking first on a provider without the command check", async () => {
+  chatHarness = "cursor";
+  try {
+    await seedStarterHabits(prepare);
+  } finally {
+    chatHarness = "claude";
+  }
+  const [habit] = await loadHabits(starterMonoId(FIXER_MONO)!);
+  expect(habit.runtimeMode).toBe("supervised");
+});
+
+it("prepares quiet chats once, then adds full-access habits due strictly in the future", async () => {
   await Promise.all([seedStarterHabits(prepare), seedStarterHabits(prepare)]);
   expect(prepare).toHaveBeenCalledTimes(3);
   expect(markers()).toHaveLength(3);
@@ -54,9 +69,12 @@ it("prepares quiet chats once, then adds supervised habits due strictly in the f
     expect(list).toHaveLength(1);
     const [habit] = list;
     expect(habit).toMatchObject({
-      name, enabled: true, runtimeMode: "supervised",
+      name, enabled: true,
       schedule: { scheduleKind: "weekly", dayOfWeek, time },
     });
+    // No saved mode: the run uses full access, and still asks before a
+    // command that cannot be undone.
+    expect(habit.runtimeMode).toBeUndefined();
     expect(habit.nextRunAt).toBeGreaterThan(now);
     expect(dueHabits(list, now).run).toEqual([]);
     expect(habit.instructions).toContain(command);

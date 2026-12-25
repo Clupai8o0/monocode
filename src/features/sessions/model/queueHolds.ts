@@ -12,6 +12,15 @@ export type QueueHold = {
 
 export type QueueHolds = readonly QueueHold[];
 
+/** A queue nobody touched for this long is not sent by a restart. */
+export const STALE_QUEUE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The quit hold a restart does not lift by itself: rows only the user sends
+ * (Resume or Send now). The plain quit hold goes when the app is back.
+ */
+export const KEPT_QUIT_HOLD = "kept";
+
 export type HoldEvent =
   | { type: "hold"; owner: HoldOwner; key?: string; ids: readonly string[] }
   | { type: "release"; owner: HoldOwner; key?: string }

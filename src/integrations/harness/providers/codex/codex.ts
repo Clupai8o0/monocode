@@ -46,6 +46,7 @@ import {
   handleNotification,
 } from "./codexNotifications";
 import { runTurn, runCompaction } from "./codexTurns";
+import { dangerGuarded } from "../../core/dangerGuard";
 
 function trackNotificationQueue(live: Live, queued: Promise<void>): void {
   live.notificationQueue = queued;
@@ -113,6 +114,7 @@ export async function sendCodexTurn(input: SendTurnInput): Promise<void> {
     .then(async () => {
       if (input.signal?.aborted) return;
       live.runtimeMode = input.runtimeMode;
+      live.dangerGuard = dangerGuarded(input.sessionId);
       live.habitAppCli = input.habitAppCli;
       live.planning = input.intent === "plan";
       live.cancelled = false;
@@ -653,6 +655,7 @@ async function ensureLive(
           cwd: input.cwd,
           runtimeMode: input.runtimeMode,
           controlsAgents: input.controlsAgents,
+          dangerGuard: dangerGuarded(input.sessionId),
           model,
           serviceTier,
         });
@@ -688,6 +691,7 @@ async function ensureLive(
         cwd: input.cwd,
         runtimeMode: input.runtimeMode,
         controlsAgents: input.controlsAgents,
+        dangerGuard: dangerGuarded(input.sessionId),
         model,
         serviceTier,
       });
@@ -720,6 +724,7 @@ async function ensureLive(
       ephemeral,
       codexStore,
       runtimeMode: input.runtimeMode,
+      dangerGuard: dangerGuarded(input.sessionId),
       planning: input.intent === "plan",
       onEvent: input.onEvent,
       approvals: new Map(),

@@ -508,10 +508,10 @@ async function run(turn) {
           const id = tool("mcp__side-checklist__checklist", input);
           toolResult(id, "ok");
         },
-        approve: async () =>
+        approve: async (command = SHELL_COMMAND) =>
           (
             await ask("Bash", {
-              command: SHELL_COMMAND,
+              command,
               description: "Fake shell",
             })
           ).behavior === "allow",

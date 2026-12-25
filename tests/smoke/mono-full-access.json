@@ -1,0 +1,109 @@
+{
+  "name": "mono-full-access",
+  "timeoutMs": 180000,
+  "project": {
+    "git": true,
+    "files": {
+      "a.txt": "one\n"
+    }
+  },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[aria-label^=\"Fixer\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "selector": "[aria-label^=\"Fixer\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "timeout": 10000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:approval]] ordinary"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "text": "Shell completed",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"0\"]",
+      "timeout": 2000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-ordinary-ran"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "text": "[[fake:approval cmd=\"git push --force origin main\"]] risky"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder=\"Message Fixer\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]",
+      "timeout": 30000
+    },
+    {
+      "do": "expect",
+      "text": "git push --force origin main"
+    },
+    {
+      "do": "snapshot",
+      "name": "02-risky-asks"
+    },
+    {
+      "do": "click",
+      "text": "Deny"
+    },
+    {
+      "do": "waitFor",
+      "text": "Permission denied",
+      "timeout": 30000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"0\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "snapshot",
+      "name": "03-denied"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

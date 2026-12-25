@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { newSession, type Session } from "../../sessions/model/session";
 import { applyHarnessEvent } from "../../../integrations/harness/core/apply";
 import type { RuntimeView } from "../model/needsYou";
+import { resetClearedNeedsForTest } from "../model/clearedNeeds";
 import { useNeedsYou } from "./useNeedsYou";
 
 const announce = vi.hoisted(() => vi.fn());
@@ -26,8 +27,11 @@ vi.mock("../../sessions/runtime/appRuntimes", () => ({
 
 let root: Root;
 let count: number;
+let clear: () => void;
 function Probe({ session }: { session: Session }) {
-  count = useNeedsYou([session], undefined).count;
+  const needs = useNeedsYou([session], undefined);
+  count = needs.count;
+  clear = needs.clear;
   return null;
 }
 async function render(session: Session) {
@@ -42,6 +46,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   views.clear();
   announce.mockClear();
+  resetClearedNeedsForTest();
 });
 
 it("announces a live OpenCode quota error once without a session runtime", async () => {
@@ -74,4 +79,32 @@ it("does not relight a dismissed limit after a separately fetched reset, but ale
   await render(session);
   expect(count).toBe(1);
   expect(announce).toHaveBeenCalledTimes(2);
+});
+
+it("Clear takes a paused queue off the count until it is paused again, and keeps a question", async () => {
+  const session: Session = {
+    ...newSession("cursor", "/repo"),
+    queuedMessages: [{ id: "q", text: "Then run the tests", attachments: [] }],
+    queueStatus: "paused",
+  };
+  await render(session);
+  expect(count).toBe(1);
+  await act(async () => clear());
+  expect(count).toBe(0);
+  // Still paused: stays cleared.
+  await render({ ...session });
+  expect(count).toBe(0);
+  // Resumed, then paused again: a new case.
+  await render({ ...session, queueStatus: "active" });
+  await render({ ...session, queueStatus: "paused" });
+  expect(count).toBe(1);
+
+  const asking: Session = {
+    ...newSession("cursor", "/repo"),
+    pendingQuestion: { requestId: 7, title: "Which one?", questions: [] },
+  };
+  await render(asking);
+  expect(count).toBe(1);
+  await act(async () => clear());
+  expect(count).toBe(1);
 });

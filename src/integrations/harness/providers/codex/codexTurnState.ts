@@ -20,6 +20,7 @@ import {
 import { codexQuestions, codexQuestionResponse } from "./codexQuestions";
 import { codexMcpConfirmation } from "./codexElicitation";
 import { habitAppRead } from "../../core/habitAppRead";
+import { dangerReason } from "../../../../features/sessions/model/dangerousCommand";
 
 type ApprovalOutcome = ApprovalDecision | "cancelled";
 
@@ -48,6 +49,8 @@ const QUESTION_AUTO_RESOLVE_MS = 120_000;
 
 export type Live = {
   habitAppCli?: string;
+  /** Full access that still asks before a command that cannot be undone. */
+  dangerGuard?: boolean;
   rpc: JsonRpcClient;
   threadId: string;
   cwd: string;
@@ -304,9 +307,13 @@ export async function handleServerRequest(
   }
 
   const command = asRecord(params);
+  // A guarded session (a Mono) has full access but for one thing: a command
+  // that cannot be undone goes to the user like any other request.
+  const guarded = live.dangerGuard === true && live.runtimeMode === "full-access" &&
+    mapped.kind === "command" && dangerReason(command?.command, { cwd: live.cwd }) !== null;
   const auto = mapped.kind === "command" && !command?.additionalPermissions &&
     !command?.networkApprovalContext && habitAppRead(live.habitAppCli, command?.command)
-    ? "allow" : autoApproval(live.runtimeMode, mapped.kind);
+    ? "allow" : guarded ? null : autoApproval(live.runtimeMode, mapped.kind);
   if (auto) {
     await live.rpc.respond(id, {
       decision: toCodexApprovalDecision(auto, mapped.kind),

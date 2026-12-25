@@ -380,8 +380,8 @@ async function run(thread, turn) {
         });
         finishItem(item);
       },
-      approve: async () => {
-        const item = shellStart();
+      approve: async (command) => {
+        const item = shellStart(command);
         const reply = await request("item/commandExecution/requestApproval", {
           itemId: item.id,
           command: item.command,

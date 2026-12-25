@@ -7,10 +7,17 @@ export function useUnseenFinishedSessions(
   sessions: Session[],
   busySessionIds: ReadonlySet<string>,
   activeSessionId?: string,
+  /** Changes when the user clears the bell's list: every mark goes. */
+  clearToken = 0,
 ): Set<string> {
   const busyForDoneRef = useRef(busySessionIds);
   const focusedForDoneRef = useRef(activeSessionId);
   const unseenFinishedRef = useRef<Set<string>>(new Set());
+  const clearedRef = useRef(clearToken);
+  if (clearedRef.current !== clearToken) {
+    clearedRef.current = clearToken;
+    if (unseenFinishedRef.current.size > 0) unseenFinishedRef.current = new Set();
+  }
   if (
     busyForDoneRef.current !== busySessionIds ||
     focusedForDoneRef.current !== activeSessionId

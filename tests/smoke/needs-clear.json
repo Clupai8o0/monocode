@@ -1,0 +1,113 @@
+{
+  "name": "needs-clear",
+  "timeoutMs": 120000,
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"codex\", \"model\": \"codex:gpt-5.4\"}",
+      "monocode.providerBinaryPaths.v1": "{\"codex\": \"{{repo}}/tests/fake-agent/bin/codex\"}",
+      "monocode.smoke.needsLedger": "1",
+      "monocode.needsYou.againMs": "3000"
+    }
+  },
+  "steps": [
+    {
+      "do": "waitFor",
+      "text": "New session",
+      "timeout": 15000
+    },
+    {
+      "do": "click",
+      "text": "Not now"
+    },
+    {
+      "do": "press",
+      "key": "Meta+t"
+    },
+    {
+      "do": "wait",
+      "ms": 600
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:hang]] hold-base"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": ".transcript-turn-live",
+      "text": "Waiting for interrupt.",
+      "timeout": 15000
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "held-one"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "wait",
+      "ms": 300
+    },
+    {
+      "do": "click",
+      "selector": "button[aria-label=\"Stop\"]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-session-needs=\"held\"]",
+      "timeout": 15000
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"1\"]",
+      "timeout": 5000
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-you-button]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-row=\"held\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "01-bell-with-row"
+    },
+    {
+      "do": "click",
+      "selector": "[data-needs-clear]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-needs-you-button][data-needs-count=\"0\"]",
+      "timeout": 3000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-needs-row]",
+      "timeout": 1000
+    },
+    {
+      "do": "snapshot",
+      "name": "02-bell-cleared"
+    },
+    {
+      "do": "expect",
+      "text": "held-one"
+    },
+    {
+      "do": "quit"
+    }
+  ]
+}

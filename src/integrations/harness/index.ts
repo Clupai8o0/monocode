@@ -1,4 +1,5 @@
 export { startHarnessBridge, killAllChildren } from "./core/child";
+export { setDangerGuard } from "./core/dangerGuard";
 export {
   harnessLoginArgs,
   isHarnessAuthError,
