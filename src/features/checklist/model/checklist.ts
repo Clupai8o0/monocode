@@ -29,6 +29,8 @@ export function sanitizeChecklistOp(value: unknown): ChecklistOp | undefined {
   if (Array.isArray(rec.numbers)) op.numbers = rec.numbers;
   if (typeof rec.number === "number") op.number = rec.number;
   if (typeof rec.number === "string") op.number = rec.number;
+  if (typeof rec.to === "number" || typeof rec.to === "string") op.to = rec.to;
+  if (typeof rec.group === "string") op.group = rec.group;
   return op;
 }
 
@@ -45,8 +47,34 @@ function toItems(raw: unknown): ChecklistItem[] {
         done: o.done === true,
         ...(typeof o.who === "string" && o.who ? { who: o.who } : {}),
         ...(typeof o.by === "string" && o.by ? { by: o.by } : {}),
+        ...(groupName(o.group) ? { group: groupName(o.group) } : {}),
       },
     ];
+  });
+}
+
+/** The longest heading kept; the saved copy restores the same length. */
+export const MAX_CHECKLIST_GROUP = 80;
+
+/** A heading as it is stored: trimmed and capped; "" means no heading. */
+function groupName(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim().slice(0, MAX_CHECKLIST_GROUP) : "";
+}
+
+function wholeNumber(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+  if (typeof raw === "string" && /^\d+$/.test(raw)) {
+    return Number.parseInt(raw, 10);
+  }
+  return undefined;
+}
+
+/** Drops the places the user dragged steps to, after the agent reorders. */
+function withoutRanks(items: ChecklistItem[]): ChecklistItem[] {
+  return items.map((item) => {
+    if (item.rank === undefined) return item;
+    const { rank: _dropped, ...rest } = item;
+    return rest;
   });
 }
 
@@ -57,13 +85,8 @@ function opNumbers(op: ChecklistOp): number[] {
       ? [op.number]
       : [];
   return raw.flatMap((n) => {
-    if (typeof n === "number" && Number.isInteger(n)) {
-      return [n];
-    }
-    if (typeof n === "string" && /^\d+$/.test(n)) {
-      return [Number.parseInt(n, 10)];
-    }
-    return [];
+    const value = wholeNumber(n);
+    return value === undefined ? [] : [value];
   });
 }
 
@@ -91,13 +114,46 @@ export function applyChecklistOp(
   if (action === "clear") {
     return { title: DEFAULT_TITLE, items: [] };
   }
-  if (action === "check" || action === "uncheck" || action === "remove") {
+  if (
+    action === "check" ||
+    action === "uncheck" ||
+    action === "remove" ||
+    action === "move" ||
+    action === "group"
+  ) {
     const numbers = opNumbers(op);
     const valid =
       numbers.length > 0 &&
       numbers.every((n) => n >= 1 && n <= list.items.length);
     if (!valid) return list;
     const picked = new Set(numbers);
+    if (action === "move") {
+      // The picked steps travel as one block, in the order they were named;
+      // the first of them ends up as step `to`.
+      const to = wholeNumber(op.to);
+      if (to === undefined || to < 1 || to > list.items.length) return list;
+      if (picked.size !== numbers.length) return list;
+      const block = numbers.map((n) => list.items[n - 1]);
+      const rest = list.items.filter((_, i) => !picked.has(i + 1));
+      const at = Math.min(to - 1, rest.length);
+      return {
+        ...list,
+        // The agent's order replaces any order the user dragged.
+        items: withoutRanks([...rest.slice(0, at), ...block, ...rest.slice(at)]),
+      };
+    }
+    if (action === "group") {
+      const group = groupName(op.group);
+      return {
+        ...list,
+        items: list.items.map((item, i) => {
+          if (!picked.has(i + 1)) return item;
+          // A step that changes heading drops its dragged place there.
+          const { group: _old, rank: _rank, ...rest } = item;
+          return group ? { ...rest, group } : rest;
+        }),
+      };
+    }
     if (action === "remove") {
       return { ...list, items: list.items.filter((_, i) => !picked.has(i + 1)) };
     }
@@ -145,4 +201,125 @@ export function toggleChecklistItem(
     return applyChecklistOp(list, { action: "uncheck", number: n }, by);
   }
   return applyChecklistOp(list, { action: "check", number: n }, by);
+}
+
+export type ChecklistOwner = "you" | "agent";
+
+/** `who` values that mean the agent does the step itself. */
+const AGENT_NAMES = new Set([
+  "agent",
+  "the agent",
+  "assistant",
+  "ai",
+  "bot",
+  "mono",
+  "claude",
+  "codex",
+  "cursor",
+  "gemini",
+  "grok",
+  "opencode",
+]);
+
+/** Whose step it is: the agent's when `who` names it, otherwise the user's. */
+export function checklistOwner(item: ChecklistItem): ChecklistOwner {
+  return AGENT_NAMES.has((item.who ?? "").trim().toLowerCase())
+    ? "agent"
+    : "you";
+}
+
+/** One step as the pane shows it. */
+export type ChecklistRow = {
+  /** 0-based place in `items`, which is what a tick or an agent's number uses. */
+  index: number;
+  item: ChecklistItem;
+  /** Stable while the step keeps its text, so a row survives a reorder. */
+  key: string;
+};
+
+/** Steps under one heading; `name` is "" for steps with no heading. */
+export type ChecklistGroup = { name: string; rows: ChecklistRow[] };
+
+export type ChecklistOwnerSection = {
+  owner: ChecklistOwner;
+  done: number;
+  total: number;
+  groups: ChecklistGroup[];
+};
+
+export type ChecklistView = {
+  /** True when both the user and the agent have steps, so they show apart. */
+  split: boolean;
+  /** The user's steps first, then the agent's; one entry when not split. */
+  owners: ChecklistOwnerSection[];
+};
+
+/**
+ * How the pane lays the list out: the user's steps apart from the agent's,
+ * each under its headings in the order the headings first appear, and inside
+ * a heading in the order the user dragged them (else the list's own order).
+ */
+export function checklistView(list: Checklist): ChecklistView {
+  const seen = new Map<string, number>();
+  const rows = list.items.map((item, index): ChecklistRow => {
+    const nth = seen.get(item.text) ?? 0;
+    seen.set(item.text, nth + 1);
+    return { index, item, key: `${nth}:${item.text}` };
+  });
+  const sections = new Map<ChecklistOwner, ChecklistOwnerSection>();
+  for (const row of rows) {
+    const owner = checklistOwner(row.item);
+    let section = sections.get(owner);
+    if (!section) {
+      section = { owner, done: 0, total: 0, groups: [] };
+      sections.set(owner, section);
+    }
+    section.total += 1;
+    if (row.item.done) section.done += 1;
+    const name = row.item.group ?? "";
+    let group = section.groups.find((one) => one.name === name);
+    if (!group) {
+      group = { name, rows: [] };
+      section.groups.push(group);
+    }
+    group.rows.push(row);
+  }
+  for (const section of sections.values()) {
+    for (const group of section.groups) {
+      // Dragged steps keep their dragged order; steps added since go after.
+      group.rows.sort(
+        (a, b) =>
+          (a.item.rank ?? Number.MAX_SAFE_INTEGER) -
+            (b.item.rank ?? Number.MAX_SAFE_INTEGER) || a.index - b.index,
+      );
+    }
+  }
+  const owners = (["you", "agent"] as const).flatMap((owner) => {
+    const section = sections.get(owner);
+    return section ? [section] : [];
+  });
+  return { split: owners.length > 1, owners };
+}
+
+/**
+ * The user dragged the steps under one heading into `order` (0-based places
+ * in `items`, first to last). Only how they show changes: `items` keeps its
+ * order, so the agent's step numbers still point at the same steps.
+ */
+export function rankChecklistRows(list: Checklist, order: number[]): Checklist {
+  const valid =
+    order.length > 0 &&
+    new Set(order).size === order.length &&
+    order.every((i) => Number.isInteger(i) && i >= 0 && i < list.items.length);
+  if (!valid) return list;
+  const rank = new Map(order.map((index, place) => [index, place]));
+  return {
+    ...list,
+    items: list.items.map((item, i) => {
+      const place = rank.get(i);
+      return place === undefined || item.rank === place
+        ? item
+        : { ...item, rank: place };
+    }),
+  };
 }

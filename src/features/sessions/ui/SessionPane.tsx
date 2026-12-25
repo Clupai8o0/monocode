@@ -260,6 +260,11 @@ export type SessionPaneProps = {
   onHandoffCardDismiss?: (sessionId: string) => void;
   /** Slot 13: the user ticks step `index` (0-based) of the session's checklist. */
   onChecklistToggle?: (sessionId: string, index: number) => void;
+  /**
+   * The user dragged the steps under one heading into `order` (0-based places
+   * in the checklist, first to last).
+   */
+  onChecklistReorder?: (sessionId: string, order: number[]) => void;
   onOpenLinkedWorkItem?: (item: LinkedWorkItem, sessionId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<boolean>;
   onDeleteSession?: (sessionId: string) => Promise<boolean>;
@@ -411,6 +416,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onOpenArtifact,
   onHandoffCardDismiss,
   onChecklistToggle,
+  onChecklistReorder,
   onOpenLinkedWorkItem,
   onArchiveSession,
   onDeleteSession,
@@ -1494,6 +1500,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
           <ChecklistPane
             checklist={session.checklist}
             onToggle={(index) => onChecklistToggle(session.id, index)}
+            onReorder={
+              onChecklistReorder
+                ? (order) => onChecklistReorder(session.id, order)
+                : undefined
+            }
           />
         ) : null}
       </div>

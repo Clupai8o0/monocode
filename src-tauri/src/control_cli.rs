@@ -282,8 +282,15 @@ Actions:
                   on in "project". Client projects are excluded.
   checklist      {"action":"set","title":"Before release","items":["Step one",{"text":"Step two","who":"you"}]}
                   Steps for the user, shown in a pane beside this chat; the
-                  user can tick them. Actions: set (replace), add, check,
-                  uncheck, remove ({"numbers":[1,2]}, 1-based), clear.
+                  user can tick them and drag them into another order.
+                  Actions: set (replace), add, check, uncheck, remove
+                  ({"numbers":[1,2]}, 1-based), clear, move
+                  ({"numbers":[4],"to":1}: step 4 becomes step 1) and group
+                  ({"numbers":[1,2],"group":"Setup"}; "" takes them out).
+                  An item may carry "group": steps sharing one show under
+                  that heading, so use it to break a long list into parts.
+                  Steps with "who":"agent" are yours and show apart from the
+                  user's.
   runs.report    {"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}
                   Show an outside model in this session's background strip.
                   Repeat start with the same id to update it. End it with

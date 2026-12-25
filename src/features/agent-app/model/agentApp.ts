@@ -289,7 +289,16 @@ export type AgentAppHost = {
 /** Slot 13: sessions.start runs at most this many sessions per turn; the rest go to the Ready list. */
 export const STARTS_PER_TURN = 4;
 
-const CHECKLIST_ACTIONS = ["set", "add", "check", "uncheck", "remove", "clear"];
+const CHECKLIST_ACTIONS = [
+  "set",
+  "add",
+  "check",
+  "uncheck",
+  "remove",
+  "move",
+  "group",
+  "clear",
+];
 
 /** Per source session: the turn being counted and the request IDs started or parked in it. */
 const turnStarts = new Map<
@@ -423,7 +432,10 @@ const FIELDS = new Map<string, readonly string[]>([
       "project",
     ],
   ],
-  ["checklist", ["action", "title", "items", "numbers", "number"]],
+  [
+    "checklist",
+    ["action", "title", "items", "numbers", "number", "to", "group"],
+  ],
   ["runs.report", ["action", "id", "route", "task", "ttlSec"]],
   ["worktrees.list", ["project"]],
   ["worktrees.create", ["branch", "base", "existing", "project"]],
@@ -1948,7 +1960,7 @@ export async function handleAgentApp(
       const op = sanitizeChecklistOp(input);
       if (!op || !CHECKLIST_ACTIONS.includes(String(op.action)))
         throw new Error(
-          "action must be set, add, check, uncheck, remove or clear",
+          "action must be set, add, check, uncheck, remove, move, group or clear",
         );
       const list = host.checklist(source.id, op);
       return {
@@ -1957,6 +1969,8 @@ export async function handleAgentApp(
           number: index + 1,
           text: item.text,
           done: item.done,
+          ...(item.who ? { who: item.who } : {}),
+          ...(item.group ? { group: item.group } : {}),
         })),
       };
     }

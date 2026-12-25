@@ -1,4 +1,5 @@
 import type { Checklist } from "../../checklist/model/types";
+import { MAX_CHECKLIST_GROUP } from "../../checklist/model/checklist";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
 import { isMonoSession } from "../../monos/model/mono";
@@ -206,6 +207,12 @@ function restoreChecklist(value: unknown): Checklist | undefined {
         done: item.done === true,
         ...(typeof item.who === "string" && item.who ? { who: item.who.slice(0, 40) } : {}),
         ...(typeof item.by === "string" && item.by ? { by: item.by.slice(0, 40) } : {}),
+        ...(typeof item.group === "string" && item.group.trim()
+          ? { group: item.group.trim().slice(0, MAX_CHECKLIST_GROUP) }
+          : {}),
+        ...(typeof item.rank === "number" && Number.isInteger(item.rank) && item.rank >= 0 && item.rank < 200
+          ? { rank: item.rank }
+          : {}),
       },
     ];
   });

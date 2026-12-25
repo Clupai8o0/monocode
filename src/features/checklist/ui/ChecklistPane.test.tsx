@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   loadChecklistCollapsed,
   resetChecklistCollapsedForTest,
-  saveChecklistCollapsed,
 } from "../model/collapsed";
 import { ChecklistPane } from "./ChecklistPane";
 
@@ -28,6 +27,32 @@ const STEPS = {
     { text: "Review diff", done: false },
   ],
 };
+
+const MIXED = {
+  title: "Release",
+  items: [
+    { text: "Run build", done: true, who: "agent" },
+    { text: "Approve", done: false, who: "you", group: "Before" },
+    { text: "Sign off", done: false, group: "Before" },
+    { text: "Tell the team", done: false, who: "Priya", group: "After" },
+  ],
+};
+
+function stepTexts(scope: Element): string[] {
+  return [...scope.querySelectorAll("[data-checklist-item] button")].map(
+    (button) => button.textContent ?? "",
+  );
+}
+
+function stepButton(text: string): HTMLButtonElement {
+  const found = [
+    ...container.querySelectorAll<HTMLButtonElement>(
+      "[data-checklist-item] button",
+    ),
+  ].find((button) => button.textContent?.startsWith(text));
+  if (!found) throw new Error(`no step "${text}"`);
+  return found;
+}
 
 function foldButton(): HTMLButtonElement {
   return container.querySelector<HTMLButtonElement>("[data-checklist-fold]")!;
@@ -153,6 +178,123 @@ describe("ChecklistPane", () => {
         .hasAttribute("data-collapsed"),
     ).toBe(true);
     blocked.mockRestore();
-    saveChecklistCollapsed(false);
+  });
+
+  it("shows the user's steps apart from the agent's, under their headings", () => {
+    act(() => {
+      root.render(<ChecklistPane checklist={MIXED} onToggle={() => {}} />);
+    });
+    const sections = [
+      ...container.querySelectorAll<HTMLElement>("[data-checklist-owner]"),
+    ];
+    expect(sections.map((section) => section.dataset.checklistOwner)).toEqual([
+      "you",
+      "agent",
+    ]);
+    expect(sections[0].querySelector("h3")?.textContent).toBe("Yours0/3");
+    expect(sections[1].querySelector("h3")?.textContent).toBe("Agent's1/1");
+    const groups = [
+      ...sections[0].querySelectorAll<HTMLElement>("[data-checklist-group]"),
+    ];
+    expect(groups.map((group) => group.dataset.checklistGroup)).toEqual([
+      "Before",
+      "After",
+    ]);
+    expect(groups[0].querySelector("h4")?.textContent).toBe("Before");
+    expect(stepTexts(groups[0])).toEqual(["Approve", "Sign off"]);
+    // "you" and "agent" are said by the headings; another name still shows.
+    expect(stepTexts(groups[1])).toEqual(["Tell the teamPriya"]);
+    expect(stepTexts(sections[1])).toEqual(["Run build"]);
+    expect(container.textContent).toContain("1 of 4 done");
+  });
+
+  it("has no owner headings when every step is the user's", () => {
+    act(() => {
+      root.render(<ChecklistPane checklist={STEPS} onToggle={() => {}} />);
+    });
+    expect(container.querySelector("h3")).toBeNull();
+    expect(container.querySelector("h4")).toBeNull();
+    // Unsplit, the owner tag stays beside its step.
+    expect(stepTexts(container)).toEqual(["Run testsyou", "Review diff"]);
+  });
+
+  it("ticks the right step whatever order it shows in", () => {
+    const onToggle = vi.fn();
+    act(() => {
+      root.render(<ChecklistPane checklist={MIXED} onToggle={onToggle} />);
+    });
+    act(() => stepButton("Run build").click());
+    act(() => stepButton("Tell the team").click());
+    expect(onToggle.mock.calls).toEqual([[0], [3]]);
+  });
+
+  it("moves a step among its heading's steps with Alt and the arrows", () => {
+    const onReorder = vi.fn();
+    act(() => {
+      root.render(
+        <ChecklistPane
+          checklist={MIXED}
+          onToggle={() => {}}
+          onReorder={onReorder}
+        />,
+      );
+    });
+    const press = (text: string, key: string, altKey = true) =>
+      act(() => {
+        stepButton(text).dispatchEvent(
+          new KeyboardEvent("keydown", { key, altKey, bubbles: true }),
+        );
+      });
+    press("Sign off", "ArrowUp");
+    // Places in the list, first to last: "Sign off" (2) now leads "Approve" (1).
+    expect(onReorder).toHaveBeenLastCalledWith([2, 1]);
+    press("Approve", "ArrowDown");
+    expect(onReorder).toHaveBeenLastCalledWith([2, 1]);
+    expect(onReorder).toHaveBeenCalledTimes(2);
+    // Already first, a lone step, or no Alt: nothing moves.
+    press("Approve", "ArrowUp");
+    press("Tell the team", "ArrowDown");
+    press("Sign off", "ArrowUp", false);
+    expect(onReorder).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows steps in the order they were dragged to and keeps the keyboard there", () => {
+    const dragged = {
+      ...MIXED,
+      items: MIXED.items.map((item, index) =>
+        index === 1 ? { ...item, rank: 1 } : index === 2 ? { ...item, rank: 0 } : item,
+      ),
+    };
+    const onReorder = vi.fn();
+    const render = (checklist: typeof MIXED) =>
+      act(() => {
+        root.render(
+          <ChecklistPane
+            checklist={checklist}
+            onToggle={() => {}}
+            onReorder={onReorder}
+          />,
+        );
+      });
+    render(MIXED);
+    stepButton("Sign off").focus();
+    act(() => {
+      stepButton("Sign off").dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }),
+      );
+    });
+    render(dragged);
+    const before = container.querySelector<HTMLElement>(
+      '[data-checklist-group="Before"]',
+    )!;
+    expect(stepTexts(before)).toEqual(["Sign off", "Approve"]);
+    expect(document.activeElement).toBe(stepButton("Sign off"));
+  });
+
+  it("cannot move steps without a reorder handler", () => {
+    act(() => {
+      root.render(<ChecklistPane checklist={MIXED} onToggle={() => {}} />);
+    });
+    expect(stepButton("Approve").hasAttribute("aria-keyshortcuts")).toBe(false);
   });
 });

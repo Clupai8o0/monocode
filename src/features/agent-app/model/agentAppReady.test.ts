@@ -187,6 +187,21 @@ describe("slot 13: checklist", () => {
     const { source, host } = fixture();
     await expect(handleAgentApp(source, "c", "checklist", { action: "explode" }, host)).rejects.toThrow(/action must be/);
   });
+
+  it("moves and groups steps, and says whose and which heading", async () => {
+    const { source, host } = fixture();
+    await handleAgentApp(source, "c1", "checklist", { action: "set", items: ["One", { text: "Two", who: "agent" }, "Three"] }, host);
+    await handleAgentApp(source, "c2", "checklist", { action: "move", numbers: [3], to: 1 }, host);
+    const result = await handleAgentApp(source, "c3", "checklist", { action: "group", numbers: [1, 2], group: "Setup" }, host);
+    expect(result).toEqual({
+      title: "Checklist",
+      items: [
+        { number: 1, text: "Three", done: false, group: "Setup" },
+        { number: 2, text: "One", done: false, group: "Setup" },
+        { number: 3, text: "Two", done: false, who: "agent" },
+      ],
+    });
+  });
 });
 
 describe("runs.report", () => {

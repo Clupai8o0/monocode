@@ -151,7 +151,11 @@ import {
   notifyProjectHomeSessionsChanged,
   registerProjectHomeActions,
 } from "../features/projectHome/model/homeActions";
-import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
+import {
+  EMPTY_CHECKLIST,
+  rankChecklistRows,
+  toggleChecklistItem,
+} from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -3947,6 +3951,23 @@ function Workspace({
       ),
     );
   }, []);
+
+  // The user drags the steps under one heading into a new order.
+  const onChecklistReorder = useCallback(
+    (sessionId: string, order: number[]) => {
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId && session.checklist
+            ? {
+                ...session,
+                checklist: rankChecklistRows(session.checklist, order),
+              }
+            : session,
+        ),
+      );
+    },
+    [],
+  );
 
   const onSplit = useCallback(
     (dir: SplitDir) => {
@@ -16952,6 +16973,7 @@ function Workspace({
     onNoteCardDismiss,
     onHandoffCardDismiss,
     onChecklistToggle,
+    onChecklistReorder,
     onOpenLinkedWorkItem,
     onArchiveSession: onArchiveHistorySession,
     onDeleteSession: onDeleteHistorySession,
