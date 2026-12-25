@@ -21,6 +21,7 @@ import com.clupai.monocode.core.QuestionPrompt
 import com.clupai.monocode.core.SessionMeta
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.ToolInfo
+import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.learn.Card
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.CourseOutline
@@ -30,6 +31,9 @@ import com.clupai.monocode.core.learn.ReviewQueue
 import com.clupai.monocode.core.learn.StepOutline
 import com.clupai.monocode.core.learn.UnitOutline
 import kotlin.time.Clock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -784,6 +788,25 @@ class FakePhoneModel(
     {
         _notice.value = null
     }
+
+    private val demoScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val demoMachine by lazy { demoMachine() }
+    private val awake = MutableStateFlow(true)
+
+    override fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel? =
+        ChangesModel(demoMachine, demoScope, WorkFolder(projectId, cwd))
+
+    override fun files(machineId: String, projectId: String, cwd: String?): FilesModel? =
+        FilesModel(demoMachine, demoScope, WorkFolder(projectId, cwd))
+
+    override fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel? =
+        TerminalModel(demoMachine, demoScope, WorkFolder(projectId, cwd), awake, ::showNotice)
+
+    override fun newProject(machineId: String): NewProjectModel? =
+        NewProjectModel(demoMachine, demoScope, awake) { project ->
+            FeedProject(machineId, NAMES[machineId].orEmpty(), project, offline = false, needsYou = 0, working = 0,
+                rights = ProjectRights(files = true, edit = true, terminal = true))
+        }
 
     override fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
     {

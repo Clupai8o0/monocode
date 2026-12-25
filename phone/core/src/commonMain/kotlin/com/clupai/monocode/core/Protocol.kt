@@ -140,6 +140,8 @@ data class ChatsAnswer(
     val chats: List<ChatRow> = emptyList(),
     /** The machine has codes of other machines for this phone: [HostClient.machineCodes]. */
     val offers: Boolean = false,
+    /** What this phone may do there: [PhoneRight]. Empty from a machine that is too old to say. */
+    val rights: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -216,7 +218,16 @@ data class SessionMeta(
     val busy: Boolean = false,
     val pendingQuestion: QuestionPrompt? = null,
     val context: ContextUsage? = null,
+    /** The project's folder, or for a chat that a machine runs by itself also a copy of it. */
+    val cwd: String = "",
+    val worktreeCwd: String? = null,
+    val worktreeRemoved: Boolean = false,
 )
+{
+    /** The copy of [project]'s folder that this chat works in, or null when it works in the folder itself. */
+    fun ownFolder(project: HostProject): String? =
+        (worktreeCwd ?: cwd).takeIf { it.startsWith('/') && it != project.cwd && !worktreeRemoved }
+}
 
 @Serializable
 data class SessionMove(

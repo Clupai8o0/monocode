@@ -9,6 +9,7 @@ import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MachineChats
+import com.clupai.monocode.core.PhoneRight
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -37,6 +38,8 @@ data class FeedMachine(
     val outdated: Boolean,
     /** False until its chats were read once, now or on an earlier day. */
     val loaded: Boolean,
+    /** The phone may add projects there. */
+    val full: Boolean = false,
 )
 
 data class FeedChat(
@@ -56,6 +59,9 @@ data class FeedChat(
     val id: String get() = "$machineId/${row.id}"
 }
 
+/** What the phone may do in a project, besides its chats. A machine seen through another one only shares those. */
+data class ProjectRights(val files: Boolean = false, val edit: Boolean = false, val terminal: Boolean = false)
+
 data class FeedProject(
     val machineId: String,
     val machine: String,
@@ -63,9 +69,18 @@ data class FeedProject(
     val offline: Boolean,
     val needsYou: Int,
     val working: Int,
+    val rights: ProjectRights = ProjectRights(),
 )
 {
     val id: String get() = "$machineId/${project.id}"
+}
+
+internal fun projectRights(project: HostProject, rights: Set<String>): ProjectRights
+{
+    if (project.id.startsWith("node:")) {
+        return ProjectRights()
+    }
+    return ProjectRights(PhoneRight.FILES in rights, PhoneRight.EDIT in rights, PhoneRight.FULL in rights)
 }
 
 internal data class BoardMachine(val id: String, val name: String, val client: HostClient)
@@ -235,6 +250,7 @@ internal class ChatBoard(
             working = inPlace,
             earlier = earlier,
             projects = entries.flatMap { entry ->
+                val rights = entry.feed.state.value?.rights.orEmpty()
                 entry.feed.state.value?.projects.orEmpty().map { project ->
                     val own = byProject[entry.machine.id to project.id].orEmpty()
                     FeedProject(
@@ -244,12 +260,13 @@ internal class ChatBoard(
                         offline = entry.offline || project.machine?.online == false,
                         needsYou = own.count { it.row.needsInput },
                         working = own.count { it.row.running && !it.row.needsInput },
+                        rights = projectRights(project, rights),
                     ) to (own.maxOfOrNull { it.row.updatedAt } ?: 0L)
                 }
             }.sortedByDescending { it.second }.map { it.first },
             machines = entries.map {
                 FeedMachine(it.machine.id, it.machine.name, it.feed.link.value, it.feed.outdated.value,
-                    it.feed.state.value != null)
+                    it.feed.state.value != null, PhoneRight.FULL in it.feed.state.value?.rights.orEmpty())
             },
         )
     }

@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.io.IOException
+import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.*
 
@@ -329,6 +330,12 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
     ): CommandReceipt
     {
         return answerCommand(sessionId, runId, requestId, commandId, buildJsonObject { put("kind", "skipped") })
+    }
+
+    /** Any other method, for the calls in Workspace.kt. */
+    internal suspend fun <T> ask(method: String, answer: DeserializationStrategy<T>, params: JsonObject): T
+    {
+        return decoding { HostJson.decodeFromJsonElement(answer, rpc(method, params)) }
     }
 
     private suspend fun answerCommand(

@@ -16,6 +16,7 @@ import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.NewSessionPicker
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.deleteContents
 import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
@@ -180,7 +181,8 @@ class RealPhoneModel(
     private var pairAttempt = 0
     /** The last code tried, and the key made for it. */
     private var codeKey: Pair<ConnectCode, String>? = null
-    private var foreground = false
+    /** The app is in front. */
+    private val awake = MutableStateFlow(false)
     /** Machines whose codes for other machines are being used now, true when they said so again meanwhile. */
     private val bringing = mutableMapOf<String, Boolean>()
     /** The key made for each code passed on, kept until it works: the answer to the first try may have been lost. */
@@ -346,7 +348,7 @@ class RealPhoneModel(
     /** The activity came to the front. */
     fun resume()
     {
-        foreground = true
+        awake.value = true
         projectActivity = ProjectActivity()
         if (screen.value != Screen.Recall) {
             client?.let { recallFor(it).resume() }
@@ -360,7 +362,7 @@ class RealPhoneModel(
 
     fun pause(onPaused: (() -> Unit)?)
     {
-        foreground = false
+        awake.value = false
         recallModel?.pause()
         stopLoops()
         board?.stop()
@@ -431,7 +433,7 @@ class RealPhoneModel(
                         delay(codeRetryMs)
                     }
                     // The next list after coming back says again that there are codes.
-                } while (foreground && (failed || bringing[from] == true))
+                } while (awake.value && (failed || bringing[from] == true))
             } catch (_: HostError) {
                 // Its next list says again that there are codes.
             } finally {
@@ -590,7 +592,7 @@ class RealPhoneModel(
                 showMachines()
                 projects.value = board?.projects(newCacheId)
                 screen.value = home
-                if (foreground && renew) {
+                if (awake.value && renew) {
                     recallFor(next).resume()
                 }
                 startLoops()
@@ -666,7 +668,7 @@ class RealPhoneModel(
         session.value = null
         screen.value = at
         warmCatalogMemory()
-        if (foreground) {
+        if (awake.value) {
             recallFor(next).resume()
         }
         startLoops()
@@ -1297,6 +1299,26 @@ class RealPhoneModel(
     }
 
     /** A full disk or a vanished folder must not crash the app; the cache is only a head start. */
+    override fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel? =
+        clients[machineId]?.let { ChangesModel(it, scope, WorkFolder(projectId, cwd)) }
+
+    override fun files(machineId: String, projectId: String, cwd: String?): FilesModel? =
+        clients[machineId]?.let { FilesModel(it, scope, WorkFolder(projectId, cwd)) }
+
+    override fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel? =
+        clients[machineId]?.let { TerminalModel(it, scope, WorkFolder(projectId, cwd), awake) { said -> notice.value = said } }
+
+    override fun newProject(machineId: String): NewProjectModel?
+    {
+        return clients[machineId]?.let { client ->
+            NewProjectModel(client, scope, awake) { project ->
+                val machine = feed.value.machines.find { it.id == machineId }
+                FeedProject(machineId, machine?.name.orEmpty(), project, offline = false, needsYou = 0, working = 0,
+                    rights = ProjectRights(files = true, edit = true, terminal = true))
+            }
+        }
+    }
+
     private suspend fun saveQuietly(store: DiskCache, write: (DiskCache) -> Unit)
     {
         withContext(cacheThread) {
@@ -1310,7 +1332,7 @@ class RealPhoneModel(
     /** Reuse the open screen's watch. Only the live session owns the link and command errors here. */
     private fun refreshMachines()
     {
-        if (!foreground || board != null || projectsJob?.isActive == true ||
+        if (!awake.value || board != null || projectsJob?.isActive == true ||
             projects.value.orEmpty().none { it.machine != null }) {
             return
         }
@@ -1367,7 +1389,7 @@ class RealPhoneModel(
     {
         val current = client ?: return
         val store = cache
-        if (!foreground) {
+        if (!awake.value) {
             return
         }
         when (val now = screen.value) {

@@ -19,6 +19,8 @@ data class MachineChats(
     val chats: List<ChatRow> = emptyList(),
     /** Chats that were working when the phone last looked, have stopped since, and weren't opened after that. */
     val finished: Set<String> = emptySet(),
+    /** What the phone may do there: [PhoneRight]. */
+    val rights: Set<String> = emptySet(),
 )
 
 /**
@@ -143,7 +145,7 @@ class ChatFeed(
         val finished = chats.filter {
             it.id != open && !it.running && (had[it.id]?.running == true || it.id in before?.finished.orEmpty())
         }
-        return MachineChats(answer.projects, chats, finished.mapTo(mutableSetOf()) { it.id })
+        return MachineChats(answer.projects, chats, finished.mapTo(mutableSetOf()) { it.id }, answer.rights)
     }
 
     companion object

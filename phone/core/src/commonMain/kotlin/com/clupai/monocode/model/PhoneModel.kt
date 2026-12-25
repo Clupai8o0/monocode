@@ -132,6 +132,16 @@ interface PhoneModel
      */
     fun startNewSession(firstMessage: String)
 
+    /*
+     * What a screen for one project's folder reads and does, or with [cwd] for the copy of it that a chat works in. Null
+     * when the machine is gone. Each screen makes its own and closes it when it goes. What the phone may do there is in
+     * [FeedProject.rights] and [FeedMachine.full].
+     */
+    fun changes(machineId: String, projectId: String, cwd: String?): ChangesModel?
+    fun files(machineId: String, projectId: String, cwd: String?): FilesModel?
+    fun terminal(machineId: String, projectId: String, cwd: String?): TerminalModel?
+    fun newProject(machineId: String): NewProjectModel?
+
     /** Reads the last in-memory catalog for [projectId]; never touches disk or the network. */
     fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
 }
