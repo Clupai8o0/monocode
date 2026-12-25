@@ -40,6 +40,16 @@ class DiskCache(directory: String)
         write("sessions-${cacheKey(projectId)}.json", HostJson.encodeToString(value))
     }
 
+    /** The machine's last list of every project's chats. */
+    fun chats(): MachineChats? = synchronized(lock) {
+        read("chats.json")
+    }
+
+    @Throws(IOException::class)
+    fun putChats(value: MachineChats): Unit = synchronized(lock) {
+        write("chats.json", HostJson.encodeToString(value))
+    }
+
     fun session(sessionId: String): HostSession? = synchronized(lock) {
         read("session-${cacheKey(sessionId)}.json")
     }

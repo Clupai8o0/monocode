@@ -48,6 +48,21 @@ class DiskCacheTest
         assertEquals(setOf(catalogFile, "last-pick.json"), dir.list()!!.toSet())
     }
 
+    @Test fun roundTripsTheChatList()
+    {
+        val dir = folder.newFolder()
+        val cache = DiskCache(dir)
+        val request = ChatRequest("question", "run-1", 2, "Pick", question = Question("q", prompt = "Color?"), count = 2)
+        val value = MachineChats(
+            listOf(HostProject("p", "/p", "Project")),
+            listOf(ChatRow("s", "p", "Chat", status = "running", revision = 4, needsInput = true, request = request)),
+            setOf("done"),
+        )
+        assertNull(cache.chats())
+        cache.putChats(value)
+        assertEquals(value, DiskCache(dir).chats())
+    }
+
     @Test fun missingCatalogAndLastPickReturnNull()
     {
         val cache = DiskCache(folder.newFolder())

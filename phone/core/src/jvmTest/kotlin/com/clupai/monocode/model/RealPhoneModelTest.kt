@@ -56,6 +56,7 @@ class RealPhoneModelTest
                 check(phone, server)
             }
         } finally {
+            drain()
             Dispatchers.resetMain()
         }
     }
@@ -127,6 +128,15 @@ class RealPhoneModelTest
         var paused = false
         phone.pause { paused = true }
         awaitIo { paused }
+    }
+
+    /** Requests a test gave up finish on their own threads and still need the main dispatcher. */
+    private fun drain()
+    {
+        repeat(40) {
+            main.scheduler.runCurrent()
+            Thread.sleep(5)
+        }
     }
 
     @Test fun pendingSendsRestoreAfterOlderRefusalsWithoutResending() = withChat { phone, server ->
@@ -446,6 +456,7 @@ class RealPhoneModelTest
                 restored.pause()
             }
         } finally {
+            drain()
             Dispatchers.resetMain()
         }
     }

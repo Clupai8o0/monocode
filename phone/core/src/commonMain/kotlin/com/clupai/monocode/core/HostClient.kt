@@ -110,6 +110,17 @@ class HostClient internal constructor(val pairing: Pairing, private val transpor
         }
     }
 
+    /** `chats.list {known}`: every project's newest chats. [known] maps the chats the phone has to their revisions. */
+    @Throws(Exception::class)
+    suspend fun chats(known: Map<String, Long>): ChatsAnswer
+    {
+        return decoding {
+            HostJson.decodeFromJsonElement(rpc("chats.list", buildJsonObject {
+                put("known", HostJson.encodeToJsonElement(known))
+            }))
+        }
+    }
+
     /**
      * `sessions.sync {sessionId, revision?}`. Omit `revision` to get a snapshot.
      * A "chunked" answer is read with `sessions.syncChunk` until `length` UTF-16 units are joined, then parsed

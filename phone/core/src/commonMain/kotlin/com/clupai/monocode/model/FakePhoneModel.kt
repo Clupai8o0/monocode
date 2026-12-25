@@ -521,6 +521,7 @@ class FakePhoneModel(
     {
         if (_sessions.value?.firstOrNull()?.projectId != project.id) {
             val prefix = project.machine?.let { "node:${it.id}:" }.orEmpty()
+            under = Screen.Projects
             _sessions.value = listOfNotNull(bigChat?.takeIf { it.projectId == project.id }) +
                 sampleSessions.map { it.copy(id = prefix + it.id, projectId = project.id) }
         }
@@ -546,10 +547,45 @@ class FakePhoneModel(
         )
     }
 
+    private var under: Screen = Screen.Projects
+
+    override val feed = MutableStateFlow(demoFeed(now))
+
+    override fun openTab(tab: Screen)
+    {
+        _screen.value = tab
+    }
+
+    override fun openChat(chat: FeedChat)
+    {
+        under = _screen.value
+        openSession(SessionSummary(chat.row.id, chat.row.projectId, chat.row.title, chat.row.harness, chat.row.model))
+    }
+
+    override fun openProject(project: FeedProject) = openProject(project.project)
+
+    override fun approve(chat: FeedChat, decision: Decision) = answered(chat)
+
+    override fun answer(chat: FeedChat, answers: Map<String, List<String>>, custom: Map<String, String>) = answered(chat)
+
+    private fun answered(chat: FeedChat)
+    {
+        val now = feed.value
+        feed.value = now.copy(
+            needsYou = now.needsYou.filter { it.id != chat.id },
+            working = listOf(chat.copy(row = chat.row.copy(needsInput = false, request = null, line = "Going on")))
+                + now.working,
+        )
+    }
+
     override fun back(): Boolean
     {
         return when (val current = _screen.value) {
             is Screen.Chat -> {
+                if (under == Screen.Chats) {
+                    _screen.value = Screen.Chats
+                    return true
+                }
                 val proj = sampleProjects.firstOrNull { it.id == current.projectId } ?: sampleProjects.first()
                 _screen.value = Screen.Sessions(proj)
                 true
@@ -560,7 +596,7 @@ class FakePhoneModel(
                 true
             }
 
-            Screen.Projects, Screen.Pair -> false
+            Screen.Projects, Screen.Chats, Screen.Pair -> false
         }
     }
 
@@ -577,11 +613,22 @@ class FakePhoneModel(
 
     override fun openNewSession()
     {
-        if (_screen.value !is Screen.Sessions) {
-            return
+        if (_screen.value is Screen.Sessions) {
+            openSheet(null)
         }
+    }
+
+    override fun openNewChat(project: FeedProject?)
+    {
+        openSheet(project ?: feed.value.projects.first())
+    }
+
+    private fun openSheet(project: FeedProject?)
+    {
         val firstClaudeId = sampleCatalog.models["claude"]!!.first().id
         _newSession.value = NewSessionState(
+            draftKey = "new-chat",
+            project = project,
             catalog = sampleCatalog,
             harnesses = listOf("claude", "codex", "opencode"),
             pick = NewSessionPick(
@@ -605,8 +652,8 @@ class FakePhoneModel(
 
     override fun startNewSession(firstMessage: String)
     {
-        val sessionsScreen = _screen.value as? Screen.Sessions ?: return
         val state = _newSession.value ?: return
+        val project = state.project?.project ?: (_screen.value as? Screen.Sessions)?.project ?: return
         val pick = state.pick ?: return
         if (state.starting) {
             return
@@ -617,7 +664,7 @@ class FakePhoneModel(
             ?: "New session"
         val summary = SessionSummary(
             id = newId,
-            projectId = sessionsScreen.project.id,
+            projectId = project.id,
             title = title,
             harness = pick.harness,
             model = pick.model,
@@ -628,6 +675,7 @@ class FakePhoneModel(
         val currentList = _sessions.value.orEmpty()
         _sessions.value = listOf(summary) + currentList
         _newSession.value = null
+        under = _screen.value
         _screen.value = Screen.Chat(
             projectId = summary.projectId,
             sessionId = summary.id,
@@ -651,7 +699,7 @@ class FakePhoneModel(
             } else {
                 emptyList()
             },
-            projectId = sessionsScreen.project.id,
+            projectId = project.id,
             revision = 0,
             runId = null,
             status = "idle",

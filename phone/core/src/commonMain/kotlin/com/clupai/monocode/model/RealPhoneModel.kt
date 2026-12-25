@@ -55,11 +55,17 @@ private data class SavedMachine(val id: String, val pairing: Pairing, val host: 
 
 /**
  * The app's one [PhoneModel]. It owns the machines, the disk cache and at most one live loop: the open project's
- * session list or the open chat. One machine is on screen; the others hold no connection. Loops run only while the app is
- * in front ([resume] / [pause]), so a closed app holds none at all.
+ * session list or the open chat. One machine is on screen; the others hold no connection, unless [chatsFirst]: then the
+ * first screen lists every machine's chats and each keeps its list current. Loops run only while the app is in front
+ * ([resume] / [pause]), so a closed app holds none at all.
  */
 @OptIn(FlowPreview::class)
-class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName: String = "Phone") : PhoneModel
+class RealPhoneModel(
+    store: PhoneStore,
+    cacheRoot: String,
+    private val phoneName: String = "Phone",
+    chatsFirst: Boolean = false,
+) : PhoneModel
 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = store
@@ -97,6 +103,29 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         cache = DiskCache(cachePath(id))
     }
 
+    private val board = if (chatsFirst) {
+        ChatBoard(
+            scope,
+            read = { DiskCache(cachePath(it)).chats() },
+            save = { id, chats ->
+                withContext(cacheThread) {
+                    if (id in kept) {
+                        runCatching { DiskCache(cachePath(id)).putChats(chats) }
+                    }
+                }
+            },
+            failed = { notice.value = it },
+        )
+    } else {
+        null
+    }
+    override val feed: StateFlow<Feed> = board?.state ?: MutableStateFlow(Feed())
+    private val home: Screen = if (chatsFirst) Screen.Chats else Screen.Projects
+    /** Where back leads from an open chat or Recall. */
+    private var under = home
+    /** One per machine, so its list and its open chat share a connection. */
+    private val clients = mutableMapOf<String, HostClient>()
+
     /** The machines that aren't on screen. The one that is lives in [pairing], [host] and [cacheId]. */
     private var others = emptyList<SavedMachine>()
     /** Cache folders a prune must leave alone. */
@@ -118,6 +147,19 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
     private var catalogJob: Job? = null
     private val catalogMemory = mutableMapOf<String, ModelCatalog>()
     private var startJob: Job? = null
+
+    /** The machine and project the New session sheet is for. */
+    private class SheetTarget(
+        val machineId: String,
+        val client: HostClient,
+        val cache: DiskCache,
+        val project: HostProject,
+        var providers: List<String>,
+    )
+
+    private var sheet: SheetTarget? = null
+    /** The first message typed for no project in particular. */
+    private var newChatText = ""
     /**
      * Creates on the open sheet that got no answer -> their command id, keyed by host, project and pick, so a retry is
      * answered once. Cleared when the sheet closes.
@@ -169,9 +211,12 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
             }
             // Drawn from disk before the first frame; the network refreshes it on resume.
             projects.value = cache.projects()
-            screen.value = Screen.Projects
+            screen.value = home
         }
         showMachines()
+        if (board != null) {
+            scope.launch { screen.collect { board.looking(cacheId, (it as? Screen.Chat)?.sessionId) } }
+        }
         pruneCaches()
         warmCatalogMemory()
     }
@@ -190,11 +235,20 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
     /** The machine on screen, as it is saved while another one is. */
     private fun current(): SavedMachine? = pairing.value?.let { SavedMachine(cacheId, it, host.value) }
 
-    /** Call after any change to [pairing], [host] or [others]. */
+    private fun clientFor(machine: SavedMachine): HostClient
+    {
+        return clients[machine.id]?.takeIf { it.pairing == machine.pairing }
+            ?: HostClient(machine.pairing).also { made -> clients.put(machine.id, made)?.rest() }
+    }
+
+    /** Call after any change to [client], [pairing], [host] or [others]. */
     private fun showMachines()
     {
         val shown = current()
         kept = (others.map { it.id } + cacheId).toSet()
+        client?.let { now -> clients.put(cacheId, now)?.takeIf { it !== now }?.rest() }
+        (clients.keys - kept).forEach { clients.remove(it)?.rest() }
+        board?.show((others + listOfNotNull(shown)).map { BoardMachine(it.id, it.label, clientFor(it)) })
         machines.value = (others + listOfNotNull(shown))
             .map { PhoneMachine(it.id, it.label, it.pairing.baseUrl.substringAfter("://"), it === shown) }
             .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
@@ -202,7 +256,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
 
     private fun warmCatalogMemory()
     {
-        val ids = projects.value?.map { it.id } ?: return
+        val ids = (board?.projects(cacheId) ?: projects.value ?: return).map { it.id }
         val store = cache
         val folder = cacheId
         scope.launch {
@@ -267,6 +321,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         if (screen.value != Screen.Recall) {
             client?.let { recallFor(it).resume() }
         }
+        board?.start()
         startLoops()
     }
 
@@ -278,7 +333,8 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         foreground = false
         recallModel?.pause()
         stopLoops()
-        client?.rest()
+        board?.stop()
+        clients.values.forEach { it.rest() }
         drafts.flush(onPaused)
     }
 
@@ -395,13 +451,12 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
                 draftsOf[newCacheId] = own
                 useCache(newCacheId)
                 unsent.value = emptyMap()
-                client?.rest()
                 client = next
                 pairing.value = candidate
                 host.value = described
                 showMachines()
                 projects.value = null
-                screen.value = Screen.Projects
+                screen.value = home
                 if (foreground && renew) {
                     recallFor(next).resume()
                 }
@@ -426,16 +481,30 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
 
     override fun openMachine(id: String)
     {
-        val next = others.firstOrNull { it.id == id } ?: return
+        switchTo(id, home)
+    }
+
+    /** False when it isn't one of the phone's machines, or couldn't be saved. */
+    private fun switchTo(id: String, at: Screen): Boolean
+    {
+        if (id == cacheId && client != null) {
+            return true
+        }
+        val next = others.firstOrNull { it.id == id } ?: return false
         // A pairing attempt that ends later would pull the screen away again.
         pairJob?.cancel()
         pairAttempt++
         pairingBusy.value = false
-        show(next, others.filter { it !== next } + listOfNotNull(current()), HostClient(next.pairing))
+        return show(next, others.filter { it !== next } + listOfNotNull(current()), clientFor(next), at)
     }
 
     /** Puts [machine] on screen and keeps [rest] beside it. Nothing changes when that can't be saved. */
-    private fun show(machine: SavedMachine, rest: List<SavedMachine>, next: HostClient): Boolean
+    private fun show(
+        machine: SavedMachine,
+        rest: List<SavedMachine>,
+        next: HostClient,
+        at: Screen = home,
+    ): Boolean
     {
         val saved = save(mapOf(
             "pairing" to HostJson.encodeToString(Pairing.serializer(), machine.pairing),
@@ -448,7 +517,9 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         }
         dropNewSession()
         stopLoops()
-        client?.rest()
+        if (board == null) {
+            client?.rest()
+        }
         others = rest
         useCache(machine.id)
         unsent.value = drafts.unsent
@@ -460,7 +531,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         projects.value = cache.projects()
         sessions.value = null
         session.value = null
-        screen.value = Screen.Projects
+        screen.value = at
         warmCatalogMemory()
         if (foreground) {
             recallFor(next).resume()
@@ -510,7 +581,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         val left = draftsOf[cacheId]
         val next = machines.value.firstOrNull { !it.current }?.let { shown -> others.first { it.id == shown.id } }
         if (next != null) {
-            if (show(next, others.filter { it !== next }, HostClient(next.pairing))) {
+            if (show(next, others.filter { it !== next }, clientFor(next))) {
                 left?.reset(null)
                 draftsOf.values.remove(left)
             }
@@ -525,9 +596,9 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         dropNewSession()
         unanswered.clear()
         stopLoops()
-        client?.rest()
         left?.reset(null)
         draftsOf.clear()
+        newChatText = ""
         useCache(NO_CACHE)
         unsent.value = emptyMap()
         client = null
@@ -560,9 +631,12 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
 
     override fun openRecall()
     {
-        if (screen.value != Screen.Projects || client == null) {
+        val from = screen.value
+        if (from != Screen.Projects && from != Screen.Chats || client == null) {
             return
         }
+        under = from
+        dropNewSession()
         stopLoops()
         screen.value = Screen.Recall
         startLoops()
@@ -575,6 +649,44 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         }
     }
 
+    override fun openTab(tab: Screen)
+    {
+        val from = screen.value
+        if (board == null || tab != Screen.Chats && tab != Screen.Projects || from == tab || from == Screen.Pair) {
+            return
+        }
+        dropNewSession()
+        stopLoops()
+        sessions.value = null
+        session.value = null
+        screen.value = tab
+        startLoops()
+    }
+
+    override fun openChat(chat: FeedChat)
+    {
+        if (switchTo(chat.machineId, screen.value)) {
+            openChat(chat.row.projectId, chat.row.id, chat.row.title)
+        }
+    }
+
+    override fun openProject(project: FeedProject)
+    {
+        if (switchTo(project.machineId, screen.value)) {
+            openProject(project.project)
+        }
+    }
+
+    override fun approve(chat: FeedChat, decision: Decision)
+    {
+        board?.approve(chat, decision)
+    }
+
+    override fun answer(chat: FeedChat, answers: Map<String, List<String>>, custom: Map<String, String>)
+    {
+        board?.answer(chat, answers, custom)
+    }
+
     override fun openProject(project: HostProject)
     {
         dropNewSession()
@@ -584,12 +696,17 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         startLoops()
     }
 
-    override fun openSession(summary: SessionSummary)
+    override fun openSession(summary: SessionSummary) = openChat(summary.projectId, summary.id, summary.title)
+
+    private fun openChat(projectId: String, id: String, title: String)
     {
+        if (screen.value !is Screen.Chat) {
+            under = screen.value
+        }
         dropNewSession()
         stopLoops()
-        session.value = cache.session(summary.id)
-        screen.value = Screen.Chat(summary.projectId, summary.id, summary.title)
+        session.value = cache.session(id)
+        screen.value = Screen.Chat(projectId, id, title)
         startLoops()
     }
 
@@ -601,10 +718,14 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         }
         when (val current = screen.value) {
             is Screen.Chat -> {
-                val project = projects.value?.firstOrNull { it.id == current.projectId }
+                val from = under
+                val project = when {
+                    board == null -> projects.value?.firstOrNull { it.id == current.projectId }
+                    else -> (from as? Screen.Sessions)?.project
+                }
                 if (project == null) {
                     stopLoops()
-                    screen.value = Screen.Projects
+                    screen.value = if (from is Screen.Sessions) Screen.Projects else from
                     startLoops()
                 } else {
                     openProject(project)
@@ -615,7 +736,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
             is Screen.Sessions, Screen.Recall -> {
                 stopLoops()
                 sessions.value = null
-                screen.value = Screen.Projects
+                screen.value = if (current == Screen.Recall) under else Screen.Projects
                 startLoops()
                 return true
             }
@@ -626,9 +747,14 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
     override fun refresh()
     {
         when (screen.value) {
+            Screen.Chats -> board?.refresh()
             is Screen.Projects -> {
-                projectActivity = ProjectActivity()
-                loadProjects()
+                if (board != null) {
+                    board.refresh()
+                } else {
+                    projectActivity = ProjectActivity()
+                    loadProjects()
+                }
             }
             Screen.Recall -> recallModel?.refresh()
             is Screen.Chat -> liveChat?.refresh()
@@ -659,11 +785,16 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         }
     }
 
-    override fun draft(sessionId: String): String = drafts.draft(sessionId)
+    override fun draft(sessionId: String): String =
+        if (sessionId == NEW_CHAT) newChatText else drafts.draft(sessionId)
 
     override fun saveDraft(sessionId: String, text: String)
     {
-        drafts.save(sessionId, text)
+        if (sessionId == NEW_CHAT) {
+            newChatText = text
+        } else {
+            drafts.save(sessionId, text)
+        }
     }
 
     override fun takeUnsent(sessionId: String): String?
@@ -757,44 +888,86 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
 
     override fun openNewSession()
     {
+        val open = sheet
+        if (newSession.value != null && open != null) {
+            loadSheet(open)
+            return
+        }
         val current = client ?: return
         val project = (screen.value as? Screen.Sessions)?.project ?: return
-        val store = cache
+        val target = SheetTarget(cacheId, current, cache, project, host.value?.providers.orEmpty())
+        newSession.value = NewSessionState(loading = true, draftKey = "new-session:${project.id}")
+        loadSheet(target)
+    }
+
+    override fun openNewChat(project: FeedProject?)
+    {
+        if (board == null || newSession.value?.starting == true) {
+            return
+        }
+        val all = feed.value.projects
+        val wanted = project ?: all.firstOrNull { !it.offline } ?: all.firstOrNull()
+        if (wanted == null) {
+            notice.value = "Add a project on your computer first."
+            return
+        }
+        val open = sheet
+        if (newSession.value != null && open?.machineId == wanted.machineId &&
+            open.project.id == wanted.project.id) {
+            return
+        }
+        val here = wanted.machineId == cacheId
+        val away = others.firstOrNull { it.id == wanted.machineId }
+        val current = if (here) client else away?.let { clientFor(it) }
+        if (current == null) {
+            return
+        }
+        dropNewSession()
+        newSession.value = NewSessionState(loading = true, draftKey = NEW_CHAT, project = wanted)
+        loadSheet(SheetTarget(
+            wanted.machineId,
+            current,
+            if (here) cache else DiskCache(cachePath(wanted.machineId)),
+            wanted.project,
+            (if (here) host.value else away?.host)?.providers.orEmpty(),
+        ))
+    }
+
+    /** What is shown and picked stays while a fresh list is on its way. */
+    private fun loadSheet(target: SheetTarget)
+    {
+        sheet = target
         catalogJob?.cancel()
-        // "Try again" on an open sheet keeps what is shown and picked.
-        val open = newSession.value
-        newSession.value = open?.copy(loading = true, loadError = null)
-            ?: NewSessionState(loading = true, draftKey = newSessionDraftKey(project.id))
+        newSession.update { it?.copy(loading = true, loadError = null) }
         catalogJob = scope.launch {
             val (cached, last) = withContext(cacheThread) {
-                runCatching { store.catalog(project.id) }.getOrNull() to runCatching { store.lastPick() }.getOrNull()
+                runCatching { target.cache.catalog(target.project.id) }.getOrNull() to
+                    runCatching { target.cache.lastPick() }.getOrNull()
             }
-            if (!sheetOwnedBy(current, project) || store !== cache) {
+            if (sheet !== target) {
                 return@launch
             }
             if (cached != null && newSession.value?.catalog == null) {
-                showCatalog(cached, last)
+                showCatalog(target, cached, last)
             }
             try {
                 // A pairing made by an older build listed only Claude and Codex; ask again so every harness shows.
-                val described = current.describe()
-                val fresh = current.models(project.id)
-                if (!isActive || !sheetOwnedBy(current, project)) {
+                val described = target.client.describe()
+                val fresh = target.client.models(target.project.id)
+                if (!isActive || sheet !== target) {
                     return@launch
                 }
-                host.value = described
-                runCatching {
-                    prefs.put(mapOf("host" to HostJson.encodeToString(HostDescriptor.serializer(), described)))
-                }
+                target.providers = described.providers
+                keepHost(target, described)
                 // Keep what the user already picked on the cached list when the fresh list still allows it.
-                showCatalog(fresh, newSession.value?.pick ?: last)
+                showCatalog(target, fresh, newSession.value?.pick ?: last)
                 newSession.update { it?.copy(loading = false, loadError = null) }
-                saveQuietly(store) { it.putCatalog(project.id, fresh) }
+                saveSheet(target) { it.putCatalog(target.project.id, fresh) }
             } catch (error: HostError) {
-                if (!isActive || !sheetOwnedBy(current, project)) {
+                if (!isActive || sheet !== target) {
                     return@launch
                 }
-                if (error is HostError.Unauthorized) {
+                if (error is HostError.Unauthorized && client === target.client) {
                     link.value = Link.Unauthorized
                 }
                 newSession.update { it?.copy(loading = false, loadError = "Couldn't load models: ${error.message}") }
@@ -802,32 +975,48 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         }
     }
 
-    private fun isUnanswered(pick: NewSessionPick?): Boolean
+    private fun keepHost(target: SheetTarget, described: HostDescriptor)
     {
-        val current = client ?: return false
-        val project = (screen.value as? Screen.Sessions)?.project ?: return false
-        return pick != null && Triple(current, project.id, pick) in unanswered
+        if (target.machineId == cacheId) {
+            host.value = described
+            runCatching {
+                prefs.put(mapOf("host" to HostJson.encodeToString(HostDescriptor.serializer(), described)))
+            }
+        } else {
+            others = others.map { if (it.id == target.machineId) it.copy(host = described) else it }
+            runCatching { prefs.put(mapOf("others" to HostJson.encodeToString(others))) }
+        }
+        showMachines()
     }
 
-    private fun newSessionDraftKey(projectId: String): String = "new-session:$projectId"
+    /** Like [saveQuietly], for a machine that may not be on screen. */
+    private suspend fun saveSheet(target: SheetTarget, write: (DiskCache) -> Unit)
+    {
+        withContext(cacheThread) {
+            if (target.machineId in kept) {
+                runCatching { write(target.cache) }
+            }
+        }
+    }
 
-    private fun sheetOwnedBy(current: HostClient, project: HostProject): Boolean =
-        client === current && newSession.value != null && screen.value == Screen.Sessions(project)
+    private fun isUnanswered(target: SheetTarget, pick: NewSessionPick?): Boolean =
+        pick != null && Triple(target.client, target.project.id, pick) in unanswered
 
     /** Shows [catalog]. While a start runs the pick stays as sent; a failed start reconciles it with the catalog. */
-    private fun showCatalog(catalog: ModelCatalog, last: NewSessionPick?)
+    private fun showCatalog(target: SheetTarget, catalog: ModelCatalog, last: NewSessionPick?)
     {
-        val providers = host.value?.providers.orEmpty()
-        (screen.value as? Screen.Sessions)?.project?.id?.let { rememberCatalog(it, catalog) }
+        if (target.machineId == cacheId) {
+            rememberCatalog(target.project.id, catalog)
+        }
         newSession.update {
             it?.copy(
                 catalog = catalog,
-                harnesses = NewSessionPicker.harnesses(providers, catalog),
+                harnesses = NewSessionPicker.harnesses(target.providers, catalog),
                 // While a start runs, or one got no answer, the pick stays exactly as sent so a retry matches it.
-                pick = if (it.starting || isUnanswered(it.pick)) {
+                pick = if (it.starting || isUnanswered(target, it.pick)) {
                     it.pick
                 } else {
-                    NewSessionPicker.initial(providers, catalog, last)
+                    NewSessionPicker.initial(target.providers, catalog, last)
                 },
             )
         }
@@ -839,7 +1028,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
             // A click built from a list that has since refreshed may name a model or value that is gone. A valid pick
             // is one the rules would keep unchanged.
             val catalog = it?.catalog
-            val providers = host.value?.providers.orEmpty()
+            val providers = sheet?.providers.orEmpty()
             if (it == null || it.starting || catalog == null ||
                 NewSessionPicker.initial(providers, catalog, pick) != pick) {
                 it
@@ -867,39 +1056,38 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
         startJob = null
         // A retry means tapping Start again on the same open sheet; a closed sheet's next Start is a new session.
         unanswered.clear()
+        sheet = null
         newSession.value = null
     }
 
     override fun startNewSession(firstMessage: String)
     {
-        val current = client ?: return
-        val project = (screen.value as? Screen.Sessions)?.project ?: return
+        val target = sheet ?: return
+        val project = target.project
         val state = newSession.value ?: return
         val pick = state.pick ?: return
         if (state.starting) {
             return
         }
-        val store = cache
         newSession.value = state.copy(starting = true, error = null)
         // Same project and pick as an earlier tap that got no answer: same command id, so the host answers it once.
-        val key = Triple(current, project.id, pick)
+        val key = Triple(target.client, project.id, pick)
         val commandId = unanswered.getOrPut(key) { HostClient.newCommandId() }
         startJob = scope.launch {
             val receipt = try {
-                current.create(project.id, pick, commandId)
+                target.client.create(project.id, pick, commandId)
             } catch (error: HostError) {
                 // A cancelled start (navigation, pairing) may still see its failure; the sheet is no longer its own.
-                if (!isActive || client !== current) {
+                if (!isActive || sheet !== target) {
                     return@launch
                 }
-                if (error is HostError.Unauthorized) {
+                if (error is HostError.Unauthorized && client === target.client) {
                     link.value = Link.Unauthorized
                 }
                 if (error is HostError.Remote) {
                     // A refusal is final: nothing was created, so the next try is a new command.
                     unanswered.remove(key)
                 }
-                val providers = host.value?.providers.orEmpty()
                 newSession.update {
                     it?.copy(
                         starting = false,
@@ -910,31 +1098,34 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
                             if (error !is HostError.Remote || catalog == null) {
                                 it.pick
                             } else {
-                                NewSessionPicker.initial(providers, catalog, it.pick)
+                                NewSessionPicker.initial(target.providers, catalog, it.pick)
                             }
                         },
                     )
                 }
                 return@launch
             }
-            unanswered.remove(key)
-            if (!isActive || client !== current || screen.value != Screen.Sessions(project)) {
+            if (!isActive || sheet !== target) {
                 return@launch
             }
-            val id = receipt.sessionId
-            saveDraft(newSessionDraftKey(project.id), "")
-            catalogJob?.cancel()
-            catalogJob = null
-            newSession.value = null
+            saveDraft(state.draftKey, "")
+            // Back leads to the project it was started from, or to the tab.
+            val from = screen.value
+            val elsewhere = target.client !== client || (from as? Screen.Sessions)?.project?.id != project.id
+            under = if (from is Screen.Sessions && elsewhere) home else from
+            dropNewSession()
+            if (!switchTo(target.machineId, under)) {
+                return@launch
+            }
             stopLoops()
             session.value = null
-            screen.value = Screen.Chat(project.id, id, "New session")
+            screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")
             startLoops()
             if (firstMessage.isNotBlank()) {
                 send(firstMessage)
             }
             // Its own job, so leaving the new chat at once can't cancel the save.
-            scope.launch { saveQuietly(store) { it.putLastPick(pick) } }
+            scope.launch { saveSheet(target) { it.putLastPick(pick) } }
         }
     }
 
@@ -987,7 +1178,8 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
     /** Reuse the open screen's watch. Only the live session owns the link and command errors here. */
     private fun refreshMachines()
     {
-        if (!foreground || projectsJob?.isActive == true || projects.value.orEmpty().none { it.machine != null }) {
+        if (!foreground || board != null || projectsJob?.isActive == true ||
+            projects.value.orEmpty().none { it.machine != null }) {
             return
         }
         loadProjects()
@@ -1047,8 +1239,8 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
             return
         }
         when (val now = screen.value) {
-            Screen.Pair -> Unit
-            Screen.Projects -> loadProjects()
+            Screen.Pair, Screen.Chats -> Unit
+            Screen.Projects -> if (board == null) loadProjects()
             Screen.Recall -> recallFor(current).open()
             is Screen.Sessions -> {
                 val live = LiveSessionList(current, now.project.id, scope, ::refreshMachines)
@@ -1112,5 +1304,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
     {
         /** Folder name used while unpaired; nothing is written there. */
         const val NO_CACHE = "none"
+        /** The draft key of a sheet that can move between projects. */
+        const val NEW_CHAT = "new-chat"
     }
 }

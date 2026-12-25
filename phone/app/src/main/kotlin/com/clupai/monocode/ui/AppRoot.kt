@@ -81,7 +81,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
         ) {
             when (val current = screen) {
                 Screen.Pair -> PairScreen(model = model)
-                Screen.Projects -> ProjectsScreen(model = model)
+                Screen.Projects, Screen.Chats -> ProjectsScreen(model = model)
                 Screen.Recall -> RecallScreen(model = model)
                 is Screen.Sessions -> SessionsScreen(model = model, project = current.project)
                 is Screen.Chat -> ChatScreen(model = model, screen = current)

@@ -15,10 +15,14 @@ import com.clupai.monocode.core.learn.ReviewItem
 import com.clupai.monocode.core.learn.ReviewQueue
 import kotlinx.coroutines.flow.StateFlow
 
-/** Back goes Chat -> Sessions -> Projects or Recall -> Projects. Pair has no back. */
+/**
+ * Back goes Chat -> where it was opened -> Projects, or Recall -> where it was opened. Pair has no back. Chats and
+ * Projects lie next to each other: [PhoneModel.openTab] goes from one to the other.
+ */
 sealed interface Screen
 {
     data object Pair : Screen
+    data object Chats : Screen
     data object Projects : Screen
     data object Recall : Screen
     data class Sessions(val project: HostProject) : Screen
@@ -50,6 +54,17 @@ interface PhoneModel
     val notice: StateFlow<String?>
     /** True while a pair attempt is checking the host. */
     val pairingBusy: StateFlow<Boolean>
+
+    /** Every machine's chats and projects. Stays empty on a phone that shows one machine at a time. */
+    val feed: StateFlow<Feed>
+    /** Screen.Chats or Screen.Projects. */
+    fun openTab(tab: Screen)
+    /** Opens it on its own machine. */
+    fun openChat(chat: FeedChat)
+    fun openProject(project: FeedProject)
+    /** Answers what [chat] showed as waiting; the host refuses it when that is no longer what waits. */
+    fun approve(chat: FeedChat, decision: Decision)
+    fun answer(chat: FeedChat, answers: Map<String, List<String>>, custom: Map<String, String>)
 
     fun pair(baseUrl: String, token: String, name: String)
     /** Forgets the machine on screen and everything saved for it, then shows the next one. */
@@ -93,9 +108,17 @@ interface PhoneModel
     fun showNotice(message: String)
     fun dismissNotice()
 
-    /** The New session sheet; null when it is closed. Only opens from Screen.Sessions. */
+    /** The New session sheet; null when it is closed. */
     val newSession: StateFlow<NewSessionState?>
-    /** Opens the sheet on the cached catalog and last pick at once, then loads a fresh catalog. Also "Try again". */
+    /**
+     * Opens the sheet for a project on any machine, or moves the open one there; null takes the project used last. Its
+     * machine comes on screen once a chat was started. Does nothing on a phone that shows one machine at a time.
+     */
+    fun openNewChat(project: FeedProject?)
+    /**
+     * Opens the sheet for the project of Screen.Sessions on the cached catalog and last pick at once, then loads a fresh
+     * catalog. On an open sheet it is "Try again".
+     */
     fun openNewSession()
     /** The sheet computes picks with NewSessionPicker and hands them here. */
     fun pickNewSession(pick: NewSessionPick)
@@ -132,6 +155,8 @@ data class NewSessionState(
     val loadError: String? = null,
     /** Key for the first-message text in draft()/saveDraft(), so it survives the sheet closing. */
     val draftKey: String = "",
+    /** What [PhoneModel.openNewChat] opened it for. */
+    val project: FeedProject? = null,
 )
 
 /** Refused text waiting for its chat. [serial] changes on every refusal, so the same text refused twice still shows. */

@@ -224,7 +224,7 @@ class LiveSessionList(
     }
 }
 
-private fun retryDelay(failures: Int): Long
+internal fun retryDelay(failures: Int): Long
 {
     return when (failures) {
         0 -> 1_000L
@@ -235,7 +235,7 @@ private fun retryDelay(failures: Int): Long
     }
 }
 
-private suspend fun watchOrRefresh(refreshes: Channel<Unit>, watch: suspend () -> WatchResult): WatchResult?
+internal suspend fun watchOrRefresh(refreshes: Channel<Unit>, watch: suspend () -> WatchResult): WatchResult?
 {
     return coroutineScope {
         val pending = async { watch() }

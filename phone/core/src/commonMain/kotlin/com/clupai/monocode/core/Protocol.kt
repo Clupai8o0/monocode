@@ -88,6 +88,58 @@ data class SessionSummary(
     val runtimeMode: String? = null,
 )
 
+/** What waits for an answer in a chat, small enough to give it from the list. */
+@Serializable
+data class ChatRequest(
+    /** "approval" | "question" */
+    val kind: String,
+    val runId: String,
+    val requestId: Int,
+    val title: String = "",
+    val detail: String? = null,
+    /** The card doesn't show all of it, so Allow has to wait until the chat is open. */
+    val cut: Boolean = false,
+    /** Null when it has to be answered in the chat. */
+    val question: Question? = null,
+    /** How many approvals wait, or how many questions the prompt asks. */
+    val count: Int = 1,
+)
+
+/** One row of `chats.list`. */
+@Serializable
+data class ChatRow(
+    val id: String,
+    val projectId: String,
+    val title: String = "",
+    val harness: String = "",
+    val model: String? = null,
+    /** "idle" | "running" | "interrupted" */
+    val status: String = "idle",
+    val revision: Long = 0,
+    val runId: String? = null,
+    val updatedAt: Long = 0,
+    val pinned: Boolean = false,
+    val needsInput: Boolean = false,
+    val draft: Boolean = false,
+    val runtimeMode: String? = null,
+    /** What the agent is doing now, or the start of what it said last. */
+    val line: String = "",
+    val request: ChatRequest? = null,
+) {
+    val running: Boolean get() = status == "running"
+}
+
+/** Answer to `chats.list {known?}`. [chats] leaves out the ones whose revision the phone already had. */
+@Serializable
+data class ChatsAnswer(
+    val bootId: String,
+    val listRevision: Long,
+    val projects: List<HostProject> = emptyList(),
+    /** Every chat, in order: those that need the person first, then the newest. */
+    val ids: List<String> = emptyList(),
+    val chats: List<ChatRow> = emptyList(),
+)
+
 @Serializable
 data class ToolInfo(
     val callId: String? = null,
