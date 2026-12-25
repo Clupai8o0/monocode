@@ -69,7 +69,7 @@ it("shows a message that arrives while idle as a card in a turn Claude starts", 
   expect(watcher.turnEnded).toHaveBeenCalledOnce();
   expect(messageLog()[0]).toMatchObject({
     kind: "peer",
-    from: { sessionId: "sender", name: "lovely-sunbeam" },
+    from: { sessionId: "sender", name: "lovely-sunbeam", pid: 4242 },
     to: { sessionId: "s", cwd: "/repo" },
     text: "Can you rebase?",
   });
@@ -105,7 +105,7 @@ it("records a SendMessage this session makes, once, with its result", async () =
   const sends = messageLog().filter((row) => row.kind === "peer");
   expect(sends).toHaveLength(1);
   expect(sends[0]).toMatchObject({
-    from: { sessionId: "s" },
+    from: { sessionId: "s", pid: 5151 },
     to: { name: "lovely-sunbeam" },
     text: "Done with the port.",
     status: "sent",
