@@ -112,7 +112,10 @@ it("closes on anything that breaks the protocol", async () => {
     [Kind.response, 1, empty], // Only the machine answers.
     [Kind.ack, 0, four], // More than was sent.
     [Kind.ack, 0, empty],
-    [9, 1, empty],
+    [Kind.ping, 1, empty],
+    [Kind.ping, 0, four],
+    [Kind.pong, 0, empty], // Only the machine answers.
+    [10, 0, empty],
     [Kind.request, 1, Buffer.alloc(PART_BYTES + 1)],
   ];
   for (const [kind, stream, payload] of cases) {
@@ -223,6 +226,18 @@ it("says goodbye under the seal when the phone is removed", async () => {
   channel.checkDevice();
   expect(phone.bye).toBe("revoked");
   expect(closed).toEqual([Close.unknownPhone]);
+});
+
+it("answers a ping at once, even when the phone's window is full", async () => {
+  const { known } = machine(async () => ({ status: 200, body: JSON.stringify({ result: "x".repeat(1_000_000) }) }));
+  const { phone, closed } = known();
+  phone.start();
+  phone.silent = true;
+  phone.send({ method: "long" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  phone.record(Kind.ping, 0, Buffer.alloc(0));
+  expect(phone.seen.at(-1)).toEqual([Kind.pong, 0]);
+  expect(closed).toEqual([]);
 });
 
 it("ends a phone that never starts, or goes silent", () => {

@@ -9,7 +9,7 @@ import { answerHandshake, type HandshakeMode, type KeyPair, type Sealed } from "
 
 export const RELAY_VERSION = 1;
 export const Kind = {
-  request: 1, requestEnd: 2, response: 3, responseEnd: 4, cancel: 5, ack: 6, bye: 7,
+  request: 1, requestEnd: 2, response: 3, responseEnd: 4, cancel: 5, ack: 6, bye: 7, ping: 8, pong: 9,
 } as const;
 export const Close = {
   badRecord: 4400, unknownPhone: 4401, badCode: 4403, silent: 4408, leaving: 4410, tooLarge: 4413, tooMany: 4429,
@@ -186,6 +186,8 @@ export class PhoneChannel {
       this.request(stream, payload, kind === Kind.requestEnd);
     } else if (kind === Kind.cancel) {
       this.forget(stream);
+    } else if (kind === Kind.ping && stream === 0 && payload.length === 0) {
+      this.record(Kind.pong, 0, payload);
     } else if (kind === Kind.ack && stream === 0 && payload.length === 4) {
       const bytes = payload.readUInt32BE(0);
       if (bytes > this.unacknowledged) throw new Ended(Close.badRecord);

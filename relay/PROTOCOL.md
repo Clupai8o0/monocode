@@ -118,8 +118,11 @@ A record's plaintext is `kind (1) | stream (4) | payload`, payload up to 32,768 
 | 5 CANCEL | phone | Empty. The phone no longer wants this answer |
 | 6 ACK | both | Stream 0. Bytes received since the last ACK (4) |
 | 7 BYE | machine | Stream 0. JSON `{"reason":"revoked" or "stopping"}`, then the connection closes. This one is sealed, so it is trusted |
+| 8 PING | phone | Stream 0, empty. The machine answers with a PONG at once |
+| 9 PONG | machine | Stream 0, empty |
 
-- The phone picks stream numbers: 1, 2, 3 and up, never reused on a connection. Parts of different streams may mix.
+- The phone picks stream numbers: 1, 2, 3 and up, in the order their first parts go out, never reused on a connection. Parts of
+  different streams may mix.
 - A request is the JSON body the engine takes on `POST /rpc`. A response is `status (2) | JSON body`, the same status and body
   `/rpc` would answer.
 - **Flow control:** each side counts the payload bytes of kinds 1 to 4 it sent and hasn't seen acknowledged, and waits before going over
@@ -128,7 +131,8 @@ A record's plaintext is `kind (1) | stream (4) | payload`, payload up to 32,768 
 - Limits: 32 open requests, 8 MiB for a request, 16 MiB for all half-received requests together, 32 MiB for a response. Going
   over any of them ends the connection.
 - After CANCEL the machine may still finish a part it was sending. The phone ignores answers for streams it doesn't have.
-- The machine closes a connection that sent nothing for 90 s (4408).
+- The machine closes a connection that sent nothing for 90 s (4408), so a connected phone sends a PING when it was silent for a
+  while. A WebSocket ping can't tell it whether the machine is awake: the relay answers that one itself.
 
 ## 7. What a phone may do
 
