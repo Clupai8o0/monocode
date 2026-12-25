@@ -1,5 +1,5 @@
 import type { Block, Session, RuntimeMode, HarnessId } from "../../sessions/model/session";
-import type { UserQuestionReply } from "../../sessions/model/userQuestion";
+import type { UserQuestion, UserQuestionReply } from "../../sessions/model/userQuestion";
 import type { AgentModel } from "../../sessions/model/models";
 import type { LinkedWorkItem } from "../../sessions/model/session";
 
@@ -197,6 +197,29 @@ export type HostSessionSummary = Omit<
   worktreeCwd?: string;
   repo?: string;
   draft?: boolean;
+  /** What the agent is doing now, or the start of what it said last. One line, "" when there is nothing to say. */
+  line?: string;
+  /** What waits for the person's answer, when a card can show all of it. */
+  request?: HostChatRequest;
+};
+
+/** One approval or question, small enough to answer from a list. `cut` means the card doesn't show everything, so
+ * Allow must wait until the chat is open. Without a `question` it has to be answered in the chat. `count` is how many
+ * approvals wait, or how many questions the prompt asks. */
+export type HostChatRequest =
+  | { kind: "approval"; runId: string; requestId: number; title: string; detail?: string; cut?: boolean; count: number }
+  | { kind: "question"; runId: string; requestId: number; question?: UserQuestion; count: number };
+
+/** One row of `chats.list`. */
+export type HostChat = Pick<HostSessionSummary, "id" | "projectId" | "title" | "harness" | "model" | "status" |
+  "revision" | "runId" | "updatedAt" | "pinned" | "needsInput" | "draft" | "runtimeMode" | "line" | "request">;
+
+/** Answers `chats.list {known?}`: this machine's newest chats of every project, those that need the person first.
+ * `known` maps chat ids to revisions the caller has; `chats` leaves those out. `ids` is the whole list, in order. */
+export type HostChats = {
+  projects: { id: string; name: string; cwd: string }[];
+  ids: string[];
+  chats: HostChat[];
 };
 
 export type RemoteAttachment = {
