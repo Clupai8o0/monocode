@@ -22,20 +22,35 @@ export function useProjectLabel(cwd: string): string {
 }
 
 /** The project's saved logo, or its mascot when it has none. */
-export function CurrentProjectIcon({
-  cwd,
-  busy = false,
-  className = "size-5",
-  mascotClassName = "size-3.5",
-}: {
+export function CurrentProjectIcon(props: ProjectIconProps) {
+  return (
+    <ProjectIcon
+      {...props}
+      appearance={useProjectAppearance()}
+      logos={useTabGroupLogos()}
+    />
+  );
+}
+
+type ProjectIconProps = {
   cwd: string;
   busy?: boolean;
   className?: string;
   mascotClassName?: string;
+};
+
+/** The same icon for long lists, which load the saved looks once and share them. */
+export function ProjectIcon({
+  cwd,
+  busy = false,
+  className = "size-5",
+  mascotClassName = "size-3.5",
+  appearance: { groupColors, groupCustomColors, groupMascots },
+  logos: groupLogos,
+}: ProjectIconProps & {
+  appearance: ReturnType<typeof useProjectAppearance>;
+  logos: Record<string, string>;
 }) {
-  const { groupColors, groupCustomColors, groupMascots } =
-    useProjectAppearance();
-  const groupLogos = useTabGroupLogos();
   const key = projectKey(cwd);
   const seed = projectName(cwd);
   const logoPath = resolveTabGroupLogo(key, groupLogos);

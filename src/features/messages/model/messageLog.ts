@@ -339,19 +339,23 @@ export function recordPeerReceive(input: {
 }
 
 export function recordPeerSend(input: {
-  from: MessageParty; toName: string; body: string; ok: boolean; error?: string; at?: number;
+  from: MessageParty; toName: string; toSessionId?: string; body: string; ok: boolean; error?: string; at?: number;
 }): MessageEntry
 {
-  const { from, toName, body, ok, error, at = Date.now() } = input;
+  const { from, toName, toSessionId, body, ok, error, at = Date.now() } = input;
   return save({
     id: crypto.randomUUID(), kind: "peer", at, updatedAt: at, key: peerKey(body), text: body,
-    from, to: { name: toName }, paired: { send: true }, status: ok ? "sent" : "failed", error,
+    // An address only leads to a chat while that chat runs, so note which one it was.
+    from, to: toSessionId
+      ? { name: toName, sessionId: toSessionId, cwd: messageProject(toSessionId, "") || undefined }
+      : { name: toName },
+    paired: { send: true }, status: ok ? "sent" : "failed", error,
   });
 }
 
-export function visibleMessages(
-  entries: readonly MessageEntry[], viewer: string | undefined, isClient: (path: string) => boolean,
-): MessageEntry[]
+export function visibleMessages<Entry extends MessageEntry>(
+  entries: readonly Entry[], viewer: string | undefined, isClient: (path: string) => boolean,
+): Entry[]
 {
   const client = viewer !== undefined && isClient(viewer);
   return entries.filter(({ from, to }) => {

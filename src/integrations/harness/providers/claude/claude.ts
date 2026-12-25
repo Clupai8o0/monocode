@@ -1175,10 +1175,12 @@ function notePeerTraffic(
     if (!send) {
       continue;
     }
+    const toPid = /^uds:.*\/(\d+)\.sock$/.exec(send.to)?.[1];
     try {
       recordPeerSend({
         from: { sessionId, cwd: messageProject(sessionId, live.cwd) },
         toName: send.to,
+        toSessionId: toPid ? sessionIdForPid(Number(toPid)) : undefined,
         body: send.body,
         ok: send.ok,
         ...(send.error ? { error: send.error } : {}),

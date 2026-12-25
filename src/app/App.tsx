@@ -17758,7 +17758,7 @@ function Workspace({
             variant={insetLayout ? "inset" : "footer"}
             project={projectCwd}
             sendToAll={messagesSendToAll}
-            nameOf={(id) => sessionsRef.current.find((s) => s.id === id)?.title}
+            sessions={() => [...sessionsRef.current, ...historyRef.current]}
           />
         }
       />

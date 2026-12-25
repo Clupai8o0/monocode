@@ -27,6 +27,11 @@ const realPath = vi.hoisted(() => (path: string): string | Promise<string> => {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (_command: string, args: { path: string }) => realPath(args.path)),
 }));
+const known = [
+  { id: "w", title: "claude · New title", cwd: "/home", harness: "claude" as const },
+  { id: "c", title: "claude · Client chat", cwd: "/clients/one", harness: "claude" as const },
+  { id: "p", title: "codex · Peer", cwd: "/work/yap", harness: "codex" as const },
+];
 const settle = () => act(async () => {});
 
 let container: HTMLDivElement;
@@ -51,7 +56,7 @@ function render(project = "/home")
     <MessagesChip
       project={project}
       sendToAll={{ candidates, submit }}
-      nameOf={(id) => id === "w" ? "New title" : undefined}
+      sessions={() => known}
     />,
   ));
 }
@@ -175,12 +180,25 @@ describe("Messages", () => {
     const sides = rows().map((row) => row.firstElementChild!.textContent);
     expect(sides).toEqual([
       expect.stringContaining("tempo / New title→Yap app / East"),
-      expect.stringContaining("home / New title→Peer"),
+      expect.stringContaining("home / New title→Yap app / Peer"),
       expect.stringMatching(/^You→home \/ East/),
       expect.stringMatching(/^Mono→Coach/),
     ]);
     expect(rows()[0].querySelector('[title="Yap app / East"]')).not.toBeNull();
-    expect(rows()[1].querySelectorAll("[data-message-project]")).toHaveLength(1);
+    const icons = (row: Element) =>
+      Array.from(row.querySelectorAll<HTMLElement>("[data-message-harness]"), (el) => el.dataset.messageHarness);
+    expect(icons(rows()[1])).toEqual(["claude", "codex"]);
+    expect(rows()[3].querySelectorAll("[data-message-project]")).toHaveLength(0);
+  });
+
+  it("hides a message sent by name to a chat in a client project", async () => {
+    recordMessage({ ...app, to: { name: "Client chat" }, text: "private" });
+    recordMessage(app);
+    render();
+    click(chip());
+    await settle();
+    expect(rows()).toHaveLength(1);
+    expect(panel().textContent).not.toContain("private");
   });
 
   it("updates an empty open panel on storage events and falls back to the sender", () => {
