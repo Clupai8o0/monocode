@@ -358,3 +358,64 @@ it("lets a phone remove itself", async () => {
   expect(await call("devices.revokeSelf")).toEqual({ status: 200, result: { revoked: true } });
   expect(store.devices().map(({ id }) => id)).not.toContain(device.id);
 });
+
+/** A running chat that waits for one approval, without a provider turn. */
+function waiting(store: HostStore, id: string, updatedAt: number, decided?: "allow") {
+  const value = store.session(id);
+  store.save({
+    ...value, revision: value.revision + 1, status: "running", runId: "turn", updatedAt,
+    session: { ...value.session, blocks: [{ id: "a", role: "approval", text: "Run?", approval: { requestId: 1, decided } }] },
+  }, { type: "test" });
+}
+
+it("lists no trace of a hidden project's chats", async () => {
+  const { store, engine, folder, phone, chat, directory } = setup();
+  const open = await engine.openProject(folder("a"));
+  const secret = await engine.openProject(folder("b"));
+  const shown = await chat(open.id);
+  const hidden = await chat(secret.id);
+  waiting(store, hidden, Date.now());
+  store.setHiddenFolders([join(directory, "b")]);
+  const { result } = await phone().call("chats.list");
+  expect(result.ids).toEqual([shown]);
+  expect(result.chats.map(({ id }: { id: string }) => id)).toEqual([shown]);
+  expect(result.projects.map(({ id }: { id: string }) => id)).toEqual([open.id]);
+  expect(JSON.stringify(result)).not.toContain(secret.id);
+});
+
+it("doesn't let hidden chats push a visible one out of the list", async () => {
+  const { store, engine, folder, phone, chat, directory } = setup();
+  const shown = await chat((await engine.openProject(folder("a"))).id);
+  const secret = await engine.openProject(folder("b"));
+  for (let i = 0; i < 100; i++) waiting(store, await chat(secret.id), Date.now() + 1000 + i);
+  store.setHiddenFolders([join(directory, "b")]);
+  expect((await phone().call("chats.list")).result.ids).toEqual([shown]);
+});
+
+it("leaves out what the phone already has, until it changes", async () => {
+  const { store, engine, folder, phone, chat } = setup();
+  const project = await engine.openProject(folder("a"));
+  const quiet = await chat(project.id);
+  const asking = await chat(project.id);
+  waiting(store, asking, 1);
+  const { call } = phone();
+  const first = (await call("chats.list")).result;
+  // What needs the person comes first, however old.
+  expect(first.ids).toEqual([asking, quiet]);
+  expect(first.chats[0]).toMatchObject({ line: "Run?", request: { kind: "approval", runId: "turn", requestId: 1, title: "Run?" } });
+  const known = Object.fromEntries(first.chats.map((row: { id: string; revision: number }) => [row.id, row.revision]));
+  expect((await call("chats.list", { known })).result).toMatchObject({ ids: [asking, quiet], chats: [] });
+
+  waiting(store, asking, 2, "allow");
+  const { chats } = (await call("chats.list", { known })).result;
+  expect(chats).toMatchObject([{ id: asking, needsInput: false }]);
+  expect(chats[0]).not.toHaveProperty("request");
+
+  // A summary from before the list is written again.
+  store.db.prepare("UPDATE sessions SET summary=NULL WHERE id=?").run(quiet);
+  expect((await call("chats.list")).result.ids).toHaveLength(2);
+  for (const bad of [null, [], "x", { a: "1" }, { a: -2 }, { ["a".repeat(129)]: 1 },
+    Object.fromEntries(Array.from({ length: 501 }, (_, i) => [`id${i}`, 0]))]) {
+    expect(await call("chats.list", { known: bad })).toMatchObject({ status: 400, error: "Invalid request" });
+  }
+});

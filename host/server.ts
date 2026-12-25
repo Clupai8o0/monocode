@@ -12,6 +12,8 @@ import {
   HOST_PROTOCOL_VERSION,
   isRemoteProvider,
   SESSION_WATCH_MAX_MS,
+  type HostChat,
+  type HostChats,
   type HostDescriptor,
   type HostModelCatalog,
   type RemoteProvider,
@@ -305,12 +307,25 @@ export function createHostRpc(
   /** A phone knows this machine by the name in its code. */
   const nameFor = (device: HostDevice) =>
     (device.rights && options.phones?.()?.status().name) || hostname();
+  /** This machine's projects and the mirrored ones, as this caller sees them. */
+  const projectRows = (device: HostDevice) => {
+    const machine = {
+      id: engine.store.environmentId, name: nameFor(device), online: true, lastSeenAt: Date.now(),
+    };
+    // This computer's own window doesn't need its chats back; a phone does.
+    const phone = !!device.rights;
+    return [
+      ...engine.store.projects(),
+      ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
+    ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
+  };
   const dispatch = async (
     method: unknown,
     params: Record<string, unknown>,
     device: HostDevice,
     caller: HostCaller,
     signal: AbortSignal,
+    access?: PhoneAccess,
   ): Promise<unknown> => {
     let result: unknown;
     switch (method) {
@@ -376,6 +391,7 @@ export function createHostRpc(
             "accounts",
             "secrets",
             "sessions.watch",
+            "chats.list",
             "projects.browse",
             "projects.origin",
             "settings",
@@ -427,16 +443,48 @@ export function createHostRpc(
       case "node.ack":
         result = engine.mirror.ack(params);
         break;
-      case "projects.list": {
-        const machine = {
-          id: engine.store.environmentId, name: nameFor(device), online: true, lastSeenAt: Date.now(),
-        };
-        // This computer's own window doesn't need its chats back; a phone does.
-        const phone = !!device.rights;
-        result = [
-          ...engine.store.projects(),
-          ...(phone ? engine.store.windowProjects().filter(({ id }) => engine.mirror.windowSummaries(id).length) : []),
-        ].map((project): object => ({ ...project, machine })).concat(engine.mirror.projects(phone));
+      case "projects.list":
+        result = projectRows(device);
+        break;
+      case "chats.list": {
+        const known = (params.known === undefined ? {} : params.known) as Record<string, number>;
+        if (!known || typeof known !== "object" || Array.isArray(known) || Object.keys(known).length > 500 ||
+          Object.entries(known).some(([id, revision]) =>
+            !id || id.length > 128 || !Number.isSafeInteger(revision) || revision < -1)) {
+          throw new Error("Invalid request");
+        }
+        // Read before the rows, so a change in between is seen by the next watch.
+        const position = engine.listPosition();
+        // Before the cut, so hidden chats don't take the place of others.
+        const sees = (id: string) => !access || access.sees(id);
+        const rows = [
+          ...engine.store.recentSummaries(100, sees),
+          ...engine.mirror.recentSummaries(!!device.rights).filter(({ id }) => sees(id)),
+        ].sort((a, b) => Number(!!b.needsInput) - Number(!!a.needsInput) || b.updatedAt - a.updatedAt)
+          .slice(0, 100);
+        result = {
+          ...position,
+          projects: projectRows(device).map(({ id, name, cwd, machine }) =>
+            ({ id, name, cwd, machine: { id: machine.id, name: machine.name, online: machine.online } })),
+          ids: rows.map(({ id }) => id),
+          chats: rows.filter(({ id, revision }) => known[id] !== revision).map((row): HostChat => ({
+            id: row.id,
+            projectId: row.projectId,
+            title: row.title,
+            harness: row.harness,
+            model: row.model,
+            status: row.status,
+            revision: row.revision,
+            runId: row.runId,
+            updatedAt: row.updatedAt,
+            pinned: row.pinned,
+            needsInput: row.needsInput,
+            draft: row.draft,
+            runtimeMode: row.runtimeMode,
+            line: row.line,
+            request: row.request,
+          })),
+        } satisfies HostChats;
         break;
       }
       case "phones.get":
@@ -844,7 +892,7 @@ export function createHostRpc(
         access = new PhoneAccess(engine.store, engine.mirror, device.rights);
         params = access.check(input.method, params);
       }
-      let result = await dispatch(input.method, params, device, caller, signal);
+      let result = await dispatch(input.method, params, device, caller, signal, access);
       if (access) {
         // A phone can be removed while its request runs, for 25 seconds in a watch.
         if (input.method !== "devices.revokeSelf" && !caller.device()) return refused;

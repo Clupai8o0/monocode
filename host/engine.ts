@@ -312,7 +312,8 @@ export function parseCommand(input: unknown): HostCommand {
 }
 
 function listKey(value: HostSession): string {
-  const { revision: _revision, updatedAt: _updatedAt, ...rest } = summary(value);
+  // The line changes all the time while a chat runs.
+  const { revision: _revision, updatedAt: _updatedAt, line: _line, ...rest } = summary(value);
   return JSON.stringify(rest);
 }
 
@@ -524,10 +525,14 @@ export class HostEngine {
     return this.watches.size;
   }
 
+  /** Where the next watch continues from. */
+  listPosition(): { bootId: string; listRevision: number } {
+    return { bootId: this.boot.bootId, listRevision: this.listRevision };
+  }
+
   watch(params: SessionWatchParams, signal: AbortSignal): Promise<SessionWatchResult> {
     return this.watches.watch(params, signal, () => ({
-      bootId: this.boot.bootId,
-      listRevision: this.listRevision,
+      ...this.listPosition(),
       changed: Object.entries(params.known).flatMap(([id, known]) => {
         const revision = this.revisions.get(id) ?? this.mirror.revisionOf(id) ?? -1;
         return revision === known ? [] : [{ id, revision }];
