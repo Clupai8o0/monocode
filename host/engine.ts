@@ -1178,41 +1178,40 @@ export class HostEngine {
     }
     const temporary = value.autoWorktreeBranch;
     if (temporary && provider.generateBranchName) {
-      void provider
-        .generateBranchName(cwd, message, value.session.providerAccountId)
+      const naming = provider.generateBranchName(cwd, message, value.session.providerAccountId);
+      // Nothing makes the name again later, so a stop before the branch is
+      // renamed and the chat saved would leave it on its temporary name for
+      // good. All of it counts as work; the provider gives up by itself.
+      this.steps++;
+      void naming
         .then(async (fragment) => {
           const branch = fragment ? namedWorktreeBranch(fragment) : null;
           if (!branch) return;
           // A title/branch request may finish after the conversation was deleted.
           const currentBeforeRename = this.store.session(id);
           if (currentBeforeRename.autoWorktreeBranch !== temporary) return;
-          // A stop between the rename and the save would leave the chat with
-          // the old name, so the two count as work, and neither starts late.
-          if (this.closing) return;
-          this.steps++;
-          try {
-            const project = this.store.project(value.projectId);
-            await renameHostWorktreeBranch(project.cwd, cwd, temporary, branch,
-              () => this.store.session(id).autoWorktreeBranch === temporary);
-            this.flush(id);
-            const current = this.store.session(id);
-            const saved = this.save(
-              {
-                ...current,
-                autoWorktreeBranch: undefined,
-                session: { ...current.session, branch },
-              },
-              { type: "session.generatedBranch", branch },
-            );
-            const live = this.live.get(id);
-            if (live) live.value = saved;
-          } finally {
-            this.steps--;
-          }
+          const project = this.store.project(value.projectId);
+          await renameHostWorktreeBranch(project.cwd, cwd, temporary, branch,
+            () => this.store.session(id).autoWorktreeBranch === temporary);
+          this.flush(id);
+          const current = this.store.session(id);
+          const saved = this.save(
+            {
+              ...current,
+              autoWorktreeBranch: undefined,
+              session: { ...current.session, branch },
+            },
+            { type: "session.generatedBranch", branch },
+          );
+          const live = this.live.get(id);
+          if (live) live.value = saved;
         })
         .catch((error) =>
           console.debug("[monocode] remote worktree branch", error),
-        );
+        )
+        .finally(() => {
+          this.steps--;
+        });
     }
   }
 

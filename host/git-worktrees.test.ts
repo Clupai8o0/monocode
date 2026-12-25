@@ -91,9 +91,14 @@ it.each([false, true])("applies generated worktree names only to retained sessio
       finishBranch("remote-naming");
       await vi.waitFor(() => expect(logged).toHaveBeenCalledWith("[monocode] remote worktree branch", expect.any(Error)));
       expect((await hostWorktrees(cwd)).worktrees.find((item) => item.path === tree.path)?.branch).toBe("mc/12345678");
+      await vi.waitFor(() => expect(engine.busyCount).toBe(0));
     } finally { logged.mockRestore(); }
     return;
   }
+  // The name is still being made after the turn: an update has to wait for it.
+  await vi.waitFor(() => expect(store.session(sessionId).status).toBe("idle"));
+  expect(engine.busyCount).toBe(1);
+  expect(engine.closeIfIdle()).toBe(false);
   finishBranch("remote-naming");
   await vi.waitFor(() => {
     expect(store.session(sessionId).session).toMatchObject({
@@ -106,6 +111,7 @@ it.each([false, true])("applies generated worktree names only to retained sessio
     (await hostWorktrees(cwd)).worktrees.find((item) => item.path === tree.path)
       ?.branch,
   ).toBe("mc/remote-naming");
+  await vi.waitFor(() => expect(engine.busyCount).toBe(0));
   expect(title).toHaveBeenCalledTimes(1);
   expect(branch).toHaveBeenCalledTimes(1);
   engine.command({
