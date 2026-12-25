@@ -320,10 +320,50 @@ describe("a receiver known by name", () => {
     expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(1);
   });
 
-  it("lets the receipt correct a wrong guess instead of listing the message twice", () => {
-    send("A", 100);
-    recordPeerReceive({ to: { sessionId: "other-window", cwd: "/work" }, fromName: "P", fromSessionId: "p", body: "same", at: 200 });
+  // Another window knows the sender's process, not its chat.
+  const personal = { sessionId: "A", cwd: "/work" };
+  const client = { sessionId: "B", cwd: "/clients/b" };
+  const guess = (from: typeof personal, toName: string) =>
+    recordPeerSend({ from: { ...from, pid: 7 }, toName, body: "same", ok: true, at: 100 });
+  const receipt = (to: typeof personal, fromPid: number) =>
+    recordPeerReceive({ to, fromName: "P", fromPid, body: "same", at: 200 });
+
+  it.each([
+    ["a client chat got what was guessed to be a personal one", { sessionId: "p", cwd: "/work" }, "A", { ...client, sessionId: "B2" }],
+    ["a personal chat got what a client chat sent", client, "B", { ...personal, sessionId: "A2" }],
+  ])("corrects a wrong guess from another window and stays hidden: %s", async (_, from, toName, to) => {
+    const { visibleMessages } = await import("./messageLog");
+    for (const receiptFirst of [false, true]) {
+      resetMessageLogForTest();
+      localStorage.clear();
+      if (receiptFirst) {
+        receipt(to, 7);
+      }
+      guess(from, toName);
+      if (!receiptFirst) {
+        receipt(to, 7);
+      }
+      expect(messageLog()).toHaveLength(1);
+      expect(messageLog()[0]).toMatchObject({ from, to, status: "delivered" });
+      expect(visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
+    }
+  });
+
+  it("corrects a guess when two windows' logs are merged", () => {
+    receipt({ ...client, sessionId: "B2" }, 7);
+    const other = localStorage.getItem(MESSAGE_LOG_KEY)!;
+    resetMessageLogForTest();
+    localStorage.clear();
+    guess({ sessionId: "p", cwd: "/work" }, "A");
+    localStorage.setItem(MESSAGE_LOG_KEY, other);
+    window.dispatchEvent(new StorageEvent("storage", { key: MESSAGE_LOG_KEY, newValue: other, storageArea: localStorage }));
     expect(messageLog()).toHaveLength(1);
-    expect(messageLog()[0]).toMatchObject({ to: { sessionId: "other-window" }, status: "delivered" });
+    expect(messageLog()[0]).toMatchObject({ to: { sessionId: "B2" }, status: "delivered" });
+  });
+
+  it("keeps another process's message apart", () => {
+    guess({ sessionId: "p", cwd: "/work" }, "B");
+    receipt(personal, 8);
+    expect(messageLog()).toHaveLength(2);
   });
 });

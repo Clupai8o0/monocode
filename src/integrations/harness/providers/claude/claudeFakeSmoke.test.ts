@@ -20,6 +20,7 @@ vi.mock("../../core/child", async () => {
   let workingDirectory = "";
   return {
     resolveClaudeBinary: async () => ({ path: "/fake/claude" }),
+    pidForSession: () => undefined,
     sessionIdForPid: () => undefined,
     watchChild: (
       _id: string,

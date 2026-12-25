@@ -6,6 +6,8 @@ export type MessageParty = {
   sessionId?: string;
   name?: string;
   cwd?: string;
+  /** The sender's process: the one thing two windows both know about it. */
+  pid?: number;
   /** Projects of every chat this name could mean, when it fits several. */
   maybe?: string[];
 };
@@ -41,6 +43,7 @@ function isParty(value: unknown): value is MessageParty
 {
   return isObject(value) && [value.name, value.sessionId, value.cwd]
     .every((part) => part === undefined || typeof part === "string")
+    && (value.pid === undefined || typeof value.pid === "number")
     && (value.maybe === undefined || (Array.isArray(value.maybe) && value.maybe.every((path) => typeof path === "string")));
 }
 
@@ -57,12 +60,13 @@ function isEntry(value: unknown): value is MessageEntry
       && [value.paired.send, value.paired.receive].every((flag) => flag === undefined || typeof flag === "boolean")));
 }
 
-function party({ name, sessionId, cwd, maybe }: MessageParty): MessageParty
+function party({ name, sessionId, cwd, pid, maybe }: MessageParty): MessageParty
 {
   return {
     ...(name !== undefined ? { name: name.slice(0, 120) } : {}),
     ...(sessionId !== undefined ? { sessionId } : {}),
     ...(cwd !== undefined ? { cwd } : {}),
+    ...(pid !== undefined ? { pid } : {}),
     ...(maybe !== undefined ? { maybe } : {}),
   };
 }
@@ -330,6 +334,10 @@ function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): Messag
   if (kind !== "peer" || key === undefined || status === "failed" || !!paired?.send === !!paired?.receive) {
     return;
   }
+  // 2: surely the same chat, 1: can't tell, 0: ids differ. Another window's chat has no id here, only its process.
+  const fit = (a: MessageParty, b: MessageParty) =>
+    a.sessionId && b.sessionId ? (a.sessionId === b.sessionId ? 2 : 0)
+      : a.pid !== undefined && a.pid === b.pid ? 2 : 1;
   const matches = rows.filter((row) => {
     if (row.kind !== "peer" || row.key !== key || row.status === "failed" || Math.abs(row.at - at) > PAIR_WINDOW) {
       return false;
@@ -340,14 +348,12 @@ function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): Messag
     // a receipt from the same sender may correct it. One reached by address is certain.
     const sentTo = paired?.send ? to : row.to;
     const sameReceiver = !row.to.sessionId || !to.sessionId || row.to.sessionId === to.sessionId
-      || (!isAddress(sentTo.name) && !!from.sessionId && row.from.sessionId === from.sessionId);
+      || (!isAddress(sentTo.name) && fit(row.from, from) === 2);
     return sameSender && sameReceiver && (paired?.receive
       ? row.paired?.send && !row.paired.receive
       : row.paired?.receive && !row.paired.send);
   });
   // Identical text can have several senders and receivers. Prefer the known ones.
-  const fit = (a: MessageParty, b: MessageParty) =>
-    !a.sessionId || !b.sessionId ? 1 : a.sessionId === b.sessionId ? 2 : 0;
   const score = (row: MessageEntry) => fit(row.to, to) * 3 + fit(row.from, from);
   const previous = matches.reduce<MessageEntry | undefined>(
     (best, row) => !best || score(row) > score(best) ? row : best, undefined);
@@ -367,14 +373,14 @@ function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): Messag
 }
 
 export function recordPeerReceive(input: {
-  to: MessageParty; fromName: string; fromSessionId?: string; body: string; at?: number;
+  to: MessageParty; fromName: string; fromSessionId?: string; fromPid?: number; body: string; at?: number;
 }): MessageEntry
 {
-  const { to, fromName, fromSessionId, body, at = Date.now() } = input;
+  const { to, fromName, fromSessionId, fromPid, body, at = Date.now() } = input;
   return save({
     id: crypto.randomUUID(), kind: "peer", at, updatedAt: at, key: peerKey(body), text: body,
     // The sender's project keeps a client sender's message out of personal feeds.
-    from: { name: fromName, sessionId: fromSessionId, cwd: fromSessionId ? messageProject(fromSessionId, "") || undefined : undefined }, to,
+    from: { name: fromName, sessionId: fromSessionId, pid: fromPid, cwd: fromSessionId ? messageProject(fromSessionId, "") || undefined : undefined }, to,
     paired: { receive: true }, status: "delivered",
   });
 }

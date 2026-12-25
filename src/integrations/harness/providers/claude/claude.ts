@@ -26,6 +26,7 @@ import type {
 import {
   killChild,
   resolveClaudeBinary,
+  pidForSession,
   sessionIdForPid,
   spawnChild,
   unwatchChild,
@@ -1157,6 +1158,7 @@ function notePeerTraffic(
         to: { sessionId, cwd: messageProject(sessionId, live.cwd) },
         fromName: arrival.name,
         ...(fromSessionId && fromSessionId !== sessionId ? { fromSessionId } : {}),
+        fromPid: arrival.pid,
         body: arrival.body,
         at,
       });
@@ -1178,7 +1180,7 @@ function notePeerTraffic(
     const toPid = /^uds:.*\/(\d+)\.sock$/.exec(send.to)?.[1];
     try {
       recordPeerSend({
-        from: { sessionId, cwd: messageProject(sessionId, live.cwd) },
+        from: { sessionId, cwd: messageProject(sessionId, live.cwd), pid: pidForSession(sessionId) },
         toName: send.to,
         toSessionId: toPid ? sessionIdForPid(Number(toPid)) : undefined,
         body: send.body,
