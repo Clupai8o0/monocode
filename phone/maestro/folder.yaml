@@ -1,0 +1,137 @@
+# The debug demo: a project's changes and files, the same from a chat, a new project and what a new chat may do.
+# No machine needed. Screenshots land in the test output folder.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- tapOn:
+    id: "tab-projects"
+- tapOn:
+    id: "project-proj-monocode"
+- tapOn:
+    id: "part-changes"
+- tapOn:
+    id: "change-ios/App/ChatRow.swift"
+- extendedWaitUntil:
+    visible: "Added, line .*"
+    timeout: 5000
+- takeScreenshot: folder-01-changes
+# A commit, a push, then a pull request.
+- assertVisible: "Commit 3 files"
+- tapOn:
+    id: "commit-message"
+- inputText: "Show phone cards"
+- takeScreenshot: folder-02-commit
+- tapOn:
+    id: "commit"
+- extendedWaitUntil:
+    visible:
+      id: "push"
+    timeout: 5000
+- assertVisible: "Nothing left to commit\\."
+# The next step takes the place of the last. A tap in its first half second doesn't count, and finding it takes longer.
+- tapOn:
+    id: "push"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    visible: "Open a pull request"
+    timeout: 5000
+- tapOn:
+    id: "pull-request"
+    retryTapIfNoChange: false
+- extendedWaitUntil:
+    visible:
+      id: "see-pull-request"
+    timeout: 5000
+- takeScreenshot: folder-03-pull-request
+- tapOn:
+    id: "part-files"
+- assertVisible:
+    id: "file-README.md"
+- takeScreenshot: folder-04-files
+- tapOn:
+    id: "file-README.md"
+- assertVisible:
+    id: "file-sheet"
+- takeScreenshot: folder-05-file
+# Back closes the file, then the folder in it, and only then the page.
+- back
+- assertVisible:
+    id: "part-files"
+- tapOn:
+    id: "file-core"
+- assertVisible:
+    id: "folder-up"
+- back
+- assertNotVisible:
+    id: "folder-up"
+- assertVisible:
+    id: "part-files"
+- tapOn:
+    id: "back"
+# A new project.
+- tapOn:
+    id: "new-project"
+- assertVisible:
+    id: "new-project-sheet"
+- extendedWaitUntil:
+    visible:
+      id: "open-folder"
+    timeout: 5000
+- takeScreenshot: folder-06-new-project
+- tapOn:
+    id: "open-folder"
+- assertVisible:
+    id: "open-this-folder"
+- takeScreenshot: folder-07-browse
+- tapOn: "Cancel"
+- tapOn:
+    id: "new-project-search"
+- inputText: "sam/weath"
+- assertVisible:
+    id: "copy-link"
+- takeScreenshot: folder-08-search
+- tapOn:
+    id: "new-project-clear"
+- tapOn:
+    id: "close"
+- assertNotVisible:
+    id: "new-project-sheet"
+# The same folder page from a chat.
+- tapOn:
+    id: "tab-chats"
+- tapOn:
+    id: "chat-row-sess-2"
+- tapOn:
+    id: "chat-more"
+- takeScreenshot: folder-09-chat-menu
+- tapOn: "Files"
+- assertVisible:
+    id: "folder-page"
+- assertVisible:
+    id: "file-README.md"
+- takeScreenshot: folder-10-from-chat
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "transcript"
+- tapOn:
+    id: "back"
+# What a new chat may do by itself.
+- tapOn:
+    id: "new-chat"
+- tapOn:
+    id: "new-chat-permission"
+- takeScreenshot: folder-11-permission
+- tapOn: "Full access"
+- assertVisible: "May do without asking: Everything"
+- takeScreenshot: folder-12-permission-picked
+- tapOn:
+    id: "close"
+- assertVisible:
+    id: "tab-chats"
