@@ -194,15 +194,19 @@ function originOf(shared: string): string | undefined {
     const section = readFileSync(join(shared, "config"), "utf8").match(/^\[remote "origin"\]\r?\n((?:[^[].*\n?)*)/m)?.[1];
     // git puts quotes around an address with a "#" or ";" in it.
     const url = section?.match(/^\s*url\s*=\s*("[^"\n]*"|[^\n#;]*)/mi)?.[1].replaceAll('"', "").trim() ?? "";
-    const path = url.match(/^[a-z+]+:\/\/[^/]+\/([^?#]+)/i)?.[1] ?? url.match(/^[^/:]+:(?!\/\/)(.+)$/)?.[1] ?? "";
-    const parts = decodeURIComponent(path).replace(/\/+$/, "").replace(/\.git$/i, "").split("/").filter(Boolean);
-    return parts.slice(-2).join("/") || undefined;
+    if (/^[a-z]:[\\/]/i.test(url)) return undefined;
+    const path = url.match(/^[a-z+]+:\/\/[^/]+\/([^?#]+)/i)?.[1]
+      ?? url.match(/^(?:[^/:@]+@)?(?:\[[^\]]*\]|[^/:]+):(?!\/\/)(.+)$/)?.[1] ?? "";
+    return repoName(decodeURIComponent(path).replace(/\/+$/, "").replace(/\.git$/i, "")) || undefined;
   } catch {
     return undefined;
   }
 }
 
-const repoSpelling = (name: string) => name.normalize("NFC").toLowerCase();
+/** "owner/name" in one spelling. Azure puts a "_git" between them in a web address, and none in the other kind. */
+function repoName(path: string): string {
+  return path.split("/").filter((part) => part && part !== "_git").slice(-2).join("/").normalize("NFC").toLowerCase();
+}
 
 /** What one phone may do and see. Made for each request, so a right or folder
  * taken away counts from the next one. It limits what the phone can ask for. An
@@ -264,9 +268,9 @@ export class PhoneAccess {
     return leads;
   }
 
-  /** Whether a repository, as "owner/name", is one of those kept in a hidden folder. */
+  /** Whether a repository, by its path on its server, is one of those kept in a hidden folder. */
   hidesRepo(name: string): boolean {
-    const path = repoSpelling(name);
+    const path = repoName(name);
     return isClientPath(`/${name}`) || this.repos().has(path) || this.repos().has(path.split("/").at(-1)!);
   }
 
@@ -279,7 +283,7 @@ export class PhoneAccess {
     const look = (folder: string, depth: number) => {
       const own = checkout(folder);
       if (own?.root === folder && own.shared) {
-        found.add(repoSpelling(originOf(own.shared) ?? basename(folder)));
+        found.add(originOf(own.shared) ?? repoName(basename(folder)));
         return;
       }
       if (!depth) return;

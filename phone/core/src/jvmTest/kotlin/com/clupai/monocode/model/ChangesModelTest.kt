@@ -12,6 +12,7 @@ import com.clupai.monocode.core.WorkFolder
 import com.clupai.monocode.core.parseObject
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -228,13 +229,13 @@ class ChangesModelTest
             }
             HostJson.encodeToString(clean.copy(ahead = 1))
         }
-        val model = ChangesModel(hub.host, scope, WorkFolder("p"), kept, 100.milliseconds)
+        val model = ChangesModel(hub.host, scope, WorkFolder("p"), kept, Duration.ZERO)
         model.load()
         until { model.state.value.index != null }
         model.push()
         until { model.state.value.busy == null }
         assertNotNull(model.state.value.error)
-        assertEquals(2, hub.calls("git.action").size)
+        assertEquals(1, hub.calls("git.action").size)
     }
 
     @Test fun aStepGoesOnWithoutItsPageAndSaysWhatWentWrong() = modelTest { scope ->

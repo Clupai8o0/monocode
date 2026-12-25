@@ -44,7 +44,7 @@ class UntilAnsweredTest
         assertEquals(45_000, currentTime)
         // Also when every try takes as long as it can.
         assertTrue(gaveUp { ask(List(99) { 50.seconds }) })
-        assertEquals(2, asked)
+        assertEquals(3, asked)
     }
 
     @Test fun timeInAPocketIsNoReasonToGiveUp() = runTest {
@@ -53,6 +53,8 @@ class UntilAnsweredTest
             // Also when most of the time was over already.
             assertEquals("done", ask(listOf(20.seconds, 20.seconds, away)))
         }
+        // The network needs a few seconds after a break.
+        assertEquals("done", ask(listOf(2.minutes) + List(3) { Duration.ZERO }))
         // After a long break there is as much time as at first.
         assertEquals("done", ask(listOf(30.seconds, 10.hours, 30.seconds, 10.seconds)))
         assertEquals("done", ask(listOf(43.seconds, 10.hours, 40.seconds)))
@@ -62,5 +64,7 @@ class UntilAnsweredTest
         assertEquals("done", ask(List(9) { 40.seconds }) { true })
         assertTrue(gaveUp { ask(List(9) { 40.seconds }) { asked < 3 } })
         assertEquals(5, asked)
+        // It is looked for before giving up: the last try can have taken long because the machine was at work.
+        assertEquals("done", ask(List(5) { 40.seconds }) { asked == 3 })
     }
 }

@@ -159,8 +159,8 @@ internal suspend fun HostClient.gitPatch(folder: WorkFolder, path: String): GitP
  * at all. [heard] looks for another sign of it. Only for what the machine does once, however often it is asked: that
  * is what a command id is for.
  *
- * Time also passes while the phone is in a pocket and the app stands still. So it is never given up before one more try
- * after the time was over, and a break longer than any try starts the time anew.
+ * Time also passes while the phone is in a pocket and the app stands still. So one round never uses up all of it, one more
+ * try comes after it is over, and a break longer than any round starts it anew.
  */
 internal suspend fun <T> untilAnswered(
     giveUp: Duration,
@@ -176,24 +176,27 @@ internal suspend fun <T> untilAnswered(
         try {
             return ask()
         } catch (error: HostError) {
-            if (!error.unsure || silent >= giveUp && began.elapsedNow() < STOOD_STILL) {
+            if (!error.unsure) {
                 throw error
             }
-        }
-        if (began.elapsedNow() >= STOOD_STILL || heard()) {
-            silent = Duration.ZERO
-            failures = 0
-            delay(retryDelay(0))
-            continue
+            if (began.elapsedNow() >= STOOD_STILL || heard()) {
+                silent = Duration.ZERO
+                failures = 0
+                delay(retryDelay(0))
+                continue
+            }
+            if (silent >= giveUp) {
+                throw error
+            }
         }
         delay(retryDelay(failures))
         failures = (failures + 1).coerceAtMost(4)
         val round = began.elapsedNow()
-        silent = if (round < STOOD_STILL) silent + round else Duration.ZERO
+        silent = if (round < STOOD_STILL) silent + minOf(round, giveUp / 2) else Duration.ZERO
     }
 }
 
-/** Longer than one try can take, with all of its waiting. */
+/** Longer than one round can take, with all of its waiting. */
 private val STOOD_STILL = 3.minutes
 
 /** One thing to do with git. Asked for again with the same [id], it isn't done again but answers how it went. */

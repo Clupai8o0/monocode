@@ -197,7 +197,7 @@ export class ProjectSources {
     const name = folderName(asked.name ?? parts[parts.length - 1]);
     const dest = join(folder, name);
     if (limits.hides(dest)) throw new Error(taken(name));
-    const hidden = limits.hidesRepo(parts.slice(-2).join("/"));
+    const hidden = limits.hidesRepo(from.path);
     const running = this.running();
     if (running.some((job) => samePlace(job.info.cwd, dest))) throw new Error("This one is being copied already");
     const job: Job = {

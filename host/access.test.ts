@@ -166,6 +166,11 @@ it("knows a hidden repository however its address is written", async () => {
     ["https://git.example.com//Double//slash", "https://git.example.com/double/slash"],
     ["ssh://git@git.example.com:7999/~me/tool.git/", "git@git.example.com:~me/tool"],
     ["https://git.example.com/@scope/kit", "https://git.example.com/@scope/kit"],
+    ["git@[fd7a::5]:acme/tool.git", "git@[fd7a::5]:acme/tool.git"],
+    ["ssh://git@[fd7a::5]:22/acme/other.git", "git@[fd7a::5]:acme/other.git"],
+    ["https://dev.example.com/org/Client/_git/site", "git@ssh.dev.example.com:v3/org/Client/site"],
+    ["git@ssh.dev.example.com:v3/org/Client/shop", "https://dev.example.com/org/Client/_git/shop"],
+    ["C:/mirrors/acme.git", "me/copy12"],
     ["git@git.example.com:alone.git", "https://git.example.com/alone"],
     ["https://someone@git.example.com/Quoted/one;two", "https://git.example.com/quoted/one;two"],
   ];

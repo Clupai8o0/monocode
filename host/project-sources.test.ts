@@ -193,7 +193,7 @@ describe("clone", () => {
     const one = sources();
     const hidden = join(work, "secret");
     mkdirSync(hidden);
-    const limits: SourceLimits = { hides: (folder) => folder.startsWith(hidden), hidesRepo: (name) => name === "me/secret" };
+    const limits: SourceLimits = { hides: (folder) => folder.startsWith(hidden), hidesRepo: (name) => name.endsWith("me/secret") };
     const missing = "Folder not found on this machine";
     await expect(one.clone("phone", { from: "me/app", folder: hidden }, limits)).rejects.toThrow(missing);
     await expect(one.clone("phone", { from: "me/app", folder: join(work, "nowhere") }, limits)).rejects.toThrow(missing);
