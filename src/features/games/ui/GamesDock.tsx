@@ -88,6 +88,23 @@ function ArcadePanel({ game, controls, active }: { game: GridGame; controls: Ref
   );
 }
 
+/**
+ * The chip one row up or down from `index`, in the same column. A short last
+ * row gives its last chip. Null when there is no row that way.
+ */
+export function chipInNextRow(index: number, step: 1 | -1, columns: number, count: number)
+{
+  const next = index + step * columns;
+  if (next < 0) {
+    return null;
+  }
+  if (next < count) {
+    return next;
+  }
+  const lastRow = Math.floor((count - 1) / columns);
+  return Math.floor(index / columns) < lastRow ? count - 1 : null;
+}
+
 /** The game chips and the picked game. Used by the dock and by the Play page. */
 export function GamesArea({ active = true, trailing }: { active?: boolean; trailing?: ReactNode })
 {
@@ -96,23 +113,9 @@ export function GamesArea({ active = true, trailing }: { active?: boolean; trail
   const panel = useRef<HTMLDivElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
 
-  function revealSelection()
-  {
-    tabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }
-
-  useEffect(() => {
-    if (active && tabs.current && typeof ResizeObserver !== "undefined") {
-      const observer = new ResizeObserver(revealSelection);
-      observer.observe(tabs.current);
-      return () => observer.disconnect();
-    }
-  }, [active]);
-
   useEffect(() => {
     if (active) {
       setOpened(previous => previous.has(selected) ? previous : new Set(previous).add(selected));
-      revealSelection();
       panel.current?.focus();
     }
   }, [selected, active]);
@@ -122,26 +125,35 @@ export function GamesArea({ active = true, trailing }: { active?: boolean; trail
     remember(LAST_KEY, id);
     setSelected(id);
     if (id === selected) {
-      revealSelection();
       panel.current?.focus();
     }
   }
 
   return (
     <>
-      <header className="flex items-center gap-2 px-3 pt-4">
-        <div ref={tabs} role="tablist" aria-label="Games" className="flex min-w-0 flex-1 scroll-px-1 overflow-x-auto rounded-lg bg-selection-subtle p-1">
+      <header className="flex items-start gap-2 px-3 pt-4">
+        {/* Every game shows at once. A narrow dock wraps them onto more rows, so none is off to the side. */}
+        <div ref={tabs} role="tablist" aria-label="Games" className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fit,minmax(4.25rem,1fr))] gap-0.5 rounded-lg bg-selection-subtle p-1">
           {DOCK_GAMES.map(({ id, label }, index) => (
             <button key={id} type="button" role="tab" id={`game-${id}`} aria-controls={`panel-${id}`}
               aria-selected={selected === id} tabIndex={selected === id ? 0 : -1}
-              className="h-8 grow shrink-0 rounded-md px-3 text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
+              className="h-8 rounded-md px-2 text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
               onClick={() => pick(id)}
               onKeyDown={event => {
+                const chips = Array.from(tabs.current?.querySelectorAll("button") ?? []);
+                let next: number | null = null;
                 if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-                  event.preventDefault();
-                  const next = index + (event.key === "ArrowLeft" ? -1 : 1);
-                  // Browse without loading a game until Enter or Space selects it.
-                  tabs.current?.querySelectorAll("button")[(next + DOCK_GAMES.length) % DOCK_GAMES.length].focus();
+                  next = (index + (event.key === "ArrowLeft" ? -1 : 1) + chips.length) % chips.length;
+                } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                  const columns = chips.filter(chip => chip.offsetTop === chips[0].offsetTop).length;
+                  next = chipInNextRow(index, event.key === "ArrowUp" ? -1 : 1, columns, chips.length);
+                } else {
+                  return;
+                }
+                event.preventDefault();
+                // Browse without loading a game until Enter or Space selects it.
+                if (next !== null) {
+                  chips[next].focus();
                 }
               }}>
               {label}
@@ -204,7 +216,7 @@ export function GamesDock({ busy, belowMenu, onClose }: Props)
     <aside aria-label="Play" className={`games-dock fixed right-0 bottom-0 z-30 isolate flex w-[360px] max-w-full flex-col bg-background-base text-content shadow-xl ${belowMenu ? "top-17" : "top-10"}`}>
       <GamesArea trailing={
         <button type="button" aria-label="Close play panel" title="Close play panel (Esc)"
-          className="grid size-8 place-items-center rounded-md text-content/60 hover:bg-selection hover:text-content focus-visible:outline-2 focus-visible:outline-accent"
+          className="mt-1 grid size-8 shrink-0 place-items-center rounded-md text-content/60 hover:bg-selection hover:text-content focus-visible:outline-2 focus-visible:outline-accent"
           onClick={onClose}>
           <X className="size-4" />
         </button>
