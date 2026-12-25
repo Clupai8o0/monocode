@@ -1190,6 +1190,9 @@ export class HostEngine {
           // A title/branch request may finish after the conversation was deleted.
           const currentBeforeRename = this.store.session(id);
           if (currentBeforeRename.autoWorktreeBranch !== temporary) return;
+          // An update waits for this, so only a forced stop gets here: it
+          // must not find a branch half renamed.
+          if (this.closing) return;
           const project = this.store.project(value.projectId);
           await renameHostWorktreeBranch(project.cwd, cwd, temporary, branch,
             () => this.store.session(id).autoWorktreeBranch === temporary);
