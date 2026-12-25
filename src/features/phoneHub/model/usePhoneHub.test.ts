@@ -11,6 +11,7 @@ import type { Session } from "../../sessions/model/session";
 import { listSessionsByProject, peekSession, type SessionSummary } from "../../sessions/data/sessionStore";
 import { PhoneHubSettings } from "../ui/PhoneHubSettings";
 import { usePhoneHub } from "./usePhoneHub";
+import { configurePhoneHub } from "./settings";
 import type { HubEntry } from "./phoneHub";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -186,7 +187,18 @@ it("publishes stored and live chats, observes text-only changes and persists the
   expect(publications[2].nodeId).toBe(first.nodeId);
   await click();
   await act(async () => vi.advanceTimersByTimeAsync(30_000));
-  expect(publications).toHaveLength(3);
+  // Switching off sends one last, empty list. Closing the window did not.
+  expect(publications).toHaveLength(4);
+  expect(publications[3]).toMatchObject({ nodeId: first.nodeId, projects: [], sessions: [] });
+});
+
+it("takes its chats off the old hub when another is chosen", async () => {
+  await render();
+  await click();
+  await act(async () => configurePhoneHub("local-engine", false));
+  await act(async () => vi.advanceTimersByTimeAsync(30_000));
+  expect(publications).toHaveLength(2);
+  expect(publications[1]).toMatchObject({ projects: [], sessions: [] });
 });
 
 it("keeps archived and aliased client chats off the wire, including their projects", async () => {

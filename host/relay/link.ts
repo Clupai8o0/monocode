@@ -99,7 +99,7 @@ export class RelayLink {
   }
 
   /** A new code for one phone, as the link its QR holds. */
-  code(rights: readonly PhoneRight[]): { link: string; secret: string; expiresAt: number } {
+  code(rights: readonly PhoneRight[]): { link: string; secret: string; expiresAt: number; lasts: number } {
     this.reload();
     if (!this.config || this.config.off) throw new Error(this.error ?? "Phones are switched off on this machine");
     const code = this.store.addPhoneCode(rights);

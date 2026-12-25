@@ -2,10 +2,15 @@ package com.clupai.monocode
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.clupai.monocode.model.PhoneStore
+import java.io.IOException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -14,6 +19,8 @@ import javax.crypto.spec.GCMParameterSpec
 private const val ALIAS = "monocode-phone"
 private const val SEALED = "sealed:"
 private const val IV_BYTES = 12
+private const val TRIES = 3
+private const val TRY_AGAIN_MS = 100L
 
 /** The values that hold a token or this phone's own key. The others are names and ids. */
 private val SECRET = setOf("pairing", "others")
@@ -64,24 +71,51 @@ internal class AndroidPhoneStore(context: Context) : PhoneStore
         return SEALED + Base64.encodeToString(sealed, Base64.NO_WRAP)
     }
 
-    /** Null when the keystore lost the key: the machines have to be connected again. */
+    /**
+     * Null when the key that sealed it is gone: the machines have to be connected again. Any other error may pass, and
+     * must not look like a phone without machines.
+     */
     private fun open(key: String, text: String): String?
     {
-        return try {
-            val sealed = Base64.decode(text, Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, sealed, 0, IV_BYTES))
-            cipher.updateAAD(key.encodeToByteArray())
-            cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES).decodeToString()
-        } catch (_: Exception) {
-            null
+        var tries = 0
+        while (true) {
+            try {
+                val sealed = Base64.decode(text, Base64.NO_WRAP)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, savedKey() ?: return null, GCMParameterSpec(128, sealed, 0, IV_BYTES))
+                cipher.updateAAD(key.encodeToByteArray())
+                return cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES).decodeToString()
+            } catch (error: Exception) {
+                if (error.meansLost()) {
+                    return null
+                }
+                tries += 1
+                if (tries == TRIES) {
+                    throw IOException("Can't open this phone's saved machines", error)
+                }
+                Thread.sleep(TRY_AGAIN_MS)
+            }
         }
     }
 
+    private fun Exception.meansLost(): Boolean
+    {
+        return this is AEADBadTagException || this is BadPaddingException || this is UnrecoverableKeyException ||
+            this is KeyPermanentlyInvalidatedException || this is IllegalArgumentException
+    }
+
+    private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    private fun savedKey(): SecretKey? = keyStore().getKey(ALIAS, null) as? SecretKey
+
     private fun secretKey(): SecretKey
     {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
+        try {
+            savedKey()?.let { return it }
+        } catch (_: UnrecoverableKeyException) {
+            // It can never be used again, and would stop every save.
+            keyStore().deleteEntry(ALIAS)
+        }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         val purposes = KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         generator.init(

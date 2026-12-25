@@ -11,7 +11,7 @@ import {
   type HostPhones,
   type RemoteMachine,
 } from "../../connections/model/protocol";
-import { configurePhoneHub } from "../../phoneHub/model/settings";
+import { configurePhoneHub, readPhoneHubConfig, usePhoneHubConfig } from "../../phoneHub/model/settings";
 import { DEFAULT_RELAY } from "../model/relay";
 import { ConnectPhoneDialog } from "./ConnectPhoneDialog";
 
@@ -33,10 +33,11 @@ function computerName(machine: RemoteMachine) {
 function rightsText(rights: readonly HostPhoneRight[]) {
   const has = (right: HostPhoneRight) => rights.includes(right);
   const parts = ["can read"];
-  if (has("chat")) parts.push("chat");
+  if (has("chat")) parts.push("chat", "answer approvals");
   if (has("files") && has("edit")) parts.push("open", "change files");
   else if (has("files")) parts.push("open files");
   else if (has("edit")) parts.push("change files");
+  if (has("edit")) parts.push("delete chats");
   if (parts.length === 1) return parts[0];
   if (parts.length === 2) return `${parts[0]} and ${parts[1]}`;
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
@@ -53,26 +54,41 @@ function seenText(phone: HostPhones["phones"][number], now = Date.now()) {
 }
 
 export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]; loaded: boolean }) {
-  const [able, setAble] = useState<ReadonlySet<string>>(new Set());
-  const [asked, setAsked] = useState(false);
+  /** Whether each computer that has answered can do phones. */
+  const [answers, setAnswers] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [silent, setSilent] = useState<ReadonlySet<string>>(new Set());
   const [choice, setChoice] = useState("");
   const [snapshot, setSnapshot] = useState<{ machineId: string; phones: HostPhones } | null>(null);
-  const [error, setError] = useState("");
+  const [refreshError, setRefreshError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<string | null>(null);
-  const [dialog, setDialog] = useState(false);
+  const [dialog, setDialog] = useState<string | null>(null);
   const [needAddress, setNeedAddress] = useState(false);
   const [relayDraft, setRelayDraft] = useState<string | undefined>(undefined);
   const [join, setJoin] = useState("");
   const alive = useRef(true);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const connectRef = useRef<HTMLButtonElement>(null);
+  /** Moves with every change, so a list read before it is thrown away. */
+  const changes = useRef(0);
+  const asking = useRef(new Set<string>());
+  const silentRef = useRef(silent);
+  silentRef.current = silent;
+  const machinesRef = useRef(machines);
+  machinesRef.current = machines;
   const joinHint = useId();
+  const hub = usePhoneHubConfig();
 
+  const able = (machine: RemoteMachine) => answers.get(machine.id) === true;
   const capable = [
-    ...machines.filter(machine => machine.id === LOCAL_ENGINE_MACHINE_ID && able.has(machine.id)),
-    ...machines.filter(machine => machine.id !== LOCAL_ENGINE_MACHINE_ID && able.has(machine.id)),
+    ...machines.filter(machine => machine.id === LOCAL_ENGINE_MACHINE_ID && able(machine)),
+    ...machines.filter(machine => machine.id !== LOCAL_ENGINE_MACHINE_ID && able(machine)),
   ];
+  const waiting = machines.some(machine => !onOldEngine(machine) && !answers.has(machine.id) && !silent.has(machine.id));
+  const tooOld = machines.some(machine => onOldEngine(machine) || answers.get(machine.id) === false);
+  const unanswered = machines.filter(machine => silent.has(machine.id) && !able(machine));
   const fallback = capable[0]?.id ?? "";
   const chosen = choice && capable.some(machine => machine.id === choice) ? choice : fallback;
   const chosenRef = useRef(chosen);
@@ -88,36 +104,53 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     };
   }, []);
 
+  const describe = async (item: RemoteMachine) => {
+    if (asking.current.has(item.id)) return;
+    asking.current.add(item.id);
+    const host = await remoteRequest<HostDescriptor>(item.id, "environment.describe", {}).catch(reason => {
+      console.warn("[phones] No answer from", item.name, reason);
+      return null;
+    });
+    asking.current.delete(item.id);
+    if (!alive.current) return;
+    // No answer says nothing new, so an earlier yes stays.
+    if (host) {
+      setAnswers(current => new Map(current).set(item.id, !!host.capabilities?.includes("phones")));
+    }
+    setSilent(current => {
+      const next = new Set(current);
+      if (host) next.delete(item.id);
+      else next.add(item.id);
+      return next;
+    });
+  };
+
   useEffect(() => {
     if (!loaded) return;
-    let dead = false;
     // The old engine is never asked; this screen offers a move instead.
-    const list = machines.filter(machine => !onOldEngine(machine));
     // One that is slow or off must not hold up the others.
-    void Promise.all(list.map(async item => {
-      const host = await remoteRequest<HostDescriptor>(item.id, "environment.describe", {}).catch(() => null);
-      if (dead) return;
-      setAble(current => {
-        const next = new Set(current);
-        if (host?.capabilities?.includes("phones")) next.add(item.id);
-        else next.delete(item.id);
-        return next;
-      });
-    })).then(() => {
-      if (!dead) setAsked(true);
-    });
-    return () => {
-      dead = true;
-    };
+    for (const item of machines) {
+      if (!onOldEngine(item)) void describe(item);
+    }
   }, [loaded, machines]);
 
   useEffect(() => {
-    setError("");
+    const timer = setInterval(() => {
+      for (const item of machinesRef.current) {
+        if (silentRef.current.has(item.id)) void describe(item);
+      }
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    setRefreshError("");
+    setActionError("");
     setConfirming(null);
     setRelayDraft(undefined);
     setJoin("");
     setNeedAddress(false);
-    setDialog(false);
+    setDialog(null);
   }, [chosen]);
 
   useEffect(() => {
@@ -126,57 +159,65 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     addressRef.current?.focus();
   }, [needAddress]);
 
+  const current = (machineId: string) => alive.current && chosenRef.current === machineId;
+
+  const load = (machineId: string) => {
+    const before = changes.current;
+    const stale = () => !current(machineId) || changes.current !== before;
+    return remoteRequest<HostPhones>(machineId, "phones.get", {})
+      .then(next => {
+        if (stale()) return;
+        setSnapshot({ machineId, phones: next });
+        setRefreshError("");
+      })
+      .catch(reason => {
+        if (!stale()) setRefreshError(errorText(reason));
+      });
+  };
+
   useEffect(() => {
     if (!chosen) return;
     const machineId = chosen;
-    let dead = false;
     let running = false;
     const run = () => {
-      if (dead || running) return;
+      if (running) return;
       running = true;
-      void remoteRequest<HostPhones>(machineId, "phones.get", {})
-        .then(next => {
-          if (dead || !alive.current || chosenRef.current !== machineId) return;
-          setSnapshot({ machineId, phones: next });
-          setError("");
-        })
-        .catch(reason => {
-          if (dead || !alive.current || chosenRef.current !== machineId) return;
-          setError(errorText(reason));
-        })
-        .finally(() => {
-          running = false;
-        });
+      void load(machineId).finally(() => {
+        running = false;
+      });
     };
     run();
     const timer = setInterval(run, 3000);
-    return () => {
-      dead = true;
-      clearInterval(timer);
-    };
+    return () => clearInterval(timer);
   }, [chosen]);
 
-  const apply = (machineId: string, next: HostPhones) => {
-    if (!alive.current || chosenRef.current !== machineId) return;
-    setSnapshot({ machineId, phones: next });
-    setError("");
-  };
-
-  const setup = async (machineId: string, params: { relay?: string; join?: string; off?: boolean }) => {
-    const next = await remoteRequest<HostPhones>(machineId, "phones.setup", params);
-    apply(machineId, next);
+  const change = async (machineId: string, method: string, params: object) => {
+    changes.current++;
+    const next = await remoteRequest<HostPhones>(machineId, method, params);
+    changes.current++;
+    if (current(machineId)) {
+      setSnapshot({ machineId, phones: next });
+      setRefreshError("");
+    }
     return next;
   };
 
+  const setup = (machineId: string, params: { relay?: string; join?: string; off?: boolean }) =>
+    change(machineId, "phones.setup", params);
+
+  const failed = (machineId: string, reason: unknown) => {
+    if (current(machineId)) setActionError(errorText(reason));
+  };
+
   const turn = (off: boolean) => {
-    void setup(chosen, { off }).catch(reason => {
-      if (alive.current) setError(errorText(reason));
-    });
+    const machineId = chosen;
+    setActionError("");
+    void setup(machineId, { off }).catch(reason => failed(machineId, reason));
   };
 
   const connect = async () => {
     if (!phones || !chosen) return;
-    setError("");
+    setActionError("");
     if (!phones.relay && !DEFAULT_RELAY) {
       setNeedAddress(true);
       return;
@@ -188,10 +229,12 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
       } else if (phones.state === "off") {
         await setup(chosen, { off: false });
       }
-      if (!alive.current || chosenRef.current !== chosen) return;
-      setDialog(true);
+      if (!current(chosen)) return;
+      // Another computer answering late must not take the dialog's place.
+      setChoice(chosen);
+      setDialog(chosen);
     } catch (reason) {
-      if (alive.current) setError(errorText(reason));
+      failed(chosen, reason);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -200,17 +243,17 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   const saveServer = async () => {
     if (!chosen) return;
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
       const params: { relay: string; join?: string } = { relay: relayValue.trim() };
       if (join.trim()) params.join = join.trim();
       await setup(chosen, params);
-      if (!alive.current) return;
+      if (!current(chosen)) return;
       setJoin("");
       setRelayDraft(undefined);
       setNeedAddress(false);
     } catch (reason) {
-      if (alive.current) setError(errorText(reason));
+      failed(chosen, reason);
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -219,27 +262,41 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   const remove = async (id: string) => {
     if (!chosen) return;
     setBusy(true);
-    setError("");
+    setActionError("");
     try {
-      const next = await remoteRequest<HostPhones>(chosen, "phones.remove", { id });
-      if (!alive.current || chosenRef.current !== chosen) return;
-      apply(chosen, next);
-      setConfirming(null);
+      await change(chosen, "phones.remove", { id });
+      if (current(chosen)) setConfirming(null);
     } catch (reason) {
-      if (alive.current) setError(errorText(reason));
+      failed(chosen, reason);
     } finally {
       if (alive.current) setBusy(false);
     }
   };
 
-  const refresh = () => {
-    if (!chosen) return;
-    const machineId = chosen;
-    void remoteRequest<HostPhones>(machineId, "phones.get", {})
-      .then(next => apply(machineId, next))
-      .catch(reason => {
-        if (alive.current && chosenRef.current === machineId) setError(errorText(reason));
-      });
+  /** A phone just joined, so lists read before now are out of date. */
+  const refresh = (machineId: string) => {
+    changes.current++;
+    void load(machineId);
+  };
+
+  const otherHub = IS_MAC && hub.enabled && hub.machineId !== LOCAL_ENGINE_MACHINE_ID;
+  const sendFromHere = () => {
+    setActionError("");
+    try {
+      configurePhoneHub(LOCAL_ENGINE_MACHINE_ID, true);
+    } catch (reason) {
+      console.warn("[phones] Could not save the phone settings", reason);
+      setActionError("Couldn’t save the change on this Mac.");
+    }
+  };
+
+  const paired = (machineId: string) => {
+    if (machineId === LOCAL_ENGINE_MACHINE_ID && IS_MAC) {
+      const saved = readPhoneHubConfig();
+      // Another computer already sending is the person's choice.
+      if (!saved.enabled || saved.machineId === LOCAL_ENGINE_MACHINE_ID) sendFromHere();
+    }
+    refresh(machineId);
   };
 
   const status = !phones ? ""
@@ -259,6 +316,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
         </div>
         {capable.length > 0 && (
           <button
+            ref={connectRef}
             type="button"
             className={`${button} flex shrink-0 items-center gap-2`}
             disabled={!phones || busy}
@@ -270,11 +328,17 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
         )}
       </div>
 
-      {asked && capable.length === 0 && (
+      {loaded && !waiting && tooOld && capable.length === 0 && (
         <p className="text-[12px] leading-relaxed text-content/45">
           Update MonoCode on your computers to connect a phone.
         </p>
       )}
+
+      {unanswered.map(item => (
+        <p key={item.id} className="text-[12px] leading-relaxed text-content/45">
+          {computerName(item)} isn't answering.
+        </p>
+      ))}
 
       {capable.length > 1 && (
         <div className="flex items-center justify-between gap-4 text-[13px]">
@@ -348,9 +412,21 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
         </div>
       )}
 
-      {error ? (
-        <p role="alert" className="break-words text-[12px] leading-relaxed text-red-400">{error}</p>
-      ) : null}
+      {chosen === LOCAL_ENGINE_MACHINE_ID && otherHub && phones && phones.phones.length > 0 && (
+        <div className="flex flex-wrap items-center gap-x-1 text-[12px] leading-relaxed text-content/50">
+          <span>
+            This Mac's open chats go to your phone through{" "}
+            {machines.find(item => item.id === hub.machineId)?.name ?? "another computer"}.
+          </span>
+          <button type="button" className={quiet} onClick={sendFromHere}>
+            Send them from this Mac instead
+          </button>
+        </div>
+      )}
+
+      {[actionError, refreshError].map((message, index) => message ? (
+        <p key={index} role="alert" className="break-words text-[12px] leading-relaxed text-red-400">{message}</p>
+      ) : null)}
 
       {machine && (
         <details ref={detailsRef} className="text-[12px] text-content/45">
@@ -403,17 +479,18 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
         </details>
       )}
 
-      {dialog && machine && (
+      {dialog === chosen && machine && (
         <ConnectPhoneDialog
+          key={chosen}
           machineId={chosen}
           computerName={computerName(machine)}
-          onClose={() => setDialog(false)}
-          onConnected={() => {
-            if (chosen === LOCAL_ENGINE_MACHINE_ID && IS_MAC) {
-              configurePhoneHub(LOCAL_ENGINE_MACHINE_ID, true);
-            }
-            refresh();
+          serverState={phones?.state}
+          serverError={phones?.error}
+          onClose={() => {
+            setDialog(null);
+            connectRef.current?.focus();
           }}
+          onConnected={() => paired(chosen)}
         />
       )}
     </section>

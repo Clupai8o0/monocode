@@ -4,7 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
@@ -29,6 +31,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.Screen
+
+/** Shown when the phone's keystore doesn't answer. Nothing is lost. */
+@Composable
+fun Locked(onRetry: () -> Unit)
+{
+    MonoTheme {
+        Column(
+            modifier = Modifier.fillMaxSize().background(Mono.Background).padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+        ) {
+            Text("Can't open your saved machines right now", color = Mono.Text)
+            TextButton(onClick = onRetry) { Text("Try again") }
+        }
+    }
+}
 
 @Composable
 fun AppRoot(model: PhoneModel, onExit: () -> Unit)

@@ -443,6 +443,7 @@ export function createHostRpc(
       case "phones.setup":
       case "phones.code":
       case "phones.used":
+      case "phones.cancel":
       case "phones.remove":
       case "phones.hide":
         result = answerPhones(engine.store, options.phones?.(), method, params);

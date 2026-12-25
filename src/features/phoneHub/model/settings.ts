@@ -40,6 +40,11 @@ function subscribe(listener: () => void) {
   };
 }
 
+/** The settings as saved right now. */
+export function readPhoneHubConfig() {
+  return parse(stored());
+}
+
 export function usePhoneHubConfig() {
   const raw = useSyncExternalStore(subscribe, stored);
   return useMemo(() => parse(raw), [raw]);

@@ -428,14 +428,21 @@ export class HostStore {
     this.db.prepare("UPDATE phones SET last_seen=? WHERE device=?").run(Date.now(), id);
   }
 
-  /** A code to show as a QR. It works once and stops working after `lifetime`. */
-  addPhoneCode(rights: readonly PhoneRight[], lifetime = PHONE_CODE_MS): { secret: string; expiresAt: number } {
+  /** A code to show as a QR. It works once and stops working after `lifetime`,
+   * or when a newer one is made: a code nobody sees any more may give other rights. */
+  addPhoneCode(rights: readonly PhoneRight[], lifetime = PHONE_CODE_MS): { secret: string; expiresAt: number; lasts: number } {
     const secret = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + lifetime;
-    this.db.prepare("DELETE FROM phone_codes WHERE expires_at<=?").run(Date.now());
+    this.db.prepare("DELETE FROM phone_codes WHERE expires_at<=? OR device IS NULL").run(Date.now());
     this.db.prepare("INSERT INTO phone_codes (secret, rights, expires_at) VALUES (?, ?, ?)")
       .run(secret, JSON.stringify(rights), expiresAt);
-    return { secret, expiresAt };
+    return { secret, expiresAt, lasts: lifetime };
+  }
+
+  /** Stops a code, unless a phone was first: then says which. */
+  cancelPhoneCode(secret: string): HostDevice | null {
+    this.db.prepare("DELETE FROM phone_codes WHERE secret=? AND device IS NULL").run(secret);
+    return this.phoneCodeUse(secret) ?? null;
   }
 
   /** Codes that have not expired, newest first. Used ones too: see `usePhoneCode`. */

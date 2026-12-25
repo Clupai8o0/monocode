@@ -114,9 +114,10 @@ export type HostPhones = {
   /** Folders no phone may see. */
   hidden: string[];
 };
-/** Answers `phones.code`: the link a QR holds. It works once, until `expiresAt`. */
-export type HostPhoneCode = { link: string; secret: string; expiresAt: number };
-/** Answers `phones.used`: null while the code still waits for a phone. */
+/** Answers `phones.code`: the link a QR holds. It works once, for `lasts` milliseconds. The time left is given too
+ * because two computers' clocks differ. */
+export type HostPhoneCode = { link: string; secret: string; expiresAt: number; lasts: number };
+/** Answers `phones.used`: null while the code still waits for a phone. `phones.cancel`: null if no phone used it. */
 export type HostPhoneUse = { id: string; name: string } | null;
 export type HostDirectory = {
   path: string;

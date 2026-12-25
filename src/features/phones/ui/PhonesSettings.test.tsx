@@ -45,6 +45,23 @@ let codeTtl: number;
 let codeN: number;
 let usedCount: number;
 let pairOnSecond: boolean;
+/** The one code that still works, as the engine keeps it. */
+let openCode: string;
+let spent: Map<string, { id: string; name: string }>;
+let usedError: string;
+let holdUsed: boolean;
+let heldUsed: (() => void)[];
+let failMethod: string;
+let holdMethod: string;
+let releases: (() => void)[];
+
+function usePhone(secret: string, machineId = mac.id) {
+  const next = store[machineId] ?? blank();
+  next.phones = [{ id: "pixel", name: "Pixel", rights: ["chat", "files", "edit"], online: true }];
+  store[machineId] = next;
+  spent.set(secret, { id: "pixel", name: "Pixel" });
+  openCode = "";
+}
 
 function blank(): HostPhones {
   return { state: "off", phones: [], hidden: [] };
@@ -52,10 +69,13 @@ function blank(): HostPhones {
 
 function issued(): HostPhoneCode {
   codeN += 1;
+  openCode = `secret-${codeN}`;
   return {
     link: `https://phones.example/${codeN}`,
-    secret: `secret-${codeN}`,
-    expiresAt: Date.now() + codeTtl,
+    secret: openCode,
+    // The engine's clock is an hour behind this one.
+    expiresAt: Date.now() + codeTtl - 3_600_000,
+    lasts: codeTtl,
   };
 }
 
@@ -83,6 +103,15 @@ beforeEach(() => {
   codeN = 0;
   usedCount = 0;
   pairOnSecond = false;
+  openCode = "";
+  spent = new Map();
+  usedError = "";
+  holdUsed = false;
+  heldUsed = [];
+  failMethod = "";
+  holdMethod = "";
+  releases = [];
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.mocked(QRCode.toDataURL).mockClear();
   vi.mocked(invoke).mockReset();
   vi.mocked(invoke).mockImplementation(async (command, args) => {
@@ -91,6 +120,8 @@ beforeEach(() => {
       machineId: string; method: string; params: Record<string, unknown>;
     };
     calls.push({ machineId, method, params: params ?? {} });
+    if (method === holdMethod) await new Promise<void>(resolve => releases.push(resolve));
+    if (method === failMethod) throw new Error(`${method} failed`);
     if (method === "environment.describe") {
       if (down.has(machineId)) throw new Error("Offline");
       return { name: machineId, capabilities: able.has(machineId) ? ["phones"] : ["workspace.run"] };
@@ -107,6 +138,7 @@ beforeEach(() => {
       if (typeof params.relay === "string") next.relay = params.relay;
       if (params.off === true) next.state = "off";
       if (params.off === false) next.state = "connected";
+      if (typeof params.relay === "string" && params.off !== true) next.state = "connecting";
       store[machineId] = next;
       return structuredClone(next);
     }
@@ -116,14 +148,18 @@ beforeEach(() => {
       return issued();
     }
     if (method === "phones.used") {
+      const secret = String(params.secret);
       usedCount += 1;
-      if (pairOnSecond && usedCount >= 2) {
-        const next = store[machineId] ?? blank();
-        next.phones = [{ id: "pixel", name: "Pixel", rights: ["chat", "files", "edit"], online: true }];
-        store[machineId] = next;
-        return { id: "pixel", name: "Pixel" };
-      }
-      return null;
+      if (usedError) throw new Error(usedError);
+      if (pairOnSecond && usedCount >= 2 && secret === openCode) usePhone(secret, machineId);
+      const answer = spent.get(secret) ?? null;
+      if (holdUsed) await new Promise<void>(resolve => heldUsed.push(resolve));
+      return answer;
+    }
+    if (method === "phones.cancel") {
+      const secret = String(params.secret);
+      if (secret === openCode) openCode = "";
+      return spent.get(secret) ?? null;
     }
     if (method === "phones.remove") {
       const next = store[machineId] ?? blank();
@@ -215,6 +251,8 @@ it("says to update when no computer can connect a phone", async () => {
   down.add(vivo.id);
   await render();
   expect(container.textContent).toContain("Update MonoCode on your computers to connect a phone.");
+  expect(container.textContent).toContain("Vivobook isn't answering.");
+  expect(container.textContent).not.toContain("This Mac isn't answering.");
   expect(button("Connect a phone")).toBeUndefined();
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(container.querySelector('[role="status"]')).toBeNull();
@@ -259,7 +297,7 @@ it("lists this Mac first and switches to the other computer", async () => {
   });
   await settle();
   expect(container.textContent).toContain("Laptop");
-  expect(container.textContent).toContain("Connected now · can read and chat");
+  expect(container.textContent).toContain("Connected now · can read, chat and answer approvals");
   expect(container.textContent).not.toContain("Desk");
   expect(sent("phones.get", vivo.id).length).toBeGreaterThan(0);
 });
@@ -348,14 +386,16 @@ it("describes what a phone may do", async () => {
   const text = container.textContent ?? "";
   const time = new Date(now).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const date = new Date(earlier).toLocaleDateString();
-  expect(text).toContain("Connected now · can read and chat");
-  expect(text).toContain(`Last used ${time} · can read, chat and open files`);
-  expect(text).toContain(`Last used ${date} · can read, chat, open and change files`);
+  expect(text).toContain("Connected now · can read, chat and answer approvals");
+  expect(text).toContain(`Last used ${time} · can read, chat, answer approvals and open files`);
+  expect(text).toContain(
+    `Last used ${date} · can read, chat, answer approvals, open, change files and delete chats`,
+  );
   expect(text).toContain("Not used yet · can read");
   expect(text).toContain("Not used yet · can read and open files");
-  expect(text).toContain("Not used yet · can read and change files");
-  expect(text).toContain("Not used yet · can read, open and change files");
-  expect(text).toContain("Not used yet · can read, chat and change files");
+  expect(text).toContain("Not used yet · can read, change files and delete chats");
+  expect(text).toContain("Not used yet · can read, open, change files and delete chats");
+  expect(text).toContain("Not used yet · can read, chat, answer approvals, change files and delete chats");
 });
 
 it("removes a phone after confirm", async () => {
@@ -404,7 +444,9 @@ it("asks for a server, saves it, then shows a code", async () => {
   const setups = sent("phones.setup");
   expect(setups[setups.length - 1]?.params).toEqual({ relay: "https://mine.example" });
   await connect();
-  expect(sent("phones.setup").some(call => call.params.off === false)).toBe(true);
+  // Saving the address already switched phones on.
+  expect(sent("phones.setup").some(call => call.params.off === false)).toBe(false);
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Connecting to the server…");
   expect(sent("phones.code")[0]?.params).toEqual({ allow: ["chat", "files", "edit"] });
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Connect a phone to This Mac");
   expect(document.body.textContent).toContain(
@@ -435,20 +477,17 @@ it("asks again with chat only and drops a late code for the old rights", async (
   expect(waiting.map(item => item.allow)).toEqual([["chat", "files", "edit"]]);
   await act(async () => checkbox("Open files")!.click());
   await settle();
-  expect(waiting.map(item => item.allow)).toEqual([["chat", "files", "edit"], ["chat"]]);
-  const fresh: HostPhoneCode = {
-    link: "https://new.example/code", secret: "new-secret", expiresAt: Date.now() + 60_000,
-  };
-  const stale: HostPhoneCode = {
-    link: "https://old.example/code", secret: "old-secret", expiresAt: Date.now() + 60_000,
-  };
+  // Each new code stops the one before it, so the next is asked for only after this answer.
+  expect(waiting.map(item => item.allow)).toEqual([["chat", "files", "edit"]]);
   await act(async () => {
-    waiting[1].resolve(fresh);
+    waiting[0].resolve({ link: "https://old.example/code", secret: "old-secret", expiresAt: 0, lasts: 60_000 });
   });
   await settle();
-  expect(vi.mocked(QRCode.toDataURL).mock.calls.map(call => call[0])).toEqual(["https://new.example/code"]);
+  expect(QRCode.toDataURL).not.toHaveBeenCalled();
+  expect(sent("phones.cancel").map(call => call.params)).toEqual([{ secret: "old-secret" }]);
+  expect(waiting.map(item => item.allow)).toEqual([["chat", "files", "edit"], ["chat"]]);
   await act(async () => {
-    waiting[0].resolve(stale);
+    waiting[1].resolve({ link: "https://new.example/code", secret: "new-secret", expiresAt: 0, lasts: 60_000 });
   });
   await settle();
   expect(vi.mocked(QRCode.toDataURL).mock.calls.map(call => call[0])).toEqual(["https://new.example/code"]);
@@ -465,7 +504,7 @@ it("fades the code when it expires and stops asking", async () => {
   store[mac.id] = { state: "connected", relay: "https://relay.example", phones: [], hidden: [] };
   await render();
   await connect();
-  const clock = () => document.querySelector('[role="dialog"] [role="status"]');
+  const clock = () => document.querySelector('[data-testid="code-clock"]');
   expect(clock()?.textContent?.trim()).toBe("0:05");
   const used = () => sent("phones.used").length;
   const before = used();
@@ -532,4 +571,194 @@ it("shows a failed refresh once, until a later one works", async () => {
   await advance(3_000);
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(status()?.textContent).toContain("No phone connected yet.");
+});
+
+const ready = (): HostPhones => ({
+  state: "connected", relay: "https://relay.example", phones: [], hidden: [],
+});
+const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+const alerts = () => [...document.querySelectorAll('[role="alert"]')].map(item => item.textContent);
+const hubSaved = () => JSON.parse(localStorage.getItem("monocode.phoneHub.v1") ?? "null");
+
+async function open() {
+  able.add(mac.id);
+  store[mac.id] ??= ready();
+  await render();
+  await connect();
+}
+
+async function close() {
+  await act(async () => button("Close")!.click());
+  await settle();
+}
+
+async function release(queue: (() => void)[]) {
+  await act(async () => queue.splice(0).forEach(resolve => resolve()));
+  await settle();
+}
+
+it("cancels the code when the dialog closes", async () => {
+  await open();
+  await close();
+  expect(sent("phones.cancel").map(call => call.params)).toEqual([{ secret: "secret-1" }]);
+  expect(openCode).toBe("");
+});
+
+it("shows a phone that used the code just before the dialog closed", async () => {
+  await open();
+  usePhone("secret-1");
+  await close();
+  expect(container.textContent).toContain("Pixel");
+  expect(hubSaved()).toMatchObject({ machineId: mac.id, enabled: true });
+});
+
+it("cancels a code that arrives after the dialog closed", async () => {
+  holdMethod = "phones.code";
+  await open();
+  await close();
+  holdMethod = "";
+  await release(releases);
+  expect(sent("phones.cancel").map(call => call.params)).toEqual([{ secret: "secret-1" }]);
+});
+
+it("asks for no new code when the old one was just used", async () => {
+  await open();
+  holdUsed = true;
+  usePhone("secret-1");
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  expect(dialog()?.textContent).toContain("Pixel is connected.");
+  expect(sent("phones.code")).toHaveLength(1);
+});
+
+it("counts down on its own clock, whatever the engine's says", async () => {
+  codeTtl = 5_000;
+  await open();
+  expect(document.querySelector('[data-testid="code-clock"]')?.textContent).toBe("0:05");
+  expect(sent("phones.used").length).toBeGreaterThan(0);
+});
+
+it("accepts a used answer that arrives after the deadline", async () => {
+  codeTtl = 5_000;
+  holdUsed = true;
+  spent.set("secret-1", { id: "pixel", name: "Pixel" });
+  await open();
+  await advance(6_000);
+  await release(heldUsed);
+  expect(dialog()?.textContent).toContain("Pixel is connected.");
+});
+
+it("clears a polling error on the next good answer", async () => {
+  usedError = "Lost the computer";
+  await open();
+  expect(alerts()).toEqual(["Lost the computer"]);
+  usedError = "";
+  await advance(1_000);
+  expect(alerts()).toEqual([]);
+  usedError = "Lost the computer";
+  await advance(1_000);
+  usedError = "";
+  pairOnSecond = true;
+  await advance(1_000);
+  expect(dialog()?.textContent).toContain("Pixel is connected.");
+  expect(alerts()).toEqual([]);
+});
+
+it("keeps a failed action's message through later refreshes", async () => {
+  able.add(mac.id);
+  store[mac.id] = { ...ready(), state: "off" };
+  failMethod = "phones.setup";
+  await render();
+  await act(async () => button("Switch on")!.click());
+  await settle();
+  await advance(3_000);
+  expect(alerts()).toEqual(["phones.setup failed"]);
+});
+
+it("does not let an older list undo a removal", async () => {
+  able.add(mac.id);
+  store[mac.id] = { ...ready(), phones: [{ id: "pixel", name: "Pixel", rights: [], online: true }] };
+  await render();
+  const before = structuredClone(store[mac.id]);
+  holdGets = true;
+  await advance(3_000);
+  await act(async () => button("Remove Pixel")!.click());
+  await act(async () => button("Remove phone")!.click());
+  await settle();
+  await act(async () => held[0].resolve(before));
+  await settle();
+  expect(container.textContent).not.toContain("Pixel");
+});
+
+it("keeps one computer's failure off another", async () => {
+  list = [mac, vivo];
+  able.add(mac.id);
+  able.add(vivo.id);
+  store[mac.id] = { ...ready(), state: "off" };
+  holdMethod = "phones.setup";
+  failMethod = "phones.setup";
+  await render();
+  await act(async () => button("Switch on")!.click());
+  await pick("Vivobook");
+  await release(releases);
+  expect(alerts()).toEqual([]);
+});
+
+it("says in the dialog what the server says", async () => {
+  await open();
+  store[mac.id] = { ...ready(), state: "connecting" };
+  await advance(3_000);
+  expect(dialog()?.textContent).toContain("Connecting to the server…");
+  expect(dialog()?.querySelector("img")).toBeTruthy();
+  store[mac.id] = { ...ready(), state: "connecting", error: "The server refused this computer. Check its join key" };
+  await advance(3_000);
+  expect(dialog()?.querySelector('[role="alert"]')?.textContent).toBe(
+    "The server refused this computer. Check its join key",
+  );
+  expect(dialog()?.querySelector("img")?.className).toContain("opacity-15");
+});
+
+it("asks a silent computer again, and keeps one that stops answering", async () => {
+  down.add(mac.id);
+  able.add(mac.id);
+  await render();
+  expect(container.textContent).toContain("This Mac isn't answering.");
+  expect(container.textContent).not.toContain("Update MonoCode");
+  down.clear();
+  await advance(15_000);
+  expect(button("Connect a phone")).toBeTruthy();
+  expect(container.textContent).not.toContain("isn't answering.");
+  store[mac.id] = ready();
+  await advance(3_000);
+  await connect();
+  down.add(mac.id);
+  list = [{ ...mac }];
+  await render();
+  expect(dialog()).toBeTruthy();
+});
+
+it("leaves another computer's hub on, and can switch to this Mac", async () => {
+  list = [mac, vivo];
+  localStorage.setItem("monocode.phoneHub.v1", JSON.stringify({ nodeId: "n", machineId: vivo.id, enabled: true }));
+  pairOnSecond = true;
+  await open();
+  await advance(1_000);
+  expect(hubSaved().machineId).toBe(vivo.id);
+  expect(container.textContent).toContain("This Mac's open chats go to your phone through Vivobook.");
+  await act(async () => button("Send them from this Mac instead")!.click());
+  expect(hubSaved()).toMatchObject({ machineId: mac.id, enabled: true });
+  expect(container.textContent).not.toContain("go to your phone through");
+});
+
+it("moves focus into the dialog and back, and announces the result", async () => {
+  await open();
+  expect(document.activeElement?.textContent).toBe("Connect a phone to This Mac");
+  const live = dialog()!.querySelector('[role="status"]')!;
+  expect(live.textContent).toBe("");
+  pairOnSecond = true;
+  await advance(1_000);
+  expect(dialog()!.querySelector('[role="status"]')).toBe(live);
+  expect(live.textContent).toBe("Pixel is connected.");
+  await close();
+  expect(document.activeElement).toBe(button("Connect a phone"));
 });

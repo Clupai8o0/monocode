@@ -615,3 +615,33 @@ it("refuses chats without runtimes and ignores a poll settling after switch-off"
   expect(dispatch).not.toHaveBeenCalled();
   expect(ack).toHaveBeenCalledTimes(1);
 });
+
+it("sends the empty list only after the publish already on its way", async () => {
+  const { start, publish } = setup();
+  let finish!: () => void;
+  publish.mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ need: [] });
+  }));
+  const hub = start();
+  await tick();
+  hub.retire();
+  const next = start();
+  await tick();
+  expect(publish).toHaveBeenCalledTimes(1);
+  finish();
+  await tick();
+  expect(publish.mock.calls.map(([params]) => params.sessions.length)).toEqual([1, 0, 1]);
+  next.stop();
+});
+
+it("only warns when the old hub can't be told", async () => {
+  const { start, publish } = setup();
+  const hub = start();
+  await tick();
+  publish.mockRejectedValueOnce(new Error("gone"));
+  hub.retire();
+  await tick();
+  expect(console.warn).toHaveBeenCalledWith(
+    "[phoneHub] Could not take the chats off the old hub", expect.any(Error),
+  );
+});

@@ -8,10 +8,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clupai.monocode.model.FakePhoneModel
 import com.clupai.monocode.ui.AppRoot
+import com.clupai.monocode.ui.Locked
 
 class MainActivity : ComponentActivity()
 {
-    private val model get() = (application as MonoApp).model
+    /** Null while the keystore can't open the saved machines. */
+    private val model get() = runCatching { (application as MonoApp).model }.getOrNull()
     private var demo = false
 
     override fun onCreate(savedInstanceState: Bundle?)
@@ -27,7 +29,11 @@ class MainActivity : ComponentActivity()
         }
         val phone = if (demo) FakePhoneModel() else model
         setContent {
-            AppRoot(phone, onExit = { finish() })
+            if (phone == null) {
+                Locked(onRetry = { recreate() })
+            } else {
+                AppRoot(phone, onExit = { finish() })
+            }
         }
     }
 
@@ -43,14 +49,14 @@ class MainActivity : ComponentActivity()
     {
         super.onStart()
         if (!demo) {
-            model.resume()
+            model?.resume()
         }
     }
 
     override fun onStop()
     {
         if (!demo) {
-            model.pause()
+            model?.pause()
         }
         super.onStop()
     }
@@ -61,6 +67,7 @@ class MainActivity : ComponentActivity()
         if (data.scheme != "monocode") {
             return
         }
+        val model = model ?: return
         when (data.host) {
             "pair" -> model.pairFromLink(
                 data.getQueryParameter("url"),

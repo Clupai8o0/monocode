@@ -182,6 +182,20 @@ it("keeps the files of a project that has a hidden folder in it", async () => {
   }
 });
 
+it("answers a guessed folder the same, with or without a hidden folder in it", async () => {
+  const { store, engine, folder, phone, directory } = setup();
+  folder("clients", "secret");
+  folder("other");
+  const project = await engine.openProject(folder("mine"));
+  store.setHiddenFolders([join(directory, "clients", "secret")]);
+  const { call } = phone();
+  const answers = await Promise.all(["clients", "clients/secret", "other", "missing"].map((name) =>
+    call("files.list", { projectId: project.id, cwd: join(directory, name), path: "" })));
+  for (const { status, error } of answers) {
+    expect({ status, error }).toEqual({ status: 400, error: "Choose an available worktree of this project" });
+  }
+});
+
 it("finds a hidden folder in every checkout of a repository", async () => {
   const { store, engine, repo, phone, directory, folder } = setup();
   const all = repo("all");
@@ -290,6 +304,23 @@ it("doesn't let git name a hidden checkout", async () => {
   expect((await change()).error).toContain(join(directory, "private"));
   store.setHiddenFolders([join(directory, "private")]);
   expect(await change()).toMatchObject({ status: 400, error: "This didn't work. The computer can show why" });
+});
+
+it("keeps one unused code, and stops it when asked", () => {
+  const { store } = setup();
+  const all = store.addPhoneCode(["chat", "files", "edit"]);
+  expect(all.lasts).toBe(5 * 60_000);
+  const less = store.addPhoneCode(["chat"]);
+  expect(store.usePhoneCode(all.secret, "a", "Early")).toBeUndefined();
+  expect(store.cancelPhoneCode(less.secret)).toBeNull();
+  expect(store.usePhoneCode(less.secret, "a", "Late")).toBeUndefined();
+
+  // The phone was first: it stays, and may still ask again for its lost answer.
+  const used = store.addPhoneCode(["chat"]);
+  const phone = store.usePhoneCode(used.secret, "a", "One")!;
+  expect(store.cancelPhoneCode(used.secret)).toEqual(phone);
+  store.addPhoneCode(["chat"]);
+  expect(store.usePhoneCode(used.secret, "a", "One")).toEqual(phone);
 });
 
 it("lets a code add one phone, and that phone again while the code lasts", () => {

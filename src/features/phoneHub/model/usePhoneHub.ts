@@ -14,7 +14,7 @@ import {
 import { portablePath } from "../../sync/model/projectKeys";
 import { pickSessions, shareable, type HubChat } from "./phoneHub";
 import { startPublisher, type PublishedChat } from "./publisher";
-import { updateHubStatus, usePhoneHubConfig } from "./settings";
+import { readPhoneHubConfig, updateHubStatus, usePhoneHubConfig } from "./settings";
 
 type Workspace = {
   history: SessionSummary[];
@@ -203,7 +203,11 @@ export function usePhoneHub(
     });
     return () => {
       publisher.current = undefined;
-      hub.stop();
+      // Turned off or moved: the old hub must forget these chats. A window
+      // that only closes leaves them, to show as offline.
+      const saved = readPhoneHubConfig();
+      if (!saved.enabled || saved.machineId !== config.machineId) hub.retire();
+      else hub.stop();
       stopSessions();
       stopPower();
       stopRegistry();

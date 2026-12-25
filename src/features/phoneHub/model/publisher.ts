@@ -83,6 +83,10 @@ function fitSnapshot(content: HostSession, budget: number, size = CONTENT_FIELD 
   return size;
 }
 
+/** Last publishes still on their way, by hub. A new publisher waits for its
+ * hub's, so an old empty list can't land on top of its chats. */
+const retiring = new Map<string, Promise<void>>();
+
 export function startPublisher(options: Options) {
   const { machineId, nodeId, request } = options;
   const lifetime = new AbortController();
@@ -93,6 +97,9 @@ export function startPublisher(options: Options) {
   let waiting = new Map<string, number>();
   const retryContentAt = new Map<string, number>();
   let lastSuccess: HubStatus = {};
+  let computer = "Mac";
+  let sending: Promise<unknown> | undefined;
+  const here = machineId === LOCAL_ENGINE_MACHINE_ID || undefined;
   const errors = new Map<"publish" | "commands", string>();
 
   function report(channel: "publish" | "commands", failure?: string) {
@@ -237,7 +244,11 @@ export function startPublisher(options: Options) {
     publishing = true;
     dirty = false;
     try {
+      const leaving = retiring.get(machineId);
+      if (leaving) await leaving;
+      if (signal.aborted) return;
       const { name, chats } = await options.read();
+      computer = name;
       const entries = new Map<string, HubEntry>();
       const next = new Map<string, PublishedChat>();
       const candidates: { entry: HubEntry; content: HostSession; size: number }[] = [];
@@ -293,7 +304,6 @@ export function startPublisher(options: Options) {
       }
       if (signal.aborted) return;
       const sessions = chats.flatMap(chat => entries.get(chat.row.id) ?? []);
-      const here = machineId === LOCAL_ENGINE_MACHINE_ID || undefined;
       const params = { nodeId, name, here, projects: projectsFor(sessions), sessions };
       const budget = MAX_PUBLISH_BODY - RPC_OVERHEAD - bytes(params);
       if (budget < 0) throw new Error("Chat summaries exceed the hub request limit");
@@ -315,7 +325,8 @@ export function startPublisher(options: Options) {
       commandTargets ??= next;
       if (!polling) void poll();
       lastAttempt = Date.now();
-      const result = await request(machineId, "node.publish", params) as { need: string[] };
+      sending = request(machineId, "node.publish", params);
+      const result = await sending as { need: string[] };
       if (signal.aborted) return;
       if (!Array.isArray(result.need)) throw new Error("Invalid publish receipt");
       sent = next;
@@ -353,16 +364,35 @@ export function startPublisher(options: Options) {
     }
   }
 
+  function stop() {
+    lifetime.abort();
+    clearTimeout(timer);
+    clearTimeout(retryTimer);
+  }
+
+  /** Stops, and takes this window's chats off the hub. */
+  function retire() {
+    stop();
+    const last: Promise<void> = Promise.allSettled([sending, retiring.get(machineId)])
+      .then(() => request(machineId, "node.publish", {
+        nodeId, name: computer, here, projects: [], sessions: [],
+      }))
+      .then(() => undefined, error => {
+        console.warn("[phoneHub] Could not take the chats off the old hub", error);
+      })
+      .finally(() => {
+        if (retiring.get(machineId) === last) retiring.delete(machineId);
+      });
+    retiring.set(machineId, last);
+  }
+
   schedule();
   return {
     changed() {
       dirty = true;
       schedule();
     },
-    stop() {
-      lifetime.abort();
-      clearTimeout(timer);
-      clearTimeout(retryTimer);
-    },
+    stop,
+    retire,
   };
 }

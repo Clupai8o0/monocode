@@ -643,6 +643,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "phones.setup"
             | "phones.code"
             | "phones.used"
+            | "phones.cancel"
             | "phones.remove"
             | "accounts.list"
             | "commands.dispatch"
@@ -1479,6 +1480,7 @@ mod tests {
             "phones.setup",
             "phones.code",
             "phones.used",
+            "phones.cancel",
             "phones.remove",
             "sync.get",
             "sync.put",

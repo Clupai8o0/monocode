@@ -67,6 +67,10 @@ export function answerPhones(
       if (phone === undefined) throw new Error("This code is no longer valid");
       return phone && { id: phone.id, name: phone.name };
     }
+    case "phones.cancel": {
+      const phone = store.cancelPhoneCode(String(params.secret));
+      return phone && { id: phone.id, name: phone.name };
+    }
     case "phones.remove": {
       const id = String(params.id);
       if (!store.phone({ id })) throw new Error("This phone is already gone");

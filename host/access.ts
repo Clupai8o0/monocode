@@ -67,6 +67,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "phones.setup": "never",
   "phones.code": "never",
   "phones.used": "never",
+  "phones.cancel": "never",
   "phones.remove": "never",
   "phones.hide": "never",
 };
@@ -222,6 +223,7 @@ export class PhoneAccess {
     if (typeof projectId === "string" && folder != null && readsFolder) params.cwd = folder;
     if (typeof projectId === "string" && worktreeCwd != null && method === "commands.dispatch") params.worktreeCwd = worktreeCwd;
     const places = [params.cwd, params.worktreeCwd].filter((cwd): cwd is string => typeof cwd === "string" && !!cwd);
+    let own: string | undefined;
     if (typeof projectId === "string" && projectId.startsWith("node:")) {
       if (this.nodes.folders({ projectId }).some((cwd) => this.hides(cwd))) {
         throw new Error("Project not found on this machine");
@@ -231,11 +233,15 @@ export class PhoneAccess {
       // The window's own projects are only there for a phone while it shares chats in them.
       const left = this.store.isWindowProject(projectId) && !this.nodes.windowSummaries(projectId).length;
       if (left || this.hides(cwd)) throw new Error("Project is not registered on this machine");
-      places.unshift(cwd);
+      own = cwd;
     }
-    if (places.some((place) => this.hides(place))) throw new Error("Choose an available worktree of this project");
-    if (readsFolder && places.some((place) => this.holdsHidden(place))) {
+    // The project's own folder first: a guessed one must not change this answer.
+    if (readsFolder && own && this.holdsHidden(own)) {
       throw new NotAllowed("This project has a hidden folder in it, so its files stay on the computer");
+    }
+    // The same answer as for any wrong folder, so guessing doesn't show where the hidden ones are.
+    if (places.some((place) => this.hides(place) || (readsFolder && this.holdsHidden(place)))) {
+      throw new Error("Choose an available worktree of this project");
     }
     if (typeof sessionId === "string" && this.hidesSession(sessionId)) {
       throw new Error(method === "sessions.syncChunk"

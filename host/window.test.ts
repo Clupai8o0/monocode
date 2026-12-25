@@ -272,6 +272,10 @@ it("manages phones for the window", async () => {
   expect(await window("phones.used", { secret: code.secret })).toEqual({ id: used.id, name: "New phone" });
   expect(used.rights).toEqual(["files", "edit"]);
   await expect(window("phones.used", { secret: "nope" })).rejects.toThrow("no longer valid");
+  expect(await window("phones.cancel", { secret: code.secret })).toEqual({ id: used.id, name: "New phone" });
+  const unseen = await window("phones.code", { allow: ["chat"] });
+  expect(await window("phones.cancel", { secret: unseen.secret })).toBeNull();
+  await expect(window("phones.used", { secret: unseen.secret })).rejects.toThrow("no longer valid");
   await expect(window("phones.code", { allow: ["admin"] })).rejects.toThrow('Unknown right "admin"');
   expect(JSON.stringify(await window("phones.setup", { off: true }))).not.toContain('"key"');
 

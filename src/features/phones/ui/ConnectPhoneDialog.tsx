@@ -3,7 +3,7 @@ import QRCode from "qrcode";
 import { Check, Clock, Copy, RefreshCw } from "../../../shared/ui/icons";
 import { Modal } from "../../../shared/ui/Modal";
 import { remoteRequest } from "../../connections/model/connections";
-import type { HostPhoneCode, HostPhoneRight, HostPhoneUse } from "../../connections/model/protocol";
+import type { HostPhoneCode, HostPhoneRight, HostPhones, HostPhoneUse } from "../../connections/model/protocol";
 
 const iconButton =
   "grid size-7 place-items-center rounded-md text-content/45 hover:bg-content/8 hover:text-content disabled:opacity-40";
@@ -43,22 +43,38 @@ function withRight(current: HostPhoneRight[], right: HostPhoneRight, on: boolean
   return RIGHTS.filter(item => next.has(item));
 }
 
+/** `deadline` is on this computer's clock; the engine's may differ. */
+type Code = HostPhoneCode & { deadline: number };
+
+/** Stops a code from working. Answers the phone that already used it, if any. */
+function cancel(machineId: string, secret: string) {
+  return remoteRequest<HostPhoneUse>(machineId, "phones.cancel", { secret }).catch(reason => {
+    console.warn("[phones] Could not cancel the code", reason);
+    return null;
+  });
+}
+
 export function ConnectPhoneDialog({
   machineId,
   computerName,
+  serverState,
+  serverError,
   onClose,
   onConnected,
 }: {
   machineId: string;
   computerName: string;
+  serverState?: HostPhones["state"];
+  serverError?: string;
   onClose: () => void;
   onConnected: () => void;
 }) {
   const [rights, setRights] = useState<HostPhoneRight[]>(RIGHTS);
-  const [code, setCode] = useState<HostPhoneCode | null>(null);
+  const [code, setCode] = useState<Code | null>(null);
   const [image, setImage] = useState("");
   const [paired, setPaired] = useState<HostPhoneUse>(null);
   const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -66,38 +82,68 @@ export function ConnectPhoneDialog({
   const mounted = useRef(true);
   const connected = useRef(onConnected);
   connected.current = onConnected;
+  /** The code a phone could still use. */
+  const live = useRef<string | null>(null);
+  const line = useRef<Promise<void>>(Promise.resolve());
+  const heading = useRef<HTMLHeadingElement>(null);
   const allowKey = rights.join("\0");
+
+  const found = (use: NonNullable<HostPhoneUse>) => {
+    if (mounted.current) setPaired(use);
+    connected.current();
+  };
+
+  // The dialog can be gone by the time the answer comes.
+  const drop = (secret: string) =>
+    cancel(machineId, secret).then(use => {
+      if (use) found(use);
+      return use;
+    });
 
   useEffect(() => {
     mounted.current = true;
+    heading.current?.focus();
     return () => {
       mounted.current = false;
+      const secret = live.current;
+      live.current = null;
+      if (secret) void drop(secret);
     };
   }, []);
 
   const ask = (allow: HostPhoneRight[]) => {
     const mine = ++ticket.current;
+    const over = () => !mounted.current || mine !== ticket.current;
     setCode(null);
     setImage("");
     setBusy(true);
     setError("");
-    return remoteRequest<HostPhoneCode>(machineId, "phones.code", { allow })
-      .then(next => {
-        if (!mounted.current || mine !== ticket.current) return;
-        setCode(next);
-      })
-      .catch(reason => {
-        if (!mounted.current || mine !== ticket.current) return;
-        setError(errorText(reason));
-      })
-      .finally(() => {
-        if (mounted.current && mine === ticket.current) setBusy(false);
-      });
+    setPollError("");
+    // One at a time: each new code stops the one before it, so they must arrive in order.
+    line.current = line.current.then(async () => {
+      if (over()) return;
+      const previous = live.current;
+      live.current = null;
+      // A phone may have used the old code just now. Then no new one is needed.
+      if (previous && await drop(previous)) return;
+      if (over()) return;
+      const made = await remoteRequest<HostPhoneCode>(machineId, "phones.code", { allow });
+      if (!mounted.current) return void drop(made.secret);
+      live.current = made.secret;
+      if (over()) return;
+      const at = Date.now();
+      setNow(at);
+      setCode({ ...made, deadline: at + made.lasts });
+    }).catch(reason => {
+      if (!over()) setError(errorText(reason));
+    }).finally(() => {
+      if (!over()) setBusy(false);
+    });
   };
 
   useEffect(() => {
     const allow = (allowKey ? allowKey.split("\0") : []) as HostPhoneRight[];
-    void ask(allow);
+    ask(allow);
   }, [machineId, allowKey]);
 
   useEffect(() => {
@@ -135,21 +181,21 @@ export function ConnectPhoneDialog({
     if (!code || paired) return;
     let dead = false;
     let running = false;
-    const secret = code.secret;
-    const expiresAt = code.expiresAt;
+    const { secret, deadline } = code;
     const poll = () => {
-      if (dead || running || Date.now() >= expiresAt) return;
+      if (dead || running || Date.now() >= deadline) return;
       running = true;
       void remoteRequest<HostPhoneUse>(machineId, "phones.used", { secret })
         .then(use => {
-          if (dead || Date.now() >= expiresAt) return;
+          if (dead) return;
+          setPollError("");
           if (use) {
-            setPaired(use);
-            connected.current();
+            live.current = null;
+            found(use);
           }
         })
         .catch(reason => {
-          if (!dead && Date.now() < expiresAt) setError(errorText(reason));
+          if (!dead && Date.now() < deadline) setPollError(errorText(reason));
         })
         .finally(() => {
           running = false;
@@ -157,7 +203,7 @@ export function ConnectPhoneDialog({
     };
     poll();
     const timer = setInterval(() => {
-      if (Date.now() >= expiresAt) {
+      if (Date.now() >= deadline) {
         clearInterval(timer);
         return;
       }
@@ -169,8 +215,10 @@ export function ConnectPhoneDialog({
     };
   }, [code, machineId, paired]);
 
-  const left = code ? Math.max(0, Math.floor((code.expiresAt - now) / 1000)) : 0;
+  const left = code ? Math.max(0, Math.floor((code.deadline - now) / 1000)) : 0;
   const expired = !!code && left === 0;
+  const unreachable = serverState !== "connected" && !!serverError;
+  const connecting = serverState === "connecting" && !serverError;
   const copy = () => {
     if (!code) return;
     void navigator.clipboard
@@ -188,23 +236,34 @@ export function ConnectPhoneDialog({
       onClose={onClose}
     >
       <div className="flex flex-col items-center px-6 pb-6 pt-8">
-        <h3 className="text-center text-[22px] font-semibold tracking-tight text-content">
+        <h3
+          ref={heading}
+          tabIndex={-1}
+          className="text-center text-[22px] font-semibold tracking-tight text-content outline-none"
+        >
           Connect a phone to {computerName}
         </h3>
         <p className="mt-1.5 text-center text-[12px] leading-relaxed text-content/50">
           Point your iPhone's camera at the code and open it in MonoCode.
         </p>
 
-        {paired ? (
-          <div className="mt-8 flex flex-col items-center gap-4">
-            <p className="flex items-center gap-2 text-[15px] font-medium text-content">
+        {/* Always here, so a screen reader hears the text arrive. */}
+        <p
+          role="status"
+          className={paired ? "mt-8 flex items-center gap-2 text-[15px] font-medium text-content" : "sr-only"}
+        >
+          {paired ? (
+            <>
               <Check className="size-4 text-emerald-500" />
               {paired.name} is connected.
-            </p>
-            <button type="button" className={button} onClick={onClose}>
-              Done
-            </button>
-          </div>
+            </>
+          ) : null}
+        </p>
+
+        {paired ? (
+          <button type="button" className={`${button} mt-4`} onClick={onClose}>
+            Done
+          </button>
         ) : (
           <>
             <div className="mt-5 flex w-fit flex-col items-center">
@@ -213,7 +272,7 @@ export function ConnectPhoneDialog({
                   <img
                     src={image}
                     alt="QR code to connect a phone"
-                    className={`size-full [image-rendering:pixelated] ${expired ? "opacity-15 blur-[2px]" : ""}`}
+                    className={`size-full [image-rendering:pixelated] ${expired ? "opacity-15 blur-[2px]" : unreachable ? "opacity-15" : ""}`}
                   />
                 ) : null}
                 {expired && (
@@ -222,7 +281,7 @@ export function ConnectPhoneDialog({
                       type="button"
                       className="rounded-lg bg-black px-3 py-2 text-[13px] font-medium text-white disabled:opacity-40"
                       disabled={busy}
-                      onClick={() => void ask(rights)}
+                      onClick={() => ask(rights)}
                     >
                       New code
                     </button>
@@ -231,7 +290,7 @@ export function ConnectPhoneDialog({
               </div>
               <div className="mt-1.5 flex h-10 w-full items-center gap-2 pl-1 text-[12px] text-content/50">
                 <Clock className="size-3.5 shrink-0" />
-                <span className="flex-1 tabular-nums" role="status">
+                <span className="flex-1 tabular-nums" data-testid="code-clock">
                   {code ? clock(left) : ""}
                 </span>
                 <button
@@ -250,12 +309,20 @@ export function ConnectPhoneDialog({
                   disabled={busy}
                   aria-label="New code"
                   title="New code"
-                  onClick={() => void ask(rights)}
+                  onClick={() => ask(rights)}
                 >
                   <RefreshCw className="size-3.5" />
                 </button>
               </div>
             </div>
+
+            {unreachable ? (
+              <p role="alert" className="mt-2 w-full break-words text-center text-[12px] leading-relaxed text-red-400">
+                {serverError}
+              </p>
+            ) : connecting ? (
+              <p className="mt-2 text-center text-[12px] text-content/50">Connecting to the server…</p>
+            ) : null}
 
             <div className="mt-4 flex w-full flex-col gap-2.5">
               {CHOICES.map(choice => (
@@ -274,9 +341,9 @@ export function ConnectPhoneDialog({
             </p>
           </>
         )}
-        {error ? (
+        {!paired && (error || pollError) ? (
           <p role="alert" className="mt-4 w-full break-words text-[12px] leading-relaxed text-red-400">
-            {error}
+            {error || pollError}
           </p>
         ) : null}
       </div>
