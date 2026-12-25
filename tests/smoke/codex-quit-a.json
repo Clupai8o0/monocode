@@ -46,9 +46,9 @@
     },
     {
       "do": "waitFor",
-      "selector": "[data-transcript-content]",
       "text": "Streaming step",
-      "timeout": 20000
+      "timeout": 20000,
+      "in": "[data-transcript-content]"
     },
     {
       "do": "wait",
