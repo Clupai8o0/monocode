@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { ProjectRail } from "../../src/app/shell/ProjectRail";
+import { useMovableControls } from "../../src/features/needsYou/ui/MovableControls";
 import { NeedsYouButton } from "../../src/features/needsYou/ui/NeedsYouButton";
 import {
   saveProjectRailWidth,
@@ -21,23 +22,29 @@ mockIPC(
 saveProjectRailWidth(Number(params.get("width")));
 saveSidebarDensity("compact");
 
-createRoot(document.getElementById("root")!).render(
-  <div className="flex h-screen bg-background-base text-content">
-    <ProjectRail
-      cwd="/repo"
-      recents={[{ path: "/repo", openedAt: 1 }]}
-      onOpenProject={() => {}}
-      onSelectProject={() => {}}
-      onSearch={() => {}}
-      onOpenInbox={() => {}}
-      onTogglePanel={() => {}}
-      canGoBack
-      needsControls={
+function Fixture() {
+  const needs = useMovableControls();
+  return (
+    <div className="flex h-screen bg-background-base text-content">
+      {needs.mount(
         <>
           <NeedsYouButton count={12} doneCount={0} open={false} onClick={() => {}} />
           <TidyButton ready={120} onClick={() => {}} />
-        </>
-      }
-    />
-  </div>,
-);
+        </>,
+      )}
+      <ProjectRail
+        cwd="/repo"
+        recents={[{ path: "/repo", openedAt: 1 }]}
+        onOpenProject={() => {}}
+        onSelectProject={() => {}}
+        onSearch={() => {}}
+        onOpenInbox={() => {}}
+        onTogglePanel={() => {}}
+        canGoBack
+        needsControls={needs.slot}
+      />
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<Fixture />);

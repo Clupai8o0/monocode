@@ -1,11 +1,12 @@
 import { expect, test } from "@playwright/test";
 
 // The narrowest rail in fullscreen, the first width with room beside the
-// traffic lights, and the default width, where the buttons sit by Search.
+// traffic lights, and the default and narrowest, where they sit by Search.
 for (const { query, row } of [
   { query: "width=180&fullscreen", row: "Back" },
   { query: "width=236", row: "Back" },
   { query: "width=200", row: "Search" },
+  { query: "width=180", row: "Search" },
 ]) {
   test(`the bell and Tidy fit beside ${row} at ${query}`, async ({ page }, info) => {
     await page.addInitScript(() =>
