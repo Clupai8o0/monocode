@@ -1,27 +1,46 @@
 # Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent, project "proj").
-# Starts a Codex session at low reasoning from the phone and sends a first message.
+# Starts a Codex chat from the phone, at low effort and free to do everything, and sends a first message.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
-- launchApp
-- tapOn: "proj"
+- runFlow: open.yaml
 - tapOn:
-    id: "new-session"
+    id: "new-chat"
 - extendedWaitUntil:
     visible:
-      id: "harness-codex"
+      id: "new-chat-model"
     timeout: 20000
+- assertVisible: "Project: proj"
+- tapOn:
+    id: "new-chat-model"
 - tapOn:
     id: "harness-codex"
 - tapOn:
     id: "model-codex:fake-codex"
+- scrollUntilVisible:
+    element:
+      id: "effort-low"
+    direction: DOWN
 - tapOn:
     id: "effort-low"
+- scrollUntilVisible:
+    element:
+      id: "mode-full-access"
+    direction: DOWN
 - tapOn:
-    id: "new-session-message"
+    id: "mode-full-access"
+- tapOn:
+    id: "close"
+    childOf:
+      id: "model-sheet"
+- extendedWaitUntil:
+    visible: "Model: Fake Codex · Low.*"
+    timeout: 5000
+- tapOn:
+    id: "new-chat-message"
 - inputText: "hello from the phone"
-# No hideKeyboard: on Android it presses Back, which closes the sheet. The sheet keeps Start above the keyboard.
+# No hideKeyboard: on Android it presses Back, which closes the page. Start stays above the keyboard.
 - tapOn:
-    id: "new-session-start"
+    id: "new-chat-start"
 - extendedWaitUntil:
     visible:
       id: "composer"
@@ -29,3 +48,13 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - extendedWaitUntil:
     visible: "hello from the phone"
     timeout: 15000
+- assertVisible: "model=fake-codex effort=low"
+# The chat is in the list on the first tab.
+- tapOn:
+    id: "back"
+- extendedWaitUntil:
+    visible:
+      id: "chat-row-.*"
+    timeout: 10000
+- assertVisible:
+    id: "chats-list"

@@ -1,0 +1,11 @@
+# A tapped pairing link that would send the key over plain http to a public address is refused, and nothing is asked.
+# Needs the app without demo data: a demo ignores links.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp
+- openLink: "monocode://pair?url=http%3A%2F%2Fexample.com%3A3775&token=not-a-real-key&name=Elsewhere"
+- extendedWaitUntil:
+    visible: "This phone needs an https link."
+    timeout: 10000
+- assertNotVisible: "Connect to this machine\\?"
+- takeScreenshot: link-refused

@@ -8,8 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clupai.monocode.model.FakePhoneModel
+import com.clupai.monocode.model.Screen
 import com.clupai.monocode.ui.AppRoot
 import com.clupai.monocode.ui.Locked
+import com.clupai.monocode.ui.receive
 
 class MainActivity : ComponentActivity()
 {
@@ -37,7 +39,7 @@ class MainActivity : ComponentActivity()
                 else -> intent?.data
             })
         }
-        val phone = if (demo) FakePhoneModel() else model
+        val phone = if (demo) FakePhoneModel(Screen.Chats) else model
         locked = phone == null
         // The keystore can open between the two looks at it.
         if (!locked) {
@@ -98,21 +100,8 @@ class MainActivity : ComponentActivity()
         if (model == null) {
             return
         }
-        when (data.host) {
-            "pair" -> model.pairFromLink(
-                data.getQueryParameter("url"),
-                data.getQueryParameter("token"),
-                data.getQueryParameter("name"),
-            )
-            "connect" -> model.connectFromLink(
-                data.getQueryParameter("v"),
-                data.getQueryParameter("r"),
-                data.getQueryParameter("i"),
-                data.getQueryParameter("m"),
-                data.getQueryParameter("s"),
-                data.getQueryParameter("n"),
-            )
-        }
+        // The same door as a scanned or pasted link, so a tapped one meets the same rules.
+        model.receive(data)
     }
 
     private companion object

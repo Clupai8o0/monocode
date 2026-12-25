@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -19,11 +18,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -44,11 +44,7 @@ fun MarkdownText(
 )
 {
     val uriHandler = LocalUriHandler.current
-    val bodyStyle = TextStyle(
-        color = Mono.Text,
-        fontSize = 15.sp,
-        lineHeight = 22.sp,
-    )
+    val bodyStyle = Type.Body.copy(color = Mono.Text)
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -65,27 +61,15 @@ fun MarkdownText(
                 }
 
                 is MdBlock.Heading -> {
-                    val fontSize = when (block.level) {
-                        1 -> 20.sp
-                        2 -> 18.sp
-                        3 -> 16.sp
-                        else -> 15.sp
-                    }
-                    val lineHeight = when (block.level) {
-                        1 -> 26.sp
-                        2 -> 24.sp
-                        3 -> 22.sp
-                        else -> 22.sp
+                    val style = when (block.level) {
+                        1 -> Type.Title2
+                        2 -> Type.Title3
+                        else -> Type.Headline
                     }
                     Text(
                         text = buildSpanText(block.spans, uriHandler, showInlineCursor),
-                        style = TextStyle(
-                            color = Mono.Text,
-                            fontSize = fontSize,
-                            lineHeight = lineHeight,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        modifier = Modifier.padding(top = if (index == 0) 0.dp else 4.dp),
+                        style = style.copy(color = Mono.Text, fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.padding(top = if (index == 0) 0.dp else 4.dp).semantics { heading() },
                     )
                 }
 
@@ -169,7 +153,7 @@ private fun CodeBlockView(lang: String?, code: String)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(Mono.RowShape)
             .background(Mono.Surface)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -234,7 +218,7 @@ private fun buildSpanText(
                             color = Mono.Text,
                             background = Mono.SurfaceRaised,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 13.5.sp,
+                            fontSize = 15.sp,
                         ),
                     ) {
                         append(" ${span.text} ")
@@ -246,7 +230,7 @@ private fun buildSpanText(
                         url = span.url,
                         styles = TextLinkStyles(
                             style = SpanStyle(
-                                color = Mono.Accent,
+                                color = Mono.Link,
                                 textDecoration = TextDecoration.Underline,
                             ),
                         ),

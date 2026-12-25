@@ -1,8 +1,7 @@
 package com.clupai.monocode.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,230 +12,245 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.clupai.monocode.core.HostProject
-import com.clupai.monocode.core.Link
-import com.clupai.monocode.model.PhoneModel
-import com.clupai.monocode.model.machineLabel
+import com.clupai.monocode.core.SessionSummary
+import com.clupai.monocode.model.FeedProject
+import com.clupai.monocode.ui.Type.medium
+import com.clupai.monocode.ui.Type.semibold
 
 @Composable
-fun ProjectsScreen(model: PhoneModel)
+fun ProjectsScreen(ui: PhoneUi, bottom: Dp)
 {
-    val host by model.host.collectAsState()
-    val link by model.link.collectAsState()
-    val projects by model.projects.collectAsState()
-    val machines by model.machines.collectAsState()
-    var menuExpanded by remember { mutableStateOf(false) }
-
-    val hostTitle = host?.name?.takeIf { it.isNotBlank() } ?: "MonoCode"
-    val linkDotColor = when (link) {
-        Link.Online -> Mono.Accent
-        Link.Connecting -> Mono.TextFaint
-        is Link.Offline -> Mono.NeedsYou
-        Link.Unauthorized -> Mono.Error
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Mono.Background),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Mono.Background)
-                .statusBarsPadding()
-                .heightIn(min = 56.dp)
-                .padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    val feed by ui.model.feed.collectAsState()
+    var wanted by rememberSaveable { mutableStateOf<String?>(null) }
+    val all = feed.projects
+    val machines = all.map { it.machine }.distinct()
+    // The machine that was picked can leave while the phone looks at it.
+    val machine = wanted?.takeIf { it in machines }
+    val shown = if (machine == null) all else all.filter { it.machine == machine }
+    val whole: LazyGridItemSpanScope.() -> GridItemSpan = { GridItemSpan(maxLineSpan) }
+    Refreshable(ui.model, Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            GridCells.Adaptive(if (largeText) 300.dp else 150.dp),
+            Modifier.fillMaxSize().testTag("projects-list"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottom),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Canvas(modifier = Modifier.size(8.dp)) {
-                    drawCircle(color = linkDotColor)
-                }
-                Text(
-                    text = hostTitle,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Mono.Text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("recall")
-                    .clickable(role = Role.Button) { model.openRecall() }
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Recall", color = Mono.Accent, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            }
-
-            Box {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(role = Role.Button) { menuExpanded = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "⋯",
-                        color = Mono.TextMuted,
-                        fontSize = 20.sp,
-                    )
-                }
-
-                DropdownMenu(
-                    expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = Mono.SurfaceRaised,
-                ) {
-                    for (machine in machines.filter { !it.current }) {
-                        DropdownMenuItem(
-                            text = { Text(text = "Open ${machine.name}", color = Mono.Text) },
-                            onClick = {
-                                menuExpanded = false
-                                model.openMachine(machine.id)
-                            },
-                        )
+            item("title", span = whole) {
+                Column(Modifier.pastEdges(16.dp)) {
+                    PageTitle("Projects")
+                    if (machines.size > 1) {
+                        MachineFilter(machines, machine) { wanted = it }
                     }
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = "Remove this machine",
-                                color = Mono.Text,
-                            )
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            model.unpair()
-                        },
-                    )
                 }
             }
-        }
-
-        val currentProjects = projects
-        when {
-            currentProjects == null -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(24.dp),
-                        strokeWidth = 2.dp,
-                        color = Mono.Accent,
-                    )
-                }
-            }
-
-            currentProjects.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No projects on this host yet.",
-                        color = Mono.TextMuted,
-                        fontSize = 15.sp,
-                        lineHeight = 22.sp,
-                    )
-                }
-            }
-
-            else -> {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                ) {
-                    items(items = currentProjects, key = { it.id }) { project ->
-                        ProjectRow(
-                            project = project,
-                            hostName = hostTitle,
-                            onClick = { model.openProject(project) },
-                        )
-                    }
+            items(shown, key = { it.id }) { project -> ProjectCard(project) { ui.open(project) } }
+            if (all.isEmpty() && feed.machines.any { it.loaded }) {
+                item("nothing", span = whole) {
+                    Nothing("No projects yet", "Add one in MonoCode on your computer.", Modifier.padding(top = 84.dp))
                 }
             }
         }
     }
 }
 
+/** As wide as the list itself, past the [by] its content is set in from each side. */
+private fun Modifier.pastEdges(by: Dp): Modifier = layout { content, constraints ->
+    val extra = by.roundToPx()
+    val placed = content.measure(Constraints.fixedWidth(constraints.maxWidth + 2 * extra))
+    layout(constraints.maxWidth, placed.height) { placed.place(-extra, 0) }
+}
+
 @Composable
-private fun ProjectRow(project: HostProject, hostName: String, onClick: () -> Unit)
+private fun MachineFilter(machines: List<String>, picked: String?, pick: (String?) -> Unit)
 {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 66.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.Center,
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp).selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = project.name.ifBlank { project.cwd },
-            style = MaterialTheme.typography.titleMedium,
-            color = Mono.Text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Row(
-            modifier = Modifier.padding(top = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Chip("All", picked == null) { pick(null) }
+        for (name in machines) {
+            Chip(name, picked == name) { pick(name) }
+        }
+    }
+}
+
+@Composable
+private fun Chip(name: String, on: Boolean, pick: () -> Unit)
+{
+    Box(
+        Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).tap(role = Role.RadioButton, onClick = pick)
+            .semantics { selected = on },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.background(if (on) Mono.Primary else Mono.Surface, CircleShape).heightIn(min = 36.dp)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Text(
-                text = project.machineLabel(hostName),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (project.machine?.online == false) Mono.TextMuted else Mono.Accent,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = project.cwd,
-                style = MaterialTheme.typography.bodySmall,
-                color = Mono.TextFaint,
-                maxLines = 1,
-                overflow = TextOverflow.StartEllipsis,
-                modifier = Modifier.weight(1f),
-            )
+            Text(name, color = if (on) Mono.OnPrimary else Mono.TextMuted, style = Type.Subheadline.semibold, maxLines = 1)
+        }
+    }
+}
+
+internal fun activityText(needsYou: Int, working: Int): String = when {
+    needsYou == 1 -> "1 needs you"
+    needsYou > 1 -> "$needsYou need you"
+    working > 0 -> "$working working"
+    else -> "Quiet"
+}
+
+@Composable
+private fun ProjectCard(project: FeedProject, open: () -> Unit)
+{
+    val activity = activityText(project.needsYou, project.working)
+    val spoken = listOfNotNull(project.project.displayName, activity, project.machine, "off".takeIf { project.offline })
+    Box(
+        Modifier.fillMaxWidth().testTag("project-${project.project.id}").tap(onClick = open)
+            .panel(Mono.CardShape).semantics { contentDescription = spoken.joinToString(", ") }
+            .heightIn(min = 176.dp).padding(16.dp),
+        propagateMinConstraints = true,
+    ) {
+        Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                ProjectMascot(project.project.cwd, 56.dp, Modifier.padding(bottom = 14.dp))
+                Text(project.project.displayName, style = Type.Headline, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(activity, Modifier.padding(top = 2.dp),
+                    color = if (project.needsYou > 0) Mono.NeedsYou else Mono.TextMuted, style = Type.Footnote.medium)
+            }
+            MachineName(project.machine, !project.offline, Type.Footnote, Modifier.padding(top = 10.dp))
+        }
+    }
+}
+
+@Composable
+private fun MachineName(name: String, on: Boolean, style: TextStyle, modifier: Modifier = Modifier)
+{
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+        Dot(if (on) Mono.Success else Mono.TextFaint)
+        Text(name, color = Mono.TextMuted, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
+{
+    val model = ui.model
+    val feed by model.feed.collectAsState()
+    val current by model.sessions.collectAsState()
+    // The model drops the list the moment a chat opens over it. The page keeps it until it has slid away.
+    var sessions by remember(opened.id) { mutableStateOf<List<SessionSummary>?>(null) }
+    val fresh = current?.takeIf { rows -> rows.all { it.projectId == opened.project.id } }
+    if (fresh != null && fresh !== sessions) {
+        sessions = fresh
+    }
+    val now = rememberMinute()
+    val project = feed.projects.firstOrNull { it.id == opened.id } ?: opened
+    val chats = (feed.needsYou + feed.working + feed.earlier).filter {
+        it.machineId == opened.machineId && it.row.projectId == opened.project.id
+    }
+    // The feed only carries each machine's newest chats. Its older ones come from the project itself.
+    val known = chats.mapTo(mutableSetOf()) { it.row.id }
+    val older = sessions.orEmpty().filter { it.id !in known && !it.archived }
+    Column(Modifier.fillMaxSize().background(Mono.Background)) {
+        PageBar("", ui::back)
+        Box(Modifier.weight(1f)) {
+            Refreshable(model, Modifier.fillMaxSize()) {
+                LazyColumn(
+                    Modifier.fillMaxSize().testTag("project-chats"),
+                    contentPadding = PaddingValues(bottom = 112.dp),
+                ) {
+                    item("header") { ProjectHeader(project) }
+                    items(chats, key = { it.id }, contentType = { "chat" }) { chat ->
+                        FeedChatRow(chat, now, showsProject = false) { ui.openChat(chat) }
+                    }
+                    items(older, key = { "older/${it.id}" }, contentType = { "chat" }) { summary ->
+                        OlderChatRow(summary, { model.modelDisplayName(summary.projectId, summary.harness, summary.model) }, now) {
+                            ui.openSession(summary)
+                        }
+                    }
+                    if (chats.isEmpty() && older.isEmpty()) {
+                        item("nothing") { NoProjectChats(projectEmptyText(project.machine, project.offline, sessions != null)) }
+                    }
+                }
+            }
+            NewChatButton(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 8.dp)) {
+                model.openNewChat(project)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectHeader(project: FeedProject)
+{
+    val spoken = listOfNotNull(project.project.displayName, project.machine, "off".takeIf { project.offline })
+    Box(Modifier.fillMaxWidth().semantics { heading(); contentDescription = spoken.joinToString(", ") }) {
+        Row(
+            Modifier.clearAndSetSemantics {}.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            ProjectMascot(project.project.cwd, 64.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(project.project.displayName, style = Type.Title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                MachineName(project.machine, !project.offline, Type.Subheadline)
+            }
+        }
+    }
+}
+
+/** What a project page with no chats says. Null while its chats are still on their way. */
+internal fun projectEmptyText(machine: String, offline: Boolean, loaded: Boolean): String? = when {
+    loaded -> "No chats here yet. Start one with the pencil button."
+    offline -> "$machine can't be reached, so its chats here can't be loaded now."
+    else -> null
+}
+
+@Composable
+private fun NoProjectChats(text: String?)
+{
+    Box(Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 60.dp), contentAlignment = Alignment.Center) {
+        if (text == null) {
+            Spinner(22.dp, Mono.TextMuted)
+        } else {
+            Text(text, Modifier.testTag("project-empty"), color = Mono.TextMuted, style = Type.Subheadline,
+                textAlign = TextAlign.Center)
         }
     }
 }

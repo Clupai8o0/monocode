@@ -1,0 +1,33 @@
+# Run with the host stopped (`./dev.sh stop`) after one pass of chat.yaml: what was read before is still there, a chat
+# can be read but not written in, and the app says which machine is away.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "chat-row-.*"
+    timeout: 20000
+- extendedWaitUntil:
+    visible: ".*can't be reached.*"
+    timeout: 30000
+- takeScreenshot: offline-01-chats
+- tapOn:
+    id: "chat-row-.*"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: "composer-closed"
+    timeout: 20000
+- assertNotVisible:
+    id: "send"
+- takeScreenshot: offline-02-chat
+# The long turn at the end of chat.yaml may have pushed the answer off the top.
+- scrollUntilVisible:
+    element: "You answered: \"Blue\".*"
+    direction: UP
+    timeout: 30000
+- tapOn:
+    id: "back"
+- tapOn:
+    id: "tab-projects"
+- assertVisible: "proj.*"

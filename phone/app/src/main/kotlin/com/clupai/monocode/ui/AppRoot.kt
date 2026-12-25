@@ -1,36 +1,64 @@
 package com.clupai.monocode.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateSetOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.model.NewSessionState
+import com.clupai.monocode.model.PairingConfirmation
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.model.Screen
+import kotlinx.coroutines.delay
 
 /** Shown when the phone's keystore doesn't answer. Nothing is lost. */
 @Composable
@@ -38,13 +66,28 @@ fun Locked(onRetry: () -> Unit)
 {
     MonoTheme {
         Column(
-            modifier = Modifier.fillMaxSize().background(Mono.Background).padding(24.dp),
+            Modifier.fillMaxSize().background(Mono.Background).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         ) {
-            Text("Can't open your saved machines right now", color = Mono.Text)
-            TextButton(onClick = onRetry) { Text("Try again") }
+            Text("Can't open your saved machines right now", style = Type.Title3, textAlign = TextAlign.Center)
+            TextTap("Try again", onRetry)
         }
+    }
+}
+
+private const val SLIDE = 280
+
+/** A deeper page comes in from the side and leaves the same way. Pages at one depth fade. */
+private fun change(from: Page, to: Page): ContentTransform
+{
+    val slide = tween<androidx.compose.ui.unit.IntOffset>(SLIDE, easing = FastOutSlowInEasing)
+    return when {
+        to.depth > from.depth -> (slideInHorizontally(slide) { it } togetherWith slideOutHorizontally(slide) { -it / 4 })
+            .apply { targetContentZIndex = to.depth.toFloat() }
+        to.depth < from.depth -> (slideInHorizontally(slide) { -it / 4 } togetherWith slideOutHorizontally(slide) { it })
+            .apply { targetContentZIndex = to.depth.toFloat() }
+        else -> fadeIn(tween(150)) togetherWith fadeOut(tween(150))
     }
 }
 
@@ -52,90 +95,166 @@ fun Locked(onRetry: () -> Unit)
 fun AppRoot(model: PhoneModel, onExit: () -> Unit)
 {
     MonoTheme {
+        val ui = rememberPhoneUi(model)
         val screen by model.screen.collectAsState()
-        val notice by model.notice.collectAsState()
         val newSession by model.newSession.collectAsState()
-        val discardRecall by model.discardRecall.collectAsState()
-        val pairingConfirmation by model.pairingConfirmation.collectAsState()
-        val snackbarHostState = remember { SnackbarHostState() }
+        val notice by model.notice.collectAsState()
+        val pages = rememberSaveableStateHolder()
+        val visited = remember { mutableStateSetOf<Page>() }
+        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen)
+        val sheet = newSession.takeIf { screen !is Screen.Chat && screen != Screen.Pair }
+        val covered = sheet != null || ui.addingMachine
 
-        BackHandler {
-            if (!model.back()) {
-                onExit()
+        LaunchedEffect(screen) { ui.shown(screen) }
+        LaunchedEffect(page) {
+            // A page that was left starts afresh next time; the ones underneath keep their place.
+            for (old in visited.filter { it.depth >= page.depth && it.key != page.key }) {
+                pages.removeState(old.key)
+                visited -= old
             }
+            visited += page
         }
-
         LaunchedEffect(notice) {
             val message = notice ?: return@LaunchedEffect
-            snackbarHostState.showSnackbar(message)
+            delay(4_000)
             if (model.notice.value == message) {
                 model.dismissNotice()
             }
         }
+        // Last in the list wins, so the first screen leaves back to the system.
+        BackHandler(enabled = ui.canGoBack, onBack = ui::back)
 
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .semantics { testTagsAsResourceId = true }
-                .background(Mono.Background),
+            Modifier.fillMaxSize().background(Mono.Background).semantics { testTagsAsResourceId = true }
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
         ) {
-            when (val current = screen) {
-                Screen.Pair -> PairScreen(model = model)
-                Screen.Projects, Screen.Chats -> ProjectsScreen(model = model)
-                Screen.Recall -> RecallScreen(model = model)
-                is Screen.Sessions -> SessionsScreen(model = model, project = current.project)
-                is Screen.Chat -> ChatScreen(model = model, screen = current)
+            AnimatedContent(
+                page,
+                if (covered) Modifier.clearAndSetSemantics {} else Modifier,
+                transitionSpec = { change(initialState, targetState) },
+                contentKey = { it.key },
+                label = "page",
+            ) { shown ->
+                val slide = transition
+                val counts = {
+                    backCounts(
+                        shown.key,
+                        pageFor(model.screen.value, ui.machinesOpen, ui.coursesOpen).key,
+                        slide.currentState == EnterExitState.Visible && slide.targetState == EnterExitState.Visible,
+                    )
+                }
+                CompositionLocalProvider(LocalBackCounts provides counts) {
+                    pages.SaveableStateProvider(shown.key) {
+                        when (shown) {
+                            Page.Pair -> PairScreen(model)
+                            Page.Home -> HomeScreen(ui)
+                            Page.Machines -> MachinesScreen(ui)
+                            Page.Recall -> RecallScreen(ui)
+                            Page.Courses -> CoursesScreen(ui)
+                            is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
+                            is Page.Chat -> ChatScreen(ui, shown.chat)
+                        }
+                    }
+                }
             }
-
-            if (newSession != null && screen is Screen.Sessions) {
-                NewSessionSheet(model = model, state = newSession!!)
+            Over(ui.addingMachine, Mono.Background) { PairScreen(model) { ui.addingMachine = false } }
+            Over(sheet != null, Mono.Surface) {
+                // Keep the last complete page on screen while it leaves.
+                var last by remember { mutableStateOf(NewSessionState()) }
+                if (sheet != null && sheet != last) {
+                    last = sheet
+                }
+                NewChatSheet(model, sheet ?: last)
             }
-
-            pairingConfirmation?.let { prompt ->
-                AlertDialog(
-                    onDismissRequest = { prompt.respond(false) },
-                    title = { Text("Connect to ${prompt.name ?: "this machine"}?") },
-                    text = {
-                        Text("This connects your phone through ${prompt.address}. Only continue if you made this code or link yourself.")
-                    },
-                    confirmButton = {
-                        TextButton(onClick = { prompt.respond(true) }) { Text("Connect") }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { prompt.respond(false) }) { Text("Cancel") }
-                    },
+            if (covered || screen !is Screen.Chat) {
+                NoticeBubble(
+                    model,
+                    Modifier.align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                        .padding(bottom = if (covered || screen == Screen.Pair || screen == Screen.Recall) 12.dp else 88.dp),
                 )
             }
+        }
+        Questions(model)
+    }
+}
 
-            discardRecall?.let { respond ->
-                AlertDialog(
-                    onDismissRequest = { respond(false) },
-                    title = { Text("Discard unsynced answers?") },
-                    text = { Text("Removing this machine will delete Recall answers saved only on this phone.") },
-                    confirmButton = {
-                        TextButton(onClick = { respond(true) }) { Text("Discard answers", color = Mono.Error) }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { respond(false) }) { Text("Keep it") }
-                    },
-                )
-            }
+/** A page that lies over everything, comes up from below and keeps touches from what is behind it. */
+@Composable
+private fun BoxScope.Over(visible: Boolean, color: Color, content: @Composable () -> Unit)
+{
+    AnimatedVisibility(
+        visible,
+        Modifier.matchParentSize(),
+        enter = slideInVertically(tween(SLIDE)) { it },
+        exit = slideOutVertically(tween(SLIDE)) { it },
+    ) {
+        Surface(Modifier.fillMaxSize(), color = color, contentColor = Mono.Text, content = content)
+    }
+}
 
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            ) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    shape = RoundedCornerShape(12.dp),
-                    containerColor = Mono.SurfaceRaised,
-                    contentColor = Mono.Text,
-                    actionColor = Mono.Accent,
-                )
-            }
+@Composable
+internal fun NoticeBubble(model: PhoneModel, modifier: Modifier = Modifier)
+{
+    val notice by model.notice.collectAsState()
+    var last by remember { mutableStateOf("") }
+    notice?.let {
+        if (it != last) {
+            last = it
+        }
+    }
+    AnimatedVisibility(
+        notice != null,
+        modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        enter = fadeIn(tween(200)) + slideInVertically(tween(200)) { it / 4 },
+        exit = fadeOut(tween(200)) + slideOutVertically(tween(200)) { it / 4 },
+    ) {
+        Text(
+            last,
+            Modifier.padding(horizontal = 16.dp).testTag("notice").background(Mono.SurfaceRaised, Mono.RowShape)
+                .border(1.dp, Mono.Stroke, Mono.RowShape).padding(horizontal = 14.dp, vertical = 12.dp),
+            style = Type.Subheadline,
+        )
+    }
+}
+
+internal fun connectText(prompt: PairingConfirmation): String
+{
+    val through = if (prompt.name == null) {
+        "This link connects your phone to ${prompt.address}."
+    } else {
+        "This phone will use its projects and chats, through ${prompt.address}."
+    }
+    return "$through Only continue if you made this code or link yourself."
+}
+
+/** What must be answered before anything else goes on. */
+@Composable
+private fun Questions(model: PhoneModel)
+{
+    val discard by model.discardRecall.collectAsState()
+    val confirmation by model.pairingConfirmation.collectAsState()
+    val respond = discard
+    val prompt = confirmation
+    if (respond != null) {
+        AskDialog(
+            title = "Discard unsynced answers?",
+            text = "Removing this machine will delete Recall answers saved only on this phone.",
+            yes = "Discard answers",
+            no = "Keep it",
+            danger = true,
+            answer = respond,
+        )
+    } else if (prompt != null) {
+        // A second link replaces the question, even for the same address.
+        key(prompt) {
+            AskDialog(
+                title = "Connect to ${prompt.name ?: "this machine"}?",
+                text = connectText(prompt),
+                yes = "Connect",
+                no = "Cancel",
+                answer = prompt.respond,
+            )
         }
     }
 }

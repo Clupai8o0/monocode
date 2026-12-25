@@ -9,6 +9,6 @@ import java.io.File
 class MonoApp : Application()
 {
     val model: RealPhoneModel by lazy {
-        RealPhoneModel(AndroidPhoneStore(this), File(filesDir, "host-cache").path, Build.MODEL)
+        RealPhoneModel(AndroidPhoneStore(this), File(filesDir, "host-cache").path, Build.MODEL, chatsFirst = true)
     }
 }
