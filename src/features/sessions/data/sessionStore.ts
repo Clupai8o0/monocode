@@ -1,5 +1,8 @@
 import type { Checklist } from "../../checklist/model/types";
-import { MAX_CHECKLIST_GROUP } from "../../checklist/model/checklist";
+import {
+  clipChecklistText,
+  MAX_CHECKLIST_GROUP,
+} from "../../checklist/model/checklist";
 import { restoreLeadState, type LeadState } from "../model/leadNudge";
 import { invoke } from "@tauri-apps/api/core";
 import { isMonoSession } from "../../monos/model/mono";
@@ -203,12 +206,12 @@ function restoreChecklist(value: unknown): Checklist | undefined {
     if (typeof item.text !== "string") return [];
     return [
       {
-        text: item.text.slice(0, 2000),
+        text: clipChecklistText(item.text, 2000),
         done: item.done === true,
-        ...(typeof item.who === "string" && item.who ? { who: item.who.slice(0, 40) } : {}),
-        ...(typeof item.by === "string" && item.by ? { by: item.by.slice(0, 40) } : {}),
+        ...(typeof item.who === "string" && item.who ? { who: clipChecklistText(item.who, 40) } : {}),
+        ...(typeof item.by === "string" && item.by ? { by: clipChecklistText(item.by, 40) } : {}),
         ...(typeof item.group === "string" && item.group.trim()
-          ? { group: item.group.trim().slice(0, MAX_CHECKLIST_GROUP) }
+          ? { group: clipChecklistText(item.group.trim(), MAX_CHECKLIST_GROUP) }
           : {}),
         ...(typeof item.rank === "number" && Number.isInteger(item.rank) && item.rank >= 0 && item.rank < 200
           ? { rank: item.rank }
@@ -218,7 +221,7 @@ function restoreChecklist(value: unknown): Checklist | undefined {
   });
   if (!items.length) return undefined;
   return {
-    title: typeof rec.title === "string" && rec.title ? rec.title.slice(0, 200) : "Checklist",
+    title: typeof rec.title === "string" && rec.title ? clipChecklistText(rec.title, 200) : "Checklist",
     items,
   };
 }

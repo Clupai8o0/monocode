@@ -1962,6 +1962,12 @@ export async function handleAgentApp(
         throw new Error(
           "action must be set, add, check, uncheck, remove, move, group or clear",
         );
+      if (
+        op.action === "group" &&
+        input.group !== undefined &&
+        typeof input.group !== "string"
+      )
+        throw new Error('group must be a string; "" removes the heading');
       const list = host.checklist(source.id, op);
       return {
         title: list.title,

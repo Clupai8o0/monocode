@@ -180,6 +180,32 @@ describe("ChecklistPane", () => {
     blocked.mockRestore();
   });
 
+  it("follows a fold made in another window", () => {
+    act(() => {
+      root.render(<ChecklistPane checklist={STEPS} onToggle={() => {}} />);
+    });
+    const pane = () => container.querySelector("[data-checklist-pane]")!;
+    const fromOtherWindow = (key: string | null, value: string) =>
+      act(() => {
+        localStorage.setItem("monocode.checklistCollapsed", value);
+        window.dispatchEvent(
+          Object.assign(new Event("storage"), { key, newValue: value }),
+        );
+      });
+    fromOtherWindow("monocode.checklistCollapsed", "1");
+    expect(pane().hasAttribute("data-collapsed")).toBe(true);
+    // Another setting changing is not ours to react to.
+    act(() => {
+      localStorage.setItem("monocode.checklistCollapsed", "0");
+      window.dispatchEvent(
+        Object.assign(new Event("storage"), { key: "monocode.other" }),
+      );
+    });
+    expect(pane().hasAttribute("data-collapsed")).toBe(true);
+    fromOtherWindow("monocode.checklistCollapsed", "0");
+    expect(pane().hasAttribute("data-collapsed")).toBe(false);
+  });
+
   it("shows the user's steps apart from the agent's, under their headings", () => {
     act(() => {
       root.render(<ChecklistPane checklist={MIXED} onToggle={() => {}} />);
@@ -283,6 +309,10 @@ describe("ChecklistPane", () => {
         new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }),
       );
     });
+    // Moving a row in the page can drop the keyboard from it; the pane has
+    // to put it back.
+    stepButton("Sign off").blur();
+    expect(document.activeElement).not.toBe(stepButton("Sign off"));
     render(dragged);
     const before = container.querySelector<HTMLElement>(
       '[data-checklist-group="Before"]',
@@ -290,6 +320,43 @@ describe("ChecklistPane", () => {
     expect(stepTexts(before)).toEqual(["Sign off", "Approve"]);
     expect(document.activeElement).toBe(stepButton("Sign off"));
   });
+
+  /** happy-dom lays nothing out: give the "Before" rows a place, 30px apart. */
+  function layOutBeforeRows() {
+    const rows = [
+      ...container.querySelectorAll<HTMLElement>(
+        '[data-checklist-group="Before"] [data-checklist-item]',
+      ),
+    ];
+    rows.forEach((row, at) => {
+      row.getBoundingClientRect = () =>
+        ({
+          top: at * 30,
+          bottom: at * 30 + 20,
+          height: 20,
+          left: 0,
+          right: 200,
+          width: 200,
+        }) as DOMRect;
+      row.setPointerCapture = () => {};
+      row.hasPointerCapture = () => false;
+    });
+  }
+
+  function pointer(target: EventTarget, type: string, clientY: number) {
+    act(() => {
+      target.dispatchEvent(
+        Object.assign(new Event(type, { bubbles: true }), {
+          button: 0,
+          buttons: 1,
+          pointerId: 1,
+          pointerType: "mouse",
+          clientX: 10,
+          clientY,
+        }),
+      );
+    });
+  }
 
   it("moves a step by dragging it past the next one, without ticking it", () => {
     vi.stubGlobal("matchMedia", () => ({ matches: true }));
@@ -304,38 +371,7 @@ describe("ChecklistPane", () => {
         />,
       );
     });
-    const rows = [
-      ...container.querySelectorAll<HTMLElement>(
-        '[data-checklist-group="Before"] [data-checklist-item]',
-      ),
-    ];
-    // happy-dom lays nothing out: give the two rows a place, 30px apart.
-    rows.forEach((row, at) => {
-      row.getBoundingClientRect = () =>
-        ({
-          top: at * 30,
-          bottom: at * 30 + 20,
-          height: 20,
-          left: 0,
-          right: 200,
-          width: 200,
-        }) as DOMRect;
-      row.setPointerCapture = () => {};
-      row.hasPointerCapture = () => false;
-    });
-    const pointer = (target: EventTarget, type: string, clientY: number) =>
-      act(() => {
-        target.dispatchEvent(
-          Object.assign(new Event(type, { bubbles: true }), {
-            button: 0,
-            buttons: 1,
-            pointerId: 1,
-            pointerType: "mouse",
-            clientX: 10,
-            clientY,
-          }),
-        );
-      });
+    layOutBeforeRows();
     pointer(stepButton("Approve"), "pointerdown", 10);
     pointer(window, "pointermove", 38);
     pointer(window, "pointerup", 38);
@@ -359,22 +395,11 @@ describe("ChecklistPane", () => {
         />,
       );
     });
+    // Same layout as the drag above: only the tick box stops this one.
+    layOutBeforeRows();
     const box = container.querySelector<HTMLElement>(
       '[data-checklist-group="Before"] input[type="checkbox"]',
     )!;
-    const pointer = (target: EventTarget, type: string, clientY: number) =>
-      act(() => {
-        target.dispatchEvent(
-          Object.assign(new Event(type, { bubbles: true }), {
-            button: 0,
-            buttons: 1,
-            pointerId: 1,
-            pointerType: "mouse",
-            clientX: 10,
-            clientY,
-          }),
-        );
-      });
     pointer(box, "pointerdown", 10);
     pointer(window, "pointermove", 38);
     pointer(window, "pointerup", 38);

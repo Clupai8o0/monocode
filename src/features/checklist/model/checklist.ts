@@ -3,6 +3,7 @@
  * UI matches the terminal pane.
  */
 
+import { HARNESSES, HARNESS_TITLE } from "../../sessions/model/session";
 import type { Checklist, ChecklistItem, ChecklistOp } from "./types";
 
 export type { Checklist, ChecklistItem, ChecklistOp };
@@ -56,9 +57,20 @@ function toItems(raw: unknown): ChecklistItem[] {
 /** The longest heading kept; the saved copy restores the same length. */
 export const MAX_CHECKLIST_GROUP = 80;
 
+/**
+ * The first `max` characters of a text. A cut that lands inside an emoji drops
+ * the whole emoji: half of one cannot be saved, and would fail the session's save.
+ */
+export function clipChecklistText(text: string, max: number): string {
+  const cut = text.slice(0, max);
+  return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
 /** A heading as it is stored: trimmed and capped; "" means no heading. */
 function groupName(raw: unknown): string {
-  return typeof raw === "string" ? raw.trim().slice(0, MAX_CHECKLIST_GROUP) : "";
+  return typeof raw === "string"
+    ? clipChecklistText(raw.trim(), MAX_CHECKLIST_GROUP)
+    : "";
 }
 
 function wholeNumber(raw: unknown): number | undefined {
@@ -78,16 +90,50 @@ function withoutRanks(items: ChecklistItem[]): ChecklistItem[] {
   });
 }
 
-function opNumbers(op: ChecklistOp): number[] {
-  const raw = Array.isArray(op.numbers)
+function rawNumbers(op: ChecklistOp): unknown[] {
+  return Array.isArray(op.numbers)
     ? op.numbers
     : op.number !== undefined
       ? [op.number]
       : [];
-  return raw.flatMap((n) => {
+}
+
+function opNumbers(op: ChecklistOp): number[] {
+  return rawNumbers(op).flatMap((n) => {
     const value = wholeNumber(n);
     return value === undefined ? [] : [value];
   });
+}
+
+/**
+ * Why a `move` or `group` call cannot be applied to this list, in words for
+ * the agent that made it; nothing when it can. These two are refused whole:
+ * moving or filing only the steps that happened to be valid would surprise.
+ */
+export function checklistOpProblem(
+  list: Checklist,
+  op: ChecklistOp,
+): string | undefined {
+  if (op.action !== "move" && op.action !== "group") return undefined;
+  const count = list.items.length;
+  if (!count) return "The checklist has no steps yet.";
+  const raw = rawNumbers(op);
+  const numbers = opNumbers(op);
+  if (
+    !numbers.length ||
+    numbers.length !== raw.length ||
+    numbers.some((n) => n < 1 || n > count)
+  ) {
+    return `"numbers" must be step numbers from 1 to ${count}.`;
+  }
+  if (op.action === "move") {
+    if (new Set(numbers).size !== numbers.length) return "Name each step once.";
+    const to = wholeNumber(op.to);
+    if (to === undefined || to < 1 || to > count) {
+      return `"to" must be a step number from 1 to ${count}.`;
+    }
+  }
+  return undefined;
 }
 
 /** The most steps a list keeps; the saved copy restores the same number. */
@@ -125,14 +171,12 @@ export function applyChecklistOp(
     const valid =
       numbers.length > 0 &&
       numbers.every((n) => n >= 1 && n <= list.items.length);
-    if (!valid) return list;
+    if (!valid || checklistOpProblem(list, op)) return list;
     const picked = new Set(numbers);
     if (action === "move") {
       // The picked steps travel as one block, in the order they were named;
       // the first of them ends up as step `to`.
-      const to = wholeNumber(op.to);
-      if (to === undefined || to < 1 || to > list.items.length) return list;
-      if (picked.size !== numbers.length) return list;
+      const to = wholeNumber(op.to) ?? 1;
       const block = numbers.map((n) => list.items[n - 1]);
       const rest = list.items.filter((_, i) => !picked.has(i + 1));
       const at = Math.min(to - 1, rest.length);
@@ -147,7 +191,7 @@ export function applyChecklistOp(
       return {
         ...list,
         items: list.items.map((item, i) => {
-          if (!picked.has(i + 1)) return item;
+          if (!picked.has(i + 1) || (item.group ?? "") === group) return item;
           // A step that changes heading drops its dragged place there.
           const { group: _old, rank: _rank, ...rest } = item;
           return group ? { ...rest, group } : rest;
@@ -205,7 +249,10 @@ export function toggleChecklistItem(
 
 export type ChecklistOwner = "you" | "agent";
 
-/** `who` values that mean the agent does the step itself. */
+/**
+ * `who` values that mean the agent does the step itself: the general words,
+ * and every harness the app runs, by id and by the name it shows.
+ */
 const AGENT_NAMES = new Set([
   "agent",
   "the agent",
@@ -213,12 +260,9 @@ const AGENT_NAMES = new Set([
   "ai",
   "bot",
   "mono",
-  "claude",
-  "codex",
-  "cursor",
   "gemini",
-  "grok",
-  "opencode",
+  ...HARNESSES,
+  ...HARNESSES.map((id) => HARNESS_TITLE[id].toLowerCase()),
 ]);
 
 /** Whose step it is: the agent's when `who` names it, otherwise the user's. */
@@ -256,8 +300,9 @@ export type ChecklistView = {
 
 /**
  * How the pane lays the list out: the user's steps apart from the agent's,
- * each under its headings in the order the headings first appear, and inside
- * a heading in the order the user dragged them (else the list's own order).
+ * steps with no heading first, then each heading in the order it first
+ * appears, and inside a heading in the order the user dragged them (else the
+ * list's own order).
  */
 export function checklistView(list: Checklist): ChecklistView {
   const seen = new Map<string, number>();
@@ -280,7 +325,10 @@ export function checklistView(list: Checklist): ChecklistView {
     let group = section.groups.find((one) => one.name === name);
     if (!group) {
       group = { name, rows: [] };
-      section.groups.push(group);
+      // Steps with no heading lead: below a headed block they would read as
+      // part of it.
+      if (name) section.groups.push(group);
+      else section.groups.unshift(group);
     }
     group.rows.push(row);
   }

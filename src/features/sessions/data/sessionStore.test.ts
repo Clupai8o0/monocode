@@ -752,7 +752,12 @@ describe("sanitizeSessionForPersist", () => {
       ...JSON.parse(JSON.stringify(saved)),
       worktreeMeta: {
         checklist: {
-          items: [{ text: "One", group: ` ${"g".repeat(200)}`, rank: -1 }, { text: "Two", group: 3, rank: 1.5 }],
+          items: [
+            { text: "One", group: ` ${"g".repeat(200)}`, rank: -1 },
+            { text: "Two", group: 3, rank: 1.5 },
+            // A cut that would land inside an emoji drops the whole emoji.
+            { text: "Three", group: `${"g".repeat(79)}🚀` },
+          ],
         },
       },
       createdAt: 1,
@@ -761,6 +766,7 @@ describe("sanitizeSessionForPersist", () => {
     expect(odd.checklist?.items).toEqual([
       { text: "One", done: false, group: "g".repeat(80) },
       { text: "Two", done: false },
+      { text: "Three", done: false, group: "g".repeat(79) },
     ]);
   });
 

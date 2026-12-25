@@ -153,6 +153,7 @@ import {
 } from "../features/projectHome/model/homeActions";
 import {
   EMPTY_CHECKLIST,
+  checklistOpProblem,
   rankChecklistRows,
   toggleChecklistItem,
 } from "../features/checklist/model/checklist";
@@ -14689,6 +14690,15 @@ function Workspace({
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush
               // so back-to-back calls each see the list the last one left.
+              harnessEvents.flushSession(sessionId);
+              const problem = checklistOpProblem(
+                sessionsRef.current.find((session) => session.id === sessionId)
+                  ?.checklist ?? EMPTY_CHECKLIST,
+                op,
+              );
+              // A move or heading call that cannot apply is an error the
+              // agent sees, not a list handed back unchanged.
+              if (problem) throw new Error(problem);
               enqueueHarnessEvent(sessionId, { type: "checklist.op", op });
               harnessEvents.flushSession(sessionId);
               return (

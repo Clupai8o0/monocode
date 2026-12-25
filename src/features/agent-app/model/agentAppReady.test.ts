@@ -188,6 +188,14 @@ describe("slot 13: checklist", () => {
     await expect(handleAgentApp(source, "c", "checklist", { action: "explode" }, host)).rejects.toThrow(/action must be/);
   });
 
+  it("rejects a heading that is not text", async () => {
+    const { source, host } = fixture();
+    await handleAgentApp(source, "c1", "checklist", { action: "set", items: [{ text: "One", group: "Setup" }] }, host);
+    await expect(
+      handleAgentApp(source, "c2", "checklist", { action: "group", numbers: [1], group: 5 }, host),
+    ).rejects.toThrow(/group must be a string/);
+  });
+
   it("moves and groups steps, and says whose and which heading", async () => {
     const { source, host } = fixture();
     await handleAgentApp(source, "c1", "checklist", { action: "set", items: ["One", { text: "Two", who: "agent" }, "Three"] }, host);

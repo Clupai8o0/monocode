@@ -3,6 +3,7 @@ import {
   EMPTY_CHECKLIST,
   applyChecklistOp,
   checklistFromOps,
+  checklistOpProblem,
   checklistOwner,
   checklistView,
   isChecklistToolName,
@@ -12,6 +13,7 @@ import {
   type Checklist,
   type ChecklistOp,
 } from "./checklist";
+import { HARNESSES, HARNESS_TITLE } from "../../sessions/model/session";
 
 const empty: Checklist = { title: "Checklist", items: [] };
 
@@ -189,9 +191,24 @@ describe("move", () => {
       { action: "move", numbers: [2, 2], to: 1 },
       { action: "move", to: 1 },
       { action: "move", number: 2, to: 1.5 },
+      // One bad number refuses the whole call: no half move.
+      { action: "move", numbers: [3, 1.5], to: 1 },
+      { action: "move", numbers: [3, "x"], to: 1 },
     ]) {
       expect(applyChecklistOp(abcd, op)).toBe(abcd);
     }
+  });
+
+  it("says why a move or heading call cannot apply", () => {
+    expect(checklistOpProblem(abcd, { action: "move", number: 2 })).toBe('"to" must be a step number from 1 to 4.');
+    expect(checklistOpProblem(abcd, { action: "move", numbers: [2, 2], to: 1 })).toBe("Name each step once.");
+    expect(checklistOpProblem(abcd, { action: "move", numbers: [3, 1.5], to: 1 })).toBe('"numbers" must be step numbers from 1 to 4.');
+    expect(checklistOpProblem(abcd, { action: "group", numbers: [5], group: "Ship" })).toBe('"numbers" must be step numbers from 1 to 4.');
+    expect(checklistOpProblem(empty, { action: "group", numbers: [1], group: "Ship" })).toBe("The checklist has no steps yet.");
+    expect(checklistOpProblem(abcd, { action: "move", number: 4, to: 1 })).toBeUndefined();
+    expect(checklistOpProblem(abcd, { action: "group", numbers: [1, 1], group: "Ship" })).toBeUndefined();
+    // Other actions keep their own rules.
+    expect(checklistOpProblem(abcd, { action: "check", number: 9 })).toBeUndefined();
   });
 
   it("replaces an order the user dragged", () => {
@@ -223,6 +240,18 @@ describe("groups", () => {
     expect(applyChecklistOp(abc, { action: "group", group: "Ship" })).toBe(abc);
   });
 
+  it("cuts a long heading before an emoji, never through it", () => {
+    const list = fold({ action: "set", items: [{ text: "A", group: `${"x".repeat(79)}🚀 launch` }] });
+    expect(list.items[0].group).toBe("x".repeat(79));
+    // What is kept can always be saved.
+    expect(() => encodeURIComponent(list.items[0].group ?? "")).not.toThrow();
+  });
+
+  it("refuses a heading call with a bad step number, whole", () => {
+    const abc = fold({ action: "set", items: ["A", "B", "C"] });
+    expect(applyChecklistOp(abc, { action: "group", numbers: [1, 1.5], group: "Ship" })).toBe(abc);
+  });
+
   it("keeps the new fields when an op is stored", () => {
     expect(sanitizeChecklistOp({ action: "move", number: 2, to: 1, junk: 1 })).toEqual({ action: "move", number: 2, to: 1 });
     expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: "Ship", to: {} })).toEqual({ action: "group", numbers: [1], group: "Ship" });
@@ -233,6 +262,11 @@ describe("checklistOwner", () => {
   it("is the agent only when who names it", () => {
     for (const who of ["agent", "Agent", " the agent ", "Claude", "codex", "assistant"]) {
       expect(checklistOwner({ text: "x", done: false, who })).toBe("agent");
+    }
+    // Every harness the app runs, by id and by the name it shows.
+    for (const id of HARNESSES) {
+      expect(checklistOwner({ text: "x", done: false, who: id })).toBe("agent");
+      expect(checklistOwner({ text: "x", done: false, who: HARNESS_TITLE[id] })).toBe("agent");
     }
     for (const who of [undefined, "", "you", "me", "Priya", "agent smith"]) {
       expect(checklistOwner({ text: "x", done: false, ...(who === undefined ? {} : { who }) })).toBe("you");
@@ -281,7 +315,7 @@ describe("checklistView", () => {
     expect(shape(onlyAgent).owners[0].owner).toBe("agent");
   });
 
-  it("gathers steps under headings in the order the headings first appear", () => {
+  it("shows steps with no heading first, then headings in the order they first appear", () => {
     const list = fold({
       action: "set",
       items: [
@@ -293,8 +327,8 @@ describe("checklistView", () => {
       ],
     });
     expect(shape(list).owners[0].groups).toEqual([
-      ["Setup", 0, 3],
       ["", 1, 4],
+      ["Setup", 0, 3],
       ["Ship", 2],
     ]);
   });
@@ -330,6 +364,14 @@ describe("rankChecklistRows", () => {
     expect(shown(added)).toEqual([["D", "B", "A", "E"], ["C"]]);
     const removed = applyChecklistOp(added, { action: "remove", number: 2 });
     expect(shown(removed)).toEqual([["D", "A", "E"], ["C"]]);
+  });
+
+  it("keeps the dragged order of steps the agent files where they already are", () => {
+    const ship = fold({ action: "set", items: ["A", "B", "C", "D"].map((text) => ({ text, group: text === "D" ? "" : "Ship" })) });
+    const dragged = rankChecklistRows(ship, [2, 1, 0]);
+    // The agent files D under Ship by naming every Ship step again.
+    const filed = applyChecklistOp(dragged, { action: "group", numbers: [1, 2, 3, 4], group: "Ship" });
+    expect(shown(filed)).toEqual([["C", "B", "A", "D"]]);
   });
 
   it("drops a step's dragged place when the agent files it elsewhere", () => {

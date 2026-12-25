@@ -32,10 +32,31 @@ export function saveChecklistCollapsed(next: boolean): void {
   for (const listener of [...listeners]) listener();
 }
 
+/** Another window folded or opened the pane: follow it. */
+function onStorage(event: StorageEvent): void {
+  // A null key means storage was cleared.
+  if (event.key !== null && event.key !== COLLAPSED_KEY) return;
+  let next: boolean;
+  try {
+    next = localStorage.getItem(COLLAPSED_KEY) === "1";
+  } catch {
+    return;
+  }
+  if (next === collapsed) return;
+  collapsed = next;
+  for (const listener of [...listeners]) listener();
+}
+
 export function subscribeChecklistCollapsed(onChange: () => void): () => void {
+  if (!listeners.size && typeof window !== "undefined") {
+    window.addEventListener("storage", onStorage);
+  }
   listeners.add(onChange);
   return () => {
     listeners.delete(onChange);
+    if (!listeners.size && typeof window !== "undefined") {
+      window.removeEventListener("storage", onStorage);
+    }
   };
 }
 
