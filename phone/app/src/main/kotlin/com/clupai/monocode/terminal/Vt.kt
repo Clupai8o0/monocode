@@ -29,7 +29,15 @@ class VtLine internal constructor(cols: Int, style: VtStyle)
         private set
     /** It goes on in the next line. */
     var wrapped: Boolean = false
-        internal set
+        internal set(value)
+        {
+            field = value
+            if (!value) {
+                filler = false
+            }
+        }
+    /** Its last cell stayed empty because a wide sign had no room there: no part of the text. */
+    internal var filler: Boolean = false
 
     val size: Int get() = text.size
 
@@ -89,7 +97,8 @@ class Vt(
 {
     private class Saved(
         val col: Int = 0,
-        val row: Int = 0,
+        /** Moves with its line when the screen gets another height. */
+        var row: Int = 0,
         val pending: Boolean = false,
         val pen: VtStyle = VtStyle.PLAIN,
         val drawing: List<Boolean> = List(4) { false },
@@ -183,7 +192,8 @@ class Vt(
         for (index in fromLine.coerceAtLeast(0)..toLine.coerceAtMost(history + rows - 1)) {
             val line = line(index)
             val first = if (index == fromLine) fromCol.coerceAtLeast(0) else 0
-            val end = if (index == toLine) minOf(toCol + 1, line.size) else line.size
+            val full = if (line.filler) line.size - 1 else line.size
+            val end = if (index == toLine) minOf(toCol + 1, full) else full
             val part = (first..<end).joinToString("") { line.text[it] }
             text.append(if (line.wrapped) part else part.trimEnd())
             if (index != toLine && !line.wrapped) {
@@ -255,6 +265,7 @@ class Vt(
             val first = lines.removeAt(0)
             history?.let { keep(it, first) }
             grid.row--
+            grid.saved.row--
         }
         while (lines.size < rows) {
             val back = history?.removeLastOrNull()
@@ -264,10 +275,12 @@ class Vt(
                 passed--
                 lines.add(0, back)
                 grid.row++
+                grid.saved.row++
             }
         }
         lines.forEach { it.fit(cols) }
         grid.row = grid.row.coerceIn(0, rows - 1)
+        grid.saved.row = grid.saved.row.coerceIn(0, rows - 1)
         if (grid.col >= cols || cols > this.cols) {
             grid.pending = false
         }
@@ -545,8 +558,10 @@ class Vt(
         }
         if (grid.col + width > cols) {
             if (autowrap) {
-                here().erase(grid.col, cols, empty)
+                val short = here()
+                short.erase(grid.col, cols, empty)
                 wrap()
+                short.filler = true
             } else {
                 grid.col = cols - width
             }

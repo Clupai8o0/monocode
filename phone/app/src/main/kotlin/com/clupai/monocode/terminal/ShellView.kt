@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
 import android.view.ActionMode
@@ -52,8 +53,12 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
 
     /** What is drawn now was put out before this screen came. */
     private var replaying = false
+    /** When the phone last ticked for a bell. A program can ring thousands of times in one go. */
+    private var rang = 0L
     private val vt = Vt(80, 24, reply = { if (!replaying) model.type(it) }, bell = {
-        if (!replaying) {
+        val now = SystemClock.uptimeMillis()
+        if (!replaying && now - rang >= BELL_GAP_MS) {
+            rang = now
             performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         }
     })
@@ -511,9 +516,8 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
             control = !control
         } else {
             send(shellKey(key, control, vt.applicationCursor))
-            if (key.repeats) {
-                control = false
-            }
+            // Control is for one key, also for a key it changes nothing about.
+            control = false
         }
     }
 
@@ -553,7 +557,13 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
         return object : BaseInputConnection(this, false) {
             override fun commitText(text: CharSequence, cursor: Int): Boolean
             {
-                typed(text.toString())
+                val said = text.toString()
+                if (composing.isEmpty() && isPaste(said)) {
+                    // From the keyboard's own clipboard: one paste, not a line run after each line break.
+                    send(pasted(said, vt.bracketedPaste))
+                } else {
+                    typed(said)
+                }
                 composing = ""
                 return true
             }
@@ -671,6 +681,7 @@ class ShellView(context: Context, val model: TerminalModel) : View(context), Ter
         private const val FAR = 1_000_000
         private const val TELL_MS = 200L
         private const val MOST_DELETED = 1_000
+        private const val BELL_GAP_MS = 150L
         private val BOLD = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
         private val ITALIC = Typeface.create(Typeface.MONOSPACE, Typeface.ITALIC)
         private val BOLD_ITALIC = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD_ITALIC)

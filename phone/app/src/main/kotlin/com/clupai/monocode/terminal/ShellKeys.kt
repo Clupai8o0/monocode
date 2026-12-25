@@ -85,10 +85,13 @@ fun retype(before: String, after: String): String
  */
 fun pasted(text: String, bracketed: Boolean): String
 {
-    val lines = text.replace("\r\n", "\r").replace('\n', '\r')
-    if (!bracketed) {
-        return lines
+    // Text has no keys in it. Escape could end the frame, and Control+C makes a shell drop the frame and take the
+    // rest as typing.
+    val lines = text.replace("\r\n", "\r").replace('\n', '\r').filterNot {
+        it != '\t' && it != '\r' && (it < ' ' || it in '\u007f'..'\u009f')
     }
-    // The end mark inside the text would let the rest of it pass for typing.
-    return "\u001b[200~${lines.replace("\u001b", "")}\u001b[201~"
+    return if (bracketed) "\u001b[200~$lines\u001b[201~" else lines
 }
+
+/** Whether [text] from a keyboard is something it pasted, not something typed: more than one sign, over lines. */
+fun isPaste(text: String): Boolean = text.length > 1 && text.any { it == '\n' || it == '\r' }

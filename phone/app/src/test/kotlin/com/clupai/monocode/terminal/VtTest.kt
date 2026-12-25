@@ -393,6 +393,34 @@ class VtTest
     }
 
     @Test
+    fun `a taller screen takes the saved place along`()
+    {
+        // Three lines went up, the prompt is on the last row, and a full-screen program opens.
+        val vt = vt(10, 2, text = "a\r\nb\r\nc\r\nd\r\n$ $E[?1049h")
+        vt.resize(10, 5)
+        vt.write("$E[?1049l")
+        assertEquals(listOf("a", "b", "c", "d", "$"), vt.screen())
+        assertEquals(2 to 4, vt.at())
+        // And smaller again, with the program open.
+        vt.write("$E[?1049h")
+        vt.resize(10, 2)
+        vt.write("$E[?1049l")
+        assertEquals(listOf("d", "$"), vt.screen())
+        assertEquals(2 to 1, vt.at())
+    }
+
+    @Test
+    fun `a wide sign that went to the next line leaves no space in the copy`()
+    {
+        val vt = vt(5, 3, text = "abcd\u4e16x")
+        assertEquals(listOf("abcd", "\u4e16x", ""), vt.screen())
+        assertEquals("abcd\u4e16x", vt.text(0, 0, 1, 4))
+        // A space that was written stays.
+        val spaced = vt(5, 3, text = "abcd \u4e16")
+        assertEquals("abcd \u4e16", spaced.text(0, 0, 1, 4))
+    }
+
+    @Test
     fun `text for the clipboard joins what was one line`()
     {
         val vt = vt(5, 3, text = "abcdefg\r\nx")

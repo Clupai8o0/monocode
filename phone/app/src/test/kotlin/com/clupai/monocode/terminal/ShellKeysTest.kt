@@ -56,6 +56,19 @@ class ShellKeysTest
         assertEquals("a\rb\rc", pasted("a\nb\r\nc", bracketed = false))
         assertEquals("\u001b[200~a\rb\u001b[201~", pasted("a\nb", bracketed = true))
         assertEquals("\u001b[200~a[201~rm\r\u001b[201~", pasted("a\u001b[201~rm\n", bracketed = true))
+        // Control+C would make a shell drop the frame and run what follows as typing.
+        assertEquals("\u001b[200~safe\rrm -rf x\r\u001b[201~", pasted("safe\u0003\nrm -rf x\n", bracketed = true))
+        assertEquals("a\tb\rc", pasted("a\tb\u0000\u0004\u007f\u009b\nc", bracketed = false))
+    }
+
+    @Test
+    fun `lines from a keyboard's clipboard are a paste`()
+    {
+        assertEquals(true, isPaste("ls\npwd"))
+        assertEquals(true, isPaste("ls\r"))
+        assertEquals(false, isPaste("\n"))
+        assertEquals(false, isPaste("hello there"))
+        assertEquals(false, isPaste(""))
     }
 
     @Test

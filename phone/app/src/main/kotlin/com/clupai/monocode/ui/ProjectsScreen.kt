@@ -221,7 +221,8 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
         bottom = if (part == FolderPart.Chats) 112.dp else 24.dp,
         bar = {
             PageBar("", ui::back) {
-                if (project.rights.terminal) {
+                // As with [allowed]: a project the feed no longer has gets no terminal.
+                if (feed.projects.any { it.id == opened.id && it.rights.terminal }) {
                     TerminalButton {
                         ui.openTerminal(WorkPlace(project.machineId, project.machine, project.project.id,
                             project.project.displayName, null, project.rights))
