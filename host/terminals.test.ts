@@ -83,6 +83,27 @@ describe.runIf(TERMINALS_WORK)("terminals", () => {
     expect(terminals.list("phone")).toEqual([]);
   });
 
+  it("comes back to the newest one that still runs in the same folder", async () => {
+    const first = terminals.open("phone", place, 52, 30, true);
+    const second = terminals.open("phone", place, 52, 30);
+    expect(second.id).not.toBe(first.id);
+    expect(second.length).toBe(0);
+    terminals.write("phone", second.id, "echo here$((1+1))\r");
+    const { from } = await until(second.id, "here2");
+    const again = terminals.open("phone", place, 70, 25, true);
+    expect(again.id).toBe(second.id);
+    // What came before counts as old, so a screen doesn't answer it again.
+    expect(again.length).toBeGreaterThanOrEqual(from);
+    terminals.write("phone", second.id, "sleep 0.2; stty size\r");
+    await until(second.id, "25 70", from);
+
+    expect(terminals.open("other", place, 52, 30, true).id).not.toBe(second.id);
+    expect(terminals.open("phone", { ...place, projectId: "q" }, 52, 30, true).id).not.toBe(second.id);
+    terminals.write("phone", second.id, "exit\r");
+    while (terminals.find("phone", second.id).ended === false) await new Promise((done) => setTimeout(done, 20));
+    expect(terminals.open("phone", place, 52, 30, true).id).toBe(first.id);
+  });
+
   it("is only there for the phone that opened it", async () => {
     const { id } = terminals.open("phone", place, 52, 30);
     expect(terminals.list("other")).toEqual([]);

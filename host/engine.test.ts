@@ -669,6 +669,33 @@ describe("headless session ownership", () => {
       store.db.exec("ROLLBACK");
     }
   });
+  it("holds up only the chats in the checkout that a git step changes", async () => {
+    const { engine, project, store, id, turns } = setup();
+    const checkout = mkdtempSync(join(tmpdir(), "monocode-checkout-"));
+    const value = store.session(id);
+    store.save({
+      ...value, revision: value.revision + 1, session: { ...value.session, cwd: checkout, worktreeCwd: checkout },
+    }, { type: "session.test" });
+    const send = (commandId: string) => engine.command({ type: "send", commandId, sessionId: id, text: "Work" });
+    let finish = () => {};
+    const step = () => new Promise<void>((resolve) => { finish = resolve; });
+
+    const own = engine.withIdleProject(project.id, step, checkout);
+    expect(() => send("own")).toThrow("branch switch");
+    await expect(engine.withIdleProject(project.id, async () => {}, checkout)).rejects.toThrow("already in progress");
+    await engine.withIdleProject(project.id, async () => {}, project.cwd);
+    finish();
+    await own;
+
+    const other = engine.withIdleProject(project.id, step, project.cwd);
+    send("other");
+    finish();
+    await other;
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    // It runs in its own copy, so the project's folder can still be committed.
+    await engine.withIdleProject(project.id, async () => {}, project.cwd);
+    await expect(engine.withIdleProject(project.id, async () => {}, checkout)).rejects.toThrow("running host sessions");
+  });
   it("keeps the checkout idle while a branch switch is in progress", async () => {
     const { engine, project, id, turns } = setup();
     let finishSwitch = () => {};

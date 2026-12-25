@@ -65,11 +65,14 @@ export async function existingPath(root: string, input: unknown, allowRoot = fal
   return actual;
 }
 
-async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024) {
+/** A project's own hooks run its checks before a commit or a push, and a push can carry much. */
+const SLOW_MS = 3 * 60 * 1000;
+
+async function git(root: string, args: string[], maxBuffer = 4 * 1024 * 1024, timeout = 10_000) {
   return (
     await exec("git", ["-c", "core.pager=cat", ...args], {
       cwd: root,
-      timeout: 10_000,
+      timeout,
       maxBuffer,
       encoding: "utf8",
       env: { ...process.env, LC_ALL: "C" },
@@ -852,11 +855,11 @@ export async function hostGitAction(
         message.length > 100_000
       )
         throw new Error("Enter a commit message");
-      await git(root, ["commit", "-m", message], 1024 * 1024);
+      await git(root, ["commit", "-m", message], 1024 * 1024, SLOW_MS);
       return;
     }
     case "push":
-      await git(root, ["push", "-u", "origin", "HEAD"]);
+      await git(root, ["push", "-u", "origin", "HEAD"], 1024 * 1024, SLOW_MS);
       return;
     case "createPr": {
       const output = await exec("gh", ["pr", "create", "--fill"], {

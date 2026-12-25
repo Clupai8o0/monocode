@@ -549,7 +549,7 @@ export function createHostRpc(
       case "terminal.open": {
         const project = engine.store.project(String(params.projectId ?? ""));
         const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-        result = engine.terminals.open(device.id, { projectId: project.id, cwd }, params.cols, params.rows);
+        result = engine.terminals.open(device.id, { projectId: project.id, cwd }, params.cols, params.rows, params.reuse === true);
         break;
       }
       case "terminal.list":
@@ -926,17 +926,10 @@ export function createHostRpc(
           String(params.projectId ?? ""),
         );
         const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-        result =
-          (await engine.withIdleProject(project.id, () =>
-            hostGitAction(
-              cwd,
-              params.action,
-              params.path,
-              params.message,
-              params.content,
-            ),
-            cwd,
-          )) ?? null;
+        const act = () => hostGitAction(cwd, params.action, params.path, params.message, params.content);
+        // These two leave the folder as it is, so nobody has to wait for them.
+        const shares = params.action === "push" || params.action === "createPr";
+        result = (await (shares ? act() : engine.withIdleProject(project.id, act, cwd))) ?? null;
         break;
       }
       default:

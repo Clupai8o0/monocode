@@ -19,7 +19,7 @@ const MAX_PER_DEVICE = 6;
 /** Output comes in bits. A short wait makes one answer of them. */
 const GATHER_MS = 8;
 
-type Open = HostTerminal & {
+type Open = Omit<HostTerminal, "length"> & {
   device: string;
   child: ChildProcessWithoutNullStreams;
   /** Empty until the terminal says which one it is. */
@@ -62,11 +62,20 @@ export class Terminals {
 
   constructor(private readonly shell = process.env.SHELL || userInfo().shell || "/bin/sh") {}
 
-  open(device: string, place: { projectId: string; cwd: string }, cols: unknown, rows: unknown): HostTerminal {
+  /** With `reuse`, the newest one that already runs in that place, if there is one. */
+  open(
+    device: string, place: { projectId: string; cwd: string }, cols: unknown, rows: unknown, reuse = false,
+  ): HostTerminal {
     if (!TERMINALS_WORK) throw new Error("This machine can't open a terminal");
     const wide = side(cols, 500);
     const high = side(rows, 300);
     const mine = [...this.all.values()].filter((one) => one.device === device);
+    const there = reuse && mine.filter((one) =>
+      !one.ended && one.projectId === place.projectId && one.cwd === place.cwd).pop();
+    if (there) {
+      void this.resize(device, there.id, wide, high);
+      return this.show(there);
+    }
     for (const one of mine) if (one.ended) this.all.delete(one.id);
     if (mine.filter((one) => !one.ended).length >= MAX_PER_DEVICE) {
       throw new Error("Close a terminal first. This phone has the most it can have open");
@@ -209,8 +218,8 @@ export class Terminals {
     return terminal;
   }
 
-  private show({ id, projectId, cwd, startedAt, ended }: Open): HostTerminal {
-    return { id, projectId, cwd, startedAt, ended };
+  private show({ id, projectId, cwd, startedAt, ended, start, text }: Open): HostTerminal {
+    return { id, projectId, cwd, startedAt, ended, length: start + text.length };
   }
 
   private add(terminal: Open, text: string): void {

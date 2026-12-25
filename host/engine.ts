@@ -321,8 +321,8 @@ function listKey(value: HostSession): string {
   return JSON.stringify(rest);
 }
 
-/** Whether one of the window's chats works in the checkout that `folder` is in. */
-function sameCheckout(chat: HostSessionSummary, folder: string): boolean {
+/** Whether a chat works in the checkout that `folder` is in. */
+function sameCheckout(chat: { cwd?: string; worktreeCwd?: string | null }, folder: string): boolean {
   const at = chat.worktreeCwd ?? chat.cwd;
   if (!at) return true;
   const changed = real(fromHome(folder));
@@ -337,7 +337,8 @@ export class HostEngine {
   readonly control: EngineControl;
   readonly secrets = new SecretResolver();
   readonly mirror: NodeMirror;
-  private switchingProjects = new Set<string>();
+  /** Git steps that run now. No chat starts in a checkout while one changes it. */
+  private readonly gitSteps = new Set<{ projectId: string; folder?: string }>();
   private running = new Map<
     string,
     { runId: string; done: Promise<void>; cancelled: boolean; persistenceFailed: boolean; error?: string }
@@ -494,26 +495,30 @@ export class HostEngine {
     action: () => Promise<T>,
     folder?: string,
   ): Promise<T> {
-    if (this.switchingProjects.has(projectId))
+    if (this.gitStepIn(projectId, folder))
       throw new Error("A branch switch is already in progress");
+    // With a folder, only those that work in its checkout: each chat can have a copy of its own.
     const running = (session: HostSessionSummary) =>
-      session.status === "running";
+      session.status === "running" && (folder === undefined || sameCheckout(session, folder));
     if (
       this.store.summaries(projectId).some(running) ||
-      (folder !== undefined &&
-        this.mirror
-          .windowChats()
-          .some((chat) => running(chat) && sameCheckout(chat, folder)))
+      (folder !== undefined && this.mirror.windowChats().some(running))
     )
       throw new Error(
         "Wait for running host sessions before switching branches",
       );
-    this.switchingProjects.add(projectId);
+    const step = { projectId, folder };
+    this.gitSteps.add(step);
     try {
       return await action();
     } finally {
-      this.switchingProjects.delete(projectId);
+      this.gitSteps.delete(step);
     }
+  }
+
+  private gitStepIn(projectId: string, cwd?: string): boolean {
+    return [...this.gitSteps].some((step) => step.projectId === projectId &&
+      (step.folder === undefined || cwd === undefined || sameCheckout({ cwd }, step.folder)));
   }
 
   private provider(id: string): HostProvider {
@@ -718,14 +723,14 @@ export class HostEngine {
       let previous: HostSession | undefined;
       if (command.type === "create") {
         const project = this.store.project(command.projectId);
-        if (this.switchingProjects.has(project.id))
+        const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
+        if (this.gitStepIn(project.id, cwd))
           throw new Error("Wait for the branch switch to finish");
         this.provider(command.harness);
         if (command.orchestrate && !this.control.options.cliPath) {
           throw new Error("Background orchestration requires serve --cli-path <path>");
         }
         accountEnv(this.store.directory, command.harness, command.accountId);
-        const cwd = resolveHostWorktree(project.cwd, command.worktreeCwd);
         this.store.adoptProject(project.id);
         const now = Date.now();
         value = {
@@ -762,7 +767,7 @@ export class HostEngine {
         }
         if (
           (command.type === "send" || command.type === "compact") &&
-          this.switchingProjects.has(value.projectId)
+          this.gitStepIn(value.projectId, value.session.worktreeCwd ?? value.session.cwd)
         )
           throw new Error("Wait for the branch switch to finish");
         const provider = this.provider(value.session.harness);

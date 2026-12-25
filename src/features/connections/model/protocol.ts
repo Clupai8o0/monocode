@@ -176,8 +176,10 @@ export type HostProjectClone = {
 };
 /** Answers `git.patch`. */
 export type HostGitPatch = { path: string; patch: string; binary?: true; tooLarge?: true };
-/** Answers `terminal.open` and `terminal.list`. */
-export type HostTerminal = { id: string; projectId: string; cwd: string; startedAt: number; ended: boolean };
+/** Answers `terminal.open` and `terminal.list`. `length`: how much it has put out so far, as `terminal.read` counts. */
+export type HostTerminal = {
+  id: string; projectId: string; cwd: string; startedAt: number; ended: boolean; length: number;
+};
 /** Answers `terminal.read`. `skipped`: output was lost before this, so the screen has to start again. */
 export type HostTerminalOutput = { data: string; next: number; ended: boolean; skipped?: true };
 export type HostModelCatalog = {
