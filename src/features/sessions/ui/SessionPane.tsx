@@ -66,6 +66,7 @@ import {
 } from "../model/transcriptJump";
 import { EmptySession } from "./EmptySession";
 import {
+  monoDisplayState,
   monoForSession,
   monoLook,
   monosSnapshot,
@@ -73,6 +74,8 @@ import {
 } from "../../monos/model/mono";
 import { MonoHeader } from "../../monos/ui/MonoHeader";
 import { MonoComposer } from "../../monos/ui/MonoComposer";
+import { monoAsks } from "../../monos/suggest/monoAsks";
+import { useMonoRested } from "../../monos/suggest/useMonoRested";
 import { MonoSuggestionChip } from "../../monos/suggest/MonoSuggestionChip";
 import {
   useMonoSuggestion,
@@ -260,6 +263,11 @@ export type SessionPaneProps = {
   onHandoffCardDismiss?: (sessionId: string) => void;
   /** Slot 13: the user ticks step `index` (0-based) of the session's checklist. */
   onChecklistToggle?: (sessionId: string, index: number) => void;
+  /**
+   * The user dragged the steps under one heading into `order` (0-based places
+   * in the checklist, first to last).
+   */
+  onChecklistReorder?: (sessionId: string, order: number[]) => void;
   onOpenLinkedWorkItem?: (item: LinkedWorkItem, sessionId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<boolean>;
   onDeleteSession?: (sessionId: string) => Promise<boolean>;
@@ -411,6 +419,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   onOpenArtifact,
   onHandoffCardDismiss,
   onChecklistToggle,
+  onChecklistReorder,
   onOpenLinkedWorkItem,
   onArchiveSession,
   onDeleteSession,
@@ -485,6 +494,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   // Renames, instructions and mascot picks re-render the agent's look.
   useSyncExternalStore(subscribeMonos, monosSnapshot);
   const mono = monoForSession(session.id);
+  const monoRested = useMonoRested(mono ? session.blocks : undefined);
   const agent = mono ? monoLook(mono) : undefined;
   // Slot 3: turn chips and code rewind, for this computer's own chats.
   const turnToolsEnabled =
@@ -1394,6 +1404,13 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     onSubmit={(text, attachments) =>
                       onSubmit(session.id, text, attachments)
                     }
+                    asks={
+                      mono &&
+                      monoDisplayState(session).status === "idle" &&
+                      monoRested
+                        ? monoAsks(mono)
+                        : undefined
+                    }
                     // The plan's usage, as the session footer shows it,
                     // which a Mono in full view covers. Its account moves
                     // with the usage-limit notice, not here. A narrow chat
@@ -1494,6 +1511,11 @@ const LocalSessionPane = memo(function LocalSessionPane({
           <ChecklistPane
             checklist={session.checklist}
             onToggle={(index) => onChecklistToggle(session.id, index)}
+            onReorder={
+              onChecklistReorder
+                ? (order) => onChecklistReorder(session.id, order)
+                : undefined
+            }
           />
         ) : null}
       </div>

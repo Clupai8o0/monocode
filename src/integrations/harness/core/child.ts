@@ -404,6 +404,12 @@ export function sessionIdForPid(pid: number): string | undefined
   return undefined;
 }
 
+/** The process a session's CLI runs as in this window, if any. */
+export function pidForSession(sessionId: string): number | undefined
+{
+  return livePid.get(sessionId);
+}
+
 export function writeChild(sessionId: string, line: string): Promise<void> {
   return invoke("harness_write", { sessionId, line });
 }

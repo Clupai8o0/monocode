@@ -23,6 +23,7 @@ import {
   useState,
   type MouseEvent,
   type ComponentProps,
+  type ReactNode,
 } from "react";
 import { useDragResize } from "../../shared/hooks/useDragResize";
 import { useLockOverscroll } from "../../shared/hooks/useLockOverscroll";
@@ -81,7 +82,7 @@ import {
 import { ProjectLogoIcon } from "../../features/projects/ui/ProjectLogoIcon";
 import { ProjectMascot } from "../../features/projects/ui/ProjectMascot";
 import { RailAction, RailIconRow, RailSearch } from "./RailAction";
-import { DevModeSlot, TabVisitNav } from "./TitleBar";
+import { DevModeSlot, NeedsControlsSlot, TabVisitNav } from "./TitleBar";
 import { SidebarUpdateFooter } from "./SidebarUpdate";
 import type { InstalledUpdate } from "../model/updateNotice";
 import { SettingsNav } from "./SettingsRail";
@@ -113,8 +114,14 @@ import { ProjectWorkMark } from "../../features/sessions/ui/ProjectWorkMark";
 // Last-used rows share the card's click handling but have no draggable ids.
 const NO_DRAG_IDS: string[] = [];
 
+/** The arrows, the rail toggle and the bell and Tidy at their widest. */
+const STRIP_WIDTH = 158;
+const TRAFFIC_LIGHTS_WIDTH = 78;
+
 type Props = {
   visible?: boolean;
+  /** Slot 5: the bell and Tidy buttons, in the top strip by the arrows. */
+  needsControls?: ReactNode;
   /** The inset layout's title bar carries the traffic lights and navigation. */
   headerless?: boolean;
   /**
@@ -164,6 +171,7 @@ type Props = {
 
 export function ProjectRail({
   visible = true,
+  needsControls,
   headerless = false,
   sharedWidth,
   cwd,
@@ -212,6 +220,12 @@ export function ProjectRail({
     initial: sharedWidth?.width ?? loadProjectRailWidth(),
     onCommit: sharedWidth?.onCommit ?? saveProjectRailWidth,
   });
+  // A hidden rail keeps none, as another header shows them then. Beside the
+  // traffic lights a narrow rail has no room, so they sit by Search instead.
+  const controls = visible && !headerless ? needsControls : null;
+  const controlsInStrip =
+    resize.width >=
+    STRIP_WIDTH + (trafficLightsVisible ? TRAFFIC_LIGHTS_WIDTH : 0);
   // The rail stays mounted while hidden, so it picks the shared width up
   // each time it is shown, before it paints.
   const sharedWidthValue = sharedWidth?.width;
@@ -456,6 +470,9 @@ export function ProjectRail({
         >
           {trafficLightsVisible ? <div className="w-[78px] shrink-0" /> : null}
           <DevModeSlot />
+          {controlsInStrip ? (
+            <NeedsControlsSlot>{controls}</NeedsControlsSlot>
+          ) : null}
           <TabVisitNav
             canGoBack={canGoBack}
             canGoForward={canGoForward}
@@ -476,14 +493,17 @@ export function ProjectRail({
       ) : (
         <>
           <div className="flex shrink-0 flex-col gap-px px-2 pb-2 pt-0.5">
-            <RailSearch
-              label="Search"
-              icon={Search}
-              onClick={onSearch}
-              active={searchActive}
-              shortcut={`${MOD}K`}
-              ariaLabel={`Search (${MOD}K)`}
-            />
+            <div className="flex items-center gap-1">
+              <RailSearch
+                label="Search"
+                icon={Search}
+                onClick={onSearch}
+                active={searchActive}
+                shortcut={`${MOD}K`}
+                ariaLabel={`Search (${MOD}K)`}
+              />
+              {controlsInStrip ? null : controls}
+            </div>
             <div className="mt-0.5" />
             {compact ? (
               <RailIconRow items={actions} />

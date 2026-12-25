@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { projectName } from "../../../shared/lib/paths";
 import {
   sessionDisplayTitle,
@@ -6,6 +6,7 @@ import {
 } from "../../sessions/model/session";
 import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 import type { NeedsItem } from "../model/needsYou";
+import { watchControlsMove } from "./MovableControls";
 import { NeedsYouButton } from "./NeedsYouButton";
 import { NeedsYouList, type NeedsListRow } from "./NeedsYouList";
 
@@ -53,7 +54,7 @@ function needsRowPreview(
   return block ? toolCallLabel(block, session.cwd) : undefined;
 }
 
-/** Slot 5: the sidebar header's bell and its list of what waits on the user. */
+/** Slot 5: the top strip's bell and its list of what waits on the user. */
 export const NeedsYouControl = memo(function NeedsYouControl({
   items,
   count,
@@ -63,6 +64,12 @@ export const NeedsYouControl = memo(function NeedsYouControl({
 }: Props) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const open = anchor !== null;
+  // The list hangs off the bell, so it closes when the bell changes place.
+  useEffect(
+    () =>
+      anchor ? watchControlsMove(anchor, () => setAnchor(null)) : undefined,
+    [anchor],
+  );
   const rows = useMemo(() => {
     if (!open) return [];
     const out: NeedsListRow[] = [];

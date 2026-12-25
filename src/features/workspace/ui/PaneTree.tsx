@@ -148,6 +148,7 @@ type Shared = {
   onNoteCardDismiss?: (sessionId: string) => void;
   onHandoffCardDismiss?: (sessionId: string) => void;
   onChecklistToggle?: (sessionId: string, index: number) => void;
+  onChecklistReorder?: (sessionId: string, order: number[]) => void;
   onOpenLinkedWorkItem?: (item: LinkedWorkItem, sessionId: string) => void;
   onArchiveSession?: (sessionId: string, archived: boolean) => Promise<boolean>;
   onDeleteSession?: (sessionId: string) => Promise<boolean>;
@@ -282,6 +283,7 @@ function PaneTreeComponent({
   onNoteCardDismiss,
   onHandoffCardDismiss,
   onChecklistToggle,
+  onChecklistReorder,
   onOpenLinkedWorkItem,
   onArchiveSession,
   onDeleteSession,
@@ -868,6 +870,7 @@ function PaneTreeComponent({
                   onNoteCardDismiss={onNoteCardDismiss}
                   onHandoffCardDismiss={onHandoffCardDismiss}
                   onChecklistToggle={onChecklistToggle}
+                  onChecklistReorder={onChecklistReorder}
                   onOpenLinkedWorkItem={onOpenLinkedWorkItem}
                   onArchiveSession={onArchiveSession}
                   onDeleteSession={onDeleteSession}

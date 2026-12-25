@@ -1,6 +1,6 @@
 {
   "name": "checklist-pane",
-  "timeoutMs": 120000,
+  "timeoutMs": 180000,
   "project": {
     "git": true,
     "files": {
@@ -95,6 +95,123 @@
     {
       "do": "snapshot",
       "name": "03-user-ticked-another"
+    },
+    {
+      "do": "click",
+      "selector": "[data-checklist-pane] [data-checklist-fold]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-checklist-pane][data-collapsed]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "2/3",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-folded-to-a-strip"
+    },
+    {
+      "do": "click",
+      "selector": "[data-checklist-pane] [data-checklist-fold]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "Announce",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-opened-again"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=checklist json='{\"action\":\"set\",\"title\":\"Release steps\",\"items\":[{\"text\":\"Bump version\",\"group\":\"Prepare\"},{\"text\":\"Tag release\",\"group\":\"Prepare\"},{\"text\":\"Run the build\",\"who\":\"agent\",\"done\":true},{\"text\":\"Announce\",\"group\":\"After\"}]}']] group them"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-checklist-pane] [data-checklist-owner=\"agent\"]",
+      "timeout": 20000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"you\"]",
+      "text": "Yours",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"you\"] [data-checklist-group=\"After\"]",
+      "text": "Announce",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"agent\"]",
+      "text": "Run the build",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"you\"] [data-checklist-group=\"Prepare\"] li:first-child",
+      "text": "Bump version",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "06-headings-and-yours-apart-from-agents"
+    },
+    {
+      "do": "type",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "text": "[[fake:app action=checklist json='{\"action\":\"move\",\"numbers\":[2],\"to\":1}']] move it"
+    },
+    {
+      "do": "press",
+      "selector": "textarea[placeholder^=\"Ask, build\"]",
+      "key": "Enter"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"you\"] [data-checklist-group=\"Prepare\"] li:first-child",
+      "text": "Tag release",
+      "timeout": 20000
+    },
+    {
+      "do": "snapshot",
+      "name": "07-agent-moved-a-step"
+    },
+    {
+      "do": "press",
+      "selector": "[data-checklist-owner=\"you\"] [data-checklist-group=\"Prepare\"] li:nth-child(2) button",
+      "key": "Alt+ArrowUp"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"you\"] [data-checklist-group=\"Prepare\"] li:first-child",
+      "text": "Bump version",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-owner=\"you\"] [data-checklist-group=\"Prepare\"] li:nth-child(2)",
+      "text": "Tag release",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "08-user-moved-it-back"
     },
     {
       "do": "quit"

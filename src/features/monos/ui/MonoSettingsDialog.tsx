@@ -18,7 +18,9 @@ import { PixelMascot } from "../../projects/ui/PixelMascot";
 import {
   defaultMonoName,
   findMono,
+  MONO_ASKS_MAX,
   MONO_JOB_MAX,
+  saveMonoAsks,
   saveMonoJob,
   saveMonoMascot,
   saveMonoName,
@@ -32,6 +34,7 @@ import {
   subscribePastChats,
   type PastChat,
 } from "../model/monoPastChats";
+import { monoAsks } from "../suggest/monoAsks";
 import { ConfirmReset } from "./ConfirmReset";
 import { MemoryPage, SoulPage, useMonoFiles } from "./MonoFilePages";
 import { MonoProjects } from "./MonoProjects";
@@ -247,6 +250,14 @@ function GeneralSection({
       />
       <SettingGroup>
         <MonoProjects monoId={monoId} projects={agent.projects} />
+      </SettingGroup>
+
+      <GroupHeading
+        title="Suggestions"
+        description={`Bubbles above its input. One per line, up to ${MONO_ASKS_MAX}. Leave empty for the usual ones.`}
+      />
+      <SettingGroup>
+        <AsksField key={monoId} monoId={monoId} />
       </SettingGroup>
 
       <GroupHeading title="Sessions it starts" />
@@ -492,6 +503,52 @@ function LookButton({ monoId, agent }: { monoId: string; agent: MonoLook }) {
         </Popover>
       ) : null}
     </>
+  );
+}
+
+/** The Mono's own suggestions, one per line, saved on leaving the field. */
+function AsksField({ monoId }: { monoId: string }) {
+  const read = () => (findMono(monoId)?.asks ?? []).join("\n");
+  const latest = useRef(read);
+  latest.current = read;
+  const [draft, setDraft] = useState(read);
+  // What was typed and not saved yet.
+  const typed = useRef<string | null>(null);
+  const save = () => {
+    const text = typed.current;
+    typed.current = null;
+    if (text != null) saveMonoAsks(monoId, text.split("\n"));
+  };
+  const saveLatest = useRef(save);
+  saveLatest.current = save;
+  // An agent may set them while this dialog is open.
+  useEffect(
+    () =>
+      subscribeMonos(() => {
+        if (typed.current == null) setDraft(latest.current());
+      }),
+    [],
+  );
+  // Closing the dialog removes the field before it can lose focus.
+  useEffect(() => () => saveLatest.current(), []);
+  const mono = findMono(monoId);
+  const usual = mono ? monoAsks({ ...mono, asks: undefined }) : [];
+  return (
+    <textarea
+      aria-label="Suggestions"
+      rows={MONO_ASKS_MAX}
+      value={draft}
+      placeholder={usual.map((ask) => ask.label).join("\n")}
+      onChange={(event) => {
+        typed.current = event.target.value;
+        setDraft(event.target.value);
+      }}
+      onBlur={() => {
+        save();
+        setDraft(read());
+      }}
+      className="block w-full resize-none rounded-lg bg-transparent px-2.5 py-2 text-[13px] leading-5 text-content outline-none placeholder:text-content/40 hover:bg-content/5 focus:bg-content/5"
+    />
   );
 }
 

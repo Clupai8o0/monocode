@@ -151,7 +151,12 @@ import {
   notifyProjectHomeSessionsChanged,
   registerProjectHomeActions,
 } from "../features/projectHome/model/homeActions";
-import { EMPTY_CHECKLIST, toggleChecklistItem } from "../features/checklist/model/checklist";
+import {
+  EMPTY_CHECKLIST,
+  checklistOpProblem,
+  rankChecklistRows,
+  toggleChecklistItem,
+} from "../features/checklist/model/checklist";
 import { listen } from "@tauri-apps/api/event";
 import { getAllWindows, getCurrentWindow } from "@tauri-apps/api/window";
 import { ask, message } from "@tauri-apps/plugin-dialog";
@@ -286,7 +291,8 @@ import {
   recordHandbackMessage,
   sendToAllAdapter,
 } from "../features/messages/model/sendCandidates";
-import { setMessageProjectResolver } from "../features/messages/model/messageLog";
+import { setMessageProjectResolver, setMessageReceiverResolver } from "../features/messages/model/messageLog";
+import { peerReceiver } from "../features/messages/model/messageParties";
 import { useProjectBranches } from "../features/source-control/hooks/useProjectBranches";
 import { useInboxActivity } from "../features/inbox/hooks/useInboxUnseen";
 import {
@@ -824,6 +830,7 @@ import {
   setWindowFocused,
 } from "../features/notifications/model/notifications";
 import { useNeedsYou } from "../features/needsYou/hooks/useNeedsYou";
+import { useMovableControls } from "../features/needsYou/ui/MovableControls";
 import { NeedsYouControl } from "../features/needsYou/ui/NeedsYouControl";
 import {
   NeedsSmokeLedger,
@@ -3947,6 +3954,23 @@ function Workspace({
       ),
     );
   }, []);
+
+  // The user drags the steps under one heading into a new order.
+  const onChecklistReorder = useCallback(
+    (sessionId: string, order: number[]) => {
+      setSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId && session.checklist
+            ? {
+                ...session,
+                checklist: rankChecklistRows(session.checklist, order),
+              }
+            : session,
+        ),
+      );
+    },
+    [],
+  );
 
   const onSplit = useCallback(
     (dir: SplitDir) => {
@@ -14668,6 +14692,15 @@ function Workspace({
             checklist: (sessionId, op) => {
               // Through the event queue, like the checklist tool, then flush
               // so back-to-back calls each see the list the last one left.
+              harnessEvents.flushSession(sessionId);
+              const problem = checklistOpProblem(
+                sessionsRef.current.find((session) => session.id === sessionId)
+                  ?.checklist ?? EMPTY_CHECKLIST,
+                op,
+              );
+              // A move or heading call that cannot apply is an error the
+              // agent sees, not a list handed back unchanged.
+              if (problem) throw new Error(problem);
               enqueueHarnessEvent(sessionId, { type: "checklist.op", op });
               harnessEvents.flushSession(sessionId);
               return (
@@ -16952,6 +16985,7 @@ function Workspace({
     onNoteCardDismiss,
     onHandoffCardDismiss,
     onChecklistToggle,
+    onChecklistReorder,
     onOpenLinkedWorkItem,
     onArchiveSession: onArchiveHistorySession,
     onDeleteSession: onDeleteHistorySession,
@@ -17370,9 +17404,11 @@ function Workspace({
     if (monoViewIdRef.current) closeMonoView();
     onNew();
   };
+  const needsSlot = useMovableControls();
   const workspaceTitleBar = (
     <TitleBar
       needsCount={needs.count}
+      needsControls={needsSlot.slot}
       onTogglePlayDock={gamesFeatureOn ? togglePlayDock : undefined}
       playDockOpen={playDockOpen}
       agentsBusy={gamesFeatureOn && busySessionIds.size > 0}
@@ -17451,8 +17487,8 @@ function Workspace({
     />
   );
 
-  // Slot 5: the sidebar header's bell and Tidy. Kept stable through
-  // streaming so the memoized sidebar still skips text-only batches.
+  // Slot 5: the top strip's bell and Tidy. Kept stable through streaming so
+  // they skip text-only batches.
   const lookupSession = useCallback(
     (sessionId: string) =>
       sessionsRef.current.find((session) => session.id === sessionId),
@@ -17531,7 +17567,7 @@ function Workspace({
   const sessionSidebar = (
     <SessionSidebar
       needsBySession={needs.bySession}
-      needsControls={needsControls}
+      needsControls={needsSlot.slot}
       cwd={sidebarCwd}
       gitCwd={gitCwd}
       worktreeTabStats={worktreeTabStats}
@@ -17664,7 +17700,15 @@ function Workspace({
     setMessageProjectResolver(
       (id) => sessionsRef.current.find((s) => s.id === id)?.cwd,
     );
+    setMessageReceiverResolver((name, senderId) =>
+      peerReceiver(sessionsRef.current, name, senderId),
+    );
   }, []);
+  // Renewed when saved chats load, not on every streamed token of an open one.
+  const messageSessions = useCallback(
+    () => [...sessionsRef.current, ...history],
+    [history],
+  );
   const messagesSendToAll = useMemo(
     () =>
       sendToAllAdapter(
@@ -17726,7 +17770,7 @@ function Workspace({
             variant={insetLayout ? "inset" : "footer"}
             project={projectCwd}
             sendToAll={messagesSendToAll}
-            nameOf={(id) => sessionsRef.current.find((s) => s.id === id)?.title}
+            sessions={messageSessions}
           />
         }
       />
@@ -17746,6 +17790,7 @@ function Workspace({
                 : "bg-background-base"
           }`}
         >
+          {needsSlot.mount(needsControls)}
           {titleBarSpansWindow ? workspaceTitleBar : null}
           {/* The Play dock pushes the app over, so the composer stays usable beside it. */}
           <div

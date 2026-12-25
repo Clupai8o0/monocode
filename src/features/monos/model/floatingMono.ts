@@ -3,6 +3,7 @@ import type { Attachment, Session } from "../../sessions/model/session";
 import type { UserQuestionReply } from "../../sessions/model/userQuestion";
 import { displayAttachments } from "../../sessions/model/attachments";
 import { listMonos, monoLook, monoDisplayState, type MonoStatus } from "./mono";
+import { monoAsks, type MonoAsk } from "../suggest/monoAsks";
 import { pixelLayers } from "../../projects/model/pixelMascots";
 
 export const FLOATING_MONO_CHANGED = "mono_chat_changed";
@@ -10,6 +11,9 @@ export const FLOATING_MONO_REQUEST = "mono_chat_request";
 export type FloatingMonoEntry = {
   id: string;
   name: string;
+  job?: string;
+  /** What to offer above its input. */
+  asks?: MonoAsk[];
   mascot: string;
   color: string;
   sessionId: string | null;
@@ -54,6 +58,12 @@ export function floatingMonoRoster(
         };
       })
     : [];
+}
+
+/** Adds the suggestions. Kept out of the roster, which is built every render. */
+export function withMonoAsks(monos: FloatingMonoEntry[]): FloatingMonoEntry[] {
+  const asks = new Map(listMonos().map((mono) => [mono.id, monoAsks(mono)]));
+  return monos.map((mono) => ({ ...mono, asks: asks.get(mono.id) ?? [] }));
 }
 
 /** Draw the same portraits in AppKit without a second set of mascot assets. */

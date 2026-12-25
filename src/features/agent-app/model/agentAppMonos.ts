@@ -2,9 +2,13 @@ import type { AgentAppHost } from "./agentApp";
 import { CLIENT_HARNESSES } from "../../orchestration/model/modelRoles";
 import { isLocalProject, sameProjectPath } from "../../projects/model/recents";
 import {
+  cleanMonoAsks,
   createMono,
   findMono,
   listMonos,
+  MONO_ASK_LENGTH,
+  MONO_ASKS_MAX,
+  MONO_JOB_MAX,
   monoLook,
   updateMono,
   type Mono,
@@ -37,6 +41,32 @@ export function configurationText(
     );
   }
   return value.trim();
+}
+
+/** The line under a Mono's name and the bubbles above its input. */
+export function monoIntroInput(input: Record<string, unknown>): {
+  job?: string;
+  asks?: string[];
+} {
+  const { job, asks } = input;
+  if (
+    asks !== undefined &&
+    (!Array.isArray(asks) || asks.length > MONO_ASKS_MAX)
+  ) {
+    throw new Error(`asks must be a list of up to ${MONO_ASKS_MAX} suggestions`);
+  }
+  return {
+    ...(job === undefined
+      ? {}
+      : { job: configurationText(job, "job", MONO_JOB_MAX) }),
+    ...(asks === undefined
+      ? {}
+      : {
+          asks: cleanMonoAsks(
+            asks.map((ask) => configurationText(ask, "Each ask", MONO_ASK_LENGTH)),
+          ),
+        }),
+  };
 }
 
 function exclusiveProject(mono: Mono, cwd: string): boolean {
@@ -203,6 +233,8 @@ export async function handleAgentMonos(
     return {
       id,
       name: monoLook(mono).name,
+      job: mono.job ?? null,
+      asks: mono.asks ?? [],
       project: mono.projects[0],
       instructions: soul.text ?? "",
       soulHash: soul.hash,
@@ -254,6 +286,7 @@ export async function handleAgentMonos(
           ? undefined
           : configurationText(input.expectedSoulHash, "expectedSoulHash", 256);
       const habit = habitInput(input.habit);
+      const intro = monoIntroInput(input);
       if (!id && !name)
         throw new Error(
           "Creating a Mono requires name; use id from monos.list to update one",
@@ -317,8 +350,13 @@ export async function handleAgentMonos(
         });
       }
       assertScope(monoId);
-      if (existing && name)
-        updateMono(monoId, (current) => ({ ...current, name }));
+      if ((existing && name) || Object.keys(intro).length) {
+        updateMono(monoId, (current) => ({
+          ...current,
+          ...(name ? { name } : {}),
+          ...intro,
+        }));
+      }
       return {
         mono: await view(monoId),
         created: !existing,

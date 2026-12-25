@@ -233,3 +233,25 @@ it("inserts a picked emoji where the cursor was, beside attach", async () => {
   render();
   expect(container.querySelector('button[aria-label="Add emoji"]')).toBeNull();
 });
+
+it("fills the empty input from a suggestion, unsent, and hides the rest", () => {
+  const onSubmit = vi.fn(() => true);
+  const asks = [
+    { label: "Fix a bug", prompt: "Fix this bug in " },
+    { label: "Review the code", prompt: "Look for bugs in " },
+  ];
+  render({ asks, onSubmit });
+  const row = container.querySelector<HTMLElement>("[data-mono-asks]")!;
+  expect(row.classList.contains("invisible")).toBe(false);
+  act(() => row.querySelector("button")!.click());
+  expect(field().value).toBe("Fix this bug in ");
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(row.classList.contains("invisible")).toBe(true);
+  type("");
+  expect(row.classList.contains("invisible")).toBe(false);
+});
+
+it("shows no suggestion row without any", () => {
+  render({ asks: [] });
+  expect(container.querySelector("[data-mono-asks]")).toBeNull();
+});

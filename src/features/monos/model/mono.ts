@@ -42,6 +42,8 @@ export type Mono = {
   name?: string;
   /** What it does, in one short line shown under its name. */
   job?: string;
+  /** Things to ask it, offered above its input in place of the app's own. */
+  asks?: string[];
   mascot: string;
   color: string;
   /** Project folders it works on, in the order they were added. */
@@ -188,6 +190,7 @@ function parseMono(value: unknown): Mono | undefined {
   const sessionId = text("sessionId");
   const name = text("name");
   const job = text("job");
+  const asks = Array.isArray(entry.asks) ? cleanMonoAsks(entry.asks) : [];
   const instructions = text("instructions");
   const legacyProject = text("legacyProject");
   return {
@@ -195,6 +198,7 @@ function parseMono(value: unknown): Mono | undefined {
     ...(sessionId ? { sessionId } : {}),
     ...(name ? { name } : {}),
     ...(job ? { job } : {}),
+    ...(asks.length ? { asks } : {}),
     mascot: text("mascot") ?? PROJECT_MASCOTS[0].name,
     color: text("color") ?? TAB_GROUP_COLORS[1],
     projects: Array.isArray(entry.projects)
@@ -317,6 +321,7 @@ export function updateMono(
   const next = change(roster[index]);
   if (!next.name?.trim()) delete next.name;
   if (!next.job?.trim()) delete next.job;
+  if (!next.asks?.length) delete next.asks;
   if (!next.instructions?.trim()) delete next.instructions;
   next.projects = uniqueProjects(next.projects);
   roster[index] = next;
@@ -352,14 +357,38 @@ export function saveMonoName(monoId: string, name: string): void {
   updateMono(monoId, (mono) => ({ ...mono, name }));
 }
 
+/** Cuts text to a length without leaving half an emoji, which Rust rejects. */
+function clip(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 /** The longest job line the rail has room for. */
 export const MONO_JOB_MAX = 60;
 
 export function saveMonoJob(monoId: string, job: string): void {
   updateMono(monoId, (mono) => ({
     ...mono,
-    job: job.replace(/\s+/g, " ").trim().slice(0, MONO_JOB_MAX),
+    job: clip(job.replace(/\s+/g, " ").trim(), MONO_JOB_MAX),
   }));
+}
+
+/** As many bubbles as fit above the input without crowding it. */
+export const MONO_ASKS_MAX = 4;
+export const MONO_ASK_LENGTH = 80;
+
+/** One line each, no blanks or repeats, within the limits. */
+export function cleanMonoAsks(asks: readonly unknown[]): string[] {
+  const lines = asks.flatMap((ask) =>
+    typeof ask === "string"
+      ? clip(ask.replace(/\s+/g, " ").trim(), MONO_ASK_LENGTH).trim() || []
+      : [],
+  );
+  return [...new Set(lines)].slice(0, MONO_ASKS_MAX);
+}
+
+/** Saves its suggestions; none brings back the app's own. */
+export function saveMonoAsks(monoId: string, asks: readonly string[]): void {
+  updateMono(monoId, (mono) => ({ ...mono, asks: cleanMonoAsks(asks) }));
 }
 
 export function saveMonoMascot(monoId: string, mascot: string): void {

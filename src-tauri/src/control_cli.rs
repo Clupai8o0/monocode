@@ -168,6 +168,9 @@ Actions:
                   or deletion. Client work stays on Claude or Codex.
                   Enable Monos in Settings first. Pass name to create or reuse
                   a same-name Mono, or id from monos.list to edit or rename.
+                  Pass job, one line on what it does (up to 60 characters), and
+                  asks, up to 4 short things to ask it (80 characters each)
+                  shown as bubbles above its input; [] restores the usual ones.
                   New chats inherit your provider, model and permission mode.
                   Optional instructions set SOUL.md and require Full access.
                   To replace it, pass soulHash from monos.list as expectedSoulHash.
@@ -182,11 +185,13 @@ Actions:
                   and the projects on the rail. {"id":"..."} returns one Mono
                   with its SOUL.md text, soulHash and habits.
   monos.make     {"name":"Release Notes","job":"Writes the notes for each release",
+                   "asks":["Write notes for the last release"],
                    "mascot":"robot","color":3,"projects":["app"],
                    "instructions":"<SOUL.md>","habit":{...}}
                   The Coach's chat only. Make a Mono, or pass "id" to
                   change one; omitted fields stay. job is the line under its
-                  name (up to 60 characters). color is a palette index or
+                  name (up to 60 characters). asks are up to 4 bubbles above
+                  its input (80 characters each). color is a palette index or
                   a 6-digit hex; projects replaces its list (paths or names
                   from the rail). instructions need Full access, and replacing
                   an existing SOUL.md needs expectedSoulHash from monos.all.
@@ -282,8 +287,15 @@ Actions:
                   on in "project". Client projects are excluded.
   checklist      {"action":"set","title":"Before release","items":["Step one",{"text":"Step two","who":"you"}]}
                   Steps for the user, shown in a pane beside this chat; the
-                  user can tick them. Actions: set (replace), add, check,
-                  uncheck, remove ({"numbers":[1,2]}, 1-based), clear.
+                  user can tick them and drag them into another order.
+                  Actions: set (replace), add, check, uncheck, remove
+                  ({"numbers":[1,2]}, 1-based), clear, move
+                  ({"numbers":[4],"to":1}: step 4 becomes step 1) and group
+                  ({"numbers":[1,2],"group":"Setup"}; "" takes them out).
+                  An item may carry "group": steps sharing one show under
+                  that heading, so use it to break a long list into parts.
+                  Steps with "who":"agent" are yours and show apart from the
+                  user's.
   runs.report    {"action":"start","id":"r1","route":"codex:gpt-6.3-astra","task":"review"}
                   Show an outside model in this session's background strip.
                   Repeat start with the same id to update it. End it with

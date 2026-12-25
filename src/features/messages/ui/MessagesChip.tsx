@@ -9,6 +9,7 @@ import { useMessageLog } from "../hooks/useMessageLog";
 import {
   markMessagesSeen, messagesSeenAt, subscribeMessageLog, unseenCount, visibleMessages, type MessageEntry,
 } from "../model/messageLog";
+import { nameParties, type KnownSession } from "../model/messageParties";
 import type { SendCandidate } from "../model/sendToAll";
 import { MessagesPanel } from "./MessagesPanel";
 
@@ -20,7 +21,8 @@ export type MessagesChipProps = {
     /** `from` is the project the send started in, fixed for the whole batch. */
     submit(id: string, text: string, requestId: string, from?: string): Promise<boolean>;
   };
-  nameOf?(sessionId: string): string | undefined;
+  /** Every chat this window knows, open ones first. A new function means the saved ones changed. */
+  sessions?(): readonly KnownSession[];
 };
 
 export function MessagesChip(props: MessagesChipProps)
@@ -28,7 +30,7 @@ export function MessagesChip(props: MessagesChipProps)
   return useFeature("messages") ? <EnabledChip {...props} /> : null;
 }
 
-// Marking a page seen should only re-render the count, not all 100 rows.
+// Marking a page seen should only re-render the count, not every row.
 function Unseen({ entries }: { entries: readonly MessageEntry[] })
 {
   const seen = useSyncExternalStore(subscribeMessageLog, messagesSeenAt, messagesSeenAt);
@@ -36,14 +38,17 @@ function Unseen({ entries }: { entries: readonly MessageEntry[] })
   return count > 0 ? <span data-messages-unseen className="text-amber-400">{count}</span> : null;
 }
 
-function EnabledChip({ variant = "footer", project, sendToAll, nameOf }: MessagesChipProps)
+function EnabledChip({ variant = "footer", project, sendToAll, sessions }: MessagesChipProps)
 {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const { error } = useOperatorPolicy();
-  const log = useMessageLog();
+  const stored = useMessageLog();
+  // Read again on open, so new titles and chats show. Naming comes before the client
+  // check: a receiver known only by name may turn out to be in a client project.
+  const log = useMemo(() => nameParties(stored, sessions?.() ?? []), [stored, open, project, sessions]);
   // Every folder the feed could show, checked at its real location (Send to all checks its own).
-  const paths = useMemo(() => [project, ...log.flatMap(({ from, to }) => [from.cwd, to.cwd])]
+  const paths = useMemo(() => [project, ...log.flatMap(({ from, to }) => [from, to].flatMap(({ cwd, maybe = [] }) => [cwd, ...maybe]))]
     .filter((path): path is string => !!path), [log, project]);
   // A custom client folder could be anywhere. Wait for policy before showing names or counts.
   const isClient = useClientCheck(paths);
@@ -85,7 +90,7 @@ function EnabledChip({ variant = "footer", project, sendToAll, nameOf }: Message
           side="top"
           align="end"
           gap={7}
-          width={400}
+          width={460}
           maxHeight={520}
           autoFocus
           onDismiss={dismiss}
@@ -99,7 +104,6 @@ function EnabledChip({ variant = "footer", project, sendToAll, nameOf }: Message
               key={project}
               project={project}
               sendToAll={sendToAll}
-              nameOf={nameOf}
               entries={entries}
               isClient={isClient}
               onClose={() => setOpen(false)}

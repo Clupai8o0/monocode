@@ -19,7 +19,7 @@ export function needsButtonLabel(count: number, doneCount: number): string {
   return `Needs you: ${waiting}${done}`;
 }
 
-/** The sidebar header's bell: amber count when something waits, else a done dot. */
+/** The top strip's bell: amber count when something waits, else a done dot. */
 export function NeedsYouButton({ count, doneCount, open, onClick }: Props) {
   const label = needsButtonLabel(count, doneCount);
   return (

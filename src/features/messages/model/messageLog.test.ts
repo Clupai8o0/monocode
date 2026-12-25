@@ -275,3 +275,95 @@ describe("the sender's project", () => {
     expect(log.visibleMessages(log.messageLog(), "/Users/x/Documents/projects/mine", isClient)).toHaveLength(0);
   });
 });
+
+describe("a receiver known by name", () => {
+  const isClient = (path: string) => path.startsWith("/clients/");
+  const send = (toName: string, at: number) =>
+    recordPeerSend({ from: { sessionId: "p", cwd: "/work" }, toName, body: "same", ok: true, at });
+
+  beforeEach(async () => {
+    const chats: Record<string, string> = { A: "/work", B: "/clients/b" };
+    (await import("./messageLog")).setMessageReceiverResolver((name) =>
+      name === "Twin" ? { maybe: Object.values(chats) } : chats[name] ? { sessionId: name, cwd: chats[name] } : {});
+  });
+  afterEach(async () => (await import("./messageLog")).setMessageReceiverResolver(() => ({})));
+
+  it("is noted when sent, so a client chat stays hidden after it is renamed or closed", async () => {
+    send("B", 100);
+    expect(messageLog()[0].to).toEqual({ name: "B", sessionId: "B", cwd: "/clients/b" });
+    expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
+    send("Twin", 150);
+    resetMessageLogForTest();
+    expect(messageLog()[0].to.maybe).toEqual(["/work", "/clients/b"]);
+    expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
+    expect(send("Elsewhere", 200).to).toEqual({ name: "Elsewhere" });
+  });
+
+  it("pairs a receipt with the send to that chat, not a newer one with the same text", () => {
+    const first = send("B", 100);
+    const second = send("A", 200);
+    recordPeerReceive({ to: { sessionId: "B", cwd: "/clients/b" }, fromName: "P", fromSessionId: "p", body: "same", at: 300 });
+    expect(messageLog()).toHaveLength(2);
+    expect(messageLog().find(({ id }) => id === first.id)?.status).toBe("delivered");
+    expect(messageLog().find(({ id }) => id === second.id)?.status).toBe("sent");
+  });
+
+  it("never moves a send by address, or by another sender, to a different chat", async () => {
+    recordPeerSend({ from: { sessionId: "p", cwd: "/work" }, toName: "uds:/tmp/1.sock", toSessionId: "B", body: "same", ok: true, at: 100 });
+    recordPeerReceive({ to: { sessionId: "A", cwd: "/work" }, fromName: "P", fromSessionId: "p", body: "same", at: 200 });
+    expect(messageLog()).toHaveLength(2);
+    resetMessageLogForTest();
+    localStorage.clear();
+    send("B", 100);
+    recordPeerReceive({ to: { sessionId: "A", cwd: "/work" }, fromName: "Outside", body: "same", at: 200 });
+    expect(messageLog()).toHaveLength(2);
+    expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(1);
+  });
+
+  // Another window knows the sender's process, not its chat.
+  const personal = { sessionId: "A", cwd: "/work" };
+  const client = { sessionId: "B", cwd: "/clients/b" };
+  const guess = (from: typeof personal, toName: string) =>
+    recordPeerSend({ from: { ...from, pid: 7 }, toName, body: "same", ok: true, at: 100 });
+  const receipt = (to: typeof personal, fromPid: number) =>
+    recordPeerReceive({ to, fromName: "P", fromPid, body: "same", at: 200 });
+
+  it.each([
+    ["a client chat got what was guessed to be a personal one", { sessionId: "p", cwd: "/work" }, "A", { ...client, sessionId: "B2" }],
+    ["a personal chat got what a client chat sent", client, "B", { ...personal, sessionId: "A2" }],
+  ])("corrects a wrong guess from another window and stays hidden: %s", async (_, from, toName, to) => {
+    const { visibleMessages } = await import("./messageLog");
+    for (const receiptFirst of [false, true]) {
+      resetMessageLogForTest();
+      localStorage.clear();
+      if (receiptFirst) {
+        receipt(to, 7);
+      }
+      guess(from, toName);
+      if (!receiptFirst) {
+        receipt(to, 7);
+      }
+      expect(messageLog()).toHaveLength(1);
+      expect(messageLog()[0]).toMatchObject({ from, to, status: "delivered" });
+      expect(visibleMessages(messageLog(), "/work", isClient)).toHaveLength(0);
+    }
+  });
+
+  it("corrects a guess when two windows' logs are merged", () => {
+    receipt({ ...client, sessionId: "B2" }, 7);
+    const other = localStorage.getItem(MESSAGE_LOG_KEY)!;
+    resetMessageLogForTest();
+    localStorage.clear();
+    guess({ sessionId: "p", cwd: "/work" }, "A");
+    localStorage.setItem(MESSAGE_LOG_KEY, other);
+    window.dispatchEvent(new StorageEvent("storage", { key: MESSAGE_LOG_KEY, newValue: other, storageArea: localStorage }));
+    expect(messageLog()).toHaveLength(1);
+    expect(messageLog()[0]).toMatchObject({ to: { sessionId: "B2" }, status: "delivered" });
+  });
+
+  it("keeps another process's message apart", () => {
+    guess({ sessionId: "p", cwd: "/work" }, "B");
+    receipt(personal, 8);
+    expect(messageLog()).toHaveLength(2);
+  });
+});

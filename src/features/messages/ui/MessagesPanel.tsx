@@ -1,7 +1,16 @@
 import { useClientCheck } from "../hooks/useClientCheck";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+import { HARNESS_TITLE, type HarnessId } from "../../sessions/model/session";
+import { projectKey, projectName } from "../../../shared/lib/paths";
+import { useTabGroupLogos } from "../../projects/hooks/useTabGroupLogos";
+import { ProjectIcon } from "../../projects/ui/CurrentProjectIcon";
+import { useProjectAppearance } from "../../projects/hooks/useProjectAppearance";
+import { looksLikeProject } from "../../projects/model/recents";
 import { openSessionRef } from "../../sessions/model/sessionRefs";
-import { recordMessage, type MessageEntry, type MessageParty } from "../model/messageLog";
+import { HarnessIcon } from "../../sessions/ui/HarnessIcon";
+import { resolveTabGroupLabel } from "../../workspace/model/tabGroups";
+import { recordMessage } from "../model/messageLog";
+import type { NamedEntry, NamedParty } from "../model/messageParties";
 import { planSendToAll, sendToAll, type SendCandidate, type SendScope } from "../model/sendToAll";
 import type { MessagesChipProps } from "./MessagesChip";
 
@@ -9,22 +18,53 @@ type SendProps = Pick<MessagesChipProps, "project" | "sendToAll"> & {
   isClient(path: string): boolean;
 };
 type MessagesPanelProps = SendProps & {
-  entries: readonly MessageEntry[];
-  nameOf?: MessagesChipProps["nameOf"];
+  entries: readonly NamedEntry[];
   onClose(): void;
 };
 
-const PAGE_SIZE = 100;
+const PAGE_SIZE = 50;
 const kinds = { peer: "Message", app: "App send", handback: "Handback", all: "Send to all" };
 const statuses = { delivered: "Delivered", sent: "Sent", failed: "Failed" };
 const textButton = "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50";
 
-export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: MessagesPanelProps)
+/** `project / chat` with their icons, or just the chat when its project isn't known. The full name is in the tooltip. */
+function Party({ project, harness, name }: {
+  project?: { label: string; icon: ReactNode }; harness?: HarnessId; name: string;
+})
+{
+  const title = (project ? `${project.label} / ${name}` : name) + (harness ? ` (${HARNESS_TITLE[harness]})` : "");
+  return (
+    <span className="flex min-w-0 items-center" title={title}>
+      {project ? (
+        <>
+          {/* Chat titles are usually long: they give way first, so the project stays readable up to its cap. */}
+          {project.icon}
+          <span data-message-project className="max-w-[72px] shrink-0 truncate font-normal text-content/55">{project.label}</span>
+          <span className="shrink-0 whitespace-pre font-normal text-content/55">{" / "}</span>
+        </>
+      ) : null}
+      {harness ? (
+        <span data-message-harness={harness} role="img" aria-label={HARNESS_TITLE[harness]} className="mr-1 shrink-0">
+          <HarnessIcon harness={harness} className="size-3" />
+        </span>
+      ) : null}
+      <span className="truncate">{name}</span>
+    </span>
+  );
+}
+
+export function MessagesPanel({ entries, onClose, ...sendProps }: MessagesPanelProps)
 {
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const appearance = useProjectAppearance();
+  const logos = useTabGroupLogos();
   const today = new Date().toDateString();
-  const label = (party: MessageParty, fallback = "Outside session") =>
-    (party.sessionId ? nameOf?.(party.sessionId) : undefined) ?? party.name ?? fallback;
+  // Renamed projects read the same here as in the sidebar. Monos live in the home folder, which isn't a project.
+  const projectOf = ({ cwd }: NamedParty) =>
+    cwd && looksLikeProject(cwd)
+      ? { label: resolveTabGroupLabel(projectKey(cwd), appearance.groupLabels, projectName(cwd)),
+        icon: <ProjectIcon cwd={cwd} appearance={appearance} logos={logos} className="mr-1 size-3.5" mascotClassName="size-2.5" /> }
+      : undefined;
 
   return (
     <div data-messages-panel className="flex flex-col gap-3.5">
@@ -52,12 +92,16 @@ export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: Messag
                 }}
                 className="rounded-md px-1.5 py-1 text-left enabled:hover:bg-content/5 focus-visible:outline-accent"
               >
-                <span className="flex items-baseline gap-1.5 text-[11.5px] font-medium">
-                  <span className="truncate">{label(row.from, row.kind === "all" ? "You" : undefined)}</span>
+                <span className="flex items-center gap-1.5 text-[11.5px] font-medium">
+                  <Party
+                    project={row.kind === "all" ? undefined : projectOf(row.from)}
+                    harness={row.from.harness}
+                    name={row.from.name ?? (row.kind === "all" ? "You" : "Outside session")}
+                  />
                   <span className="text-content/55">→</span>
-                  <span className="truncate">{label(row.to)}</span>
+                  <Party project={projectOf(row.to)} harness={row.to.harness} name={row.to.name ?? "Outside session"} />
                   <time className="ml-auto shrink-0 text-[11px] font-normal tabular-nums text-content/55">
-                    {date.toDateString() !== today ? date.toLocaleDateString() + " " : null}
+                    {date.toDateString() !== today ? date.toLocaleDateString(undefined, { day: "numeric", month: "short" }) + " " : null}
                     {date.toTimeString().slice(0, 5)}
                   </time>
                 </span>

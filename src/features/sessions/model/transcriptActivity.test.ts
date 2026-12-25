@@ -159,6 +159,25 @@ describe("groupMonoChatTurns", () => {
     expect(groupMonoChatTurns(blocks)).toHaveLength(2);
   });
 
+  it("keeps a reply's own turn when the habit request above it is answered", () => {
+    const blocks = (decided?: "allow"): Block[] => [
+      { id: "first", role: "user", text: "First", startedAt: at },
+      note("first-answer", "Done."),
+      {
+        id: "request",
+        role: "approval",
+        text: "git worktree list",
+        monoHabit: { id: "h", name: "Tidy", at: at + minute },
+        approval: { requestId: 1, decided },
+      },
+      completion("reply", at + 2 * minute),
+      note("reply-answer", "Finished."),
+    ];
+    const ids = (list: Block[]) => groupMonoChatTurns(list).map((t) => t[0].id);
+    expect(ids(blocks())).toEqual(["first", "request", "reply"]);
+    expect(ids(blocks("allow"))).toEqual(["first", "reply"]);
+  });
+
   it("keeps the user's own messages and habit reports as their own turns", () => {
     const blocks: Block[] = [
       { id: "first", role: "user", text: "First", startedAt: at },

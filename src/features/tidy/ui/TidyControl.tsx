@@ -49,7 +49,7 @@ type Props = {
 };
 
 /**
- * Slot 5: the sidebar's "Tidy sessions". The count says how many sessions,
+ * Slot 5: the top strip's "Tidy sessions". The count says how many sessions,
  * across every project, said they can close; the panel archives them, with
  * Undo.
  */

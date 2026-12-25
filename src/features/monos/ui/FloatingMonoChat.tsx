@@ -15,6 +15,7 @@ import { QuestionForm } from "../../sessions/ui/QuestionForm";
 import { revokeAttachment } from "../../sessions/model/attachments";
 import { useMonoTranscript } from "../hooks/useMonoTranscript";
 import { monoDisplayState } from "../model/mono";
+import { useMonoRested } from "../suggest/useMonoRested";
 import {
   monoMessageDeliveries,
   monoPendingTranscriptBlocks,
@@ -189,11 +190,20 @@ export function FloatingMonoChat({ onShown }: { onShown: () => void }) {
                 >
                   {mono.name}
                 </h1>
-                <MonoStatus
-                  state={state}
-                  color={mono.color}
-                  className="pointer-events-none text-[11px] leading-3.5 text-content/45"
-                />
+                {state.status === "idle" && mono.job ? (
+                  <span
+                    data-mono-job
+                    className="pointer-events-none truncate text-[11px] leading-3.5 text-content/45"
+                  >
+                    {mono.job}
+                  </span>
+                ) : (
+                  <MonoStatus
+                    state={state}
+                    color={mono.color}
+                    className="pointer-events-none text-[11px] leading-3.5 text-content/45"
+                  />
+                )}
               </>
             ) : null}
           </div>
@@ -383,6 +393,7 @@ function FloatingConversation({
   onOpenArtifact: (id: string) => void;
 }) {
   const transcript = useMonoTranscript(session, true);
+  const rested = useMonoRested(session.blocks);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -489,6 +500,12 @@ function FloatingConversation({
           name={mono.name}
           enabled={!session.worktreeRemoved}
           focusToken={focus}
+          asks={
+            monoDisplayState(session).status === "idle" &&
+            rested
+              ? mono.asks
+              : undefined
+          }
           onSubmit={async (text, attachments) => {
             const accepted = await action({
               kind: "submit",

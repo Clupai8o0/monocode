@@ -6,7 +6,7 @@ import type { GridArcade } from "../../terminal/arcade/gridArcade";
 import { GRID_GAMES } from "../../terminal/arcade/gridGames";
 import { createArcadePainter } from "../../terminal/ui/arcadePainter";
 import { TerminalGridBackground } from "../../terminal/ui/TerminalGridBackground";
-import { DOCK_GAMES, GamesArea, GamesDock } from "./GamesDock";
+import { chipInNextRow, DOCK_GAMES, GamesArea, GamesDock } from "./GamesDock";
 
 const imported = vi.hoisted(() => vi.fn());
 vi.mock("../sort/SortGame", () => {
@@ -54,7 +54,6 @@ let root: Root;
 let container: HTMLDivElement;
 let frame: FrameRequestCallback;
 let resize: () => void;
-let resizeTabs: () => void;
 let width: number;
 
 beforeEach(() => {
@@ -69,12 +68,8 @@ beforeEach(() => {
   vi.stubGlobal("cancelAnimationFrame", vi.fn());
   vi.stubGlobal("ResizeObserver", class {
     constructor(private callback: () => void) {}
-    observe(element: Element) {
-      if (element.getAttribute("role") === "tablist") {
-        resizeTabs = this.callback;
-      } else {
-        resize = this.callback;
-      }
+    observe() {
+      resize = this.callback;
     }
     disconnect() {}
   });
@@ -260,20 +255,52 @@ it("keeps arrow navigation in the chip row until a game is activated", async () 
   expect(document.activeElement?.getAttribute("role")).toBe("tabpanel");
 });
 
-it("reveals and imports only a shown table, keeping previously opened tables paused", async () => {
+it("moves between chip rows with the up and down arrows", async () => {
+  await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
+  const chips = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+  // Four to a row, as the dock lays seven games out.
+  chips.forEach((chip, index) => {
+    Object.defineProperty(chip, "offsetTop", { value: index < 4 ? 0 : 34 });
+  });
+  button("Stack").focus();
+  key("keydown", "ArrowDown");
+  expect(document.activeElement).toBe(button("Solitaire"));
+  key("keydown", "ArrowDown");
+  expect(document.activeElement).toBe(button("Solitaire"));
+  key("keydown", "ArrowUp");
+  expect(document.activeElement).toBe(button("Stack"));
+  button("Poker").focus();
+  key("keydown", "ArrowDown");
+  expect(document.activeElement).toBe(button("Chess"));
+  expect(button("Blocks").getAttribute("aria-selected")).toBe("true");
+  // With a modifier the arrow is the app's shortcut, not the chips'.
+  for (const modifier of ["metaKey", "ctrlKey", "altKey", "shiftKey"]) {
+    const event = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true, [modifier]: true });
+    act(() => { button("Chess").dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(button("Chess"));
+  }
+});
+
+it("finds the chip a row away, and none past the first or last row", () => {
+  expect(chipInNextRow(1, 1, 4, 7)).toBe(5);
+  expect(chipInNextRow(3, 1, 4, 7)).toBe(6);
+  expect(chipInNextRow(5, 1, 4, 7)).toBeNull();
+  expect(chipInNextRow(5, -1, 4, 7)).toBe(1);
+  expect(chipInNextRow(2, -1, 4, 7)).toBeNull();
+  expect(chipInNextRow(2, 1, 7, 7)).toBeNull();
+  expect(chipInNextRow(0, 1, 3, 7)).toBe(3);
+  expect(chipInNextRow(5, 1, 3, 7)).toBe(6);
+});
+
+it("imports only a shown table, keeping previously opened tables paused", async () => {
   localStorage.setItem("monocode.games.last", "sort");
   imported.mockClear();
   await act(async () => root.render(<GamesArea active={false} />));
   await act(async () => vi.dynamicImportSettled());
   expect(imported).not.toHaveBeenCalled();
-  const reveal = vi.fn();
-  button("Sort").scrollIntoView = reveal;
   await act(async () => root.render(<GamesArea active />));
   await act(async () => vi.dynamicImportSettled());
-  expect(reveal).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
-  reveal.mockClear();
-  resizeTabs();
-  expect(reveal).toHaveBeenCalledOnce();
   expect(container.textContent).toContain("Sort is active");
   button("Sort").focus();
   key("keydown", "ArrowRight");

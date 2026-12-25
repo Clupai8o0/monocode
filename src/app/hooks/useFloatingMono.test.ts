@@ -27,7 +27,12 @@ vi.mock("../../features/monos/model/mono", async (importOriginal) => ({
   findMono: (id: string) => ({ id, sessionId: `chat-${id}` }),
   listMonos: () =>
     ["first", "second"].map((id) => ({ id, sessionId: `chat-${id}` })),
-  monoLook: () => ({ name: "Mono", mascot: "crab", color: "#aaf" }),
+  monoLook: () => ({
+    name: "Mono",
+    mascot: "crab",
+    color: "#aaf",
+    projects: [],
+  }),
 }));
 
 let container: HTMLDivElement;

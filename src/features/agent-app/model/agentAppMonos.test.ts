@@ -808,3 +808,26 @@ describe("project Mono configuration", () => {
     },
   );
 });
+
+it("sets what a Mono does and what to ask it", async () => {
+  const { call } = fixture("full-access");
+  const made = (await call("monos.configure", {
+    name: "Release Notes",
+    job: "Writes the notes for each release",
+    asks: ["Write notes for the last release"],
+  })) as { mono: { id: string; job: string; asks: string[] } };
+  expect(made.mono).toMatchObject({
+    job: "Writes the notes for each release",
+    asks: ["Write notes for the last release"],
+  });
+  await call("monos.configure", { id: made.mono.id, asks: [] });
+  expect(findMono(made.mono.id)).toMatchObject({
+    job: "Writes the notes for each release",
+  });
+  expect(findMono(made.mono.id)).not.toHaveProperty("asks");
+  const before = listMonos().length;
+  await expect(
+    call("monos.configure", { name: "Other", asks: ["a", "b", "c", "d", "e"] }),
+  ).rejects.toThrow("up to 4");
+  expect(listMonos()).toHaveLength(before);
+});

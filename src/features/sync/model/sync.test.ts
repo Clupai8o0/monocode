@@ -88,12 +88,14 @@ it("round trips a profile between two desktops without forwarding private data o
   data("monocode.projectRailOrder", [other, repo]);
   data("monocode.projectRailPinned", [client]);
   let base = await syncOnce("hub");
-  data(ROSTER_KEY, [{ ...listMonos()[0], sessionId: "this-chat" }]);
+  data(ROSTER_KEY, [{ ...listMonos()[0], sessionId: "this-chat", job: "Finds things", asks: ["Look around"] }]);
   const renamed = JSON.parse(doc.body!);
   renamed.sections.monos.abc.name = "New";
   doc = { rev: doc.rev + 1, body: JSON.stringify(renamed) };
   base = await syncOnce("hub", base);
-  expect(listMonos()[0]).toMatchObject({ name: "New", sessionId: "this-chat", projects: [other, repo] });
+  expect(listMonos()[0]).toMatchObject({
+    name: "New", sessionId: "this-chat", job: "Finds things", asks: ["Look around"], projects: [other, repo],
+  });
   expect(files.abc).toBe("Be brief");
   expect(loadPinnedProjects().sort()).toEqual([other, repo, client].sort());
   expect(JSON.parse(localStorage.getItem("monocode.projectGroupAssignments")!))

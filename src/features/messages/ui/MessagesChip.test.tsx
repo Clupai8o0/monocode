@@ -6,6 +6,7 @@ import { clearFeatureSwitchTestOverride, forceAllFeaturesOn, setFeatureOn } from
 import {
   MESSAGE_LOG_KEY, messageLog, messagesSeenAt, recordMessage, resetMessageLogForTest,
 } from "../model/messageLog";
+import { saveTabGroupLabel } from "../../workspace/model/tabGroups";
 import type { SendCandidate } from "../model/sendToAll";
 import { MessagesChip } from "./MessagesChip";
 
@@ -26,6 +27,13 @@ const realPath = vi.hoisted(() => (path: string): string | Promise<string> => {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (_command: string, args: { path: string }) => realPath(args.path)),
 }));
+const known = [
+  { id: "w", title: "claude · New title", cwd: "/home", harness: "claude" as const },
+  { id: "c", title: "claude · Client chat", cwd: "/clients/one", harness: "claude" as const },
+  { id: "t1", title: "claude · Twin", cwd: "/clients/one", harness: "claude" as const },
+  { id: "t2", title: "claude · Twin", cwd: "/work/yap", harness: "claude" as const },
+  { id: "p", title: "codex · Peer", cwd: "/work/yap", harness: "codex" as const },
+];
 const settle = () => act(async () => {});
 
 let container: HTMLDivElement;
@@ -50,7 +58,7 @@ function render(project = "/home")
     <MessagesChip
       project={project}
       sendToAll={{ candidates, submit }}
-      nameOf={(id) => id === "w" ? "New title" : undefined}
+      sessions={() => known}
     />,
   ));
 }
@@ -109,7 +117,7 @@ describe("Messages", () => {
     expect(chip()).toBeNull();
   });
 
-  it("opens 100 newest rows from 500, then shows older pages", () => {
+  it("opens 50 newest rows from 500, then shows older pages", () => {
     const entries = Array.from({ length: 500 }, (_, at) => ({
       ...app, id: String(at), text: `preview ${at}`, status: "delivered", at, updatedAt: at,
     }));
@@ -122,17 +130,17 @@ describe("Messages", () => {
       const start = performance.now();
       click(chip());
       durations.push(performance.now() - start);
-      expect(rows()).toHaveLength(100);
+      expect(rows()).toHaveLength(50);
       if (i < 2) {
         click(chip());
       }
     }
     expect(panel().closest('[role="dialog"]')?.getAttribute("aria-label")).toBe("Messages");
     expect(rows()[0].textContent).toContain("preview 499");
-    expect(rows()[99].textContent).toContain("preview 400");
+    expect(rows()[49].textContent).toContain("preview 450");
     expect(durations.sort((a, b) => a - b)[1]).toBeLessThan(250);
     click(button("Show older"));
-    expect(rows()).toHaveLength(200);
+    expect(rows()).toHaveLength(100);
   });
 
   it("filters the count and feed, marks seen, and opens the recipient by id", () => {
@@ -160,6 +168,52 @@ describe("Messages", () => {
     expect(open.mock.calls[0][0].detail).toEqual({ sessionId: "e" });
     expect(chip().getAttribute("aria-expanded")).toBe("false");
     expect(panel()).toBeNull();
+  });
+
+  it("names each side's project, renames included, and leaves out what it doesn't know", async () => {
+    saveTabGroupLabel("/work/yap", "Yap app");
+    recordMessage({ ...app, from: { ...from, cwd: "/work/tempo" }, to: { ...to, cwd: "/work/yap" }, at: 30 });
+    recordMessage({ ...app, to: { name: "Peer" }, at: 20 });
+    recordMessage({ ...app, kind: "all", from: { name: "You", cwd: "/home" }, at: 10 });
+    recordMessage({ ...app, from: { name: "Mono", cwd: "/Users/me" }, to: { name: "Coach", cwd: "~" }, at: 5 });
+    render("/work/tempo");
+    click(chip());
+    await settle();
+    const sides = rows().map((row) => row.firstElementChild!.textContent);
+    expect(sides).toEqual([
+      expect.stringContaining("tempo / New title→Yap app / East"),
+      expect.stringContaining("home / New title→Yap app / Peer"),
+      expect.stringMatching(/^You→home \/ East/),
+      expect.stringMatching(/^Mono→Coach/),
+    ]);
+    expect(rows()[0].querySelector('[title="Yap app / East"]')).not.toBeNull();
+    const icons = (row: Element) =>
+      Array.from(row.querySelectorAll<HTMLElement>("[data-message-harness]"), (el) => el.dataset.messageHarness);
+    expect(icons(rows()[1])).toEqual(["claude", "codex"]);
+    expect(rows()[1].querySelector('[role="img"][aria-label="Codex"]')).not.toBeNull();
+    expect(rows()[3].querySelectorAll("[data-message-project]")).toHaveLength(0);
+  });
+
+  it("hides a message sent by name to a chat in a client project", async () => {
+    recordMessage({ ...app, to: { name: "Client chat" }, text: "private" });
+    // One of two chats with this title is a client's, so it could be that one.
+    recordMessage({ ...app, to: { name: "Twin" }, text: "private too" });
+    recordMessage(app);
+    render();
+    click(chip());
+    await settle();
+    expect(rows()).toHaveLength(1);
+    expect(panel().textContent).not.toContain("private");
+  });
+
+  it("stops counting a client message once that project's saved chats load", async () => {
+    recordMessage({ ...app, to: { name: "Client chat" }, text: "private" });
+    const show = (sessions: () => typeof known) => act(async () => root.render(
+      <MessagesChip project="/home" sendToAll={{ candidates, submit }} sessions={sessions} />));
+    await show(() => []);
+    expect(chip().querySelector("[data-messages-unseen]")).not.toBeNull();
+    await show(() => known);
+    expect(chip().querySelector("[data-messages-unseen]")).toBeNull();
   });
 
   it("updates an empty open panel on storage events and falls back to the sender", () => {

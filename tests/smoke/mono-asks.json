@@ -1,0 +1,29 @@
+{
+  "name": "mono-asks",
+  "timeoutMs": 120000,
+  "project": { "git": true, "files": { "a.txt": "one\n" } },
+  "seed": {
+    "localStorage": {
+      "monocode.lastModel": "{\"harness\": \"claude\", \"model\": \"claude:sonnet-5\"}",
+      "monocode.providerBinaryPaths.v1": "{\"claude\": \"{{repo}}/tests/fake-agent/bin/claude\"}"
+    }
+  },
+  "steps": [
+    { "do": "waitFor", "text": "New session", "timeout": 15000 },
+    { "do": "click", "text": "Not now" },
+    { "do": "waitFor", "selector": "[aria-label^=\"Fixer\"]", "timeout": 15000 },
+    { "do": "click", "selector": "[aria-label^=\"Fixer\"]" },
+    { "do": "waitFor", "selector": "[data-mono-asks] button", "timeout": 10000 },
+    { "do": "expect", "in": "[data-mono-title]", "text": "Fixes bugs and merge conflicts" },
+    { "do": "expect", "in": "[data-mono-asks]", "text": "Review the code" },
+    { "do": "snapshot", "name": "01-fixer" },
+    { "do": "click", "in": "[data-mono-asks]", "text": "Fix a bug" },
+    { "do": "waitFor", "selector": "textarea[placeholder=\"Message Fixer\"]", "value": "Fix this bug in", "timeout": 5000 },
+    { "do": "snapshot", "name": "02-filled" },
+    { "do": "click", "selector": "[aria-label^=\"Mac Cleanup\"]" },
+    { "do": "waitFor", "in": "[data-mono-asks]", "text": "Quick cleanup", "timeout": 10000 },
+    { "do": "expect", "in": "[data-mono-title]", "text": "Frees disk space safely" },
+    { "do": "snapshot", "name": "03-mac-cleanup" },
+    { "do": "quit" }
+  ]
+}

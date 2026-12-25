@@ -24,6 +24,8 @@ import {
 } from "../../sessions/model/draftCache";
 import { useFileDrop } from "../../sessions/hooks/useFileDrop";
 import { resizeComposer } from "../../sessions/model/composerResize";
+import { MonoAskBubbles } from "../suggest/MonoAskBubbles";
+import type { MonoAsk } from "../suggest/monoAsks";
 import { useComposerAutocorrect } from "../../settings/model/displayPrefs";
 import {
   consumeQuoteRequest,
@@ -68,6 +70,8 @@ type Props = {
    * line, as in the floating chat.
    */
   controls?: ReactNode;
+  /** Offered as bubbles above the input while it is empty. */
+  asks?: readonly MonoAsk[];
   /** Sits beside attach and emoji, on the left under the input. */
   tools?: ReactNode;
 };
@@ -89,6 +93,7 @@ export function MonoComposer({
   onDraftChange,
   onSubmit,
   onFocus,
+  asks,
   controls,
   tools,
 }: Props) {
@@ -164,6 +169,13 @@ export function MonoComposer({
     setText(next);
     setComposerDraft(sessionId, next);
     onDraftChange?.(next);
+  };
+  const pickAsk = (prompt: string) => {
+    update(prompt);
+    requestAnimationFrame(() => {
+      field.current?.focus();
+      field.current?.setSelectionRange(prompt.length, prompt.length);
+    });
   };
   const emojiButton = useRef<HTMLButtonElement>(null);
   const [emojiOpen, setEmojiOpen] = useState(false);
@@ -374,6 +386,13 @@ export function MonoComposer({
         send();
       }}
     >
+      {asks?.length && enabled ? (
+        <MonoAskBubbles
+          asks={asks}
+          hidden={submitting || text.length > 0 || attachments.length > 0}
+          onPick={pickAsk}
+        />
+      ) : null}
       <div
         ref={box}
         className={`agent-chat-composer relative rounded-lg border bg-content/3 backdrop-blur-sm ${fileDrag ? "border-accent/60" : "border-content/10 has-focus:border-content/20"}`}

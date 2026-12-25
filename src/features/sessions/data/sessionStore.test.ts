@@ -730,6 +730,7 @@ describe("sanitizeSessionForPersist", () => {
       items: [
         { text: "One", done: true, by: "user" },
         { text: "Two", done: false, who: "you" },
+        { text: "Three", done: false, group: "Ship", rank: 1 },
       ],
     };
     const session = Object.assign(newSession("claude", "/tmp/project"), {
@@ -747,6 +748,31 @@ describe("sanitizeSessionForPersist", () => {
       updatedAt: 1,
     });
     expect(bad.checklist).toBeUndefined();
+    const odd = recordToSession({
+      ...JSON.parse(JSON.stringify(saved)),
+      worktreeMeta: {
+        checklist: {
+          items: [
+            { text: "One", group: ` ${"g".repeat(200)}`, rank: -1 },
+            { text: "Two", group: 3, rank: 1.5 },
+            // A cut that would land inside an emoji drops the whole emoji.
+            { text: "Three", group: `${"g".repeat(79)}🚀` },
+            { text: "Four", group: `${"g".repeat(79)} yz` },
+            // Nothing left once the half character is dropped: no heading.
+            { text: "Five", group: "\ud83d" },
+          ],
+        },
+      },
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    expect(odd.checklist?.items).toEqual([
+      { text: "One", done: false, group: "g".repeat(80) },
+      { text: "Two", done: false },
+      { text: "Three", done: false, group: "g".repeat(79) },
+      { text: "Four", done: false, group: "g".repeat(79) },
+      { text: "Five", done: false },
+    ]);
   });
 
   it("drops invalid stored worktree meta and checkpoint ids", () => {

@@ -122,6 +122,9 @@ describe("buildClaudeSpawnArgs", () => {
     expect(args).toContain("--include-partial-messages");
     expect(args).toContain("--setting-sources=user,project,local");
     expect(args).toEqual(
+      expect.arrayContaining(["--thinking-display", "summarized"]),
+    );
+    expect(args).toEqual(
       expect.arrayContaining([
         "--model",
         "claude-sonnet-5",
@@ -151,6 +154,7 @@ describe("buildClaudeSpawnArgs", () => {
     });
     expect(args).toContain("--no-session-persistence");
     expect(args).toContain("--strict-mcp-config");
+    expect(args).not.toContain("--thinking-display");
     expect(args).toEqual(expect.arrayContaining(["--max-turns", "1"]));
     const settings = args[args.indexOf("--settings") + 1];
     expect(JSON.parse(settings)).toMatchObject({ disableAllHooks: true });

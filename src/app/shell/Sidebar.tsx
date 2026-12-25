@@ -193,7 +193,12 @@ import { useProjectSpaces } from "./ProjectSpaces";
 import { InboxNotificationMenu } from "../../features/inbox/ui/InboxNotificationMenu";
 import { RailAction, RailSearch } from "./RailAction";
 import { TerminalSpinner } from "../../features/sessions/ui/TerminalSpinner";
-import { DevModeSlot, IconButton, TabVisitNav } from "./TitleBar";
+import {
+  DevModeSlot,
+  IconButton,
+  NeedsControlsSlot,
+  TabVisitNav,
+} from "./TitleBar";
 import { ProjectSearch } from "../../features/projects/ui/ProjectSearch";
 import { ElsewhereGroup } from "../../features/elsewhere/ui/ElsewhereGroup";
 import { Popover } from "../../shared/ui/Popover";
@@ -315,7 +320,7 @@ type Props = {
   approvalSessionIds: Set<string>;
   /** Slot 5: the most urgent needs-you case per session. */
   needsBySession?: ReadonlyMap<string, NeedsKind>;
-  /** Slot 5: the bell and Tidy buttons, beside the session filter. */
+  /** Slot 5: the bell and Tidy buttons, in the top strip by the arrows. */
   needsControls?: ReactNode;
   activeSessionId?: string;
   /** Open tabs, including blank ones not yet in history. */
@@ -2483,7 +2488,6 @@ function SidebarComponent({
   // filter stays reachable.
   const sessionsLabel = inset ? (
     <SidebarSectionLabel label="Sessions">
-      {needsControls}
       {sessionsFilterButton}
     </SidebarSectionLabel>
   ) : null;
@@ -2658,6 +2662,7 @@ function SidebarComponent({
             >
               {trafficLightsVisible ? <div className="w-[78px] shrink-0" /> : null}
               <DevModeSlot />
+              <NeedsControlsSlot>{needsControls}</NeedsControlsSlot>
               <TabVisitNav
                 canGoBack={canGoBack}
                 canGoForward={canGoForward}
@@ -2711,7 +2716,6 @@ function SidebarComponent({
               <Search className="pointer-events-none absolute left-2 size-3 shrink-0 opacity-50" />
               {sessionSearchInput}
             </div>
-            {needsControls}
             <SessionsHeaderButton
               label="Filter sessions"
               active={filtersActive}
@@ -3321,6 +3325,7 @@ function SidebarComponent({
       {railMounted.current && onSelectProject && onOpenProject ? (
         <ProjectRail
           visible={railVisible}
+          needsControls={needsControls}
           headerless={inset}
           // In Settings the inset sidebar's width carries over.
           sharedWidth={inset ? railSharedWidth : undefined}

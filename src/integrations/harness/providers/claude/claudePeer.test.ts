@@ -69,7 +69,7 @@ it("shows a message that arrives while idle as a card in a turn Claude starts", 
   expect(watcher.turnEnded).toHaveBeenCalledOnce();
   expect(messageLog()[0]).toMatchObject({
     kind: "peer",
-    from: { sessionId: "sender", name: "lovely-sunbeam" },
+    from: { sessionId: "sender", name: "lovely-sunbeam", pid: 4242 },
     to: { sessionId: "s", cwd: "/repo" },
     text: "Can you rebase?",
   });
@@ -105,12 +105,23 @@ it("records a SendMessage this session makes, once, with its result", async () =
   const sends = messageLog().filter((row) => row.kind === "peer");
   expect(sends).toHaveLength(1);
   expect(sends[0]).toMatchObject({
-    from: { sessionId: "s" },
+    from: { sessionId: "s", pid: 5151 },
     to: { name: "lovely-sunbeam" },
     text: "Done with the port.",
     status: "sent",
   });
   expect(events.some((event) => event.type === "interjection")).toBe(false);
+});
+
+it("notes which chat a message sent to a socket address went to", async () => {
+  claude.watchClaudeSession("s", watcher);
+  const { turn } = await start();
+  const send = { type: "tool_use", id: "t1", name: "SendMessage", input: { to: "uds:/tmp/cc-socks/4242.sock", message: "Yes." } };
+  emit({ type: "assistant", message: { content: [send] } });
+  emit({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "{\"success\":true}" }] } });
+  result();
+  await turn;
+  expect(messageLog()[0].to.sessionId).toBe("sender");
 });
 
 it("treats a prompt that only quotes the tag as an ordinary record", async () => {
