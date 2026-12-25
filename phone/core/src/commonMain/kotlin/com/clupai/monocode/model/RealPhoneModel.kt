@@ -122,6 +122,8 @@ class RealPhoneModel(
             },
             failed = { notice.value = it },
             offered = ::takeMachines,
+            // Another machine may have a new code of it, passed over while this one still seemed to work.
+            refused = { id -> clients.keys.filter { it != id }.forEach(::takeMachines) },
         )
     } else {
         null
@@ -189,6 +191,10 @@ class RealPhoneModel(
         val joined = retrying { join(code, phoneName, key) }
         val pairing = Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
         pairing to retrying { HostClient(pairing).describe() }
+    }
+    /** Whether a machine no longer knows this phone: removed there, or along with the one that passes its code on. */
+    internal var refuses: (String) -> Boolean = { id ->
+        board?.state?.value?.machines?.any { it.id == id && it.link is Link.Unauthorized } == true
     }
 
     override val screen = MutableStateFlow<Screen>(Screen.Pair)
@@ -423,7 +429,8 @@ class RealPhoneModel(
                     if (failed) {
                         delay(codeRetryMs)
                     }
-                } while (failed || bringing[from] == true)
+                    // The next list after coming back says again that there are codes.
+                } while (foreground && (failed || bringing[from] == true))
             } catch (_: HostError) {
                 // Its next list says again that there are codes.
             } finally {
@@ -441,11 +448,9 @@ class RealPhoneModel(
         val added = mutableListOf<String>()
         var failed = false
         for (code in codes) {
-            val known = reached(code)
-            if (known != null) {
-                if (known.device.isNotEmpty()) {
-                    have += known
-                }
+            val known = saved(code)
+            if (known != null && !refuses(known.id)) {
+                have += listOfNotNull(known.pairing.relay).filter { it.device.isNotEmpty() }
                 continue
             }
             while (passedKeys.size >= MAX_CODES) {
@@ -457,23 +462,23 @@ class RealPhoneModel(
                 failed = true
                 continue
             }
-            passedKeys.remove(code)
-            val relay = pairing.relay ?: continue
             // Removed or scanned by hand while this one was under way.
             if (clients[from] !== host) {
                 break
             }
-            if (reached(code) == null) {
-                val machine = SavedMachine(Uuid.random().toString(), pairing, described)
-                val rest = others + machine
-                if (!save(mapOf("others" to HostJson.encodeToString(rest)))) {
+            val now = saved(code)
+            if (now != null && !refuses(now.id)) {
+                have += listOfNotNull(now.pairing.relay)
+            } else {
+                val machine = SavedMachine(now?.id ?: Uuid.random().toString(), pairing, described)
+                if (!keep(machine)) {
                     break
                 }
-                others = rest
-                showMachines()
                 added += machine.label
+                have += listOfNotNull(pairing.relay)
             }
-            have += relay
+            // Only now: the same key gets in again when saving failed.
+            passedKeys.remove(code)
         }
         if (added.isNotEmpty()) {
             notice.value = "${added.joinToString(" and ")} ${if (added.size == 1) "is" else "are"} connected too."
@@ -484,11 +489,26 @@ class RealPhoneModel(
         return failed
     }
 
-    private fun reached(code: ConnectCode): RelayPairing?
+    /** The machine a code leads to, when this phone has it. */
+    private fun saved(code: ConnectCode): SavedMachine?
     {
-        return (others.map { it.pairing } + listOfNotNull(pairing.value)).firstNotNullOfOrNull { saved ->
-            saved.relay?.takeIf { it.machineKey == code.machineKey }
+        return (others + listOfNotNull(current())).firstOrNull { it.pairing.relay?.machineKey == code.machineKey }
+    }
+
+    /** Adds a machine beside the one on screen, or gives one the phone has its new pairing. False when it isn't saved. */
+    private fun keep(machine: SavedMachine): Boolean
+    {
+        if (machine.id == cacheId) {
+            return show(machine, others, clientFor(machine), screen.value)
         }
+        val known = others.any { it.id == machine.id }
+        val rest = if (known) others.map { if (it.id == machine.id) machine else it } else others + machine
+        if (!save(mapOf("others" to HostJson.encodeToString(rest)))) {
+            return false
+        }
+        others = rest
+        showMachines()
+        return true
     }
 
     /** A lost connection during the first contact is worth another try before bothering the person. */

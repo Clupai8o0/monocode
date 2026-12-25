@@ -84,8 +84,8 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
   const joinHint = useId();
   const hub = usePhoneHubConfig();
   const connectsAll = useConnectsAll();
-  /** Where phones meet each of the other computers, to name the ones a phone is on. */
-  const [rooms, setRooms] = useState<ReadonlyMap<string, string>>(new Map());
+  /** The phones of each of the other computers, to name the ones a phone is on. */
+  const [elsewhere, setElsewhere] = useState<ReadonlyMap<string, HostPhones>>(new Map());
 
   const able = (machine: RemoteMachine) => answers.get(machine.id) === true;
   const capable = [
@@ -165,16 +165,17 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     addressRef.current?.focus();
   }, [needAddress]);
 
-  const elsewhere = chosen === LOCAL_ENGINE_MACHINE_ID && !!phones?.phones.some(phone => phone.machines?.length);
+  const places = chosen === LOCAL_ENGINE_MACHINE_ID && phones?.phones.length
+    ? JSON.stringify([phones.join, phones.phones.map(phone => phone.machines)]) : "";
   useEffect(() => {
-    if (!elsewhere) return;
+    if (!places) return;
     for (const item of machines) {
-      if (item.id === LOCAL_ENGINE_MACHINE_ID || !answers.get(item.id) || rooms.has(item.id)) continue;
-      void remoteRequest<HostPhones>(item.id, "phones.get", {}).then(({ room }) => {
-        if (room && alive.current) setRooms(current => new Map(current).set(item.id, room));
+      if (item.id === LOCAL_ENGINE_MACHINE_ID || !answers.get(item.id)) continue;
+      void remoteRequest<HostPhones>(item.id, "phones.get", {}).then(next => {
+        if (alive.current) setElsewhere(current => new Map(current).set(item.id, next));
       }).catch(reason => console.warn("[phones] No answer from", item.name, reason));
     }
-  }, [elsewhere, machines, answers]);
+  }, [places, machines, answers]);
 
   const current = (machineId: string) => alive.current && chosenRef.current === machineId;
 
@@ -320,8 +321,14 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
 
   const others = machines.filter(item => item.id !== LOCAL_ENGINE_MACHINE_ID);
   const fromHere = chosen === LOCAL_ENGINE_MACHINE_ID && others.length > 0;
-  const alsoOn = (phone: HostPhones["phones"][number]) =>
-    others.filter(item => phone.machines?.includes(rooms.get(item.id) ?? "")).map(item => item.name);
+  const alsoOn = (phone: HostPhones["phones"][number]) => others.filter(item => {
+    const there = elsewhere.get(item.id);
+    return phone.machines?.some(({ room, device }) =>
+      room === there?.room && there.phones.some(({ id }) => id === device));
+  }).map(item => item.name);
+  /** A join key is never passed on, so the person has to give it to these. */
+  const keyless = phones?.join ? others.filter(item => elsewhere.get(item.id)?.relay === undefined && elsewhere.has(item.id))
+    .map(item => item.name) : [];
   const outdated = others.filter(item => onOldEngine(item) || answers.get(item.id) === false).map(item => item.name);
 
   const status = !phones ? ""
@@ -426,7 +433,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                   <p className="text-[13px] font-medium text-content">Remove {phone.name}?</p>
                   <p>
                     It disconnects right away and needs a new code to connect again.
-                    {fromHere && phone.machines?.length ? " It is removed from your other computers too." : null}
+                    {fromHere && (phone.machines || phone.unsure) ? " It is removed from your other computers too." : null}
                   </p>
                   <div className="flex gap-2">
                     <button type="button" className={button} disabled={busy} onClick={() => void remove(phone.id)}>
@@ -456,6 +463,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
             <span className="mt-1 block text-[12px] leading-relaxed text-content/45">
               One code is enough for all of them. One that is off connects when it's back.
               {connectsAll && outdated.length ? ` Update MonoCode on ${listed(outdated)} first.` : null}
+              {connectsAll && keyless.length ? ` Give ${listed(keyless)} your server's join key first, under Server.` : null}
             </span>
           </span>
         </label>

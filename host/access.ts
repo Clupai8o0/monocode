@@ -70,6 +70,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "phones.code": "never",
   "phones.used": "never",
   "phones.offer": "never",
+  "phones.checked": "never",
   "phones.removed": "never",
   "phones.cancel": "never",
   "phones.remove": "never",

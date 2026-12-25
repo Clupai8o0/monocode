@@ -495,6 +495,7 @@ export function createHostRpc(
       case "phones.cancel":
       case "phones.remove":
       case "phones.offer":
+      case "phones.checked":
       case "phones.removed":
       case "phones.hide":
         result = answerPhones(engine.store, options.phones?.(), method, params);
@@ -678,7 +679,8 @@ export function createHostRpc(
         break;
       case "devices.revokeSelf":
         // Only the caller's own credential. Sessions and other devices
-        // are unaffected; the host keeps running.
+        // are unaffected; the host keeps running. A phone that leaves this
+        // machine keeps the others it is on: only `phones.remove` ends those.
         result = { revoked: engine.store.revokeDevice(device.id) };
         break;
       case "git.diff": {

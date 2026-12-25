@@ -103,7 +103,11 @@ export type HostProject = { id: string; cwd: string; name: string; origin?: "cli
 export type HostPhoneRight = "chat" | "files" | "edit";
 /** A phone on another machine: that machine's room (relay/PROTOCOL.md) and the id the phone has there. */
 export type HostPhonePlace = { room: string; device: string };
-/** Answers `phones.get`, `phones.setup`, `phones.offer`, `phones.remove`, `phones.removed` and `phones.hide`. */
+/** What may lead to a phone on another machine: a code of that machine that was passed on, until it stops working, or
+ * a place the phone named itself. Only that machine knows. */
+export type HostPhoneClue = HostPhonePlace | { room: string; code: string; until: number };
+/** Answers `phones.get`, `phones.setup`, `phones.offer`, `phones.checked`, `phones.remove`, `phones.removed` and
+ * `phones.hide`. */
 export type HostPhones = {
   state: "off" | "connecting" | "connected";
   /** The relay's address, once one is set. */
@@ -112,6 +116,8 @@ export type HostPhones = {
   name?: string;
   /** Where phones meet this machine. Missing from an engine that can't pass phones on. */
   room?: string;
+  /** Its server only takes computers with a join key. */
+  join?: true;
   /** Why it isn't connected, after a try that failed. */
   error?: string;
   phones: {
@@ -120,11 +126,13 @@ export type HostPhones = {
     rights: HostPhoneRight[];
     online: boolean;
     lastSeen?: number;
-    /** Rooms of the other machines it was connected to from here, also after it left one. */
-    machines?: string[];
+    /** The other machines it was connected to from here, also after it left one. */
+    machines?: HostPhonePlace[];
+    /** What a window still has to check on the other machine. */
+    unsure?: HostPhoneClue[];
   }[];
   /** Phones removed here that other machines still have to remove. */
-  removals?: HostPhonePlace[];
+  removals?: HostPhoneClue[];
   /** Folders no phone may see. */
   hidden: string[];
 };

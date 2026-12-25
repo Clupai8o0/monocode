@@ -61,11 +61,13 @@ class ChatsFirstTest
     private class Store : PhoneStore
     {
         private val saved = mutableMapOf<String, String>()
+        var locked = false
 
         override fun get(key: String) = saved[key]
 
         override fun put(values: Map<String, String?>)
         {
+            check(!locked)
             for ((key, value) in values) {
                 if (value == null) {
                     saved.remove(key)
@@ -85,6 +87,8 @@ class ChatsFirstTest
         @Volatile var down = false
         @Volatile var refuse = false
         @Volatile var empty = false
+        /** The phone was removed here. */
+        @Volatile var forgot = false
         /** Commands are taken but their answer never arrives. */
         @Volatile var lose = false
         /** Commands are answered once this opens. */
@@ -107,6 +111,9 @@ class ChatsFirstTest
                     asked.add(method to params)
                     if (down) {
                         return MockResponse().setBody("not json")
+                    }
+                    if (forgot) {
+                        return MockResponse().setResponseCode(401)
                     }
                     val answer = when (method) {
                         "environment.describe" ->
@@ -582,13 +589,14 @@ class ChatsFirstTest
     @Test fun oneScanBringsTheOtherMachinesAlong() = withTwo { phone, first, _ ->
         val met = CopyOnWriteArrayList<Pair<String, String>>()
         var off = true
+        var device = "device"
         phone.codeRetryMs = 0
         phone.meet = { code, key ->
             met += code.name to key
             if (code.name == "Off" && off) {
                 throw HostError.Network("off")
             }
-            val relay = RelayPairing(code.relay, code.room, code.machineKey, key, "device-${code.name}", "env-${code.name}")
+            val relay = RelayPairing(code.relay, code.room, code.machineKey, key, "$device-${code.name}", "env-${code.name}")
             Pairing(code.relay, "", code.name, relay) to
                 HostJson.decodeFromString<HostDescriptor>(DESCRIPTOR.replace("Mac.local", code.name))
         }
@@ -627,6 +635,74 @@ class ChatsFirstTest
         awaitIo { first.codes.isEmpty() }
         assertTrue(met.isEmpty())
         assertEquals(4, phone.machines.value.size)
+
+        // Removed there in the meantime: then the code brings it back, in its own place.
+        val place = phone.machines.value.first { it.name == "Pi 4" }.id
+        phone.refuses = { it == place }
+        device = "again"
+        first.codes[pi] = piCode
+        first.revision++
+        phone.refresh()
+        awaitIo { first.codes.isEmpty() }
+        assertEquals(4, phone.machines.value.size)
+        assertEquals(place, phone.machines.value.first { it.name == "Pi 4" }.id)
+        assertTrue(store.get("others").orEmpty().contains("again-Pi 4"))
+        assertFalse(store.get("others").orEmpty().contains("device-Pi 4"))
+    }
+
+    @Test fun aRemovalHeardLateStillUsesTheCodeThatCameBefore() = withTwo { phone, first, second ->
+        first.asked.clear()
+        second.forgot = true
+        phone.refresh()
+        awaitIo { phone.feed.value.machines.any { it.link is Link.Unauthorized } }
+        awaitIo { first.asked.any { it.first == "phones.machines" } }
+    }
+
+    @Test fun aCodeIsNotLostWhenTheMachineCantBeSaved() = withTwo { phone, first, _ ->
+        val keys = CopyOnWriteArrayList<String>()
+        phone.meet = { code, key ->
+            keys += key
+            Pairing(code.relay, "", code.name, RelayPairing(code.relay, code.room, code.machineKey, key, "there", "env-there")) to
+                HostJson.decodeFromString<HostDescriptor>(DESCRIPTOR.replace("Mac.local", code.name))
+        }
+        store.locked = true
+        first.codes += code('p', "Pi")
+        first.revision++
+        phone.refresh()
+        awaitIo { keys.size == 1 && phone.notice.value == "Couldn't save the pairing." }
+        assertEquals(2, phone.machines.value.size)
+        store.locked = false
+        first.revision++
+        phone.refresh()
+        awaitIo { first.codes.isEmpty() }
+        assertEquals("the same key gets in again", 1, keys.toSet().size)
+        assertEquals(3, phone.machines.value.size)
+    }
+
+    @Test fun aPhoneThatIsPutAwayStopsTryingCodes() = withTwo { phone, first, _ ->
+        val tries = java.util.concurrent.atomic.AtomicInteger()
+        phone.codeRetryMs = 0
+        phone.meet = { _, _ ->
+            tries.incrementAndGet()
+            throw HostError.Network("off")
+        }
+        first.codes += code('p', "Pi")
+        first.revision++
+        phone.refresh()
+        awaitIo { tries.get() > 2 }
+        phone.pause()
+        repeat(20) {
+            main.scheduler.runCurrent()
+            delay(5)
+        }
+        val before = tries.get()
+        repeat(20) {
+            main.scheduler.runCurrent()
+            delay(5)
+        }
+        assertEquals(before, tries.get())
+        phone.resume()
+        awaitIo { tries.get() > before }
     }
 
     @Test fun aNewChatWithNoProjectsSaysSo() = withEmpty(chatsFirst = true) { phone ->

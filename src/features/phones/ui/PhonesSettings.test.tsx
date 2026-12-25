@@ -902,11 +902,15 @@ it("says which other computers a phone is on, and that removing it counts for th
   store[mac.id] = {
     ...blank(), state: "connected", relay: "https://relay.example", room: "mac-room",
     phones: [
-      { ...phone, id: "pixel", name: "Pixel", machines: ["vivo-room", "gone-room"] },
+      { ...phone, id: "pixel", name: "Pixel", machines: [{ room: "vivo-room", device: "there" }, { room: "gone", device: "x" }] },
       { ...phone, id: "iphone", name: "iPhone" },
+      { ...phone, id: "ipad", name: "iPad", machines: [{ room: "vivo-room", device: "left" }] },
     ],
   };
-  store[vivo.id] = { ...blank(), state: "connected", relay: "https://relay.example", room: "vivo-room" };
+  store[vivo.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example", room: "vivo-room",
+    phones: [{ ...phone, id: "there", name: "Pixel" }],
+  };
   const changed = vi.fn();
   window.addEventListener("monocode:phone-machines", changed);
   await render();
@@ -925,7 +929,7 @@ it("says which other computers a phone is on, and that removing it counts for th
   await act(async () => button("Connect a phone")!.click());
   await settle();
   const dialog = () => document.querySelector('[role="dialog"]')?.textContent;
-  expect(dialog()).toContain("Your other computers connect along with it.");
+  expect(dialog()).toContain("Your other computers connect too, once they are on.");
   await act(async () => checkbox("Connect phones to my other computers too")!.click());
   expect(localStorage.getItem("monocode.phoneMachines.off")).toBe("1");
   expect(dialog()).not.toContain("Your other computers");

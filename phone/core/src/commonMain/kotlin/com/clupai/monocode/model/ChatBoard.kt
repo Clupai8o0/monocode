@@ -79,6 +79,8 @@ internal class ChatBoard(
     private val failed: (String) -> Unit,
     /** This machine has codes of other machines. */
     private val offered: (String) -> Unit = {},
+    /** This machine doesn't know the phone any more. */
+    private val refused: (String) -> Unit = {},
 )
 {
     private class Entry(val machine: BoardMachine, val feed: ChatFeed, val jobs: Job)
@@ -119,7 +121,14 @@ internal class ChatBoard(
         val feed = ChatFeed(machine.client, scope, saved) { offered(machine.id) }
         val jobs = scope.launch {
             launch { feed.state.collect { join() } }
-            launch { feed.link.collect { join() } }
+            launch {
+                feed.link.collect {
+                    join()
+                    if (it is Link.Unauthorized) {
+                        refused(machine.id)
+                    }
+                }
+            }
             launch { feed.outdated.collect { join() } }
             launch { feed.state.filterNotNull().debounce(1_000).collect { save(machine.id, it) } }
         }

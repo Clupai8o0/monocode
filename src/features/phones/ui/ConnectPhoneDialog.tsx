@@ -281,7 +281,7 @@ export function ConnectPhoneDialog({
         </h3>
         <p className="mt-1.5 text-center text-[12px] leading-relaxed text-content/50">
           Point your iPhone's camera at the code and open it in MonoCode.
-          {others ? " Your other computers connect along with it." : null}
+          {others ? " Your other computers connect too, once they are on." : null}
         </p>
 
         {/* Always here, so a screen reader hears the text arrive. */}

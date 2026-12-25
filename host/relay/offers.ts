@@ -1,10 +1,10 @@
 /** Codes of the person's other machines, on their way to a phone that is
  * connected here: the phone then connects to those too, without another scan. */
-import type { HostPhonePlace } from "../../src/features/connections/model/protocol";
-import type { HostStore } from "../store";
+import type { HostPhoneClue, HostPhonePlace } from "../../src/features/connections/model/protocol";
+import { sameClue, type HostStore, type PhonePlaces } from "../store";
 import { relayAddress } from "./config";
 
-type Offer = { link: string; until: number };
+type Offer = { code: string; link: string; until: number };
 
 const KEY = /^[A-Za-z0-9_-]{43}$/;
 const DEVICE = /^[0-9a-f-]{36}$/;
@@ -13,22 +13,25 @@ const MAX_LINK = 2048;
 const MAX_LASTS = 5 * 60_000;
 const MAX_MACHINES = 64;
 
-/** Where a machine's code leads. Throws for anything that isn't one. */
-function roomIn(link: unknown): string {
+/** Where a machine's code leads, and what it is there. Throws for anything that isn't one. */
+function read(link: unknown): { room: string; code: string } {
   if (typeof link === "string" && link.length <= MAX_LINK && link.startsWith("monocode://connect?")) {
     const query = new URLSearchParams(link.slice(link.indexOf("?")));
-    const room = query.get("i") ?? "";
-    if (query.get("v") === "1" && [room, query.get("m"), query.get("s")].every((key) => KEY.test(key ?? ""))) {
+    const [room = "", key = "", code = ""] = ["i", "m", "s"].map((name) => query.get(name) ?? "");
+    if (query.get("v") === "1" && [room, key, code].every((part) => KEY.test(part))) {
       relayAddress(query.get("r") ?? "");
-      return room;
+      return { room, code };
     }
   }
   throw new Error("Invalid code");
 }
 
-/** In memory only: a code lasts minutes, and the window can make a new one. */
+/**
+ * The links are in memory only: a code lasts minutes, and the window can make a new one. That a code was passed on is
+ * written down though. Whoever used it has to leave that machine when the phone is removed here, whatever the phone says.
+ */
 export class PhoneOffers {
-  /** Per phone, by room. One that ran out stays: the phone may have used it in the last second. */
+  /** Per phone, by room. */
   private readonly offers = new Map<string, Map<string, Offer>>();
 
   constructor(private readonly store: HostStore) {}
@@ -36,11 +39,14 @@ export class PhoneOffers {
   add(phone: string, link: unknown, lasts: unknown): void {
     if (!this.store.phone({ id: phone })) throw new Error("This phone is already gone");
     if (typeof lasts !== "number" || !(lasts > 0 && lasts <= MAX_LASTS)) throw new Error("Invalid time");
-    const room = roomIn(link);
+    const { room, code } = read(link);
+    const until = Date.now() + lasts;
+    this.change(phone, (places) => {
+      if (places.unsure.length >= MAX_MACHINES) throw new Error("Too many machines");
+      return { ...places, unsure: [...places.unsure, { room, code, until }] };
+    });
     const own = this.offers.get(phone) ?? new Map<string, Offer>();
-    if (own.size >= MAX_MACHINES && !own.has(room)) throw new Error("Too many machines");
-    own.set(room, { link: link as string, until: Date.now() + lasts });
-    this.offers.set(phone, own);
+    this.offers.set(phone, own.set(room, { code, link: link as string, until }));
   }
 
   /** The codes this phone can still use. */
@@ -49,22 +55,48 @@ export class PhoneOffers {
       .flatMap(({ link, until }) => until > Date.now() ? [link] : []);
   }
 
-  /** The phone says where it is connected now. Only machines it was offered count. */
+  /** The phone says where it is connected now. Only machines it was offered count, and only once a window has checked. */
   took(phone: string, places: unknown): void {
     if (!Array.isArray(places) || places.length > MAX_MACHINES) throw new Error("Invalid machines");
-    const own = this.offers.get(phone);
-    const taken = places.flatMap((place: Partial<HostPhonePlace> | null) => {
+    const said = places.map((place: Partial<HostPhonePlace> | null): HostPhonePlace => {
       if (typeof place?.room !== "string" || typeof place.device !== "string" || !DEVICE.test(place.device)) {
         throw new Error("Invalid machines");
       }
-      return own?.has(place.room) ? [{ room: place.room, device: place.device }] : [];
+      return { room: place.room, device: place.device };
     });
-    if (!taken.length) return;
-    this.store.addPhoneMachines(phone, taken);
-    for (const { room } of taken) own!.delete(room);
+    this.change(phone, ({ machines, unsure }) => {
+      for (const place of said) {
+        if (![...machines, ...unsure].some(({ room }) => room === place.room)) continue;
+        if (machines.some((known) => sameClue(known, place))) continue;
+        // What it says now replaces what it said before. A code stays: that one is not the phone's word.
+        unsure = [...unsure.filter((clue) => "code" in clue || clue.room !== place.room), place];
+      }
+      return { machines, unsure };
+    });
+  }
+
+  /** A window asked the other machine: the clue led to this device there, or to nothing. */
+  checked(phone: string, clue: HostPhoneClue, device?: string): void {
+    if (device !== undefined && !DEVICE.test(device)) throw new Error("Invalid device");
+    // Only now, and not on the phone's word: it may not have heard yet that it was removed there, and then needs the code.
+    const own = this.offers.get(phone);
+    if ("code" in clue ? own?.get(clue.room)?.code === clue.code : device) own?.delete(clue.room);
+    // Removed in the meantime: then the clue is among the removals, and is followed from there.
+    if (!this.store.phone({ id: phone })) return;
+    this.change(phone, ({ machines, unsure }) => {
+      const place = device === undefined ? undefined : { room: clue.room, device };
+      return {
+        machines: place && !machines.some((known) => sameClue(known, place)) ? [...machines, place] : machines,
+        unsure: unsure.filter((other) => !sameClue(other, clue)),
+      };
+    });
   }
 
   forget(phone: string): void {
     this.offers.delete(phone);
+  }
+
+  private change(phone: string, next: (places: PhonePlaces) => PhonePlaces): void {
+    this.store.setPhonePlaces(phone, next(this.store.phonePlaces(phone)));
   }
 }

@@ -2,8 +2,8 @@
  * machine this engine runs on. Never for phones themselves (access.ts). */
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import type { HostPhoneCode, HostPhones, HostPhoneUse } from "../../src/features/connections/model/protocol";
-import type { HostStore } from "../store";
+import type { HostPhoneClue, HostPhoneCode, HostPhones, HostPhoneUse } from "../../src/features/connections/model/protocol";
+import { sameClue, type HostStore } from "../store";
 import { parseRights } from "./commands";
 import { saveRelayConfig } from "./config";
 import type { RelayLink } from "./link";
@@ -14,10 +14,10 @@ function describe(store: HostStore, link: RelayLink): HostPhones {
     ...status,
     phones: store.devices().flatMap(({ id, name, rights, lastSeen }) => {
       if (!rights) return [];
-      const machines = store.phoneMachines(id).map(({ room }) => room);
+      const { machines, unsure } = store.phonePlaces(id);
       return [{
-        id, name, rights: [...rights], online: online.includes(id),
-        ...(lastSeen ? { lastSeen } : {}), ...(machines.length ? { machines } : {}),
+        id, name, rights: [...rights], online: online.includes(id), ...(lastSeen ? { lastSeen } : {}),
+        ...(machines.length ? { machines } : {}), ...(unsure.length ? { unsure } : {}),
       }];
     }),
     hidden: store.hiddenFolders(),
@@ -28,6 +28,13 @@ function describe(store: HostStore, link: RelayLink): HostPhones {
 function text(value: unknown, label: string): string | undefined {
   if (value !== undefined && typeof value !== "string") throw new Error(`Invalid ${label}`);
   return value;
+}
+
+function clueIn(value: unknown): HostPhoneClue {
+  const { room, device, code } = (value ?? {}) as Record<string, unknown>;
+  if (typeof room === "string" && typeof code === "string") return { room, code, until: 0 };
+  if (typeof room === "string" && typeof device === "string") return { room, device };
+  throw new Error("Invalid place");
 }
 
 function hide(store: HostStore, params: Record<string, unknown>): void {
@@ -87,10 +94,14 @@ export function answerPhones(
     case "phones.offer":
       link.offers.add(String(params.id), params.link, params.lasts);
       break;
-    case "phones.removed":
-      store.setPhoneRemovals(store.phoneRemovals()
-        .filter(({ room, device }) => room !== params.room || device !== params.device));
+    case "phones.checked":
+      link.offers.checked(String(params.id), clueIn(params.clue), text(params.device, "device"));
       break;
+    case "phones.removed": {
+      const done = clueIn(params.clue);
+      store.setPhoneRemovals(store.phoneRemovals().filter((clue) => !sameClue(clue, done)));
+      break;
+    }
     case "phones.hide":
       hide(store, params);
       break;

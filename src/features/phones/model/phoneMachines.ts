@@ -1,5 +1,5 @@
 import type {
-  HostDescriptor, HostPhoneCode, HostPhones, HostPhoneUse, RemoteMachine,
+  HostDescriptor, HostPhoneClue, HostPhoneCode, HostPhones, HostPhoneUse, RemoteMachine,
 } from "../../connections/model/protocol";
 import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import { onOldEngine } from "../../connections/model/protocol";
@@ -20,72 +20,75 @@ const TRIES = 10;
 /**
  * One scan is enough for all of the person's computers. This one asks each of the others for a code of its own and passes
  * it on to the phone, sealed, which then connects by itself. A phone removed here is removed there too.
+ *
+ * What was passed on is kept by this computer's engine, so it is not forgotten when the window closes. Who used it is
+ * asked of the other computer, not of the phone: a phone that doesn't say so can't stay behind there.
  */
 export class PhoneMachines {
   private readonly rooms = new Map<string, Seen>();
   private readonly resting = new Map<string, number>();
-  /** The phone a computer's newest code is for. */
-  private readonly open = new Map<string, { phone: string; secret: string; until: number }>();
   private readonly tried = new Map<string, { until: number; times: number }>();
+  private woken = 0;
 
   constructor(private readonly ask: Ask, private readonly pause = 1_000) {}
 
   /** Answers whether this computer has phones to look after. */
-  async round(machines: readonly RemoteMachine[], share: boolean): Promise<boolean> {
+  async round(machines: readonly RemoteMachine[], share: () => boolean): Promise<boolean> {
     const others = machines.filter(machine => machine.id !== LOCAL_ENGINE_MACHINE_ID && !onOldEngine(machine));
     if (!others.length) return false;
-    const here = await this.ask<HostPhones>(LOCAL_ENGINE_MACHINE_ID, "phones.get", {});
-    await Promise.all(others.map(machine => this.visit(machine, here, share).catch(reason => {
-      console.warn("[phones] Could not connect phones to", machine.name, reason);
-      this.rest(machine.id);
-    })));
-    return here.phones.length > 0 || !!here.removals?.length;
+    const { woken } = this;
+    const here = await this.here();
+    await Promise.all(others.map(async machine => {
+      const able = await this.visit(machine.id, here, share).catch(reason => {
+        console.warn("[phones] Could not connect phones to", machine.name, reason);
+        return false;
+      });
+      // Unless the person changed something while it was asked.
+      if (!able && this.woken === woken) this.resting.set(machine.id, Date.now() + REST);
+    }));
+    // A phone that has to leave a computer that isn't in the list any more is no reason to look all the time.
+    return here.phones.length > 0 || !!here.removals?.some(({ room }) =>
+      others.some(({ id }) => (this.room(id) ?? room) === room));
   }
 
   /** The person changed something, so look at every computer again now. */
   wake() {
+    this.woken++;
     this.resting.clear();
   }
 
-  private rest(id: string) {
-    this.resting.set(id, Date.now() + REST);
+  private here() {
+    return this.ask<HostPhones>(LOCAL_ENGINE_MACHINE_ID, "phones.get", {});
   }
 
-  private async visit({ id }: RemoteMachine, here: HostPhones, share: boolean) {
-    const sharing = share && here.state !== "off" && !!here.relay;
+  private room(id: string) {
     const seen = this.rooms.get(id);
-    const room = seen && Date.now() - seen.at < FRESH ? seen.room : undefined;
-    const waits = sharing && here.phones.some(phone => this.lacks(id, phone, room));
-    const leaves = here.removals?.some(place => !room || place.room === room);
-    const open = this.open.get(id);
-    const left = open && !here.phones.some(phone => phone.id === open.phone) ? open : undefined;
-    if (!waits && !leaves && !left || Date.now() < (this.resting.get(id) ?? 0)) return;
+    return seen && Date.now() - seen.at < FRESH ? seen.room : undefined;
+  }
+
+  /** False when the computer can't take phones now. */
+  private async visit(id: string, here: HostPhones, share: () => boolean): Promise<boolean> {
+    if (Date.now() < (this.resting.get(id) ?? 0)) return true;
+    const sharing = () => share() && here.state !== "off" && !!here.relay;
+    const room = this.room(id);
+    const at = (clue: HostPhoneClue) => !room || clue.room === room;
+    const waits = sharing() && here.phones.some(phone => this.lacks(id, phone, room)) &&
+      !(room && here.phones.some(phone => waiting(phone, room)));
+    const follows = here.removals?.some(at) ||
+      here.phones.some(phone => phone.unsure?.some(clue => at(clue) && due(phone, clue, sharing())));
+    if (!waits && !follows) return true;
 
     const { capabilities } = await this.ask<HostDescriptor>(id, "environment.describe", {});
-    if (!capabilities?.includes("phones")) return this.rest(id);
-    // Removed before it said that it used its code, so it may be on that computer already.
-    const use = left && await this.ask<HostPhoneUse>(id, "phones.cancel", { secret: left.secret });
+    if (!capabilities?.includes("phones")) return false;
     let there = await this.ask<HostPhones>(id, "phones.get", {});
-    const remove = async (device: string) => {
-      if (there.phones.some(phone => phone.id === device)) {
-        there = await this.ask<HostPhones>(id, "phones.remove", { id: device });
-      }
-    };
-    if (use) await remove(use.id);
-    if (left) this.open.delete(id);
-    for (const place of here.removals ?? []) {
-      if (place.room !== there.room) continue;
-      await remove(place.device);
-      await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.removed", place);
+    if (there.room) {
+      this.rooms.set(id, { room: there.room, at: Date.now() });
+      there = await this.follow(id, there.room, there, here, sharing());
     }
-    if (!waits) {
-      if (there.room) this.rooms.set(id, { room: there.room, at: Date.now() });
-      else this.rest(id);
-      return;
-    }
+    if (!waits) return !!there.room;
 
-    // Only one that was never set up: switched off is the person's choice.
-    if (there.state === "off" && !there.relay) {
+    // Only one that was never set up: switched off is the person's choice, and a join key is never sent around.
+    if (there.state === "off" && !there.relay && !here.join) {
       there = await this.ask<HostPhones>(id, "phones.setup", { relay: here.relay, off: false });
     }
     for (let i = 0; there.state === "connecting" && i < TRIES; i++) {
@@ -93,9 +96,45 @@ export class PhoneMachines {
       there = await this.ask<HostPhones>(id, "phones.get", {});
     }
     // One without a room is too old to be told apart from the others.
-    if (there.state !== "connected" || !there.room) return this.rest(id);
+    if (there.state !== "connected" || !there.room) return false;
     this.rooms.set(id, { room: there.room, at: Date.now() });
-    await inTurn(id, () => this.pass(id, there.room!, here.phones));
+    await inTurn(id, () => this.pass(id, there.room!, share));
+    return true;
+  }
+
+  /** Finds out which phones there belong to the ones here, and removes those that were removed here. */
+  private async follow(id: string, room: string, there: HostPhones, here: HostPhones, sharing: boolean) {
+    const isThere = (device: string) => there.phones.some(phone => phone.id === device);
+    // Also stops the code, if it still waits.
+    const usedBy = (secret: string) => this.ask<HostPhoneUse>(id, "phones.cancel", { secret });
+    for (const phone of here.phones) {
+      const clues = phone.unsure?.filter(clue => clue.room === room) ?? [];
+      const checked = (clue: HostPhoneClue, device?: string) =>
+        this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue, device });
+      let on = lives(phone, room);
+      for (const clue of clues) {
+        if ("code" in clue) continue;
+        const real = isThere(clue.device);
+        on ||= real;
+        await checked(clue, real ? clue.device : undefined);
+      }
+      for (const clue of clues) {
+        // A code that still counts is left alone, unless the phone needs it no more.
+        if ("code" in clue && (on || !sharing || clue.until <= Date.now())) {
+          await checked(clue, (await usedBy(clue.code))?.id);
+        }
+      }
+    }
+    for (const clue of here.removals ?? []) {
+      if (clue.room !== room) continue;
+      const device = "code" in clue ? (await usedBy(clue.code))?.id : clue.device;
+      // Asked again: it may have joined with its code just now.
+      if (device && ("code" in clue || isThere(device))) {
+        there = await this.ask<HostPhones>(id, "phones.remove", { id: device });
+      }
+      await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.removed", { clue });
+    }
+    return there;
   }
 
   private lacks(id: string, phone: Phone, room: string | undefined) {
@@ -104,17 +143,17 @@ export class PhoneMachines {
       this.tried.delete(key);
       return false;
     }
-    return !(room && phone.machines?.includes(room)) && Date.now() >= (this.tried.get(key)?.until ?? 0);
+    return !(room && lives(phone, room)) && Date.now() >= (this.tried.get(key)?.until ?? 0);
   }
 
-  private async pass(id: string, room: string, phones: readonly Phone[]) {
+  private async pass(id: string, room: string, share: () => boolean) {
     // A new code would stop the one the person is about to scan.
-    if (codeShown(id)) return;
-    const now = Date.now();
-    const open = this.open.get(id);
-    if (open && open.until > now &&
-      phones.some(phone => phone.id === open.phone && !phone.machines?.includes(room))) return;
-    const phone = phones.find(item => this.lacks(id, item, room));
+    if (await codeShown(id)) return;
+    const { phones, state } = await this.here();
+    // Asked at the last moment: the person may have switched it off since. And a new code would stop one that waits.
+    if (!share() || state === "off" || phones.some(phone => waiting(phone, room))) return;
+    const times = (phone: Phone) => this.tried.get(`${id}\0${phone.id}`)?.times ?? 0;
+    const [phone] = phones.filter(item => this.lacks(id, item, room)).sort((a, b) => times(a) - times(b));
     if (!phone) return;
     const code = await this.ask<HostPhoneCode>(id, "phones.code", { allow: phone.rights });
     try {
@@ -123,9 +162,19 @@ export class PhoneMachines {
       await this.ask(id, "phones.cancel", { secret: code.secret });
       throw reason;
     }
-    const key = `${id}\0${phone.id}`;
-    const times = (this.tried.get(key)?.times ?? 0) + 1;
-    this.open.set(id, { phone: phone.id, secret: code.secret, until: now + code.lasts });
-    this.tried.set(key, { times, until: now + Math.min(LONGEST, code.lasts * 2 ** (times - 1)) });
+    const tries = times(phone) + 1;
+    const until = Date.now() + Math.min(LONGEST, code.lasts * 2 ** (tries - 1));
+    this.tried.set(`${id}\0${phone.id}`, { times: tries, until });
   }
+}
+
+const lives = (phone: Phone, room: string) => !!phone.machines?.some(place => place.room === room);
+
+/** It can still use the code of that computer it was given. One that left gets another when it is back. */
+const waiting = (phone: Phone, room: string) =>
+  phone.online && !!phone.unsure?.some(clue => "code" in clue && clue.room === room && clue.until > Date.now());
+
+/** Whether there is something to find out about this now. */
+function due(phone: Phone, clue: HostPhoneClue, sharing: boolean) {
+  return !("code" in clue) || !sharing || clue.until <= Date.now() || lives(phone, clue.room);
 }

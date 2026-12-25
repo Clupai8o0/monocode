@@ -152,10 +152,16 @@ A phone that is connected to one machine can get codes of the person's other mac
 The relay has no part in this. A MonoCode window that manages the machines carries the codes:
 
 1. It asks the other machine for a code with the rights the phone has (`phones.code`), and gives the link to the first machine
-   (`phones.offer`), which keeps it in memory for as long as the code works.
+   (`phones.offer`). That keeps the link in memory until the code runs out or the window found the phone
+   there, and writes down that this phone got this code.
 2. `chats.list` then has `offers: true` for that phone. The phone calls `phones.machines` for the links, joins each machine with
    a key of its own (sections 2 and 5), and calls `phones.machines {have: [{room, device}]}`. Only machines it was offered count.
-3. The first machine remembers where the phone went. When the phone is removed there, it lists those places in `phones.get` until
-   the window has removed the phone from each of them (`phones.remove` there, `phones.removed` here).
+   It uses the code of a machine it has already only when that machine refuses it, and asks for the links again when one does.
+3. What the phone says is a hint. The window asks the other machine whether that device is there and who used the code
+   (`phones.cancel`), and tells the first machine (`phones.checked`), which keeps the answer.
+4. When the phone is removed on the first machine, that one lists in `phones.get` each device and each code that may lead to the
+   phone elsewhere, until the window has followed them (`phones.remove` there, `phones.removed` here). So a phone that never said
+   where it went is removed there too.
 
-A phone never calls `phones.offer` or `phones.removed`, and a machine that phones were switched off on is left alone.
+A phone never calls `phones.offer`, `phones.checked` or `phones.removed`. A machine that phones were switched off on is left
+alone, and a relay's join key is never passed on.

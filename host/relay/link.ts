@@ -30,6 +30,8 @@ export type RelayStatus = {
   relay?: string;
   name?: string;
   room?: string;
+  /** The relay asks for a join key, and this machine has one. */
+  join?: true;
   /** Why it is not connected, after a try that failed. */
   error?: string;
   /** Ids of the phones connected now. */
@@ -98,6 +100,7 @@ export class RelayLink {
     return {
       state: !config || config.off ? "off" : this.socket?.readyState === WebSocket.OPEN ? "connected" : "connecting",
       ...(config ? { relay: config.relay, name: config.name, room: roomOf(config.roomSecret) } : {}),
+      ...(config?.join ? { join: true as const } : {}),
       ...(this.error ? { error: this.error } : {}),
       phones: [...this.channels.values()].flatMap((channel) => channel.phone?.id ?? []),
     };

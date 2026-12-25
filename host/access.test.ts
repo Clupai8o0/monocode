@@ -322,13 +322,13 @@ it("keeps one unused code, and stops it when asked", () => {
   store.addPhoneCode(["chat"]);
   expect(store.usePhoneCode(used.secret, "a", "One")).toEqual(phone);
 
-  // A newer code leaves a used one a while after it expired, so its dialog can still ask.
+  // Who used a code can be asked for as long as that phone is here.
   const start = Date.now();
   vi.useFakeTimers({ now: start + 6 * 60_000 });
   const newer = store.addPhoneCode(["chat"]);
   expect(store.phoneCodeUse(used.secret)).toEqual(phone);
   expect(store.phoneCodes()).toEqual([newer.secret]);
-  vi.setSystemTime(start + 11 * 60_000);
+  store.removePhone(phone.id);
   store.addPhoneCode(["chat"]);
   expect(store.phoneCodeUse(used.secret)).toBeUndefined();
   vi.useRealTimers();

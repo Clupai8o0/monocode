@@ -3,6 +3,7 @@ import { randomUUID, createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type {
   CommandReceipt,
+  HostPhoneClue,
   HostPhonePlace,
   HostProject,
   HostSession,
@@ -21,6 +22,14 @@ const PHONE_CODE_MS = 5 * 60_000;
 /** What a phone may do besides reading its projects and chats. */
 export const PHONE_RIGHTS = ["chat", "files", "edit"] as const;
 export type PhoneRight = (typeof PHONE_RIGHTS)[number];
+/** `unsure` holds what a window still has to check on the other machine. */
+export type PhonePlaces = { machines: HostPhonePlace[]; unsure: HostPhoneClue[] };
+
+export function sameClue(a: HostPhoneClue, b: HostPhoneClue): boolean {
+  if (a.room !== b.room) return false;
+  return "code" in a ? "code" in b && a.code === b.code : "device" in b && a.device === b.device;
+}
+
 /** Without `rights` it is a full device: another copy of the desktop app. */
 export type HostDevice = { id: string; name: string; rights?: readonly PhoneRight[] };
 
@@ -457,8 +466,8 @@ export class HostStore {
   addPhoneCode(rights: readonly PhoneRight[], lifetime = PHONE_CODE_MS): { secret: string; expiresAt: number; lasts: number } {
     const secret = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + lifetime;
-    // A used one stays a while: whoever showed it may still have to ask who used it.
-    this.db.prepare("DELETE FROM phone_codes WHERE expires_at<=? OR device IS NULL").run(Date.now() - PHONE_CODE_MS);
+    // A used one stays as long as its phone: whoever made it may ask much later who used it.
+    this.db.exec("DELETE FROM phone_codes WHERE device IS NULL OR device NOT IN (SELECT device FROM phones)");
     this.db.prepare("INSERT INTO phone_codes (secret, rights, expires_at) VALUES (?, ?, ?)")
       .run(secret, JSON.stringify(rights), expiresAt);
     return { secret, expiresAt, lasts: lifetime };
@@ -505,36 +514,40 @@ export class HostStore {
   }
 
   /** Other machines this phone was connected to from here. One it left stays, so
-   * it isn't offered again. */
-  phoneMachines(id: string): HostPhonePlace[] {
+   * it isn't taken there again. */
+  phonePlaces(id: string): PhonePlaces {
     const row = this.db.prepare("SELECT machines FROM phones WHERE device=?").get(id);
-    return row?.machines ? JSON.parse(String(row.machines)) as HostPhonePlace[] : [];
+    return row?.machines ? JSON.parse(String(row.machines)) as PhonePlaces : { machines: [], unsure: [] };
   }
 
-  addPhoneMachines(id: string, places: readonly HostPhonePlace[]): void {
-    const rooms = new Set(places.map(({ room }) => room));
-    const kept = this.phoneMachines(id).filter(({ room }) => !rooms.has(room));
-    this.db.prepare("UPDATE phones SET machines=? WHERE device=?").run(JSON.stringify([...kept, ...places]), id);
+  setPhonePlaces(id: string, places: PhonePlaces): void {
+    this.db.prepare("UPDATE phones SET machines=? WHERE device=?").run(JSON.stringify(places), id);
   }
 
-  /** Removes a phone here, and notes where else it has to go. */
+  /** Removes a phone here, and notes where else it has to go. A place that another
+   * phone here has too stays: that is the same phone, connected twice. */
   removePhone(id: string): boolean {
     return this.transaction(() => {
-      const places = this.phoneMachines(id);
+      const { machines, unsure } = this.phonePlaces(id);
       if (!this.revokeDevice(id)) return false;
-      if (places.length) this.setPhoneRemovals([...this.phoneRemovals(), ...places]);
+      const kept = this.devices().filter(({ rights }) => rights).flatMap((phone) => {
+        const own = this.phonePlaces(phone.id);
+        return [...own.machines, ...own.unsure];
+      });
+      const left = [...machines, ...unsure].filter((clue) => !kept.some((other) => sameClue(clue, other)));
+      if (left.length) this.setPhoneRemovals([...this.phoneRemovals(), ...left]);
       return true;
     });
   }
 
-  phoneRemovals(): HostPhonePlace[] {
+  phoneRemovals(): HostPhoneClue[] {
     const row = this.db.prepare("SELECT value FROM metadata WHERE key='phoneRemovals'").get();
-    return row ? JSON.parse(String(row.value)) as HostPhonePlace[] : [];
+    return row ? JSON.parse(String(row.value)) as HostPhoneClue[] : [];
   }
 
-  setPhoneRemovals(places: readonly HostPhonePlace[]): void {
+  setPhoneRemovals(clues: readonly HostPhoneClue[]): void {
     this.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('phoneRemovals', ?)")
-      .run(JSON.stringify(places));
+      .run(JSON.stringify(clues));
   }
 
   /** Folders no phone may see, on top of the client folder. */
