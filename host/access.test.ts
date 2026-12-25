@@ -245,6 +245,40 @@ it("answers a watch for a hidden chat like one that isn't there", async () => {
   expect(place).not.toHaveBeenCalled();
 });
 
+it("refuses a folder or id longer than a real one at once", async () => {
+  const { engine, folder, phone } = setup();
+  const project = await engine.openProject(folder("a"));
+  const { call } = phone();
+  const long = "/a".repeat(2_000_000);
+  const start = performance.now();
+  for (const params of [{ cwd: long }, { worktreeCwd: long }, { sessionId: long }, { projectId: long }]) {
+    expect(await call("files.list", { projectId: project.id, ...params })).toMatchObject({ status: 400, error: "Invalid request" });
+  }
+  expect(performance.now() - start).toBeLessThan(1_000);
+});
+
+it("doesn't tell whether a folder is hidden", async () => {
+  const { store, engine, folder, phone, chat, directory } = setup();
+  const project = await engine.openProject(folder("a"));
+  const sessionId = await chat(project.id);
+  store.setHiddenFolders([folder("private")]);
+  const { call } = phone();
+  const asks: [method: string, params: Record<string, unknown>][] = [
+    ["environment.describe", {}], ["projects.list", {}], ["sessions.list", { projectId: project.id }],
+    ["sessions.get", { sessionId }], ["sessions.watch", { known: {}, timeoutMs: 0 }], ["files.list", {}],
+    ["files.list", { projectId: project.id }], ["files.list", { projectId: "gone" }], ["git.diff", { sessionId }],
+    ["commands.dispatch", { type: "create", commandId: "x", harness: "codex", model: "m", runtimeMode: "supervised" }],
+  ];
+  for (const [method, params] of asks) {
+    for (const key of ["cwd", "worktreeCwd"]) {
+      const [hidden, missing] = [await call(method, { ...params, [key]: join(directory, "private") }),
+        await call(method, { ...params, [key]: join(directory, "nothing") })];
+      const plain = (answer: object) => JSON.stringify(answer).replace(/"lastSeenAt":\d+/g, "");
+      expect(plain(hidden), `${method} ${key}`).toBe(plain(missing));
+    }
+  }
+});
+
 it("doesn't let git name a hidden checkout", async () => {
   const { store, engine, repo, phone, directory, folder } = setup();
   const open = repo("open");

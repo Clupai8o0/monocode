@@ -133,6 +133,15 @@ class RelayTransportTest
         assertEquals(1, machine.links.size)
     }
 
+    @Test fun aPhoneRemovedWhileAwayHearsItOnTheNextRequest() = runTest {
+        val machine = TestMachine(backgroundScope)
+        val transport = transport(machine)
+        post(transport, "a").await().getOrThrow()
+        machine.removed = true
+        machine.links[0].end(SocketClosed(4401, ""))
+        assertTrue(post(transport, "b").await().exceptionOrNull() is HostError.Unauthorized)
+    }
+
     @Test fun restLetsARunningCallFinishAndTheNextPostConnectsAtOnce() = runTest {
         val gate = CompletableDeferred<Unit>()
         val machine = gated(gate)
@@ -171,7 +180,7 @@ class RelayTransportTest
         post(transport, "a").await().getOrThrow()
         advanceTimeBy(20_000)
         val running = post(transport, "slow")
-        advanceTimeBy(60_000)
+        advanceTimeBy(35_000)
         assertNull(machine.links.single().closedByPhone)
         gate.complete(Unit)
         running.await().getOrThrow()
@@ -197,8 +206,9 @@ class RelayTransportTest
         val remote = HostError.Remote::class.java
         val gone = "Desk no longer accepts this phone"
         check(RelayLost(4401, "revoked", true), unauthorized, gone)
-        check(RelayLost(4401, "", false), unauthorized, gone)
-        check(SocketClosed(4401, ""), unauthorized, gone)
+        // Not under the seal, so the relay may have made it up.
+        check(RelayLost(4401, "revoked", false), network, "Can't reach Desk")
+        check(SocketClosed(4401, "revoked"), network, "Can't reach Desk")
         check(offline(59_999), network, "Desk is offline. Last seen just now")
         check(offline(60_000), network, "Desk is offline. Last seen 1 minute ago")
         check(offline(5 * 60_000), network, "Desk is offline. Last seen 5 minutes ago")

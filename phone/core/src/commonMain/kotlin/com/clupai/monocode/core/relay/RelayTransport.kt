@@ -96,7 +96,7 @@ internal class RelayTransport(
             }
         } catch (lost: RelayLost) {
             // It may have died long before anyone noticed. Every request is safe to repeat, so try a new line, once.
-            if (!shared || lost.revoked || lost.code == 4401) {
+            if (!shared || lost.revoked) {
                 throw lost
             }
         }
@@ -214,7 +214,7 @@ internal fun relayError(lost: Throwable, name: String, now: Long): HostError
     val code = (lost as? RelayLost)?.code ?: (lost as? SocketClosed)?.code
     val reason = (lost as? RelayLost)?.reason ?: (lost as? SocketClosed)?.reason ?: ""
     return when {
-        code == 4401 || (lost as? RelayLost)?.revoked == true ->
+        (lost as? RelayLost)?.revoked == true ->
             HostError.Unauthorized("$name no longer accepts this phone")
         code == 4403 -> HostError.Remote("That code was used or has expired. Show a new one on the machine")
         code == 4404 -> HostError.Network("$name is offline${lastSeen(reason, now)}", lost)

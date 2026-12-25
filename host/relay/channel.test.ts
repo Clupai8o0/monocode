@@ -70,7 +70,6 @@ it("turns away strangers, used and wrong codes, and other rooms", () => {
     expect(sent).toEqual([]);
     return closed;
   };
-  expect(refused({})).toEqual([Close.unknownPhone]);
   expect(refused({ code: Buffer.alloc(32, 7).toString("base64url") })).toEqual([Close.badCode]);
   const { secret } = store.addPhoneCode(["chat"]);
   expect(refused({ code: secret, room: "s".repeat(43) })).toEqual([Close.badCode]);
@@ -78,6 +77,19 @@ it("turns away strangers, used and wrong codes, and other rooms", () => {
   connect({ code: secret }).phone.start();
   expect(refused({ code: secret })).toEqual([Close.badCode]);
   expect(store.devices()).toHaveLength(1);
+});
+
+it("tells a phone it doesn't know so under the seal, and nothing else", () => {
+  const { store, connect } = machine();
+  const { phone, channel, closed, sent } = connect({});
+  const record = phone.start();
+  expect(phone.refused).toBe("revoked");
+  expect(sent).toHaveLength(1);
+  expect(closed).toEqual([Close.unknownPhone]);
+  expect(channel.phone).toBeUndefined();
+  channel.receive(record);
+  expect(sent).toHaveLength(1);
+  expect(store.devices()).toEqual([]);
 });
 
 it("gives the same phone the same answer when it tries its code again", async () => {

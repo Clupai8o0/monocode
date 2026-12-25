@@ -46,7 +46,7 @@ and closes the room's phones with 4410. When a machine disconnects, its phones a
 | Code | To | Meaning |
 |---|---|---|
 | 4400 | either | Broken a rule in this file (text frame, wrong size, unknown type) |
-| 4401 | phone | The machine doesn't know this phone |
+| 4401 | phone | The machine doesn't know this phone (it says so under the seal first, section 5) |
 | 4403 | phone | The code was used or has expired |
 | 4404 | phone | No machine in this room now. The reason text is when it was last there (ms since 1970, decimal), or empty. An unknown room gets the same answer, with an empty reason |
 | 4408 | phone | The machine closed it for being silent or too slow to start |
@@ -97,8 +97,12 @@ Payloads are UTF-8 JSON, at most 4,096 bytes:
 - Message 1: `{"name":"<phone name>"}` in mode 2 (up to 64 characters), `{}` in mode 1. Nothing else belongs there: message 1
   can be replayed.
 - Message 2: `{"environmentId":"...","name":"<machine name>","device":"<id the machine gave this phone>"}`.
+  In mode 1, for a phone key the machine doesn't know: `{"refused":"revoked"}`, and then it closes with 4401.
 
-An X25519 result of all zeros ends the handshake. A phone key the machine doesn't know: 4401. A code that is wrong, used or
+A phone believes it was removed only from that payload or from a BYE (section 6), because both are under the seal. A 4401
+without one of them is like any other lost connection, and the phone tries again.
+
+An X25519 result of all zeros ends the handshake. A code that is wrong, used or
 expired: 4403. The one exception is a retry of a used code by the same phone key before it expires, which gets the same device
 back, so a lost message 2 is harmless. The machine closes a connection that hasn't sent message 1 within 10 s (4408), and
 serves nothing until it has opened one sealed record, which proves the phone holds the keys now.

@@ -2,6 +2,7 @@ package com.clupai.monocode.core.relay
 
 import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HubAnswer
+import com.clupai.monocode.core.READ_TIMEOUT_MS
 import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.locks.SynchronizedObject
 import kotlinx.atomicfu.locks.synchronized
@@ -20,6 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -44,6 +46,7 @@ private const val KIND_BYE = 7
 private const val KIND_PING = 8
 private const val KIND_PONG = 9
 
+/** [revoked] only when the machine said so under the seal. The relay can make up every [code]. */
 internal class RelayLost(
     val code: Int,
     val reason: String,
@@ -116,13 +119,26 @@ internal class RelayConnection private constructor(
                 throw early
             }
             try {
-                return call.answer.await()
+                return answerOf(call)
             } catch (error: CancellationException) {
                 finish(call, cancel = true)
                 throw error
             }
         } finally {
             finish(call, cancel = false)
+        }
+    }
+
+    /** A connection can work while one answer never comes, so each call has its own limit. */
+    private suspend fun answerOf(call: Outgoing): HubAnswer
+    {
+        while (true) {
+            val before = call.moved
+            withTimeoutOrNull(READ_TIMEOUT_MS) { call.answer.await() }?.let { return it }
+            if (call.moved == before) {
+                finish(call, cancel = true)
+                throw HostError.Network("$name took too long to answer")
+            }
         }
     }
 
@@ -214,7 +230,7 @@ internal class RelayConnection private constructor(
                 }
             } catch (error: CancellationException) {
                 // Whoever owned the connection is gone. A call still waiting must hear about it.
-                withContext(NonCancellable) { end(RelayLost(1000, "", false, error)) }
+                end(RelayLost(1000, "", false, error))
                 throw error
             } catch (error: Throwable) {
                 end(asLost(error))
@@ -282,6 +298,7 @@ internal class RelayConnection private constructor(
                 }
                 if (call.started) {
                     waiting.remove(call.stream)
+                    responses.remove(call.stream)
                 }
                 val next = if (phase == Phase.Ended) null else releaseSlot()
                 next to retireReason()
@@ -346,15 +363,18 @@ internal class RelayConnection private constructor(
 
     private fun onResponse(actions: Actions, stream: Int, payload: ByteArray, last: Boolean)
     {
-        val box = responses.getOrPut(stream) { Pieces() }
-        if (payload.size > MAX_RESPONSE || box.size > MAX_RESPONSE - payload.size) {
-            actions.stop = RelayLost(4400, "", false)
-            return
-        }
-        box.size += payload.size
+        // Parts of an answer nobody waits for any more still count for the window, but aren't kept.
         val call = waiting[stream]
+        val box = responses[stream] ?: Pieces()
         if (call != null) {
+            if (box.size > MAX_RESPONSE - payload.size) {
+                actions.stop = RelayLost(4400, "", false)
+                return
+            }
+            box.size += payload.size
             box.parts.add(payload)
+            responses[stream] = box
+            call.moved += 1
         }
         due += payload.size
         if (due >= ACK_BYTES) {
@@ -366,18 +386,15 @@ internal class RelayConnection private constructor(
                 return
             }
         }
-        if (!last) {
+        if (!last || call == null) {
             return
         }
-        responses.remove(stream)
-        if (call == null) {
-            return
-        }
-        waiting.remove(call.stream)
         if (box.size < 2) {
             actions.stop = RelayLost(4400, "", false)
             return
         }
+        responses.remove(stream)
+        waiting.remove(stream)
         val bytes = concat(box.parts)
         val status = ((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)
         val text = bytes.decodeToString(2, bytes.size)
@@ -479,6 +496,7 @@ internal class RelayConnection private constructor(
         }
         unacked += size
         call.offset += size
+        call.moved += 1
         return null
     }
 
@@ -568,12 +586,12 @@ internal class RelayConnection private constructor(
         if (error == null) {
             return false
         }
-        actions.stop = RelayLost(error.code, error.reason, error.code == 4401, error)
+        actions.stop = asLost(error)
         return true
     }
 
-    private suspend fun end(reason: RelayLost)
-    {
+    /** Runs to its end even when the caller is cancelled: otherwise calls would wait for ever. */
+    private suspend fun end(reason: RelayLost) = withContext(NonCancellable) {
         val first = remember(reason)
         val tasks = mutex.withLock {
             if (drained) {
@@ -632,10 +650,7 @@ internal class RelayConnection private constructor(
 
     private fun sendFailure(error: SocketClosed?): RelayLost?
     {
-        if (error == null) {
-            return null
-        }
-        return RelayLost(error.code, error.reason, error.code == 4401, error)
+        return error?.let(::asLost)
     }
 
     private class Outgoing(val body: ByteArray)
@@ -645,6 +660,8 @@ internal class RelayConnection private constructor(
         var stream = 0
         var started = false
         var settled = false
+        /** Goes up with every part that goes out or comes in. */
+        @Volatile var moved = 0
         val finished: Boolean
             get() = started && offset >= body.size
     }
@@ -738,7 +755,7 @@ internal class RelayConnection private constructor(
                 opened.close(1000)
                 throw error
             } catch (error: SocketClosed) {
-                throw RelayLost(error.code, error.reason, error.code == 4401, error)
+                throw asLost(error)
             } catch (error: Throwable) {
                 opened.close(1000)
                 throw RelayLost(1006, "", false, error)
@@ -757,6 +774,9 @@ internal class RelayConnection private constructor(
         {
             try {
                 val obj = helloJson.parseToJsonElement(payload.decodeToString()).jsonObject
+                if (obj["refused"]?.jsonPrimitive?.contentOrNull == "revoked") {
+                    throw RelayLost(4401, "revoked", true)
+                }
                 val environmentId = obj["environmentId"]?.jsonPrimitive?.contentOrNull
                 val machineName = obj["name"]?.jsonPrimitive?.contentOrNull ?: ""
                 val device = obj["device"]?.jsonPrimitive?.contentOrNull
@@ -765,6 +785,8 @@ internal class RelayConnection private constructor(
                 }
                 return Triple(environmentId, machineName, device)
             } catch (error: RelayCryptoException) {
+                throw error
+            } catch (error: RelayLost) {
                 throw error
             } catch (_: Throwable) {
                 throw RelayCryptoException("Handshake failed")
@@ -779,7 +801,7 @@ private fun asLost(error: Throwable): RelayLost
         return error
     }
     if (error is SocketClosed) {
-        return RelayLost(error.code, error.reason, error.code == 4401, error)
+        return RelayLost(error.code, error.reason, false, error)
     }
     return RelayLost(1006, "", false, error)
 }

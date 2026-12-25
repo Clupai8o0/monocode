@@ -13,7 +13,8 @@ internal class PairingLinks(private val pair: (String, String, String) -> Unit)
 {
     val confirmation = MutableStateFlow<PairingConfirmation?>(null)
 
-    fun receive(current: Pairing?, candidate: Pairing): Boolean
+    /** Any page can open such a link, so even the first one asks. */
+    fun receive(candidate: Pairing): Boolean
     {
         // Never use the link's display name to identify a host. Reject
         // ambiguous addresses before offering a choice or sending a token.
@@ -24,20 +25,10 @@ internal class PairingLinks(private val pair: (String, String, String) -> Unit)
             '@' in authority || '?' in url || '#' in url || !validPairingUrl(url, authority)) {
             return false
         }
-        fun connect()
-        {
-            pair(candidate.baseUrl, candidate.token, candidate.name)
-        }
-        if (current == null) {
-            confirmation.value = null
-            connect()
-        } else {
-            ask("$scheme://$authority", null, ::connect)
-        }
+        ask("$scheme://$authority", null) { pair(candidate.baseUrl, candidate.token, candidate.name) }
         return true
     }
 
-    /** Any page can open such a link, so even the first one asks. */
     fun receive(code: ConnectCode, connect: (ConnectCode) -> Unit)
     {
         ask(code.relay, code.name) { connect(code) }

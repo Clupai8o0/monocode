@@ -2,7 +2,9 @@
 
 package com.clupai.monocode.core.relay
 
+import com.clupai.monocode.core.HostError
 import com.clupai.monocode.core.HubAnswer
+import com.clupai.monocode.core.READ_TIMEOUT_MS
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -96,7 +98,7 @@ class RelayConnectionTest
         val s = setup()
         s.link.acknowledging = false
         val call = ask(s.connection, "r".repeat(1 shl 20))
-        advanceTimeBy(60_000)
+        advanceTimeBy(30_000)
         assertEquals(WINDOW_BYTES, s.link.received)
         assertFalse(call.isCompleted)
         s.link.acknowledge()
@@ -228,6 +230,68 @@ class RelayConnectionTest
         val error = lost(call.await())
         assertTrue(error.revoked)
         assertEquals(4401, error.code)
+    }
+
+    @Test fun aCloseCodeAloneNeverMeansRemoved() = runTest {
+        val s = setup { awaitCancellation() }
+        val call = ask(s.connection, "x")
+        runCurrent()
+        s.link.end(SocketClosed(4401, "revoked"))
+        val error = lost(call.await())
+        assertEquals(4401, error.code)
+        assertFalse(error.revoked)
+        s.machine.refuse = SocketClosed(4401, "revoked")
+        assertFalse(lost(runCatching { s.machine.connect(backgroundScope); HubAnswer(200, "") }).revoked)
+    }
+
+    @Test fun aRemovedPhoneIsToldSoUnderTheSeal() = runTest {
+        val machine = TestMachine(backgroundScope)
+        machine.removed = true
+        val error = lost(runCatching { machine.connect(backgroundScope); HubAnswer(200, "") })
+        assertTrue(error.revoked)
+    }
+
+    @Test fun anAnswerThatNeverComesEndsOnlyItsOwnCall() = runTest {
+        val s = setup {
+            if (it == "hang") {
+                awaitCancellation()
+            }
+            HubAnswer(200, it)
+        }
+        val call = ask(s.connection, "hang")
+        advanceTimeBy(READ_TIMEOUT_MS - 1)
+        runCurrent()
+        assertFalse(call.isCompleted)
+        advanceTimeBy(2)
+        runCurrent()
+        val error = call.await().exceptionOrNull()
+        assertTrue(error is HostError.Network)
+        assertEquals("Desk took too long to answer", error!!.message)
+        assertEquals(listOf(1), s.link.cancelled)
+        assertEquals("next", s.connection.call("next").text)
+    }
+
+    @Test fun aSlowButMovingCallIsNotGivenUp() = runTest {
+        val s = setup()
+        s.link.acknowledging = false
+        val call = ask(s.connection, "r".repeat(2 shl 20))
+        repeat(3) {
+            advanceTimeBy(30_000)
+            s.link.acknowledge()
+            s.link.acknowledging = false
+        }
+        advanceTimeBy(30_000)
+        assertFalse(call.isCompleted)
+        s.link.acknowledge()
+        assertEquals(2 shl 20, call.await().getOrThrow().text.length)
+    }
+
+    @Test fun anAnswerWithoutAStatusEndsItsCallToo() = runTest {
+        val s = setup { awaitCancellation() }
+        val call = ask(s.connection, "x")
+        runCurrent()
+        s.link.tooShort(1)
+        assertEquals(4400, lost(call.await()).code)
     }
 
     @Test fun aRecordThatDoesNotOpenEndsTheConnection() = runTest {

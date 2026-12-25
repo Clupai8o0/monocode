@@ -443,6 +443,7 @@ export function createHostRpc(
       case "phones.remove":
       case "phones.hide":
         result = answerPhones(engine.store, options.phones?.(), method, params);
+        if (method === "phones.hide") engine.listsChanged();
         break;
       case "projects.browse":
         result = await browseHostDirectories(params.path);
@@ -593,7 +594,7 @@ export function createHostRpc(
       case "commands.dispatch":
         if ((typeof params.sessionId === "string" && params.sessionId.startsWith("node:")) ||
           (params.type === "create" && typeof params.projectId === "string" && params.projectId.startsWith("node:"))) {
-          result = await engine.mirror.dispatch(params);
+          result = await engine.mirror.dispatch(params, () => !!caller.device());
           break;
         }
         // A new chat may only use a harness this host found at startup;

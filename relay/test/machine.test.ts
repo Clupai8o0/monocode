@@ -140,6 +140,7 @@ test("a removed phone is told so and stays out", async () => {
   expect(me.bye).toBe("revoked");
   const again = await phone(invite, me.keys);
   expect((await closed(again.socket)).code).toBe(4401);
+  expect(again.it.refused).toBe("revoked");
 });
 
 test("a computer without the relay's join key says why it can't connect", async () => {

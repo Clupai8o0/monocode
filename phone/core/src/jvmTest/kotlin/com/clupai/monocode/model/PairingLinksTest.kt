@@ -7,14 +7,13 @@ import org.junit.Test
 
 class PairingLinksTest
 {
-    private val current = Pairing("https://old", "a".repeat(43))
     private val next = Pairing("https://new.example:3790/", "b".repeat(43), "Old trusted name")
     private val attempts = mutableListOf<Pairing>()
     private val links = PairingLinks { url, token, name -> attempts.add(Pairing(url, token, name)) }
 
-    @Test fun anExistingPairingRequiresConsentBeforeConnectingToTheActualHost()
+    @Test fun everyLinkRequiresConsentBeforeConnectingToTheActualHost()
     {
-        links.receive(current, next)
+        links.receive(next)
         assertTrue(attempts.isEmpty())
         val prompt = links.confirmation.value!!
         assertEquals("https://new.example:3790", prompt.address)
@@ -26,10 +25,10 @@ class PairingLinksTest
 
     @Test fun confirmationAppliesOnlyToTheDisplayedLinkAndOnlyOnce()
     {
-        links.receive(current, next)
+        links.receive(next)
         val old = links.confirmation.value!!
         val other = next.copy(baseUrl = "https://another")
-        links.receive(current, other)
+        links.receive(other)
         old.respond(true)
         assertTrue(attempts.isEmpty())
         val prompt = links.confirmation.value!!
@@ -39,16 +38,9 @@ class PairingLinksTest
         assertNull(links.confirmation.value)
     }
 
-    @Test fun theFirstPairingStillStartsImmediately()
-    {
-        links.receive(null, next)
-        assertEquals(listOf(next), attempts)
-        assertNull(links.confirmation.value)
-    }
-
     @Test fun rejectsAnAddressDisguisedWithUserInfo()
     {
-        assertFalse(links.receive(current, next.copy(baseUrl = "https://trusted@other.example")))
+        assertFalse(links.receive(next.copy(baseUrl = "https://trusted@other.example")))
         assertTrue(attempts.isEmpty())
         assertNull(links.confirmation.value)
     }

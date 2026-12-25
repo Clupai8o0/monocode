@@ -1,8 +1,9 @@
 // What the MonoCode window on this computer shares with the engine here, and
 // how it manages the phones that then see it.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { HostEngine } from "./engine";
 import { saveRelayConfig } from "./relay/config";
@@ -120,8 +121,14 @@ it("drops a window's project from the phone once its chats are gone", async () =
   const { window, phone, folder } = setup();
   const update = shared(folder("shop"));
   await window("node.publish", update);
+  const [{ id: projectId, cwd }] = await phone("projects.list");
+  expect(await phone("files.list", { projectId, path: "" })).toBeDefined();
   await window("node.publish", { ...update, projects: [], sessions: [] });
   expect(await phone("projects.list")).toEqual([]);
+  // Knowing its id is no longer enough.
+  await expect(phone("files.list", { projectId, path: "" })).rejects.toThrow("Project is not registered on this machine");
+  await window("projects.open", { cwd });
+  expect(await phone("files.list", { projectId, path: "" })).toBeDefined();
 });
 
 it("ends the window's turns with the window, also when the engine restarts", async () => {
@@ -181,6 +188,57 @@ it("hides the window's chats like the engine's own", async () => {
   expect((await phone("projects.list")).map(({ id }: { id: string }) => id)).toEqual([projectId]);
   await expect(phone("sessions.list", { projectId: "node:other:p" })).rejects.toThrow("Project not found on this machine");
   await expect(phone("sessions.sync", { sessionId: "node:other:chat" })).rejects.toThrow("Session not found on this machine");
+});
+
+it("keeps a chat hidden when the window no longer says which worktree it is in", async () => {
+  const { window, phone, folder, store } = setup();
+  const cwd = folder("shop");
+  store.setHiddenFolders([folder("trees")]);
+  await window("node.publish", shared(cwd, { worktreeCwd: folder("trees/fix") }));
+  const [{ id: projectId }] = await phone("projects.list");
+  expect(await phone("sessions.list", { projectId })).toEqual([]);
+  // A row from the history: a newer version, without its text.
+  const update = shared(cwd, { updatedAt: 9 });
+  await window("node.publish", { ...update, sessions: update.sessions.map(({ content: _content, ...entry }) => entry) });
+  expect(await phone("sessions.list", { projectId })).toEqual([]);
+  await expect(phone("sessions.sync", { sessionId: "node:here:chat" })).rejects.toThrow("Session not found on this machine");
+});
+
+it("hides a folder another computer writes with a ~", async () => {
+  const { window, phone, store } = setup();
+  await window("node.publish", { ...shared("~/private/shop"), nodeId: "other", here: undefined });
+  expect(await phone("projects.list")).toHaveLength(1);
+  store.setHiddenFolders([join(homedir(), "private")]);
+  expect(await phone("projects.list")).toEqual([]);
+  await expect(phone("sessions.sync", { sessionId: "node:other:chat" })).rejects.toThrow("Session not found on this machine");
+});
+
+it("has a phone ask again once a folder is hidden", async () => {
+  const { window, phone, folder } = setup();
+  const cwd = folder("shop");
+  await window("node.publish", shared(cwd));
+  for (const hidden of [true, false]) {
+    const { bootId, listRevision } = await phone("sessions.watch", { known: {} });
+    const waiting = phone("sessions.watch", { known: {}, bootId, listRevision, timeoutMs: 5_000 });
+    await window("phones.hide", { folder: cwd, hidden });
+    expect(await waiting).toMatchObject({ timedOut: false, listRevision: listRevision + 1 });
+    expect(await phone("projects.list")).toHaveLength(hidden ? 0 : 1);
+  }
+});
+
+it("never hands the window what a removed phone asked for", async () => {
+  const { window, phone, folder, store } = setup();
+  await window("node.publish", shared(folder("shop")));
+  const send = (commandId: string) => phone("commands.dispatch", { type: "send", commandId, sessionId: "node:here:chat", text: "hi" });
+  const first = send("one");
+  expect((await window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toMatchObject([{ commandId: "one" }]);
+  await window("node.ack", { nodeId: "here", commandId: "one", receipt: { accepted: true } });
+  expect(await first).toMatchObject({ commandId: "one" });
+  const second = expect(send("two")).rejects.toThrow();
+  await setImmediate();
+  await window("phones.remove", { id: store.devices()[0].id });
+  expect((await window("node.commands", { nodeId: "here", timeoutMs: 0 })).commands).toEqual([]);
+  await second;
 });
 
 it("never makes a project of a client's folder", async () => {

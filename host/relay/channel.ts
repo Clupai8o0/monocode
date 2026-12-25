@@ -156,20 +156,29 @@ export class PhoneChannel {
     const { store, machineName } = this.options;
     const message = record.subarray(2);
     const answer = record[1] === 1 ? this.greet(message) : this.tryCodes(message);
-    const reply = answer.reply(Buffer.from(JSON.stringify({
+    this.sealed = this.hello(answer.reply, {
       environmentId: store.environmentId, name: machineName, device: answer.device.id,
-    })));
+    });
     this.device = answer.device;
-    this.sealed = reply.sealed;
-    this.options.send(Buffer.concat([Buffer.from([RELAY_VERSION]), reply.message]));
     this.stayAlive();
+  }
+
+  /** Message 2, which ends the handshake. */
+  private hello(reply: ReturnType<typeof answerHandshake>["reply"], payload: Record<string, string>): Sealed {
+    const { message, sealed } = reply(Buffer.from(JSON.stringify(payload)));
+    this.options.send(Buffer.concat([Buffer.from([RELAY_VERSION]), message]));
+    return sealed;
   }
 
   private greet(message: Buffer) {
     const { room, keys, store } = this.options;
     const answer = answerHandshake({ mode: "known", prologue: prologueOf("known", room), local: keys }, message);
     const device = store.phone({ key: answer.phoneKey.toString("base64url") });
-    if (!device) throw new Ended(Close.unknownPhone);
+    if (!device) {
+      // Under the seal, because the relay can make up a close code.
+      this.hello(answer.reply, { refused: "revoked" });
+      throw new Ended(Close.unknownPhone);
+    }
     return { ...answer, device };
   }
 

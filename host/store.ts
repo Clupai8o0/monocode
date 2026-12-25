@@ -140,6 +140,10 @@ export class HostStore {
     return this.db.prepare("SELECT * FROM projects WHERE origin='window' ORDER BY name").all().map(projectFromRow);
   }
 
+  isWindowProject(id: string): boolean {
+    return !!this.db.prepare("SELECT 1 FROM projects WHERE id=? AND origin='window'").get(id);
+  }
+
   /** Makes a window's project an ordinary one. True when it wasn't yet. */
   adoptProject(id: string, origin?: HostProject["origin"]): boolean {
     return this.db.prepare("UPDATE projects SET origin=? WHERE id=? AND origin='window'").run(origin ?? null, id).changes > 0;

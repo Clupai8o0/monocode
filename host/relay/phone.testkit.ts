@@ -8,6 +8,8 @@ export class TestPhone {
   readonly keys: KeyPair;
   readonly ready: Promise<{ environmentId: string; name: string; device: string }>;
   bye: string | undefined;
+  /** Why the machine turned this phone away, from its message 2. */
+  refused: string | undefined;
   /** Kinds and streams in the order they came. */
   readonly seen: [kind: number, stream: number][] = [];
   /** Set to stop acknowledging, like a phone on a stuck connection. */
@@ -45,8 +47,14 @@ export class TestPhone {
   receive(record: Buffer): void {
     if (!this.sealed) {
       const { payload, sealed } = this.started!.finish(record.subarray(1));
+      const hello = JSON.parse(payload.toString()) as {
+        environmentId: string; name: string; device: string; refused?: string;
+      };
+      if (hello.refused) {
+        this.refused = hello.refused;
+        return;
+      }
       this.sealed = sealed;
-      const hello = JSON.parse(payload.toString()) as { environmentId: string; name: string; device: string };
       this.environmentId = hello.environmentId;
       this.greeted(hello);
       return;

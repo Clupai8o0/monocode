@@ -29,6 +29,8 @@ internal class TestMachine(
     var openDelayMs = 0L
     /** When set, the next connections are closed with this instead of getting message 2. */
     var refuse: SocketClosed? = null
+    /** The machine no longer has this phone: message 2 says so, under the seal. */
+    var removed = false
     /** Run for every new connection, to set its switches. */
     var onLink: (Link) -> Unit = {}
     val requests: List<String>
@@ -112,6 +114,9 @@ internal class TestMachine(
             end(SocketClosed(if (reason == "revoked") 4401 else 4410, ""))
         }
 
+        /** The last part of an answer, with less in it than a status. */
+        fun tooShort(stream: Int) = record(4, stream, ByteArray(1))
+
         /** A record that doesn't open. */
         fun garbage()
         {
@@ -136,6 +141,10 @@ internal class TestMachine(
             )
             greeting = hello.payload.decodeToString()
             phoneKey = encodeKey(hello.phoneKey)
+            if (removed) {
+                toPhone.trySend(byteArrayOf(1) + hello.reply("""{"refused":"revoked"}""".encodeToByteArray()).message)
+                return end(SocketClosed(4401, ""))
+            }
             session = hello.reply("""{"environmentId":"env-1","name":"Desk","device":"device-1"}""".encodeToByteArray())
             toPhone.trySend(byteArrayOf(1) + session.message)
             for (sealed in toMachine) {

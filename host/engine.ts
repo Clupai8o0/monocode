@@ -427,6 +427,12 @@ export class HostEngine {
     return project;
   }
 
+  /** What phones may see changed, so each has to ask for its lists again. */
+  listsChanged(): void {
+    this.listRevision++;
+    this.watches.notify();
+  }
+
   /** Takes in what a MonoCode window has open. The projects of the window on
    * this computer are folders here, so a phone can go on in them by itself. */
   async publish(params: Record<string, unknown>): Promise<{ need: string[] }> {

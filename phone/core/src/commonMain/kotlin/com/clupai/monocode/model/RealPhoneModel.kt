@@ -125,6 +125,8 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
     private val unanswered = mutableMapOf<Triple<HostClient, String, NewSessionPick>, String>()
     /** Bumped by every pair attempt and by unpair, so a slow older attempt can't commit. */
     private var pairAttempt = 0
+    /** The last code tried, and the key made for it. */
+    private var codeKey: Pair<ConnectCode, String>? = null
     private var foreground = false
 
     override val screen = MutableStateFlow<Screen>(Screen.Pair)
@@ -287,7 +289,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
             notice.value = "That pairing link is missing the address or token."
             return
         }
-        if (!links.receive(pairing.value, Pairing(url, token, name ?: "Phone"))) {
+        if (!links.receive(Pairing(url, token, name ?: "Phone"))) {
             notice.value = "That pairing link has an invalid host address."
         }
     }
@@ -312,8 +314,9 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
 
     private fun connect(code: ConnectCode)
     {
-        // One key for every try: the machine then knows a retry by it, and doesn't call the code used.
-        val key = newPhoneKey()
+        // One key for every try of a code: the machine then knows a retry by it, and doesn't call the code used.
+        val key = codeKey?.takeIf { it.first == code }?.second ?: newPhoneKey()
+        codeKey = code to key
         attempt({ it }) {
             val joined = retrying { join(code, phoneName, key) }
             Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
@@ -359,7 +362,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName
             try {
                 val candidate = prepare()
                 val next = HostClient(candidate)
-                val described = next.describe()
+                val described = if (candidate.relay == null) next.describe() else retrying { next.describe() }
                 if (attempt != pairAttempt) {
                     return@launch
                 }

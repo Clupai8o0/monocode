@@ -82,6 +82,8 @@ const COMPUTER_ONLY = new Set(["accounts", "secrets", "settings", "projects.brow
 
 export class NotAllowed extends Error {}
 
+/** As long as the engine takes a folder. Looking up a longer one takes very long. */
+const MAX_PATH = 4096;
 const FOLDS_CASE = process.platform === "darwin" || process.platform === "win32";
 
 /** One spelling per folder, without a trailing slash ("/" becomes ""). */
@@ -92,6 +94,11 @@ function spelling(path: string): string {
 
 function within(path: string, folder: string): boolean {
   return path === folder || path.startsWith(`${folder}/`);
+}
+
+/** A window may share a folder the way a shell writes it. */
+function fromHome(path: string): string {
+  return path.replace(/^~(?=\/|$)/, homedir());
 }
 
 /** The real path, also for a folder that is gone but whose parent is a link. */
@@ -152,7 +159,7 @@ export class PhoneAccess {
 
   constructor(
     private readonly store: HostStore,
-    private readonly nodes: Pick<NodeMirror, "folders">,
+    private readonly nodes: Pick<NodeMirror, "folders" | "windowSummaries">,
     private readonly rights: readonly PhoneRight[],
   ) {
     this.folders = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()].flatMap((folder) => {
@@ -164,16 +171,17 @@ export class PhoneAccess {
     });
   }
 
-  hides(path: string): boolean {
-    let hidden = this.known.get(path);
+  hides(folder: string): boolean {
+    let hidden = this.known.get(folder);
     if (hidden === undefined) {
+      const path = fromHome(folder);
       const actual = real(path);
       const around = checkout(actual);
       const inside = around && spelling(relative(around.root, actual));
       hidden = [path, actual, ...(around?.home ? [around.home] : [])].some((place) =>
-        isClientPath(place) || this.folders.some((folder) => within(spelling(place), folder))) ||
+        isClientPath(place) || this.folders.some((hiding) => within(spelling(place), hiding))) ||
         this.parts.some((part) => part.shared === around?.shared && within(inside!, part.inside));
-      this.known.set(path, hidden);
+      this.known.set(folder, hidden);
     }
     return hidden;
   }
@@ -189,7 +197,8 @@ export class PhoneAccess {
 
   /** Throws unless this phone may make the request, and returns what to ask the
    * engine. A hidden chat or project gets the answer one that isn't there gets. */
-  check(method: unknown, params: Params): Params {
+  check(method: unknown, asked: Params): Params {
+    let params = asked;
     const need = typeof method === "string" && Object.hasOwn(PHONE_NEEDS, method) ? PHONE_NEEDS[method] : "never";
     if (need === "never" || (method === "commands.dispatch" && params.type === "retire")) {
       throw new NotAllowed("This can only be done on the computer");
@@ -204,8 +213,14 @@ export class PhoneAccess {
     // The methods turn these into text, so a list with one id would slip past
     // the checks below.
     for (const value of [projectId, sessionId, params.cwd, params.worktreeCwd]) {
-      if (value != null && typeof value !== "string") throw new Error("Invalid request");
+      if (value != null && (typeof value !== "string" || value.length > MAX_PATH)) throw new Error("Invalid request");
     }
+    const readsFolder = /^(?:files|git)\./.test(String(method));
+    // Only these use a folder. Looking at another one anyway would tell which ones are hidden.
+    const { cwd: folder, worktreeCwd, ...rest } = params;
+    params = rest;
+    if (typeof projectId === "string" && folder != null && readsFolder) params.cwd = folder;
+    if (typeof projectId === "string" && worktreeCwd != null && method === "commands.dispatch") params.worktreeCwd = worktreeCwd;
     const places = [params.cwd, params.worktreeCwd].filter((cwd): cwd is string => typeof cwd === "string" && !!cwd);
     if (typeof projectId === "string" && projectId.startsWith("node:")) {
       if (this.nodes.folders({ projectId }).some((cwd) => this.hides(cwd))) {
@@ -213,11 +228,13 @@ export class PhoneAccess {
       }
     } else if (typeof projectId === "string") {
       const { cwd } = this.store.project(projectId);
-      if (this.hides(cwd)) throw new Error("Project is not registered on this machine");
+      // The window's own projects are only there for a phone while it shares chats in them.
+      const left = this.store.isWindowProject(projectId) && !this.nodes.windowSummaries(projectId).length;
+      if (left || this.hides(cwd)) throw new Error("Project is not registered on this machine");
       places.unshift(cwd);
     }
     if (places.some((place) => this.hides(place))) throw new Error("Choose an available worktree of this project");
-    if (/^(?:files|git)\./.test(String(method)) && places.some((place) => this.holdsHidden(place))) {
+    if (readsFolder && places.some((place) => this.holdsHidden(place))) {
       throw new NotAllowed("This project has a hidden folder in it, so its files stay on the computer");
     }
     if (typeof sessionId === "string" && this.hidesSession(sessionId)) {
@@ -264,8 +281,8 @@ export class PhoneAccess {
       case "projects.list":
         return (result as { cwd: string }[]).filter((project) => !this.hides(project.cwd));
       case "sessions.list":
-        return (result as { cwd?: string; worktreeCwd?: string }[]).filter((session) =>
-          ![session.cwd, session.worktreeCwd].some((cwd) => cwd && this.hides(cwd)));
+        return (result as { id: string; cwd?: string; worktreeCwd?: string }[]).filter((session) =>
+          ![session.cwd, session.worktreeCwd].some((cwd) => cwd && this.hides(cwd)) && !this.hidesSession(session.id));
       case "sessions.watch": {
         const news = result as SessionWatchResult;
         return {

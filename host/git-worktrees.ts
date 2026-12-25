@@ -90,7 +90,12 @@ export function resolveHostWorktree(
     throw new Error("Invalid working copy");
   const actual = available(requested) ? realpathSync.native(requested) : requested;
   if (actual === projectCwd) return projectCwd;
-  const target = projectWorktree(registeredSync(projectCwd), projectCwd, actual);
+  let target: HostWorktree | undefined;
+  try {
+    target = projectWorktree(registeredSync(projectCwd), projectCwd, actual);
+  } catch {
+    // Not a git project, so it has no other worktrees.
+  }
   if (!target || !available(actual))
     throw new Error("Choose an available worktree of this project");
   return realpathSync.native(actual);
@@ -110,8 +115,9 @@ export async function resolveHostWorktreeAsync(
     throw new Error("Invalid working copy");
   const actual = available(requested) ? realpathSync.native(requested) : requested;
   if (actual === projectCwd) return projectCwd;
-  const listed = await hostWorktrees(projectCwd);
-  if (!projectWorktree(listed.worktrees.filter((tree) => !tree.missing), projectCwd, actual))
+  // A project without git has no other worktrees.
+  const listed = await hostWorktrees(projectCwd).catch(() => null);
+  if (!listed || !projectWorktree(listed.worktrees.filter((tree) => !tree.missing), projectCwd, actual))
     throw new Error("Choose an available worktree of this project");
   return actual;
 }

@@ -19,11 +19,13 @@ const ACK_MS = 15_000;
 const RECEIPT_MS = 10 * 60_000;
 const NO_ANSWER = "The Mac didn't answer yet; it may still run it";
 const OPEN_ON_MAC = "Open it on the Mac";
+const NOT_ALLOWED = "This device was removed before the Mac got it";
 const NODE_CONTENT_BYTES = 16 * 1024 * 1024;
 const MIRROR_CONTENT_BYTES = 64 * 1024 * 1024;
 type Params = Record<string, unknown>;
 type Entry = { summary: HostSessionSummary; contentKey: string; content?: HostSession };
-type Row = Entry & { revision: number };
+/** `places` are the folders the chat's content named, kept when the content isn't. */
+type Row = Entry & { revision: number; places?: string[] };
 /** `own` is the engine's project for the same folder (see `HostEngine.publish`). */
 type NodeProject = HostProject & { own?: string };
 type NodeState = {
@@ -51,6 +53,8 @@ type Pending = {
   receipt: Receipt;
   command: HostCommand;
   deliveries: number;
+  /** False once the phone that sent it was removed. */
+  wanted: () => boolean;
   answer: Promise<CommandReceipt>;
   finish: (error?: string) => void;
 };
@@ -303,7 +307,10 @@ export class NodeMirror {
       const old = previous?.sessions.get(id);
       const matches = old?.contentKey === contentKey && old.summary.projectId === summary.projectId;
       const content = entry.content ?? (matches ? old.content : undefined);
-      sessions.set(id, { summary, contentKey, content, revision: 0 });
+      const places = entry.content
+        ? [entry.content.session.cwd, entry.content.session.worktreeCwd].filter((cwd): cwd is string => !!cwd)
+        : old?.places;
+      sessions.set(id, { summary, contentKey, content, revision: 0, places });
     }
     const changed = !previous || !this.online(previous) || previous.name !== name ||
       !isDeepStrictEqual(previous.projects, projects) || previous.sessions.size !== sessions.size;
@@ -388,10 +395,10 @@ export class NodeMirror {
     if (projectId !== undefined) return node.projects.filter(({ id }) => id === key.local).map(({ cwd }) => cwd);
     const row = node.sessions.get(key.local);
     if (!row) return [];
-    const { summary, content } = row;
+    const { summary, content, places = [] } = row;
     return [
       node.projects.find(({ id }) => id === summary.projectId)?.cwd,
-      summary.cwd, summary.worktreeCwd, content?.session.cwd, content?.session.worktreeCwd,
+      summary.cwd, summary.worktreeCwd, content?.session.cwd, content?.session.worktreeCwd, ...places,
     ].filter((folder): folder is string => !!folder);
   }
 
@@ -433,10 +440,14 @@ export class NodeMirror {
   private takeCommands(nodeId: string): HostCommand[] {
     const commands: HostCommand[] = [];
     for (const pending of this.pending.values()) {
-      if (pending.receipt.nodeId === nodeId && pending.deliveries < 2) {
-        commands.push(pending.command);
-        pending.deliveries++;
+      if (pending.receipt.nodeId !== nodeId || pending.deliveries >= 2) continue;
+      if (!pending.wanted()) {
+        if (!pending.deliveries) pending.receipt.error = NOT_ALLOWED;
+        pending.finish(pending.receipt.error);
+        continue;
       }
+      commands.push(pending.command);
+      pending.deliveries++;
     }
     return commands;
   }
@@ -496,7 +507,7 @@ export class NodeMirror {
     });
   }
 
-  async dispatch(params: Params): Promise<CommandReceipt> {
+  async dispatch(params: Params, wanted: () => boolean = () => true): Promise<CommandReceipt> {
     if (this.closed) throw new Error("Host is stopping");
     if (!["send", "cancel", "approve", "answer"].includes(String(params.type))) throw new Error(OPEN_ON_MAC);
     const sessionId = String(params.sessionId);
@@ -545,7 +556,7 @@ export class NodeMirror {
         else resolve(receipt.result);
       };
     });
-    this.pending.set(commandId, { receipt, command, deliveries: 0, answer, finish });
+    this.pending.set(commandId, { receipt, command, deliveries: 0, wanted, answer, finish });
     // A credential may have been revoked while the request was waiting.
     const poll = this.polls.get(nodeId);
     if (poll) poll.deliver(poll.authenticated() ? this.takeCommands(nodeId) : []);
