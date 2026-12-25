@@ -92,6 +92,53 @@ export async function askHost(state: RunningHost, body: { action: string } & Rec
   }
 }
 
+const processAlive = (pid: unknown) => {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // No permission to signal it still means it is there.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+export type IdleStop = "stopping" | "busy" | "unsure" | "gone";
+/** What `service uninstall --only-if-idle` exits with when it leaves the engine running. */
+export const HOST_BUSY_EXIT = 75;
+export const HOST_UNSURE_EXIT = 76;
+
+/**
+ * Stops the engine only if no turn is running. The engine decides and stops
+ * taking commands in one step, so a turn cannot start in between.
+ * - "busy": turns are running; nothing was stopped.
+ * - "unsure": it is alive but did not answer the question (an engine from
+ *   before it, or one too loaded to reply); nothing was stopped.
+ * - "gone": there is no engine to stop.
+ */
+export async function stopIfIdle(
+  state: RunningHost & { pid?: unknown },
+  reason: StopReason,
+  ask: typeof askHost = askHost,
+  alive: (pid: unknown) => boolean = processAlive,
+): Promise<IdleStop> {
+  const answer = (text: string) => JSON.parse(text) as { busy?: unknown; stopping?: unknown };
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : undefined;
+  // An engine from before the question would stop on `ifIdle` whatever it is
+  // doing, so it is only sent to one that has shown it knows `busy`.
+  const before = await ask(state, { action: "busy" })
+    .then((text) => count(answer(text)?.busy))
+    .catch(() => undefined);
+  if (before === undefined) return alive(state.pid) ? "unsure" : "gone";
+  if (before > 0) return "busy";
+  const stopped = await ask(state, { action: "stop", reason, ifIdle: true })
+    .then(answer)
+    .catch(() => undefined);
+  if (stopped?.stopping === true) return "stopping";
+  return (count(stopped?.busy) ?? 0) > 0 ? "busy" : "unsure";
+}
+
 export async function waitForHostStop(
   directory: string,
   reason: StopReason,

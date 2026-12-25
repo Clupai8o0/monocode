@@ -19,8 +19,9 @@ CREATED=0
 cleanup() {
   if [ "${KEEP:-0}" != 1 ]; then
     # Only the machine this run created, never one that was already there.
-    if [ "$CREATED" = 1 ]; then
-      orb delete -f "$NAME" >/dev/null 2>&1 || true
+    if [ "$CREATED" = 1 ] && orb list -q 2>/dev/null | grep -qx "$NAME"; then
+      orb delete -f "$NAME" >/dev/null 2>&1 ||
+        echo "Could not delete the test machine $NAME. Remove it with: orb delete -f $NAME" >&2
     fi
     rm -rf "$DIR"
   fi
@@ -51,11 +52,13 @@ exec "$(cat "$HOME/.monocode-next-host/runtime-path")/bin/node" "$HOME/fake-agen
 SH
 
 START=$(date +%s)
+# No machine had this name a moment ago, so from here one that has it is this run's: also one
+# left half-made by a create that failed.
+CREATED=1
 if ! orb create ubuntu:noble "$NAME" >/dev/null; then
-  echo "orb create failed; check orb list for a half-made $NAME." >&2
+  echo "orb create failed." >&2
   exit 1
 fi
-CREATED=1
 # What a Pi or a home server already has: sshd, one user who may use sudo, curl and git.
 orb run -m "$NAME" -u root sh -s "$LOGIN" <<'SH' >/dev/null
 set -eu

@@ -5,7 +5,7 @@ import { Duplex } from "node:stream";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { engineIdentity, parseStopReason, requestLifecycle, waitForHostStop } from "./lifecycle";
+import { engineIdentity, parseStopReason, requestLifecycle, stopIfIdle, waitForHostStop } from "./lifecycle";
 import { recordHostStop } from "./boot";
 
 const directories: string[] = [];
@@ -64,6 +64,61 @@ function setup() {
   writeFileSync(statePath, "{}");
   return { directory, statePath, marker: join(directory, "last-stop.json") };
 }
+
+describe("stopIfIdle", () => {
+  const state = { port: 3774, secret: "secret", pid: 4242 };
+  /** An engine that answers each action with the next of its replies; an Error is a refusal. */
+  function engine(replies: Record<string, Array<string | Error>>) {
+    const asked: Array<Record<string, unknown>> = [];
+    const ask = async (_state: unknown, body: { action: string } & Record<string, unknown>) => {
+      asked.push(body);
+      const reply = replies[body.action]?.shift() ?? new Error("refused");
+      if (reply instanceof Error) throw reply;
+      return reply;
+    };
+    return { asked, ask };
+  }
+  const stops = (asked: Array<Record<string, unknown>>) => asked.filter((body) => body.action === "stop");
+
+  it("stops an idle engine with the question and the stop in one request", async () => {
+    const { asked, ask } = engine({ busy: ['{"busy":0}'], stop: ['{"stopping":true}'] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("stopping");
+    expect(stops(asked)).toEqual([{ action: "stop", reason: "update", ifIdle: true }]);
+  });
+
+  it("leaves a busy engine alone without sending a stop", async () => {
+    const { asked, ask } = engine({ busy: ['{"busy":2}'] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("busy");
+    expect(stops(asked)).toEqual([]);
+  });
+
+  it("is refused when a turn began after the first question", async () => {
+    const { ask } = engine({ busy: ['{"busy":0}'], stop: ['{"busy":1}'] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("busy");
+  });
+
+  it.each([
+    ["an engine from before the question", new Error("400")],
+    ["an answer that is not a count", '{"busy":"no"}'],
+    ["an answer that is not JSON", "{}{"],
+  ])("never sends a stop to %s", async (_name, reply) => {
+    // An older engine would stop on it whatever it is doing.
+    const { asked, ask } = engine({ busy: [reply] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("unsure");
+    expect(stops(asked)).toEqual([]);
+  });
+
+  it("has nothing to stop when the engine's process is gone", async () => {
+    const { asked, ask } = engine({});
+    expect(await stopIfIdle(state, "update", ask, () => false)).toBe("gone");
+    expect(stops(asked)).toEqual([]);
+  });
+
+  it("does not take a lost answer to the stop as a yes", async () => {
+    const { ask } = engine({ busy: ['{"busy":0}'], stop: [new Error("timed out")] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("unsure");
+  });
+});
 
 describe("host lifecycle", () => {
   it("binds listener proof to the current launch and a fresh challenge", () => {

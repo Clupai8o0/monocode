@@ -25,3 +25,22 @@ it("counts the turns an update would cut off", async () => {
   await f.running(second);
   expect(f.engine.busyCount).toBe(2);
 });
+
+it("closes for an update only while nothing runs, and then takes no new turn", async () => {
+  const f = await orchestrationFixture();
+  cleanups.push(() => f.close());
+  const working = f.create();
+  const waiting = f.create();
+  f.send(working, "[[fake:hang]]");
+  await f.running(working);
+  expect(f.engine.closeIfIdle()).toBe(false);
+  // Refused: the machine goes on as before.
+  f.send(waiting, "[[fake:reply]] still here");
+  await vi.waitFor(() => expect(f.store.session(waiting).status).toBe("idle"));
+  await f.engine.stopSession(working);
+  await vi.waitFor(() => expect(f.engine.busyCount).toBe(0));
+  expect(f.engine.closeIfIdle()).toBe(true);
+  // From here to the stop no turn can begin, so the stop cuts nothing off.
+  expect(() => f.send(waiting, "[[fake:reply]] too late")).toThrow("Host is stopping");
+  expect(f.engine.busyCount).toBe(0);
+});

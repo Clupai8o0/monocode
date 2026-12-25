@@ -352,6 +352,17 @@ pub fn op_install(target: &SshTarget, replace: bool) -> Command {
     ssh
 }
 
+/// What a helper thread came to, if it ends by `deadline`. One that does not is left to itself.
+fn finished<T>(thread: std::thread::JoinHandle<T>, deadline: Instant) -> Option<T> {
+    while !thread.is_finished() {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    thread.join().ok()
+}
+
 fn capture(mut reader: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
     std::thread::spawn(move || {
         let mut output = Vec::new();
@@ -503,9 +514,14 @@ fn run_remote_command(
             }
         }
     };
-    let _ = writer.join();
-    let output = String::from_utf8_lossy(&stdout.join().unwrap_or_default()).to_string();
-    let errors = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).to_string();
+    // `ssh` is gone. Something it started (a ProxyCommand, say) can outlive it and keep these
+    // pipes open, so they get a moment and are then left behind.
+    let patience = Instant::now() + Duration::from_secs(3);
+    let _ = finished(writer, patience);
+    let text =
+        |bytes: Option<Vec<u8>>| String::from_utf8_lossy(&bytes.unwrap_or_default()).to_string();
+    let output = text(finished(stdout, patience));
+    let errors = text(finished(stderr, patience));
     if !result? {
         return Err(format!(
             "SSH setup failed: {}",
@@ -617,9 +633,13 @@ fn bootstrap_script_from_template(
 
 /// The installer prints this when `only_if_idle` kept it from updating.
 pub const HOST_BUSY: &str = "MONOCODE_HOST_BUSY";
+/// And this when the engine could not say whether turns are running: it is too old to know
+/// the question or too loaded to answer, so it was left running too.
+pub const HOST_UNSURE: &str = "MONOCODE_HOST_UNSURE";
 
-/// With `only_if_idle` the machine is left as it is while turns are running there, and the
-/// script fails with `HOST_BUSY`. Only the Unix installer can do that.
+/// With `only_if_idle` the engine itself decides: while turns are running there, or when it
+/// cannot say, the machine is left as it is and the script fails with `HOST_BUSY` or
+/// `HOST_UNSURE`. Only the Unix installer can do that.
 pub fn upgrade_script(
     platform: HostPlatform,
     port: u16,
@@ -1645,9 +1665,10 @@ esac
 case "$1" in
   --help) echo 'default ~/.monocode-next-host' ;;
   --version) echo "$APP_VERSION" ;;
-  service) echo "$*" >> "$HOME/calls" ;;
+  service)
+    echo "$*" >> "$HOME/calls"
+    case "$*" in *--only-if-idle*) exit "$(cat "$HOME/idle-stop")" ;; esac ;;
   connection-info) echo '{{"port":4000,"pid":123}}' ;;
-  busy) cat "$HOME/busy" ;;
   *) exit 1 ;;
 esac
 "#
@@ -1662,16 +1683,21 @@ esac
 
         fs::write(home.join("host/monocode-host.mjs"), host("second")).unwrap();
         let quiet = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home), true).unwrap();
-        fs::write(home.join("busy"), "{\"busy\":1}\n").unwrap();
-        let result = run_unix_script(home, &bin, &quiet, "30");
-        assert_eq!(result.status.code(), Some(75));
-        assert!(String::from_utf8_lossy(&result.stderr).contains(HOST_BUSY));
-        assert_eq!(pointer(), first);
-        assert!(!fs::read_to_string(home.join("calls"))
-            .unwrap()
-            .contains("uninstall"));
+        // What the engine answered when asked to stop only if idle: busy, cannot say, stopped.
+        for (answer, marker) in [("75", HOST_BUSY), ("76", HOST_UNSURE)] {
+            fs::write(home.join("idle-stop"), answer).unwrap();
+            let result = run_unix_script(home, &bin, &quiet, "30");
+            assert_eq!(result.status.code(), Some(75));
+            let said = String::from_utf8_lossy(&result.stderr);
+            assert!(said.contains(&format!("{marker}:")), "{said}");
+            assert_eq!(pointer(), first);
+            // Asked, refused, and nothing else was done to the machine.
+            let calls = fs::read_to_string(home.join("calls")).unwrap();
+            assert!(calls.ends_with("service uninstall --reason update --only-if-idle\n"));
+            assert_eq!(calls.matches("service install").count(), 1, "{calls}");
+        }
 
-        fs::write(home.join("busy"), "{\"busy\":0}\n").unwrap();
+        fs::write(home.join("idle-stop"), "0").unwrap();
         let result = run_unix_script(home, &bin, &quiet, "30");
         assert!(
             result.status.success(),
@@ -1707,6 +1733,18 @@ esac
         };
         assert!(args(!job.quiet).contains(&"BatchMode=yes".to_string()));
         assert!(args(!Job::new().quiet).contains(&"BatchMode=no".to_string()));
+    }
+
+    #[test]
+    fn a_reader_whose_pipe_stays_open_does_not_hold_a_job_for_good() {
+        let soon = || Instant::now() + Duration::from_millis(200);
+        assert_eq!(finished(std::thread::spawn(|| 7), soon()), Some(7));
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let started = Instant::now();
+        let stuck = std::thread::spawn(move || held.recv().is_ok());
+        assert_eq!(finished(stuck, soon()), None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(release);
     }
 
     #[test]

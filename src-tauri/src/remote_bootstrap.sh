@@ -140,17 +140,30 @@ probe() {
   bounded "$ENTRY" "$@"
 }
 
-# True when the running engine reports turns in flight. The new runtime's CLI
-# asks, because an older one may not know the question. An engine that cannot
-# answer counts as idle: the desktop looked at its chats before starting.
-busy_turns() {
-  deadline=$(( $(date +%s) + 10 ))
-  bounded "$DEST/monocode-host" busy || return 1
-  case "$(cat "$TMP/probe")" in
-    '{"busy":0}') return 1 ;;
-    '{"busy":'[1-9]*) return 0 ;;
+# For an update nobody asked for. The running engine itself says whether a turn
+# is running, and stops taking commands in the same step when none is, so no
+# turn can start in between. The new runtime's CLI asks, because the old one may
+# not know how. An engine that cannot say (one from before the question, or one
+# too loaded to answer) is left running: a person's own Update is the way on.
+stop_if_idle() {
+  code=0
+  "$DEST/monocode-host" service uninstall --reason update --only-if-idle >/dev/null 2>"$TMP/idle-stop" || code=$?
+  case "$code" in
+    0) return 0 ;;
+    75) why='MONOCODE_HOST_BUSY: chats are running on this machine, so it was not updated.' ;;
+    76) why='MONOCODE_HOST_UNSURE: this machine could not say whether chats are running, so it was not updated.' ;;
+    *)
+      cat "$TMP/idle-stop" >&2 || :
+      # Still answering as before: it was never stopped, so do not restart it.
+      deadline=$(( $(date +%s) + 10 ))
+      if probe connection-info --require-current; then ROLLBACK=0; fi
+      fail 'The running engine could not be stopped for the update.' ;;
   esac
-  return 1
+  # Nothing on the machine has changed; the unpacked runtime stays for the next try.
+  ROLLBACK=0
+  prune || :
+  echo "$why" >&2
+  exit 75
 }
 
 healthy() {
@@ -437,22 +450,23 @@ mv -f "$TMP/launcher" "$ENTRY"
 # Parse the entire switch before changing anything: a truncated SSH stream
 # must not leave the machine halfway through a restart.
 activate() {
-  if [ "$ONLY_IF_IDLE" = 1 ] && [ -n "$PREVIOUS" ] && [ "$FORCE_UPGRADE" = 1 ] && busy_turns; then
-    # The unpacked runtime stays for the next try; nothing else has changed.
-    prune || :
-    echo 'MONOCODE_HOST_BUSY: chats are running on this machine, so it was not updated.' >&2
-    exit 75
-  fi
   : > "$TMP/backups-before"
   for path in "$BASE"/backups/host-v*.db; do
     if [ -f "$path" ]; then printf '%s\n' "${path##*/}" >> "$TMP/backups-before"; fi
   done
+  stopped=0
+  if [ "$ONLY_IF_IDLE" = 1 ] && [ -n "$PREVIOUS" ] && [ "$FORCE_UPGRADE" = 1 ]; then
+    # From here the engine may be down, so a failure puts the previous one back.
+    ROLLBACK=1
+    stop_if_idle
+    stopped=1
+  fi
   point_at "$DEST"
   if [ -z "$PREVIOUS" ]; then
     ROLLBACK=1
   elif [ "$FORCE_UPGRADE" = 1 ]; then
     ROLLBACK=1
-    "$ENTRY" service uninstall --reason update >/dev/null
+    if [ "$stopped" = 0 ]; then "$ENTRY" service uninstall --reason update >/dev/null; fi
   fi
   "$ENTRY" service install --port "$HOST_PORT" --no-wait >/dev/null
   wait_for_host || fail 'The installed host did not report the expected version in time.'

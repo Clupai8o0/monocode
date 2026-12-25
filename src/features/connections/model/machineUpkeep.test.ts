@@ -4,6 +4,7 @@ import {
   JOB_LIMIT_MS,
   MachineUpkeep,
   REPAIR_FIRST_MS,
+  UNSURE_RETRY_MS,
   UPDATE_RETRY_MS,
   engineAge,
   upkeepLine,
@@ -62,6 +63,10 @@ function world(bundle: Bundle = { version: "0.16.0", id: NEW }) {
     held: false,
     updates: true,
     data: new Map<string, string>(),
+    /** Nothing can be written down, as with a full or blocked store. */
+    full: false,
+    /** Runs while a machine is being asked, which on a real one can take a while. */
+    during: undefined as ((machineId: string) => void) | undefined,
   };
   const deps: UpkeepDeps = {
     invoke: async <T,>(command: string, args: Record<string, unknown> = {}) => {
@@ -73,6 +78,7 @@ function world(bundle: Bundle = { version: "0.16.0", id: NEW }) {
           return state.bundle as T;
         case "remote_request": {
           state.described.push(id);
+          state.during?.(id);
           const answer = state.hosts.get(id) ?? SILENT;
           if (typeof answer === "string") throw answer;
           return answer as T;
@@ -96,7 +102,10 @@ function world(bundle: Bundle = { version: "0.16.0", id: NEW }) {
     },
     storage: {
       getItem: (key) => state.data.get(key) ?? null,
-      setItem: (key, value) => void state.data.set(key, value),
+      setItem: (key, value) => {
+        if (state.full) throw new Error("QuotaExceededError");
+        state.data.set(key, value);
+      },
     },
     changed: () => {
       state.changed += 1;
@@ -109,7 +118,7 @@ function world(bundle: Bundle = { version: "0.16.0", id: NEW }) {
   let keeper = new MachineUpkeep(deps);
   return {
     state,
-    round: () => keeper.round({ updates: state.updates, held: () => state.held }),
+    round: () => keeper.round({ updates: () => state.updates, held: () => state.held }),
     /** The app was closed and opened again, perhaps as a newer one. */
     reopen: (next?: Bundle) => {
       if (next) state.bundle = next;
@@ -216,6 +225,77 @@ describe("MachineUpkeep", () => {
     expect(state.changed).toBe(1);
   });
 
+  it("leaves an engine that cannot say whether chats are running, and says so", async () => {
+    const { state, round, wait } = world();
+    state.machines = [machine("lab")];
+    state.hosts.set("lab", host("lab", { version: "0.15.0", id: "0.15.0-x" }));
+    state.outcomes.set(
+      "lab",
+      "MONOCODE_HOST_UNSURE: this machine could not say whether chats are running, so it was not updated.",
+    );
+    await round();
+    expect(state.notes.get("lab")).toEqual({ kind: "unsure" });
+    expect(upkeepLine(state.notes.get("lab"))).toContain("press Update");
+    wait(BUSY_RETRY_MS);
+    await round();
+    expect(state.jobs).toHaveLength(1);
+    // A loaded engine answers later, so it is asked again now and then, and never given up on.
+    for (let tries = 2; tries <= 6; tries++) {
+      wait(UNSURE_RETRY_MS);
+      await round();
+      expect(state.jobs).toHaveLength(tries);
+      expect(state.notes.get("lab")).toEqual({ kind: "unsure" });
+    }
+    // Someone pressed Update: the machine runs this app's engine and the line goes.
+    state.hosts.set("lab", host("lab", { version: "0.16.0", id: NEW }));
+    await round();
+    expect(state.notes.size).toBe(0);
+  });
+
+  it.each([
+    "Connection cancelled",
+    "Another machine is being looked after. Try again shortly.",
+    "SSH setup failed: Another host installation is running. Try again shortly.",
+  ])("does not count a job that gave way to a person's setup: %s", async (error) => {
+    const { state, round } = world();
+    state.machines = [machine("behind"), machine("silent")];
+    state.hosts.set("behind", host("behind", { version: "0.15.0", id: "0.15.0-x" }));
+    state.outcomes.set("behind", error);
+    state.outcomes.set("silent", error);
+    for (let index = 0; index < 6; index++) await round();
+    // Tried again every round, with no line on the row and nothing held against the machine.
+    expect(state.jobs.filter((job) => job.machineId === "behind")).toHaveLength(6);
+    expect(state.jobs.filter((job) => job.machineId === "silent")).toHaveLength(5);
+    expect(state.notes.size).toBe(0);
+  });
+
+  it("still gives up after three tries when nothing can be written down", async () => {
+    const { state, round, wait } = world();
+    state.full = true;
+    state.machines = [machine("lab")];
+    state.hosts.set("lab", host("lab", { version: "0.15.0", id: "0.15.0-x" }));
+    state.outcomes.set("lab", "Node.js could not be downloaded.");
+    await round();
+    wait(UPDATE_RETRY_MS[0]);
+    await round();
+    wait(UPDATE_RETRY_MS[1]);
+    await round();
+    expect(state.jobs).toHaveLength(3);
+    expect(state.notes.get("lab")?.kind).toBe("stuck");
+    for (let day = 0; day < 3; day++) {
+      wait(24 * 60 * 60_000);
+      await round();
+    }
+    expect(state.jobs).toHaveLength(3);
+    // Once the store works again it is written down after all.
+    state.full = false;
+    state.hosts.set("lab", host("lab", { version: "0.16.0", id: NEW }));
+    await round();
+    expect(state.data.size).toBe(1);
+    expect([...state.data.values()][0]).not.toContain("Node.js");
+    expect(JSON.parse([...state.data.values()][0]).failed).toEqual({});
+  });
+
   it("gives up on a build after three failed tries, also across restarts", async () => {
     const { state, round, wait, reopen } = world();
     state.machines = [machine("lab")];
@@ -294,6 +374,47 @@ describe("MachineUpkeep", () => {
     state.held = false;
     await round();
     expect(state.jobs).toHaveLength(1);
+  });
+
+  it("starts nothing when a person began their own setup while a machine was being asked", async () => {
+    const { state, round } = world();
+    state.machines = [machine("behind"), machine("silent")];
+    state.hosts.set("behind", host("behind", { version: "0.15.0", id: "0.15.0-x" }));
+    // The first round only counts the silent machine's missing answer.
+    state.outcomes.set("behind", BUSY);
+    await round();
+    expect(state.jobs).toHaveLength(1);
+    state.jobs.length = 0;
+    state.outcomes.delete("behind");
+    for (const asked of ["behind", "silent"]) {
+      state.held = false;
+      state.described.length = 0;
+      state.during = (id) => {
+        if (id === asked) state.held = true;
+      };
+      await round();
+      expect(state.described).toContain(asked);
+      expect(state.jobs.filter((job) => job.machineId === asked)).toEqual([]);
+    }
+    // Their setup is over: both get what they were owed.
+    state.during = undefined;
+    state.held = false;
+    state.jobs.length = 0;
+    state.time += BUSY_RETRY_MS;
+    await round();
+    expect(state.jobs.map((job) => job.machineId)).toEqual(["behind", "silent"]);
+  });
+
+  it("stops updating from the next machine on once updates are switched off", async () => {
+    const { state, round } = world();
+    state.machines = [machine("first"), machine("second")];
+    for (const id of ["first", "second"])
+      state.hosts.set(id, host(id, { version: "0.15.0", id: "0.15.0-x" }));
+    state.during = (id) => {
+      if (id === "second") state.updates = false;
+    };
+    await round();
+    expect(state.jobs.map((job) => job.machineId)).toEqual(["first"]);
   });
 
   it("with updates switched off still starts a stopped engine", async () => {

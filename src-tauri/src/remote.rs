@@ -38,8 +38,9 @@ impl RemoteConnections {
         self.slot(false)
     }
 
-    /// One setup a person started and one the app started by itself can run side by side.
-    /// A person is never told to finish or cancel work they did not start and cannot see.
+    /// One setup at a time, and a person's goes first. The app's own work never starts beside
+    /// theirs, and theirs stops the app's (see `start_ssh_job`): a person is never told to
+    /// finish or cancel work they did not start and cannot see.
     fn slot(&self, quiet: bool) -> Result<std::sync::MutexGuard<'_, ()>, String> {
         let (lock, busy) = if quiet {
             (
@@ -52,18 +53,43 @@ impl RemoteConnections {
                 "Another SSH connection is being set up. Finish or cancel it first.",
             )
         };
-        let slot = lock.try_lock().map_err(|_| busy)?;
+        let slot = match lock.try_lock() {
+            Ok(slot) => slot,
+            // The look below, by upkeep about to start, holds a person's lock for an instant.
+            Err(_) if !quiet => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                lock.try_lock().map_err(|_| busy)?
+            }
+            Err(_) => return Err(busy.into()),
+        };
+        // Someone is in the middle of starting their own setup, or of a grant.
+        if quiet && self.ssh_setup.try_lock().is_err() {
+            return Err(busy.into());
+        }
         let jobs = self
             .jobs
             .lock()
             .map_err(|_| "Connection setup is unavailable")?;
         if jobs
             .values()
-            .any(|job| job.quiet == quiet && !job.view().done)
+            .any(|job| (quiet || !job.quiet) && !job.view().done)
         {
             return Err(busy.into());
         }
         Ok(slot)
+    }
+
+    /// Stops the work the app began by itself, for a person's setup that is about to start.
+    fn stop_upkeep(jobs: &HashMap<String, Arc<Job>>) -> Vec<Arc<Job>> {
+        let upkeep: Vec<_> = jobs
+            .values()
+            .filter(|job| job.quiet && !job.view().done)
+            .cloned()
+            .collect();
+        for job in &upkeep {
+            job.cancel();
+        }
+        upkeep
     }
 
     pub fn shutdown(&self) {
@@ -906,6 +932,37 @@ fn save_connected(
     (machine, dropped)
 }
 
+/// A job that began from a saved machine must not bring it back, credential and all, after
+/// someone removed it while the job ran. `known` is that machine's id; a new machine has none.
+fn still_saved(machines: &[StoredMachine], known: Option<&str>) -> Result<(), String> {
+    match known {
+        Some(id) if !machines.iter().any(|machine| machine.id == id) => Err(
+            "This machine was removed while it was being set up, so it was not saved again.".into(),
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// How long a person's setup lets the app's own stopped work tidy up before going ahead.
+const UPKEEP_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Waits until the stopped `upkeep` has cleaned up after itself, so the two never work on a
+/// machine at once. One that will not end is left behind: the machine's own lock is the backstop.
+fn wait_for_upkeep(job: &Job, upkeep: &[Arc<Job>], limit: std::time::Duration) {
+    if upkeep.iter().all(|other| other.view().done) {
+        return;
+    }
+    job.message("Stopping the automatic upkeep first…");
+    let deadline = std::time::Instant::now() + limit;
+    while upkeep.iter().any(|other| !other.view().done)
+        && std::time::Instant::now() < deadline
+        && !job.cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    job.message("Connecting to SSH and setting up MonoCode Host…");
+}
+
 /// Runs on the setup thread and returns the SSH target to connect to.
 pub(crate) type PrepareRun = Box<dyn FnOnce(&Arc<Job>) -> Result<SshTarget, String> + Send>;
 
@@ -933,13 +990,19 @@ pub(crate) fn start_ssh_job_prepared(
     start_ssh_job(app, target, name, existing, upgrade, Job::new(), prepare)
 }
 
-/// Whether a failed step says the installer left a busy machine alone.
+/// Whether a failed step says the installer left the machine's engine running: turns were
+/// running on it, or it could not say whether any were.
 fn left_busy(error: String) -> String {
-    if error.contains(remote_ssh::HOST_BUSY) {
-        // Without the login banner and whatever else the machine printed around it.
+    // Without the login banner and whatever else the machine printed around it.
+    if error.contains(&format!("{}:", remote_ssh::HOST_BUSY)) {
         format!(
             "{}: chats are running on this machine, so it was not updated.",
             remote_ssh::HOST_BUSY
+        )
+    } else if error.contains(&format!("{}:", remote_ssh::HOST_UNSURE)) {
+        format!(
+            "{}: this machine could not say whether chats are running, so it was not updated.",
+            remote_ssh::HOST_UNSURE
         )
     } else {
         error
@@ -958,7 +1021,7 @@ fn start_ssh_job(
     prepare: Option<PrepareTarget>,
 ) -> Result<String, String> {
     let id = job.view().id;
-    {
+    let upkeep = {
         let state = app.state::<RemoteConnections>();
         let _slot = state.slot(job.quiet)?;
         let mut jobs = state
@@ -967,16 +1030,24 @@ fn start_ssh_job(
             .map_err(|_| "Connection setup is unavailable")?;
         // The other kind's last result may not have been read yet.
         jobs.retain(|_, other| other.quiet != job.quiet || !other.view().done);
+        let upkeep = if job.quiet {
+            Vec::new()
+        } else {
+            RemoteConnections::stop_upkeep(&jobs)
+        };
         jobs.insert(id.clone(), job.clone());
-    }
+        upkeep
+    };
     // An engine that was set up before and is only being reached again may have stopped.
     let restartable = existing.is_some() && !upgrade;
+    let known = existing.as_ref().map(|machine| machine.id.clone());
     std::thread::spawn(move || {
         let (run, on_failure) = match prepare {
             Some(prepare) => (Some(prepare.run), Some(prepare.on_failure)),
             None => (None, None),
         };
         let prepared = (|| -> Result<(StoredMachine, Tunnel), String> {
+            wait_for_upkeep(&job, &upkeep, UPKEEP_STOP_WAIT);
             let mut target = match run {
                 Some(run) => run(&job)?,
                 None => target,
@@ -1127,6 +1198,7 @@ fn start_ssh_job(
                 let path = store_path(&app)?;
                 let _file_lock = lock_store_file(&path)?;
                 let mut machines = read(&path)?;
+                still_saved(&machines, known.as_deref())?;
                 let (machine, dropped) = save_connected(&mut machines, machine);
                 write(&path, &machines)?;
                 if let Some(id) = dropped {
@@ -1234,7 +1306,7 @@ pub fn remote_ssh_cancel(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn upkeep_and_a_setup_someone_started_do_not_hold_each_other_up() {
+    fn a_setup_someone_started_goes_before_the_apps_own_upkeep() {
         let state = super::RemoteConnections::default();
         let add = |job: std::sync::Arc<super::Job>| {
             state
@@ -1245,15 +1317,40 @@ mod tests {
             job
         };
         let upkeep = add(super::Job::quiet());
+        // Upkeep never keeps a person from starting, and they are not told about it.
         assert!(state.slot(false).is_ok());
         assert!(state.slot(true).unwrap_err().contains("looked after"));
+        // Their setup stops it, and waits until it has cleaned up.
+        let stopped = super::RemoteConnections::stop_upkeep(&state.jobs.lock().unwrap());
+        assert_eq!(stopped.len(), 1);
+        assert!(upkeep.cancelled.load(std::sync::atomic::Ordering::Relaxed));
         let own = add(super::Job::new());
+        let started = std::time::Instant::now();
+        let ending = upkeep.clone();
+        let cleanup = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            ending.fail("Connection cancelled".into());
+        });
+        super::wait_for_upkeep(&own, &stopped, std::time::Duration::from_secs(10));
+        assert!(upkeep.view().done);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
+        cleanup.join().unwrap();
+        // One that never ends does not hold the person up for good.
+        let hung = [super::Job::quiet()];
+        super::wait_for_upkeep(&own, &hung, std::time::Duration::from_millis(100));
+        assert!(!hung[0].view().done);
+        // While theirs runs, upkeep does not start, and neither does a second setup.
         assert!(state.slot(false).unwrap_err().contains("Finish or cancel"));
-        upkeep.fail("over".into());
-        assert!(state.slot(true).is_ok());
-        assert!(state.slot(false).is_err());
+        assert!(state.slot(true).unwrap_err().contains("looked after"));
+        // Nor while they are in the middle of starting one, or of a grant.
         own.fail("over".into());
+        let starting = state.setup_slot().unwrap();
+        assert!(state.slot(true).unwrap_err().contains("looked after"));
+        drop(starting);
+        assert!(state.slot(true).is_ok());
         assert!(state.setup_slot().is_ok());
+        // Nothing left to stop: finished upkeep is not touched.
+        assert!(super::RemoteConnections::stop_upkeep(&state.jobs.lock().unwrap()).is_empty());
     }
 
     #[test]
@@ -1263,6 +1360,12 @@ mod tests {
         );
         assert!(busy.starts_with(super::remote_ssh::HOST_BUSY));
         assert!(!busy.contains("Ubuntu"));
+        let unsure = super::left_busy(
+            "SSH setup failed: Welcome to Ubuntu\nMONOCODE_HOST_UNSURE: this machine could not say"
+                .into(),
+        );
+        assert!(unsure.starts_with(super::remote_ssh::HOST_UNSURE));
+        assert!(!unsure.contains("Ubuntu") && !unsure.contains(super::remote_ssh::HOST_BUSY));
         let other = "SSH setup failed: no route to host";
         assert_eq!(super::left_busy(other.into()), other);
     }
@@ -1323,6 +1426,13 @@ mod tests {
         let (saved, _) = super::save_connected(&mut machines, machine("fresh-id", "next-env"));
         assert_eq!(saved.id, "next");
         assert_eq!(ids(&machines), ["next"]);
+
+        // A job that began from a saved machine stops at one removed while it ran.
+        let machines = vec![machine("mac", "mac-env")];
+        assert_eq!(super::still_saved(&machines, Some("mac")), Ok(()));
+        assert_eq!(super::still_saved(&machines, None), Ok(()));
+        let gone = super::still_saved(&machines, Some("legacy")).unwrap_err();
+        assert!(gone.contains("removed while it was being set up"), "{gone}");
     }
 
     #[test]

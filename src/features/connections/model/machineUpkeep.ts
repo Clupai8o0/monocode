@@ -13,7 +13,7 @@ import {
  * Looks after the saved SSH machines without anyone asking. It gives each one
  * this app's engine once its chats are idle, and starts the engine again when
  * the machine no longer answers. A person's own Update and Reconnect buttons
- * stay as they are and always win.
+ * stay as they are and always win: starting their setup stops a job of this one.
  */
 
 export type Bundle = { version: string; id: string | null };
@@ -57,6 +57,8 @@ export type UpkeepNote =
   | { kind: "updating" }
   /** Chats are running on it, so the update waits for them. */
   | { kind: "waiting" }
+  /** Its engine cannot say whether chats are running, so it is left alone. */
+  | { kind: "unsure" }
   | { kind: "starting" }
   /** Gave up on this build; the person's own Update button is the way on. */
   | { kind: "stuck"; error: string };
@@ -88,6 +90,8 @@ export type UpkeepDeps = {
 
 export const ROUND_MS = 2 * 60_000;
 export const BUSY_RETRY_MS = 10 * 60_000;
+/** An engine too old to say stays so until someone updates it; a loaded one answers later. */
+export const UNSURE_RETRY_MS = 60 * 60_000;
 export const UPDATE_RETRY_MS = [10 * 60_000, 60 * 60_000];
 export const MAX_UPDATE_TRIES = 3;
 /** Rounds in a row without an answer before the engine is started again. */
@@ -102,8 +106,25 @@ const UPDATES_KEY = "monocode.machine-upkeep.updates";
 const DEV_KEY = "monocode.machine-upkeep.dev";
 /** Printed by the machine when it kept its engine because turns were running. */
 const HOST_BUSY = "MONOCODE_HOST_BUSY";
-/** The other kind of setup holds the machine; not a failure of this one. */
-const SLOT_TAKEN = "is being looked after";
+/** Printed when its engine could not say whether turns were running, and was kept too. */
+const HOST_UNSURE = "MONOCODE_HOST_UNSURE";
+/**
+ * Someone's own setup had the machine, came first, or stopped this job. None of
+ * that is a failure of the machine, so nothing is counted against it.
+ */
+const GAVE_WAY = [
+  "is being looked after",
+  "Connection cancelled",
+  "Another host installation is running",
+];
+const gaveWay = (error: string) => GAVE_WAY.some((text) => error.includes(text));
+
+export type RoundOptions = {
+  /** Asked before each update, so switching them off holds from the next machine on. */
+  updates: () => boolean;
+  /** Asked before each job: a person is running their own setup. */
+  held: () => boolean;
+};
 
 const messageOf = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
@@ -149,14 +170,16 @@ function readMemory(storage: UpkeepDeps["storage"]): UpkeepMemory | undefined {
 export class MachineUpkeep {
   private readonly tracks = new Map<string, Track>();
   private bundle: Bundle | undefined;
+  /** The memory that could not be written down, kept for as long as the app runs. */
+  private unsaved: UpkeepMemory | undefined;
 
   constructor(private readonly deps: UpkeepDeps) {}
 
   /**
-   * One pass over the saved machines, one machine at a time. `updates` off
-   * still starts stopped engines again. `held` is asked before each job.
+   * One pass over the saved machines, one machine at a time. With updates off
+   * it still starts stopped engines again.
    */
-  async round(options: { updates: boolean; held: () => boolean }): Promise<void> {
+  async round(options: RoundOptions): Promise<void> {
     if (options.held()) return;
     let machines: RemoteMachine[];
     try {
@@ -187,7 +210,7 @@ export class MachineUpkeep {
 
   /** Reads the memory, starting it on the first run, and adds this app's build. */
   private remember(machines: RemoteMachine[]): UpkeepMemory {
-    const saved = readMemory(this.deps.storage);
+    const saved = this.unsaved ?? readMemory(this.deps.storage);
     const memory = saved ?? {
       carried: [],
       inherited: machines.map((machine) => machine.id),
@@ -210,8 +233,10 @@ export class MachineUpkeep {
   private save(memory: UpkeepMemory) {
     try {
       this.deps.storage.setItem(MEMORY_KEY, JSON.stringify(memory));
+      this.unsaved = undefined;
     } catch {
-      // Without storage nothing is remembered; the tries are still counted per run.
+      // Without storage it is remembered here, so a failing update still stops after its tries.
+      this.unsaved = memory;
     }
   }
 
@@ -227,7 +252,7 @@ export class MachineUpkeep {
   private async tend(
     machine: RemoteMachine,
     memory: UpkeepMemory,
-    options: { updates: boolean },
+    options: RoundOptions,
   ): Promise<void> {
     const track = this.track(machine.id);
     let host: HostDescriptor;
@@ -244,7 +269,12 @@ export class MachineUpkeep {
         return;
       }
       track.silent += 1;
-      if (track.silent >= SILENT_ROUNDS && this.deps.now() >= track.repairAt)
+      // Asking can take a while, and a person may have started their own setup since.
+      if (
+        track.silent >= SILENT_ROUNDS &&
+        this.deps.now() >= track.repairAt &&
+        !options.held()
+      )
         await this.repair(machine, track);
       return;
     }
@@ -253,7 +283,7 @@ export class MachineUpkeep {
     track.repairDelay = REPAIR_FIRST_MS;
     const bundle = this.bundle;
     // Windows machines install a release download, not this app's engine.
-    if (!options.updates || !bundle?.id || host.platform === "win32") {
+    if (!options.updates() || !bundle?.id || host.platform === "win32") {
       this.deps.note(machine.id);
       return;
     }
@@ -273,7 +303,7 @@ export class MachineUpkeep {
     }
     const failed = memory.failed[machine.id];
     if (failed?.build === bundle.id && failed.tries >= MAX_UPDATE_TRIES) return;
-    if (this.deps.now() < track.updateAt) return;
+    if (this.deps.now() < track.updateAt || options.held()) return;
     await this.update(machine, track, memory, bundle.id);
   }
 
@@ -306,7 +336,12 @@ export class MachineUpkeep {
       this.deps.note(machine.id, { kind: "waiting" });
       return;
     }
-    if (error.includes(SLOT_TAKEN)) {
+    if (error.includes(HOST_UNSURE)) {
+      track.updateAt = this.deps.now() + UNSURE_RETRY_MS;
+      this.deps.note(machine.id, { kind: "unsure" });
+      return;
+    }
+    if (gaveWay(error)) {
       this.deps.note(machine.id);
       return;
     }
@@ -332,7 +367,7 @@ export class MachineUpkeep {
       this.deps.changed();
       return;
     }
-    if (error.includes(SLOT_TAKEN)) return;
+    if (gaveWay(error)) return;
     track.repairAt = this.deps.now() + track.repairDelay;
     track.repairDelay = Math.min(track.repairDelay * 3, REPAIR_MAX_MS);
   }
@@ -394,6 +429,8 @@ export function upkeepLine(note: UpkeepNote | undefined): string | undefined {
       return "Updating by itself…";
     case "waiting":
       return "Chats are running on it · it updates by itself when they finish";
+    case "unsure":
+      return "Can't tell if chats are running on it · press Update when it is free";
     case "starting":
       return "Not answering · starting MonoCode on it again…";
     case "stuck":
@@ -469,7 +506,7 @@ export function useMachineUpkeep(enabled: boolean) {
     });
     const tick = async () => {
       await keeper
-        .round({ updates: machineUpdatesOn(), held: () => disposed || holds > 0 })
+        .round({ updates: machineUpdatesOn, held: () => disposed || holds > 0 })
         .catch(() => {});
       if (!disposed) timer = setTimeout(() => void tick(), ROUND_MS);
     };

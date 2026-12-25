@@ -101,6 +101,10 @@ case "$1" in
   --version) if [ "$id" = wrong ]; then echo wrong; else echo ${version}; fi ;;
   service)
     echo "$id $*" >> "$MONOCODE_TEST_EVENTS"
+    # What the CLI exits with when the engine was not stopped: 75 busy, 76 cannot say.
+    case "$*" in *--only-if-idle*)
+      if [ -f "$HOME/idle-stop" ]; then exit "$(cat "$HOME/idle-stop")"; fi ;;
+    esac
     B="$HOME/${HOST_DIR_NAME}"
     N="$MONOCODE_TEST_REAL_NODE"
     if [ "$2" = install ] && [ -f "$B/host.db" ]; then
@@ -119,10 +123,6 @@ case "$1" in
     if [ "$2" = --require-current ] && [ -f "$HOME/stuck" ]; then exit 1; fi
     case "$id" in unhealthy|migrates|drops) exit 1 ;; esac
     echo '{"port":3775,"pid":123}' ;;
-  busy)
-    echo "$id busy" >> "$MONOCODE_TEST_EVENTS"
-    # No file: an engine from before this question, which the CLI reports as 2.
-    if [ -f "$HOME/busy" ]; then cat "$HOME/busy"; else exit 2; fi ;;
   *) exit 1 ;;
 esac
 `,
@@ -252,19 +252,49 @@ unix("an update nobody asked for waits while turns are running", () => {
   const second = payload("second");
   const quiet = () => run(second, true, sha256(second), true);
 
-  writeFileSync(join(home, "busy"), '{"busy":2}\n');
+  // The new build asks the engine to stop only if idle, in one step, as the
+  // installed one may be too old to know how. The engine refused.
+  const asked = "second service uninstall --reason update --only-if-idle";
+  writeFileSync(join(home, "idle-stop"), "75");
+  const before = log().length;
   const waiting = quiet();
   expect(waiting.status).toBe(75);
   expect(waiting.stderr).toContain("MONOCODE_HOST_BUSY");
   expect(waiting.stdout).toBe("");
   expect(active()).toBe(original);
-  // The new build asked, as the running one may be too old to know how.
-  expect(log().at(-1)).toBe("second busy");
-  expect(log().join("\n")).not.toContain("uninstall");
+  // Nothing else was done to the machine: no second stop, no start.
+  expect(log().slice(before)).toEqual([asked]);
 
   // Once the turns are over, the same request goes through.
-  writeFileSync(join(home, "busy"), '{"busy":0}\n');
+  rmSync(join(home, "idle-stop"));
   expect(quiet().status).toBe(0);
+  expect(active()).not.toBe(original);
+  expect(log().slice(-2)).toEqual([asked, "second service install --port 3775 --no-wait"]);
+});
+
+unix("an update nobody asked for leaves an engine that cannot say alone", () => {
+  // An engine from before the question, or one too loaded to answer it.
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "76");
+  const before = log().length;
+  const second = payload("second");
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(75);
+  expect(result.stderr).toContain("MONOCODE_HOST_UNSURE");
+  expect(result.stderr).not.toContain("MONOCODE_HOST_BUSY");
+  expect(active()).toBe(original);
+  expect(log().slice(before)).toEqual(["second service uninstall --reason update --only-if-idle"]);
+});
+
+unix("a person's own update does not ask the engine first", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "75");
+  const second = payload("second");
+  expect(run(second, true, sha256(second)).status).toBe(0);
   expect(active()).not.toBe(original);
   expect(log().slice(-2)).toEqual([
     "second service uninstall --reason update",
@@ -273,17 +303,26 @@ unix("an update nobody asked for waits while turns are running", () => {
 });
 
 unix.each([
-  { name: "a person asked", file: '{"busy":2}\n', onlyIfIdle: false },
-  { name: "the engine cannot say", file: undefined, onlyIfIdle: true },
-  { name: "the answer is not a count", file: "busy\n", onlyIfIdle: true },
-])("updates a machine when $name", ({ file, onlyIfIdle }) => {
-  const { home, active, payload, run } = fixture();
+  { name: "is not restarted while it still answers", answers: true },
+  { name: "is started again once it no longer answers", answers: false },
+])("an engine whose idle stop failed $name", ({ answers }) => {
+  const { home, active, payload, run, log } = fixture();
   expect(run(payload("first")).status).toBe(0);
   const original = active();
-  if (file) writeFileSync(join(home, "busy"), file);
+  writeFileSync(join(home, "idle-stop"), "1");
+  if (!answers) writeFileSync(join(home, "stuck"), "");
+  const before = log().length;
   const second = payload("second");
-  expect(run(second, true, sha256(second), onlyIfIdle).status).toBe(0);
-  expect(active()).not.toBe(original);
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("could not be stopped for the update");
+  expect(active()).toBe(original);
+  const after = log().slice(before);
+  expect(after[0]).toBe("second service uninstall --reason update --only-if-idle");
+  // Restarting an engine that was never stopped would cut off its turns.
+  expect(after.slice(1)).toEqual(
+    answers ? [] : ["first service uninstall --reason update", "first service install --port 3775"],
+  );
 });
 
 unix.each(["unhealthy", "wrong", "broken", "hung"])(

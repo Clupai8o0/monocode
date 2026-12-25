@@ -36,7 +36,10 @@ import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
 import { recordHostBoot, recordHostStop } from "./boot";
-import { askHost, engineIdentity, parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
+import {
+  HOST_BUSY_EXIT, HOST_UNSURE_EXIT, askHost, engineIdentity, parseStopReason, requestLifecycle, stopIfIdle,
+  waitForHostStop, type StopReason,
+} from "./lifecycle";
 import { startControlServer } from "./control-server";
 
 process.umask(0o077);
@@ -111,6 +114,7 @@ async function main() {
   start                 Run detached from this terminal
   service install       Install/start the persistent user service (--no-wait skips readiness checks)
   service uninstall     Stop the host and remove its service; keeps data
+                        (--only-if-idle leaves it running, exit 75, while turns run)
   connection-info       Print the running host's port (JSON, --require-current checks the build)
   status                Check the running host
   busy                  Print how many turns are running (JSON); exits 2 if the host cannot say
@@ -167,7 +171,20 @@ Connect another computer using an SSH forward to the loopback port.`);
     const reason = parseStopReason(option("reason", "stopped"));
     // Send the reason before the service manager can deliver SIGTERM.
     const state = readRunning();
-    if (state) {
+    if (state && args.includes("--only-if-idle")) {
+      // An update nobody asked for: the service stays as it is unless the
+      // engine itself says no turn is running.
+      const outcome = await stopIfIdle(state, reason);
+      if (outcome === "busy" || outcome === "unsure") {
+        console.error(
+          outcome === "busy"
+            ? "Turns are running, so the host was not stopped."
+            : "The host did not say whether turns are running, so it was not stopped.",
+        );
+        process.exitCode = outcome === "busy" ? HOST_BUSY_EXIT : HOST_UNSURE_EXIT;
+        return;
+      }
+    } else if (state) {
       await requestLifecycle(state, "stop", reason).catch((error) => {
         console.error("Could not stop via lifecycle; removing the service:", error);
       });
@@ -494,6 +511,16 @@ Connect another computer using an SSH forward to the loopback port.`);
             return;
           }
           const parsedReason = action === "stop" ? parseStopReason(reason) : undefined;
+          if (action === "stop" && command.ifIdle === true) {
+            // Checked and closed in one step: a turn cannot start in between.
+            if (engine && !engine.closeIfIdle()) {
+              response.end(JSON.stringify({ busy: engine.busyCount }));
+              return;
+            }
+            response.end(JSON.stringify({ stopping: true }));
+            void stop(parsedReason);
+            return;
+          }
           response.end("{}");
           if (action === "stop") void stop(parsedReason);
         } catch (error) {

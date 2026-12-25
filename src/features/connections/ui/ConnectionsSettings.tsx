@@ -463,9 +463,8 @@ export function ConnectionsSettings() {
     const note = next ? upkeep[machine.id] : undefined;
     return {
       machine,
+      // The buttons stay usable meanwhile: a person's own setup stops the app's and goes first.
       upkeep: upkeepLine(note),
-      // Its own update or restart is under way: a second one would cross it.
-      tended: note?.kind === "updating" || note?.kind === "starting",
       engine: next && build !== undefined ? engine : undefined,
       seen: next ? lastSeen[machine.id] : undefined,
       needsUpdate: check?.needsUpdate || behind,
@@ -781,7 +780,7 @@ export function ConnectionsSettings() {
                     {needsUpdate ? (
                       <button
                         className={button}
-                        disabled={busy || row.tended}
+                        disabled={busy}
                         title="Installs the matching host and restarts it. Active agent turns will be interrupted."
                         onClick={() => void run(machine, true)}
                       >
@@ -790,7 +789,7 @@ export function ConnectionsSettings() {
                     ) : null}
                     <button
                       className={button}
-                      disabled={busy || row.tended}
+                      disabled={busy}
                       onClick={() => void run(machine)}
                     >
                       Reconnect
