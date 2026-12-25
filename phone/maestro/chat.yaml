@@ -1,19 +1,18 @@
-# Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent and a session in "proj").
+# Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent, project "proj").
+# Starts a chat from the phone, then answers a question, allows a command and stops a long turn inside it.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
-- launchApp
-- tapOn: "proj"
-- tapOn: "claude · .*"
-# Question: pick an option and send it.
-- tapOn:
-    id: "composer"
+- runFlow: new-chat-asks.yaml
 - inputText: "pick [[fake:question]]"
-- tapOn: "↑"
+- tapOn:
+    id: "new-chat-start"
+# Question: pick an option and send it.
 - extendedWaitUntil:
-    visible: "Which color?"
-    timeout: 15000
+    visible: "Which color\\?"
+    timeout: 20000
 - tapOn: "Blue"
-- tapOn: "Send"
+- tapOn:
+    id: "question-send"
 - extendedWaitUntil:
     visible: "You answered: \"Blue\".*"
     timeout: 15000
@@ -21,25 +20,36 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - tapOn:
     id: "composer"
 - inputText: "approve this [[fake:approval]]"
-- tapOn: "↑"
+- tapOn:
+    id: "send"
 - extendedWaitUntil:
-    visible: "Allow this?"
+    visible:
+      id: "approval-card"
     timeout: 15000
 - tapOn: "Allow"
 - extendedWaitUntil:
-    notVisible: "Allow this?"
+    notVisible:
+      id: "approval-card"
     timeout: 15000
 # Stop a long turn.
 - tapOn:
     id: "composer"
 - inputText: "[[fake:long secs=30]]"
-- tapOn: "↑"
+- tapOn:
+    id: "send"
 - extendedWaitUntil:
-    visible: "■"
+    visible:
+      id: "stop"
     timeout: 10000
-- tapOn: "■"
+- tapOn:
+    id: "stop"
 - extendedWaitUntil:
-    notVisible: "■"
+    notVisible:
+      id: "stop"
     timeout: 10000
-- tapOn: "←"
-- assertVisible: "claude · .*"
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "chats-list"
+- assertVisible:
+    id: "chat-row-.*"

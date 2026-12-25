@@ -1,24 +1,41 @@
-# Run by tests/phone-hub/android.mjs inside tests/smoke/phone-hub-android.json:
+# Run by tests/phone-hub/android.mjs and ios.mjs inside the phone-hub smoke runs:
 # the Mac window is hidden and its chat is waiting on an approval.
 appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 ---
 - launchApp
-# One list: the hub's own project and the Mac's project, labelled by machine.
+# Android asks before it follows a pairing link.
+- runFlow:
+    when:
+      visible: "Connect to this machine\\?"
+    commands:
+      - tapOn: "Connect"
+# The Mac's chat waits on the first tab, with its answer on the card.
+- extendedWaitUntil:
+    visible:
+      id: "need-allow"
+    timeout: 20000
+- assertVisible: "Needs you"
+- takeScreenshot: 01-mac-asks
+# A tap right after the cards moved doesn't count, so try until it does.
+- repeat:
+    times: 6
+    while:
+      visible:
+        id: "need-allow"
+    commands:
+      - assertVisible:
+          id: "tab-chats"
+      - tapOn:
+          id: "need-allow"
+          optional: true
+- assertNotVisible:
+    id: "need-allow"
+- takeScreenshot: 02-allowed
+# One list: the hub's own project and the Mac's project, each with its machine.
+- tapOn:
+    id: "tab-projects"
 - extendedWaitUntil:
     visible: "${HUB_PROJECT}"
     timeout: 15000
-- extendedWaitUntil:
-    visible: "Mac.*"
-    timeout: 15000
-- takeScreenshot: 01-one-list
-- tapOn: "monocode-smoke-.*"
-- tapOn: "codex · .*"
-- extendedWaitUntil:
-    visible: "Allow this?"
-    timeout: 15000
-- takeScreenshot: 02-mac-asks
-- tapOn: "Allow"
-- extendedWaitUntil:
-    notVisible: "Allow this?"
-    timeout: 15000
-- takeScreenshot: 03-allowed
+- assertVisible: "monocode-smoke-.*"
+- takeScreenshot: 03-one-list

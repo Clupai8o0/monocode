@@ -244,7 +244,8 @@ private fun ApprovalCard(title: String, detail: String?, enabled: Boolean, decid
         }
         Text(title, Modifier.fillMaxWidth().panel(Mono.RowShape, Mono.Background).padding(10.dp), style = Type.Footnote.mono)
         if (detail != null) {
-            Text(detail, color = Mono.TextMuted, style = Type.Caption.mono, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            // All of it: what is cut off here would be allowed unread.
+            Text(detail, color = Mono.TextMuted, style = Type.Caption.mono)
         }
         ChoiceLayout(Modifier.alpha(if (enabled) 1f else 0.45f)) {
             CardButton("Deny", { decide(Decision.Deny) }, enabled = enabled)

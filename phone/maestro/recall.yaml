@@ -5,6 +5,8 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
     arguments:
       demo: true
 - tapOn:
+    id: "tab-more"
+- tapOn:
     id: "recall"
 - assertVisible: "Which pattern\\?"
 - assertNotVisible:
@@ -14,7 +16,8 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - assertVisible: "Working with arrays"
 - assertVisible: "1 of 3 steps done"
 - assertVisible: "Fixed-size windows"
-- tapOn: "Back|←"
+- tapOn:
+    id: "back"
 - assertVisible: "Which pattern\\?"
 - tapOn:
     id: "recall-show"

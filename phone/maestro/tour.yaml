@@ -1,0 +1,90 @@
+# The debug demo: every screen with sample data, no machine needed. Screenshots land in the test output folder.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- assertVisible: "Needs you"
+- assertVisible: "Which format should the export use\\?"
+- takeScreenshot: tour-01-chats
+# Answer a question on its card.
+- tapOn: "CSV"
+- extendedWaitUntil:
+    notVisible: "Which format should the export use\\?"
+    timeout: 5000
+# Allow a command on its card. The cards just moved, and a tap right after a move doesn't count, so try until it does.
+- repeat:
+    times: 6
+    while:
+      visible:
+        id: "need-allow"
+    commands:
+      - assertVisible:
+          id: "chats-list"
+      - tapOn:
+          id: "need-allow"
+          optional: true
+- assertNotVisible: "Needs you"
+- tapOn:
+    id: "chat-row-sess-2"
+- assertVisible:
+    id: "transcript"
+- assertVisible:
+    id: "composer"
+- takeScreenshot: tour-02-chat
+- tapOn:
+    id: "back"
+- tapOn:
+    id: "tab-projects"
+- assertVisible:
+    id: "projects-list"
+- takeScreenshot: tour-03-projects
+- tapOn:
+    id: "project-.*"
+    index: 0
+- assertVisible:
+    id: "project-chats"
+- takeScreenshot: tour-04-project
+- tapOn:
+    id: "back"
+- tapOn:
+    id: "tab-more"
+- assertVisible:
+    id: "more-list"
+- assertVisible: "Learn"
+- takeScreenshot: tour-05-more
+- tapOn:
+    id: "add-machine"
+- assertVisible:
+    id: "pair-scan"
+- takeScreenshot: tour-06-connect
+- tapOn:
+    id: "pair-close"
+- tapOn:
+    id: "new-chat"
+- assertVisible:
+    id: "new-chat-sheet"
+- takeScreenshot: tour-07-new-chat
+- tapOn:
+    id: "new-chat-model"
+- assertVisible:
+    id: "model-sheet"
+- scrollUntilVisible:
+    element:
+      id: "mode-full-access"
+    direction: DOWN
+- tapOn:
+    id: "mode-full-access"
+- takeScreenshot: tour-08-model
+- tapOn:
+    id: "close"
+    childOf:
+      id: "model-sheet"
+- tapOn:
+    id: "close"
+- assertVisible:
+    id: "tab-chats"

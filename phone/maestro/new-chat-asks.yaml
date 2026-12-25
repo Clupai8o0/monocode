@@ -1,0 +1,27 @@
+# Shared start: opens the new chat page for a Claude chat that asks before it does anything.
+# The page starts from the last pick, which another flow may have left on "Everything".
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- runFlow: open.yaml
+- tapOn:
+    id: "new-chat"
+- extendedWaitUntil:
+    visible:
+      id: "new-chat-model"
+    timeout: 20000
+- tapOn:
+    id: "new-chat-model"
+- tapOn:
+    id: "harness-claude"
+- scrollUntilVisible:
+    element:
+      id: "mode-supervised"
+    direction: DOWN
+- tapOn:
+    id: "mode-supervised"
+- tapOn:
+    id: "close"
+    childOf:
+      id: "model-sheet"
+- tapOn:
+    id: "new-chat-message"

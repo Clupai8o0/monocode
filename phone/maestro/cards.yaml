@@ -1,0 +1,72 @@
+# Needs `./dev.sh host` and `./dev.sh install` first (local host with the fake agent, project "proj").
+# A chat that waits is answered from its card on the first tab, without opening it: first a command, then a question.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- runFlow: new-chat-asks.yaml
+- inputText: "approve this [[fake:approval]]"
+- tapOn:
+    id: "new-chat-start"
+- extendedWaitUntil:
+    visible:
+      id: "approval-card"
+    timeout: 20000
+- tapOn:
+    id: "back"
+- extendedWaitUntil:
+    visible:
+      id: "need-allow"
+    timeout: 15000
+- assertVisible: "Needs you"
+- takeScreenshot: cards-01-command
+# A tap right after the cards moved doesn't count, so try until it does.
+- repeat:
+    times: 6
+    while:
+      visible:
+        id: "need-allow"
+    commands:
+      - assertVisible:
+          id: "chats-list"
+      - tapOn:
+          id: "need-allow"
+          optional: true
+- assertNotVisible:
+    id: "need-allow"
+# The same chat now asks a question with options.
+- tapOn:
+    id: "chat-row-.*"
+    index: 0
+- tapOn:
+    id: "composer"
+- inputText: "pick [[fake:question]]"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible:
+      id: "question-card"
+    timeout: 15000
+- tapOn:
+    id: "back"
+- extendedWaitUntil:
+    visible: "Which color\\?"
+    timeout: 15000
+- assertVisible:
+    id: "chats-list"
+- takeScreenshot: cards-02-question
+- repeat:
+    times: 6
+    while:
+      visible: "Blue"
+    commands:
+      - assertVisible:
+          id: "chats-list"
+      - tapOn:
+          text: "Blue"
+          optional: true
+- assertNotVisible: "Needs you"
+- tapOn:
+    id: "chat-row-.*"
+    index: 0
+- extendedWaitUntil:
+    visible: "You answered: \"Blue\".*"
+    timeout: 15000

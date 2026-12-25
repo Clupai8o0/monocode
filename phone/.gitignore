@@ -9,3 +9,5 @@ local.properties
 # Tool caches for builders that may only write inside this folder (GRADLE_USER_HOME, KONAN_DATA_DIR).
 .gradle-home/
 .konan/
+# Your own machine addresses for dev.sh.
+dev.env

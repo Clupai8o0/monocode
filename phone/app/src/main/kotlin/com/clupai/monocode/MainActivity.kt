@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clupai.monocode.model.FakePhoneModel
+import com.clupai.monocode.model.Screen
 import com.clupai.monocode.ui.AppRoot
 import com.clupai.monocode.ui.Locked
 
@@ -37,7 +38,7 @@ class MainActivity : ComponentActivity()
                 else -> intent?.data
             })
         }
-        val phone = if (demo) FakePhoneModel() else model
+        val phone = if (demo) FakePhoneModel(Screen.Chats) else model
         locked = phone == null
         // The keystore can open between the two looks at it.
         if (!locked) {

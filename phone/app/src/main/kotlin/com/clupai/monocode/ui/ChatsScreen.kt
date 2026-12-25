@@ -1,5 +1,6 @@
 package com.clupai.monocode.ui
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,8 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -44,12 +48,46 @@ import com.clupai.monocode.model.FeedMachine
 import com.clupai.monocode.model.PhoneModel
 import com.clupai.monocode.ui.Type.mono
 
+/**
+ * A card can turn into another request, or slide under the finger, in the moment before a tap. Answers given that soon
+ * after a change were meant for what was there before, so they don't count.
+ */
+internal class CardGuard(private val clock: () -> Long = SystemClock::elapsedRealtime)
+{
+    private var last: List<String>? = null
+    private var since: Long? = null
+
+    val settled: Boolean get() = since?.let { clock() - it > SETTLE_MS } ?: true
+
+    /** Told what stands on the page after each drawing of it. The first look is no change. */
+    fun seen(standing: List<String>)
+    {
+        if (last != null && last != standing) {
+            since = clock()
+        }
+        last = standing
+    }
+
+    private companion object
+    {
+        const val SETTLE_MS = 500L
+    }
+}
+
+internal val FeedChat.requestKey: String get() = row.request?.let { "${it.runId}/${it.requestId}" }.orEmpty()
+
+/** Everything about its card that can move the buttons on it, or on the ones below. */
+internal val FeedChat.standing: String get() = "$id $requestKey ${row.request?.count ?: 0} $offline"
+
 @Composable
 fun ChatsScreen(ui: PhoneUi, bottom: Dp)
 {
     val model = ui.model
     val feed by model.feed.collectAsState()
     val now = rememberMinute()
+    val cards = remember { CardGuard() }
+    val standing = machineNotes(feed.machines) + feed.needsYou.map { it.standing }
+    SideEffect { cards.seen(standing) }
     Refreshable(model, Modifier.fillMaxSize()) {
         LazyColumn(
             Modifier.fillMaxSize().testTag("chats-list"),
@@ -63,7 +101,9 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
             if (feed.needsYou.isNotEmpty()) {
                 item("Needs you") { SectionTitle("Needs you") }
                 items(feed.needsYou, key = { "Needs you/${it.id}" }, contentType = { "card" }) { chat ->
-                    NeedCard(chat, model, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) { model.openChat(chat) }
+                    NeedCard(chat, model, { cards.settled }, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
+                        model.openChat(chat)
+                    }
                 }
             }
             chats("Working", feed.working, now, model)
@@ -176,7 +216,7 @@ internal fun moreText(request: ChatRequest): String? = when {
 
 /** One chat that waits, with its answer right there. */
 @Composable
-fun NeedCard(chat: FeedChat, model: PhoneModel, modifier: Modifier = Modifier, open: () -> Unit)
+fun NeedCard(chat: FeedChat, model: PhoneModel, settled: () -> Boolean, modifier: Modifier = Modifier, open: () -> Unit)
 {
     Column(
         modifier.fillMaxWidth().testTag("need-card-${chat.row.id}").panel(Mono.CardShape).padding(14.dp),
@@ -203,7 +243,8 @@ fun NeedCard(chat: FeedChat, model: PhoneModel, modifier: Modifier = Modifier, o
         if (chat.offline) {
             Hint("${chat.machine} can't be reached, so this can't be answered now.")
         } else {
-            Choices(chat, model, open)
+            // New buttons for a new request: a finger already down on the old ones lets go of them.
+            key(chat.requestKey) { Choices(chat, model, settled, open) }
         }
     }
 }
@@ -230,15 +271,17 @@ private fun Asked(request: ChatRequest?)
 }
 
 @Composable
-private fun Choices(chat: FeedChat, model: PhoneModel, open: () -> Unit)
+private fun Choices(chat: FeedChat, model: PhoneModel, settled: () -> Boolean, open: () -> Unit)
 {
     val haptics = LocalHapticFeedback.current
     val request = chat.row.request
     val question = cardQuestion(request)
     val ready = !chat.answering
     val approve = { decision: Decision ->
-        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-        model.approve(chat, decision)
+        if (settled()) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            model.approve(chat, decision)
+        }
     }
     ChoiceLayout(Modifier.fillMaxWidth().alpha(if (ready) 1f else 0.45f)) {
         if (request?.kind == "approval") {
@@ -251,8 +294,10 @@ private fun Choices(chat: FeedChat, model: PhoneModel, open: () -> Unit)
         } else if (question != null) {
             for (option in question.options) {
                 CardButton(option.label, {
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    model.answer(chat, mapOf(question.id to listOf(option.id)), emptyMap())
+                    if (settled()) {
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        model.answer(chat, mapOf(question.id to listOf(option.id)), emptyMap())
+                    }
                 }, detail = option.description.nonBlank(), enabled = ready)
             }
             CardButton("Reply", open, enabled = ready)

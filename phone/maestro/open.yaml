@@ -1,0 +1,15 @@
+# Shared start of the flows that need a machine: opens the app and says yes to a pairing link that still waits.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp
+- runFlow:
+    when:
+      visible: "Connect to this machine\\?"
+    commands:
+      - tapOn: "Connect"
+- extendedWaitUntil:
+    visible:
+      id: "tab-chats"
+    timeout: 20000
+- tapOn:
+    id: "tab-chats"

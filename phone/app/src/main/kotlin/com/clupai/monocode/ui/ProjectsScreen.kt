@@ -205,7 +205,7 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
                         }
                     }
                     if (chats.isEmpty() && older.isEmpty()) {
-                        item("nothing") { NoProjectChats(loading = sessions == null) }
+                        item("nothing") { NoProjectChats(projectEmptyText(project.machine, project.offline, sessions != null)) }
                     }
                 }
             }
@@ -235,15 +235,22 @@ private fun ProjectHeader(project: FeedProject)
     }
 }
 
+/** What a project page with no chats says. Null while its chats are still on their way. */
+internal fun projectEmptyText(machine: String, offline: Boolean, loaded: Boolean): String? = when {
+    loaded -> "No chats here yet. Start one with the pencil button."
+    offline -> "$machine can't be reached, so its chats here can't be loaded now."
+    else -> null
+}
+
 @Composable
-private fun NoProjectChats(loading: Boolean)
+private fun NoProjectChats(text: String?)
 {
     Box(Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 60.dp), contentAlignment = Alignment.Center) {
-        if (loading) {
+        if (text == null) {
             Spinner(22.dp, Mono.TextMuted)
         } else {
-            Text("No chats here yet. Start one with the pencil button.", Modifier.testTag("project-empty"),
-                color = Mono.TextMuted, style = Type.Subheadline, textAlign = TextAlign.Center)
+            Text(text, Modifier.testTag("project-empty"), color = Mono.TextMuted, style = Type.Subheadline,
+                textAlign = TextAlign.Center)
         }
     }
 }
