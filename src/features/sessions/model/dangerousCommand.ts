@@ -14,6 +14,11 @@ export function dangerReason(command: unknown, opts: { cwd?: string } = {}): str
   const text = commandText(command);
   if (!text) return null;
   const state = fresh(projectFolder(opts.cwd));
+  // A home folder or above is no project, but relative paths still start there.
+  if (!state.cwd && opts.cwd?.startsWith("/")) {
+    state.start = normalize(opts.cwd);
+    state.dirs = [state.start];
+  }
   if (text.length <= MAX_READ) return scan(text, 0, state, NO_INPUT);
   const read = withoutWritten(text);
   if (read.length <= MAX_READ) return scan(read, 0, state, NO_INPUT);
@@ -145,7 +150,7 @@ type Nested = { text: string; at: number };
 
 /** A `( ... )` and, once read, what is set inside it. */
 type Group = { parent: Group | null; frame?: Frame };
-type Frame = { dirs: string[] };
+type Frame = { dirs: string[]; lost?: boolean };
 
 /** The frame of `group`: a copy of what surrounds it, made on first use. */
 function frameOf(group: Group | null, root: Frame): Frame {
@@ -154,7 +159,7 @@ function frameOf(group: Group | null, root: Frame): Frame {
   for (; at && !at.frame; at = at.parent) fresh.push(at);
   let frame = at?.frame ?? root;
   for (let i = fresh.length - 1; i >= 0; i--) {
-    frame = { dirs: frame.dirs };
+    frame = { dirs: frame.dirs, lost: frame.lost };
     fresh[i].frame = frame;
   }
   return frame;
@@ -184,6 +189,11 @@ type State = {
   passed: string[];
   /** Folders a `popd` may go back to. */
   saved: string[];
+  /** The starting folder, when it is no project: it stays a candidate after a
+   * `cd` that cannot be read. */
+  start?: string;
+  /** A `cd` went somewhere unread, so a relative one cannot start from `cwd`. */
+  lost?: boolean;
   /** The line is too long to follow variables and `cd`. */
   blind?: boolean;
   /** Arguments of this command that are paths into the project. */
@@ -228,15 +238,19 @@ function scan(line: string, depth: number, state: State, input: Input): string |
   const brief = new Map<string, Brief>();
   let upstream: Input = NO_INPUT;
   // Where a `( ... )` goes with `cd` is forgotten after it.
-  const root: Frame = { dirs: state.dirs };
+  const root: Frame = { dirs: state.dirs, lost: state.lost };
   let group: Group | null = null;
   let frame = root;
   const enter = (next: Group | null) => {
     frame.dirs = state.dirs;
+    frame.lost = state.lost;
     group = next;
     frame = frameOf(next, root);
     state.dirs = frame.dirs;
+    state.lost = frame.lost;
   };
+  // Heredocs read inside loops and groups, which may be piped on as a whole.
+  const held: string[] = [];
   // The `if`, `case` and loops that are open.
   const compounds: Compound[] = [];
   const closeCompound = () => {
@@ -286,6 +300,16 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       echoed: [...input.echoed, ...upstream.echoed],
       remote: input.remote || upstream.remote,
     };
+    // `done`, `fi` and `esac` speak for all that was read before them.
+    const closer = /^(done|fi|esac)$/.test(command.words[0]?.text ?? "");
+    if ((compounds.length || command.scope) && held.length < MAX_CARRIED) held.push(...command.docs);
+    // `>(sh)` hands what the command reads to a shell.
+    if (command.procs.some((proc) => SHELL_PROC.test(proc))) {
+      for (const doc of closer ? [...reads.docs, ...held] : reads.docs) {
+        const fed = scan(doc, depth + 1, copy(state), NO_INPUT);
+        if (fed) return fed;
+      }
+    }
     const reason =
       scanNested(n) ??
       judgeEmptied(command, state) ??
@@ -318,8 +342,9 @@ function scan(line: string, depth: number, state: State, input: Input): string |
       for (const file of command.writes) state.files.add(local(file));
       if (name === "tee") for (const file of texts.slice(start + 1)) state.files.add(local(file));
     }
+    const passed = closer || command.scope?.end === n + 1 ? held : [];
     upstream = {
-      docs: upstream.docs.concat(command.docs).slice(-MAX_CARRIED),
+      docs: upstream.docs.concat(command.docs, passed).slice(-MAX_CARRIED),
       echoed:
         name === "echo" || name === "printf"
           ? upstream.echoed.concat(texts.slice(start + 1).join(" ")).slice(-MAX_CARRIED)
@@ -433,13 +458,17 @@ function trackCd(words: Token[], state: State, certain: boolean, sure: boolean, 
   if (name === "popd") state.dirs = folders(state.dirs, state.saved);
   if (name === "pushd") state.saved = folders(state.saved, state.dirs);
   if (name === "cd" || name === "pushd") {
-    const only = foldersAfter(state.dirs, to, true, state.cwd);
+    const from = state.lost ? "" : state.cwd;
+    const only = foldersAfter(state.dirs, to, true, from);
+    if (!only.length) state.lost = true;
     if (next && (only.length || TEMP_ROOT.test(to))) {
       state.passed = folders(state.passed, state.dirs);
       state.dirs = only;
     } else {
-      state.dirs = foldersAfter(state.dirs, to, sure, state.cwd);
+      state.dirs = foldersAfter(state.dirs, to, sure, from);
     }
+    // Unread, so it may not have left the home folder it started in.
+    if (state.start && !only.length && !TEMP_ROOT.test(to)) state.dirs = folders(state.dirs, [state.start]);
   }
   // These may move elsewhere in ways not read here.
   if (/^(eval|source|\.)$/.test(name) && state.where === "temp") state.where = undefined;
@@ -793,6 +822,7 @@ function substitutions(inner: string): string[] {
 }
 
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
+const SHELL_PROC = /^\s*(\/\S*\/)?(ba|z|da|k|fi)?sh\b/;
 /** Wrappers that run the rest of their words as a command, each with the
  * options that take the next word as a value. */
 const WRAPPERS = new Map<string, string[]>([
@@ -1671,7 +1701,7 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
       if (name === "chmod" || name === "chown") {
         const everything = operands(argv).some((arg) =>
           inFolders(arg, ctx.state).some(([path]) =>
-            /^(\/|~|\$HOME|\/Users\/[^/]+)\/?$/.test(path.replace(/^\.\.(?=\/)/, "")),
+            /^(\/|~|\$HOME|\/Users(\/[^/]+)?|\/home(\/[^/]+)?)\/?$/.test(path.replace(/^\.\.(?=\/)/, "")),
           ),
         );
         return (short.has("R") || long.has("recursive")) && everything ? ACCESS : null;

@@ -759,6 +759,74 @@ describe("commands a full-access Mono still asks about", () => {
     expect(dangerReason(command)).not.toBeNull();
   });
 
+  describe.each(["/Users/x", "/Users", "/"])("started in %s", (cwd) => {
+    it.each([
+      "rm .zshrc",
+      "rm Documents/taxes.pdf",
+      "rm -f .ssh/id_ed25519",
+      "rm -rf Documents/build",
+      "cd Documents && rm taxes.pdf",
+      "find Documents -name build -exec rm -rf {} +",
+      "chmod -R 777 .",
+      "rsync -a --delete a/ build/",
+      "rm -rf code",
+      "git clean -fdx",
+    ])("asks: %s", (command) => {
+      expect(dangerReason(command, { cwd })).not.toBeNull();
+    });
+  });
+
+  it.each([
+    "cd code/app && rm -rf dist",
+    "rm -rf code/app/node_modules",
+    "rm -rf /Users/x/code/app/node_modules",
+    "rm -rf /tmp/x",
+    "T=$(mktemp -d); rm -rf $T",
+    "ls -la",
+    "cd code/app && npm test",
+    "cd code/app && git status",
+  ])("runs when started in home: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x" })).toBeNull();
+  });
+
+  it.each([
+    'cd "$DIR" && npm i && cd .. && rm -rf dist',
+    "for d in packages/*; do cd $d; npm i; cd ../..; done; rm -rf node_modules",
+  ])("does not count from the project after an unread cd: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
+  });
+
+  it("keeps an unread cd inside its group", () => {
+    expect(dangerReason("(cd $X); cd .. && rm notes.txt", { cwd: "/Users/x/work/proj" })).not.toBeNull();
+  });
+
+  it.each([
+    "tee >(sh) <<'EOF'\nrm -rf ~/x\nEOF",
+    "cat <<'EOF' | tee >(bash -x)\nrm -rf ~/x\nEOF",
+    "for i in 1; do cat <<'EOF'\nrm -rf ~/x\nEOF\ndone | sh",
+    "if true; then cat <<'EOF'\nrm -rf ~/x\nEOF\nfi | bash",
+    "for i in 1; do cat <<'EOF'\nrm -rf ~/x\nEOF\ndone > >(sh)",
+    "{ cat <<'EOF'\nrm -rf ~/x\nEOF\necho; } | sh",
+  ])("asks about a heredoc that reaches a shell (%#)", (command) => {
+    expect(asks(command)).toBe(true);
+  });
+
+  it.each([
+    'cd "$DIR" && rm .zshrc',
+    'cd "$DIR" && rm -rf Documents',
+    "cd $d; rm .zshrc",
+    'cd /tmp/a && cd "$DIR" && rm .zshrc',
+  ])("keeps the home folder it started in after an unread cd: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x" })).not.toBeNull();
+  });
+
+  it.each([
+    'cd "$DIR" && npm i && cd .. && rm -rf dist',
+    "for d in packages/*; do cd $d; npm i; cd ../..; done; rm -rf node_modules",
+  ])("still runs with no cwd: %s", (command) => {
+    expect(dangerReason(command)).toBeNull();
+  });
+
   it("stays fast with many temp variables", () => {
     const line = Array.from({ length: 20_000 }, (_, i) => `A${i}=/tmp/a; `).join("");
     const start = performance.now();
