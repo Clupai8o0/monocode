@@ -63,6 +63,18 @@ describe("nameParties", () => {
     expect(to({ name: "Somewhere" }, [], "app").harness).toBeUndefined();
   });
 
+  it("does not take the receiver for an outside sender with the same title", () => {
+    const row = { ...entry({ sessionId: "a" }), from: { name: "Fix login" } };
+    expect(nameParties([row], [open])[0].from.sessionId).toBeUndefined();
+    const sender = { ...open, title: "claude · Fix [a1b2c3]" };
+    expect(to({ name: "Fix [a1b2c3]" }, [sender, { ...open, id: "s", title: "claude · Fix" }]).sessionId).toBe("s");
+  });
+
+  it("matches a chat titled with a web address", () => {
+    const link = { ...open, id: "l", title: "claude · https://example.com/x" };
+    expect(to({ name: "https://example.com/x" }, [link]).sessionId).toBe("l");
+  });
+
   it("never shows a socket address, and leaves You alone", () => {
     expect(to({ name: "uds:/tmp/cc-socks/97.sock" })).toMatchObject({ name: undefined, harness: "claude" });
     const all = { ...entry({ sessionId: "b" }, "all"), from: { name: "You", cwd: "/work/yap" } };

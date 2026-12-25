@@ -21,7 +21,7 @@ export type MessagesChipProps = {
     /** `from` is the project the send started in, fixed for the whole batch. */
     submit(id: string, text: string, requestId: string, from?: string): Promise<boolean>;
   };
-  /** Every chat this window knows, open ones first. */
+  /** Every chat this window knows, open ones first. A new function means the saved ones changed. */
   sessions?(): readonly KnownSession[];
 };
 
@@ -46,7 +46,7 @@ function EnabledChip({ variant = "footer", project, sendToAll, sessions }: Messa
   const stored = useMessageLog();
   // Read again on open, so new titles and chats show. Naming comes before the client
   // check: a receiver known only by name may turn out to be in a client project.
-  const log = useMemo(() => nameParties(stored, sessions?.() ?? []), [stored, open]);
+  const log = useMemo(() => nameParties(stored, sessions?.() ?? []), [stored, open, project, sessions]);
   // Every folder the feed could show, checked at its real location (Send to all checks its own).
   const paths = useMemo(() => [project, ...log.flatMap(({ from, to }) => [from, to].flatMap(({ cwd, maybe = [] }) => [cwd, ...maybe]))]
     .filter((path): path is string => !!path), [log, project]);

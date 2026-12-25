@@ -206,6 +206,16 @@ describe("Messages", () => {
     expect(panel().textContent).not.toContain("private");
   });
 
+  it("stops counting a client message once that project's saved chats load", async () => {
+    recordMessage({ ...app, to: { name: "Client chat" }, text: "private" });
+    const show = (sessions: () => typeof known) => act(async () => root.render(
+      <MessagesChip project="/home" sendToAll={{ candidates, submit }} sessions={sessions} />));
+    await show(() => []);
+    expect(chip().querySelector("[data-messages-unseen]")).not.toBeNull();
+    await show(() => known);
+    expect(chip().querySelector("[data-messages-unseen]")).toBeNull();
+  });
+
   it("updates an empty open panel on storage events and falls back to the sender", () => {
     render();
     click(chip());

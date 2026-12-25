@@ -308,6 +308,18 @@ describe("a receiver known by name", () => {
     expect(messageLog().find(({ id }) => id === second.id)?.status).toBe("sent");
   });
 
+  it("never moves a send by address, or by another sender, to a different chat", async () => {
+    recordPeerSend({ from: { sessionId: "p", cwd: "/work" }, toName: "uds:/tmp/1.sock", toSessionId: "B", body: "same", ok: true, at: 100 });
+    recordPeerReceive({ to: { sessionId: "A", cwd: "/work" }, fromName: "P", fromSessionId: "p", body: "same", at: 200 });
+    expect(messageLog()).toHaveLength(2);
+    resetMessageLogForTest();
+    localStorage.clear();
+    send("B", 100);
+    recordPeerReceive({ to: { sessionId: "A", cwd: "/work" }, fromName: "Outside", body: "same", at: 200 });
+    expect(messageLog()).toHaveLength(2);
+    expect((await import("./messageLog")).visibleMessages(messageLog(), "/work", isClient)).toHaveLength(1);
+  });
+
   it("lets the receipt correct a wrong guess instead of listing the message twice", () => {
     send("A", 100);
     recordPeerReceive({ to: { sessionId: "other-window", cwd: "/work" }, fromName: "P", fromSessionId: "p", body: "same", at: 200 });

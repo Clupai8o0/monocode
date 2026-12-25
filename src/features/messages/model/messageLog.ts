@@ -318,6 +318,12 @@ function peerKey(body: string): string
   return body.trim().replace(/\s+/g, " ").slice(0, 160);
 }
 
+/** A socket address, which leads to exactly one running chat. A name may fit several. */
+export function isAddress(name: string | undefined): boolean
+{
+  return /^(uds|unix|ipc):/.test(name ?? "");
+}
+
 function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): MessageEntry | undefined
 {
   const { kind, key, paired, status, at, from, to } = incoming;
@@ -330,13 +336,16 @@ function pairPeer(rows: readonly MessageEntry[], incoming: MessageEntry): Messag
     }
     // Two known, different senders are never the same message.
     const sameSender = !row.from.sessionId || !from.sessionId || row.from.sessionId === from.sessionId;
-    return sameSender && (paired?.receive
+    // A receiver found by name is a guess (another window may have a chat with that title), so
+    // a receipt from the same sender may correct it. One reached by address is certain.
+    const sentTo = paired?.send ? to : row.to;
+    const sameReceiver = !row.to.sessionId || !to.sessionId || row.to.sessionId === to.sessionId
+      || (!isAddress(sentTo.name) && !!from.sessionId && row.from.sessionId === from.sessionId);
+    return sameSender && sameReceiver && (paired?.receive
       ? row.paired?.send && !row.paired.receive
       : row.paired?.receive && !row.paired.send);
   });
-  // Identical text can have several senders and receivers. Prefer the known ones. A receiver
-  // found by name is a guess (another window may have a chat with that title), so the receipt
-  // may still pair with, and correct, a send that guessed wrong.
+  // Identical text can have several senders and receivers. Prefer the known ones.
   const fit = (a: MessageParty, b: MessageParty) =>
     !a.sessionId || !b.sessionId ? 1 : a.sessionId === b.sessionId ? 2 : 0;
   const score = (row: MessageEntry) => fit(row.to, to) * 3 + fit(row.from, from);

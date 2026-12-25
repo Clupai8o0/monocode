@@ -1,6 +1,6 @@
 import type { HarnessId } from "../../sessions/model/session";
 import { HARNESS_LABEL, sessionDisplayTitle } from "../../sessions/model/session";
-import type { MessageEntry, MessageParty } from "./messageLog";
+import { isAddress, type MessageEntry, type MessageParty } from "./messageLog";
 
 /** What the feed needs to know about a chat, open or saved. */
 export type KnownSession = { id: string; title: string; cwd: string; harness: HarnessId };
@@ -39,11 +39,12 @@ function byTitle(sessions: Iterable<KnownSession>): Titles
   return titles;
 }
 
-function named(titles: Titles, name: string, kind: MessageEntry["kind"]): readonly KnownSession[]
+/** Chats `name` can mean, leaving out the one at the other end of the message. */
+function named(titles: Titles, name: string, kind: MessageEntry["kind"], otherEnd?: string): readonly KnownSession[]
 {
   // Only Claude sessions message each other directly.
   const find = (title: string) =>
-    (titles.get(title) ?? []).filter(({ harness }) => kind !== "peer" || harness === "claude");
+    (titles.get(title) ?? []).filter(({ id, harness }) => id !== otherEnd && (kind !== "peer" || harness === "claude"));
   const exact = find(name);
   // Agents may add the session's " [ref]" to its name.
   return exact.length ? exact : find(name.replace(/ \[[0-9a-f]+\]$/, ""));
@@ -52,8 +53,7 @@ function named(titles: Titles, name: string, kind: MessageEntry["kind"]): readon
 /** The open chat a direct message to `name` went to, or the projects it could be in when several fit. */
 export function peerReceiver(open: readonly KnownSession[], name: string, senderId?: string): MessageParty
 {
-  const others = open.filter(({ id }) => id !== senderId);
-  const found = named(byTitle(others), fromTitle(name).name, "peer");
+  const found = named(byTitle(open), fromTitle(name).name, "peer", senderId);
   return found.length > 1 ? { maybe: found.map(({ cwd }) => cwd) }
     : found.length ? { sessionId: found[0].id, cwd: found[0].cwd } : {};
 }
@@ -74,13 +74,12 @@ export function nameParties(entries: readonly MessageEntry[], sessions: readonly
   }
   const titles = byTitle(byId.values());
 
-  const resolve = (party: MessageParty, kind: MessageEntry["kind"], senderId?: string): NamedParty => {
+  const resolve = (party: MessageParty, kind: MessageEntry["kind"], otherEnd?: string): NamedParty => {
     // An address like uds:/tmp/cc-socks/123.sock means nothing to a reader.
-    const address = !!party.name && /^[a-z]+:\//.test(party.name);
-    const stored = party.name && !address ? fromTitle(party.name) : undefined;
+    const stored = party.name && !isAddress(party.name) ? fromTitle(party.name) : undefined;
     // Several chats fitted when it was sent: one of them missing now doesn't settle which it was.
     const found = !party.sessionId && !party.maybe && stored 
-      ? named(titles, stored.name, kind).filter(({ id }) => id !== senderId) : [];
+      ? named(titles, stored.name, kind, otherEnd) : [];
     const known = party.sessionId ? byId.get(party.sessionId) : found.length === 1 ? found[0] : undefined;
     return {
       sessionId: party.sessionId ?? known?.id,
@@ -93,7 +92,7 @@ export function nameParties(entries: readonly MessageEntry[], sessions: readonly
 
   return entries.map((entry) => ({
     ...entry,
-    from: entry.kind === "all" ? entry.from : resolve(entry.from, entry.kind),
+    from: entry.kind === "all" ? entry.from : resolve(entry.from, entry.kind, entry.to.sessionId),
     to: resolve(entry.to, entry.kind, entry.from.sessionId),
   }));
 }

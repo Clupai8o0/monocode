@@ -17701,6 +17701,11 @@ function Workspace({
       peerReceiver(sessionsRef.current, name, senderId),
     );
   }, []);
+  // Renewed when saved chats load, not on every streamed token of an open one.
+  const messageSessions = useCallback(
+    () => [...sessionsRef.current, ...history],
+    [history],
+  );
   const messagesSendToAll = useMemo(
     () =>
       sendToAllAdapter(
@@ -17762,7 +17767,7 @@ function Workspace({
             variant={insetLayout ? "inset" : "footer"}
             project={projectCwd}
             sendToAll={messagesSendToAll}
-            sessions={() => [...sessionsRef.current, ...historyRef.current]}
+            sessions={messageSessions}
           />
         }
       />
