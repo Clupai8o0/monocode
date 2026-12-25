@@ -302,6 +302,9 @@ export function createHostRpc(
       }
     })(), 0).unref?.();
   }
+  /** A phone knows this machine by the name in its code. */
+  const nameFor = (device: HostDevice) =>
+    (device.rights && options.phones?.()?.status().name) || hostname();
   const dispatch = async (
     method: unknown,
     params: Record<string, unknown>,
@@ -358,7 +361,7 @@ export function createHostRpc(
         result = {
           protocolVersion: HOST_PROTOCOL_VERSION,
           environmentId: engine.store.environmentId,
-          name: hostname(),
+          name: nameFor(device),
           platform: process.platform,
           build: options.build ?? { version },
           boot: engine.boot,
@@ -426,7 +429,7 @@ export function createHostRpc(
         break;
       case "projects.list": {
         const machine = {
-          id: engine.store.environmentId, name: hostname(), online: true, lastSeenAt: Date.now(),
+          id: engine.store.environmentId, name: nameFor(device), online: true, lastSeenAt: Date.now(),
         };
         // This computer's own window doesn't need its chats back; a phone does.
         const phone = !!device.rights;

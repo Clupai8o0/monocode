@@ -50,7 +50,7 @@ export function answerPhones(
     case "phones.setup": {
       if (params.off !== undefined && typeof params.off !== "boolean") throw new Error("Invalid switch");
       saveRelayConfig(store.directory, {
-        relay: text(params.relay, "relay address"),
+        relay: text(params.relay, "server address"),
         join: text(params.join, "join key"),
         name: text(params.name, "name"),
         off: params.off,

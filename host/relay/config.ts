@@ -24,14 +24,14 @@ export function relayAddress(value: string): string {
   try {
     url = new URL(value.includes("://") ? value : `https://${value}`);
   } catch {
-    throw new Error("Invalid relay address");
+    throw new Error("Invalid server address");
   }
   const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
-    throw new Error("The relay address must start with https://");
+    throw new Error("The server address must start with https://");
   }
   if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
-    throw new Error("Give the relay address without a path, like https://relay.example.com");
+    throw new Error("Give the server address without a path, like https://relay.example.com");
   }
   return url.origin;
 }
@@ -55,7 +55,7 @@ export function saveRelayConfig(
 ): RelayConfig {
   const saved = readRelayConfig(directory);
   const relay = change.relay === undefined ? saved?.relay : relayAddress(change.relay);
-  if (!relay) throw new Error("Give the relay's address with --relay");
+  if (!relay) throw new Error("Give the server's address with --relay");
   if (change.join !== undefined && !/^[\x21-\x7e]{0,256}$/.test(change.join)) throw new Error("Invalid join key");
   // A join key belongs to one relay, so it isn't shown to the next one.
   const joinKey = change.join ?? (relay === saved?.relay ? saved.join : undefined);

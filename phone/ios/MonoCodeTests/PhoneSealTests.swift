@@ -19,7 +19,7 @@ nonisolated final class PhoneSealTests: XCTestCase {
 
     func testAgreesLikeTheStandard()
     {
-        let own = bytes("77076d0a7318a57d3c16c17251b26645df4c2f92ebc0992ac177fba51db92c2a")
+        let own = bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
         let peer = bytes("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
         let base = bytes("09" + String(repeating: "00", count: 31))
         XCTAssertEqual(phoneSeal.agree(privateKey: own, publicKey: base), bytes("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
@@ -28,7 +28,7 @@ nonisolated final class PhoneSealTests: XCTestCase {
 
     func testRefusesBadKeys()
     {
-        let own = bytes("77076d0a7318a57d3c16c17251b26645df4c2f92ebc0992ac177fba51db92c2a")
+        let own = bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
         XCTAssertNil(phoneSeal.agree(privateKey: own, publicKey: Data(count: 32)))
         XCTAssertNil(phoneSeal.agree(privateKey: own, publicKey: Data(count: 31)))
         XCTAssertNil(phoneSeal.seal(key: Data(count: 16), nonce: Data(count: 12), plain: Data(), associated: Data()))

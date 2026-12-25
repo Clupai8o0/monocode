@@ -44,7 +44,7 @@ async function computer(options: { joinKey?: string; join?: string } = {}) {
   });
   const project = await engine.openProject(directory);
   saveRelayConfig(directory, { relay: relay.url, join: options.join, name: "Test Mac" });
-  const link = new RelayLink(store, createHostRpc(engine, ["codex"], { prewarmModels: false }));
+  const link: RelayLink = new RelayLink(store, createHostRpc(engine, ["codex"], { prewarmModels: false, phones: () => link }));
   cleanups.push(async () => {
     link.stop();
     finish();
@@ -123,6 +123,7 @@ test("a phone comes back without a code, after the computer reconnected", async 
   await online(link);
   const again = await phone(invite, first.it.keys);
   expect(await again.it.ready).toMatchObject({ device, name: "New name" });
+  expect((await again.it.call("environment.describe")).result.name).toBe("New name");
   expect((await again.it.call("projects.list")).status).toBe(200);
 });
 

@@ -21,7 +21,11 @@ nonisolated final class PhoneSeal: AppleSeal {
                                              authenticating: associated) else {
             return nil
         }
-        return box.ciphertext + box.tag
+        // Joined with +, the first byte would not be at index 0, because both are slices.
+        var sealed = Data(capacity: plain.count + 16)
+        sealed.append(box.ciphertext)
+        sealed.append(box.tag)
+        return sealed
     }
 
     func open(key: Data, nonce: Data, sealed: Data, associated: Data) -> Data?

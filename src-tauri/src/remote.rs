@@ -639,6 +639,11 @@ fn supported_remote_method(method: &str) -> bool {
             | "node.publish"
             | "node.commands"
             | "node.ack"
+            | "phones.get"
+            | "phones.setup"
+            | "phones.code"
+            | "phones.used"
+            | "phones.remove"
             | "accounts.list"
             | "commands.dispatch"
             | "attachments.upload"
@@ -1470,6 +1475,11 @@ mod tests {
             "node.publish",
             "node.commands",
             "node.ack",
+            "phones.get",
+            "phones.setup",
+            "phones.code",
+            "phones.used",
+            "phones.remove",
             "sync.get",
             "sync.put",
             "git.branches",

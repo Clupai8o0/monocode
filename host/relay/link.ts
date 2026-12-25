@@ -132,7 +132,7 @@ export class RelayLink {
       if (this.socket !== socket) return;
       this.lastHeard = Date.now();
       if (binary) this.frame(data);
-      else this.lost("The relay broke the protocol", SLOW_RETRY_MS);
+      else this.lost("The server sent something unexpected", SLOW_RETRY_MS);
     });
     socket.on("pong", own(() => {
       this.lastHeard = Date.now();
@@ -143,21 +143,21 @@ export class RelayLink {
       if (this.socket !== socket) return;
       const status = response.statusCode ?? 0;
       this.lost(
-        status === 401 ? "The relay refused this machine: check its join key"
-          : `The relay answered ${status}`,
+        status === 401 ? "The server refused this computer. Check its join key"
+          : `The server answered ${status}`,
         status >= 400 && status < 500 ? SLOW_RETRY_MS : undefined,
       );
     });
     socket.on("close", (code) => {
       if (this.socket !== socket) return;
       this.lost(
-        code === 4409 ? "Another copy of this machine is connected" : "The connection to the relay closed",
+        code === 4409 ? "Another copy of this computer is connected" : "The connection to the server closed",
         code === 4409 || code === 4400 ? SLOW_RETRY_MS : undefined,
       );
     });
     // Always listened to: an error nobody hears would stop the engine.
     socket.on("error", (error: NodeJS.ErrnoException) => {
-      if (this.socket === socket) this.lost(`Could not reach the relay (${error.code ?? "connection failed"})`);
+      if (this.socket === socket) this.lost(`Could not reach the server (${error.code ?? "connection failed"})`);
     });
   }
 
@@ -196,7 +196,7 @@ export class RelayLink {
     for (const channel of this.channels.values()) channel.checkDevice();
     if (this.socket?.readyState !== WebSocket.OPEN) return;
     if (this.lastPing > this.lastHeard && now - this.lastPing >= PONG_WITHIN_MS) {
-      this.lost("The relay stopped answering");
+      this.lost("The server stopped answering");
     } else if (now - Math.max(this.lastPing, this.lastHeard) >= PING_EVERY_MS) {
       this.lastPing = now;
       this.socket.ping();
@@ -215,7 +215,7 @@ export class RelayLink {
     } else if (type === Frame.open) {
       this.channels.get(connection)?.end();
       if (this.channels.size >= MAX_PHONES) {
-        this.lost("The relay broke the protocol", SLOW_RETRY_MS);
+        this.lost("The server sent something unexpected", SLOW_RETRY_MS);
         return;
       }
       this.channels.set(connection, this.channel(connection));
