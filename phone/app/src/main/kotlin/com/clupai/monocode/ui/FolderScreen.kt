@@ -43,6 +43,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -200,7 +201,7 @@ internal fun FolderPage(
         load()
         onPauseOrDispose {}
     }
-    CommitKeeper(work, changes)
+    CommitKeeper(work, changes, dockShown = part == FolderPart.Changes && edit)
 
     val file = files?.file
     // Back closes what is open before it leaves the page.
@@ -255,8 +256,9 @@ internal class KeyboardAway(private val focus: FocusManager) : NestedScrollConne
  * part.
  */
 @Composable
-private fun CommitKeeper(work: FolderWork, changes: ChangesState?)
+private fun CommitKeeper(work: FolderWork, changes: ChangesState?, dockShown: Boolean)
 {
+    val view = LocalView.current
     val haptics = LocalHapticFeedback.current
     LaunchedEffect(work, changes?.commits) { work.follow() }
     var before by remember(work) { mutableStateOf<GitStep?>(null) }
@@ -264,6 +266,11 @@ private fun CommitKeeper(work: FolderWork, changes: ChangesState?)
         val busy = changes?.busy
         if (before != null && busy == null) {
             haptics.performHapticFeedback(if (changes?.error == null) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
+            // On its own page the error reads itself out.
+            if (!dockShown) {
+                @Suppress("DEPRECATION")
+                changes?.error?.let(view::announceForAccessibility)
+            }
         }
         before = busy
     }

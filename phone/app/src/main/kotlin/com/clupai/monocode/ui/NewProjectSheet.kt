@@ -169,6 +169,7 @@ private fun NewProjectPage(
     LaunchedEffect(now.made) { now.made?.let(ui::added) }
     var naming by rememberSaveable { mutableStateOf(false) }
     var name by rememberSaveable { mutableStateOf("") }
+    val sources = now.sources
 
     val folder = now.folder
     if (folder != null) {
@@ -197,7 +198,6 @@ private fun NewProjectPage(
             item("search") { SearchField(wanted, want) }
             item("asked") { Asked(now, machine.name) }
             items(now.copies.distinctBy { it.id }, key = { "copy/${it.id}" }) { copy -> CopyRow(copy) { model.stop(copy.id) } }
-            val sources = now.sources
             val problem = now.problem
             when {
                 sources != null -> choices(sources, wanted.trim(), now, machine.name, model) {
@@ -212,8 +212,9 @@ private fun NewProjectPage(
             }
         }
     }
-    if (naming) {
-        NameDialog(name, { name = it }, now.sources?.folder?.let { "Makes a new folder in ${it.fromHome()} on ${machine.name}." }) { sure ->
+    // Not before the machine has said where projects go: there would be nowhere to make it.
+    if (naming && sources != null) {
+        NameDialog(name, { name = it }, "Makes a new folder in ${sources.folder.fromHome()} on ${machine.name}.") { sure ->
             naming = false
             if (sure && name.isNotBlank()) {
                 model.create(name)
@@ -421,19 +422,18 @@ private fun CopyRow(copy: ProjectCopy, stop: () -> Unit)
 }
 
 @Composable
-private fun NameDialog(name: String, change: (String) -> Unit, text: String?, answer: (Boolean) -> Unit)
+private fun NameDialog(name: String, change: (String) -> Unit, text: String, answer: (Boolean) -> Unit)
 {
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
     AlertDialog(
         onDismissRequest = { answer(false) },
         modifier = Modifier.semantics { testTagsAsResourceId = true },
         title = { Text("New empty project") },
         text = {
+            // In here, because the field is in the dialog's own window.
+            LaunchedEffect(Unit) { focus.requestFocus() }
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (text != null) {
-                    Text(text, color = Mono.TextMuted)
-                }
+                Text(text, color = Mono.TextMuted)
                 BasicTextField(
                     value = name,
                     onValueChange = change,

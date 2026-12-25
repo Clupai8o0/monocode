@@ -2,6 +2,7 @@ package com.clupai.monocode.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -228,7 +230,10 @@ internal fun ChangesDock(work: FolderWork, state: ChangesState?)
     Column(
         Modifier.fillMaxWidth().background(FloorFade)
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-            .padding(start = 12.dp, end = 12.dp, top = 20.dp, bottom = 4.dp).panel(Mono.CardShape).padding(10.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 20.dp, bottom = 4.dp)
+            // A tap between the buttons must not reach the list behind them.
+            .pointerInput(Unit) { detectTapGestures {} }
+            .panel(Mono.CardShape).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         state.error?.let {

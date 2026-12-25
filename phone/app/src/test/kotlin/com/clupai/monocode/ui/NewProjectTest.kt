@@ -91,4 +91,15 @@ class NewProjectTest
         assertEquals("Add one with the plus button.", noProjectsText(mayAdd = true))
         assertEquals("Add one in MonoCode on your computer.", noProjectsText(mayAdd = false))
     }
+
+    @Test
+    fun `an app that comes back on the chats comes back without the new project page`()
+    {
+        val ui = PhoneUi(FakePhoneModel(Screen.Chats), addingProject = true)
+        ui.shown(Screen.Chats)
+        assertFalse(ui.addingProject)
+        val there = PhoneUi(FakePhoneModel(Screen.Projects), addingProject = true)
+        there.shown(Screen.Projects)
+        assertTrue(there.addingProject)
+    }
 }

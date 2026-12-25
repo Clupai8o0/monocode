@@ -222,6 +222,10 @@ class PhoneUi(
             }
             Screen.Chats, Screen.Projects -> {
                 coursesOpen = false
+                if (screen == Screen.Chats) {
+                    // The page lies over Projects. An app that was closed for memory comes back on Chats without it.
+                    addingProject = false
+                }
                 if (tab != HomeTab.More) {
                     tab = if (screen == Screen.Chats) HomeTab.Chats else HomeTab.Projects
                 }

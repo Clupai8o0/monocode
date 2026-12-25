@@ -98,6 +98,12 @@ appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
 - takeScreenshot: folder-08-search
 - tapOn:
     id: "new-project-clear"
+# The name can be written right away.
+- tapOn: "New empty project"
+- inputText: "weather-two"
+- assertVisible: "weather-two"
+- takeScreenshot: folder-13-name
+- tapOn: "Cancel"
 - tapOn:
     id: "close"
 - assertNotVisible:
