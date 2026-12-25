@@ -288,3 +288,18 @@ it("manages phones for the window", async () => {
   await expect(window("phones.hide", { folder: `${secret}s` })).rejects.toThrow("Folder not found");
   expect((await window("phones.hide", { folder: secret, hidden: false })).hidden).toEqual([]);
 });
+
+it("lists a window chat's waiting approval for a phone, not for a computer", async () => {
+  const { window, phone, folder } = setup();
+  const update = shared(folder("shop"));
+  const block = { id: "a", role: "approval", text: "Run tests", approval: { requestId: 3 } };
+  (update.sessions[0].content.session.blocks as object[]).push(block);
+  await window("node.publish", update);
+  const list = await phone("chats.list");
+  expect(list.ids).toEqual(["node:here:chat"]);
+  expect(list.chats).toMatchObject([{
+    projectId: list.projects[0].id, line: "Run tests",
+    request: { kind: "approval", runId: "turn-1", requestId: 3, title: "Run tests", count: 1 },
+  }]);
+  expect(await window("chats.list")).toMatchObject({ projects: [], ids: [], chats: [] });
+});

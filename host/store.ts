@@ -11,6 +11,7 @@ import type {
 } from "../src/features/connections/model/protocol";
 import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { sessionNeedsInput } from "../src/features/sessions/model/session";
+import { chatLine, chatRequest } from "./chat-line";
 import { openHostDatabase } from "./migrations";
 
 const CACHED_SESSIONS = 32;
@@ -219,17 +220,39 @@ export class HostStore {
         if (
           cached?.model &&
           cached.needsInput !== undefined &&
-          cached.providerSessionId !== undefined
+          cached.providerSessionId !== undefined &&
+          cached.line !== undefined
         )
           return cached;
-        const fresh = summary(this.session(String(row.id)));
-        this.db.prepare("UPDATE sessions SET summary=? WHERE id=?").run(
-          JSON.stringify(fresh),
-          String(row.id),
-        );
-        return fresh;
+        return this.refreshSummary(String(row.id));
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+
+  private refreshSummary(id: string): HostSessionSummary {
+    const fresh = summary(this.session(id));
+    this.db.prepare("UPDATE sessions SET summary=? WHERE id=?").run(JSON.stringify(fresh), id);
+    return fresh;
+  }
+
+  /** The chats of every project that aren't archived, those that need the person
+   * first, then the newest. Only the ones returned are parsed. */
+  recentSummaries(limit: number, sees: (id: string) => boolean = () => true): HostSessionSummary[] {
+    // Summaries from before this list are written again, once.
+    for (const { id } of this.db
+      .prepare("SELECT id FROM sessions WHERE summary IS NULL OR json_extract(summary, '$.line') IS NULL")
+      .all()) {
+      this.refreshSummary(String(id));
+    }
+    const rows = this.db.prepare(`SELECT id, summary FROM sessions
+      WHERE json_extract(summary, '$.archived') IS NOT 1
+      ORDER BY json_extract(summary, '$.needsInput') DESC, json_extract(summary, '$.updatedAt') DESC`).all();
+    const result: HostSessionSummary[] = [];
+    for (const row of rows) {
+      if (result.length === limit) break;
+      if (sees(String(row.id))) result.push(JSON.parse(String(row.summary)) as HostSessionSummary);
+    }
+    return result;
   }
 
   sync(id: string, revision?: number): SessionSync {
@@ -519,6 +542,8 @@ export function summary(value: HostSession): HostSessionSummary {
     linkedWorkItem: value.session.linkedWorkItem,
     needsInput: sessionNeedsInput(value.session),
     draft: value.session.blocks.some((block) => block.role === "user" && block.draft),
+    line: chatLine(value.session, value.status === "running"),
+    request: chatRequest(value.session, value.runId ?? null),
   };
 }
 

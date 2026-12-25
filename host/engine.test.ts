@@ -305,6 +305,22 @@ describe("headless session ownership", () => {
     } finally { log.mockRestore(); }
   });
 
+  it("changes the list for a new approval, not for a running chat's growing text", async () => {
+    const { engine, store, turns, id } = setup();
+    engine.command({ type: "send", commandId: "go", sessionId: id, text: "Work" });
+    await vi.waitFor(() => expect(turns).toHaveLength(1));
+    turns[0].input.onEvent({ type: "message.delta", text: "One" });
+    await vi.waitFor(() => expect(store.session(id).session.blocks.at(-1)?.text).toBe("One"));
+    const { listRevision } = engine.listPosition();
+    turns[0].input.onEvent({ type: "message.delta", text: " two" });
+    await vi.waitFor(() => expect(store.session(id).session.blocks.at(-1)?.text).toBe("One two"));
+    expect(store.recentSummaries(1)[0].line).toBe("One two");
+    expect(engine.listPosition().listRevision).toBe(listRevision);
+    turns[0].input.onEvent({ type: "approval.requested", requestId: 1, title: "Run?" });
+    await vi.waitFor(() => expect(engine.listPosition().listRevision).toBeGreaterThan(listRevision));
+    turns[0].finish();
+  });
+
   it("stores a remote draft with an uploaded file, then sends it in plan mode", async () => {
     const { engine, store, turns, id } = setup();
     const fileId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

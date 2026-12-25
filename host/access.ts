@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { checkWatch } from "./session-watch";
-import type { SessionWatchResult } from "../src/features/connections/model/protocol";
+import type { HostChats, SessionWatchResult } from "../src/features/connections/model/protocol";
 import type { NodeMirror } from "./node-mirror";
 import type { HostStore, PhoneRight } from "./store";
 
@@ -19,6 +19,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "sessions.sync": "read",
   "sessions.syncChunk": "read",
   "sessions.watch": "read",
+  "chats.list": "read",
   "sessions.get": "read",
   "events.read": "read",
   "attachments.read": "read",
@@ -260,6 +261,10 @@ export class PhoneAccess {
     };
   }
 
+  sees(id: string): boolean {
+    return !this.hidesSession(id);
+  }
+
   private hidesSession(id: string): boolean {
     const place = id.startsWith("node:") ? this.nodes.folders({ sessionId: id }) : this.store.sessionPlace(id);
     return !!place && place.some((cwd) => this.hides(cwd));
@@ -295,6 +300,14 @@ export class PhoneAccess {
           ...news,
           changed: news.changed.map((entry) => this.hidesSession(entry.id) ? { ...entry, revision: -1 } : entry),
         };
+      }
+      case "chats.list": {
+        const list = result as HostChats;
+        const projects = list.projects.filter((project) => !this.hides(project.cwd));
+        const shown = new Set(projects.map((project) => project.id));
+        const lost = new Set(list.chats.filter((chat) => !shown.has(chat.projectId)).map((chat) => chat.id));
+        const ids = list.ids.filter((id) => !lost.has(id) && this.sees(id));
+        return { ...list, projects, ids, chats: list.chats.filter((chat) => ids.includes(chat.id)) };
       }
       case "git.worktrees": {
         const list = result as { worktrees: { path: string }[] };

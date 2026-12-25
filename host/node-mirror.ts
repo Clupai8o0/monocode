@@ -13,6 +13,7 @@ import {
 } from "../src/features/connections/model/protocol";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { pendingApproval, RECENT_BLOCKS } from "../src/features/phoneHub/model/limits";
+import { chatLine, chatRequest } from "./chat-line";
 
 const ONLINE_MS = 45_000;
 const ACK_MS = 15_000;
@@ -385,6 +386,21 @@ export class NodeMirror {
     if (!node || !project) throw new Error("Project not found on this machine");
     return this.rowsOf(node, projectId, (summary) => summary.projectId === project.id)
       .map((summary) => ({ ...summary, repo: summary.repo ?? project.name }));
+  }
+
+  /** Every chat that isn't archived, with the ids `projects`, `summaries` and
+   * `windowSummaries` give them. With `here`, also this computer's window. */
+  recentSummaries(here: boolean): HostSessionSummary[] {
+    return [...this.nodes.values()].filter((node) => here || !node.here).flatMap((node) =>
+      [...node.sessions.values()].filter(({ summary }) => !summary.archived).map(({ summary, revision, content }) => ({
+        ...summary,
+        id: prefix(node.nodeId, summary.id),
+        projectId: node.projects.find(({ id }) => id === summary.projectId)?.own ?? prefix(node.nodeId, summary.projectId),
+        revision,
+        // Never what the node says: a card is answered from these.
+        line: content && chatLine(content.session, summary.status === "running"),
+        request: content && chatRequest(content.session, summary.runId ?? null),
+      })));
   }
 
   /** The folders behind a project or chat, for what a phone may see. */
