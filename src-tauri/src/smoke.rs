@@ -78,7 +78,7 @@ pub fn is_enabled(app: &tauri::AppHandle) -> bool {
 
 /// Smoke runs share the Mac with whoever is using it, so they stay behind other
 /// apps. `MONOCODE_SMOKE_FRONT=1` is for a check that needs the real front.
-#[cfg(target_os = "macos")]
+#[cfg(all(debug_assertions, target_os = "macos"))]
 pub fn stays_in_background(app: &tauri::AppHandle) -> bool {
     is_enabled(app) && std::env::var_os("MONOCODE_SMOKE_FRONT").is_none_or(|value| value != "1")
 }
