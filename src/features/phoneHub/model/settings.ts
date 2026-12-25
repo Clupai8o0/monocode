@@ -1,5 +1,4 @@
 import { useMemo, useSyncExternalStore } from "react";
-import { LOCAL_ENGINE_MACHINE_ID } from "../../connections/model/localEngine";
 import type { HubStatus } from "./publisher";
 
 type Config = { enabled: boolean; machineId: string; nodeId: string };
@@ -23,7 +22,7 @@ function parse(raw: string | null): Config {
   try {
     const value = JSON.parse(raw);
     if (typeof value?.nodeId === "string" && value.nodeId &&
-      typeof value.machineId === "string" && value.machineId && value.machineId !== LOCAL_ENGINE_MACHINE_ID) {
+      typeof value.machineId === "string" && value.machineId) {
       return { nodeId: value.nodeId, machineId: value.machineId, enabled: value.enabled === true };
     }
   } catch (error) {
@@ -47,7 +46,7 @@ export function usePhoneHubConfig() {
 }
 
 export function configurePhoneHub(machineId: string, enabled: boolean) {
-  if (!machineId || machineId === LOCAL_ENGINE_MACHINE_ID) return;
+  if (!machineId) return;
   const nodeId = parse(stored()).nodeId || crypto.randomUUID();
   localStorage.setItem(KEY, JSON.stringify({ nodeId, machineId, enabled }));
   updateHubStatus({});

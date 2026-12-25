@@ -45,10 +45,25 @@ function Workspace() {
 }
 const render = () => act(async () => root.render(createElement(Workspace)));
 const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"]')!;
-const click = () => act(async () => toggle().click());
+const click = async () => {
+  const trigger = container.querySelector<HTMLButtonElement>('[aria-label^="Phone hub:"]');
+  if (trigger && !trigger.getAttribute("aria-label")?.includes("Vivobook")) {
+    await act(async () => trigger.click());
+    const option = [...document.querySelectorAll('[role="option"]')].find(item =>
+      item.textContent?.includes("Vivobook")) as HTMLButtonElement | undefined;
+    if (!option) throw new Error("missing Vivobook in the phone hub menu");
+    await act(async () => option.click());
+  }
+  await act(async () => toggle().click());
+};
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
   localStorage.clear();
   machines = [local, hub];
   history = [row];
@@ -85,10 +100,13 @@ beforeEach(() => {
   vi.mocked(listSessionsByProject).mockResolvedValue([saved]);
   vi.mocked(peekSession).mockResolvedValue({ ...chat, ...saved });
   container = document.createElement("div");
+  document.body.append(container);
   root = createRoot(container);
 });
 afterEach(() => {
   act(() => root.unmount());
+  container.remove();
+  document.querySelectorAll("[data-dialog-popover]").forEach(node => node.parentElement?.remove());
   resetRuntimes();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
@@ -135,12 +153,15 @@ it("delivers a hidden window's approval without waiting for any polling timer", 
   Reflect.deleteProperty(document, "hidden");
 });
 
-it("does no hub work by default and won't offer the local engine", async () => {
+it("does no hub work until this Mac is switched on", async () => {
   machines = [local];
   await render();
-  expect(toggle().disabled).toBe(true);
+  expect(toggle().disabled).toBe(false);
   expect(toggle().getAttribute("aria-checked")).toBe("false");
-  expect(container.textContent).not.toContain("Local");
+  expect(container.textContent).toContain("This Mac");
+  expect(container.textContent).toContain(
+    "Your phone sees recent chats from this window while MonoCode is open.",
+  );
   expect(invoke).not.toHaveBeenCalled();
 });
 

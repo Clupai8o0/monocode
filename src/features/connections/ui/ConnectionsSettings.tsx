@@ -10,6 +10,7 @@ import {
 } from "../../../shared/ui/icons";
 import { CloudMachines } from "../../cloud/ui/CloudMachines";
 import { PhoneHubSettings } from "../../phoneHub/ui/PhoneHubSettings";
+import { PhonesSettings } from "../../phones/ui/PhonesSettings";
 import {
   connectMachine,
   disconnectMachine,
@@ -1109,6 +1110,7 @@ export function ConnectionsSettings() {
           </button>
         </form>
       </details>
+      <PhonesSettings machines={machines} loaded={loaded} />
       <PhoneHubSettings machines={machines} loaded={loaded} />
     </div>
   );
