@@ -6,15 +6,24 @@ import type { RemoteMachine } from "../../connections/model/protocol";
 import { configurePhoneHub, useHubStatus, usePhoneHubConfig } from "../model/settings";
 
 const label = "Show this Mac's chats on the phone";
+const here = "Your phone sees recent chats from this window while MonoCode is open. Client projects stay on this Mac.";
+const remote = "Share recent chats through the machine paired with your phone. Client projects stay on this Mac.";
+
+function hubName(machine: RemoteMachine) {
+  return machine.id === LOCAL_ENGINE_MACHINE_ID ? "This Mac" : machine.name;
+}
 
 export function PhoneHubSettings({ machines, loaded }: { machines: RemoteMachine[]; loaded: boolean }) {
   const { machineId, enabled } = usePhoneHubConfig();
   const { lastSent, count, error } = useHubStatus();
   const [saveError, setSaveError] = useState("");
   if (!IS_MAC) return null;
-  const paired = machines.filter(machine => machine.id !== LOCAL_ENGINE_MACHINE_ID);
-  const selected = paired.find(machine => machine.id === machineId)
-    ?? (!machineId && paired.length === 1 ? paired[0] : undefined);
+  const ordered = [
+    ...machines.filter(machine => machine.id === LOCAL_ENGINE_MACHINE_ID),
+    ...machines.filter(machine => machine.id !== LOCAL_ENGINE_MACHINE_ID),
+  ];
+  const selected = ordered.find(machine => machine.id === machineId)
+    ?? (!machineId ? ordered.find(machine => machine.id === LOCAL_ENGINE_MACHINE_ID) : undefined);
   const configure = (id: string, on: boolean) => {
     try {
       configurePhoneHub(id, on);
@@ -27,7 +36,7 @@ export function PhoneHubSettings({ machines, loaded }: { machines: RemoteMachine
   const sent = lastSent && new Date(lastSent).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const status = !loaded ? "Looking for paired machines…"
     : machineId && !selected ? "The selected machine is no longer paired."
-    : !paired.length ? "Pair a remote machine first."
+    : !ordered.length ? "This Mac isn't available yet."
     : !enabled ? "Off"
     : sent ? `Last sent ${sent} · ${count} ${count === 1 ? "chat" : "chats"}`
     : "Sending chats…";
@@ -38,8 +47,7 @@ export function PhoneHubSettings({ machines, loaded }: { machines: RemoteMachine
         <div className="min-w-0">
           <h2 className="text-[13px] font-semibold text-content">{label}</h2>
           <p className="mt-1 text-[12px] leading-relaxed text-content/45">
-            Share recent chats through the machine paired with your phone.
-            Client projects stay on this Mac.
+            {selected?.id === LOCAL_ENGINE_MACHINE_ID ? here : remote}
           </p>
         </div>
         <button
@@ -58,7 +66,7 @@ export function PhoneHubSettings({ machines, loaded }: { machines: RemoteMachine
           }`} />
         </button>
       </div>
-      {paired.length > 0 && (
+      {ordered.length > 0 && (
         <div className="flex items-center justify-between gap-4 text-[13px]">
           Phone hub
           <SearchableSelect
@@ -67,7 +75,7 @@ export function PhoneHubSettings({ machines, loaded }: { machines: RemoteMachine
             searchable={false}
             placeholder="Choose a machine"
             value={selected?.id ?? ""}
-            options={paired.map(machine => ({ value: machine.id, label: machine.name }))}
+            options={ordered.map(machine => ({ value: machine.id, label: hubName(machine) }))}
             onChange={id => { if (id !== machineId) configure(id, false); }}
           />
         </div>
