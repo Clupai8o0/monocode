@@ -97,6 +97,39 @@
       "name": "03-user-ticked-another"
     },
     {
+      "do": "click",
+      "selector": "[data-checklist-pane] [data-checklist-fold]"
+    },
+    {
+      "do": "waitFor",
+      "selector": "[data-checklist-pane][data-collapsed]",
+      "timeout": 3000
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "2/3",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "04-folded-to-a-strip"
+    },
+    {
+      "do": "click",
+      "selector": "[data-checklist-pane] [data-checklist-fold]"
+    },
+    {
+      "do": "waitFor",
+      "in": "[data-checklist-pane]",
+      "text": "Announce",
+      "timeout": 3000
+    },
+    {
+      "do": "snapshot",
+      "name": "05-opened-again"
+    },
+    {
       "do": "quit"
     }
   ]
