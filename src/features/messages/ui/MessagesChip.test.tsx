@@ -6,6 +6,7 @@ import { clearFeatureSwitchTestOverride, forceAllFeaturesOn, setFeatureOn } from
 import {
   MESSAGE_LOG_KEY, messageLog, messagesSeenAt, recordMessage, resetMessageLogForTest,
 } from "../model/messageLog";
+import { saveTabGroupLabel } from "../../workspace/model/tabGroups";
 import type { SendCandidate } from "../model/sendToAll";
 import { MessagesChip } from "./MessagesChip";
 
@@ -160,6 +161,24 @@ describe("Messages", () => {
     expect(open.mock.calls[0][0].detail).toEqual({ sessionId: "e" });
     expect(chip().getAttribute("aria-expanded")).toBe("false");
     expect(panel()).toBeNull();
+  });
+
+  it("names each side's project, renames included, and leaves out what it doesn't know", async () => {
+    saveTabGroupLabel("/work/yap", "Yap app");
+    recordMessage({ ...app, from: { ...from, cwd: "/work/tempo" }, to: { ...to, cwd: "/work/yap" }, at: 30 });
+    recordMessage({ ...app, to: { name: "Peer" }, at: 20 });
+    recordMessage({ ...app, kind: "all", from: { name: "You", cwd: "/home" }, at: 10 });
+    render("/work/tempo");
+    click(chip());
+    await settle();
+    const sides = rows().map((row) => row.firstElementChild!.textContent);
+    expect(sides).toEqual([
+      expect.stringContaining("tempo / New title→Yap app / East"),
+      expect.stringContaining("home / New title→Peer"),
+      expect.stringMatching(/^You→home \/ East/),
+    ]);
+    expect(rows()[0].querySelector('[title="Yap app / East"]')).not.toBeNull();
+    expect(rows()[1].querySelectorAll("[data-message-project]")).toHaveLength(1);
   });
 
   it("updates an empty open panel on storage events and falls back to the sender", () => {

@@ -1,6 +1,9 @@
 import { useClientCheck } from "../hooks/useClientCheck";
 import { useMemo, useState } from "react";
+import { projectKey, projectName } from "../../../shared/lib/paths";
+import { useProjectAppearance } from "../../projects/hooks/useProjectAppearance";
 import { openSessionRef } from "../../sessions/model/sessionRefs";
+import { resolveTabGroupLabel } from "../../workspace/model/tabGroups";
 import { recordMessage, type MessageEntry, type MessageParty } from "../model/messageLog";
 import { planSendToAll, sendToAll, type SendCandidate, type SendScope } from "../model/sendToAll";
 import type { MessagesChipProps } from "./MessagesChip";
@@ -19,12 +22,27 @@ const kinds = { peer: "Message", app: "App send", handback: "Handback", all: "Se
 const statuses = { delivered: "Delivered", sent: "Sent", failed: "Failed" };
 const textButton = "rounded px-1.5 py-0.5 text-[11.5px] font-medium text-content/65 transition-colors hover:bg-content/8 hover:text-content focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:opacity-50";
 
+/** `project / chat`, or just the chat when its project isn't known. The full name is in the tooltip. */
+function Party({ project, name }: { project?: string; name: string })
+{
+  return (
+    <span className="min-w-0 truncate" title={project ? `${project} / ${name}` : name}>
+      {project ? <span data-message-project className="font-normal text-content/55">{project} / </span> : null}
+      {name}
+    </span>
+  );
+}
+
 export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: MessagesPanelProps)
 {
   const [limit, setLimit] = useState(PAGE_SIZE);
+  const { groupLabels } = useProjectAppearance();
   const today = new Date().toDateString();
   const label = (party: MessageParty, fallback = "Outside session") =>
     (party.sessionId ? nameOf?.(party.sessionId) : undefined) ?? party.name ?? fallback;
+  // Renamed projects read the same here as in the sidebar.
+  const projectOf = ({ cwd }: MessageParty) =>
+    cwd ? resolveTabGroupLabel(projectKey(cwd), groupLabels, projectName(cwd)) : undefined;
 
   return (
     <div data-messages-panel className="flex flex-col gap-3.5">
@@ -53,9 +71,12 @@ export function MessagesPanel({ entries, nameOf, onClose, ...sendProps }: Messag
                 className="rounded-md px-1.5 py-1 text-left enabled:hover:bg-content/5 focus-visible:outline-accent"
               >
                 <span className="flex items-baseline gap-1.5 text-[11.5px] font-medium">
-                  <span className="truncate">{label(row.from, row.kind === "all" ? "You" : undefined)}</span>
+                  <Party
+                    project={row.kind === "all" ? undefined : projectOf(row.from)}
+                    name={label(row.from, row.kind === "all" ? "You" : undefined)}
+                  />
                   <span className="text-content/55">→</span>
-                  <span className="truncate">{label(row.to)}</span>
+                  <Party project={projectOf(row.to)} name={label(row.to)} />
                   <time className="ml-auto shrink-0 text-[11px] font-normal tabular-nums text-content/55">
                     {date.toDateString() !== today ? date.toLocaleDateString() + " " : null}
                     {date.toTimeString().slice(0, 5)}
