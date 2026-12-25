@@ -48,3 +48,18 @@ for (const { query, row } of [
     });
   });
 }
+
+test("the bell's list stays open at rest and closes when the inset rail slides the bell", async ({ page }) => {
+  await page.goto("/tests/browser/needs-controls.html?inset&width=200");
+  const bell = page.getByRole("button", { name: /^Needs you/ });
+  for (let i = 0; i < 2; i++) {
+    const before = (await bell.boundingBox())!.x;
+    await bell.click();
+    await page.waitForTimeout(200);
+    await expect(bell).toHaveAttribute("aria-expanded", "true");
+    // A shortcut slides it, so no pointer press outside closes the list.
+    await page.evaluate(() => document.getElementById("slide")!.click());
+    await expect(bell).toHaveAttribute("aria-expanded", "false");
+    expect(Math.abs((await bell.boundingBox())!.x - before)).toBeGreaterThan(20);
+  }
+});

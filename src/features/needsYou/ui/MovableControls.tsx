@@ -3,14 +3,31 @@ import { createPortal } from "react-dom";
 
 const LEAVE_EVENT = "movable-controls-leave";
 
-/** Runs `onLeave` when the movable controls holding `element` leave their header. */
-export function watchControlsLeave(
+/**
+ * Runs `onMove` when the movable controls holding `element` leave their
+ * header, or slide because the row they sit in changed size.
+ */
+export function watchControlsMove(
   element: HTMLElement,
-  onLeave: () => void,
+  onMove: () => void,
 ): () => void {
   const host = element.closest("[data-movable-controls]");
-  host?.addEventListener(LEAVE_EVENT, onLeave);
-  return () => host?.removeEventListener(LEAVE_EVENT, onLeave);
+  if (!host) return () => {};
+  host.addEventListener(LEAVE_EVENT, onMove);
+  const row =
+    host.closest("[data-needs-controls]")?.parentElement ??
+    host.parentElement?.parentElement;
+  let width: number | undefined;
+  const sizes = new ResizeObserver(([entry]) => {
+    // The first report is the size the row already had.
+    if (width !== undefined && entry.contentRect.width !== width) onMove();
+    width = entry.contentRect.width;
+  });
+  if (row) sizes.observe(row);
+  return () => {
+    host.removeEventListener(LEAVE_EVENT, onMove);
+    sizes.disconnect();
+  };
 }
 
 /**

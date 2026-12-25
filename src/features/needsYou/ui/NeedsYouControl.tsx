@@ -6,7 +6,7 @@ import {
 } from "../../sessions/model/session";
 import { toolCallLabel } from "../../sessions/model/transcriptActivity";
 import type { NeedsItem } from "../model/needsYou";
-import { watchControlsLeave } from "./MovableControls";
+import { watchControlsMove } from "./MovableControls";
 import { NeedsYouButton } from "./NeedsYouButton";
 import { NeedsYouList, type NeedsListRow } from "./NeedsYouList";
 
@@ -67,7 +67,7 @@ export const NeedsYouControl = memo(function NeedsYouControl({
   // The list hangs off the bell, so it closes when the bell changes place.
   useEffect(
     () =>
-      anchor ? watchControlsLeave(anchor, () => setAnchor(null)) : undefined,
+      anchor ? watchControlsMove(anchor, () => setAnchor(null)) : undefined,
     [anchor],
   );
   const rows = useMemo(() => {

@@ -1,8 +1,11 @@
 import { createRoot } from "react-dom/client";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { useState } from "react";
 import { ProjectRail } from "../../src/app/shell/ProjectRail";
+import { TitleBar } from "../../src/app/shell/TitleBar";
 import { useMovableControls } from "../../src/features/needsYou/ui/MovableControls";
 import { NeedsYouButton } from "../../src/features/needsYou/ui/NeedsYouButton";
+import { NeedsYouControl } from "../../src/features/needsYou/ui/NeedsYouControl";
 import {
   saveProjectRailWidth,
   saveSidebarDensity,
@@ -47,4 +50,43 @@ function Fixture() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<Fixture />);
+const noop = () => {};
+const doneIds = new Set<string>();
+const lookup = () => undefined;
+
+// The inset title bar, whose arrows and bell follow the rail's width.
+function InsetFixture() {
+  const needs = useMovableControls();
+  const [rail, setRail] = useState(0);
+  const style = { "--inset-rail-width": `${rail}px` } as React.CSSProperties;
+  return (
+    <div style={style} className="h-screen bg-background-base text-content">
+      {needs.mount(
+        <NeedsYouControl
+          items={[]}
+          count={0}
+          doneIds={doneIds}
+          lookup={lookup}
+          onOpenSession={noop}
+        />,
+      )}
+      <TitleBar
+        tabs={[]}
+        activeId=""
+        cwd="/repo"
+        inset
+        needsControls={needs.slot}
+        onToggleSidebar={noop}
+        onSelect={noop}
+        onClose={noop}
+        onCloseMany={noop}
+        onReorder={noop}
+      />
+      <button id="slide" onClick={() => setRail(rail ? 0 : 300)}>slide</button>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(
+  params.has("inset") ? <InsetFixture /> : <Fixture />,
+);
