@@ -5,17 +5,20 @@ import SwiftUI
 final class PhonePrompt: Identifiable {
     let id = UUID()
     private let address: String?
+    private let name: String?
     private var respond: ((Bool) -> Void)?
 
-    init(replacing prompt: PairingConfirmation)
+    init(connecting prompt: PairingConfirmation)
     {
         address = prompt.address
+        name = prompt.name
         respond = { _ = prompt.respond(KotlinBoolean(bool: $0)) }
     }
 
     init(discarding respond: @escaping (KotlinBoolean) -> KotlinUnit)
     {
         address = nil
+        name = nil
         self.respond = { _ = respond(KotlinBoolean(bool: $0)) }
     }
 
@@ -34,20 +37,21 @@ final class PhonePrompt: Identifiable {
     }
 
     var alert: Alert {
-        let cancel = Alert.Button.cancel(Text("Keep pairing")) { self.answer(false) }
         if let address {
+            let through = name == nil ? "This link connects your phone to \(address)."
+                : "This phone will use its projects and chats, through \(address)."
             return Alert(
-                title: Text("Replace current pairing?"),
-                message: Text("This link will connect your phone to \(address). Only continue if you trust this host."),
-                primaryButton: .default(Text("Replace pairing")) { self.answer(true) },
-                secondaryButton: cancel
+                title: Text(verbatim: "Connect to \(name ?? "this machine")?"),
+                message: Text(verbatim: "\(through) Only continue if you made this code or link yourself."),
+                primaryButton: .default(Text("Connect")) { self.answer(true) },
+                secondaryButton: .cancel { self.answer(false) }
             )
         }
         return Alert(
             title: Text("Discard unsynced answers?"),
-            message: Text("Removing this pairing will delete Recall answers saved only on this phone."),
+            message: Text("Removing this machine will delete Recall answers saved only on this phone."),
             primaryButton: .destructive(Text("Discard answers")) { self.answer(true) },
-            secondaryButton: cancel
+            secondaryButton: .cancel(Text("Keep it")) { self.answer(false) }
         )
     }
 }
@@ -155,7 +159,7 @@ struct ChatLinkLine: View {
                     .foregroundStyle(Mono.error)
                 Spacer(minLength: 0)
                 Button(action: state.model.unpair) {
-                    Text("Pair again")
+                    Text(state.machines.count > 1 ? "Remove" : "Pair again")
                         .font(.subheadline.weight(.medium))
                         .frame(minWidth: 44, minHeight: 44)
                         .foregroundStyle(Mono.link)
@@ -163,7 +167,7 @@ struct ChatLinkLine: View {
                 }
             }
             .padding(.horizontal, 16)
-            .onAppear { AccessibilityNotification.Announcement("This phone was unpaired. Pair again").post() }
+            .onAppear { AccessibilityNotification.Announcement("This phone was unpaired.").post() }
         }
     }
 }

@@ -52,7 +52,11 @@ struct RootView: View {
                 }
             }
         }
-        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil))
+        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil && !state.addingMachine))
+        .sheet(isPresented: $state.addingMachine) {
+            PairScreen(adding: true)
+                .modifier(PhoneMessages(visible: true))
+        }
         .sheet(item: sheet, onDismiss: state.sheetDismissed) { item in
             NewSessionSheet(initial: item.value, model: state.model)
                 .onAppear(perform: state.sheetAppeared)

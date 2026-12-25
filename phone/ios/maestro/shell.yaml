@@ -33,9 +33,12 @@ appId: com.clupai.monocode.next
 - assertVisible:
     id: "projects-list"
 - tapOn: "⋯"
-- tapOn: "Unpair"
+- tapOn: "Remove this machine"
+- tapOn: "Remove"
 - assertVisible:
     id: "pair-needed"
+- tapOn:
+    id: "pair-manual"
 - assertVisible:
     id: "pair-submit"
     enabled: false

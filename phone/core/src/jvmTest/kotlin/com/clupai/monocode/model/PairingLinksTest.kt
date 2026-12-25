@@ -1,6 +1,7 @@
 package com.clupai.monocode.model
 
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.relay.ConnectCode
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -49,6 +50,24 @@ class PairingLinksTest
     {
         assertFalse(links.receive(current, next.copy(baseUrl = "https://trusted@other.example")))
         assertTrue(attempts.isEmpty())
+        assertNull(links.confirmation.value)
+    }
+
+    @Test fun aCodeAlwaysAsksAndShowsWhereItReallyConnects()
+    {
+        val code = ConnectCode("https://relay.example", "r".repeat(43), "m".repeat(43), "s".repeat(43), "Work Mac")
+        val used = mutableListOf<ConnectCode>()
+        links.receive(code, used::add)
+        val prompt = links.confirmation.value!!
+        assertEquals("https://relay.example", prompt.address)
+        assertEquals("Work Mac", prompt.name)
+        assertTrue(used.isEmpty())
+        prompt.respond(false)
+        prompt.respond(true)
+        assertTrue(used.isEmpty())
+        links.receive(code, used::add)
+        links.confirmation.value!!.respond(true)
+        assertEquals(listOf(code), used)
         assertNull(links.confirmation.value)
     }
 }

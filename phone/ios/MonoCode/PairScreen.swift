@@ -3,11 +3,18 @@ import SwiftUI
 
 struct PairScreen: View {
     private enum Field {
-        case address, token, name
+        case link, address, token, name
     }
+
+    /// Shown over the projects, to add one more machine.
+    var adding = false
 
     @EnvironmentObject private var state: AppState
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dismiss) private var dismiss
+    @LocalState private var link = ""
+    @LocalState private var scanning = false
+    @LocalState private var manual = false
     @LocalState private var address = ""
     @LocalState private var token = ""
     @LocalState private var name = "Phone"
@@ -39,92 +46,193 @@ struct PairScreen: View {
         state.model.pair(baseUrl: baseURL, token: trimmedToken, name: device.isEmpty ? "Phone" : device)
     }
 
+    private func connect()
+    {
+        focus = nil
+        state.model.receive(text: link)
+    }
+
+    private func scan()
+    {
+        focus = nil
+        Task {
+            if await CodeScanner.allowed() {
+                scanning = true
+            } else {
+                state.model.showNotice(message: "Allow the camera in Settings, or paste the link.")
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Image("AppMark")
-                    .resizable()
-                    .frame(width: 56, height: 56)
-                    .clipShape(.rect(cornerRadius: 13, style: .continuous))
-                    .accessibilityHidden(true)
-                Text("Pair with a host")
+                HStack(alignment: .top) {
+                    Image("AppMark")
+                        .resizable()
+                        .frame(width: 56, height: 56)
+                        .clipShape(.rect(cornerRadius: 13, style: .continuous))
+                        .accessibilityHidden(true)
+                    Spacer()
+                    if adding {
+                        Button("Close") { dismiss() }
+                            .foregroundStyle(Mono.textMuted)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .accessibilityIdentifier("pair-close")
+                    }
+                }
+                Text(adding ? "Connect another machine" : "Connect a machine")
                     .font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("pair-needed")
-                instructions
-                field("Host address", .address) {
-                    TextField("Host address", text: $address,
-                              prompt: Text("https://vivobook.tailnet.ts.net").foregroundStyle(Mono.textFaint))
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .submitLabel(.next)
-                        .focused($focus, equals: .address)
-                        .onSubmit { focus = .token }
-                        .accessibilityIdentifier("pair-address")
+                if manual {
+                    addressForm
+                } else {
+                    codeForm
                 }
-                field("Token", .token) {
-                    TokenField(text: $token, secure: !revealToken, focused: focus == .token) { editing in
-                        if editing {
-                            focus = .token
-                        } else if focus == .token {
-                            focus = nil
-                        }
-                    } next: {
-                        focus = .name
-                    }
-                    .frame(minHeight: 44)
-                    Button {
-                        revealToken.toggle()
-                    } label: {
-                        Text(revealToken ? "Hide" : "Show")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Mono.textMuted)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                            .fixedSize()
-                    }
+                Button(manual ? "Use a code instead" : "Use an address and a token") {
+                    focus = nil
+                    manual.toggle()
                 }
-                field("Name", .name) {
-                    TextField("Name", text: $name)
-                        .submitLabel(.done)
-                        .focused($focus, equals: .name)
-                        .onSubmit(submit)
-                        .accessibilityIdentifier("pair-name")
-                }
-                Button(action: submit) {
-                    if state.pairingBusy {
-                        ProgressView().controlSize(.small).tint(Mono.textMuted)
-                    } else {
-                        Text("Pair")
-                    }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .disabled(!canPair)
-                .accessibilityLabel("Pair")
-                .accessibilityIdentifier("pair-submit")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Mono.textMuted)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .accessibilityIdentifier("pair-manual")
             }
             .font(.subheadline)
             .padding(.horizontal, 20)
-            .padding(.top, 44)
+            .padding(.top, adding ? 24 : 44)
             .padding(.bottom, 16)
         }
         .scrollDismissesKeyboard(.interactively)
+        .background(Mono.background)
+        .foregroundStyle(Mono.text)
+        .fullScreenCover(isPresented: $scanning) {
+            scanner
+        }
         .onChange(of: phase) { _, phase in
             if phase != .active {
                 revealToken = false
             }
         }
+        .onChange(of: state.pairingBusy) { was, busy in
+            // A failure leaves its reason on screen, and the form with it.
+            if adding && was && !busy && state.model.notice.value == nil {
+                dismiss()
+            }
+        }
     }
 
-    private var instructions: some View {
-        var code = AttributedString(" monocode-host pair --name phone ")
+    private var scanner: some View {
+        CodeScanner { text in
+            scanning = false
+            state.model.receive(text: text)
+        }
+        .ignoresSafeArea()
+        .overlay(alignment: .bottom) {
+            Button("Cancel") { scanning = false }
+                .buttonStyle(PrimaryButtonStyle())
+                .padding(20)
+        }
+    }
+
+    @ViewBuilder private var codeForm: some View {
+        Text("On your Mac, open MonoCode's settings, choose Connections, then Connect a phone. On a server, run \(code("monocode-host connect")).")
+            .lineSpacing(2)
+            .foregroundStyle(Mono.textMuted)
+        if CodeScanner.isSupported {
+            Button("Scan the code", action: scan)
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(state.pairingBusy)
+                .accessibilityIdentifier("pair-scan")
+        }
+        field("Or paste the link", .link) {
+            TextField("Link", text: $link, prompt: Text("monocode://connect…").foregroundStyle(Mono.textFaint))
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.go)
+                .focused($focus, equals: .link)
+                .onSubmit(connect)
+                .accessibilityIdentifier("pair-link")
+        }
+        Button(action: connect) {
+            if state.pairingBusy {
+                ProgressView().controlSize(.small).tint(Mono.textMuted)
+            } else {
+                Text("Connect")
+            }
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(state.pairingBusy || link.isEmpty)
+        .accessibilityLabel("Connect")
+        .accessibilityIdentifier("pair-connect")
+    }
+
+    @ViewBuilder private var addressForm: some View {
+        Text("On the machine, run \(code("monocode-host pair --name phone")) and paste the token.")
+            .lineSpacing(2)
+            .foregroundStyle(Mono.textMuted)
+        field("Host address", .address) {
+            TextField("Host address", text: $address,
+                      prompt: Text("https://vivobook.tailnet.ts.net").foregroundStyle(Mono.textFaint))
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.next)
+                .focused($focus, equals: .address)
+                .onSubmit { focus = .token }
+                .accessibilityIdentifier("pair-address")
+        }
+        field("Token", .token) {
+            TokenField(text: $token, secure: !revealToken, focused: focus == .token) { editing in
+                if editing {
+                    focus = .token
+                } else if focus == .token {
+                    focus = nil
+                }
+            } next: {
+                focus = .name
+            }
+            .frame(minHeight: 44)
+            Button {
+                revealToken.toggle()
+            } label: {
+                Text(revealToken ? "Hide" : "Show")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Mono.textMuted)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .fixedSize()
+            }
+        }
+        field("Name", .name) {
+            TextField("Name", text: $name)
+                .submitLabel(.done)
+                .focused($focus, equals: .name)
+                .onSubmit(submit)
+                .accessibilityIdentifier("pair-name")
+        }
+        Button(action: submit) {
+            if state.pairingBusy {
+                ProgressView().controlSize(.small).tint(Mono.textMuted)
+            } else {
+                Text("Pair")
+            }
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        .disabled(!canPair)
+        .accessibilityLabel("Pair")
+        .accessibilityIdentifier("pair-submit")
+    }
+
+    private func code(_ command: String) -> Text
+    {
+        var code = AttributedString(" \(command) ")
         code.font = .system(.footnote, design: .monospaced)
         code.foregroundColor = Mono.text
         code.backgroundColor = Mono.surfaceRaised
-        return Text("On the host, run \(Text(code)) and paste the token.")
-            .lineSpacing(2)
-            .foregroundStyle(Mono.textMuted)
+        return Text(code)
     }
 
     private func field(_ label: String, _ id: Field, @ViewBuilder content: () -> some View) -> some View

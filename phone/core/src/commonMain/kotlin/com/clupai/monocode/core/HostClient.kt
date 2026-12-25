@@ -1,5 +1,6 @@
 package com.clupai.monocode.core
 
+import com.clupai.monocode.core.relay.RelayTransport
 import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
@@ -16,6 +17,14 @@ internal data class HubAnswer(val status: Int, val text: String)
 
 internal interface HubTransport {
     suspend fun post(url: String, token: String, body: String): HubAnswer
+
+    /** Running calls finish, then nothing stays open. The next [post] may connect again. */
+    fun rest() {}
+}
+
+private fun transportFor(pairing: Pairing): HubTransport
+{
+    return pairing.relay?.let { RelayTransport(it, pairing.name) } ?: defaultTransport()
 }
 
 internal expect fun defaultTransport(): HubTransport
@@ -23,7 +32,7 @@ internal expect fun defaultTransport(): HubTransport
 internal const val READ_TIMEOUT_MS = SESSION_WATCH_MAX_MS + 15_000
 
 /**
- * Calls one host over `POST {baseUrl}/rpc`.
+ * Calls one host over `POST {baseUrl}/rpc`, or through a relay when the pairing has one.
  *
  * - Body: `{"version":1,"environmentId":E,"method":M,"params":{...}}`, header `Authorization: Bearer <token>`,
  *   `Content-Type: application/json`. Never send an `Origin` header (the host refuses any request with one).
@@ -39,10 +48,14 @@ internal const val READ_TIMEOUT_MS = SESSION_WATCH_MAX_MS + 15_000
  */
 class HostClient internal constructor(val pairing: Pairing, private val transport: HubTransport)
 {
-    constructor(pairing: Pairing) : this(pairing, defaultTransport())
+    constructor(pairing: Pairing) : this(pairing, transportFor(pairing))
 
     private val descriptionMutex = Mutex()
-    @Volatile private var environmentId: String? = null
+    // A machine reached through a relay said its id when it was connected, and its key proves it is still that one.
+    @Volatile private var environmentId: String? = pairing.relay?.environment?.ifEmpty { null }
+
+    /** The app isn't looking at this host any more. */
+    fun rest() = transport.rest()
 
     @Throws(Exception::class)
     suspend fun describe(): HostDescriptor

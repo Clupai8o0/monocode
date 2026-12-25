@@ -1,11 +1,13 @@
 package com.clupai.monocode.model
 
 import com.clupai.monocode.core.Pairing
+import com.clupai.monocode.core.relay.ConnectCode
 import kotlinx.coroutines.flow.MutableStateFlow
 
 internal expect fun validPairingUrl(url: String, authority: String): Boolean
 
-class PairingConfirmation(val address: String, val respond: (Boolean) -> Unit)
+/** [name] is what the link calls the machine: shown, never trusted. [address] is where it really connects. */
+class PairingConfirmation(val address: String, val name: String? = null, val respond: (Boolean) -> Unit)
 
 internal class PairingLinks(private val pair: (String, String, String) -> Unit)
 {
@@ -30,14 +32,25 @@ internal class PairingLinks(private val pair: (String, String, String) -> Unit)
             confirmation.value = null
             connect()
         } else {
-            lateinit var prompt: PairingConfirmation
-            prompt = PairingConfirmation("$scheme://$authority") { accepted ->
-                if (confirmation.compareAndSet(prompt, null) && accepted) {
-                    connect()
-                }
-            }
-            confirmation.value = prompt
+            ask("$scheme://$authority", null, ::connect)
         }
         return true
+    }
+
+    /** Any page can open such a link, so even the first one asks. */
+    fun receive(code: ConnectCode, connect: (ConnectCode) -> Unit)
+    {
+        ask(code.relay, code.name) { connect(code) }
+    }
+
+    private fun ask(address: String, name: String?, connect: () -> Unit)
+    {
+        lateinit var prompt: PairingConfirmation
+        prompt = PairingConfirmation(address, name) { accepted ->
+            if (confirmation.compareAndSet(prompt, null) && accepted) {
+                connect()
+            }
+        }
+        confirmation.value = prompt
     }
 }

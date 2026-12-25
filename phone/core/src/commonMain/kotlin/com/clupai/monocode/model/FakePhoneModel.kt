@@ -434,6 +434,18 @@ class FakePhoneModel(
         _screen.value = Screen.Pair
     }
 
+    override val machines = MutableStateFlow(listOf(
+        PhoneMachine("vivo", "vivobook", "vivobook.tailnet.ts.net", current = true),
+        PhoneMachine("mac", "MacBook Pro", "relay.example", current = false),
+    ))
+
+    override fun openMachine(id: String)
+    {
+        machines.value = machines.value.map { it.copy(current = it.id == id) }
+        _host.value = _host.value?.copy(name = machines.value.first { it.current }.name)
+        _screen.value = Screen.Projects
+    }
+
     private var bigChat: SessionSummary? = null
 
     fun enableBigChat()

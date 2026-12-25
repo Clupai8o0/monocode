@@ -2,6 +2,7 @@ package com.clupai.monocode
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import com.clupai.monocode.model.PhoneStore
 import com.clupai.monocode.model.RealPhoneModel
 import java.io.File
@@ -10,7 +11,7 @@ import java.io.File
 class MonoApp : Application()
 {
     val model: RealPhoneModel by lazy {
-        RealPhoneModel(AndroidPhoneStore(this), File(filesDir, "host-cache").path)
+        RealPhoneModel(AndroidPhoneStore(this), File(filesDir, "host-cache").path, Build.MODEL)
     }
 }
 

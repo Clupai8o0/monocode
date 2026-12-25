@@ -32,6 +32,7 @@ targets:
           - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
             CFBundleURLSchemes:
               - monocode
+        NSCameraUsageDescription: To scan the code that connects this phone to your computer.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         UIUserInterfaceStyle: Dark

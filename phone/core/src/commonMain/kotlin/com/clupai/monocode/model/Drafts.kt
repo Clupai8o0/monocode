@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
 import kotlinx.io.files.SystemFileSystem
@@ -24,20 +23,35 @@ private const val MAX_BYTES = 6_500_000L // Includes worst-case JSON escapes.
 @Serializable
 private data class Message(val id: String, val text: String, val refused: Boolean, val outgoing: Boolean = false)
 
-/** Main-thread edits. Only immutable snapshots and the pairing directory travel to serial IO. */
-internal class Drafts(private val scope: CoroutineScope, private val io: CoroutineDispatcher)
+/**
+ * One machine's typed and unsent messages. Main-thread edits. Only immutable snapshots and the machine's directory travel
+ * to serial IO.
+ */
+internal class Drafts(
+    private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher,
+    private var directory: Path?,
+    private val changed: (Drafts) -> Unit,
+)
 {
-    private var directory: Path? = null
     private var timer: Job? = null
     private var serial = 0L
     private val drafts = linkedMapOf<String, Message>()
     /** Sends without a receipt, by command, in the order they were sent. A refusal keeps its place. */
     private val sends = linkedMapOf<String, Message>()
-    val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
+    var unsent = emptyMap<String, Unsent>()
+        private set(value)
+        {
+            field = value
+            changed(this)
+        }
 
-    fun restore(dir: Path)
+    init {
+        directory?.let(::restore)
+    }
+
+    private fun restore(dir: Path)
     {
-        directory = dir
         val file = Path(dir, FILE)
         val saved = runCatching {
             val size = SystemFileSystem.metadataOrNull(file)?.size ?: return
@@ -63,7 +77,7 @@ internal class Drafts(private val scope: CoroutineScope, private val io: Corouti
     {
         drafts.clear()
         sends.clear()
-        unsent.value = emptyMap()
+        unsent = emptyMap()
         // Queue deletion behind the last write even when renewal reuses the directory.
         flush()
         directory = next
@@ -75,7 +89,12 @@ internal class Drafts(private val scope: CoroutineScope, private val io: Corouti
     {
         drafts.remove(id)
         sends[commandId] = Message(id, text, refused = false, outgoing = true)
-        flush(ready)
+        flush {
+            // A removed or renewed pairing dropped it meanwhile.
+            if (commandId in sends) {
+                ready()
+            }
+        }
     }
 
     fun finish(commandId: String, refused: Boolean)
@@ -93,14 +112,14 @@ internal class Drafts(private val scope: CoroutineScope, private val io: Corouti
     private fun publish(id: String)
     {
         val text = sends.values.filter { it.id == id && it.refused }.joinToString("\n\n") { it.text }
-        unsent.value += id to Unsent(text, ++serial)
+        unsent += id to Unsent(text, ++serial)
     }
 
     fun take(id: String): String?
     {
-        val text = unsent.value[id]?.text ?: return null
+        val text = unsent[id]?.text ?: return null
         sends.values.removeAll { it.id == id && it.refused }
-        unsent.value -= id
+        unsent -= id
         flushSoon()
         return text
     }

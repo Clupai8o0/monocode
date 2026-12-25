@@ -5,8 +5,7 @@ import Network
 extension RealPhoneModel {
     func receive(_ url: URL)
     {
-        guard url.scheme == "monocode", url.host == "pair",
-              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        guard url.scheme == "monocode", let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return
         }
         func field(_ key: String) -> String?
@@ -14,14 +13,34 @@ extension RealPhoneModel {
             parts.queryItems?.first { $0.name == key }?.value?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        let base = field("url")
-        if acceptsAddress(base) {
-            pairFromLink(url: base, token: field("token"), name: field("name"))
+        switch url.host {
+        case "connect":
+            dismissNotice()
+            connectFromLink(version: field("v"), relay: field("r"), room: field("i"), machineKey: field("m"),
+                            secret: field("s"), name: field("n"))
+        case "pair":
+            let base = field("url")
+            if acceptsAddress(base) {
+                pairFromLink(url: base, token: field("token"), name: field("name"))
+            }
+        default:
+            return
         }
     }
 }
 
 extension PhoneModel {
+    /// Text from a scanned code or the clipboard. It asks before it connects, like a tapped link.
+    func receive(text: String)
+    {
+        let link = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: link), url.scheme == "monocode", url.host == "connect" || url.host == "pair" else {
+            showNotice(message: "That isn't a MonoCode code.")
+            return
+        }
+        (self as? RealPhoneModel)?.receive(url)
+    }
+
     func acceptsAddress(_ base: String?) -> Bool
     {
         dismissNotice()

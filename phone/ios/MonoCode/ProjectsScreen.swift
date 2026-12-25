@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ProjectsScreen: View {
     @EnvironmentObject private var state: AppState
+    @LocalState private var removing = false
 
     var body: some View {
         PhoneList(items: state.projects, id: \.id, identifier: "projects-list") { project in
@@ -55,12 +56,23 @@ struct ProjectsScreen: View {
             .plainBarItem()
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("Unpair", role: .destructive) { state.model.unpair() }
+                    if state.machines.count > 1 {
+                        Section("Machines") {
+                            ForEach(state.machines, id: \.id, content: machineButton)
+                        }
+                    }
+                    Button("Connect another machine", systemImage: "plus") { state.addingMachine = true }
+                    Button("Remove this machine", systemImage: "trash", role: .destructive) { removing = true }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .foregroundStyle(Mono.textMuted)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
+                    Group {
+                        if state.pairingBusy {
+                            ProgressView().controlSize(.small).tint(Mono.textMuted)
+                        } else {
+                            Image(systemName: "ellipsis").foregroundStyle(Mono.textMuted)
+                        }
+                    }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .accessibilityLabel("⋯")
                 .accessibilityHint("More options")
@@ -70,6 +82,30 @@ struct ProjectsScreen: View {
             .plainBarItem()
         }
         .background(PopGesture())
+        .confirmationDialog(Text(verbatim: "Remove \(state.hostName)?"), isPresented: $removing, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { state.model.unpair() }
+        } message: {
+            Text("Its chats stay on it. To use it here again you need a new code from it.")
+        }
+    }
+
+    private func machineButton(_ machine: PhoneMachine) -> some View
+    {
+        let twin = state.machines.contains { $0.id != machine.id && $0.name == machine.name }
+        return Button {
+            state.model.openMachine(id: machine.id)
+        } label: {
+            if machine.current {
+                Label(machine.name, systemImage: "checkmark")
+            } else {
+                Text(verbatim: machine.name)
+            }
+            if twin {
+                Text(verbatim: machine.detail)
+            }
+        }
+        .accessibilityAddTraits(machine.current ? .isSelected : [])
+        .accessibilityIdentifier("machine-\(machine.id)")
     }
 
     private var hostTitle: some View {

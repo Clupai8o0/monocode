@@ -1,5 +1,6 @@
 import MonoCore
 import SwiftUI
+import UIKit
 
 enum Route: Hashable {
     case sessions(HostProject)
@@ -15,6 +16,9 @@ final class AppState: ObservableObject {
     @Published private(set) var projects: [HostProject]?
     @Published private(set) var sessions: [SessionSummary]?
     @Published private(set) var hostName: String
+    @Published private(set) var machines: [PhoneMachine]
+    /// The sheet that connects one more machine is up.
+    @Published var addingMachine = false
     @Published private(set) var link: any MonoCore.Link
     @Published private(set) var pairingBusy: Bool
     @Published private(set) var newSession: NewSessionState?
@@ -63,7 +67,9 @@ final class AppState: ObservableObject {
             return nil
         }
         let root = URL.applicationSupportDirectory.appending(path: "host-cache", directoryHint: .isDirectory)
-        let phone = RealPhoneModel(store: store, cacheRoot: root.path(percentEncoded: false))
+        RelayCryptoIosKt.useAppleSeal(seal: PhoneSeal())
+        let phone = RealPhoneModel(store: store, cacheRoot: root.path(percentEncoded: false),
+                                   phoneName: UIDevice.current.name)
         return AppState(model: phone, launch: launch)
     }
 
@@ -73,6 +79,7 @@ final class AppState: ObservableObject {
         screen = model.screen.value
         projects = model.projects.value
         hostName = model.host.value?.name.nonBlank ?? "MonoCode"
+        machines = model.machines.value
         link = model.link.value
         pairingBusy = model.pairingBusy.value.boolValue
         recall = model.recall.value
@@ -83,6 +90,7 @@ final class AppState: ObservableObject {
         observe(model.screen) { $0.show($1) }
         observe(model.projects) { $0.projects = $1 }
         observe(model.host) { $0.hostName = $1?.name.nonBlank ?? "MonoCode" }
+        observe(model.machines) { $0.machines = $1 }
         observe(model.link) { $0.link = $1 }
         observe(model.sessions) { state, rows in
             // The list and screen flows can arrive in either order on a project change.
@@ -96,7 +104,7 @@ final class AppState: ObservableObject {
         observe(model.newSession) { $0.newSession = $1 }
         observe(model.recall) { $0.recall = $1 }
         observe(model.notice) { $0.notice = $1 }
-        observe(model.pairingConfirmation) { $0.confirmation = $1.map(PhonePrompt.init(replacing:)) }
+        observe(model.pairingConfirmation) { $0.confirmation = $1.map(PhonePrompt.init(connecting:)) }
         observe(model.discardRecall) { $0.discardRecall = $1.map(PhonePrompt.init(discarding:)) }
     }
 

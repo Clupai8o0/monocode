@@ -76,13 +76,15 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
             pairingConfirmation?.let { prompt ->
                 AlertDialog(
                     onDismissRequest = { prompt.respond(false) },
-                    title = { Text("Replace current pairing?") },
-                    text = { Text("This link will connect your phone to ${prompt.address}. Only continue if you trust this host.") },
+                    title = { Text("Connect to ${prompt.name ?: "this machine"}?") },
+                    text = {
+                        Text("This connects your phone through ${prompt.address}. Only continue if you made this code or link yourself.")
+                    },
                     confirmButton = {
-                        TextButton(onClick = { prompt.respond(true) }) { Text("Replace pairing") }
+                        TextButton(onClick = { prompt.respond(true) }) { Text("Connect") }
                     },
                     dismissButton = {
-                        TextButton(onClick = { prompt.respond(false) }) { Text("Keep pairing") }
+                        TextButton(onClick = { prompt.respond(false) }) { Text("Cancel") }
                     },
                 )
             }
@@ -91,12 +93,12 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                 AlertDialog(
                     onDismissRequest = { respond(false) },
                     title = { Text("Discard unsynced answers?") },
-                    text = { Text("Removing this pairing will delete Recall answers saved only on this phone.") },
+                    text = { Text("Removing this machine will delete Recall answers saved only on this phone.") },
                     confirmButton = {
                         TextButton(onClick = { respond(true) }) { Text("Discard answers", color = Mono.Error) }
                     },
                     dismissButton = {
-                        TextButton(onClick = { respond(false) }) { Text("Keep pairing") }
+                        TextButton(onClick = { respond(false) }) { Text("Keep it") }
                     },
                 )
             }

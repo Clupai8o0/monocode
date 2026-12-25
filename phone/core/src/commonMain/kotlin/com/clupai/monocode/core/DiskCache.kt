@@ -108,11 +108,11 @@ internal expect fun excludeDraftsFromBackup(directory: Path): Boolean
 /** Null indicates a failed directory listing. */
 internal expect fun listCacheFiles(dir: Path): Collection<Path>?
 
-internal fun deleteContents(directory: Path, keep: String? = null)
+internal fun deleteContents(directory: Path, keep: Set<String> = emptySet())
 {
     val children = listCacheFiles(directory) ?: return
     for (child in children) {
-        if (child.name == keep) {
+        if (child.name in keep) {
             continue
         }
         if (SystemFileSystem.metadataOrNull(child)?.isDirectory == true) {

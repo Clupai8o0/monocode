@@ -20,12 +20,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- monocode://pair?url=...&token=...&name=... -->
+            <!-- monocode://pair?url=...&token=...&name=... and monocode://connect?v=1&... (relay/PROTOCOL.md) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="monocode" android:host="pair" />
+                <data android:scheme="monocode" android:host="connect" />
             </intent-filter>
         </activity>
     </application>

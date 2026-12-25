@@ -2,6 +2,7 @@
 
 package com.clupai.monocode.core
 
+import com.clupai.monocode.core.relay.RelayPairing
 import kotlin.native.ObjCName
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -245,6 +246,8 @@ data class Pairing(
     val baseUrl: String,
     val token: String,
     val name: String = "",
+    /** Set for a machine reached through a relay: then [baseUrl] is the relay's address and [token] is empty. */
+    val relay: RelayPairing? = null,
 ) {
     companion object {
         val TOKEN = Regex("^[A-Za-z0-9_-]{43}$")

@@ -1,11 +1,11 @@
-# Run right after a pairing link was opened in the simulator: confirms the system prompt and a replaced pairing.
+# Run right after a pairing link was opened in the simulator: confirms the system prompt and the app's own.
 appId: com.clupai.monocode.next
 ---
 - tapOn:
     text: "Open"
     optional: true
 - tapOn:
-    text: "Replace pairing"
+    text: "Connect"
     optional: true
 - extendedWaitUntil:
     visible:

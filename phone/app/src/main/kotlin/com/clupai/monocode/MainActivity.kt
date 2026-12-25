@@ -58,11 +58,22 @@ class MainActivity : ComponentActivity()
     private fun handle(intent: Intent?)
     {
         val data = intent?.data ?: return
-        if (data.scheme == "monocode" && data.host == "pair") {
-            model.pairFromLink(
+        if (data.scheme != "monocode") {
+            return
+        }
+        when (data.host) {
+            "pair" -> model.pairFromLink(
                 data.getQueryParameter("url"),
                 data.getQueryParameter("token"),
                 data.getQueryParameter("name"),
+            )
+            "connect" -> model.connectFromLink(
+                data.getQueryParameter("v"),
+                data.getQueryParameter("r"),
+                data.getQueryParameter("i"),
+                data.getQueryParameter("m"),
+                data.getQueryParameter("s"),
+                data.getQueryParameter("n"),
             )
         }
     }

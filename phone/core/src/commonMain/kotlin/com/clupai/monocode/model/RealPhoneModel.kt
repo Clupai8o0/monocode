@@ -21,6 +21,9 @@ import com.clupai.monocode.core.learn.CardResult
 import com.clupai.monocode.core.learn.LearnStore
 import com.clupai.monocode.core.learn.LearnSync
 import com.clupai.monocode.core.learn.ReviewItem
+import com.clupai.monocode.core.relay.ConnectCode
+import com.clupai.monocode.core.relay.join
+import com.clupai.monocode.core.relay.newPhoneKey
 import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CompletableDeferred
@@ -30,6 +33,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
@@ -39,14 +43,23 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.io.files.Path
+import kotlinx.serialization.Serializable
+
+/** [id] is also the name of its cache folder. */
+@Serializable
+private data class SavedMachine(val id: String, val pairing: Pairing, val host: HostDescriptor? = null)
+{
+    /** What a hub calls itself beats the name this phone gave the pairing. */
+    val label: String get() = host?.name?.ifBlank { null } ?: pairing.name.ifBlank { "Machine" }
+}
 
 /**
- * The app's one [PhoneModel]. It owns the pairing, the disk cache and at most one live loop: the open project's
- * session list or the open chat. Loops run only while the app is in front ([resume] / [pause]), so a closed app
- * holds no connection.
+ * The app's one [PhoneModel]. It owns the machines, the disk cache and at most one live loop: the open project's
+ * session list or the open chat. One machine is on screen; the others hold no connection. Loops run only while the app is
+ * in front ([resume] / [pause]), so a closed app holds none at all.
  */
 @OptIn(FlowPreview::class)
-class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
+class RealPhoneModel(store: PhoneStore, cacheRoot: String, private val phoneName: String = "Phone") : PhoneModel
 {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = store
@@ -84,6 +97,10 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         cache = DiskCache(cachePath(id))
     }
 
+    /** The machines that aren't on screen. The one that is lives in [pairing], [host] and [cacheId]. */
+    private var others = emptyList<SavedMachine>()
+    /** Cache folders a prune must leave alone. */
+    @Volatile private var kept = setOf(cacheId)
     private var client: HostClient? = null
     private var recallModel: RecallModel? = null
     // Keep observers attached when the per-pairing RecallModel changes.
@@ -113,14 +130,17 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
     override val screen = MutableStateFlow<Screen>(Screen.Pair)
     override val pairing = MutableStateFlow<Pairing?>(null)
     override val host = MutableStateFlow<HostDescriptor?>(null)
+    override val machines = MutableStateFlow<List<PhoneMachine>>(emptyList())
     override val link = MutableStateFlow<Link>(Link.Connecting)
     override val projects = MutableStateFlow<List<HostProject>?>(null)
     override val sessions = MutableStateFlow<List<SessionSummary>?>(null)
     override val session = MutableStateFlow<HostSession?>(null)
     override val notice = MutableStateFlow<String?>(null)
     override val pairingBusy = MutableStateFlow(false)
-    private val drafts = Drafts(scope, cacheThread)
-    override val unsent: StateFlow<Map<String, Unsent>> = drafts.unsent
+    override val unsent = MutableStateFlow<Map<String, Unsent>>(emptyMap())
+    /** One per machine used since the app opened: a message still on its way to one outlives a switch to another. */
+    private val draftsOf = mutableMapOf<String, Drafts>()
+    private val drafts: Drafts get() = draftsFor(cacheId)
     override val newSession = MutableStateFlow<NewSessionState?>(null)
     override val pendingReplies = MutableStateFlow<Set<ReplyKey>>(emptySet())
     private val sending = mutableSetOf<ReplyKey>()
@@ -136,8 +156,11 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 save(mapOf("cacheId" to id))
                 useCache(id)
             }
+            others = prefs.get("others")?.let {
+                runCatching { HostJson.decodeFromString<List<SavedMachine>>(it) }.getOrNull()
+            }.orEmpty()
             pairing.value = saved
-            drafts.restore(Path(this.cacheRoot, cacheId))
+            unsent.value = drafts.unsent
             client = HostClient(saved)
             host.value = prefs.get("host")?.let {
                 runCatching { HostJson.decodeFromString(HostDescriptor.serializer(), it) }.getOrNull()
@@ -146,8 +169,33 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
             projects.value = cache.projects()
             screen.value = Screen.Projects
         }
+        showMachines()
         pruneCaches()
         warmCatalogMemory()
+    }
+
+    private fun draftsFor(id: String): Drafts
+    {
+        return draftsOf.getOrPut(id) {
+            Drafts(scope, cacheThread, Path(cacheRoot, id).takeIf { id != NO_CACHE }) { changed ->
+                if (draftsOf[cacheId] === changed) {
+                    unsent.value = changed.unsent
+                }
+            }
+        }
+    }
+
+    /** The machine on screen, as it is saved while another one is. */
+    private fun current(): SavedMachine? = pairing.value?.let { SavedMachine(cacheId, it, host.value) }
+
+    /** Call after any change to [pairing], [host] or [others]. */
+    private fun showMachines()
+    {
+        val shown = current()
+        kept = (others.map { it.id } + cacheId).toSet()
+        machines.value = (others + listOfNotNull(shown))
+            .map { PhoneMachine(it.id, it.label, it.pairing.baseUrl.substringAfter("://"), it === shown) }
+            .sortedWith(compareBy({ it.name.lowercase() }, { it.id }))
     }
 
     private fun warmCatalogMemory()
@@ -186,19 +234,19 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         catalogMemory[projectId] = catalog
     }
 
-    /** Deletes every cache folder (and any file from older builds) except the current pairing's. */
+    /** Deletes every cache folder (and any file from older builds) that belongs to no machine. */
     private fun pruneCaches()
     {
         scope.launch {
             withContext(cacheThread) {
                 runCatching {
-                    deleteContents(cacheRoot, keep = cacheId)
+                    deleteContents(cacheRoot, keep = kept)
                 }
             }
         }
     }
 
-    private fun save(values: Map<String, String>): Boolean
+    private fun save(values: Map<String, String?>): Boolean
     {
         return try {
             prefs.put(values)
@@ -228,6 +276,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         foreground = false
         recallModel?.pause()
         stopLoops()
+        client?.rest()
         drafts.flush(onPaused)
     }
 
@@ -243,6 +292,47 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         }
     }
 
+    /** `monocode://connect?v=1&r=...&i=...&m=...&s=...&n=...` (relay/PROTOCOL.md section 2), percent-decoded. */
+    fun connectFromLink(
+        version: String?,
+        relay: String?,
+        room: String?,
+        machineKey: String?,
+        secret: String?,
+        name: String?,
+    )
+    {
+        val code = ConnectCode.of(version, relay, room, machineKey, secret, name)
+        if (code == null) {
+            notice.value = "That code isn't complete. Scan it again, or show a new one on the machine."
+            return
+        }
+        links.receive(code, ::connect)
+    }
+
+    private fun connect(code: ConnectCode)
+    {
+        // One key for every try: the machine then knows a retry by it, and doesn't call the code used.
+        val key = newPhoneKey()
+        attempt({ it }) {
+            val joined = retrying { join(code, phoneName, key) }
+            Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
+        }
+    }
+
+    /** A lost connection during the first contact is worth another try before bothering the person. */
+    private suspend fun <T> retrying(run: suspend () -> T): T
+    {
+        for (wait in listOf(1_000L, 3_000L)) {
+            try {
+                return run()
+            } catch (_: HostError.Network) {
+                delay(wait)
+            }
+        }
+        return run()
+    }
+
     override fun pair(baseUrl: String, token: String, name: String)
     {
         links.confirmation.value = null
@@ -256,14 +346,27 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
             notice.value = "The host address must start with https:// or http://."
             return
         }
+        attempt({ "Can't reach $url. Is the host running and on Tailscale?" }) { candidate }
+    }
+
+    /** Makes contact, then puts the machine on screen: a new one beside the others, or in place of its older pairing. */
+    private fun attempt(unreachable: (String) -> String, prepare: suspend () -> Pairing)
+    {
         pairJob?.cancel()
         val attempt = ++pairAttempt
         pairingBusy.value = true
         pairJob = scope.launch {
-            val next = HostClient(candidate)
             try {
+                val candidate = prepare()
+                val next = HostClient(candidate)
                 val described = next.describe()
                 if (attempt != pairAttempt) {
+                    return@launch
+                }
+                val again = others.firstOrNull { sameRecallHost(it.pairing, it.host, candidate, described) }
+                if (again != null || pairing.value?.let { sameAddress(it, candidate) } == false) {
+                    val machine = SavedMachine(again?.id ?: Uuid.random().toString(), candidate, described)
+                    show(machine, others.filter { it !== again } + listOfNotNull(current()), next)
                     return@launch
                 }
                 val renew = sameRecallHost(pairing.value, host.value, candidate, described)
@@ -283,11 +386,17 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 stopLoops()
                 dropNewSession()
                 unanswered.clear()
+                val own = drafts
+                own.reset(Path(cacheRoot, newCacheId))
+                draftsOf.remove(cacheId)
+                draftsOf[newCacheId] = own
                 useCache(newCacheId)
-                drafts.reset(Path(cacheRoot, newCacheId))
+                unsent.value = emptyMap()
+                client?.rest()
                 client = next
                 pairing.value = candidate
                 host.value = described
+                showMachines()
                 projects.value = null
                 screen.value = Screen.Projects
                 if (foreground && renew) {
@@ -301,7 +410,7 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 }
                 notice.value = when (error) {
                     is HostError.Unauthorized -> "The host refused that token. Pair again on the host."
-                    is HostError.Network -> "Can't reach $url. Is the host running and on Tailscale?"
+                    is HostError.Network -> unreachable(error.message.orEmpty())
                     is HostError.Remote -> "The host said: ${error.message}"
                 }
             } finally {
@@ -310,6 +419,52 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                 }
             }
         }
+    }
+
+    override fun openMachine(id: String)
+    {
+        val next = others.firstOrNull { it.id == id } ?: return
+        // A pairing attempt that ends later would pull the screen away again.
+        pairJob?.cancel()
+        pairAttempt++
+        pairingBusy.value = false
+        show(next, others.filter { it !== next } + listOfNotNull(current()), HostClient(next.pairing))
+    }
+
+    /** Puts [machine] on screen and keeps [rest] beside it. Nothing changes when that can't be saved. */
+    private fun show(machine: SavedMachine, rest: List<SavedMachine>, next: HostClient): Boolean
+    {
+        val saved = save(mapOf(
+            "pairing" to HostJson.encodeToString(Pairing.serializer(), machine.pairing),
+            "host" to machine.host?.let { HostJson.encodeToString(HostDescriptor.serializer(), it) },
+            "cacheId" to machine.id,
+            "others" to HostJson.encodeToString(rest).takeIf { rest.isNotEmpty() },
+        ))
+        if (!saved) {
+            return false
+        }
+        dropNewSession()
+        stopLoops()
+        client?.rest()
+        others = rest
+        useCache(machine.id)
+        unsent.value = drafts.unsent
+        client = next
+        pairing.value = machine.pairing
+        host.value = machine.host
+        showMachines()
+        link.value = Link.Connecting
+        projects.value = cache.projects()
+        sessions.value = null
+        session.value = null
+        screen.value = Screen.Projects
+        warmCatalogMemory()
+        if (foreground) {
+            recallFor(next).resume()
+        }
+        startLoops()
+        pruneCaches()
+        return true
     }
 
     private suspend fun canChangePairing(renew: Boolean): Boolean
@@ -349,6 +504,15 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
 
     private fun clearPairing()
     {
+        val left = draftsOf[cacheId]
+        val next = machines.value.firstOrNull { !it.current }?.let { shown -> others.first { it.id == shown.id } }
+        if (next != null) {
+            if (show(next, others.filter { it !== next }, HostClient(next.pairing))) {
+                left?.reset(null)
+                draftsOf.values.remove(left)
+            }
+            return
+        }
         try {
             prefs.clear()
         } catch (_: Exception) {
@@ -358,12 +522,16 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         dropNewSession()
         unanswered.clear()
         stopLoops()
-        drafts.reset(null)
+        client?.rest()
+        left?.reset(null)
+        draftsOf.clear()
         useCache(NO_CACHE)
-        pruneCaches()
+        unsent.value = emptyMap()
         client = null
         pairing.value = null
         host.value = null
+        showMachines()
+        pruneCaches()
         projects.value = null
         sessions.value = null
         session.value = null
@@ -477,14 +645,13 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
         }
         val current = client ?: return
         val commandId = HostClient.newCommandId()
-        // On disk first, so an ended app can bring it back. A full disk must not stop the send.
-        drafts.sending(commandId, id, text) {
-            if (client !== current) {
-                return@sending
-            }
-            command("Couldn't send", onFailed = { drafts.finish(commandId, refused = true) }) { host ->
+        val own = drafts
+        // On disk first, so an ended app can bring it back. A full disk must not stop the send, nor does a switch to
+        // another machine.
+        own.sending(commandId, id, text) {
+            command("Couldn't send", current, onFailed = { own.finish(commandId, refused = true) }) { host ->
                 host.send(id, text, commandId)
-                drafts.finish(commandId, refused = false)
+                own.finish(commandId, refused = false)
             }
         }
     }
@@ -770,9 +937,13 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
 
     private fun openSessionId(): String? = (screen.value as? Screen.Chat)?.sessionId
 
-    private fun command(failure: String, onFailed: () -> Unit = {}, run: suspend (HostClient) -> Unit)
+    private fun command(
+        failure: String,
+        current: HostClient? = client,
+        onFailed: () -> Unit = {},
+        run: suspend (HostClient) -> Unit,
+    )
     {
-        val current = client
         if (current == null) {
             onFailed()
             return
@@ -784,10 +955,10 @@ class RealPhoneModel(store: PhoneStore, cacheRoot: String) : PhoneModel
                     liveChat?.refresh()
                 }
             } catch (error: HostError) {
+                onFailed()
                 if (client !== current) {
                     return@launch
                 }
-                onFailed()
                 if (error is HostError.Unauthorized) {
                     link.value = Link.Unauthorized
                 }

@@ -17,9 +17,18 @@ import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.plus
 import kotlinx.datetime.toLocalDateTime
 
-/** A renewed token can reach the same host. A matching display name alone proves nothing. */
+/** A renewed token or code can reach the same host. A matching display name alone proves nothing. */
 internal fun sameRecallHost(old: Pairing?, host: HostDescriptor?, next: Pairing, described: HostDescriptor): Boolean =
-    old?.baseUrl == next.baseUrl && described.environmentId.isNotBlank() && host?.environmentId == described.environmentId
+    old != null && sameAddress(old, next) && described.environmentId.isNotBlank() &&
+        host?.environmentId == described.environmentId
+
+/** Many machines share one relay address, so there the machine's own key is what counts. */
+internal fun sameAddress(old: Pairing, next: Pairing): Boolean =
+    if (old.relay != null || next.relay != null) {
+        old.relay?.machineKey == next.relay?.machineKey
+    } else {
+        old.baseUrl == next.baseUrl
+    }
 
 /** Per pairing. All work runs on the serial cache dispatcher, including publication of each disk snapshot. */
 internal class RecallModel(

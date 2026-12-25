@@ -47,6 +47,7 @@ fun ProjectsScreen(model: PhoneModel)
     val host by model.host.collectAsState()
     val link by model.link.collectAsState()
     val projects by model.projects.collectAsState()
+    val machines by model.machines.collectAsState()
     var menuExpanded by remember { mutableStateOf(false) }
 
     val hostTitle = host?.name?.takeIf { it.isNotBlank() } ?: "MonoCode"
@@ -118,10 +119,19 @@ fun ProjectsScreen(model: PhoneModel)
                     onDismissRequest = { menuExpanded = false },
                     containerColor = Mono.SurfaceRaised,
                 ) {
+                    for (machine in machines.filter { !it.current }) {
+                        DropdownMenuItem(
+                            text = { Text(text = "Open ${machine.name}", color = Mono.Text) },
+                            onClick = {
+                                menuExpanded = false
+                                model.openMachine(machine.id)
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = {
                             Text(
-                                text = "Unpair",
+                                text = "Remove this machine",
                                 color = Mono.Text,
                             )
                         },

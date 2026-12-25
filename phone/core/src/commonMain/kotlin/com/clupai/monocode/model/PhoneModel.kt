@@ -33,7 +33,10 @@ sealed interface Screen
 interface PhoneModel
 {
     val screen: StateFlow<Screen>
+    /** How this phone reaches the machine on screen. */
     val pairing: StateFlow<Pairing?>
+    /** Every machine this phone is connected to, by name. One of them is on screen. */
+    val machines: StateFlow<List<PhoneMachine>>
     val pairingConfirmation: StateFlow<PairingConfirmation?>
     val host: StateFlow<HostDescriptor?>
     /** The link for what is on screen now. */
@@ -49,7 +52,9 @@ interface PhoneModel
     val pairingBusy: StateFlow<Boolean>
 
     fun pair(baseUrl: String, token: String, name: String)
+    /** Forgets the machine on screen and everything saved for it, then shows the next one. */
     fun unpair()
+    fun openMachine(id: String)
     fun openProject(project: HostProject)
     fun openSession(summary: SessionSummary)
     /** Returns false when there is nowhere to go back to (the activity then finishes). */
@@ -107,6 +112,9 @@ interface PhoneModel
     /** Reads the last in-memory catalog for [projectId]; never touches disk or the network. */
     fun modelDisplayName(projectId: String, harness: String, modelId: String?): String
 }
+
+/** [detail] tells two machines with one name apart. */
+data class PhoneMachine(val id: String, val name: String, val detail: String, val current: Boolean)
 
 /**
  * What the New session sheet shows. [catalog] is null until the first one (cached or fresh) arrives; [loading] is true
