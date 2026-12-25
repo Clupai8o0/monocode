@@ -109,13 +109,13 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     fun canReply(request: Int, question: Boolean) =
         away == null && run != null && ReplyKey(run, request, question) !in pending
 
-    // The transcript stays at the bottom, so a new request's buttons can land where the last one's were.
-    val guard = remember(chat.sessionId) { CardGuard(opening = true) }
-    val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId)
-    SideEffect { guard.seen(standing) }
-
     // What came in while the person reads further up must not move the text under their eyes.
     var follow by rememberSaveable(chat.sessionId) { mutableStateOf(true) }
+
+    // The transcript stays at the bottom, so a new request's buttons can land where the last one's were.
+    val guard = remember(chat.sessionId) { CardGuard(opening = true) }
+    val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId, follow)
+    SideEffect { guard.seen(standing) }
 
     Column(
         Modifier.fillMaxSize().background(Mono.Background)
@@ -188,17 +188,21 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
 }
 
-/** About what fits on one line of a phone: less text than this does not move a card. */
-private const val LINE_CHARS = 30
+/** A line of a narrow phone with the largest text holds about this much: less does not move a card. */
+private const val LINE_CHARS = 20
 
-/** The requests waiting for an answer in a chat, as [CardGuard] sees them. */
-internal fun standingRequests(blocks: List<Block>, run: String?, question: Int?): List<String>
+/**
+ * The requests waiting for an answer in a chat, as [CardGuard] sees them. [following] says the page keeps to its
+ * end; a page held further up does not move when text arrives, so there a card can be answered while a reply is
+ * still being written.
+ */
+internal fun standingRequests(blocks: List<Block>, run: String?, question: Int?, following: Boolean = true): List<String>
 {
     val waits = { block: Block -> block.approval?.let { it.decided == null } == true }
     val first = blocks.indexOfFirst(waits)
     // What arrives under a waiting card pushes its buttons up the page: a new block, or another line of one still
     // being written.
-    val below = if (first < 0) {
+    val below = if (first < 0 || !following) {
         emptyList()
     } else {
         val under = blocks.subList(first + 1, blocks.size)

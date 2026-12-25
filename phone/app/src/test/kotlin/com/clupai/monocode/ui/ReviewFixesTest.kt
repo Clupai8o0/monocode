@@ -71,11 +71,24 @@ class ReviewFixesTest
         )
         // A block still being written under them grows by a line: that moves them as well. A few letters do not.
         val writing = { letters: Int -> Block("e", "assistant", "x".repeat(letters), streaming = true) }
-        val short = standingRequests(listOf(said, first, second, writing(10)), "run", null)
-        assertEquals(short, standingRequests(listOf(said, first, second, writing(20)), "run", null))
+        val short = standingRequests(listOf(said, first, second, writing(5)), "run", null)
+        assertEquals(short, standingRequests(listOf(said, first, second, writing(15)), "run", null))
         assertTrue(short != standingRequests(listOf(said, first, second, writing(70)), "run", null))
         // With nothing waiting, new blocks move no buttons.
         assertEquals(emptyList<String>(), standingRequests(listOf(said, done), "run", null))
+    }
+
+    @Test
+    fun aPageHeldFurtherUpIsNotMovedByWhatArrives()
+    {
+        val first = Block("b", "tool", approval = Approval(1))
+        val writing = { letters: Int -> Block("e", "assistant", "x".repeat(letters), streaming = true) }
+        val held = { blocks: List<Block> -> standingRequests(blocks, "run", null, following = false) }
+        // A reply written without end would otherwise keep the card from ever being answered.
+        assertEquals(listOf("run/1"), held(listOf(first, writing(10))))
+        assertEquals(held(listOf(first, writing(10))), held(listOf(first, writing(900), writing(40))))
+        // Going back to the end of the page moves the card, so that counts as a change.
+        assertTrue(held(listOf(first, writing(10))) != standingRequests(listOf(first, writing(10)), "run", null))
     }
 
     @Test
