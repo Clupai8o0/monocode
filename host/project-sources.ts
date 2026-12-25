@@ -179,9 +179,21 @@ export class ProjectSources {
     private readonly options: { env?: () => NodeJS.ProcessEnv; stallMs?: number } = {},
   ) {}
 
-  /** Copies that still run. An update would cut them off. */
+  /** New projects being made and found folders being opened. Short, and counted like a copy. */
+  private making = 0;
+
+  /** Copies that still run, and projects being made. An update would cut them off. */
   get runningCount(): number {
-    return this.running().length;
+    return this.running().length + this.making;
+  }
+
+  private async counted<T>(action: () => Promise<T>): Promise<T> {
+    this.making++;
+    try {
+      return await action();
+    } finally {
+      this.making--;
+    }
   }
 
   async sources(projects: readonly string[], limits: SourceLimits): Promise<HostProjectSources> {
@@ -212,13 +224,15 @@ export class ProjectSources {
       device, info: { id: randomUUID(), name, cwd: dest, state: "running" }, over: Promise.resolve(), stopping: false,
     };
     if (occupied(dest)) {
-      if (!await this.holds(dest, from)) throw new Error(taken(name));
-      if (hidden) throw new Error(CANT_OPEN);
-      const { id: projectId } = await this.open(dest);
-      Object.assign(job.info, { state: "done", projectId });
-      job.endedAt = Date.now();
-      this.jobs.set(job.info.id, job);
-      return { ...job.info };
+      return this.counted(async () => {
+        if (!await this.holds(dest, from)) throw new Error(taken(name));
+        if (hidden) throw new Error(CANT_OPEN);
+        const { id: projectId } = await this.open(dest);
+        Object.assign(job.info, { state: "done", projectId });
+        job.endedAt = Date.now();
+        this.jobs.set(job.info.id, job);
+        return { ...job.info };
+      });
     }
     if (running.length >= MAX_RUNNING) throw new Error("Three projects are being copied already. Wait for one");
     if (hidden) throw new Error(CANT_OPEN);
@@ -259,18 +273,20 @@ export class ProjectSources {
     const name = folderName(asked.name);
     const dest = join(folder, name);
     if (limits.hides(dest)) throw new Error(taken(name));
-    try {
-      await mkdir(dest);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(taken(name));
-      throw new Error("Couldn't make the project");
-    }
-    const made = await this.run("git", ["init", "-q", "-b", "main"], dest);
-    if (made.error) {
-      await rm(dest, { recursive: true, force: true });
-      throw new Error("Couldn't make the project");
-    }
-    return this.open(dest);
+    return this.counted(async () => {
+      try {
+        await mkdir(dest);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(taken(name));
+        throw new Error("Couldn't make the project");
+      }
+      const made = await this.run("git", ["init", "-q", "-b", "main"], dest);
+      if (made.error) {
+        await rm(dest, { recursive: true, force: true });
+        throw new Error("Couldn't make the project");
+      }
+      return this.open(dest);
+    });
   }
 
   private env(): NodeJS.ProcessEnv {

@@ -18,6 +18,8 @@ const MAX_WAIT_MS = 25_000;
 const MAX_PER_DEVICE = 6;
 /** Output comes in bits. A short wait makes one answer of them. */
 const GATHER_MS = 8;
+/** A terminal nobody typed into or read, and that printed nothing, for this long is not in use. */
+export const TERMINAL_QUIET_MS = 30 * 60_000;
 
 type Open = Omit<HostTerminal, "length"> & {
   device: string;
@@ -31,6 +33,8 @@ type Open = Omit<HostTerminal, "length"> & {
   text: string;
   start: number;
   wake: Set<() => void>;
+  /** When it last printed, or was typed into or read. */
+  usedAt: number;
 };
 
 function side(value: unknown, most: number): number {
@@ -62,11 +66,19 @@ export class Terminals {
   /** Set when the engine takes no more work: none opens from then on. */
   closed = false;
 
-  constructor(private readonly shell = process.env.SHELL || userInfo().shell || "/bin/sh") {}
+  constructor(
+    private readonly shell = process.env.SHELL || userInfo().shell || "/bin/sh",
+    private readonly now: () => number = Date.now,
+  ) {}
 
-  /** Those whose shell still runs. An update would end them. */
-  get openCount(): number {
-    return [...this.all.values()].filter((one) => !one.ended).length;
+  /**
+   * Those in use: the shell still runs, and it printed, or was typed into or
+   * read, in the last half hour. An update would end them. One left open and
+   * forgotten is not counted, or it would hold every update back for good.
+   */
+  get inUseCount(): number {
+    const since = this.now() - TERMINAL_QUIET_MS;
+    return [...this.all.values()].filter((one) => !one.ended && one.usedAt > since).length;
   }
 
   /** With `reuse`, the newest one that already runs in that place, if there is one. */
@@ -100,6 +112,7 @@ export class Terminals {
     const terminal: Open = {
       id: randomUUID(), ...place, startedAt: Date.now(), ended: false,
       device, child, tty: "", size: `${wide} ${high}`, early: "", text: "", start: 0, wake: new Set(),
+      usedAt: this.now(),
     };
     this.all.set(terminal.id, terminal);
     const decoder = new StringDecoder("utf8");
@@ -145,6 +158,7 @@ export class Terminals {
     const terminal = this.own(device, id);
     if (typeof data !== "string" || !data || data.length > MAX_WRITE) throw new Error("Invalid terminal input");
     if (terminal.ended) throw new Error("This terminal has ended");
+    terminal.usedAt = this.now();
     if (terminal.tty) {
       terminal.child.stdin.write(data);
     } else if (terminal.early.length + data.length <= MAX_WRITE) {
@@ -175,9 +189,11 @@ export class Terminals {
     if (!Number.isInteger(from) || Number(from) < 0) throw new Error("Invalid terminal position");
     if (!Number.isInteger(wait) || Number(wait) < 0 || Number(wait) > MAX_WAIT_MS) throw new Error("Invalid timeout");
     const asked = Math.min(Number(from), terminal.start + terminal.text.length);
+    terminal.usedAt = this.now();
     if (asked === terminal.start + terminal.text.length && !terminal.ended && Number(wait) > 0) {
       await this.news(terminal, Number(wait), signal);
       if (!terminal.ended) await new Promise((done) => setTimeout(done, GATHER_MS));
+      terminal.usedAt = this.now();
     }
     const skipped = asked < terminal.start;
     const at = Math.max(asked, terminal.start) - terminal.start;
@@ -233,6 +249,7 @@ export class Terminals {
 
   private add(terminal: Open, text: string): void {
     if (!text) return;
+    terminal.usedAt = this.now();
     terminal.text += text;
     // Twice as much may pile up, so a flood isn't cut again for every bit of it.
     if (terminal.text.length > 2 * KEEP) {

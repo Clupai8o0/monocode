@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { Terminals, TERMINALS_WORK } from "./terminals";
+import { TERMINAL_QUIET_MS, Terminals, TERMINALS_WORK } from "./terminals";
 
 const cwd = realpathSync(mkdtempSync(join(tmpdir(), "monocode-terminal-")));
 const place = { projectId: "p", cwd };
@@ -10,11 +10,11 @@ const terminals = new Terminals("/bin/sh");
 afterEach(() => terminals.closeAll());
 
 /** Reads until `text` is there. */
-async function until(id: string, text: string | RegExp, from = 0, device = "phone") {
+async function until(id: string, text: string | RegExp, from = 0, device = "phone", on = terminals) {
   let all = "";
   const late = Date.now() + 10_000;
   while (Date.now() < late) {
-    const news = await terminals.read(device, id, from, 1_000);
+    const news = await on.read(device, id, from, 1_000);
     all += news.data;
     from = news.next;
     if (typeof text === "string" ? all.includes(text) : text.test(all)) return { all, from };
@@ -24,6 +24,32 @@ async function until(id: string, text: string | RegExp, from = 0, device = "phon
 }
 
 describe.runIf(TERMINALS_WORK)("terminals", () => {
+  it("counts as in use only while it prints, or is typed into or read", async () => {
+    let clock = 1_000_000;
+    const own = new Terminals("/bin/sh", () => clock);
+    try {
+      const { id } = own.open("phone", place, 80, 24);
+      expect(own.inUseCount).toBe(1);
+      // A command that prints nothing more, so only the clock moves below.
+      own.write("phone", id, "echo rea''dy; sleep 30\r");
+      const { from } = await until(id, /ready\r?\n/, 0, "phone", own);
+      clock += TERMINAL_QUIET_MS;
+      // Left open and forgotten: an update no longer waits for it.
+      expect(own.inUseCount).toBe(0);
+      own.write("phone", id, "typed");
+      expect(own.inUseCount).toBe(1);
+      await until(id, "typed", from, "phone", own);
+      clock += TERMINAL_QUIET_MS;
+      expect(own.inUseCount).toBe(0);
+      await own.read("phone", id, 0, 0);
+      expect(own.inUseCount).toBe(1);
+      own.close("phone", id);
+      expect(own.inUseCount).toBe(0);
+    } finally {
+      own.closeAll();
+    }
+  });
+
   it("runs a shell in the project's folder, in a real terminal of the phone's size", async () => {
     const { id } = terminals.open("phone", place, 52, 30);
     terminals.write("phone", id, "pwd; stty size; test -t 0 && echo real$((1+1))\r");

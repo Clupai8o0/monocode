@@ -375,9 +375,14 @@ describe("sources", () => {
 describe("create", () => {
   it("makes an empty project once", async () => {
     const one = sources();
-    expect(await one.create({ folder: work, name: "New one" }, see)).toEqual({ id: "project-1" });
+    const making = one.create({ folder: work, name: "New one" }, see);
+    // An update would leave a folder that is no project yet, so it counts as work until it is done.
+    expect(one.runningCount).toBe(1);
+    expect(await making).toEqual({ id: "project-1" });
+    expect(one.runningCount).toBe(0);
     expect(git(join(work, "New one"), "symbolic-ref", "--short", "HEAD")).toBe("main");
     await expect(one.create({ folder: work, name: "New one" }, see)).rejects.toThrow("There is already a folder called New one");
+    expect(one.runningCount).toBe(0);
   });
 
   it("removes the folder when git can't start it", async () => {

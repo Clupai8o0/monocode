@@ -579,11 +579,11 @@ export class HostEngine {
   }
 
   /**
-   * Work a stop would cut off: turns, a phone's open terminals, projects being
-   * copied, and git steps. An automatic update waits until this is zero.
+   * Work a stop would cut off: turns, a phone's terminals in use, projects
+   * being copied, and git steps. An automatic update waits until this is zero.
    */
   get busyCount(): number {
-    return this.running.size + this.gitSteps.size + this.steps + this.terminals.openCount + this.sources.runningCount;
+    return this.running.size + this.gitSteps.size + this.steps + this.terminals.inUseCount + this.sources.runningCount;
   }
 
   /**
