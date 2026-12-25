@@ -13,7 +13,7 @@ const app = "com.clupai.monocode.next";
 const repo = resolve(import.meta.dirname, "../..");
 const bundle = join(repo, "phone/ios/build/Build/Products/Debug-iphonesimulator/MonoCode.app");
 const pairFlow = join(repo, "phone/ios/maestro/pair.yaml");
-const flow = join(repo, "phone/maestro/hub-approve.yaml");
+const flow = join(repo, "phone/ios/maestro/hub-approve.yaml");
 
 function options(argv)
 {
@@ -72,7 +72,7 @@ run(maestro, ["--udid", device, "test", "--test-output-dir", output, pairFlow], 
 const started = Date.now();
 const hubProject = process.env.PHONE_HUB_PROJECT || "hub-project";
 run(maestro, [
-  "--udid", device, "test", "-e", `APP_ID=${app}`, "-e", `HUB_PROJECT=${hubProject}`,
+  "--udid", device, "test", "-e", `HUB_PROJECT=${hubProject}`,
   "--test-output-dir", output, flow,
 ], 240_000);
 console.log(`approved on the phone in ${Date.now() - started} ms`);

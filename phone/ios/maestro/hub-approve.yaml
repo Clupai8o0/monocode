@@ -1,0 +1,27 @@
+# Run by tests/phone-hub/ios.mjs inside tests/smoke/phone-hub-ios.json:
+# the Mac window is hidden and its chat is waiting on an approval.
+appId: com.clupai.monocode.next
+---
+- launchApp
+# The Mac's chat is a card on the first screen, answered right there.
+- extendedWaitUntil:
+    visible: ".*monocode-smoke-.*"
+    timeout: 15000
+- assertVisible:
+    id: "need-allow"
+- takeScreenshot: 01-mac-asks
+- tapOn:
+    id: "need-allow"
+- extendedWaitUntil:
+    notVisible:
+      id: "need-allow"
+    timeout: 15000
+- takeScreenshot: 02-allowed
+# One list: the hub's own project beside the Mac's.
+- tapOn:
+    id: "tab-projects"
+- extendedWaitUntil:
+    visible: ".*${HUB_PROJECT}.*"
+    timeout: 15000
+- assertVisible: ".*monocode-smoke-.*"
+- takeScreenshot: 03-one-list
