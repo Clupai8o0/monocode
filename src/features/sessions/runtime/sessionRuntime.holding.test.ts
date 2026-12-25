@@ -180,6 +180,26 @@ describe("SessionRuntime holding (review fixes)", () => {
     expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer"], holdReason: "quit" });
   });
 
+  it("a second restart holds back only what the first one kept", async () => {
+    const h = setup({
+      restore: {
+        sessionId: "test",
+        phase: "idle",
+        queue: [message("steer"), message("later")],
+        holds: [{ owner: "quit", key: "kept", ids: ["steer"], seq: 1 }],
+        heldIds: ["steer"],
+        holdReason: "quit",
+        queuePaused: true,
+        savedAt: 0,
+      },
+    });
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer", "later"] });
+    // Continue lets the newer follow-up go on; the kept one waits for Resume.
+    h.runtime.dispatch({ type: "queue.release", owner: "quit" });
+    expect(h.turns.map((t) => t.request.id)).toEqual(["later"]);
+    expect(h.runtime.snapshot()).toMatchObject({ heldIds: ["steer"], holdReason: "quit" });
+  });
+
   it("letting go of the quit hold leaves a Stop hold in place", () => {
     const h = setup({
       restore: {

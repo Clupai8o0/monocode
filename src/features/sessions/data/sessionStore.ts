@@ -58,6 +58,7 @@ import type {
 } from "../model/session";
 
 import { HARNESSES, RUNTIME_MODES, restoreHabitDelegation } from "../model/session";
+import { steeringMessage } from "../model/steeringMark";
 
 import { restoreOrchestrationProposal } from "../../orchestration/model/orchestrationPlan";
 
@@ -1794,11 +1795,22 @@ export { STALE_QUEUE_MS };
 /**
  * A restart does not pause follow-ups: a queue comes back as it was saved, so
  * only a pause the user, a Stop or a failure set still stands. A queue nobody
- * touched for a day stays paused, so opening an old chat sends nothing.
+ * touched for a day stays paused, so opening an old chat sends nothing, and
+ * so does one whose head was being handed to the agent, so it is never sent
+ * twice.
  */
 function restoredQueueStatus(record: SessionRecord): MessageQueueStatus {
   const updatedAt = sanitizeTimestamp(record.updatedAt);
   if (record.queueStatus === "paused") return "paused";
+  // The agent may already have the follow-up that was on its way at the quit.
+  const steering = steeringMessage(record.id);
+  if (
+    steering &&
+    Array.isArray(record.queuedMessages) &&
+    record.queuedMessages.some((message) => message?.id === steering)
+  ) {
+    return "paused";
+  }
   if (updatedAt == null || Date.now() - updatedAt > STALE_QUEUE_MS) {
     return "paused";
   }

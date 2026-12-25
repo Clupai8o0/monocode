@@ -488,6 +488,19 @@ import {
 } from "../integrations/harness";
 import { supportsHarnessLogin } from "../integrations/harness/core/authSupport";
 import {
+  dangerGuarded,
+  enforcesDangerGuard,
+} from "../integrations/harness/core/dangerGuard";
+import {
+  clearGuardLowered,
+  guardLowered,
+  markGuardLowered,
+} from "../features/sessions/model/guardLowered";
+import {
+  clearSteering,
+  markSteering,
+} from "../features/sessions/model/steeringMark";
+import {
   appendPreparingHandoff,
   buildDeterministicHandoff,
   buildHandoffComposerCard,
@@ -1446,7 +1459,13 @@ function titleTabsEqual(a: TitleTab[], b: TitleTab[]): boolean {
 registerBuiltinHarnesses();
 // A Mono and its habit runs have full access, but a shell command that
 // cannot be undone still asks first.
-setDangerGuard((sessionId) => isMonoSession(sessionId) || isHabitRun(sessionId));
+// A chat a Mono set aside keeps the check with the access it had.
+setDangerGuard(
+  (sessionId) =>
+    isMonoSession(sessionId) ||
+    isHabitRun(sessionId) ||
+    isPastMonoChat(sessionId),
+);
 
 type AppProps = {
   windowTransfer?: WindowTransferPayload | null;
@@ -8161,10 +8180,31 @@ function Workspace({
         applyLiveSettings(
           withHarnessChoice(current, harness, resolved.id, modelSettings),
         );
+      // Full access on a Mono leans on a check only some providers have:
+      // without it the chat goes to Auto, and comes back with it.
+      let guardMode: RuntimeMode | undefined;
+      const guardMono = monoForSession(sessionId)?.id;
+      const monoKey = guardMono ? `mono:${guardMono}` : undefined;
+      if (dangerGuarded(sessionId)) {
+        if (
+          current.runtimeMode === "full-access" &&
+          enforcesDangerGuard(current.harness) &&
+          !enforcesDangerGuard(harness)
+        ) {
+          markGuardLowered(sessionId);
+          if (monoKey) markGuardLowered(monoKey);
+          guardMode = "auto";
+        } else if (enforcesDangerGuard(harness) && guardLowered(sessionId)) {
+          clearGuardLowered(sessionId);
+          if (monoKey) clearGuardLowered(monoKey);
+          if (current.runtimeMode === "auto") guardMode = "full-access";
+        }
+      }
       setSessions((prev) =>
         prev.map((s) => {
           if (s.id !== sessionId) return s;
           let next = withHarnessChoice(s, harness, resolved.id, modelSettings);
+          if (guardMode) next = { ...next, runtimeMode: guardMode };
           if (plan.kind === "arm") {
             next = { ...next, pendingSwitch: plan.pending };
           } else if (plan.kind === "revert") {
@@ -8736,8 +8776,11 @@ function Workspace({
               }),
             };
           },
-          steer: (prepared) =>
-            steerHarnessTurn({
+          steer: (prepared) => {
+            // From here the agent may have it: a quit before the answer
+            // must not send it a second time.
+            markSteering(sessionId, message.id);
+            return steerHarnessTurn({
               harness: current.harness,
               sessionId,
               cwd: initialWorkCwd,
@@ -8748,8 +8791,10 @@ function Workspace({
                 prepared.text,
               ),
               attachments: prepared.attachments,
-            }),
+            });
+          },
           delivered: () => {
+            clearSteering(sessionId);
             change((session) =>
               acknowledgeMonoMessage(session, message, {
                 mode: "follow-up",
@@ -8760,16 +8805,20 @@ function Workspace({
             );
             flushHarnessEvents();
           },
-          deferred: () =>
-            change((session) => ({ ...session, turnReady: false })),
-          failed: (error) =>
+          deferred: () => {
+            clearSteering(sessionId);
+            change((session) => ({ ...session, turnReady: false }));
+          },
+          failed: (error) => {
+            clearSteering(sessionId);
             change((session) => ({
               ...session,
               queueStatus: "paused",
               queuedMessages: session.queuedMessages?.map((entry) =>
                 entry.id === message.id ? { ...entry, error } : entry,
               ),
-            })),
+            }));
+          },
         });
       }
 
@@ -13135,14 +13184,30 @@ function Workspace({
         ) {
           continue;
         }
-        if (!onSubmit(id, continuePrompt(session), [], { continuation: true })) {
+        // A refused Continue, at once or after preparing, must not leave
+        // the follow-ups waiting behind it.
+        const refused = () => {
           continueRefused.current.add(id);
           setQueueDispatchVersion((value) => value + 1);
+        };
+        if (workspaceNavigation.isSwitching(id)) {
+          refused();
+          continue;
+        }
+        const result = submitSession(id, continuePrompt(session), [], {
+          continuation: true,
+        });
+        if (result === false) {
+          refused();
+        } else if (typeof result !== "boolean") {
+          void result.then((accepted) => {
+            if (!accepted) refused();
+          }, refused);
         }
       }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [autoContinueKey, onSubmit]);
+  }, [autoContinueKey, submitSession]);
 
   const onCompactContext = useCallback(
     (sessionId: string) => {

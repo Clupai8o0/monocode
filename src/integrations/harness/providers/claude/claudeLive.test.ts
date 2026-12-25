@@ -1861,6 +1861,37 @@ describe("claude guarded full access", () => {
     await turn;
   });
 
+  it("lets a plan turn look around with commands, and nothing more", async () => {
+    setDangerGuard((sessionId) => sessionId === "s1");
+    const { events, turn } = await startTurn("s1", {
+      runtimeMode: "full-access",
+      intent: "plan",
+    });
+    const ask = (id: string, command: string) =>
+      emit({
+        type: "control_request",
+        request_id: id,
+        request: { subtype: "can_use_tool", tool_name: "Bash", tool_use_id: id, input: { command } },
+      });
+    const behavior = (id: string) =>
+      (
+        parse().find(
+          (message) =>
+            (message.response as Record<string, unknown>)?.request_id === id,
+        )?.response as { response?: { behavior?: string } } | undefined
+      )?.response?.behavior;
+    // The launch rules send even `ls` to the client, which plan mode would
+    // otherwise refuse as a command.
+    ask("look_1", "ls -la && git log --oneline -3");
+    ask("change_1", "touch notes.txt");
+    await waitFor(() => !!behavior("look_1") && !!behavior("change_1"), "plan answers");
+    expect(behavior("look_1")).toBe("allow");
+    expect(behavior("change_1")).toBe("deny");
+    expect(events.some((event) => event.type === "approval.requested")).toBe(false);
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+  });
+
   it("leaves other full-access sessions on bypass", async () => {
     setDangerGuard((sessionId) => sessionId === "another");
     const { turn } = await startTurn("s1", { runtimeMode: "full-access" });

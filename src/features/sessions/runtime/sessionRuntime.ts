@@ -920,7 +920,9 @@ export function createSessionRuntime(deps: RuntimeDeps): SessionRuntime {
         holds: holding(state.holds, {
           type: "hold",
           owner: saved?.owner ?? "quit",
-          key: saved?.key,
+          // The kept hold is only for what an earlier restart must not
+          // send; newer rows go on with Continue.
+          key: saved?.key === KEPT_QUIT_HOLD ? undefined : saved?.key,
           ids: free,
         }),
       },

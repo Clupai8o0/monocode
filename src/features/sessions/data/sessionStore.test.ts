@@ -2,7 +2,8 @@ import {
   appendUser,
   applyHarnessEvents,
 } from "../../../integrations/harness/core/apply";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { clearSteering, markSteering } from "../model/steeringMark";
 import { mapCodexNotification } from "../../../integrations/harness/providers/codex/codexProtocol";
 import { toolCallLabel } from "../model/transcriptActivity";
 import {
@@ -1247,5 +1248,31 @@ describe("a queue read back after a restart", () => {
   it("waits for Resume when nobody touched the chat for over a day", () => {
     expect(reload("active", STALE_QUEUE_MS + 1_000).queueStatus).toBe("paused");
     expect(reload("active", STALE_QUEUE_MS - 60_000).queueStatus).toBe("active");
+  });
+
+  it("waits for Resume when its head was on its way to the agent at the quit", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    });
+    try {
+      const session = newSession("claude", "/tmp/project");
+      session.queuedMessages = [{ id: "q", text: "Then run the tests", attachments: [] }];
+      session.queueStatus = "active";
+      const saved = JSON.parse(
+        JSON.stringify({ ...sanitizeSessionForPersist(session), createdAt: 1, updatedAt: Date.now() }),
+      );
+      expect(recordToSession(saved).queueStatus).toBe("active");
+      markSteering(session.id, "q");
+      expect(recordToSession(saved).queueStatus).toBe("paused");
+      // A mark for a message that has since left the queue means nothing.
+      markSteering(session.id, "gone");
+      expect(recordToSession(saved).queueStatus).toBe("active");
+      clearSteering(session.id);
+      expect(recordToSession(saved).queueStatus).toBe("active");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -2,6 +2,7 @@ import { TurnNotReadyError } from "../../core/types";
 import { habitAppRead } from "../../core/habitAppRead";
 import { dangerGuarded } from "../../core/dangerGuard";
 import { dangerReason } from "../../../../features/sessions/model/dangerousCommand";
+import { readOnlyCommand } from "../../../../features/sessions/model/readOnlyCommand";
 import { effortAutoFor } from "../../../../features/sessions/model/effortAuto";
 import { report } from "../../../../platform/errors/report";
 import { ClaudeControl } from "./claudeControl";
@@ -9,6 +10,7 @@ import { ClaudeJobs } from "./claudeJobs";
 import {
   claudeSettings,
   claudeRestartReason,
+  GUARD_RESTART,
   updateClaudeSettings,
   launchOptions,
   type ClaudeSettings,
@@ -601,6 +603,14 @@ async function applyLiveSettings(
       if (live.deferredReason !== reason) {
         live.deferredReason = reason;
         input.onEvent({ type: "status", text: reason });
+      }
+      // A change of access never waits: the mode applies now, and only the
+      // guard's launch rules wait for the restart. Until then a session that
+      // lost the guard is asked about every command, never fewer.
+      if (restart === GUARD_RESTART) {
+        await updateClaudeSettings(live.settings, next, live.control);
+        live.runtimeMode = input.runtimeMode;
+        live.planning = input.intent === "plan";
       }
       return { status: "deferred", reason };
     }
@@ -1630,7 +1640,7 @@ async function handleControlRequest(
   const guardedAllow =
     live.runtimeMode === "full-access" &&
     dangerGuarded(sessionId) &&
-    dangerReason(input.command) === null;
+    dangerReason(input.command, { cwd: live.settings.cwd }) === null;
   // A call the transcript has no row for comes from a background subagent.
   const childCall =
     !!control.toolUseId && !live.toolsById.has(control.toolUseId);
@@ -1709,7 +1719,14 @@ async function handleControlRequest(
 
   if (live.planning) {
     const kind = toolKindFromName(toolName);
-    const decision = kind === "read" || kind === "search" ? "allow" : "deny";
+    // The guard's launch rules send every command here, the ones a plan
+    // turn may run too; those are allowed as the CLI would by itself.
+    const looking =
+      live.settings.guarded &&
+      !input.dangerouslyDisableSandbox &&
+      readOnlyCommand(input.command);
+    const decision =
+      kind === "read" || kind === "search" || looking ? "allow" : "deny";
     await writeJson(
       sessionId,
       buildControlResponse(

@@ -13,6 +13,7 @@ import {
   monoLook,
 } from "../../features/monos/model/mono";
 import { loadMonoFiles } from "../../features/monos/model/monoFiles";
+import { habitRunMode } from "../../features/sessions/model/guardLowered";
 import {
   artifactCards,
   type ArtifactCard,
@@ -178,7 +179,9 @@ export function useMonoHabits(host: MonoHabitHost, enabled = true) {
       if (!habit || stopped || !record) return;
       const look = monoLook(record);
       // Legacy habits keep their existing mode; approvals go to the user below.
-      const runtimeMode = habit.runtimeMode ?? "full-access";
+      // A Mono moved to a provider without the full-access check has its
+      // chat on Auto; its habit runs follow until it moves back.
+      const runtimeMode = habitRunMode(habit.runtimeMode, mono.harness, `mono:${monoId}`);
       const run: Session = {
         ...newSession(mono.harness, mono.cwd, mono.model, runtimeMode, mono.modelSettings),
         habitDelegation: { runtimeMode, clientOnly: habit.clientOnly },

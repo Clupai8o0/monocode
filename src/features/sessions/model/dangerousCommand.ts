@@ -8,11 +8,30 @@
  * deletes things from inside Python is not seen. Pure.
  */
 
-/** Why the command needs a yes, in plain words; `null` when it can just run. */
-export function dangerousCommand(command: unknown): string | null {
+/** Why the command needs a yes, in plain words; `null` when it can just run.
+ * Paths inside an absolute `cwd` count as relative ones. */
+export function dangerReason(command: unknown, opts: { cwd?: string } = {}): string | null {
   const text = commandText(command);
   if (!text) return null;
-  return scan(text, 0, new Set(), NO_INPUT);
+  const cwd = opts.cwd?.startsWith("/") ? normalize(opts.cwd).replace(/\/$/, "") : "";
+  return scan(text, 0, { temps: new Set(), files: new Set(), cwd }, NO_INPUT);
+}
+
+/** Resolves `.` and `..` in an absolute path, keeping a trailing slash. */
+function normalize(path: string): string {
+  const out: string[] = [];
+  for (const part of path.split("/")) {
+    if (part === "..") out.pop();
+    else if (part && part !== ".") out.push(part);
+  }
+  return `/${out.join("/")}${path.endsWith("/") && out.length ? "/" : ""}`;
+}
+
+function relative(path: string, cwd: string): string {
+  if (!cwd || !path.startsWith("/")) return path;
+  const full = normalize(path);
+  if (full === cwd || full === `${cwd}/`) return ".";
+  return full.startsWith(`${cwd}/`) ? full.slice(cwd.length + 1) : path;
 }
 
 function commandText(command: unknown): string {
@@ -40,53 +59,136 @@ type Command = {
   docs: string[];
   /** Scripts it reads through `<(...)`. */
   procs: string[];
+  /** Files its output is redirected to, and those of them it empties first. */
+  writes: string[];
+  truncates: string[];
+  /** May not run in the shell state the command before it left. */
+  breaks: boolean;
 };
 
-/** What a command reads: documents, and text `echo`ed into its pipe. */
-type Input = { docs: string[]; echoed: string[] };
+/** What a command reads: documents, text `echo`ed into its pipe, and whether
+ * a download feeds that pipe. */
+type Input = { docs: string[]; echoed: string[]; remote: boolean };
 
-const NO_INPUT: Input = { docs: [], echoed: [] };
+const NO_INPUT: Input = { docs: [], echoed: [], remote: false };
 
-type Context = { depth: number; temps: Set<string>; input: Input; procs: string[]; xargs: boolean };
+/** What earlier commands in the line left behind. */
+type State = {
+  /** Variables that hold a temp folder. */
+  temps: Set<string>;
+  /** Files a download wrote. */
+  files: Set<string>;
+  /** Where `cd` went, when that matters. */
+  where?: "temp" | "home";
+  cwd: string;
+};
+
+type Context = { depth: number; state: State; input: Input; procs: string[]; xargs: boolean };
 
 type Heredoc = { command: Command; end: string; literal: boolean; tabs: boolean };
 
 const MAX_DEPTH = 4;
+/** Bounds what is carried along a line, so long input stays quick. */
+const MAX_CARRIED = 50;
+
+function copy(state: State): State {
+  return { ...state, temps: new Set(state.temps), files: new Set(state.files) };
+}
+
+const KEYWORDS = new Set(["then", "do", "else", "if", "while", "until", "!"]);
 
 /** The first reason any simple command in the line needs a yes. */
-function scan(line: string, depth: number, temps: Set<string>, input: Input): string | null {
+function scan(line: string, depth: number, state: State, input: Input): string | null {
   if (depth > MAX_DEPTH) return null;
   const { commands, nested } = parse(line);
   let upstream: Input = NO_INPUT;
-  for (const command of commands) {
+  for (let n = 0; n < commands.length; n++) {
+    const command = commands[n];
     if (!command.piped) upstream = NO_INPUT;
+    if (command.breaks) state.where = undefined;
     const reads: Input = {
       docs: [...input.docs, ...upstream.docs, ...command.docs],
       echoed: [...input.echoed, ...upstream.echoed],
+      remote: input.remote || upstream.remote,
     };
-    const reason = judge(command.words, {
-      depth,
-      temps,
-      input: reads,
-      procs: command.procs,
-      xargs: false,
-    });
+    const reason =
+      judgeEmptied(command, state) ??
+      judge(command.words, { depth, state, input: reads, procs: command.procs, xargs: false });
     if (reason) return reason;
-    trackTemps(command.words, temps);
-    const name = base(command.words[0]?.text ?? "");
+    trackTemps(command.words, state.temps);
+    if (!command.piped && !commands[n + 1]?.piped) trackCd(command.words, state);
+    const texts = command.words.map((word) => word.text);
+    const start = command.words.findIndex((word) => !assignment(word) && !WRAPPERS.has(base(word.text)));
+    const name = base(texts[start] ?? "");
+    const downloads = name === "curl" || name === "wget";
+    const remote = upstream.remote || downloads;
+    if (downloads) for (const file of downloadTargets(texts.slice(start))) state.files.add(local(file));
+    if (remote) {
+      for (const file of command.writes) state.files.add(local(file));
+      if (name === "tee") for (const file of texts.slice(start + 1)) state.files.add(local(file));
+    }
     upstream = {
-      docs: upstream.docs.concat(command.docs),
+      docs: upstream.docs.concat(command.docs).slice(-MAX_CARRIED),
       echoed:
         name === "echo" || name === "printf"
-          ? upstream.echoed.concat(command.words.slice(1).map((word) => word.text).join(" "))
+          ? upstream.echoed.concat(texts.slice(start + 1).join(" ")).slice(-MAX_CARRIED)
           : upstream.echoed,
+      remote,
     };
   }
   for (const inner of nested) {
-    const reason = scan(inner, depth + 1, new Set(temps), NO_INPUT);
+    const reason = scan(inner, depth + 1, copy(state), NO_INPUT);
     if (reason) return reason;
   }
   return null;
+}
+
+function local(path: string): string {
+  return path.replace(/^(\.\/)+/, "");
+}
+
+/** The files a `curl` or `wget` saves to. */
+function downloadTargets(argv: string[]): string[] {
+  const out: string[] = [];
+  const wget = base(argv[0]) === "wget";
+  let byName = false;
+  argv.forEach((arg, i) => {
+    if (arg.startsWith("--output=") || arg.startsWith("--output-document=")) out.push(arg.slice(arg.indexOf("=") + 1));
+    else if (arg === "--output" || arg === "--output-document") out.push(argv[i + 1] ?? "");
+    else if (/^-[A-Za-z]+$/.test(arg) && arg.endsWith(wget ? "O" : "o")) out.push(argv[i + 1] ?? "");
+    else if (!wget && (/^-[A-Za-z]*O[A-Za-z]*$/.test(arg) || arg === "--remote-name")) byName = true;
+  });
+  if (byName || (wget && out.length === 0)) {
+    for (const arg of argv) if (arg.includes("://")) out.push(base(arg));
+  }
+  return out;
+}
+
+/** `> data.db` with nothing to write: the file is emptied. */
+function judgeEmptied(command: Command, state: State): string | null {
+  const texts = command.words.map((word) => word.text);
+  const nothing =
+    texts.length === 0 || texts[0] === ":" || texts[0] === "true" || (texts[0] === "cat" && texts[1] === "/dev/null");
+  return nothing && command.truncates.some((file) => losesSecret(relative(file, state.cwd))) ? DATA : null;
+}
+
+const HOME = /^(~|\$HOME|\$\{HOME\}|\/(Users|home)\/[^/]+)?\/?$/;
+
+/** Notes a `cd` into a temp folder, or to home or `/`. */
+function trackCd(words: Token[], state: State) {
+  const at = words.findIndex((word) => !KEYWORDS.has(word.text));
+  const name = words[at]?.text;
+  if (name === "pushd" || name === "popd") state.where = undefined;
+  if (name !== "cd") return;
+  const to = words[at + 1]?.text ?? "";
+  const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(to);
+  const inside = !to.split("/").includes("..");
+  if (HOME.test(to)) state.where = "home";
+  else if (at === 0 && inside && (TEMP_ROOT.test(to) || (variable && state.temps.has(variable[1] ?? variable[2])))) {
+    state.where = "temp";
+  } else if (!(state.where === "temp" && inside && !/^[/~$-]/.test(to))) {
+    state.where = undefined;
+  }
 }
 
 /**
@@ -98,7 +200,15 @@ function scan(line: string, depth: number, temps: Set<string>, input: Input): st
 function parse(line: string): { commands: Command[]; nested: string[] } {
   const commands: Command[] = [];
   const nested: string[] = [];
-  const fresh = (piped: boolean): Command => ({ words: [], piped, docs: [], procs: [] });
+  const fresh = (piped: boolean): Command => ({
+    words: [],
+    piped,
+    docs: [],
+    procs: [],
+    writes: [],
+    truncates: [],
+    breaks: false,
+  });
   let current = fresh(false);
   let heredocs: Heredoc[] = [];
   let redirect = "";
@@ -112,11 +222,16 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
   const endWord = () => {
     if (has) {
       if (redirect === "<<" || redirect === "<<-") {
-        heredocs.push({ command: current, end: word, literal: quotedAt !== Infinity, tabs: redirect === "<<-" });
+        if (heredocs.length < MAX_CARRIED) {
+          heredocs.push({ command: current, end: word, literal: quotedAt !== Infinity, tabs: redirect === "<<-" });
+        }
       } else if (redirect === "<<<") {
         current.docs.push(word);
       } else if (!redirect) {
         current.words.push({ text: word, quotedAt });
+      } else if (redirect === ">" || redirect === ">|" || redirect === ">>") {
+        current.writes.push(word);
+        if (redirect !== ">>") current.truncates.push(word);
       }
       redirect = "";
     }
@@ -131,6 +246,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       current.words.length > 0 ||
       current.docs.length > 0 ||
       current.procs.length > 0 ||
+      current.writes.length > 0 ||
       heredocs.some((doc) => doc.command === current);
     if (used) {
       commands.push(current);
@@ -153,6 +269,11 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       markQuoted();
       word += line.slice(i + 1, stop);
       i = stop;
+    } else if (ch === "$" && line[i + 1] === "'") {
+      const [text, end] = ansiString(line, i + 2);
+      markQuoted();
+      word += text;
+      i = end;
     } else if (ch === '"') {
       let j = i + 1;
       let inner = "";
@@ -214,6 +335,7 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
     } else if (ch === "|") {
       const or = line[i + 1] === "|";
       endCommand(!or);
+      if (or) current.breaks = true;
       if (or || line[i + 1] === "&") i++;
     } else if (ch === "&") {
       // `&>` is a redirect, not the end of a command.
@@ -222,9 +344,11 @@ function parse(line: string): { commands: Command[]; nested: string[] } {
       } else {
         endCommand(false);
         if (line[i + 1] === "&") i++;
+        else current.breaks = true;
       }
     } else if (ch === "(" || ch === ")") {
       endCommand();
+      if (ch === ")") current.breaks = true;
     } else if (ch === "{" || ch === "}") {
       // `{}` and `${x}` are words; a lone brace opens or closes a group.
       const lone =
@@ -275,8 +399,38 @@ function readHeredocs(line: string, from: number, heredocs: Heredoc[], nested: s
   return at;
 }
 
+/** A `$'...'` string from `from`: its text, and where its closing quote is. */
+function ansiString(line: string, from: number): [string, number] {
+  let text = "";
+  let i = from;
+  for (; i < line.length && line[i] !== "'"; i++) {
+    if (line[i] === "\\" && i + 1 < line.length) {
+      const next = line[++i];
+      text += next === "n" ? "\n" : next === "t" ? "\t" : next;
+    } else {
+      text += line[i];
+    }
+  }
+  return [text, i];
+}
+
+/** The `)` that closes the `(` at `open`. Quoted ones do not count, unless the
+ * quotes do not pair up (an apostrophe in a heredoc or comment). */
 function closing(line: string, open: number): number {
   let level = 0;
+  for (let i = open; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "\\") i++;
+    else if (ch === "$" && line[i + 1] === "'") i = ansiString(line, i + 2)[1];
+    else if (ch === "'") {
+      const end = line.indexOf("'", i + 1);
+      i = end < 0 ? line.length : end;
+    } else if (ch === '"') {
+      for (i++; i < line.length && line[i] !== '"'; i++) if (line[i] === "\\") i++;
+    } else if (ch === "(") level++;
+    else if (ch === ")" && --level === 0) return i;
+  }
+  level = 0;
   for (let i = open; i < line.length; i++) {
     if (line[i] === "(") level++;
     else if (line[i] === ")" && --level === 0) return i;
@@ -316,6 +470,8 @@ const WRAPPERS = new Map<string, string[]>([
   ["stdbuf", ["-i", "-o", "-e"]],
   ["unbuffer", []],
   ["builtin", []],
+  ["setsid", []],
+  ["dotenv", ["-e", "-v", "-p"]],
   ["npx", ["-p", "--package"]],
   ["pnpx", ["--package"]],
   ["bunx", ["-p", "--package"]],
@@ -331,6 +487,11 @@ const WRAPPERS = new Map<string, string[]>([
 
 function base(word: string): string {
   return word.slice(word.lastIndexOf("/") + 1);
+}
+
+/** A tool's name without its folder or pinned `@version`. */
+function tool(word: string): string {
+  return base(word).replace(/(?!^)@.*$/, "");
 }
 
 /** `NAME=value`, with the name and `=` outside quotes. */
@@ -352,7 +513,11 @@ function trackTemps(words: Token[], temps: Set<string>) {
   if (found.some(({ word, match }) => !match && !word.text.startsWith("-"))) return;
   for (const { word, match } of found) {
     if (!match) continue;
-    if (/^\$\(\s*mktemp\b[^;&|]*\)$/.test(word.text.slice(match[0].length))) temps.add(match[1]);
+    const value = word.text.slice(match[0].length);
+    const temp =
+      /^\$\(\s*mktemp\b[^;&|]*\)$/.test(value) ||
+      (TEMP_ROOT.test(value) && value.replace(TEMP_ROOT, "") !== "" && !/\.\.|\$.*\$|[*?\s]/.test(value));
+    if (temp) temps.add(match[1]);
     else temps.delete(match[1]);
   }
 }
@@ -380,8 +545,57 @@ const DOWNLOAD_SCRIPT = /^\s*\$\(\s*(curl|wget)\b/;
 
 function runScript(script: string, ctx: Context): string | null {
   if (DOWNLOAD_SCRIPT.test(script)) return REMOTE_SCRIPT;
-  return scan(script, ctx.depth + 1, new Set(ctx.temps), ctx.input);
+  return scan(script, ctx.depth + 1, copy(ctx.state), ctx.input);
 }
+
+/** A shell: judges its `-c` script, or what it reads. */
+function judgeShell(argv: string[], ctx: Context): string | null {
+  const c = argv.findIndex((arg, i) => i > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
+  if (c > 0) {
+    const script = argv[c + 1] === "--" ? argv[c + 2] : argv[c + 1];
+    if (script !== undefined) return runScript(script, ctx);
+  }
+  if (ctx.procs.some((proc) => DOWNLOAD.test(proc))) return REMOTE_SCRIPT;
+  const file = argv[positional(argv, 1, ["-o", "-O"])];
+  const stdin = file === undefined || argv.some((arg) => /^-[a-z]*s[a-z]*$/.test(arg));
+  if (stdin && ctx.input.remote) return REMOTE_SCRIPT;
+  if (!stdin && ctx.state.files.has(local(file))) return REMOTE_SCRIPT;
+  const echoed = stdin ? ctx.input.echoed.map((text) => text.replace(/^-[neE]+ /, "").replace(/\\n/g, "\n")) : [];
+  for (const doc of [...ctx.input.docs, ...echoed]) {
+    const reason = scan(doc, ctx.depth + 1, copy(ctx.state), NO_INPUT);
+    if (reason) return reason;
+  }
+  return null;
+}
+
+/** `python`, `node` and the like, running whatever a download pipes in. */
+function runsStdin(name: string, args: string[]): boolean {
+  if (!/^(python[\d.]*|node|perl|ruby)$/.test(name)) return false;
+  return args[0] === "-" || args.every((arg) => /^-[uBIqOW]+$/.test(arg));
+}
+
+/** The command a `docker run` starts, after its options and the image. */
+const RUN_VALUES = [
+  "-v",
+  "--volume",
+  "--mount",
+  "-e",
+  "--env",
+  "--env-file",
+  "-w",
+  "--workdir",
+  "-u",
+  "--user",
+  "-p",
+  "--publish",
+  "--name",
+  "--network",
+  "--entrypoint",
+  "--platform",
+  "-m",
+  "--memory",
+  "--cpus",
+];
 
 /** Judges the command the words really run, past assignments and wrappers, and
  * looks inside the ones that run another command. */
@@ -404,6 +618,12 @@ function judge(words: Token[], ctx: Context): string | null {
       at++;
     } else if (valued) {
       at++;
+      if (name === "env") {
+        for (let j = at; j < words.length && words[j].text.startsWith("-"); j++) {
+          if (words[j].text !== "-S" && words[j].text !== "--split-string") continue;
+          return runScript(words.slice(j + 1).map((word) => word.text).join(" "), ctx);
+        }
+      }
       while (at < words.length && /^-/.test(words[at].text) && name !== "!") {
         at += valued.includes(words[at].text) ? 2 : 1;
       }
@@ -411,26 +631,35 @@ function judge(words: Token[], ctx: Context): string | null {
       break;
     }
   }
-  const argv = words.slice(at).map((token) => token.text);
+  const argv = words.slice(at).map((token) => relative(token.text, ctx.state.cwd));
   if (argv.length === 0) return null;
-  const name = base(argv[0]);
+  const name = tool(argv[0]);
   const inside = (from: number, more: Partial<Context> = {}) =>
     from < argv.length ? judge(words.slice(at + from), { ...ctx, ...more, depth: ctx.depth + 1 }) : null;
   const downloads = ctx.procs.some((proc) => DOWNLOAD.test(proc));
 
   if (name === "sudo" && !assigned && harmlessSudo(argv)) return null;
-  if (SHELLS.has(name)) {
-    const c = argv.findIndex((arg, i) => i > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
-    if (c > 0 && argv[c + 1] !== undefined) return runScript(argv[c + 1], ctx);
-    if (downloads) return REMOTE_SCRIPT;
-    for (const doc of ctx.input.docs) {
-      const reason = scan(doc, ctx.depth + 1, new Set(ctx.temps), NO_INPUT);
-      if (reason) return reason;
-    }
-    return null;
+  if (argv[0].includes("/") && ctx.state.files.has(local(argv[0]))) return REMOTE_SCRIPT;
+  if (SHELLS.has(name)) return judgeShell(argv, ctx);
+  if (ctx.input.remote && runsStdin(name, argv.slice(1))) return REMOTE_SCRIPT;
+  if (name === "source" || name === ".") {
+    return downloads || ctx.state.files.has(local(argv[1] ?? "")) ? REMOTE_SCRIPT : null;
   }
-  if (name === "source" || name === ".") return downloads ? REMOTE_SCRIPT : null;
   if (name === "eval") return runScript(argv.slice(1).join(" "), ctx);
+  if (name === "trap") {
+    const script = argv[argv[1] === "--" ? 2 : 1];
+    return script && !script.startsWith("-") ? runScript(script, ctx) : null;
+  }
+  if (/^(doppler|op|poetry|uv|pipenv)$/.test(name) && positionals(argv.slice(1), [])[0] === "run") {
+    const run = argv.indexOf("run");
+    const dashes = argv.indexOf("--", run);
+    const values = ["--with", "--python", "-p", "--env-file", "--directory", "--project"];
+    return inside(dashes >= 0 ? dashes + 1 : positional(argv, run + 1, values));
+  }
+  if ((name === "kubectl" || name === "oc") && positionals(argv.slice(1), KUBE_VALUES)[0] === "exec") {
+    const dashes = argv.indexOf("--");
+    return dashes > 0 ? inside(dashes + 1) : null;
+  }
   if (name === "xargs") {
     let i = 1;
     while (i < argv.length && argv[i].startsWith("-")) {
@@ -442,15 +671,17 @@ function judge(words: Token[], ctx: Context): string | null {
   if (name === "ssh") {
     const host = positional(argv, 1, ["-p", "-i", "-o", "-l", "-L", "-R", "-D", "-J", "-F", "-b", "-c", "-m"]);
     const remote = argv.slice(host + 1);
+    const there: State = { temps: new Set(), files: new Set(), cwd: "" };
+    if (remote[0] === "--") remote.shift();
     if (remote.length === 0) {
       for (const doc of ctx.input.docs) {
-        const reason = scan(doc, ctx.depth + 1, new Set(), NO_INPUT);
+        const reason = scan(doc, ctx.depth + 1, there, NO_INPUT);
         if (reason) return reason;
       }
       return null;
     }
     const script = remote.length === 1 ? remote[0] : remote.map((part) => (/\s/.test(part) ? quote(part) : part)).join(" ");
-    return scan(script, ctx.depth + 1, new Set(), ctx.input);
+    return scan(script, ctx.depth + 1, there, ctx.input);
   }
   if (name === "docker" || name === "podman" || name === "docker-compose") {
     let i = positional(argv, 1, DOCKER_VALUES);
@@ -460,6 +691,7 @@ function judge(words: Token[], ctx: Context): string | null {
       const container = positional(argv, i + 1, ["-e", "-u", "-w", "--env", "--user", "--workdir", "--env-file"]);
       return inside(container + 1);
     }
+    if (argv[i] === "run") return inside(positional(argv, i + 1, RUN_VALUES) + 1) ?? dangerousArgv(argv, ctx);
   }
   if (name === "bundle" && argv[1] === "exec") return inside(2);
   if (name === "npm" || name === "pnpm" || name === "yarn" || name === "bun") {
@@ -468,11 +700,11 @@ function judge(words: Token[], ctx: Context): string | null {
     if (argv[i] === "exec" || argv[i] === "dlx" || argv[i] === "x") {
       return inside(positional(argv, i + 1, ["-p", "--package"]));
     }
-    if (RUNNABLE.has(argv[i])) return inside(i);
+    if (RUNNABLE.has(tool(argv[i] ?? ""))) return inside(i);
   }
   if (isSqlClient(name, argv)) {
     const texts = [...argv.slice(1), ...ctx.input.docs, ...ctx.input.echoed];
-    if (texts.some((text) => SQL_LOSS.test(text))) return DATA;
+    if (texts.some((text) => SQL_LOSS.test(text) || text.split(";").some(changesEveryRow))) return DATA;
   }
   return dangerousArgv(argv, ctx);
 }
@@ -481,7 +713,7 @@ function judge(words: Token[], ctx: Context): string | null {
 function harmlessSudo(argv: string[]): boolean {
   const options = argv.slice(1).filter((arg) => arg.startsWith("-"));
   const command = argv.slice(1).filter((arg) => !arg.startsWith("-"));
-  const probe = /^(-[nvlkK]+|--non-interactive|--validate|--list|--reset-timestamp)$/;
+  const probe = /^(-[nvlkKV]+|--non-interactive|--validate|--list|--reset-timestamp|--version|--help)$/;
   if (options.length === 0 || !options.every((arg) => probe.test(arg))) return false;
   return (
     command.length === 0 ||
@@ -570,6 +802,10 @@ const REBUILDABLE = new Set([
   ".venv",
   "__pycache__",
   "DerivedData",
+  "Pods",
+  ".nuxt",
+  ".svelte-kit",
+  ".expo",
   ".next",
   ".turbo",
   ".cache",
@@ -594,34 +830,85 @@ function deepEnough(path: string): boolean {
 /** A path whose loss does not matter: inside a temp folder, or something a
  * build makes again. Anything with `..`, `~` or an unknown variable is not
  * known to be safe. */
-function safeToDelete(path: string, temps: Set<string>): boolean {
+function safeToDelete(path: string, state: State, braces = 0): boolean {
+  if (path.length > 4096) return false;
+  const group = /^([^{}]*)\{([^{}]*,[^{}]*)\}(.*)$/.exec(path);
+  if (group) {
+    const choices = group[2].split(",");
+    if (braces > 1 || choices.length > 20) return false;
+    return choices.every((choice) => safeToDelete(group[1] + choice + group[3], state, braces + 1));
+  }
   // `dist/*` empties the folder: the same loss as the folder itself.
-  const clean = path.replace(/\/\*$/, "").replace(/\/+$/, "");
-  const parts = clean.split("/");
+  let clean = local(withoutPwd(path)).replace(/\/\*$/, "").replace(/\/+$/, "");
+  let parts = clean.split("/");
   if (clean === "" || parts.includes("..")) return false;
   const variable = /^\$(?:\{(\w+)\}|(\w+))(\/|$)/.exec(clean);
-  if (variable && temps.has(variable[1] ?? variable[2])) return true;
+  if (variable && state.temps.has(variable[1] ?? variable[2])) return true;
   if (TEMP_ROOT.test(clean)) {
     // The temp folder itself is not a throwaway.
     return clean.replace(TEMP_ROOT, "").length > 0;
   }
+  if (!/^[/~$]/.test(clean)) {
+    // Under home or `/`, a familiar name may still be someone's own folder.
+    if (state.where === "home") return false;
+    if (state.where === "temp" && !/^[.*?]|\$/.test(clean)) return true;
+  }
+  clean = clean.replace(/^(~|\$HOME|\$\{HOME\})(?=\/)/, "/Users/_");
+  parts = clean.split("/");
   if (clean.startsWith("~") || /[~$]/.test(parts.slice(0, -1).join("/"))) return false;
   // `.*` matches `..`.
   if (parts.some((part) => part.startsWith(".") && /[*?]/.test(part))) return false;
   const name = base(clean);
   const comesBack = REBUILDABLE.has(name) || LOCKFILES.has(name) || /(^|\/)\.git\/index\.lock$/.test(clean);
-  return comesBack && deepEnough(clean);
+  if (comesBack && deepEnough(clean)) return true;
+  return !/[~$]/.test(name) && insideBuild(parts);
 }
 
-/** A file a plain `rm` should not take without asking: outside the project, or
- * a glob over the whole folder. */
-function needsAsking(path: string, temps: Set<string>): boolean {
-  if (safeToDelete(path, temps)) return false;
-  if (/^(\/|~|\$HOME\b|\$\{HOME\})/.test(path)) {
-    return !TEMP_ROOT.test(path) || path.split("/").includes("..");
+/** Below a folder that holds only what a build or install wrote. */
+function insideBuild(parts: string[]): boolean {
+  const at = parts.slice(0, -1).findIndex((part) => BUILD_ROOTS.has(part));
+  return at >= 0 && deepEnough(parts.slice(0, at + 1).join("/"));
+}
+
+const BUILD_ROOTS = new Set(["node_modules", ".next", "target", "dist", ".cache", ".turbo", "DerivedData"]);
+
+function withoutPwd(path: string): string {
+  return path.replace(/^(\$PWD|\$\{PWD\})(\/|$)/, "./");
+}
+
+/** Secrets and databases: nothing writes these again. */
+const SECRET = /^\.env|\.(db|sqlite[^.]*|pem|key|p12|keystore)$/;
+/** Globs over files a build or a run writes again. */
+const JUNK_GLOB = /^\*\.(log|tgz|tsbuildinfo|py[co])$/;
+
+function losesSecret(path: string): boolean {
+  return SECRET.test(base(path)) && !(TEMP_ROOT.test(path) && !path.split("/").includes(".."));
+}
+
+/** A path that leaves the folder it starts in. */
+function climbs(path: string): boolean {
+  let level = 0;
+  for (const part of path.split("/")) {
+    if (part === "..") level--;
+    else if (part && part !== ".") level++;
+    if (level < 0) return true;
   }
-  const bare = path.replace(/^(\.\/)+/, "");
-  return !bare.includes("/") && /[*?]/.test(bare);
+  return false;
+}
+
+/** A file a plain `rm` should not take without asking: outside the project, a
+ * secret or database, an unseen name, or a glob over a whole folder. */
+function needsAsking(path: string, state: State): boolean {
+  if (safeToDelete(path, state)) return false;
+  const bare = local(withoutPwd(path));
+  if (bare.startsWith("$") || losesSecret(bare)) return true;
+  if (/^(\/|~)/.test(bare)) {
+    return !TEMP_ROOT.test(bare) || bare.split("/").includes("..");
+  }
+  if (climbs(bare)) return true;
+  const parts = bare.split("/");
+  const last = parts[parts.length - 1];
+  return /[*?]/.test(last) && !JUNK_GLOB.test(last) && !insideBuild(parts);
 }
 
 const DELETES = "It deletes files for good.";
@@ -638,7 +925,13 @@ const ACCESS = "It changes who can open every file there.";
 const POWER = "It shuts down or restarts this computer.";
 
 const SQL_LOSS =
-  /\b(drop\s+(database|schema|table|index|view|user|role)|truncate\s+(table\s+)?[\w."`]+|delete\s+from\s+[\w."`]+(\s+where\s+(1\s*=\s*1|true))?\s*(;|$)|flushall|flushdb|dropDatabase\s*\(|\.drop\s*\(|deleteMany\s*\(\s*\{\s*\}\s*\))/i;
+  /\b(drop\s+(database|schema|table|column|index|view|user|role)|truncate\s+(table\s+)?[\w."`]+|flushall|flushdb|dropDatabase\s*\(|\.drop\s*\(|deleteMany\s*\(\s*\{\s*\}\s*\))/i;
+
+/** A `delete` or `update` statement with nothing to narrow it. */
+function changesEveryRow(statement: string): boolean {
+  if (!/\b(delete\s+from\s+[\w."`]+|update\s+[\w."`]+\s+set\s)/i.test(statement)) return false;
+  return !/\bwhere\b/i.test(statement) || /\bwhere\s+(1\s*=\s*1|true)\s*($|returning\b)/i.test(statement);
+}
 const SQL_CLIENTS = new Set([
   "psql",
   "mysql",
@@ -672,6 +965,12 @@ const RUNNABLE = new Set([
   "supabase",
   "vercel",
   "netlify",
+  "rimraf",
+  "cdk",
+  "serverless",
+  "sls",
+  "changeset",
+  "dotenv",
 ]);
 const PACKAGE_VALUES = ["--filter", "-F", "-C", "--dir", "--prefix", "--workspace", "--cwd", "--registry"];
 const DOCKER_VALUES = [
@@ -705,7 +1004,7 @@ const KUBE_VALUES = [
 const AWS_VALUES = ["--profile", "--region", "--endpoint-url", "--output"];
 
 function dangerousArgv(argv: string[], ctx: Context): string | null {
-  const name = base(argv[0]);
+  const name = tool(argv[0]);
   const rest = argv.slice(1);
   const { short, long } = flags(argv);
   const has = (...words: string[]) => words.some((word) => rest.includes(word));
@@ -722,19 +1021,32 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
       const targets = operands(argv).filter((target) => recursive || !ctx.xargs || target !== "{}");
       if (recursive) {
         // No target on the line (`xargs rm -rf`) means it cannot be judged.
-        return targets.length > 0 && targets.every((target) => safeToDelete(target, ctx.temps)) ? null : DELETES;
+        return targets.length > 0 && targets.every((target) => safeToDelete(target, ctx.state)) ? null : DELETES;
       }
       if (ctx.xargs && targets.length === 0) return DELETES;
-      return targets.some((target) => needsAsking(target, ctx.temps)) ? DELETES : null;
+      return targets.some((target) => needsAsking(target, ctx.state)) ? DELETES : null;
+    }
+    case "rimraf":
+      return sub.length > 0 && sub.every((target) => safeToDelete(target, ctx.state)) ? null : DELETES;
+    case "cp": {
+      const [from, ...to] = operands(argv);
+      return from === "/dev/null" && to.some(losesSecret) ? DATA : null;
     }
     case "truncate": {
       const targets = positionals(rest, ["-s", "-r", "--size", "--reference"]);
-      return targets.some((target) => !TEMP_ROOT.test(target)) ? DATA : null;
+      return targets.some((target) => !TEMP_ROOT.test(target) && !target.endsWith(".log")) ? DATA : null;
     }
-    case "rsync":
-      return rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg)) && !short.has("n") && !long.has("dry-run")
-        ? DELETES
-        : null;
+    case "rsync": {
+      if (!rest.some((arg) => /^--del(ete(-[a-z]+)?)?$/.test(arg)) || short.has("n") || long.has("dry-run")) {
+        return null;
+      }
+      const paths = positionals(rest, ["-e", "--exclude", "--include", "--filter", "-f"]);
+      const rebuilt =
+        paths.length > 1 &&
+        paths.every((path) => !path.includes(":")) &&
+        safeToDelete(paths[paths.length - 1], ctx.state);
+      return rebuilt ? null : DELETES;
+    }
     case "shutdown":
     case "reboot":
     case "halt":
@@ -751,16 +1063,17 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
         ? DISK
         : null;
     case "fdisk":
+      return has("-l", "--list") ? null : DISK;
     case "parted":
     case "wipefs":
       return DISK;
     case "crontab":
       return short.has("r") ? DATA : null;
     case "git":
-      return dangerousGit(rest);
+      return dangerousGit(rest, ctx);
     case "gh": {
       const [group, action] = positionals(rest, ["-R", "--repo", "-X", "--method"]);
-      if (group === "release" && action === "create") return RELEASE;
+      if (group === "release" && action === "create") return has("--draft", "-d") ? null : RELEASE;
       const deletes =
         group === "api" &&
         rest.some(
@@ -768,14 +1081,20 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
             /^(-X|--method=)delete$/i.test(arg) ||
             (/^(-X|--method)$/.test(arg) && /^delete$/i.test(rest[i + 1] ?? "")),
         );
-      return deletes || ((group === "repo" || group === "release") && action === "delete") ? REMOTE : null;
+      return deletes ||
+        (/^(repo|release|issue|secret)$/.test(group ?? "") && action === "delete") ||
+        (group === "repo" && action === "archive")
+        ? REMOTE
+        : null;
     }
     case "npm":
     case "pnpm":
     case "yarn":
     case "bun": {
-      const [action] = positionals(rest, name === "npm" ? [...PACKAGE_VALUES, "-w"] : PACKAGE_VALUES);
-      if (action === "publish") return PUBLISH;
+      const [action, next] = positionals(rest, name === "npm" ? [...PACKAGE_VALUES, "-w"] : PACKAGE_VALUES);
+      if (action === "publish" || (name === "yarn" && action === "npm" && next === "publish")) {
+        return has("--dry-run") ? null : PUBLISH;
+      }
       return name !== "bun" && action === "unpublish" ? PUBLISH : null;
     }
     case "cargo":
@@ -791,7 +1110,20 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
       return sub[0] === "trunk" && sub[1] === "push" ? PUBLISH : null;
     case "terraform":
     case "tofu":
-      return sub[0] === "destroy" || (sub[0] === "apply" && has("-destroy", "--destroy")) ? CLOUD : null;
+      return sub[0] === "destroy" ||
+        (sub[0] === "apply" && has("-destroy", "--destroy", "-auto-approve", "--auto-approve"))
+        ? CLOUD
+        : null;
+    case "cdk":
+    case "terragrunt":
+      return sub.includes("destroy") ? CLOUD : null;
+    case "serverless":
+    case "sls":
+      return sub[0] === "remove" ? CLOUD : null;
+    case "changeset":
+      return sub[0] === "publish" ? PUBLISH : null;
+    case "alembic":
+      return has("downgrade") && has("base") ? DATA : null;
     case "pulumi":
       return sub[0] === "destroy" || (sub[0] === "stack" && sub[1] === "rm") ? CLOUD : null;
     case "kubectl":
@@ -811,7 +1143,10 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
     case "az":
     case "doctl":
     case "oci":
-      return sub.some((arg) => /^(delete|destroy|purge|remove)$/.test(arg)) ? CLOUD : null;
+      return sub.some((arg) => /^(delete|destroy|purge|remove)$/.test(arg)) ||
+        (sub[0] === "storage" && sub[1] === "rm" && (short.has("r") || short.has("R") || long.has("recursive")))
+        ? CLOUD
+        : null;
     case "aws": {
       const words = positionals(rest, AWS_VALUES);
       return words.some((arg) => /^(delete-|terminate-|deregister-|purge-|rb$)/.test(arg)) ||
@@ -826,7 +1161,10 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
     case "firebase-tools":
       return sub.some((arg) => /(^|:)(delete|disable|destroy)$/.test(arg)) ? CLOUD : null;
     case "supabase":
-      return (sub[0] === "db" && sub[1] === "reset") || sub.includes("delete") ? DATA : null;
+      return (sub[0] === "db" && sub[1] === "reset" && (long.has("linked") || long.has("db-url"))) ||
+        sub.includes("delete")
+        ? DATA
+        : null;
     case "vercel":
     case "netlify":
     case "wrangler":
@@ -846,16 +1184,18 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
       return (sub[0] === "migrate" && sub[1] === "reset") || has("--force-reset", "--accept-data-loss") ? DATA : null;
     case "rails":
     case "rake":
-      return sub.some((arg) => /^db:(drop|reset|purge)/.test(arg)) ? DATA : null;
+      return sub.some((arg) => /^db:(drop|reset|purge|migrate:reset)/.test(arg)) ? DATA : null;
     case "php":
       return base(sub[0] ?? "") === "artisan" && /^(migrate:fresh|db:wipe)$/.test(sub[1] ?? "") ? DATA : null;
-    case "python":
-    case "python3":
-      return base(sub[0] ?? "") === "manage.py" && sub[1] === "flush" ? DATA : null;
     case "manage.py":
       return sub[0] === "flush" ? DATA : null;
     default:
       if (/^mkfs(\.|$)/.test(name)) return DISK;
+      if (/^python[\d.]*$/.test(name)) {
+        const module = rest[rest.indexOf("-m") + 1];
+        if (has("-m") && module === "twine") return has("upload") ? PUBLISH : null;
+        return base(sub[0] ?? "") === "manage.py" && sub[1] === "flush" ? DATA : null;
+      }
       if (name === "chmod" || name === "chown") {
         const everything = operands(argv).some((arg) => /^(\/|~|\$HOME|\/Users\/[^/]+)\/?$/.test(arg));
         return (short.has("R") || long.has("recursive")) && everything ? ACCESS : null;
@@ -864,7 +1204,7 @@ function dangerousArgv(argv: string[], ctx: Context): string | null {
   }
 }
 
-function dangerousGit(rest: string[]): string | null {
+function dangerousGit(rest: string[], ctx: Context): string | null {
   // Skip `-C dir`, `-c key=value` and other options before the subcommand.
   const i = positional(rest, 0, ["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
   const sub = rest[i];
@@ -885,13 +1225,28 @@ function dangerousGit(rest: string[]): string | null {
         ? REMOTE
         : null;
     case "reset":
-      return has("--hard") ? GIT_LOSES : null;
+      return has("--hard", "--merge", "--keep") ? GIT_LOSES : null;
+    case "rm":
+      return (shortFlag("r") && (shortFlag("f") || has("--force")) && !has("--cached")) ? GIT_LOSES : null;
+    case "tag":
+      return shortFlag("d") || has("--delete") ? GIT_LOSES : null;
+    case "submodule": {
+      const each = args.indexOf("foreach");
+      if (each < 0) return null;
+      return runScript(args.slice(positional(args, each + 1, [])).join(" "), ctx);
+    }
     case "clean":
       return (shortFlag("f") || has("--force")) && !shortFlag("n") && !has("--dry-run") ? GIT_LOSES : null;
     case "checkout": {
       const dashes = args.indexOf("--");
-      const discards = dashes >= 0 ? args.slice(dashes + 1).some(wide) : paths.some(whole);
-      return has("-f", "--force") || discards ? GIT_LOSES : null;
+      const branching = has("-b", "-B", "-t", "--track", "--orphan");
+      // With two or more names, the first is the commit and the rest are paths.
+      const discards =
+        dashes >= 0
+          ? args.slice(dashes + 1).some(wide)
+          : paths.some((path) => whole(path) || path.endsWith("/")) ||
+            (!branching && paths.slice(1).some(wide));
+      return has("--force") || shortFlag("f") || discards ? GIT_LOSES : null;
     }
     case "switch":
       return has("--force", "--discard-changes") || shortFlag("f") ? GIT_LOSES : null;
@@ -905,7 +1260,11 @@ function dangerousGit(rest: string[]): string | null {
     case "branch":
       return shortFlag("D") || (has("--delete") && has("--force")) || (shortFlag("d") && has("--force")) ? GIT_LOSES : null;
     case "worktree":
-      return args[0] === "remove" && (has("--force") || shortFlag("f")) ? GIT_LOSES : null;
+      return args[0] === "remove" &&
+        (has("--force") || shortFlag("f")) &&
+        !paths.slice(1).every((path) => TEMP_ROOT.test(path) && safeToDelete(path, ctx.state))
+        ? GIT_LOSES
+        : null;
     case "filter-branch":
     case "filter-repo":
       return GIT_LOSES;
@@ -927,18 +1286,10 @@ function dangerousDocker(name: string, rest: string[], sub: string[]): string | 
   if (compose) {
     return compose[0] === "down" && (has("--volumes") || shortFlag("v")) ? DATA : null;
   }
-  if (sub[0] === "volume" && (sub[1] === "rm" || sub[1] === "prune" || sub[1] === "remove")) return DATA;
+  if (sub[0] === "push" || (sub[0] === "image" && sub[1] === "push")) return PUBLISH;
+  const removes = sub[0] === "rm" || (sub[0] === "container" && sub[1] === "rm");
+  if (removes && (has("--force") || shortFlag("f"))) return DATA;
+  if (sub[0] === "volume" &&(sub[1] === "rm" || sub[1] === "prune" || sub[1] === "remove")) return DATA;
   if (sub[0] === "system" && sub[1] === "prune" && (has("--volumes", "--all") || shortFlag("a"))) return DATA;
   return null;
-}
-
-/** `curl ... | sh`: a pipe from a download into a shell. Needs the whole line. */
-export function pipesDownloadToShell(command: unknown): boolean {
-  const text = commandText(command);
-  return /\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(ba|z|da|k)?sh\b/.test(text);
-}
-
-/** The reason to ask before running `command`, covering the whole line. */
-export function dangerReason(command: unknown): string | null {
-  return dangerousCommand(command) ?? (pipesDownloadToShell(command) ? REMOTE_SCRIPT : null);
 }

@@ -310,7 +310,7 @@ export async function handleServerRequest(
   // A guarded session (a Mono) has full access but for one thing: a command
   // that cannot be undone goes to the user like any other request.
   const guarded = live.dangerGuard === true && live.runtimeMode === "full-access" &&
-    mapped.kind === "command" && dangerReason(command?.command) !== null;
+    mapped.kind === "command" && dangerReason(command?.command, { cwd: live.cwd }) !== null;
   const auto = mapped.kind === "command" && !command?.additionalPermissions &&
     !command?.networkApprovalContext && habitAppRead(live.habitAppCli, command?.command)
     ? "allow" : guarded ? null : autoApproval(live.runtimeMode, mapped.kind);
