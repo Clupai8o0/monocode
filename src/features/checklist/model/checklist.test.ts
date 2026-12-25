@@ -285,8 +285,9 @@ describe("groups", () => {
         { text: "\ufffd", done: false },
       ],
     });
-    // What is kept can always be saved.
-    expect(() => encodeURIComponent(JSON.stringify(list))).not.toThrow();
+    // No half character is left in anything kept: each piece can be saved.
+    const kept = [list.title, ...list.items.flatMap((item) => [item.text, item.who ?? ""])];
+    for (const text of kept) expect(() => encodeURIComponent(text)).not.toThrow();
   });
 
   it("drops a heading call whose heading is not text", () => {

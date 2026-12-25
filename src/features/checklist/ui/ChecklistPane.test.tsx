@@ -251,6 +251,30 @@ describe("ChecklistPane", () => {
     expect(pane().hasAttribute("data-collapsed")).toBe(false);
   });
 
+  it("keeps an unsaved fold when storage could not even be read", () => {
+    const real = globalThis.localStorage;
+    const refuse = () => {
+      throw new Error("blocked");
+    };
+    vi.stubGlobal("localStorage", { getItem: refuse, setItem: refuse });
+    const show = () =>
+      act(() => {
+        root.render(<ChecklistPane checklist={STEPS} onToggle={() => {}} />);
+      });
+    show();
+    act(() => foldButton().click());
+    act(() => root.render(null));
+    // Storage works again and holds nothing: that is not a newer choice.
+    vi.stubGlobal("localStorage", real);
+    expect(localStorage.getItem("monocode.checklistCollapsed")).toBeNull();
+    show();
+    expect(
+      container
+        .querySelector("[data-checklist-pane]")!
+        .hasAttribute("data-collapsed"),
+    ).toBe(true);
+  });
+
   it("shows the user's steps apart from the agent's, under their headings", () => {
     act(() => {
       root.render(<ChecklistPane checklist={MIXED} onToggle={() => {}} />);
