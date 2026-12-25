@@ -66,6 +66,10 @@ func permitsPlainHTTP(_ host: String) -> Bool
     }
     if let address = IPv4Address(host) {
         let part = [UInt8](address.rawValue)
+        // Only the plain way of writing it: "010.0.0.1" is ten here and eight to the one that connects.
+        guard part.map(String.init).joined(separator: ".") == host else {
+            return false
+        }
         switch part[0] {
         case 10, 127: return true
         case 172: return (16...31).contains(part[1])

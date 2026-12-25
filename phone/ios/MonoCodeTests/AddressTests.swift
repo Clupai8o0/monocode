@@ -17,7 +17,9 @@ nonisolated final class AddressTests: XCTestCase {
                      "100.63.255.255", "100.128.0.1", "11.0.0.1", "0.0.0.0", "[2001:db8::1]", "[::]",
                      "[::ffff:8.8.8.8]", "[fec0::1]", "[fe80]", "[1::1]",
                      // A whole address written as one number.
-                     "134744072", "134744072.", "0x08080808", "0X8080808", "010"] {
+                     "134744072", "134744072.", "0x08080808", "0X8080808", "010",
+                     // A private address written so that another reader takes it for a public one.
+                     "010.0.0.1", "10.01.0.1", "172.016.0.1", "0x0a.0.0.1", "10.1", "127.1", "192.168.001.1"] {
             XCTAssertFalse(permitsPlainHTTP(host), host)
         }
     }

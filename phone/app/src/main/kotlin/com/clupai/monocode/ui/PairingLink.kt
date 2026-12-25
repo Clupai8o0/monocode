@@ -9,7 +9,8 @@ internal const val NEEDS_HTTPS = "This phone needs an https link."
 private val plainName = Regex("[A-Za-z0-9_-]+\\.?|[A-Za-z0-9_.-]+\\.local\\.?", RegexOption.IGNORE_CASE)
 // A bare number can be read as an address written another way, so it is no name.
 private val number = Regex("(\\d+|0x[0-9a-f]*)\\.?", RegexOption.IGNORE_CASE)
-private val ipv4 = Regex("((25[0-5]|2[0-4]\\d|1?\\d?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1?\\d?\\d)")
+// No part starts with a spare zero: "010" is ten to some readers and eight to others.
+private val ipv4 = Regex("((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)")
 private val ipv6 = Regex("\\[[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*(%[A-Za-z0-9_.-]+)?]")
 
 /**

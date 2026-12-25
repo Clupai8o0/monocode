@@ -37,6 +37,9 @@ class ReviewFixesTest
             "http://[fd::1]", "http://[fe800::1]", "http://[1::1]",
             // A whole address written as one number.
             "http://134744072", "http://134744072.:80", "http://0x08080808", "http://0X8080808/path", "http://010",
+            // A private address written so that another reader takes it for a public one.
+            "http://010.0.0.1", "http://10.01.0.1", "http://172.016.0.1", "http://0x0a.0.0.1", "http://10.1",
+            "http://127.1", "http://192.168.001.1",
         )) {
             assertFalse(address, permitsAddress(address))
         }
