@@ -163,6 +163,8 @@ function parseScenario(text) {
     // ask=always: request approval even in full access, like a real
     // agent asking for an explicit escalation.
     askAlways: options.ask === "always",
+    // approval cmd="...": the command the approval names. It is never run.
+    command: options.cmd,
     // reply close="...": ends the reply on that line (a session's close line).
     close: options.close,
     // context=N: the Codex token report says N tokens are in the window (slot 11b).
@@ -545,7 +547,7 @@ export async function play(scenario, driver) {
   } else if (name === "approval") {
     const allowed =
       (!scenario.askAlways && driver.fullAccess()) ||
-      (await driver.approve());
+      (await driver.approve(scenario.command));
     if (allowed) {
       await driver.shell(1);
     }

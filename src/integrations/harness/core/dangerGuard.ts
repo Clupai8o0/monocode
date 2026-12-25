@@ -10,6 +10,11 @@ export function setDangerGuard(test: (sessionId: string) => boolean): void {
   guarded = test;
 }
 
+/** The providers whose adapters hold such a command for the user. */
+export function enforcesDangerGuard(harness: unknown): boolean {
+  return harness === "claude" || harness === "codex";
+}
+
 export function dangerGuarded(sessionId: string): boolean {
   try {
     return guarded(sessionId);

@@ -17,16 +17,25 @@
       "text": "nterrupted"
     },
     {
-      "do": "expect",
-      "text": "queued-before-quit"
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: Continue from where you left off",
+      "timeout": 30000
     },
     {
-      "do": "wait",
-      "ms": 3000
+      "do": "waitFor",
+      "in": "[data-transcript-content]",
+      "text": "You said: queued-before-quit",
+      "timeout": 30000
+    },
+    {
+      "do": "expectNot",
+      "selector": "[data-session-needs=\"held\"]",
+      "timeout": 2000
     },
     {
       "do": "snapshot",
-      "name": "02-settled"
+      "name": "02-follow-up-sent"
     },
     {
       "do": "type",
@@ -43,16 +52,6 @@
       "in": "[data-transcript-content]",
       "text": "You said: after-reopen",
       "timeout": 20000
-    },
-    {
-      "do": "expectNot",
-      "in": "[data-transcript-content]",
-      "text": "You said: queued-before-quit",
-      "timeout": 1500
-    },
-    {
-      "do": "expect",
-      "text": "queued-before-quit"
     },
     {
       "do": "snapshot",

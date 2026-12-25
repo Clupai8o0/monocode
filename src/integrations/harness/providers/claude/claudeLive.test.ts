@@ -1805,10 +1805,68 @@ describe("claude guarded full access", () => {
     await turn;
   });
 
+  it("sees every command: ask rules at launch, and any tool that carries one", async () => {
+    setDangerGuard((sessionId) => sessionId === "s1");
+    const { events, turn } = await startTurn("s1", { runtimeMode: "full-access" });
+    // An ask rule beats the user's own allow rules, which would otherwise
+    // run a matching command without asking the client.
+    const settings = JSON.parse(spawned[0][spawned[0].indexOf("--settings") + 1]);
+    expect(settings.permissions).toEqual({ ask: ["Bash", "Monitor"] });
+    emit({
+      type: "control_request",
+      request_id: "monitor_1",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Monitor",
+        tool_use_id: "monitor_1",
+        input: { command: "git reset --hard origin/main" },
+      },
+    });
+    await waitFor(
+      () => events.some((event) => event.type === "approval.requested"),
+      "approval UI",
+    );
+    const approval = events.find((event) => event.type === "approval.requested")!;
+    respondClaudeApproval("s1", approval.requestId, "deny");
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+  });
+
+  it("allows a background subagent's ordinary call without a row of its own", async () => {
+    setDangerGuard((sessionId) => sessionId === "s1");
+    const { events, turn } = await startTurn("s1", { runtimeMode: "full-access" });
+    emit({
+      type: "control_request",
+      request_id: "child_1",
+      request: {
+        subtype: "can_use_tool",
+        tool_name: "Bash",
+        tool_use_id: "toolu_child_1",
+        input: { command: "npm test" },
+      },
+    });
+    const answer = () =>
+      parse().find(
+        (message) =>
+          (message.response as Record<string, unknown>)?.request_id === "child_1",
+      );
+    await waitFor(() => !!answer(), "child call");
+    expect(answer()).toMatchObject({ response: { response: { behavior: "allow" } } });
+    expect(
+      events.some(
+        (event) => event.type === "tool.updated" && event.callId === "toolu_child_1",
+      ),
+    ).toBe(false);
+    emit({ type: "result", subtype: "success", session_id: "sess_1" });
+    await turn;
+  });
+
   it("leaves other full-access sessions on bypass", async () => {
     setDangerGuard((sessionId) => sessionId === "another");
     const { turn } = await startTurn("s1", { runtimeMode: "full-access" });
     expect(spawned[0]).toContain("bypassPermissions");
+    const settings = JSON.parse(spawned[0][spawned[0].indexOf("--settings") + 1]);
+    expect(settings.permissions).toBeUndefined();
     emit({ type: "result", subtype: "success", session_id: "sess_1" });
     await turn;
   });

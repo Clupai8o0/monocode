@@ -4,6 +4,7 @@ import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { recordToSession, sanitizeSessionForPersist } from "../../sessions/data/sessionStore";
 import { resumeMonoUsageLimit } from "../../monos/model/monoUsageLimit";
 import { CONTINUE_PROMPT } from "../../sessions/model/inFlight";
+import { setDangerGuard } from "../../../integrations/harness/core/dangerGuard";
 import {
   habitTurnForSubmit,
   newSession,
@@ -1131,6 +1132,31 @@ describe("agent app commands", () => {
       expect.objectContaining({ runtimeMode: "full-access" }),
       "app-lead-explicit-mode",
     );
+  });
+
+  it("starts a session at Auto when the caller is a Mono on guarded full access", async () => {
+    const { source, host } = fixture();
+    source.runtimeMode = "full-access";
+    setDangerGuard((id) => id === source.id);
+    try {
+      for (const input of [
+        { prompt: "Review this" },
+        { prompt: "Review this", runtimeMode: "full-access" },
+      ]) {
+        await handleAgentApp(source, `guarded-${Object.keys(input).length}`, "sessions.start", input, host);
+        expect(host.start).toHaveBeenLastCalledWith(
+          expect.objectContaining({ runtimeMode: "auto" }),
+          expect.any(String),
+        );
+      }
+      await handleAgentApp(source, "guarded-lower", "sessions.start", { prompt: "Look", runtimeMode: "supervised" }, host);
+      expect(host.start).toHaveBeenLastCalledWith(
+        expect.objectContaining({ runtimeMode: "supervised" }),
+        expect.any(String),
+      );
+    } finally {
+      setDangerGuard(() => false);
+    }
   });
 
   it("starts with an unsent draft and can immediately move the new session into a folder", async () => {

@@ -346,6 +346,11 @@ export type PersistedRuntime = {
   heldIds?: string[];
   holdReason?: HoldReason;
   queuePaused: boolean;
+  /** When this was saved. Missing in older saves: then the last turn's time. */
+  savedAt?: number;
+  /** Steers the agent had not confirmed when this was saved (they may have
+   * arrived, so a restart leaves them for the user to resend). */
+  unconfirmed?: string[];
 };
 
 export type RuntimeDeps = {

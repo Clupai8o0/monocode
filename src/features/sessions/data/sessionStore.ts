@@ -1,3 +1,4 @@
+import { STALE_QUEUE_MS } from "../model/queueHolds";
 import type { Checklist } from "../../checklist/model/types";
 import {
   clipChecklistHeading,
@@ -1788,7 +1789,7 @@ function normalizeSummary(summary: SessionSummary): SessionSummary {
 }
 
 /** Follow-ups left alone this long wait for Resume when their chat opens. */
-export const STALE_QUEUE_MS = 24 * 60 * 60 * 1000;
+export { STALE_QUEUE_MS };
 
 /**
  * A restart does not pause follow-ups: a queue comes back as it was saved, so

@@ -214,7 +214,8 @@ export function canAutoContinue(session: Session): boolean {
   );
 }
 
-function lastBlockIsInterrupt(session: Session): boolean {
+/** The chat's last word is the note a normal quit leaves on a cut-off turn. */
+export function lastBlockIsInterrupt(session: Session): boolean {
   const last = session.blocks[session.blocks.length - 1];
   return (
     (last?.role === "system" && last.text === INTERRUPT_MESSAGE) ||

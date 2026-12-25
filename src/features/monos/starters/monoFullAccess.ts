@@ -1,3 +1,4 @@
+import { enforcesDangerGuard } from "../../../integrations/harness/core/dangerGuard";
 import type { RuntimeMode } from "../../sessions/model/session";
 import { findMono, listMonos, monoForSession } from "../model/mono";
 import { readAgentFile, writeAgentFile } from "../model/monoFiles";
@@ -9,6 +10,8 @@ import { withMonoConfigurationLock } from "./starterMono";
  * asked before ordinary commands. They now work with full access and ask only
  * before a command that cannot be undone. The Monos that existed when this
  * arrived are moved over once; a mode the user picks afterwards is kept.
+ * Only on a provider that has that check (Claude, Codex): the others keep
+ * the mode they had.
  */
 const KEY = "monocode.monoFullAccess.v1";
 
@@ -54,7 +57,7 @@ export function beginMonoAccessLift(): void {
 
 /** Loaded Mono chats still waiting for the move. Each is reported once. */
 export function monoChatsToLift(
-  sessions: readonly { id: string; runtimeMode: RuntimeMode }[],
+  sessions: readonly { id: string; runtimeMode: RuntimeMode; harness: string }[],
 ): string[] {
   const record = waiting();
   if (!record?.chats.length) return [];
@@ -63,19 +66,31 @@ export function monoChatsToLift(
     const monoId = monoForSession(session.id)?.id;
     if (!monoId || !record.chats.includes(monoId)) continue;
     settled("chats", monoId);
-    if (session.runtimeMode !== "full-access") lift.push(session.id);
+    if (
+      session.runtimeMode !== "full-access" &&
+      enforcesDangerGuard(session.harness)
+    ) {
+      lift.push(session.id);
+    }
   }
   return lift;
 }
 
-/** A failed read or a conflicting edit leaves that Mono for the next launch. */
-export async function liftHabitAccess(): Promise<void> {
+/**
+ * A failed read, a conflicting edit or a Mono whose provider is not known yet
+ * leaves that Mono for the next launch. Habits run on their Mono's provider.
+ */
+export async function liftHabitAccess(
+  harnessOf: (monoId: string) => Promise<string | undefined> | string | undefined,
+): Promise<void> {
   const record = waiting();
   if (!record?.habits.length) return;
   await withMonoConfigurationLock(async () => {
     for (const monoId of record.habits) {
       try {
-        if (findMono(monoId)) {
+        const harness = findMono(monoId) ? await harnessOf(monoId) : undefined;
+        if (findMono(monoId) && harness === undefined) continue;
+        if (findMono(monoId) && enforcesDangerGuard(harness)) {
           const file = await readAgentFile(monoId, "habits.json");
           const habits = parseHabits(file.text);
           // Never rewrite an unreadable or partially understood file.

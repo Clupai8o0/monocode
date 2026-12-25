@@ -761,6 +761,8 @@ describe("SessionRuntime", () => {
         holds: [...holds],
         heldIds: [...heldIds],
         queuePaused,
+        savedAt: expect.any(Number),
+        unconfirmed: [],
       });
     });
     h.send("a");

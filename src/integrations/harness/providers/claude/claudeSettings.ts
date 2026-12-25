@@ -18,6 +18,7 @@ export function claudeSettings(input: HarnessSessionInput) {
   return {
     cwd: input.cwd,
     account: input.providerAccountId,
+    guarded: guardedFullAccess(input),
     hooks: loadClaudeHooks(),
     model: resolveClaudeApiModelId(native, input.modelSettings?.context),
     effort,
@@ -39,6 +40,9 @@ export function claudeSettings(input: HarnessSessionInput) {
 }
 export type ClaudeSettings = ReturnType<typeof claudeSettings>;
 
+/** The Claude tools that take a command line. */
+const GUARDED_ASK_TOOLS = ["Bash", "Monitor"];
+
 /** Full access that still asks before a command that cannot be undone. */
 export function guardedFullAccess(
   input: Pick<HarnessSessionInput, "runtimeMode" | "sessionId">,
@@ -58,6 +62,11 @@ export function claudeRestartReason(
   }
   if (current.hooks !== next.hooks) {
     return "Hooks change";
+  }
+  // The launch settings carry the guard's ask rules, which only a new
+  // process picks up.
+  if (current.guarded !== next.guarded) {
+    return "Permission check change";
   }
   return undefined;
 }
@@ -105,6 +114,10 @@ export function launchOptions(
     settings: {
       ...settings.flags,
       ...(!settings.hooks ? { disableAllHooks: true } : {}),
+      // The user's own allow rules would let a matching command run without
+      // coming back to the client. An ask rule wins over them, so the guard
+      // sees every command.
+      ...(settings.guarded ? { permissions: { ask: GUARDED_ASK_TOOLS } } : {}),
     },
   };
 }

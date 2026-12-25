@@ -1625,12 +1625,26 @@ async function handleControlRequest(
   const toolName = control.toolName ?? "tool";
   const input = control.input ?? {};
 
+  // A guarded session (a Mono) has full access but for one thing: a command
+  // that cannot be undone goes to the user like any other request.
+  const guardedAllow =
+    live.runtimeMode === "full-access" &&
+    dangerGuarded(sessionId) &&
+    dangerReason(input.command) === null;
+  // A call the transcript has no row for comes from a background subagent.
+  const childCall =
+    !!control.toolUseId && !live.toolsById.has(control.toolUseId);
+
   if (live.cancelled || live.muteUpdates) {
+    // Stop ends the turn, not the background subagents: under plain full
+    // access they are never asked, so a guarded session lets them go on.
+    const decision =
+      !live.muteUpdates && guardedAllow && childCall ? "allow" : "deny";
     await writeJson(
       sessionId,
       buildControlResponse(
         control.requestId,
-        toClaudePermissionResult("deny", input),
+        toClaudePermissionResult(decision, input),
       ),
     ).catch(() => undefined);
     return;
@@ -1689,7 +1703,9 @@ async function handleControlRequest(
     return;
   }
 
-  applyKnownToolInput(live, toolName, input, control.toolUseId);
+  // A subagent's call that is allowed without asking gets no row of its own.
+  if (!(guardedAllow && childCall && !live.planning))
+    applyKnownToolInput(live, toolName, input, control.toolUseId);
 
   if (live.planning) {
     const kind = toolKindFromName(toolName);
@@ -1704,12 +1720,9 @@ async function handleControlRequest(
     return;
   }
 
-  // A guarded session (a Mono) has full access but for one thing: a shell
-  // command that cannot be undone goes to the user like any other request.
-  const undoable =
-    toolName !== "Bash" ||
-    !dangerGuarded(sessionId) ||
-    dangerReason(input.command) === null;
+  // The check reads any tool that carries a command (Bash, Monitor), not
+  // only Bash.
+  const undoable = !dangerGuarded(sessionId) || guardedAllow;
   if ((live.runtimeMode === "full-access" && undoable) ||
       (toolName === "Bash" && !input.dangerouslyDisableSandbox &&
         habitAppRead(live.habitAppCli, input.command))) {

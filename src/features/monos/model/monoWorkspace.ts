@@ -1,3 +1,4 @@
+import { enforcesDangerGuard } from "../../../integrations/harness/core/dangerGuard";
 import {
   newSession,
   type RuntimeMode,
@@ -67,11 +68,15 @@ async function loadMonoSession(
     if (!current) return undefined;
     // A reset or another opener may have assigned the replacement meanwhile.
     if (current.sessionId !== sessionId) continue;
+    const created = host.create(home);
     const session: Session = {
-      ...host.create(home),
+      ...created,
       // A Mono works on its own: full access, with the one check every Mono
-      // keeps (a command that cannot be undone still asks first).
-      runtimeMode: host.runtimeMode ?? "full-access",
+      // keeps (a command that cannot be undone still asks first). A provider
+      // without that check stays on Auto.
+      runtimeMode:
+        host.runtimeMode ??
+        (enforcesDangerGuard(created.harness) ? "full-access" : "auto"),
     };
     saveMonoSessionId(monoId, session.id);
     host.add(session);

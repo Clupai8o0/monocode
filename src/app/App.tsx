@@ -1092,6 +1092,7 @@ import {
 import {
   CONTINUE_PROMPT,
   canAutoContinue,
+  lastBlockIsInterrupt,
   continuePrompt,
   markTurnCutOff,
   inFlightRefs,
@@ -1875,7 +1876,17 @@ function Workspace({
     void ready.then(() => mergeStarterMonos(prepareMono)).then(() => {
       beginMonoAccessLift();
       setStartersReady(true);
-      if (!windowTransfer) return seedStarterHabits(prepareMono).then(liftHabitAccess);
+      if (!windowTransfer)
+        return seedStarterHabits(prepareMono).then(() =>
+          liftHabitAccess(async (monoId) => {
+            const chatId = findMono(monoId)?.sessionId;
+            if (!chatId) return undefined;
+            const chat =
+              sessionsRef.current.find((entry) => entry.id === chatId) ??
+              (await peekSession(chatId));
+            return chat?.harness;
+          }),
+        );
     });
   }, [monosEnabled, prepareMono, windowTransfer]);
   // A deleted Mono, or Monos turned off, drop their tabs.
@@ -1982,6 +1993,9 @@ function Workspace({
   >(new Map());
   const linkedWorkItemActivityFetches = useRef(new Map<string, number>());
   const queueDispatchingRef = useRef(new Set<string>());
+  // Chats whose Continue after a quit was refused: their follow-ups stop
+  // waiting for it.
+  const continueRefused = useRef(new Set<string>());
   const [queueDispatchVersion, setQueueDispatchVersion] = useState(0);
   const mobileUsageActions = useRef<{ resume: (id: string) => Promise<boolean>; automatic: (id: string, enabled: boolean) => void } | null>(null);
   const mobileUsagePending = useRef(new Set<string>());
@@ -8647,10 +8661,13 @@ function Workspace({
 
       // A Mono accepts consecutive messages before its provider is connected.
       // The pending head is delivered once ready; later messages cannot overtake it.
+      // The Continue after a quit picks the cut-off turn up first; the saved
+      // follow-ups wait behind it, so it never joins their queue.
       if (
         mono &&
         !options?.queuedMessageId &&
-        (current.busy || current.queuedMessages?.length)
+        (current.busy ||
+          (current.queuedMessages?.length && !options?.continuation))
       ) {
         // Never put a new relay behind a Mono's existing outbox.
         if (habitTurn) return false;
@@ -11347,7 +11364,13 @@ function Workspace({
       if (chatRuntime(session.id, session)) continue;
       // A chat cut off by a quit picks its turn up first (auto-continue
       // below); its follow-ups go after that.
-      if (canAutoContinue(session) && isLiveHarness(session.harness)) continue;
+      if (
+        canAutoContinue(session) &&
+        isLiveHarness(session.harness) &&
+        !continueRefused.current.has(session.id)
+      ) {
+        continue;
+      }
 
       if (!session.busy && session.queueStatus === "resuming") {
         setSessions((prev) =>
@@ -11387,7 +11410,9 @@ function Workspace({
             !latest ||
             !head ||
             head.id !== next.id ||
-            (canAutoContinue(latest) && isLiveHarness(latest.harness)) ||
+            (canAutoContinue(latest) &&
+              isLiveHarness(latest.harness) &&
+              !continueRefused.current.has(latest.id)) ||
             !(
               canDispatchQueuedHead(latest) ||
               (monoForSession(latest.id) &&
@@ -13110,7 +13135,10 @@ function Workspace({
         ) {
           continue;
         }
-        onSubmit(id, continuePrompt(session), [], { continuation: true });
+        if (!onSubmit(id, continuePrompt(session), [], { continuation: true })) {
+          continueRefused.current.add(id);
+          setQueueDispatchVersion((value) => value + 1);
+        }
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -13677,6 +13705,11 @@ function Workspace({
       );
       sessionsRef.current = next;
       setSessions(next);
+      const cut = next.find((s) => s.id === session.id);
+      // The quit came before the agent had even started, so no Continue can
+      // pick the turn up: the saved follow-ups go on by themselves.
+      if (cut && lastBlockIsInterrupt(cut) && !cut.providerSessionId)
+        runtime.dispatch({ type: "queue.release", owner: "quit" });
     }
   }, [sessions, runtimeHooks]);
 

@@ -45,6 +45,12 @@
       "timeout": 10000
     },
     {
+      "do": "waitFor",
+      "selector": "[data-transcript-content]",
+      "text": "Streaming step",
+      "timeout": 20000
+    },
+    {
       "do": "wait",
       "ms": 1500
     },
