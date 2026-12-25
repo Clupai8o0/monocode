@@ -30,8 +30,8 @@ function Party({ project, name }: { project?: string; name: string })
     <span className="flex min-w-0" title={project ? `${project} / ${name}` : name}>
       {project ? (
         <>
-          {/* Capped, so a long project name never hides the chat's. */}
-          <span data-message-project className="max-w-[45%] shrink-0 truncate font-normal text-content/55">{project}</span>
+          {/* Both names shrink together, so neither hides the other and nothing is cut while there is room. */}
+          <span data-message-project className="truncate font-normal text-content/55">{project}</span>
           <span className="shrink-0 whitespace-pre font-normal text-content/55">{" / "}</span>
         </>
       ) : null}
