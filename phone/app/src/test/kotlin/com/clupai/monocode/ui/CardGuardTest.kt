@@ -21,6 +21,23 @@ class CardGuardTest
     }
 
     @Test
+    fun `a page that opens with a request on it has only just shown it`()
+    {
+        val opening = CardGuard(opening = true) { now }
+        assertTrue(opening.settled)
+        opening.seen(listOf("a"))
+        assertFalse(opening.settled)
+        now += 501
+        assertTrue(opening.settled)
+        // Opening with nothing to answer holds nothing back, and what comes later is a change as usual.
+        val empty = CardGuard(opening = true) { now }
+        empty.seen(emptyList())
+        assertTrue(empty.settled)
+        empty.seen(listOf("a"))
+        assertFalse(empty.settled)
+    }
+
+    @Test
     fun `the same cards drawn again are no change`()
     {
         guard.seen(listOf("a", "b"))

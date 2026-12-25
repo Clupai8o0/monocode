@@ -77,10 +77,20 @@ internal fun chipTitle(pick: NewSessionPick, catalog: ModelCatalog): String
     return "$title · ${modeName(pick.runtimeMode)}"
 }
 
-/** Where a project lives. The projects of machines seen through a hub share its id and differ by name. */
-internal data class Place(val machineId: String, val name: String)
+/**
+ * Where a project lives: the machine this phone is paired with, and the one [behind] it when that machine passes others
+ * on. The name is only shown: two machines can share one, and a machine can be renamed while the page is open.
+ */
+internal class Place(val machineId: String, val behind: String?, val name: String)
+{
+    override fun equals(other: Any?) = other is Place && other.machineId == machineId && other.behind == behind
 
-internal val FeedProject.place: Place get() = Place(machineId, machine)
+    override fun hashCode() = 31 * machineId.hashCode() + behind.hashCode()
+
+    override fun toString() = "Place($machineId, $behind)"
+}
+
+internal val FeedProject.place: Place get() = Place(machineId, project.machine?.id, machine)
 
 internal fun places(projects: List<FeedProject>): List<Place> = projects.map { it.place }.distinct()
 

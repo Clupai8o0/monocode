@@ -52,17 +52,22 @@ import com.clupai.monocode.ui.Type.mono
  * A card can turn into another request, or slide under the finger, in the moment before a tap. Answers given that soon
  * after a change were meant for what was there before, so they don't count.
  */
-internal class CardGuard(private val clock: () -> Long = SystemClock::elapsedRealtime)
+internal class CardGuard(
+    /** On a page that slides in under a finger, what it opens with has only just arrived too. */
+    private val opening: Boolean = false,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
+)
 {
     private var last: List<String>? = null
     private var since: Long? = null
 
     val settled: Boolean get() = since?.let { clock() - it > SETTLE_MS } ?: true
 
-    /** Told what stands on the page after each drawing of it. The first look is no change. */
+    /** Told what stands on the page after each drawing of it. The first look is no change, unless the page is [opening]. */
     fun seen(standing: List<String>)
     {
-        if (last != null && last != standing) {
+        val first = last == null
+        if (if (first) opening && standing.isNotEmpty() else last != standing) {
             since = clock()
         }
         last = standing

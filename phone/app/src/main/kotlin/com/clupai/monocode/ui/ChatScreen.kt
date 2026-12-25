@@ -110,7 +110,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
         away == null && run != null && ReplyKey(run, request, question) !in pending
 
     // The transcript stays at the bottom, so a new request's buttons can land where the last one's were.
-    val guard = remember(chat.sessionId) { CardGuard() }
+    val guard = remember(chat.sessionId) { CardGuard(opening = true) }
     val standing = standingRequests(blocks, run, session?.meta?.pendingQuestion?.requestId)
     SideEffect { guard.seen(standing) }
 
@@ -189,9 +189,15 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
 }
 
 /** The requests waiting for an answer in a chat, as [CardGuard] sees them. */
-internal fun standingRequests(blocks: List<Block>, run: String?, question: Int?): List<String> =
-    blocks.mapNotNull { block -> block.approval?.takeIf { it.decided == null }?.let { "$run/${it.requestId}" } } +
+internal fun standingRequests(blocks: List<Block>, run: String?, question: Int?): List<String>
+{
+    val waits = { block: Block -> block.approval?.let { it.decided == null } == true }
+    val first = blocks.indexOfFirst(waits)
+    // What arrives under a waiting card pushes its buttons up the page.
+    val below = if (first < 0) emptyList() else listOf("below ${blocks.size - first - 1}")
+    return blocks.filter(waits).map { "$run/${it.approval?.requestId}" } + below +
         listOfNotNull(question?.let { "question $run/$it" })
+}
 
 @Composable
 private fun Unpaired(host: String, last: Boolean, unpair: () -> Unit)

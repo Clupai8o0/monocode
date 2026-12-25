@@ -4,6 +4,7 @@ import com.clupai.monocode.core.HostModel
 import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.ModelSetting
 import com.clupai.monocode.core.NewSessionPick
+import com.clupai.monocode.core.ProjectMachine
 import com.clupai.monocode.core.SettingChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -86,18 +87,26 @@ class AgentTest
         val same = feedProject("b", "app", "3")
         assertEquals(same, projectOn(same.place, from, listOf(from, other, same)))
         assertEquals(other, projectOn(other.place, from, listOf(from, other)))
-        assertNull(projectOn(Place("c", "c"), from, listOf(from, other)))
+        assertNull(projectOn(Place("c", null, "c"), from, listOf(from, other)))
     }
 
     @Test
     fun machinesBehindOneHubStayApart()
     {
-        val mac = feedProject("hub", "app", "1").copy(machine = "Mac")
-        val pi = feedProject("hub", "app", "2").copy(machine = "Pi")
-        val all = listOf(mac, pi)
-        assertEquals(listOf(Place("hub", "Mac"), Place("hub", "Pi")), places(all))
+        // Two machines passed on by one hub, with the same name.
+        fun behind(id: String, project: String) = feedProject("hub", "app", project).let {
+            it.copy(machine = "Mac", project = it.project.copy(machine = ProjectMachine(id, "Mac")))
+        }
+        val mac = behind("mac", "1")
+        val old = behind("mac-old", "2")
+        val all = listOf(mac, old)
+        assertEquals(listOf(Place("hub", "mac", "Mac"), Place("hub", "mac-old", "Mac")), places(all))
         assertEquals(listOf(mac), projectsAt(mac.place, all))
-        assertEquals(pi, projectOn(pi.place, mac, all))
+        assertEquals(old, projectOn(old.place, mac, all))
+        // A new name while the page is open is still the same machine.
+        val renamed = mac.copy(machine = "Studio")
+        assertEquals(listOf(renamed), projectsAt(mac.place, listOf(renamed, old)))
+        assertEquals(mac.place, renamed.place)
     }
 
     @Test

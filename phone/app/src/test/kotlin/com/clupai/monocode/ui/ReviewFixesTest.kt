@@ -1,5 +1,7 @@
 package com.clupai.monocode.ui
 
+import com.clupai.monocode.core.Approval
+import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.Pairing
 import com.clupai.monocode.model.Screen
 import org.junit.Assert.assertEquals
@@ -52,6 +54,32 @@ class ReviewFixesTest
     {
         assertEquals(emptyList<String>(), standingRequests(emptyList(), "run", null))
         assertEquals(listOf("question run/3"), standingRequests(emptyList(), "run", 3))
+    }
+
+    @Test
+    fun whatArrivesUnderAWaitingCardCountsAsAMove()
+    {
+        val said = Block("a", "assistant", "text")
+        val first = Block("b", "tool", approval = Approval(1))
+        val second = Block("c", "tool", approval = Approval(2))
+        val done = Block("d", "tool", approval = Approval(3, decided = "allow"))
+        assertEquals(listOf("run/1", "run/2", "below 1"), standingRequests(listOf(said, first, second), "run", null))
+        // The same two requests, pushed up by a block that came in under them.
+        assertEquals(
+            listOf("run/1", "run/2", "below 2", "question run/7"),
+            standingRequests(listOf(said, first, second, done), "run", 7),
+        )
+        // With nothing waiting, new blocks move no buttons.
+        assertEquals(emptyList<String>(), standingRequests(listOf(said, done), "run", null))
+    }
+
+    @Test
+    fun aTappedLinkMeetsTheSameRuleAsAScannedOne()
+    {
+        // MainActivity hands every link to receive(), which refuses plain http to a public name before anything is asked.
+        assertFalse(permitsAddress("http://example.com"))
+        assertFalse(permitsAddress("http://192.168.1.1.example.com"))
+        assertFalse(permitsAddress("http://local@example.com"))
     }
 
     @Test

@@ -35,7 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -317,7 +317,8 @@ private fun CourseList(courses: List<CourseOutline>, openLink: (String) -> Unit)
 {
     var expanded by rememberSaveable(
         courses.map { it.slug },
-        stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
+        // Not a listSaver: it keeps nothing for an empty list, so a course closed on purpose would open again.
+        stateSaver = Saver<Set<String>, ArrayList<String>>(save = { ArrayList(it) }, restore = { it.toSet() }),
     ) { mutableStateOf(setOfNotNull(courses.singleOrNull()?.slug)) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)) {
         for (course in courses) {
