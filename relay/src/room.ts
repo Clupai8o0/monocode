@@ -28,6 +28,8 @@ export interface Env {
 
 const BURST = 4000;
 const PER_SECOND = 400;
+const LEFT_MS = 10_000;
+const MAX_LEFT = 256;
 const EMPTY = new Uint8Array(0);
 const LAST_SEEN = "lastSeen";
 
@@ -57,6 +59,8 @@ export class Room extends DurableObject<Env> {
   private readonly sent = new WeakMap<WebSocket, Bucket>();
   // What the machine sends counts for the phone it is for, so a busy phone only loses its own connection.
   private readonly received = new WeakMap<WebSocket, Bucket>();
+  // When each phone left. What was still on its way to it then doesn't count against the machine.
+  private readonly left = new Map<number, number>();
 
   fetch(request: Request): Response {
     const path = new URL(request.url).pathname;
@@ -152,6 +156,7 @@ export class Room extends DurableObject<Env> {
       return;
     }
     const connection = this.allocate(machine, att);
+    this.left.delete(connection);
     server.serializeAttachment({
       role: "phone",
       connection,
@@ -187,6 +192,9 @@ export class Room extends DurableObject<Env> {
       return;
     }
     const phone = this.findPhone(frame.connection);
+    if (phone === null && frame.type === TYPE_DATA && this.justLeft(frame.connection)) {
+      return;
+    }
     if (phone === null || frame.type === TYPE_CLOSE) {
       if (!allow(this.sent, ws)) {
         this.dropMachine(ws, CLOSE_BUSY);
@@ -425,9 +433,19 @@ export class Room extends DurableObject<Env> {
     if (machine === null || att === null || att.role !== "phone" || !att.joined) {
       return;
     }
+    this.left.delete(att.connection);
+    this.left.set(att.connection, Date.now());
+    if (this.left.size > MAX_LEFT) {
+      this.left.delete(this.left.keys().next().value as number);
+    }
     if (!send(machine, encodeFrame(TYPE_CLOSE, att.connection, EMPTY))) {
       this.dropMachine(machine, CLOSE_BROKEN);
     }
+  }
+
+  private justLeft(connection: number): boolean {
+    const at = this.left.get(connection);
+    return at !== undefined && Date.now() - at < LEFT_MS;
   }
 
   private markPhone(ws: WebSocket, handled: boolean): void {
