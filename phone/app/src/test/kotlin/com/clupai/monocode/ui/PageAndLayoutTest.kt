@@ -90,4 +90,19 @@ class PageAndLayoutTest
         assertNull(choiceWidths(listOf(101), 100, 0))
         assertNull(choiceWidths(listOf(1, 1, 1), 10, 8))
     }
+
+    @Test
+    fun theNewChatMessageTakesWhatThePickersLeave()
+    {
+        assertEquals(1700, messageHeight(room = 1900, picks = 200, line = 140))
+        assertEquals(140, messageHeight(room = 340, picks = 200, line = 140))
+    }
+
+    @Test
+    fun onAShortScreenTheMessageKeepsALineAndThePickersScroll()
+    {
+        // A phone on its side with the keyboard up: less room than the pickers alone need.
+        assertEquals(140, messageHeight(room = 184, picks = 200, line = 140))
+        assertEquals(140, messageHeight(room = 0, picks = 200, line = 140))
+    }
 }

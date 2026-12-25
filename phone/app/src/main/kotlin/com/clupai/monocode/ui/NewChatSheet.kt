@@ -3,6 +3,7 @@ package com.clupai.monocode.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -36,6 +39,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -47,6 +52,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.ModelCatalog
@@ -136,87 +142,128 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                 model.startNewSession(text)
             }
         }
-        BasicTextField(
-            value = text,
-            onValueChange = {
-                val now = model.newSession.value
-                if (now != null && now.draftKey == state.draftKey && !now.starting) {
-                    text = it
-                    model.saveDraft(state.draftKey, it)
+        MessageOverPicks(Modifier.weight(1f).fillMaxWidth(), message = {
+            BasicTextField(
+                value = text,
+                onValueChange = {
+                    val now = model.newSession.value
+                    if (now != null && now.draftKey == state.draftKey && !now.starting) {
+                        text = it
+                        model.saveDraft(state.draftKey, it)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("new-chat-message")
+                    .semantics { contentDescription = "Message" },
+                readOnly = state.starting,
+                textStyle = Type.Title2.copy(color = Mono.Text),
+                cursorBrush = SolidColor(Mono.Accent),
+            ) { field ->
+                Box(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = MessagePadding)) {
+                    if (text.isEmpty()) {
+                        Text(
+                            "What should it do?",
+                            Modifier.clearAndSetSemantics {},
+                            color = Mono.TextFaint,
+                            style = Type.Title2,
+                        )
+                    }
+                    field()
                 }
-            },
-            modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(focus).testTag("new-chat-message")
-                .semantics { contentDescription = "Message" },
-            readOnly = state.starting,
-            textStyle = Type.Title2.copy(color = Mono.Text),
-            cursorBrush = SolidColor(Mono.Accent),
-        ) { field ->
-            Box(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
-                if (text.isEmpty()) {
-                    Text("What should it do?", Modifier.clearAndSetSemantics {}, color = Mono.TextFaint, style = Type.Title2)
-                }
-                field()
             }
-        }
-        Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Problems(state, model::openNewSession)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+        }, picks = {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                state.project?.let { project ->
-                    val same = projectsAt(project.place, feed.projects)
-                    MenuChip(
-                        project.project.displayName,
-                        "Project: ${project.project.displayName}",
-                        "new-chat-project",
-                        same,
-                        { it.project.displayName },
-                        { it.project.id == project.project.id },
-                        ::move,
-                        !state.starting,
-                    ) { ProjectMascot(project.project.cwd, 24.dp) }
-                    val places = places(feed.projects)
-                    if (places.size > 1) {
+                Problems(state, model::openNewSession)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.project?.let { project ->
+                        val same = projectsAt(project.place, feed.projects)
                         MenuChip(
-                            project.machine,
-                            "Machine: ${project.machine}",
-                            "new-chat-machine",
-                            places,
-                            { it.name },
-                            { it == project.place },
-                            { place -> projectOn(place, project, feed.projects)?.let(::move) },
+                            project.project.displayName,
+                            "Project: ${project.project.displayName}",
+                            "new-chat-project",
+                            same,
+                            { it.project.displayName },
+                            { it.project.id == project.project.id },
+                            ::move,
                             !state.starting,
-                        ) { MonoIcon(R.drawable.ic_machine, 18.dp) }
+                        ) { ProjectMascot(project.project.cwd, 24.dp) }
+                        val places = places(feed.projects)
+                        if (places.size > 1) {
+                            MenuChip(
+                                project.machine,
+                                "Machine: ${project.machine}",
+                                "new-chat-machine",
+                                places,
+                                { it.name },
+                                { it == project.place },
+                                { place -> projectOn(place, project, feed.projects)?.let(::move) },
+                                !state.starting,
+                            ) { MonoIcon(R.drawable.ic_machine, 18.dp) }
+                        }
                     }
-                }
-                val pick = state.pick
-                val catalog = state.catalog
-                if (pick != null && catalog != null) {
-                    val title = chipTitle(pick, catalog)
-                    Chip(title, "Model: $title", "new-chat-model", !state.starting, { pickingModel = true }) {
-                        HarnessIcon(pick.harness, 18.dp)
-                    }
-                } else if (state.loading) {
-                    Row(
-                        Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Spinner(14.dp)
-                        Hint("Loading models", style = Type.Subheadline)
+                    val pick = state.pick
+                    val catalog = state.catalog
+                    if (pick != null && catalog != null) {
+                        val title = chipTitle(pick, catalog)
+                        Chip(title, "Model: $title", "new-chat-model", !state.starting, { pickingModel = true }) {
+                            HarnessIcon(pick.harness, 18.dp)
+                        }
+                    } else if (state.loading) {
+                        Row(
+                            Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Spinner(14.dp)
+                            Hint("Loading models", style = Type.Subheadline)
+                        }
                     }
                 }
             }
-        }
+        })
     }
     val pick = state.pick
     val catalog = state.catalog
     if (pickingModel && pick != null && catalog != null) {
         ModelSheet(model, catalog, state.harnesses, pick) { pickingModel = false }
+    }
+}
+
+private val MessagePadding = 12.dp
+
+/** How tall the message is: what the pickers leave of the room, but never less than one line of it. */
+internal fun messageHeight(room: Int, picks: Int, line: Int): Int = maxOf(line, room - picks)
+
+/**
+ * The message with the pickers under it. In a tall window the message takes what the pickers leave. In a short one,
+ * such as a phone on its side with the keyboard up, the message keeps a line to itself and the pickers scroll into
+ * view below it, so what is being typed is never hidden.
+ */
+@Composable
+private fun MessageOverPicks(modifier: Modifier, message: @Composable () -> Unit, picks: @Composable () -> Unit)
+{
+    BoxWithConstraints(modifier) {
+        val room = constraints.maxHeight
+        val line = with(LocalDensity.current) { Type.Title2.lineHeight.roundToPx() + (MessagePadding * 2).roundToPx() }
+        Layout(
+            content = {
+                Box(propagateMinConstraints = true) { message() }
+                Box(propagateMinConstraints = true) { picks() }
+            },
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+        ) { (field, chips), bounds ->
+            val below = chips.measure(Constraints.fixedWidth(bounds.maxWidth))
+            val above = field.measure(Constraints.fixed(bounds.maxWidth, messageHeight(room, below.height, line)))
+            layout(bounds.maxWidth, above.height + below.height) {
+                above.place(0, 0)
+                below.place(0, above.height)
+            }
+        }
     }
 }
 
