@@ -76,9 +76,10 @@ export function subscribeChecklistCollapsed(onChange: () => void): () => void {
     // Nothing was listening, so a fold made in another window meanwhile was
     // missed: catch up. React reads the value again right after subscribing.
     // An unsaved fold stays, unless another window has saved one since.
-    if (collapsed !== undefined && (saved || stored() !== heldWhenUnsaved)) {
-      readSaved();
-    }
+    // What storage held could not be read then: nothing to compare, keep it.
+    const savedSince =
+      heldWhenUnsaved !== undefined && stored() !== heldWhenUnsaved;
+    if (collapsed !== undefined && (saved || savedSince)) readSaved();
   }
   listeners.add(onChange);
   return () => {

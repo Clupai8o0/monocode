@@ -271,6 +271,24 @@ describe("groups", () => {
     expect(fold({ action: "set", items: [{ text: "A", group: "Ship 🚀" }] }).items[0].group).toBe("Ship 🚀");
   });
 
+  it("swaps half characters in a step's text, owner and the title, keeping every step", () => {
+    const list = fold({
+      action: "set",
+      title: "Release \ud83d",
+      items: [{ text: "Ship \ud83d it 🚀", who: "\udc00" }, "\ud83d"],
+    });
+    // Two steps in, two steps out: the agent's numbers still match.
+    expect(list).toEqual({
+      title: "Release \ufffd",
+      items: [
+        { text: "Ship \ufffd it 🚀", done: false, who: "\ufffd" },
+        { text: "\ufffd", done: false },
+      ],
+    });
+    // What is kept can always be saved.
+    expect(() => encodeURIComponent(JSON.stringify(list))).not.toThrow();
+  });
+
   it("drops a heading call whose heading is not text", () => {
     expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: 5 })).toBeUndefined();
     expect(sanitizeChecklistOp({ action: "group", numbers: [1], group: ["Ship"] })).toBeUndefined();

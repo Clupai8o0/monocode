@@ -48,16 +48,20 @@ export function sanitizeChecklistOp(value: unknown): ChecklistOp | undefined {
 function toItems(raw: unknown): ChecklistItem[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((one): ChecklistItem[] => {
-    if (typeof one === "string") return [{ text: one, done: false }];
+    if (typeof one === "string") {
+      return [{ text: wholeChecklistText(one), done: false }];
+    }
     if (!one || typeof one !== "object") return [];
     const o = one as Record<string, unknown>;
     if (typeof o.text !== "string") return [];
+    const who = typeof o.who === "string" ? wholeChecklistText(o.who) : "";
+    const by = typeof o.by === "string" ? wholeChecklistText(o.by) : "";
     return [
       {
-        text: o.text,
+        text: wholeChecklistText(o.text),
         done: o.done === true,
-        ...(typeof o.who === "string" && o.who ? { who: o.who } : {}),
-        ...(typeof o.by === "string" && o.by ? { by: o.by } : {}),
+        ...(who ? { who } : {}),
+        ...(by ? { by } : {}),
         ...(groupName(o.group) ? { group: groupName(o.group) } : {}),
       },
     ];
@@ -72,8 +76,18 @@ export const MAX_CHECKLIST_GROUP = 80;
  * the whole emoji: half of one cannot be saved, and would fail the session's save.
  */
 export function clipChecklistText(text: string, max: number): string {
-  const cut = text.slice(0, max);
+  const cut = wholeChecklistText(text).slice(0, max);
   return /[\ud800-\udbff]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+/**
+ * The text with any half of a two-part character that has lost its other
+ * half shown as "\ufffd". An agent can send one, and a session holding one
+ * cannot be saved. Swapped, not dropped: a step must stay a step, or the
+ * agent's step numbers would stop matching the pane's.
+ */
+export function wholeChecklistText(text: string): string {
+  return text.replace(HALF_EMOJI, "\ufffd");
 }
 
 /** A heading as it is stored: trimmed and capped; "" means no heading. */
@@ -178,7 +192,8 @@ export function applyChecklistOp(
       return { ...list, items: [...list.items, ...items].slice(0, MAX_CHECKLIST_ITEMS) };
     }
     const title =
-      typeof op.title === "string" && op.title ? op.title : list.title;
+      (typeof op.title === "string" && wholeChecklistText(op.title)) ||
+      list.title;
     return { title, items: items.slice(0, MAX_CHECKLIST_ITEMS) };
   }
   if (action === "clear") {
