@@ -51,6 +51,10 @@ struct PairScreen: View {
     {
         focus = nil
         state.model.receive(text: link)
+        // The link lets a phone in, so it doesn't stay on screen once it was taken.
+        if state.model.pairingConfirmation.value != nil {
+            link = ""
+        }
     }
 
     private func scan()

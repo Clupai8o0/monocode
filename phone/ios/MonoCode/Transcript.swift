@@ -86,6 +86,8 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
     var categoryChanged: (() -> Void)?
     var decide: ((ApprovalRow, Bool) -> Void)?
     private let replies: ReplyStatus
+    private let answers = AnswerGuard()
+    private var asked: [String] = []
 
     init(replies: ReplyStatus)
     {
@@ -125,7 +127,8 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
             TranscriptRow(row: row, expanded: open) { [weak self] value in
                 self?.beginFold(id: id, expanding: value) ?? {}
             } decide: { [weak self] approval, allow in
-                self?.decide?(approval, allow)
+                guard let self, answers.settled else { return }
+                decide?(approval, allow)
             }
             .id(id)
             .environmentObject(replies)
@@ -168,6 +171,7 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
         frames.removeAll()
         if !rows.isEmpty {
             rows = [:]
+            asked = []
             transcriptLayout.setIDs([])
             source.applySnapshotUsingReloadData(NSDiffableDataSourceSnapshot<Int, String>())
         }
@@ -214,6 +218,12 @@ final class TranscriptView: UICollectionView, UICollectionViewDelegate {
                 } else {
                     source.apply(snapshot, animatingDifferences: false)
                 }
+            }
+            // What waits for an answer is at the end.
+            let asked = update.ids.suffix(20).filter { rows[$0]?.asks == true }
+            if asked != self.asked {
+                self.asked = asked
+                answers.moved()
             }
             if backgroundView != nil { backgroundView = nil }
             if let anchor, let index = source.indexPath(for: anchor.id) {

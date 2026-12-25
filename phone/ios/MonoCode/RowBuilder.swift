@@ -67,6 +67,11 @@ nonisolated struct ChatRow: Equatable, Sendable {
     let id: String
     let spacing: CGFloat
     let content: Content
+
+    /// It waits for a yes or a no.
+    var asks: Bool {
+        if case .approval = content { true } else { false }
+    }
 }
 
 nonisolated struct RowUpdate: Sendable {

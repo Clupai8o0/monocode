@@ -1,23 +1,10 @@
 import MonoCore
 import SwiftUI
 
-/// A card can turn into another request, or slide under the finger, in the moment before a tap. Answers given that soon
-/// after a change were meant for what was there before, so they don't count.
-private final class CardGuard {
-    private var since = Date.distantPast
-
-    var settled: Bool { Date.now.timeIntervalSince(since) > 0.5 }
-
-    func moved()
-    {
-        since = .now
-    }
-}
-
 struct ChatsScreen: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var board: FeedState
-    @LocalState private var cards = CardGuard()
+    @LocalState private var cards = AnswerGuard()
 
     var body: some View {
         let feed = board.feed

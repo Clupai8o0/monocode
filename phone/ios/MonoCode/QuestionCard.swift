@@ -49,6 +49,8 @@ struct QuestionAnswers {
         }
     }
 
+    var isEmpty: Bool { picks.isEmpty && custom.isEmpty }
+
     var custom: [String: String] {
         typed.compactMapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines).nonBlank }
     }
@@ -60,6 +62,7 @@ private struct QuestionCard: View {
     let limit: CGFloat
     let model: any PhoneModel
     @LocalState private var answers = QuestionAnswers()
+    @LocalState private var shown = AnswerGuard()
     @LocalState private var questionsHeight: CGFloat = 340
     @LocalState private var headerHeight: CGFloat = 48
     @LocalState private var actionsHeight: CGFloat = 68
@@ -91,6 +94,7 @@ private struct QuestionCard: View {
         .lineSpacing(2)
         .background(Mono.surface, in: .mono(Mono.radiusCard))
         .overlay { RoundedRectangle(cornerRadius: Mono.radiusCard, style: .continuous).strokeBorder(Mono.stroke) }
+        .onAppear(perform: shown.moved)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("question-card")
     }
@@ -104,7 +108,7 @@ private struct QuestionCard: View {
             }
             Spacer(minLength: 0)
             Button {
-                if let run = key.runID {
+                if let run = key.runID, shown.settled {
                     model.skipQuestion(runId: run, requestId: key.requestID)
                 }
             } label: {
@@ -206,17 +210,18 @@ private struct QuestionCard: View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
             Button {
-                guard let run = key.runID else { return }
+                guard let run = key.runID, shown.settled else { return }
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 model.answer(runId: run, requestId: key.requestID, answers: answers.picks, custom: answers.custom)
             } label: {
                 Text("Send").fontWeight(.semibold)
                     .padding(.horizontal, 16)
                     .frame(minWidth: 44, minHeight: 48)
-                    .foregroundStyle(Mono.onPrimary)
-                    .background(Mono.primary, in: .mono(Mono.radiusRow))
+                    .foregroundStyle(answers.isEmpty ? Mono.textFaint : Mono.onPrimary)
+                    .background(answers.isEmpty ? Mono.fillStrong : Mono.primary, in: .mono(Mono.radiusRow))
             }
             .buttonStyle(ChatButtonStyle())
+            .disabled(answers.isEmpty)
             .accessibilityIdentifier("question-send")
         }
     }

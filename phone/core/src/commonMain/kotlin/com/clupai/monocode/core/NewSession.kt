@@ -16,6 +16,11 @@ val HARNESS_LABELS: Map<String, String> = mapOf(
     "grok" to "Grok",
     "opencode" to "OpenCode",
     "antigravity" to "Antigravity",
+    "pi" to "Pi",
+    "omp" to "omp",
+    "fx" to "fx",
+    "hermes" to "Hermes",
+    "devin" to "Devin",
 )
 
 /** The host's permission modes, safest first. The default is the first. */

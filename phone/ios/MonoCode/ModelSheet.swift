@@ -172,13 +172,6 @@ struct ModelSheet: View {
         }
     }
 
-    private static let modes = [
-        "supervised": "Nothing",
-        "auto-accept-edits": "Edit files",
-        "auto": "Auto",
-        "full-access": "Everything",
-    ]
-
     private var permissions: some View {
         ChoiceLayout(spacing: 2) {
             ForEach(NewSessionKt.RUNTIME_MODES, id: \.self) { mode in
@@ -186,10 +179,10 @@ struct ModelSheet: View {
                 Button {
                     select(picker.withRuntimeMode(pick: pick, mode: mode))
                 } label: {
-                    Text(verbatim: Self.modes[mode] ?? NewSessionKt.RUNTIME_MODE_LABELS[mode] ?? mode)
+                    Text(verbatim: Permission(mode).name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                        .foregroundStyle(!on ? Mono.textMuted : mode == "full-access" ? Mono.needsYou : Mono.text)
+                        .foregroundStyle(!on ? Mono.textMuted : Permission(mode).all ? Mono.needsYou : Mono.text)
                         .padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(on ? Mono.selected : .clear, in: .mono(16))

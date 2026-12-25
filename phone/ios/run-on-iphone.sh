@@ -2,15 +2,24 @@
 # Release build of the iPhone app, on the one iPhone connected to this Mac.
 #   ./run-on-iphone.sh build     build and sign only; touches no phone
 #   ./run-on-iphone.sh install   build, install and open it
-#   ./run-on-iphone.sh pair      open it with a new pairing for the Vivobook's hub
+#   ./run-on-iphone.sh pair      open it with a new pairing for the engine on another machine of yours:
+#                                MACHINE_SSH is its ssh name, MACHINE_URL the https address its engine is reached at
 #   ./run-on-iphone.sh speed     like install, with timings on, printed here until Ctrl-C
-# The iPhone must be unlocked, with Developer Mode on; `pair` also needs Tailscale signed in on it.
+# The iPhone must be unlocked, with Developer Mode on; `pair` also needs that address to work from it.
+# Your own addresses go in ../dev.env (not in git), one NAME=value per line.
 set +x
 set -eu
 cd "$(dirname "$0")"
 BUNDLE=com.clupai.monocode.next
 TEAM=${APPLE_TEAM:-QL7UNKBS7B}
-URL=${VIVOBOOK_URL:-https://clupai-vivobook.tail4b2925.ts.net:8775}
+# dev.env first, then what was already set goes back over it: the command line wins.
+if [ -f ../dev.env ]; then
+    GIVEN=$(export -p)
+    set -a
+    . ../dev.env
+    set +a
+    eval "$GIVEN"
+fi
 APP="$PWD/build/device/Build/Products/Release-iphoneos/MonoCode.app"
 
 iphone()
@@ -52,16 +61,20 @@ install)
     echo "installed and opened"
     ;;
 pair)
+    if [ -z "${MACHINE_SSH:-}" ] || [ -z "${MACHINE_URL:-}" ]; then
+        echo "Set MACHINE_SSH and MACHINE_URL, for example in phone/dev.env." >&2
+        exit 1
+    fi
     D=$(iphone)
-    T=$(ssh vivobook '~/.monocode-next-host/bin/monocode-host pair --name iphone --json' \
+    T=$(ssh "$MACHINE_SSH" '~/.monocode-next-host/bin/monocode-host pair --name iphone --json' \
         | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
     # devicectl repeats its arguments when it fails, and they hold the token.
     if ! xcrun devicectl device process launch --device "$D" \
-        --payload-url "monocode://pair?url=$URL&token=$T&name=vivobook" "$BUNDLE" > /dev/null 2>&1; then
+        --payload-url "monocode://pair?url=$MACHINE_URL&token=$T&name=$MACHINE_SSH" "$BUNDLE" > /dev/null 2>&1; then
         echo "Could not open the pairing link. Is the iPhone unlocked and the app installed?" >&2
         exit 1
     fi
-    echo "opened the pairing for $URL"
+    echo "opened the pairing for $MACHINE_SSH"
     ;;
 speed)
     D=$(iphone)
@@ -71,7 +84,7 @@ speed)
         --environment-variables '{"OS_ACTIVITY_DT_MODE":"enable"}' "$BUNDLE" 2>&1 | grep --line-buffered -o "speed .*"
     ;;
 *)
-    sed -n '2,7p' "$0"
+    sed -n '2,9p' "$0"
     exit 1
     ;;
 esac

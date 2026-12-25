@@ -7,6 +7,19 @@ final class ReplyStatus: ObservableObject {
     @Published var away = false
 }
 
+/// A card can turn into another request, or slide under the finger, in the moment before a tap. Answers given that soon
+/// after a change were meant for what was there before, so they don't count.
+final class AnswerGuard {
+    private var since = Date.distantPast
+
+    var settled: Bool { Date.now.timeIntervalSince(since) > 0.5 }
+
+    func moved()
+    {
+        since = .now
+    }
+}
+
 struct ReplyButtons: ViewModifier {
     @EnvironmentObject private var status: ReplyStatus
     let run: String?

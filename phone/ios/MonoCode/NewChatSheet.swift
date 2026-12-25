@@ -191,6 +191,7 @@ struct NewChatSheet: View {
             .buttonStyle(ChatButtonStyle())
             .accessibilityLabel("Model: \(title)")
             .accessibilityIdentifier("new-chat-model")
+            permission(pick)
         } else if state.loading {
             HStack(spacing: 8) {
                 Spinner(size: 14)
@@ -201,6 +202,26 @@ struct NewChatSheet: View {
             .padding(.horizontal, 12)
             .frame(minHeight: 42)
         }
+    }
+
+    /// In sight before the first message goes: the last choice comes back by itself, full access too.
+    private func permission(_ pick: NewSessionPick) -> some View
+    {
+        let mode = Permission(pick.runtimeMode)
+        return Menu {
+            ForEach(NewSessionKt.RUNTIME_MODES, id: \.self) { option in
+                choice(Permission(option).chip, on: option == pick.runtimeMode) {
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    app.model.pickNewSession(pick: NewSessionPicker.shared.withRuntimeMode(pick: pick, mode: option))
+                }
+            }
+        } label: {
+            Chip(title: mode.chip) {
+                Image(systemName: mode.symbol).foregroundStyle(mode.all ? Mono.needsYou : Mono.text)
+            }
+        }
+        .accessibilityLabel("May do without asking: \(mode.name)")
+        .accessibilityIdentifier("new-chat-permission")
     }
 
     private func choice(_ name: String, on: Bool, pick: @escaping () -> Void) -> some View
@@ -232,6 +253,47 @@ struct NewChatSheet: View {
         }
         let effort = setting.options.first { $0.value == value }?.label ?? EffortLevel.name(for: value)
         return "\(model.name) · \(effort)"
+    }
+}
+
+/// What a chat may do without asking first.
+struct Permission {
+    private let mode: String
+
+    init(_ mode: String)
+    {
+        self.mode = mode
+    }
+
+    var all: Bool { mode == "full-access" }
+
+    /// Under "May do without asking".
+    var name: String {
+        switch mode {
+        case "supervised": "Nothing"
+        case "auto-accept-edits": "Edit files"
+        case "auto": "Auto"
+        case "full-access": "Everything"
+        default: NewSessionKt.RUNTIME_MODE_LABELS[mode] ?? mode
+        }
+    }
+
+    /// By itself.
+    var chip: String {
+        switch mode {
+        case "supervised": "Asks first"
+        case "auto-accept-edits": "Edits files"
+        default: NewSessionKt.RUNTIME_MODE_LABELS[mode] ?? mode
+        }
+    }
+
+    var symbol: String {
+        switch mode {
+        case "supervised": "hand.raised"
+        case "auto-accept-edits": "pencil"
+        case "full-access": "bolt.fill"
+        default: "wand.and.stars"
+        }
     }
 }
 

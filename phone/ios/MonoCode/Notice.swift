@@ -120,6 +120,7 @@ struct NoticeBubble: View {
 
 struct ChatLinkLine: View {
     @EnvironmentObject private var state: AppState
+    @LocalState private var removing = false
 
     var body: some View {
         if state.link is LinkUnauthorized {
@@ -128,7 +129,7 @@ struct ChatLinkLine: View {
                     .font(.footnote)
                     .foregroundStyle(Mono.error)
                 Spacer(minLength: 0)
-                Button(action: state.model.unpair) {
+                Button { removing = true } label: {
                     Text(state.machines.count > 1 ? "Remove" : "Pair again")
                         .font(.subheadline.weight(.medium))
                         .frame(minWidth: 44, minHeight: 44)
@@ -138,6 +139,11 @@ struct ChatLinkLine: View {
             }
             .padding(.horizontal, 20)
             .onAppear { AccessibilityNotification.Announcement("This phone was unpaired.").post() }
+            .confirmationDialog(Text(verbatim: "Remove \(state.hostName)?"), isPresented: $removing, titleVisibility: .visible) {
+                Button("Remove", role: .destructive, action: state.model.unpair)
+            } message: {
+                Text("Its chats stay on it. To use it here again you need a new code from it.")
+            }
         }
     }
 }

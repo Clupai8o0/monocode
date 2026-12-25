@@ -540,7 +540,7 @@ class RealPhoneModel(
             notice.value = "The host address must start with https:// or http://."
             return
         }
-        attempt({ "Can't reach $url. Is the host running and on Tailscale?" }) { candidate }
+        attempt({ "Can't reach $url. Is it on, and can this phone reach it?" }) { candidate }
     }
 
     /** Makes contact, then puts the machine on screen: a new one beside the others, or in place of its older pairing. */
@@ -565,6 +565,8 @@ class RealPhoneModel(
                 }
                 val renew = sameRecallHost(pairing.value, host.value, candidate, described)
                 if (!canChangePairing(renew)) {
+                    // Said out loud, or the page would close as if it had worked.
+                    notice.value = "Nothing changed. Your answers are still here."
                     return@launch
                 }
                 // Commit before switching caches. If the Keychain is locked, keep the old pairing intact.
