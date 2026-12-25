@@ -1,4 +1,5 @@
 import MonoCore
+import SwiftUI
 import XCTest
 @testable import MonoCode
 
@@ -25,6 +26,37 @@ nonisolated final class LookTests: XCTestCase {
     {
         XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "claude · **Fix** it", harness: "claude"), "Fix it")
         XCTAssertEqual(ModelDisplayKt.sessionDisplayTitle(title: "", harness: "claude"), "Untitled session")
+    }
+
+    @MainActor func testProjectIsReachableOnlyThroughAnOnlineHub() throws
+    {
+        let model = FakePhoneModel(initialScreen: ScreenProjects.shared, initialLink: LinkOnline.shared)
+        let projects = try XCTUnwrap(model.projects.value)
+        let up = try XCTUnwrap(projects.first { $0.machine?.online != false })
+        let down = try XCTUnwrap(projects.first { $0.machine?.online == false })
+        XCTAssertTrue(up.isReachable(over: LinkOnline.shared))
+        XCTAssertFalse(up.isReachable(over: LinkOffline(message: "timeout")))
+        XCTAssertFalse(up.isReachable(over: LinkConnecting.shared))
+        XCTAssertFalse(down.isReachable(over: LinkOnline.shared))
+    }
+
+    @MainActor func testSymbolPictureIsDrawnOnceAndFollowsTextSize() throws
+    {
+        func key(_ size: DynamicTypeSize) -> SymbolPicture.Key
+        {
+            SymbolPicture.Key(name: "terminal", style: .footnote, weight: .regular, size: size, bold: false)
+        }
+        let normal = SymbolPictures.image(key(.large))
+        XCTAssertGreaterThan(normal.size.width, 0)
+        XCTAssertTrue(normal === SymbolPictures.image(key(.large)))
+        XCTAssertGreaterThan(SymbolPictures.image(key(.accessibility3)).size.width, normal.size.width)
+        for weight in [UIImage.SymbolWeight.regular, .semibold] {
+            let drawn = [false, true].map { bold in
+                SymbolPictures.image(SymbolPicture.Key(name: "chevron.right", style: .caption1, weight: weight,
+                                                       size: .large, bold: bold)).pngData()
+            }
+            XCTAssertNotEqual(drawn[0], drawn[1], "Bold Text makes the symbol heavier")
+        }
     }
 
     @MainActor func testModelNameFromCatalog() throws
