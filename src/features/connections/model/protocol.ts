@@ -96,8 +96,29 @@ export type SessionWatchResult = {
   timedOut: boolean;
 };
 export const SESSION_WATCH_MAX_MS = 25_000;
-/** `origin: "cli"` marks a project the `monocode` CLI made (slot 10). */
-export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
+/** `origin: "cli"` marks a project the `monocode` CLI made (slot 10), and "app"
+ * one the engine knows only because this computer's window has chats in it. */
+export type HostProject = { id: string; cwd: string; name: string; origin?: "cli" | "app"; createdAt?: number };
+
+/** What a phone connected through a relay may do besides reading. */
+export type HostPhoneRight = "chat" | "files" | "edit";
+/** Answers `phones.get`, `phones.setup`, `phones.remove` and `phones.hide`. */
+export type HostPhones = {
+  state: "off" | "connecting" | "connected";
+  /** The relay's address, once one is set. */
+  relay?: string;
+  /** What phones call this machine. */
+  name?: string;
+  /** Why it isn't connected, after a try that failed. */
+  error?: string;
+  phones: { id: string; name: string; rights: HostPhoneRight[]; online: boolean; lastSeen?: number }[];
+  /** Folders no phone may see. */
+  hidden: string[];
+};
+/** Answers `phones.code`: the link a QR holds. It works once, until `expiresAt`. */
+export type HostPhoneCode = { link: string; secret: string; expiresAt: number };
+/** Answers `phones.used`: null while the code still waits for a phone. */
+export type HostPhoneUse = { id: string; name: string } | null;
 export type HostDirectory = {
   path: string;
   parent: string | null;

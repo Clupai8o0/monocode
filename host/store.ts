@@ -35,7 +35,7 @@ function projectFromRow(row: Record<string, unknown>): HostProject {
     id: String(row.id),
     cwd: String(row.cwd),
     name: String(row.name),
-    ...(row.origin === "cli" ? { origin: "cli" as const } : {}),
+    ...(row.origin === "cli" || row.origin === "app" ? { origin: row.origin } : {}),
     ...(row.created_at != null ? { createdAt: Number(row.created_at) } : {}),
   };
 }
