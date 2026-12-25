@@ -1,9 +1,23 @@
 import MonoCore
 import SwiftUI
 
+/// A card can turn into another request, or slide under the finger, in the moment before a tap. Answers given that soon
+/// after a change were meant for what was there before, so they don't count.
+private final class CardGuard {
+    private var since = Date.distantPast
+
+    var settled: Bool { Date.now.timeIntervalSince(since) > 0.5 }
+
+    func moved()
+    {
+        since = .now
+    }
+}
+
 struct ChatsScreen: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var board: FeedState
+    @LocalState private var cards = CardGuard()
 
     var body: some View {
         let feed = board.feed
@@ -21,7 +35,7 @@ struct ChatsScreen: View {
                         SectionTitle(text: "Needs you")
                         VStack(spacing: 12) {
                             ForEach(feed.needsYou, id: \.id) { chat in
-                                NeedCard(chat: chat, model: state.model) { state.open(chat) }
+                                NeedCard(chat: chat, model: state.model, settled: { cards.settled }) { state.open(chat) }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -37,6 +51,9 @@ struct ChatsScreen: View {
             }
         }
         .scrollIndicators(.hidden)
+        .onChange(of: MachineNote.notes(for: feed.machines) + feed.needsYou.map(\.standing)) {
+            cards.moved()
+        }
         .refreshable { [state] in await state.refresh() }
         .accessibilityIdentifier("chats-list")
     }
@@ -132,6 +149,12 @@ private struct NoteCard: View {
     }
 }
 
+private extension FeedChat {
+    var requestID: String { row.request.map { "\($0.runId)/\($0.requestId)" } ?? "" }
+    /// Everything about its card that can move the buttons on it, or on the ones below.
+    var standing: String { "\(id) \(requestID) \(row.request?.count ?? 0) \(offline)" }
+}
+
 extension FeedMachine {
     var color: Color {
         switch onEnum(of: link) {
@@ -182,6 +205,7 @@ struct NeedCard: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let chat: FeedChat
     let model: any PhoneModel
+    let settled: () -> Bool
     let open: () -> Void
 
     var body: some View {
@@ -218,6 +242,8 @@ struct NeedCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 ChoiceLayout(spacing: 8) { choices }
+                    // New buttons for a new request: a finger already down on the old ones lets go of them.
+                    .id(chat.requestID)
                     .disabled(chat.answering)
                     .opacity(chat.answering ? 0.45 : 1)
             }
@@ -296,6 +322,7 @@ struct NeedCard: View {
         } else if let question {
             ForEach(question.options, id: \.id) { option in
                 CardButton(title: option.label, detail: option.detail?.nonBlank) {
+                    guard settled() else { return }
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     model.answer(chat: chat, answers: [question.id: [option.id]], custom: [:])
                 }
@@ -308,6 +335,7 @@ struct NeedCard: View {
 
     private func approve(_ decision: Decision)
     {
+        guard settled() else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         model.approve(chat: chat, decision: decision)
     }

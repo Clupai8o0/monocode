@@ -14,6 +14,7 @@ struct PairScreen: View {
     @Environment(\.dismiss) private var dismiss
     @LocalState private var link = ""
     @LocalState private var scanning = false
+    @LocalState private var scanned: String?
     @LocalState private var manual = false
     @LocalState private var address = ""
     @LocalState private var token = ""
@@ -107,12 +108,16 @@ struct PairScreen: View {
         .scrollDismissesKeyboard(.interactively)
         .background(Mono.background)
         .foregroundStyle(Mono.text)
-        .fullScreenCover(isPresented: $scanning) {
+        .fullScreenCover(isPresented: $scanning, onDismiss: useScanned) {
             scanner
         }
         .onChange(of: phase) { _, phase in
             if phase != .active {
                 revealToken = false
+            }
+            // A code scanned with the Camera app comes back as a link, and its question can't show over this one.
+            if phase == .background {
+                scanning = false
             }
         }
         .onChange(of: state.pairingBusy) { was, busy in
@@ -123,10 +128,18 @@ struct PairScreen: View {
         }
     }
 
+    // The question that follows can't be shown while the camera is still closing.
+    private func useScanned()
+    {
+        guard let text = scanned else { return }
+        scanned = nil
+        state.model.receive(text: text)
+    }
+
     private var scanner: some View {
         CodeScanner { text in
+            scanned = text
             scanning = false
-            state.model.receive(text: text)
         }
         .ignoresSafeArea()
         .overlay(alignment: .bottom) {

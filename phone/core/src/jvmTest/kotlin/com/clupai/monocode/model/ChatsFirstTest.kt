@@ -9,6 +9,7 @@ import com.clupai.monocode.core.HostJson
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.core.MODEL_CATALOG
+import com.clupai.monocode.core.RUNTIME_MODES
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.core.params
 import com.clupai.monocode.core.parseObject
@@ -86,6 +87,7 @@ class ChatsFirstTest
         val server = MockWebServer()
         val url: String get() = server.url("/").toString().trimEnd('/')
         val project = "p-$name"
+        @Volatile var title = "$name project"
 
         init {
             server.dispatcher = object : Dispatcher() {
@@ -103,7 +105,7 @@ class ChatsFirstTest
                             result(DESCRIPTOR.replace("Mac.local", name).replace("env-1", "env-$name"))
                         "chats.list" -> result(HostJson.encodeToString(ChatsAnswer(
                             "boot-1", revision,
-                            if (empty) emptyList() else listOf(HostProject(project, "/$name", "$name project")),
+                            if (empty) emptyList() else listOf(HostProject(project, "/$name", title)),
                             rows.map { it.id }, rows,
                         )))
                         // A short watch times out; a long one is held until the phone gives it up.
@@ -397,6 +399,63 @@ class ChatsFirstTest
         assertEquals("half typed", phone.draft(key))
         assertEquals("Codex on anvil", shownModel(phone))
         assertEquals("birch", current(phone))
+    }
+
+    @Test fun movingTheSheetKeepsWhatWasPicked() = withTwo { phone, _, _ ->
+        openSheet(phone, project(phone, "birch"))
+        val picked = phone.newSession.value!!.pick!!.let { pick ->
+            pick.copy(runtimeMode = RUNTIME_MODES.first { it != pick.runtimeMode })
+        }
+        phone.pickNewSession(picked)
+        assertEquals(picked, phone.newSession.value!!.pick)
+        // Twice in a row, the second before the first has loaded anything.
+        phone.openNewChat(project(phone, "anvil"))
+        openSheet(phone, project(phone, "birch"))
+        assertEquals(picked, phone.newSession.value!!.pick)
+        openSheet(phone, project(phone, "anvil"))
+        assertEquals(picked, phone.newSession.value!!.pick)
+    }
+
+    @Test fun movingTheSheetDoesNotCarryWhatNobodyPicked() = withTwo { phone, first, _ ->
+        openSheet(phone, project(phone, "anvil"))
+        phone.pickNewSession(phone.newSession.value!!.pick!!.copy(runtimeMode = "full-access"))
+        phone.startNewSession("")
+        awaitIo { phone.screen.value is Screen.Chat && creates(first).size == 1 }
+        assertTrue(phone.back())
+        openSheet(phone, project(phone, "anvil"))
+        assertEquals("full-access", phone.newSession.value!!.pick!!.runtimeMode)
+        openSheet(phone, project(phone, "birch"))
+        assertEquals("supervised", phone.newSession.value!!.pick!!.runtimeMode)
+    }
+
+    @Test fun textTypedForANewChatIsThereAfterARestartAndGoneWithTheLastMachine() = withTwo { phone, _, _ ->
+        openSheet(phone, project(phone, "birch"))
+        val key = phone.newSession.value!!.draftKey
+        phone.saveDraft(key, "half typed")
+        pauseAndWait(phone)
+        val restored = model()
+        assertEquals("half typed", restored.draft(key))
+        repeat(2) {
+            restored.unpair()
+            awaitIo { !restored.pairingBusy.value }
+        }
+        assertEquals(Screen.Pair, restored.screen.value)
+        assertEquals("", restored.draft(key))
+        pauseAndWait(restored)
+        assertEquals("", model().draft(key))
+    }
+
+    @Test fun theProjectsOfTheMachineOnScreenStayCurrent() = withTwo { phone, first, second ->
+        assertEquals("birch project", phone.projects.value!!.single().name)
+        second.title = "Renamed"
+        phone.refresh()
+        awaitIo { phone.projects.value?.single()?.name == "Renamed" }
+        phone.openChat(chat(phone, "a3")!!)
+        assertEquals("p-anvil", phone.projects.value!!.single().id)
+        first.title = "Renamed too"
+        assertTrue(phone.back())
+        phone.refresh()
+        awaitIo { phone.projects.value?.single()?.name == "Renamed too" }
     }
 
     @Test fun aChatStartedForAnotherMachineIsCreatedThereAndOpened() = withTwo { phone, first, second ->

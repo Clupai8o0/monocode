@@ -213,6 +213,34 @@ class ChatFeedTest
         assertEquals(1, asked.size)
     }
 
+    @Test fun aHostThatDoesntListTheMethodForPhonesIsOutdatedToo() = runBlocking {
+        lists.add(MockResponse().setResponseCode(403).setBody("""{"error":"This can only be done on the computer"}"""))
+        val feed = feed()
+        feed.start()
+        until { feed.outdated.value }
+        assertEquals(Link.Online, feed.link.value)
+        feed.stop()
+    }
+
+    @Test fun aWatchThatFailsEveryTimeIsAskedLessAndLess() = runBlocking {
+        repeat(20) {
+            list(1, row("a"))
+            watches.add(MockResponse().setBody("not json"))
+        }
+        val feed = feed()
+        feed.start()
+        until { asked.count { it.first == "sessions.watch" } == 1 && feed.link.value is Link.Offline }
+        // Five seconds hold two or three growing waits, and five when the count starts over each time.
+        repeat(10) {
+            scope.advanceTimeBy(500)
+            scope.runCurrent()
+            delay(60)
+            scope.runCurrent()
+        }
+        assertTrue("asked ${asked.size} times", asked.count { it.first == "chats.list" } <= 4)
+        feed.stop()
+    }
+
     @Test fun anOldHostIsOutdatedUntilAskedAgain() = runBlocking {
         lists.add(MockResponse().setBody("""{"error":"Unsupported host method"}"""))
         val feed = feed()

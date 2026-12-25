@@ -168,7 +168,7 @@ struct ProjectScreen: View {
                         olderRow(summary, now: timeline.date)
                     }
                     if chats.isEmpty && older.isEmpty {
-                        nothing
+                        nothing(project)
                     }
                 }
                 .padding(.bottom, 96)
@@ -228,11 +228,14 @@ struct ProjectScreen: View {
         .accessibilityIdentifier("chat-row-\(summary.id)")
     }
 
-    @ViewBuilder private var nothing: some View {
-        if state.sessions == nil {
+    @ViewBuilder private func nothing(_ project: FeedProject) -> some View
+    {
+        if state.sessions == nil && !project.offline {
             ProgressView().tint(Mono.textMuted).frame(maxWidth: .infinity).padding(.top, 60)
         } else {
-            Text("No chats here yet. Start one with the pencil button.")
+            Text(verbatim: state.sessions == nil
+                ? "\(project.machine) can't be reached, so its chats here can't be loaded now."
+                : "No chats here yet. Start one with the pencil button.")
                 .font(.subheadline)
                 .foregroundStyle(Mono.textMuted)
                 .multilineTextAlignment(.center)

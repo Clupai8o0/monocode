@@ -321,6 +321,17 @@ it("keeps one unused code, and stops it when asked", () => {
   expect(store.cancelPhoneCode(used.secret)).toEqual(phone);
   store.addPhoneCode(["chat"]);
   expect(store.usePhoneCode(used.secret, "a", "One")).toEqual(phone);
+
+  // A newer code leaves a used one a while after it expired, so its dialog can still ask.
+  const start = Date.now();
+  vi.useFakeTimers({ now: start + 6 * 60_000 });
+  const newer = store.addPhoneCode(["chat"]);
+  expect(store.phoneCodeUse(used.secret)).toEqual(phone);
+  expect(store.phoneCodes()).toEqual([newer.secret]);
+  vi.setSystemTime(start + 11 * 60_000);
+  store.addPhoneCode(["chat"]);
+  expect(store.phoneCodeUse(used.secret)).toBeUndefined();
+  vi.useRealTimers();
 });
 
 it("lets a code add one phone, and that phone again while the code lasts", () => {
@@ -335,6 +346,11 @@ it("lets a code add one phone, and that phone again while the code lasts", () =>
   expect(store.phoneCodeUse(secret)).toEqual(first);
   expect(store.usePhoneCode(store.addPhoneCode(["chat"], -1).secret, "c", "Late")).toBeUndefined();
   expect(store.usePhoneCode("nope", "c", "Guess")).toBeUndefined();
+  // Who used a code is still told after it expired; an unused one is just gone.
+  expect(store.phoneCodeUse(store.addPhoneCode(["chat"], -1).secret)).toBeUndefined();
+  vi.useFakeTimers({ now: Date.now() + 24 * 3_600_000 });
+  expect(store.phoneCodeUse(secret)).toEqual(first);
+  vi.useRealTimers();
   // A phone has no token, and removing it also ends its code.
   expect(store.deviceOf(`phone:${first.id}`)).toBeUndefined();
   expect(store.revokeDevice(first.id)).toBe(true);

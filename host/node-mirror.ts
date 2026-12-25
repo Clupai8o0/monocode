@@ -329,6 +329,9 @@ export class NodeMirror {
       }
     }
     const oldRevision = this.revision;
+    // A row names its project by `own`, so a change there is a change to the row.
+    const ownOf = (state?: NodeState) => new Map(state?.projects.map((project) => [project.id, project.own]));
+    const [ownBefore, ownNow] = [ownOf(previous), ownOf(node)];
     this.nodes.set(nodeId, node);
     let evicted: { node: NodeState; row: Row }[] = [];
     try {
@@ -336,7 +339,8 @@ export class NodeMirror {
       for (const [id, row] of sessions) {
         const old = previous?.sessions.get(id);
         const same = old?.contentKey === row.contentKey && isDeepStrictEqual(old.summary, row.summary) &&
-          isDeepStrictEqual(old.content, row.content);
+          isDeepStrictEqual(old.content, row.content) &&
+          ownBefore.get(row.summary.projectId) === ownNow.get(row.summary.projectId);
         if (same) sessions.set(id, old);
         else row.revision = ++this.revision;
       }
@@ -372,6 +376,12 @@ export class NodeMirror {
       const ids = new Set(node.projects.filter((project) => project.own === projectId).map((project) => project.id));
       return ids.size ? this.rowsOf(node, projectId, (summary) => ids.has(summary.projectId)) : [];
     });
+  }
+
+  /** All chats of the window on this computer, also those in folders the engine doesn't have. */
+  windowChats(): HostSessionSummary[] {
+    return [...this.nodes.values()].filter((node) => node.here)
+      .flatMap((node) => [...node.sessions.values()].map(({ summary }) => summary));
   }
 
   private rowsOf(node: NodeState, projectId: string, takes: (summary: HostSessionSummary) => boolean): HostSessionSummary[] {

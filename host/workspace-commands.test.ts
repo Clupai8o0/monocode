@@ -58,7 +58,7 @@ function fixture() {
     commands.invalidateRoots();
     return { cwd, git, write };
   };
-  return { home, commands, repo };
+  return { home, store, commands, repo };
 }
 
 const apiRoot = (path: string) =>
@@ -208,6 +208,23 @@ it.skipIf(process.platform === "win32")(
     expect(git("show", "HEAD:other.txt")).toBe("old");
   },
 );
+
+it("asks for quiet in the worktree it changes, also when that is inside the project", async () => {
+  const { store, repo } = fixture();
+  const a = repo("a");
+  const tree = join(a.cwd, ".claude", "worktrees", "fix");
+  a.write(".git/info/exclude", ".claude/\n");
+  a.git("worktree", "add", "-q", "-b", "fix", tree);
+  const asked: string[] = [];
+  const commands = new WorkspaceCommands(store, async (_id, action, folder) => {
+    asked.push(folder);
+    return action();
+  });
+  await commands.run("git_create_branch", { cwd: tree, name: "next" });
+  await commands.run("git_checkout", { cwd: tree, name: "fix" });
+  await commands.run("git_create_branch", { cwd: a.cwd, name: "side" });
+  expect(asked.map(apiRoot)).toEqual([tree, tree, a.cwd].map(apiRoot));
+});
 
 it("locates each checkout and deleted parents while enforcing host boundaries", async () => {
   const { home, commands, repo } = fixture();

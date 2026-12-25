@@ -27,8 +27,11 @@ export function answerRelayCommand(link: RelayLink, used: (secret: string) => Ho
       return link.status();
     case "relay.code":
       return link.code(parseRights(String(body.allow ?? "")));
-    case "relay.used":
-      return used(String(body.secret)) ?? null;
+    case "relay.used": {
+      const phone = used(String(body.secret));
+      // false: the code is gone. An undefined result would be lost on the way.
+      return phone === undefined ? false : phone;
+    }
     default:
       return undefined;
   }
@@ -64,18 +67,23 @@ export async function runConnect(
   console.log(`Scan it with the phone's camera, or open this link on the phone:\n${code.link}\n`);
   console.log(`It works once, until ${new Date(code.expiresAt).toLocaleTimeString()}. Anyone who has it can use this computer's chats.`);
   let shown = "";
-  while (Date.now() < code.expiresAt) {
-    const phone = await ask<HostDevice | null>(state, { action: "relay.used", secret: code.secret });
+  for (;;) {
+    // A phone can join in the last second, so this asks once more when time is up.
+    const last = Date.now() >= code.expiresAt;
+    const phone = await ask<HostDevice | null | false>(state, { action: "relay.used", secret: code.secret });
+    // Past its time the code is gone too, and that is reported below.
+    if (phone === false && Date.now() < code.expiresAt)
+      throw new Error("This code was replaced by a newer one. Run connect again.");
     if (phone) {
       console.log(`Connected: ${phone.name}. It can read${phone.rights?.map((right) => `, ${right}`).join("") ?? ""}. Remove it with: revoke ${phone.id}`);
       return;
     }
+    if (last) throw new Error("The code expired. Run connect again for a new one");
     const line = describe(await ask<RelayStatus>(state, { action: "relay.status" }));
     if (line !== shown) console.log(line);
     shown = line;
     await new Promise((resolve) => setTimeout(resolve, 1_000));
   }
-  throw new Error("The code expired. Run connect again for a new one");
 }
 
 export async function runRelay(state: Running | undefined, directory: string, what: string | undefined): Promise<void> {

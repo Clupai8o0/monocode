@@ -631,6 +631,34 @@ it("asks for no new code when the old one was just used", async () => {
   expect(sent("phones.code")).toHaveLength(1);
 });
 
+it("makes no code nobody sees when a phone joins between two quick changes", async () => {
+  await open();
+  holdUsed = true;
+  holdMethod = "phones.cancel";
+  usePhone("secret-1");
+  for (let click = 0; click < 2; click += 1) {
+    await act(async () => checkbox("Open files")!.click());
+    await settle();
+  }
+  expect(sent("phones.cancel")).toHaveLength(1);
+  holdMethod = "";
+  await release(releases);
+  expect(dialog()?.textContent).toContain("Pixel is connected.");
+  expect(sent("phones.code")).toHaveLength(1);
+});
+
+it("shows no old error under a code that is over", async () => {
+  codeTtl = 3_000;
+  await open();
+  await advance(1_000);
+  usedError = "This code is no longer valid";
+  await advance(1_000);
+  expect(alerts()).toEqual(["This code is no longer valid"]);
+  await advance(2_000);
+  expect(document.querySelector('[role="dialog"] img')?.className).toContain("opacity-15");
+  expect(alerts()).toEqual([]);
+});
+
 it("counts down on its own clock, whatever the engine's says", async () => {
   codeTtl = 5_000;
   await open();
@@ -761,4 +789,108 @@ it("moves focus into the dialog and back, and announces the result", async () =>
   expect(live.textContent).toBe("Pixel is connected.");
   await close();
   expect(document.activeElement).toBe(button("Connect a phone"));
+});
+
+it("asks for no new code while the old one could not be stopped", async () => {
+  await open();
+  failMethod = "phones.cancel";
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  // The old code, with more rights, may still work or have been used.
+  expect(sent("phones.code")).toHaveLength(1);
+  expect(dialog()!.textContent).toContain("Could not stop the last code");
+  failMethod = "";
+  await act(async () => button("New code")!.click());
+  await settle();
+  expect(dialog()!.textContent).not.toContain("Could not stop the last code");
+  expect(openCode).toBe("secret-2");
+});
+
+it("shows a phone that used the code while it could not be stopped", async () => {
+  await open();
+  failMethod = "phones.cancel";
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  failMethod = "";
+  usePhone("secret-1");
+  await act(async () => button("New code")!.click());
+  await settle();
+  expect(dialog()!.textContent).toContain("Pixel is connected.");
+  expect(sent("phones.code")).toHaveLength(1);
+});
+
+it("finds a phone that used the code while it could not be stopped, without a press", async () => {
+  await open();
+  failMethod = "phones.cancel";
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  failMethod = "";
+  usePhone("secret-1");
+  await advance(1_000);
+  expect(dialog()!.textContent).toContain("Pixel is connected.");
+  expect(sent("phones.code")).toHaveLength(1);
+  const tries = sent("phones.cancel").length;
+  await advance(80_000);
+  expect(sent("phones.cancel")).toHaveLength(tries);
+});
+
+it("keeps trying to stop a closed dialog's code for as long as it works", async () => {
+  await open();
+  failMethod = "phones.cancel";
+  await close();
+  await advance(4 * 60_000);
+  failMethod = "";
+  await advance(60_000);
+  expect(openCode).toBe("");
+});
+
+it("tries again to stop the code after the dialog closed", async () => {
+  await open();
+  failMethod = "phones.cancel";
+  await close();
+  expect(openCode).toBe("secret-1");
+  await advance(1_000);
+  expect(openCode).toBe("secret-1");
+  failMethod = "";
+  await advance(4_000);
+  expect(openCode).toBe("");
+  expect(sent("phones.cancel")).toHaveLength(3);
+  await advance(80_000);
+  expect(sent("phones.cancel")).toHaveLength(3);
+});
+
+it("still announces a phone when the first cancel failed and no new code came", async () => {
+  await open();
+  failMethod = "phones.cancel";
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  failMethod = "";
+  usePhone("secret-1");
+  await close();
+  expect(container.textContent).toContain("Pixel");
+  expect(hubSaved()).toMatchObject({ machineId: mac.id, enabled: true });
+});
+
+it("asks for a reopened dialog's code only after the closed one's", async () => {
+  holdCodes = true;
+  await open();
+  await close();
+  await connect();
+  expect(waiting).toHaveLength(1);
+  await act(async () => waiting[0].resolve(issued()));
+  await settle();
+  expect(sent("phones.cancel").map(call => call.params)).toEqual([{ secret: "secret-1" }]);
+  expect(waiting).toHaveLength(2);
+  await act(async () => waiting[1].resolve(issued()));
+  await settle();
+  expect(openCode).toBe("secret-2");
+});
+
+it("finds a phone that joined in the code's last second", async () => {
+  codeTtl = 5_000;
+  await open();
+  await advance(4_500);
+  usePhone("secret-1");
+  await advance(500);
+  expect(dialog()?.textContent).toContain("Pixel is connected.");
 });

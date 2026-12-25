@@ -38,6 +38,7 @@ import {
   type HostCommand,
   type HostProject,
   type HostSession,
+  type HostSessionSummary,
   type CommandReceipt,
   type RemoteProvider,
   type SessionWatchParams,
@@ -50,6 +51,7 @@ import { parseRemoteAttachments, resolveAttachments } from "./attachments";
 import { SessionWatches } from "./session-watch";
 import { NodeMirror } from "./node-mirror";
 import { accountEnv } from "./accounts";
+import { checkout, fromHome, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
 import { runReviewText } from "./orchestration-review";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
@@ -317,6 +319,18 @@ function listKey(value: HostSession): string {
   return JSON.stringify(rest);
 }
 
+/** Whether one of the window's chats works in the checkout that `folder` is in. */
+function sameCheckout(chat: HostSessionSummary, folder: string): boolean {
+  const at = chat.worktreeCwd ?? chat.cwd;
+  if (!at) return true;
+  const changed = real(fromHome(folder));
+  const root = checkout(changed)?.root ?? changed;
+  const own = real(fromHome(at));
+  const repo = checkout(own)?.root;
+  // Above all checkouts it may work in each of them.
+  return repo ? repo === root : root === own || root.startsWith(`${own}/`);
+}
+
 export class HostEngine {
   readonly control: EngineControl;
   readonly secrets = new SecretResolver();
@@ -451,16 +465,23 @@ export class HostEngine {
     return this.mirror.publish(params, own);
   }
 
+  /** Runs `action` while none of the project's chats run. `folder` is the one it
+   * changes; the window's chats elsewhere are not in its way. */
   async withIdleProject<T>(
     projectId: string,
     action: () => Promise<T>,
+    folder?: string,
   ): Promise<T> {
     if (this.switchingProjects.has(projectId))
       throw new Error("A branch switch is already in progress");
+    const running = (session: HostSessionSummary) =>
+      session.status === "running";
     if (
-      this.store
-        .summaries(projectId)
-        .some((session) => session.status === "running")
+      this.store.summaries(projectId).some(running) ||
+      (folder !== undefined &&
+        this.mirror
+          .windowChats()
+          .some((chat) => running(chat) && sameCheckout(chat, folder)))
     )
       throw new Error(
         "Wait for running host sessions before switching branches",

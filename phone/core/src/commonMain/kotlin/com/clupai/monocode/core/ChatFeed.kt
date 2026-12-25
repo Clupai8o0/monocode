@@ -69,7 +69,6 @@ class ChatFeed(private val client: HostClient, private val scope: CoroutineScope
                         .associate { it.id to it.revision }
                     val pausing = paused && moving.isNotEmpty()
                     connection.value = Link.Online
-                    failures = 0
                     val result = watchOrRefresh(refreshes) {
                         if (pausing) {
                             client.watch(emptyMap(), listRevision, bootId, LINE_PAUSE_MS)
@@ -78,6 +77,8 @@ class ChatFeed(private val client: HostClient, private val scope: CoroutineScope
                         }
                     }
                     paused = false
+                    // Not after the list alone: a watch that fails every time would ask for it without a pause.
+                    failures = 0
                     needsList = result == null || result.listRevision != listRevision || result.bootId != bootId ||
                         result.changed.isNotEmpty()
                 } catch (error: HostError) {
@@ -85,7 +86,7 @@ class ChatFeed(private val client: HostClient, private val scope: CoroutineScope
                         connection.value = Link.Unauthorized
                         return@launch
                     }
-                    if (error is HostError.Remote && error.message == "Unsupported host method") {
+                    if (needsList && error is HostError.Remote && error.message in UNKNOWN_METHOD) {
                         old.value = true
                         connection.value = Link.Online
                         return@launch
@@ -139,5 +140,7 @@ class ChatFeed(private val client: HostClient, private val scope: CoroutineScope
     companion object
     {
         const val LINE_PAUSE_MS = 2_000L
+        /** What a machine without this list answers. The second is for a phone, whose methods are all listed there. */
+        private val UNKNOWN_METHOD = setOf("Unsupported host method", "This can only be done on the computer")
     }
 }

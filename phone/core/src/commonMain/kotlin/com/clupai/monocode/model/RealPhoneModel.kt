@@ -155,11 +155,13 @@ class RealPhoneModel(
         val cache: DiskCache,
         val project: HostProject,
         var providers: List<String>,
+        /** What the person picked on this sheet, also before it moved here from another project. Never a default. */
+        var picked: NewSessionPick? = null,
     )
 
     private var sheet: SheetTarget? = null
-    /** The first message typed for no project in particular. */
-    private var newChatText = ""
+    /** The first message typed for no project in particular. It belongs to no machine, so it has a folder of its own. */
+    private val newChatDraft = lazy { Drafts(scope, cacheThread, Path(cacheRoot, NEW_CHAT)) {} }
     /**
      * Creates on the open sheet that got no answer -> their command id, keyed by host, project and pick, so a retry is
      * answered once. Cleared when the sheet closes.
@@ -210,11 +212,12 @@ class RealPhoneModel(
                 runCatching { HostJson.decodeFromString(HostDescriptor.serializer(), it) }.getOrNull()
             }
             // Drawn from disk before the first frame; the network refreshes it on resume.
-            projects.value = cache.projects()
+            projects.value = cache.projects().takeIf { board == null }
             screen.value = home
         }
         showMachines()
         if (board != null) {
+            scope.launch { board.state.collect { projects.value = board.projects(cacheId) } }
             scope.launch { screen.collect { board.looking(cacheId, (it as? Screen.Chat)?.sessionId) } }
         }
         pruneCaches()
@@ -256,7 +259,7 @@ class RealPhoneModel(
 
     private fun warmCatalogMemory()
     {
-        val ids = (board?.projects(cacheId) ?: projects.value ?: return).map { it.id }
+        val ids = (projects.value ?: return).map { it.id }
         val store = cache
         val folder = cacheId
         scope.launch {
@@ -296,7 +299,7 @@ class RealPhoneModel(
         scope.launch {
             withContext(cacheThread) {
                 runCatching {
-                    deleteContents(cacheRoot, keep = kept)
+                    deleteContents(cacheRoot, keep = kept + NEW_CHAT)
                 }
             }
         }
@@ -335,6 +338,9 @@ class RealPhoneModel(
         stopLoops()
         board?.stop()
         clients.values.forEach { it.rest() }
+        if (newChatDraft.isInitialized()) {
+            newChatDraft.value.flush()
+        }
         drafts.flush(onPaused)
     }
 
@@ -455,7 +461,7 @@ class RealPhoneModel(
                 pairing.value = candidate
                 host.value = described
                 showMachines()
-                projects.value = null
+                projects.value = board?.projects(newCacheId)
                 screen.value = home
                 if (foreground && renew) {
                     recallFor(next).resume()
@@ -528,7 +534,7 @@ class RealPhoneModel(
         host.value = machine.host
         showMachines()
         link.value = Link.Connecting
-        projects.value = cache.projects()
+        projects.value = if (board == null) cache.projects() else board.projects(cacheId)
         sessions.value = null
         session.value = null
         screen.value = at
@@ -598,7 +604,7 @@ class RealPhoneModel(
         stopLoops()
         left?.reset(null)
         draftsOf.clear()
-        newChatText = ""
+        newChatDraft.value.reset(Path(cacheRoot, NEW_CHAT))
         useCache(NO_CACHE)
         unsent.value = emptyMap()
         client = null
@@ -786,15 +792,11 @@ class RealPhoneModel(
     }
 
     override fun draft(sessionId: String): String =
-        if (sessionId == NEW_CHAT) newChatText else drafts.draft(sessionId)
+        (if (sessionId == NEW_CHAT) newChatDraft.value else drafts).draft(sessionId)
 
     override fun saveDraft(sessionId: String, text: String)
     {
-        if (sessionId == NEW_CHAT) {
-            newChatText = text
-        } else {
-            drafts.save(sessionId, text)
-        }
+        (if (sessionId == NEW_CHAT) newChatDraft.value else drafts).save(sessionId, text)
     }
 
     override fun takeUnsent(sessionId: String): String?
@@ -922,6 +924,7 @@ class RealPhoneModel(
         if (current == null) {
             return
         }
+        val picked = open?.picked
         dropNewSession()
         newSession.value = NewSessionState(loading = true, draftKey = NEW_CHAT, project = wanted)
         loadSheet(SheetTarget(
@@ -930,6 +933,7 @@ class RealPhoneModel(
             if (here) cache else DiskCache(cachePath(wanted.machineId)),
             wanted.project,
             (if (here) host.value else away?.host)?.providers.orEmpty(),
+            picked,
         ))
     }
 
@@ -942,7 +946,7 @@ class RealPhoneModel(
         catalogJob = scope.launch {
             val (cached, last) = withContext(cacheThread) {
                 runCatching { target.cache.catalog(target.project.id) }.getOrNull() to
-                    runCatching { target.cache.lastPick() }.getOrNull()
+                    (target.picked ?: runCatching { target.cache.lastPick() }.getOrNull())
             }
             if (sheet !== target) {
                 return@launch
@@ -1033,6 +1037,7 @@ class RealPhoneModel(
                 NewSessionPicker.initial(providers, catalog, pick) != pick) {
                 it
             } else {
+                sheet?.picked = pick
                 it.copy(pick = pick)
             }
         }
@@ -1108,7 +1113,6 @@ class RealPhoneModel(
             if (!isActive || sheet !== target) {
                 return@launch
             }
-            saveDraft(state.draftKey, "")
             // Back leads to the project it was started from, or to the tab.
             val from = screen.value
             val elsewhere = target.client !== client || (from as? Screen.Sessions)?.project?.id != project.id
@@ -1117,6 +1121,7 @@ class RealPhoneModel(
             if (!switchTo(target.machineId, under)) {
                 return@launch
             }
+            saveDraft(state.draftKey, "")
             stopLoops()
             session.value = null
             screen.value = Screen.Chat(project.id, receipt.sessionId, "New session")

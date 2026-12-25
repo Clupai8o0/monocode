@@ -99,12 +99,12 @@ function within(path: string, folder: string): boolean {
 }
 
 /** A window may share a folder the way a shell writes it. */
-function fromHome(path: string): string {
+export function fromHome(path: string): string {
   return path.replace(/^~(?=\/|$)/, homedir());
 }
 
 /** The real path, also for a folder that is gone but whose parent is a link. */
-function real(path: string): string {
+export function real(path: string): string {
   try {
     return realpathSync.native(path);
   } catch {
@@ -122,7 +122,7 @@ type Checkout = {
 };
 
 /** The checkout a path is in: the folder with `.git` around it. */
-function checkout(path: string): Checkout | undefined {
+export function checkout(path: string): Checkout | undefined {
   for (let folder = path; ; folder = dirname(folder)) {
     const git = join(folder, ".git");
     try {

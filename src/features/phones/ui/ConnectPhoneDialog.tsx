@@ -46,11 +46,25 @@ function withRight(current: HostPhoneRight[], right: HostPhoneRight, on: boolean
 /** `deadline` is on this computer's clock; the engine's may differ. */
 type Code = HostPhoneCode & { deadline: number };
 
-/** Stops a code from working. Answers the phone that already used it, if any. */
+/** Per computer, not per dialog: each new code stops the one before it, so a
+ * reopened dialog has to wait for what the closed one still has under way. */
+const lines = new Map<string, Promise<void>>();
+
+function inTurn(machineId: string, work: () => Promise<unknown>) {
+  const done = (lines.get(machineId) ?? Promise.resolve()).then(work).then(() => {});
+  lines.set(machineId, done.catch(() => {}));
+  return done;
+}
+
+/** Waits between tries to stop a code, in ms. Together longer than a code lasts. */
+const RETRIES = [1_000, 4_000, 15_000, 40_000, 60_000, 60_000, 60_000, 60_000, 60_000];
+
+/** Stops a code from working. Answers the phone that already used it, null if
+ * none did, and undefined if the code could not be stopped. */
 function cancel(machineId: string, secret: string) {
   return remoteRequest<HostPhoneUse>(machineId, "phones.cancel", { secret }).catch(reason => {
     console.warn("[phones] Could not cancel the code", reason);
-    return null;
+    return undefined;
   });
 }
 
@@ -77,18 +91,22 @@ export function ConnectPhoneDialog({
   const [pollError, setPollError] = useState("");
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** The code that was asked about once more after its time ran out. */
+  const [checked, setChecked] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const ticket = useRef(0);
   const mounted = useRef(true);
+  const joined = useRef(false);
   const connected = useRef(onConnected);
   connected.current = onConnected;
   /** The code a phone could still use. */
   const live = useRef<string | null>(null);
-  const line = useRef<Promise<void>>(Promise.resolve());
+  const retrying = useRef<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const allowKey = rights.join("\0");
 
   const found = (use: NonNullable<HostPhoneUse>) => {
+    joined.current = true;
     if (mounted.current) setPaired(use);
     connected.current();
   };
@@ -96,6 +114,8 @@ export function ConnectPhoneDialog({
   // The dialog can be gone by the time the answer comes.
   const drop = (secret: string) =>
     cancel(machineId, secret).then(use => {
+      // A code that could not be stopped is still live, so it is tried again.
+      if (use !== undefined && live.current === secret) live.current = null;
       if (use) found(use);
       return use;
     });
@@ -105,31 +125,49 @@ export function ConnectPhoneDialog({
     heading.current?.focus();
     return () => {
       mounted.current = false;
-      const secret = live.current;
-      live.current = null;
-      if (secret) void drop(secret);
+      // Read in turn: a request still under way may bring a newer code.
+      void inTurn(machineId, async () => {
+        if (live.current && await drop(live.current) === undefined) void retry(live.current);
+      });
     };
   }, []);
 
+  // Out of turn: any newer code stops this one too, so it need not wait.
+  const retry = async (secret: string) => {
+    if (retrying.current === secret) return;
+    retrying.current = secret;
+    for (const wait of RETRIES) {
+      await new Promise(resolve => setTimeout(resolve, wait));
+      // It can also have been stopped or found used in the meantime.
+      if (live.current !== secret || await drop(secret) !== undefined) return;
+    }
+  };
+
   const ask = (allow: HostPhoneRight[]) => {
     const mine = ++ticket.current;
-    const over = () => !mounted.current || mine !== ticket.current;
+    const over = () => !mounted.current || joined.current || mine !== ticket.current;
     setCode(null);
     setImage("");
     setBusy(true);
     setError("");
     setPollError("");
     // One at a time: each new code stops the one before it, so they must arrive in order.
-    line.current = line.current.then(async () => {
+    void inTurn(machineId, async () => {
       if (over()) return;
-      const previous = live.current;
-      live.current = null;
-      // A phone may have used the old code just now. Then no new one is needed.
-      if (previous && await drop(previous)) return;
+      if (live.current) {
+        const use = await drop(live.current);
+        // A phone may have used the old code just now. Then no new one is needed.
+        if (use) return;
+        // It may have, with the old rights: a new code would hide that.
+        if (use === undefined) {
+          void retry(live.current);
+          throw new Error("Could not stop the last code. Press New code to try again.");
+        }
+      }
       if (over()) return;
       const made = await remoteRequest<HostPhoneCode>(machineId, "phones.code", { allow });
-      if (!mounted.current) return void drop(made.secret);
       live.current = made.secret;
+      if (!mounted.current || joined.current) return void await drop(made.secret);
       if (over()) return;
       const at = Date.now();
       setNow(at);
@@ -183,7 +221,10 @@ export function ConnectPhoneDialog({
     let running = false;
     const { secret, deadline } = code;
     const poll = () => {
-      if (dead || running || Date.now() >= deadline) return;
+      if (dead || running) return;
+      // A phone can join in the last second, so ask once more when time is up.
+      const last = Date.now() >= deadline;
+      if (last) clearInterval(timer);
       running = true;
       void remoteRequest<HostPhoneUse>(machineId, "phones.used", { secret })
         .then(use => {
@@ -199,16 +240,15 @@ export function ConnectPhoneDialog({
         })
         .finally(() => {
           running = false;
+          if (last && !dead) {
+            // The code is over, so it no longer matters why the engine didn't answer.
+            setPollError("");
+            setChecked(secret);
+          }
         });
     };
+    const timer = setInterval(poll, 1000);
     poll();
-    const timer = setInterval(() => {
-      if (Date.now() >= deadline) {
-        clearInterval(timer);
-        return;
-      }
-      poll();
-    }, 1000);
     return () => {
       dead = true;
       clearInterval(timer);
@@ -216,7 +256,7 @@ export function ConnectPhoneDialog({
   }, [code, machineId, paired]);
 
   const left = code ? Math.max(0, Math.floor((code.deadline - now) / 1000)) : 0;
-  const expired = !!code && left === 0;
+  const expired = !!code && left === 0 && checked === code.secret;
   const unreachable = serverState !== "connected" && !!serverError;
   const connecting = serverState === "connecting" && !serverError;
   const copy = () => {

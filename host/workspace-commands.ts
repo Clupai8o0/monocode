@@ -108,7 +108,7 @@ export class WorkspaceCommands {
 
   constructor(
     private readonly store: HostStore,
-    private readonly withIdleProject: <T>(projectId: string, action: () => Promise<T>) => Promise<T>,
+    private readonly withIdleProject: <T>(projectId: string, action: () => Promise<T>, folder: string) => Promise<T>,
   ) {}
 
   run(command: unknown, args: unknown): Promise<unknown> {
@@ -784,7 +784,7 @@ export class WorkspaceCommands {
     const project = this.store.projects().find((candidate) =>
       candidate.cwd === root || this.roots.get(candidate.cwd)?.roots.includes(root));
     if (!project) throw new Error("Project is unavailable");
-    return this.withIdleProject(project.id, action);
+    return this.withIdleProject(project.id, action, cwd);
   }
 
   private async gitStash(cwd: unknown, message: unknown) {

@@ -58,7 +58,6 @@ struct ApprovalCard: View {
                 Text(verbatim: detail)
                     .font(.caption.monospaced())
                     .foregroundStyle(Mono.textMuted)
-                    .lineLimit(8)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ChoiceLayout(spacing: 8) {

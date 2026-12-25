@@ -2,6 +2,7 @@ package com.clupai.monocode
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +16,9 @@ class MainActivity : ComponentActivity()
     /** Null while the keystore can't open the saved machines. */
     private val model get() = runCatching { (application as MonoApp).model }.getOrNull()
     private var demo = false
+    /** A link that came while the keystore was closed; it is opened after "Try again". */
+    private var waiting: Uri? = null
+    private var locked = false
 
     override fun onCreate(savedInstanceState: Bundle?)
     {
@@ -24,10 +28,21 @@ class MainActivity : ComponentActivity()
         // shows sample data, for screenshots without a host.
         val debuggable = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
         demo = debuggable && intent?.getBooleanExtra("demo", false) == true
-        if (!demo && savedInstanceState == null) {
-            handle(intent)
+        if (!demo) {
+            // From the recent apps comes the link that once started it, long used.
+            val old = (intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+            handle(when {
+                savedInstanceState != null -> savedInstanceState.getString(WAITING)?.let(Uri::parse)
+                old -> null
+                else -> intent?.data
+            })
         }
         val phone = if (demo) FakePhoneModel() else model
+        locked = phone == null
+        // The keystore can open between the two looks at it.
+        if (!locked) {
+            handle(waiting)
+        }
         setContent {
             if (phone == null) {
                 Locked(onRetry = { recreate() })
@@ -40,8 +55,13 @@ class MainActivity : ComponentActivity()
     override fun onNewIntent(intent: Intent)
     {
         super.onNewIntent(intent)
+        setIntent(intent)
         if (!demo) {
-            handle(intent)
+            handle(intent.data)
+            // The keystore opened since: show what the link asks.
+            if (locked && model != null) {
+                recreate()
+            }
         }
     }
 
@@ -61,13 +81,23 @@ class MainActivity : ComponentActivity()
         super.onStop()
     }
 
-    private fun handle(intent: Intent?)
+    override fun onSaveInstanceState(outState: Bundle)
     {
-        val data = intent?.data ?: return
-        if (data.scheme != "monocode") {
+        super.onSaveInstanceState(outState)
+        outState.putString(WAITING, waiting?.toString())
+    }
+
+    private fun handle(data: Uri?)
+    {
+        // Opening the app from its icon brings no link, and leaves a waiting one alone.
+        if (data?.scheme != "monocode") {
             return
         }
-        val model = model ?: return
+        val model = model
+        waiting = if (model == null) data else null
+        if (model == null) {
+            return
+        }
         when (data.host) {
             "pair" -> model.pairFromLink(
                 data.getQueryParameter("url"),
@@ -83,5 +113,10 @@ class MainActivity : ComponentActivity()
                 data.getQueryParameter("n"),
             )
         }
+    }
+
+    private companion object
+    {
+        const val WAITING = "link-waiting"
     }
 }

@@ -150,8 +150,9 @@ internal class ChatBoard(
         entries.forEach { it.feed.show(chatId.takeIf { _ -> it.machine.id == machineId }) }
     }
 
-    fun projects(machineId: String): List<HostProject> =
-        entries.firstOrNull { it.machine.id == machineId }?.feed?.state?.value?.projects.orEmpty()
+    /** Null until they were read once. */
+    fun projects(machineId: String): List<HostProject>? =
+        entries.firstOrNull { it.machine.id == machineId }?.feed?.state?.value?.projects
 
     fun approve(chat: FeedChat, decision: Decision)
     {
