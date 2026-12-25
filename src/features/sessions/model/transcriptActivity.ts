@@ -458,7 +458,8 @@ export function monoTurnLatestStart(turn: Block[]): number | undefined {
  * The Mono chat's turns. A reply the Mono sends on its own, after a session it
  * launched finishes, continues the message above it: one header, one answer,
  * one set of actions. Only a new stretch, which gets its own day and time,
- * starts a fresh message.
+ * starts a fresh message. A habit's answered permission request has nothing left
+ * to show, so it takes no turn.
  */
 export function groupMonoChatTurns(
   blocks: Block[],
@@ -466,6 +467,7 @@ export function groupMonoChatTurns(
 ): Block[][] {
   const groups: Block[][] = [];
   for (const turn of groupMonoTurns(blocks, managed)) {
+    if (isAnsweredHabitRequest(turn[0])) continue;
     const previous = groups[groups.length - 1];
     const at = turn[0].startedAt;
     if (
@@ -479,6 +481,14 @@ export function groupMonoChatTurns(
     } else groups.push(turn);
   }
   return groups;
+}
+
+function isAnsweredHabitRequest(block: Block): boolean {
+  return (
+    !!block.monoHabit &&
+    block.role === "approval" &&
+    !!block.approval?.decided
+  );
 }
 
 /** The runs a merged Mono turn holds, each opened by its own prompt. */

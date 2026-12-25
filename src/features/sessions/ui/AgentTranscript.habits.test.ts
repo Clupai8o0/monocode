@@ -335,6 +335,26 @@ it("renders the identity and actions for older standalone reports missing their 
   expect(container.querySelector('[aria-label="Save as note"]')).not.toBeNull();
 });
 
+it("drops a habit's permission request, name and all, once it is answered", () => {
+  const request: Block = {
+    id: "request",
+    role: "approval",
+    text: "git worktree list",
+    monoHabit: { id: "habit", name: "Morning check", at: postedAt },
+    approval: { requestId: 7 },
+  };
+  render([request]);
+  expect(container.textContent).toContain("Captain Awesome");
+  render([{ ...request, approval: { requestId: 7, decided: "allow" } }]);
+  expect(container.querySelector(".transcript-turn")).toBeNull();
+  render([
+    { ...request, approval: { requestId: 7, decided: "allow" } },
+    report,
+  ]);
+  expect(container.querySelectorAll(".transcript-turn")).toHaveLength(1);
+  expect(container.textContent).toContain("CI failed on main.");
+});
+
 it("shows an emoji-only message large, without a bubble, time or actions", () => {
   render([
     { id: "fire", role: "user", text: "🔥", startedAt: postedAt },
