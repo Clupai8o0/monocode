@@ -297,7 +297,9 @@ fun rememberPhoneUi(model: PhoneModel): PhoneUi = rememberSaveable(
     saver = listSaver(
         save = { listOf<Any?>(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine, it.addingProject) + it.folder.saved() },
         restore = {
-            PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean, it[4] as Boolean, folderFrom(it.drop(5)))
+            PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
+                // An app that was closed for memory comes back on Chats, where this page doesn't belong.
+                it[4] as Boolean && model.screen.value == Screen.Projects, folderFrom(it.drop(5)))
         },
     ),
 ) { PhoneUi(model) }

@@ -2,9 +2,11 @@ package com.clupai.monocode
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.clupai.monocode.model.FakePhoneModel
@@ -24,7 +26,9 @@ class MainActivity : ComponentActivity()
 
     override fun onCreate(savedInstanceState: Bundle?)
     {
-        enableEdgeToEdge()
+        // The app is dark on a light phone too, so its bars always need light signs.
+        val bars = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(bars, bars)
         super.onCreate(savedInstanceState)
         // Debug builds only: `adb shell am start -n com.clupai.monocode/.MainActivity --ez demo true`
         // shows sample data, for screenshots without a host.
