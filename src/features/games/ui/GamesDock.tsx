@@ -140,6 +140,10 @@ export function GamesArea({ active = true, trailing }: { active?: boolean; trail
               className="h-8 rounded-md px-2 text-xs font-medium whitespace-nowrap text-content/60 hover:text-content focus-visible:outline-2 focus-visible:outline-accent aria-selected:bg-selection-strong aria-selected:text-content motion-safe:active:scale-95"
               onClick={() => pick(id)}
               onKeyDown={event => {
+                // Cmd, Option, Ctrl and Shift with an arrow are the app's shortcuts.
+                if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+                  return;
+                }
                 const chips = Array.from(tabs.current?.querySelectorAll("button") ?? []);
                 let next: number | null = null;
                 if (event.key === "ArrowLeft" || event.key === "ArrowRight") {

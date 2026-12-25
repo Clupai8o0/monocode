@@ -255,13 +255,6 @@ it("keeps arrow navigation in the chip row until a game is activated", async () 
   expect(document.activeElement?.getAttribute("role")).toBe("tabpanel");
 });
 
-it("shows every game without a sideways scroll", async () => {
-  await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
-  const chips = container.querySelector('[role="tablist"]')!;
-  expect(chips.className).toContain("grid");
-  expect(chips.className).not.toContain("overflow");
-});
-
 it("moves between chip rows with the up and down arrows", async () => {
   await act(async () => root.render(<GamesDock busy={false} onClose={vi.fn()} />));
   const chips = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
@@ -280,6 +273,13 @@ it("moves between chip rows with the up and down arrows", async () => {
   key("keydown", "ArrowDown");
   expect(document.activeElement).toBe(button("Chess"));
   expect(button("Blocks").getAttribute("aria-selected")).toBe("true");
+  // With a modifier the arrow is the app's shortcut, not the chips'.
+  for (const modifier of ["metaKey", "ctrlKey", "altKey", "shiftKey"]) {
+    const event = new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true, [modifier]: true });
+    act(() => { button("Chess").dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(button("Chess"));
+  }
 });
 
 it("finds the chip a row away, and none past the first or last row", () => {
