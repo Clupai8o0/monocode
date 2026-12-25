@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.R
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FeedProject
 import com.clupai.monocode.ui.Type.medium
@@ -58,6 +59,7 @@ fun ProjectsScreen(ui: PhoneUi, bottom: Dp)
     val feed by ui.model.feed.collectAsState()
     var wanted by rememberSaveable { mutableStateOf<String?>(null) }
     val all = feed.projects
+    val mayAdd = feed.machines.any { it.full }
     val machines = all.map { it.machine }.distinct()
     // The machine that was picked can leave while the phone looks at it.
     val machine = wanted?.takeIf { it in machines }
@@ -73,7 +75,17 @@ fun ProjectsScreen(ui: PhoneUi, bottom: Dp)
         ) {
             item("title", span = whole) {
                 Column(Modifier.pastEdges(16.dp)) {
-                    PageTitle("Projects")
+                    PageTitle("Projects") {
+                        if (mayAdd) {
+                            Box(
+                                Modifier.size(48.dp).testTag("new-project").tap(onClick = ui::addProject)
+                                    .semantics { contentDescription = "New project" },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                RoundIcon(R.drawable.ic_plus, size = 44.dp)
+                            }
+                        }
+                    }
                     if (machines.size > 1) {
                         MachineFilter(machines, machine) { wanted = it }
                     }
@@ -82,12 +94,15 @@ fun ProjectsScreen(ui: PhoneUi, bottom: Dp)
             items(shown, key = { it.id }) { project -> ProjectCard(project) { ui.open(project) } }
             if (all.isEmpty() && feed.machines.any { it.loaded }) {
                 item("nothing", span = whole) {
-                    Nothing("No projects yet", "Add one in MonoCode on your computer.", Modifier.padding(top = 84.dp))
+                    Nothing("No projects yet", noProjectsText(mayAdd), Modifier.padding(top = 84.dp))
                 }
             }
         }
     }
 }
+
+internal fun noProjectsText(mayAdd: Boolean): String =
+    if (mayAdd) "Add one with the plus button." else "Add one in MonoCode on your computer."
 
 /** As wide as the list itself, past the [by] its content is set in from each side. */
 private fun Modifier.pastEdges(by: Dp): Modifier = layout { content, constraints ->
@@ -187,39 +202,76 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
     // The feed only carries each machine's newest chats. Its older ones come from the project itself.
     val known = chats.mapTo(mutableSetOf()) { it.row.id }
     val older = sessions.orEmpty().filter { it.id !in known && !it.archived }
-    Column(Modifier.fillMaxSize().background(Mono.Background)) {
-        PageBar("", ui::back)
-        Box(Modifier.weight(1f)) {
-            Refreshable(model, Modifier.fillMaxSize()) {
-                LazyColumn(
-                    Modifier.fillMaxSize().testTag("project-chats"),
-                    contentPadding = PaddingValues(bottom = 112.dp),
-                ) {
-                    item("header") { ProjectHeader(project) }
-                    items(chats, key = { it.id }, contentType = { "chat" }) { chat ->
-                        FeedChatRow(chat, now, showsProject = false) { ui.openChat(chat) }
-                    }
-                    items(older, key = { "older/${it.id}" }, contentType = { "chat" }) { summary ->
-                        OlderChatRow(summary, { model.modelDisplayName(summary.projectId, summary.harness, summary.model) }, now) {
-                            ui.openSession(summary)
-                        }
-                    }
-                    if (chats.isEmpty() && older.isEmpty()) {
-                        item("nothing") { NoProjectChats(projectEmptyText(project.machine, project.offline, sessions != null)) }
+    val work = rememberFolderWork(model, opened.machineId, opened.project.id, null)
+    val changes = work.changes?.run { state.collectAsState().value }
+    val files = work.files?.run { state.collectAsState().value }
+    var wanted by rememberSaveable { mutableStateOf(FolderPart.Chats) }
+    val part = if (project.rights.files) wanted else FolderPart.Chats
+    FolderPage(
+        model,
+        work,
+        changes,
+        files,
+        part,
+        edit = project.rights.edit,
+        // Only the feed knows whether the phone may look: [opened] is how the project once was.
+        allowed = feed.projects.any { it.id == opened.id && it.rights.files },
+        working = project.working,
+        tag = "project-chats",
+        bottom = if (part == FolderPart.Chats) 112.dp else 24.dp,
+        bar = {
+            PageBar("", ui::back) {
+                // As with [allowed]: a project the feed no longer has gets no terminal.
+                if (feed.projects.any { it.id == opened.id && it.rights.terminal }) {
+                    TerminalButton {
+                        ui.openTerminal(WorkPlace(project.machineId, project.machine, project.project.id,
+                            project.project.displayName, null, project.rights))
                     }
                 }
             }
-            NewChatButton(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 8.dp)) {
-                model.openNewChat(project)
+        },
+        floating = {
+            if (part == FolderPart.Chats) {
+                NewChatButton(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 8.dp)) {
+                    model.openNewChat(project)
+                }
             }
+        },
+    ) {
+        item("header") { ProjectHeader(project, changes?.index?.branch) }
+        if (project.rights.files) {
+            stickyHeader("parts") { PartPicker(FolderPart.entries, part) { wanted = it } }
+        }
+        when (part) {
+            FolderPart.Chats -> {
+                items(chats, key = { it.id }, contentType = { "chat" }) { chat ->
+                    FeedChatRow(chat, now, showsProject = false) { ui.openChat(chat) }
+                }
+                items(older, key = { "older/${it.id}" }, contentType = { "chat" }) { summary ->
+                    OlderChatRow(
+                        summary,
+                        project.machine.takeIf { project.offline },
+                        { model.modelDisplayName(summary.projectId, summary.harness, summary.model) },
+                        now,
+                    ) {
+                        ui.openSession(summary)
+                    }
+                }
+                if (chats.isEmpty() && older.isEmpty()) {
+                    item("nothing") { NoProjectChats(projectEmptyText(project.machine, project.offline, sessions != null)) }
+                }
+            }
+            FolderPart.Changes -> changesRows(work.changes, changes, opened.machine)
+            FolderPart.Files -> filesRows(work.files, files, opened.machine)
         }
     }
 }
 
 @Composable
-private fun ProjectHeader(project: FeedProject)
+private fun ProjectHeader(project: FeedProject, branch: String?)
 {
-    val spoken = listOfNotNull(project.project.displayName, project.machine, "off".takeIf { project.offline })
+    val spoken = listOfNotNull(project.project.displayName, project.machine, "off".takeIf { project.offline },
+        branch?.let { "branch $it" })
     Box(Modifier.fillMaxWidth().semantics { heading(); contentDescription = spoken.joinToString(", ") }) {
         Row(
             Modifier.clearAndSetSemantics {}.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
@@ -229,7 +281,7 @@ private fun ProjectHeader(project: FeedProject)
             ProjectMascot(project.project.cwd, 64.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(project.project.displayName, style = Type.Title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                MachineName(project.machine, !project.offline, Type.Subheadline)
+                MachineName(listOfNotNull(project.machine, branch).joinToString(" · "), !project.offline, Type.Subheadline)
             }
         }
     }

@@ -70,7 +70,7 @@ internal fun demoFeed(now: Long): Feed
         projects = listOf("mac" to monocode, "mac" to tempo, "vivo" to curio, "pi" to recall).map { (machine, project) ->
             val own = all.filter { it.machineId == machine && it.project == project }
             FeedProject(machine, NAMES.getValue(machine), project, machine == "pi",
-                own.count { it.row.needsInput }, own.count { it.row.running && !it.row.needsInput },
+                own.count { it.row.needsInput }, own.count { it.working && !it.row.needsInput },
                 ProjectRights(files = true, edit = true, terminal = true))
         },
         machines = NAMES.map { (id, name) ->

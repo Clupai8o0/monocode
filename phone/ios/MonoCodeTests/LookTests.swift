@@ -47,6 +47,20 @@ nonisolated final class LookTests: XCTestCase {
         XCTAssertEqual(age(7 * 1_440), week.formatted(.dateTime.day().month(.abbreviated)))
     }
 
+    @MainActor func testAChatThatRanOnAMachineThatIsOffSaysSo() throws
+    {
+        let ran = try XCTUnwrap(FakePhoneModel(initialScreen: ScreenChats.shared, initialLink: LinkOnline.shared).feed.value.working.first)
+        func line(offline: Bool) -> String
+        {
+            let chat = FeedChat(machineId: ran.machineId, machine: "Mac", project: ran.project, row: ran.row,
+                                finished: false, offline: offline, answering: false)
+            XCTAssertEqual(chat.working, !offline)
+            return FeedChatRow(chat: chat, now: .now, showsProject: true, open: {}).line
+        }
+        XCTAssertEqual(line(offline: false), ran.row.line)
+        XCTAssertEqual(line(offline: true), "Mac can't be reached")
+    }
+
     @MainActor func testMachineNotes() throws
     {
         func machine(_ name: String, _ link: any MonoCore.Link, outdated: Bool = false) -> FeedMachine

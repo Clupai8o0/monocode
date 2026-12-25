@@ -250,7 +250,7 @@ struct ProjectScreen: View {
             FeedChatRow(chat: chat, now: now, showsProject: false) { state.open(chat) }
         }
         ForEach(older, id: \.id) { summary in
-            olderRow(summary, now: now)
+            olderRow(summary, away: project.offline ? project.machine : nil, now: now)
         }
         if chats.isEmpty && older.isEmpty {
             nothing(project)
@@ -283,11 +283,13 @@ struct ProjectScreen: View {
 
     private var branch: String? { changes.value?.index?.branch }
 
-    private func olderRow(_ summary: SessionSummary, now: Date) -> some View
+    private func olderRow(_ summary: SessionSummary, away: String?, now: Date) -> some View
     {
+        let running = summary.status == "running"
         let mark: ChatMark = summary.needsInput ? .needsYou
-            : summary.status == "running" ? .working : .agent(summary.harness)
-        let line = summary.needsInput ? "Needs you" : summary.draft ? "Draft"
+            : running && away == nil ? .working : .agent(summary.harness)
+        let line = summary.needsInput ? "Needs you"
+            : running && away != nil ? FeedChatRow.away(away ?? "") : summary.draft ? "Draft"
             : summary.status == "interrupted" ? "Stopped"
             : DisplayNames.modelName(model: state.model, projectId: summary.projectId,
                                      harness: summary.harness, modelId: summary.model)

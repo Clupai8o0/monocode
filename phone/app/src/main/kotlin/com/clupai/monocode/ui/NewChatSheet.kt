@@ -58,6 +58,8 @@ import com.clupai.monocode.R
 import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.NewSessionPick
 import com.clupai.monocode.core.NewSessionPicker
+import com.clupai.monocode.core.RUNTIME_MODES
+import com.clupai.monocode.core.RUNTIME_MODE_LABELS
 import com.clupai.monocode.model.FeedProject
 import com.clupai.monocode.model.NewSessionState
 import com.clupai.monocode.model.PhoneModel
@@ -73,14 +75,18 @@ internal fun modelTitle(pick: NewSessionPick, catalog: ModelCatalog): String
     return "${model.name} · $effort"
 }
 
-/** The chip's words: the model, and what it may do by itself when that is more than asking first. */
-internal fun chipTitle(pick: NewSessionPick, catalog: ModelCatalog): String
-{
-    val title = modelTitle(pick, catalog)
-    if (pick.runtimeMode == "supervised") {
-        return title
-    }
-    return "$title · ${modeName(pick.runtimeMode)}"
+/** What the chat does by itself, in the words of its chip. */
+internal fun permissionTitle(mode: String): String = when (mode) {
+    "supervised" -> "Asks first"
+    "auto-accept-edits" -> "Edits files"
+    else -> RUNTIME_MODE_LABELS[mode] ?: mode
+}
+
+private fun permissionIcon(mode: String): Int = when (mode) {
+    "supervised" -> R.drawable.ic_hand
+    "auto-accept-edits" -> R.drawable.ic_pencil
+    "full-access" -> R.drawable.ic_bolt
+    else -> R.drawable.ic_wand
 }
 
 /**
@@ -209,9 +215,26 @@ internal fun NewChatSheet(model: PhoneModel, state: NewSessionState)
                     val pick = state.pick
                     val catalog = state.catalog
                     if (pick != null && catalog != null) {
-                        val title = chipTitle(pick, catalog)
+                        val title = modelTitle(pick, catalog)
                         Chip(title, "Model: $title", "new-chat-model", !state.starting, { pickingModel = true }) {
                             HarnessIcon(pick.harness, 18.dp)
+                        }
+                        // In sight before the first message goes: the last choice comes back by itself, full access too.
+                        val mode = pick.runtimeMode
+                        MenuChip(
+                            permissionTitle(mode),
+                            "May do without asking: ${modeName(mode)}",
+                            "new-chat-permission",
+                            RUNTIME_MODES,
+                            ::permissionTitle,
+                            { it == mode },
+                            { picked ->
+                                haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                model.pickNewSession(NewSessionPicker.withRuntimeMode(pick, picked))
+                            },
+                            !state.starting,
+                        ) {
+                            MonoIcon(permissionIcon(mode), 18.dp, tint = if (mode == "full-access") Mono.NeedsYou else Mono.Text)
                         }
                     } else if (state.loading) {
                         Row(
@@ -337,7 +360,7 @@ private fun Chip(
 }
 
 @Composable
-private fun <T> MenuChip(
+internal fun <T> MenuChip(
     title: String,
     name: String,
     tag: String,

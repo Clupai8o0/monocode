@@ -1,9 +1,6 @@
 package com.clupai.monocode.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,8 +32,8 @@ import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.SessionSummary
-import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.model.FeedChat
+import com.clupai.monocode.model.sessionDisplayTitle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -90,12 +85,16 @@ sealed interface ChatMark
     data class Agent(val harness: String) : ChatMark
 }
 
+/** In place of what a chat did last, when its machine went off in the middle of it. */
+private fun awayText(machine: String): String = "$machine can't be reached"
+
 /** What a row says under the chat's title. */
 internal fun rowLine(chat: FeedChat, showsProject: Boolean): String
 {
     val row = chat.row
     return when {
         row.needsInput -> row.request?.let { it.question?.prompt.nonBlank() ?: it.title.nonBlank() } ?: "Needs you"
+        row.running && chat.offline -> awayText(chat.machine)
         row.line.isNotBlank() -> row.line
         row.draft -> "Draft"
         row.status == "interrupted" -> "Stopped"
@@ -113,11 +112,11 @@ fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, open: () -> Un
         line = rowLine(chat, showsProject),
         mark = when {
             row.needsInput -> ChatMark.NeedsYou
-            row.running -> ChatMark.Working
+            chat.working -> ChatMark.Working
             else -> ChatMark.Agent(row.harness)
         },
         // A chat that works was always changed just now.
-        age = if (row.running && !row.needsInput) null else chatAge(row.updatedAt, now),
+        age = if (chat.working && !row.needsInput) null else chatAge(row.updatedAt, now),
         finished = chat.finished,
         cwd = if (showsProject) chat.project?.cwd.orEmpty() else null,
         tag = "chat-row-${row.id}",
@@ -125,20 +124,23 @@ fun FeedChatRow(chat: FeedChat, now: Long, showsProject: Boolean, open: () -> Un
     )
 }
 
+/** [away] is the name of its machine while that can't be reached. */
 @Composable
-fun OlderChatRow(summary: SessionSummary, modelName: () -> String, now: Long, open: () -> Unit)
+fun OlderChatRow(summary: SessionSummary, away: String?, modelName: () -> String, now: Long, open: () -> Unit)
 {
+    val running = summary.status == "running"
     ChatLine(
         title = sessionDisplayTitle(summary.title, summary.harness),
         line = when {
             summary.needsInput -> "Needs you"
+            running && away != null -> awayText(away)
             summary.draft -> "Draft"
             summary.status == "interrupted" -> "Stopped"
             else -> modelName()
         },
         mark = when {
             summary.needsInput -> ChatMark.NeedsYou
-            summary.status == "running" -> ChatMark.Working
+            running && away == null -> ChatMark.Working
             else -> ChatMark.Agent(summary.harness)
         },
         age = chatAge(summary.updatedAt, now),
@@ -163,8 +165,6 @@ private fun ChatLine(
     open: () -> Unit,
 )
 {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
     val lines = if (largeText) 2 else 1
     val state = when (mark) {
         ChatMark.NeedsYou -> "Needs you"
@@ -174,8 +174,7 @@ private fun ChatLine(
     val spoken = listOfNotNull(title, state, line.takeIf { it != state }, age, "New".takeIf { finished }).joinToString(", ")
     Box(
         Modifier.fillMaxWidth().testTag(tag)
-            .background(if (pressed) Mono.Fill else Color.Transparent)
-            .clickable(source, indication = null, role = Role.Button, onClick = open)
+            .rowTap(onClick = open)
             .semantics { contentDescription = spoken }
             .heightIn(min = 68.dp)
             .padding(horizontal = 20.dp, vertical = 8.dp),

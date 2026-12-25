@@ -1,0 +1,92 @@
+# The debug demo: a terminal from a project, a second one next to it, and one from a chat.
+# No machine needed: the demo's terminal says back what is typed. Screenshots land in the test output folder.
+appId: "${typeof APP_ID === 'undefined' ? 'com.clupai.monocode' : APP_ID}"
+---
+- launchApp:
+    arguments:
+      demo: true
+- extendedWaitUntil:
+    visible:
+      id: "chats-list"
+    timeout: 15000
+- tapOn:
+    id: "tab-projects"
+- tapOn:
+    id: "project-proj-monocode"
+- tapOn:
+    id: "open-terminal"
+- extendedWaitUntil:
+    visible: "(?s).*monocode %.*"
+    timeout: 5000
+- assertVisible:
+    id: "key-escape"
+# The keyboard is up already, so this types straight into it.
+- inputText: "git status"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible: "(?s).*On branch phone-cards.*"
+    timeout: 5000
+- takeScreenshot: terminal-01
+# Control stays on until the next key.
+- tapOn:
+    id: "key-control"
+- assertVisible:
+    id: "key-control"
+    checked: true
+- takeScreenshot: terminal-02-keys
+- tapOn:
+    id: "key-up"
+- assertVisible:
+    id: "key-control"
+    checked: false
+- tapOn:
+    id: "terminal-new"
+- extendedWaitUntil:
+    notVisible: "(?s).*On branch phone-cards.*"
+    timeout: 5000
+- tapOn:
+    id: "terminal-more"
+- assertVisible: "Terminal 2"
+- takeScreenshot: terminal-03-tabs
+- tapOn: "Terminal 1"
+- extendedWaitUntil:
+    visible: "(?s).*On branch phone-cards.*"
+    timeout: 5000
+- tapOn:
+    id: "terminal-more"
+- tapOn: "End this terminal"
+- assertVisible: "What runs in it stops\\. Going back leaves it running\\."
+- tapOn: "End it"
+- extendedWaitUntil:
+    visible:
+      id: "project-chats"
+    timeout: 5000
+# The one that is left opens again.
+- tapOn:
+    id: "open-terminal"
+- extendedWaitUntil:
+    visible: "(?s).*monocode %.*"
+    timeout: 5000
+- tapOn:
+    id: "back"
+- tapOn:
+    id: "back"
+- tapOn:
+    id: "tab-chats"
+- tapOn:
+    id: "chat-row-sess-2"
+- tapOn:
+    id: "chat-more"
+- tapOn: "Terminal"
+- extendedWaitUntil:
+    visible: "(?s).*monocode %.*"
+    timeout: 5000
+- inputText: "ls"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible: "(?s).*This is the demo.*"
+    timeout: 5000
+- tapOn:
+    id: "back"
+- assertVisible:
+    id: "chat-more"

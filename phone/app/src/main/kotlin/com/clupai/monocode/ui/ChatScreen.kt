@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,16 +49,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
+import com.clupai.monocode.R
 import com.clupai.monocode.core.Block
-import com.clupai.monocode.core.Decision
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
-import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.model.PhoneModel
+import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.ReplyKey
 import com.clupai.monocode.model.Screen
+import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.ui.Type.semibold
 
 /** Whether [chat] is on screen, and not only sliding away. */
@@ -90,6 +94,7 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     val link by model.link.collectAsState()
     val projects by model.projects.collectAsState()
     val machines by model.machines.collectAsState()
+    val feed by model.feed.collectAsState()
     val pending by model.pendingReplies.collectAsState()
     val haptics = LocalHapticFeedback.current
 
@@ -125,8 +130,18 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             title = sessionDisplayTitle(session?.meta?.title ?: chat.title, session?.meta?.harness.orEmpty()),
             onBack = ui::back,
             subtitle = listOfNotNull(project?.displayName, project?.machine?.name ?: hostName).joinToString(" · "),
-            running = working,
-        )
+            running = working && away == null,
+        ) {
+            val folder = session?.let { open -> project?.let(open.meta::folder) }
+            val place = workPlace(feed.projects, machines.firstOrNull { it.current }?.id, chat.projectId, folder)
+            if (place != null) {
+                FolderMenu(place.rights, terminal = {
+                    if (model.shows(chat)) {
+                        ui.openTerminal(place)
+                    }
+                }) { part -> ui.openFolder(chat, place, part) }
+            }
+        }
         if (link == Link.Unauthorized) {
             Unpaired(hostName, last = machines.size <= 1, model::unpair)
         }
@@ -185,6 +200,43 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             current = { model.shows(chat) },
             sent = { follow = true },
         )
+    }
+}
+
+/** What the chat works on. */
+@Composable
+private fun FolderMenu(rights: ProjectRights, terminal: () -> Unit, open: (FolderPart) -> Unit)
+{
+    var menu by remember { mutableStateOf(false) }
+    val rows = buildList {
+        if (rights.files) {
+            add(Triple("Changes", R.drawable.ic_changes, { open(FolderPart.Changes) }))
+            add(Triple("Files", R.drawable.ic_folder, { open(FolderPart.Files) }))
+        }
+        if (rights.terminal) {
+            add(Triple("Terminal", R.drawable.ic_terminal, terminal))
+        }
+    }
+    Box {
+        IconTap(R.drawable.ic_more, "More", "chat-more", { menu = true })
+        DropdownMenu(
+            menu,
+            onDismissRequest = { menu = false },
+            Modifier.semantics { testTagsAsResourceId = true },
+            shape = Mono.FieldShape,
+            containerColor = Mono.SurfaceRaised,
+        ) {
+            for ((name, icon, go) in rows) {
+                DropdownMenuItem(
+                    text = { Text(name, style = Type.Subheadline) },
+                    onClick = {
+                        menu = false
+                        go()
+                    },
+                    leadingIcon = { MonoIcon(icon, 20.dp) },
+                )
+            }
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import com.clupai.monocode.core.HostModel
 import com.clupai.monocode.core.ModelCatalog
 import com.clupai.monocode.core.ModelSetting
 import com.clupai.monocode.core.NewSessionPick
+import com.clupai.monocode.core.RUNTIME_MODES
 import com.clupai.monocode.core.ProjectMachine
 import com.clupai.monocode.core.SettingChoice
 import org.junit.Assert.assertEquals
@@ -110,13 +111,19 @@ class AgentTest
     }
 
     @Test
-    fun theChipSaysWhenItMayActAlone()
+    fun theModelChipOnlyNamesTheModel()
     {
         val opus = HostModel("claude:opus", "claude", "Opus")
         val catalog = ModelCatalog(mapOf("claude" to listOf(opus)))
         val pick = NewSessionPick("claude", "claude:opus", emptyMap())
-        assertEquals("Opus", chipTitle(pick.copy(runtimeMode = "supervised"), catalog))
-        assertEquals("Opus · Everything", chipTitle(pick.copy(runtimeMode = "full-access"), catalog))
-        assertEquals("Opus · Edit files", chipTitle(pick.copy(runtimeMode = "auto-accept-edits"), catalog))
+        assertEquals("Opus", modelTitle(pick.copy(runtimeMode = "full-access"), catalog))
+    }
+
+    @Test
+    fun thePermissionChipSaysWhatTheChatDoesByItself()
+    {
+        assertEquals(listOf("Asks first", "Edits files", "Auto", "Full access"), RUNTIME_MODES.map(::permissionTitle))
+        assertEquals(listOf("Nothing", "Edit files", "Auto", "Everything"), RUNTIME_MODES.map(::modeName))
+        assertEquals("later-mode", permissionTitle("later-mode"))
     }
 }

@@ -82,7 +82,9 @@ private struct ChatBar: ViewModifier {
     {
         let project = state.projects?.first { $0.id == projectID }
         let place = [project?.displayName, project?.machine?.name ?? state.hostName].compactMap { $0 }
-        content.pageBar(title: header.title, subtitle: place.joined(separator: " · "), running: header.working,
+        // A machine that went off in the middle of a turn never says that the turn ended.
+        let away = state.link is LinkOffline || project?.machine?.online == false
+        content.pageBar(title: header.title, subtitle: place.joined(separator: " · "), running: header.working && !away,
                         depth: state.chatDepth) {
             if let folder = folder(project) {
                 menu(folder)
