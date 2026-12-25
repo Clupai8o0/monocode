@@ -4,7 +4,7 @@ import { dangerReason } from "./dangerousCommand";
 const asks = (command: unknown) => dangerReason(command) !== null;
 
 describe("commands a full-access Mono still asks about", () => {
-  it.each([
+  const ALWAYS_ASKS = [
     "rm -rf ~/Documents/projects/old",
     "rm -rf .",
     "rm -fr /Users/sam/thing",
@@ -67,9 +67,25 @@ describe("commands a full-access Mono still asks about", () => {
     "if true; then rm -rf ~/x; fi",
     "chmod -R 777 ~",
     "crontab -r",
-  ])("asks: %s", (command) => {
+  ];
+
+  it.each(ALWAYS_ASKS)("asks: %s", (command) => {
     expect(asks(command)).toBe(true);
   });
+
+  const padding = "x".repeat(20_000);
+
+  it.each(ALWAYS_ASKS)("asks on a long line too: %s", (command) => {
+    expect(asks(`echo ${padding}; ${command}`)).toBe(true);
+  });
+
+  it.each(["gh api -XDELETE repos/o/r", "gh release create v1 --notes x", "php artisan db:wipe", "cp /dev/null data.db"])(
+    "asks with a long argument or line around it: %s",
+    (command) => {
+      expect(asks(`echo ${padding}; ${command}`)).toBe(true);
+      expect(asks(`${command}; echo ${padding}`)).toBe(true);
+    },
+  );
 
   it.each([
     "rm notes.txt",
@@ -685,6 +701,62 @@ describe("commands a full-access Mono still asks about", () => {
     const start = performance.now();
     dangerReason(line);
     expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it.each([
+    "cd .. && rm notes.txt",
+    "cd .. && rm -rf build",
+    "cd ../../Documents && rm taxes.pdf",
+    "cd ../.. && find . -name build -exec rm -rf {} +",
+    "cd ../.. && chmod -R 777 .",
+    "rm -rf ~/work/proj",
+    "cd ~ && rm .zshrc",
+    "rm -rf ~/work/proj/src",
+    "cd ~/Documents && cd ~/code/app && (ls); rm -rf build",
+    "cd ~/Documents && (cd ~/code/app && ls; rm -rf build)",
+  ])("asks after round 8: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).not.toBeNull();
+  });
+
+  it.each([
+    "cd packages/web && rm old.ts",
+    "cd packages/web && cd .. && rm -rf dist",
+    "cd src && cd ../packages/web && rm -rf dist",
+    "cd ~/work/proj && rm src/a.ts",
+    "cd $HOME/work/proj && rm src/a.ts",
+    "cd ${HOME}/work/proj && rm src/a.ts",
+    "rm -rf ~/work/proj/node_modules",
+    "T=$(mktemp -d); readonly T; rm -rf $T",
+  ])("runs after round 8: %s", (command) => {
+    expect(dangerReason(command, { cwd: "/Users/x/work/proj" })).toBeNull();
+  });
+
+  it("reads home paths into the project as plain ones for find", () => {
+    const opts = { cwd: "/Users/x/work/proj" };
+    const plain = dangerReason("find . -name '*.pyc' -delete", opts);
+    expect(dangerReason("cd ~/work/proj && find . -name '*.pyc' -delete", opts)).toBe(plain);
+  });
+
+  const doc = "then rm the file, or delete the folder\n".repeat(800);
+
+  it.each([
+    `cat > src/x.ts <<'EOF'\n${doc}EOF`,
+    `cat <<EOF > notes.md\n${doc}EOF\necho done`,
+    `tee notes.md <<-EOF\n${doc}\tEOF`,
+  ])("runs a long heredoc that is only written out (%#)", (command) => {
+    expect(dangerReason(command)).toBeNull();
+  });
+
+  it.each([
+    `bash <<'EOF'\n${doc}rm -rf ~/x\nEOF`,
+    `cat <<'EOF' | sh\n${doc}rm -rf ~/x\nEOF`,
+    `cat > >(bash) <<'EOF'\n${doc}rm -rf ~/x\nEOF`,
+    `python3 <<'EOF'\n${doc}EOF`,
+    `psql <<'EOF'\n${"select 1;\n".repeat(3_000)}drop table users;\nEOF`,
+    `cat <<EOF > a\n${doc}$(rm -rf ~/x)\nEOF`,
+    `cat <<'EOF' > a\n${doc}EOF\ngit push --force`,
+  ])("still judges other long heredocs (%#)", (command) => {
+    expect(dangerReason(command)).not.toBeNull();
   });
 
   it("stays fast with many temp variables", () => {
