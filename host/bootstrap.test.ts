@@ -389,6 +389,28 @@ unix("an engine that was on its way down when asked is started on the second try
   ]);
 });
 
+unix("a start that hangs is given up on, so the machine is not held for it", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  writeFileSync(join(home, "idle-stop"), "1");
+  // The engine it finds takes the start and does not answer for far longer than the limit.
+  writeFileSync(join(home, "slow"), "30");
+  const before = log().length;
+  const second = payload("second");
+  const began = Date.now();
+  const result = run(second, true, sha256(second), true);
+  expect(result.status).toBe(1);
+  expect(Date.now() - began).toBeLessThan(9_000);
+  expect(result.stderr).toContain("could not be stopped for the update");
+  expect(active()).toBe(original);
+  expect(log().slice(before)).toEqual([
+    "second service uninstall --reason update --only-if-idle",
+    "first service install --port 3775",
+    "first service install --port 3775",
+  ]);
+});
+
 unix("an update the app began itself is dropped once the app has let go of it", () => {
   const { active, payload, run, log } = fixture();
   expect(run(payload("first")).status).toBe(0);
@@ -423,11 +445,19 @@ unix("a lock left behind long ago, by a machine that lost power, is taken over",
   expect(refused.stderr).toContain("Another host installation is running");
   const old = new Date(Date.now() - 31 * 60_000);
   utimesSync(lock, old, old);
+  // Another setup is taking it over at this moment. A second one would remove
+  // the lock the first is about to make, so it stays out.
+  const taking = join(dir, "install.lock.old");
+  mkdirSync(taking);
+  expect(take().status).toBe(1);
+  expect(Date.now() - statSync(lock).mtimeMs).toBeGreaterThan(30 * 60_000);
+  rmSync(taking, { recursive: true });
   const taken = take();
   expect(taken.status, taken.stderr).toBe(0);
   expect(taken.stdout).toBe("held\n");
-  // The lock is its own now, made afresh.
+  // The lock is its own now, made afresh, and the next waiter can take over in turn.
   expect(Date.now() - statSync(lock).mtimeMs).toBeLessThan(60_000);
+  expect(existsSync(taking)).toBe(false);
 });
 
 unix("a signal while the engine is being asked does not restart a busy engine", () => {

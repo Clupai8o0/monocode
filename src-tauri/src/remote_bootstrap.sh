@@ -179,8 +179,12 @@ stop_if_idle() {
       # Starting it does nothing to one still running, and it is never stopped
       # here: that would cut off its turns. One that is on its way down is not
       # started by the first try, which waits for it; the second starts it.
-      "$ENTRY" service install --port "$HOST_PORT" >/dev/null ||
-        "$ENTRY" service install --port "$HOST_PORT" >/dev/null || :
+      # Each try has a time limit: one that hangs on an engine too loaded to
+      # answer would keep this machine's setup lock from a person's own setup.
+      for try in 1 2; do
+        deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
+        if bounded "$ENTRY" service install --port "$HOST_PORT"; then break; fi
+      done
       fail 'The running engine could not be stopped for the update.' ;;
   esac
   # Nothing on the machine has changed; the unpacked runtime stays for the next try.
@@ -401,9 +405,16 @@ take_lock() {
       if mkdir "$BASE/install.lock.d" 2>/dev/null; then return 0; fi
       # Nothing clears this kind after a power cut. One far older than any
       # setup takes was left behind, and would block this machine for good.
-      [ -n "$(find "$BASE/install.lock.d" -prune -mmin +30 2>/dev/null)" ] || return 1
-      rmdir "$BASE/install.lock.d" 2>/dev/null || :
-      mkdir "$BASE/install.lock.d" 2>/dev/null ;;
+      # It is taken over by one waiter at a time: a second one would remove
+      # the lock the first had just made.
+      mkdir "$BASE/install.lock.old" 2>/dev/null || return 1
+      taken=1
+      if [ -n "$(find "$BASE/install.lock.d" -prune -mmin +30 2>/dev/null)" ]; then
+        rmdir "$BASE/install.lock.d" 2>/dev/null || :
+        if mkdir "$BASE/install.lock.d" 2>/dev/null; then taken=0; fi
+      fi
+      rmdir "$BASE/install.lock.old" 2>/dev/null || :
+      return "$taken" ;;
   esac
 }
 drop_lock() {

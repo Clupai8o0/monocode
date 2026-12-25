@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  IDLE_STOP_WINDOW_MS, engineIdentity, idleStopInTime, parseStopReason, requestLifecycle, stopIfIdle, waitForHostStop,
+  IDLE_STOP_WINDOW_MS, askHost, engineIdentity, idleStopInTime, parseStopReason, requestLifecycle, stopIfIdle,
+  waitForHostStop,
 } from "./lifecycle";
 import { recordHostStop } from "./boot";
 
@@ -69,12 +70,15 @@ function setup() {
 
 describe("stopIfIdle", () => {
   const state = { port: 3774, secret: "secret", pid: 4242 };
+  /** A failure before the question was written: the engine never had it. */
+  const unsent = new Error("no connection");
   /** An engine that answers each action with the next of its replies; an Error is a refusal. */
   function engine(replies: Record<string, Array<string | Error>>) {
     const asked: Array<Record<string, unknown>> = [];
-    const ask = async (_state: unknown, body: { action: string } & Record<string, unknown>) => {
+    const ask = async (_state: unknown, body: { action: string } & Record<string, unknown>, sent?: () => void) => {
       asked.push(body);
       const reply = replies[body.action]?.shift() ?? new Error("refused");
+      if (reply !== unsent) sent?.();
       if (reply instanceof Error) throw reply;
       return reply;
     };
@@ -148,6 +152,12 @@ describe("stopIfIdle", () => {
     const { ask } = engine({ busy: [idle], stop: [reply] });
     expect(await stopIfIdle(state, "update", ask, () => true)).toBe("lost");
   });
+
+  it("knows a stop that never left was not carried out", async () => {
+    // The engine stalled after its first answer. Nothing reached it, so it is left alone.
+    const { ask } = engine({ busy: [idle], stop: [unsent] });
+    expect(await stopIfIdle(state, "update", ask, () => true)).toBe("unsure");
+  });
 });
 
 describe("host lifecycle", () => {
@@ -191,6 +201,20 @@ describe("host lifecycle", () => {
     const host = listener(mode);
     await expect(requestLifecycle(host.state, "status")).rejects.toThrow();
     expect(host.requests).toEqual(mode === "missing" ? [] : [{ method: "GET", authorized: false }]);
+  });
+
+  it("says a question left only once it is written to the engine that proved itself", async () => {
+    const sent = vi.fn();
+    const host = listener("valid");
+    await askHost(host.state, { action: "status" }, sent);
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(host.requests).toHaveLength(2);
+  });
+
+  it.each(["missing", "wrong", "close", "oversized"] as const)("does not say a question left that was never written (%s)", async (mode) => {
+    const sent = vi.fn();
+    await expect(askHost(listener(mode).state, { action: "status" }, sent)).rejects.toThrow();
+    expect(sent).not.toHaveBeenCalled();
   });
 
   it.each(["stopped", "update"] as const)("records %s for an older host only after its state disappears", async (reason) => {

@@ -135,7 +135,13 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
         "Device not found",
       );
       expect((await describe()).status).toBe(401);
-      expect((await run("stop")).stdout).toContain("Host is stopping");
+      if (runtime) {
+        // No turn is running, so an idle stop that is read in time is carried out.
+        const idle = await askHost(running, { action: "stop", reason: "update", ifIdle: true, before: Date.now() + 3_000 });
+        expect(JSON.parse(idle)).toEqual({ stopping: true });
+      } else {
+        expect((await run("stop")).stdout).toContain("Host is stopping");
+      }
       await vi.waitFor(() =>
         expect(existsSync(join(directory, "running.json"))).toBe(false),
       );
