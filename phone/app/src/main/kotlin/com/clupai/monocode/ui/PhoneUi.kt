@@ -8,11 +8,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.clupai.monocode.core.ChatFolder
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.SessionSummary
 import com.clupai.monocode.model.FeedChat
 import com.clupai.monocode.model.FeedProject
 import com.clupai.monocode.model.PhoneModel
+import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.Screen
 
 enum class HomeTab
@@ -21,6 +23,38 @@ enum class HomeTab
     Projects,
     More,
 }
+
+/** The parts of a project's page. A chat's folder has all but the first. */
+enum class FolderPart
+{
+    Chats,
+    Changes,
+    Files,
+}
+
+/** A folder to look into, and what this phone may do in it. */
+data class WorkPlace(
+    val machineId: String,
+    val machine: String,
+    val projectId: String,
+    val name: String,
+    /** A chat's own copy. Null is the project's folder. */
+    val cwd: String?,
+    val rights: ProjectRights,
+)
+
+/** Where the chat works. Null until that is known, when the folder is gone, and when the phone may not look into it. */
+internal fun workPlace(projects: List<FeedProject>, machineId: String?, projectId: String, folder: ChatFolder?): WorkPlace?
+{
+    val project = projects.firstOrNull { it.machineId == machineId && it.project.id == projectId }
+    if (folder == null || project == null || !project.rights.files) {
+        return null
+    }
+    return WorkPlace(project.machineId, project.machine, projectId, project.project.displayName, folder.cwd, project.rights)
+}
+
+/** The folder page over the chat [sessionId]. It goes when that chat goes. */
+data class OpenFolder(val sessionId: String, val place: WorkPlace, val part: FolderPart)
 
 /** One page of the app. [depth] says which way it slides in; [key] keeps its scroll position while it is covered. */
 internal sealed class Page(val depth: Int, val key: String)
@@ -32,14 +66,20 @@ internal sealed class Page(val depth: Int, val key: String)
     data object Courses : Page(2, "courses")
     data class Project(val project: HostProject) : Page(1, "project/${project.id}")
     data class Chat(val chat: Screen.Chat) : Page(2, "chat/${chat.sessionId}")
+    data class Folder(val open: OpenFolder) : Page(3, "folder/${open.sessionId}")
 }
 
-internal fun pageFor(screen: Screen, machinesOpen: Boolean, coursesOpen: Boolean): Page = when (screen) {
+internal fun pageFor(
+    screen: Screen,
+    machinesOpen: Boolean,
+    coursesOpen: Boolean,
+    folder: OpenFolder? = null,
+): Page = when (screen) {
     Screen.Pair -> Page.Pair
     Screen.Chats, Screen.Projects -> if (machinesOpen) Page.Machines else Page.Home
     Screen.Recall -> if (coursesOpen) Page.Courses else Page.Recall
     is Screen.Sessions -> Page.Project(screen.project)
-    is Screen.Chat -> Page.Chat(screen)
+    is Screen.Chat -> if (folder?.sessionId == screen.sessionId) Page.Folder(folder) else Page.Chat(screen)
 }
 
 /** A chat opens only when none is up, so a second row tapped while the first slides in does nothing. */
@@ -60,6 +100,8 @@ class PhoneUi(
     machinesOpen: Boolean = false,
     coursesOpen: Boolean = false,
     addingMachine: Boolean = false,
+    addingProject: Boolean = false,
+    folder: OpenFolder? = null,
 )
 {
     var tab by mutableStateOf(tab)
@@ -70,6 +112,12 @@ class PhoneUi(
         private set
     /** The page that connects one more machine is up. */
     var addingMachine by mutableStateOf(addingMachine)
+    /** The page that puts a project on a machine is up. */
+    var addingProject by mutableStateOf(addingProject)
+        private set
+    /** The changes and files a chat works on, open over that chat. */
+    var folder by mutableStateOf(folder)
+        private set
 
     private var project: FeedProject? = null
 
@@ -106,6 +154,35 @@ class PhoneUi(
         }
     }
 
+    fun addProject()
+    {
+        if (model.screen.value == Screen.Projects) {
+            addingProject = true
+        }
+    }
+
+    fun closeNewProject()
+    {
+        addingProject = false
+    }
+
+    /** The project is on its machine: its page takes the place of the one that asked for it. */
+    fun added(project: FeedProject)
+    {
+        if (addingProject) {
+            addingProject = false
+            open(project)
+        }
+    }
+
+    fun openFolder(chat: Screen.Chat, place: WorkPlace, part: FolderPart)
+    {
+        val now = model.screen.value as? Screen.Chat
+        if (now?.sessionId == chat.sessionId && folder == null) {
+            folder = OpenFolder(chat.sessionId, place, part)
+        }
+    }
+
     fun openChat(chat: FeedChat)
     {
         if (mayOpenChat(model.screen.value)) {
@@ -131,12 +208,16 @@ class PhoneUi(
 
     fun shown(screen: Screen)
     {
+        if ((screen as? Screen.Chat)?.sessionId != folder?.sessionId) {
+            folder = null
+        }
         when (screen) {
             Screen.Pair -> {
                 tab = HomeTab.Chats
                 machinesOpen = false
                 coursesOpen = false
                 addingMachine = false
+                addingProject = false
                 project = null
             }
             Screen.Chats, Screen.Projects -> {
@@ -150,12 +231,13 @@ class PhoneUi(
                 // A chat can open from a link or a new chat while one of these is up.
                 machinesOpen = false
                 coursesOpen = false
+                addingProject = false
             }
         }
     }
 
     /** False at the first screen, where back belongs to the system. */
-    val canGoBack: Boolean get() = addingMachine || model.newSession.value != null || !atHome && !atPair ||
+    val canGoBack: Boolean get() = addingMachine || addingProject || model.newSession.value != null || !atHome && !atPair ||
         machinesOpen || atHome && tab != HomeTab.Chats
 
     fun back()
@@ -166,7 +248,9 @@ class PhoneUi(
                     addingMachine = false
                 }
             }
+            addingProject -> addingProject = false
             model.newSession.value != null -> model.closeNewSession()
+            folder != null -> folder = null
             coursesOpen && model.screen.value == Screen.Recall -> coursesOpen = false
             machinesOpen && atHome -> machinesOpen = false
             atHome -> select(HomeTab.Chats)
@@ -187,13 +271,29 @@ class PhoneUi(
     private val atPair: Boolean get() = model.screen.value == Screen.Pair
 }
 
+internal fun OpenFolder?.saved(): List<Any?> = this?.run {
+    listOf(sessionId, part.name, place.machineId, place.machine, place.projectId, place.name, place.cwd,
+        place.rights.files, place.rights.edit, place.rights.terminal)
+}.orEmpty()
+
+internal fun folderFrom(saved: List<Any?>): OpenFolder?
+{
+    if (saved.isEmpty()) {
+        return null
+    }
+    val rights = ProjectRights(saved[7] as Boolean, saved[8] as Boolean, saved[9] as Boolean)
+    val place = WorkPlace(saved[2] as String, saved[3] as String, saved[4] as String, saved[5] as String,
+        saved[6] as String?, rights)
+    return OpenFolder(saved[0] as String, place, FolderPart.valueOf(saved[1] as String))
+}
+
 @Composable
 fun rememberPhoneUi(model: PhoneModel): PhoneUi = rememberSaveable(
     model,
     saver = listSaver(
-        save = { listOf(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine) },
+        save = { listOf<Any?>(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine, it.addingProject) + it.folder.saved() },
         restore = {
-            PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean)
+            PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean, it[4] as Boolean, folderFrom(it.drop(5)))
         },
     ),
 ) { PhoneUi(model) }

@@ -1,9 +1,6 @@
 package com.clupai.monocode.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,9 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -37,8 +32,8 @@ import androidx.compose.ui.unit.dp
 import com.clupai.monocode.R
 import com.clupai.monocode.core.HostProject
 import com.clupai.monocode.core.SessionSummary
-import com.clupai.monocode.model.sessionDisplayTitle
 import com.clupai.monocode.model.FeedChat
+import com.clupai.monocode.model.sessionDisplayTitle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -163,8 +158,6 @@ private fun ChatLine(
     open: () -> Unit,
 )
 {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
     val lines = if (largeText) 2 else 1
     val state = when (mark) {
         ChatMark.NeedsYou -> "Needs you"
@@ -174,8 +167,7 @@ private fun ChatLine(
     val spoken = listOfNotNull(title, state, line.takeIf { it != state }, age, "New".takeIf { finished }).joinToString(", ")
     Box(
         Modifier.fillMaxWidth().testTag(tag)
-            .background(if (pressed) Mono.Fill else Color.Transparent)
-            .clickable(source, indication = null, role = Role.Button, onClick = open)
+            .rowTap(onClick = open)
             .semantics { contentDescription = spoken }
             .heightIn(min = 68.dp)
             .padding(horizontal = 20.dp, vertical = 8.dp),

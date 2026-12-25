@@ -101,9 +101,9 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
         val notice by model.notice.collectAsState()
         val pages = rememberSaveableStateHolder()
         val visited = remember { mutableStateSetOf<Page>() }
-        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen)
+        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen, ui.folder)
         val sheet = newSession.takeIf { screen !is Screen.Chat && screen != Screen.Pair }
-        val covered = sheet != null || ui.addingMachine
+        val covered = sheet != null || ui.addingMachine || ui.addingProject
 
         LaunchedEffect(screen) { ui.shown(screen) }
         LaunchedEffect(page) {
@@ -139,7 +139,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                 val counts = {
                     backCounts(
                         shown.key,
-                        pageFor(model.screen.value, ui.machinesOpen, ui.coursesOpen).key,
+                        pageFor(model.screen.value, ui.machinesOpen, ui.coursesOpen, ui.folder).key,
                         slide.currentState == EnterExitState.Visible && slide.targetState == EnterExitState.Visible,
                     )
                 }
@@ -153,11 +153,13 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                             Page.Courses -> CoursesScreen(ui)
                             is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
                             is Page.Chat -> ChatScreen(ui, shown.chat)
+                            is Page.Folder -> FolderScreen(ui, shown.open.place, shown.open.part)
                         }
                     }
                 }
             }
             Over(ui.addingMachine, Mono.Background) { PairScreen(model) { ui.addingMachine = false } }
+            Over(ui.addingProject, Mono.Surface) { NewProjectSheet(ui) }
             Over(sheet != null, Mono.Surface) {
                 // Keep the last complete page on screen while it leaves.
                 var last by remember { mutableStateOf(NewSessionState()) }
@@ -166,12 +168,12 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                 }
                 NewChatSheet(model, sheet ?: last)
             }
-            if (covered || screen !is Screen.Chat) {
+            if (covered || page !is Page.Chat) {
                 NoticeBubble(
                     model,
                     Modifier.align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                        .padding(bottom = if (covered || screen == Screen.Pair || screen == Screen.Recall) 12.dp else 88.dp),
+                        .padding(bottom = if (covered || lowNotice(page)) 12.dp else 88.dp),
                 )
             }
         }
@@ -179,9 +181,12 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
     }
 }
 
+/** Whether a notice may stand at the bottom edge: nothing floats there on these pages. */
+private fun lowNotice(page: Page): Boolean = page == Page.Pair || page == Page.Recall || page == Page.Courses || page is Page.Folder
+
 /** A page that lies over everything, comes up from below and keeps touches from what is behind it. */
 @Composable
-private fun BoxScope.Over(visible: Boolean, color: Color, content: @Composable () -> Unit)
+internal fun BoxScope.Over(visible: Boolean, color: Color, content: @Composable () -> Unit)
 {
     AnimatedVisibility(
         visible,

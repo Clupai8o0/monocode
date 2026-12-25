@@ -94,6 +94,16 @@ fun Modifier.tap(
     }.clickable(source, indication = null, enabled = enabled, onClickLabel = label, role = role, onClick = onClick)
 }
 
+/** A tap on a row as wide as the page: the whole row lights up under the finger. */
+@Composable
+fun Modifier.rowTap(enabled: Boolean = true, onClick: () -> Unit): Modifier
+{
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    return background(if (pressed) Mono.Fill else Color.Transparent)
+        .clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+}
+
 @Composable
 fun MonoIcon(@DrawableRes id: Int, size: Dp, modifier: Modifier = Modifier, tint: Color = Mono.Text)
 {
@@ -384,6 +394,34 @@ fun Nothing(title: String, detail: String, modifier: Modifier = Modifier)
     }
 }
 
+/** In place of a list: why it isn't there, or that there is nothing in it. */
+@Composable
+fun PageNote(text: String, again: (() -> Unit)? = null)
+{
+    Column(
+        Modifier.fillMaxWidth().padding(start = 40.dp, end = 40.dp, top = 48.dp, bottom = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(text, color = Mono.TextMuted, style = Type.Subheadline, textAlign = TextAlign.Center)
+        if (again != null) {
+            TextTap("Try again", again)
+        }
+    }
+}
+
+/** In place of a list that is on its way. */
+@Composable
+fun PageSpinner()
+{
+    Box(
+        Modifier.fillMaxWidth().padding(top = 60.dp).semantics { contentDescription = "Loading" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Spinner(22.dp, Mono.TextMuted)
+    }
+}
+
 /** Small text in the caption style that wraps, for reasons and hints. */
 @Composable
 fun Hint(text: String, modifier: Modifier = Modifier, color: Color = Mono.TextMuted, style: TextStyle = Type.Footnote)
@@ -400,10 +438,10 @@ fun Hint(text: AnnotatedString, modifier: Modifier = Modifier, color: Color = Mo
 /** A field's or card's background with its corners, clipped so nothing inside pokes out. */
 fun Modifier.panel(shape: Shape, color: Color = Mono.Surface): Modifier = clip(shape).background(color)
 
-/** Pull down to read everything again. The ring stays while a machine is still being reached, at most five seconds. */
+/** Pull down to read everything again, and then [then] what only this page shows. The ring stays while a machine is still being reached, at most five seconds. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Refreshable(model: PhoneModel, modifier: Modifier = Modifier, content: @Composable () -> Unit)
+fun Refreshable(model: PhoneModel, modifier: Modifier = Modifier, then: () -> Unit = {}, content: @Composable () -> Unit)
 {
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -419,6 +457,7 @@ fun Refreshable(model: PhoneModel, modifier: Modifier = Modifier, content: @Comp
                     do {
                         delay(100.milliseconds)
                     } while (connecting(model) && began.elapsedNow() < 5.seconds)
+                    then()
                 } finally {
                     refreshing = false
                 }
