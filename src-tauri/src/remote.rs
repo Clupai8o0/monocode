@@ -16,6 +16,7 @@ pub struct RemoteConnections {
     pub(crate) store: Mutex<()>,
     tunnels: Tunnels,
     ssh_setup: Mutex<()>,
+    quiet_setup: Mutex<()>,
     jobs: Mutex<HashMap<String, Arc<Job>>>,
 }
 
@@ -34,13 +35,32 @@ impl RemoteConnections {
     // A grant holds the slot through Touch ID and SSH, even if Settings closes.
     // A background setup hands the slot to its job before dropping this guard.
     fn setup_slot(&self) -> Result<std::sync::MutexGuard<'_, ()>, String> {
-        let busy = "Another SSH connection is being set up. Finish or cancel it first.";
-        let slot = self.ssh_setup.try_lock().map_err(|_| busy)?;
+        self.slot(false)
+    }
+
+    /// One setup a person started and one the app started by itself can run side by side.
+    /// A person is never told to finish or cancel work they did not start and cannot see.
+    fn slot(&self, quiet: bool) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+        let (lock, busy) = if quiet {
+            (
+                &self.quiet_setup,
+                "Another machine is being looked after. Try again shortly.",
+            )
+        } else {
+            (
+                &self.ssh_setup,
+                "Another SSH connection is being set up. Finish or cancel it first.",
+            )
+        };
+        let slot = lock.try_lock().map_err(|_| busy)?;
         let jobs = self
             .jobs
             .lock()
             .map_err(|_| "Connection setup is unavailable")?;
-        if jobs.values().any(|job| !job.view().done) {
+        if jobs
+            .values()
+            .any(|job| job.quiet == quiet && !job.view().done)
+        {
             return Err(busy.into());
         }
         Ok(slot)
@@ -901,16 +921,6 @@ pub(crate) struct PrepareTarget {
     pub(crate) on_failure: PrepareCleanup,
 }
 
-fn start_ssh_job(
-    app: AppHandle,
-    target: SshTarget,
-    name: String,
-    existing: Option<StoredMachine>,
-    upgrade: bool,
-) -> Result<String, String> {
-    start_ssh_job_prepared(app, target, name, existing, upgrade, None)
-}
-
 /// `start_ssh_job` with an optional `PrepareTarget` step first.
 pub(crate) fn start_ssh_job_prepared(
     app: AppHandle,
@@ -920,18 +930,47 @@ pub(crate) fn start_ssh_job_prepared(
     upgrade: bool,
     prepare: Option<PrepareTarget>,
 ) -> Result<String, String> {
-    let job = Job::new();
+    start_ssh_job(app, target, name, existing, upgrade, Job::new(), prepare)
+}
+
+/// Whether a failed step says the installer left a busy machine alone.
+fn left_busy(error: String) -> String {
+    if error.contains(remote_ssh::HOST_BUSY) {
+        // Without the login banner and whatever else the machine printed around it.
+        format!(
+            "{}: chats are running on this machine, so it was not updated.",
+            remote_ssh::HOST_BUSY
+        )
+    } else {
+        error
+    }
+}
+
+/// Connects over SSH on a thread of its own and returns the id to poll. A quiet `job` asks
+/// nothing: it uses the keys this desktop already has, and an update it runs waits for turns.
+fn start_ssh_job(
+    app: AppHandle,
+    target: SshTarget,
+    name: String,
+    existing: Option<StoredMachine>,
+    upgrade: bool,
+    job: Arc<Job>,
+    prepare: Option<PrepareTarget>,
+) -> Result<String, String> {
     let id = job.view().id;
     {
         let state = app.state::<RemoteConnections>();
-        let _slot = state.setup_slot()?;
+        let _slot = state.slot(job.quiet)?;
         let mut jobs = state
             .jobs
             .lock()
             .map_err(|_| "Connection setup is unavailable")?;
-        jobs.retain(|_, job| !job.view().done);
+        // The other kind's last result may not have been read yet.
+        jobs.retain(|_, other| other.quiet != job.quiet || !other.view().done);
         jobs.insert(id.clone(), job.clone());
     }
+    // An engine that was set up before and is only being reached again may have stopped.
+    let restartable = existing.is_some() && !upgrade;
     std::thread::spawn(move || {
         let (run, on_failure) = match prepare {
             Some(prepare) => (Some(prepare.run), Some(prepare.on_failure)),
@@ -955,6 +994,7 @@ pub(crate) fn start_ssh_job_prepared(
                         platform,
                         remote_ssh::DEFAULT_PORT,
                         app.path().resource_dir().ok().as_deref(),
+                        false,
                     )?;
                     let (environment_id, token) =
                         install_and_pair(&mut target, platform, script, &job, &askpass)?;
@@ -971,10 +1011,12 @@ pub(crate) fn start_ssh_job_prepared(
                             platform,
                             target.remote_port,
                             app.path().resource_dir().ok().as_deref(),
+                            job.quiet,
                         )?,
                         &job,
                         &askpass,
-                    )?;
+                    )
+                    .map_err(left_busy)?;
                     target.remote_port = reported_port(&output, "Host update")?;
                     existing.ssh = Some(target.clone());
                 } else {
@@ -1000,14 +1042,41 @@ pub(crate) fn start_ssh_job_prepared(
                 }
             };
             job.message("Opening the secure connection…");
-            let tunnel = Tunnel::start(&target, Some(&job), Some(&askpass))?;
-            let descriptor = rpc(
-                &format!("http://127.0.0.1:{}", tunnel.port),
-                &machine.token,
-                Some(&machine.environment_id),
-                "environment.describe",
-                json!({}),
-            )?;
+            // Without the helper SSH runs in batch mode: it gets in with its keys or fails.
+            let ask = (!job.quiet).then_some(&askpass);
+            let describe = |tunnel: &Tunnel, machine: &StoredMachine| {
+                rpc_status(
+                    &format!("http://127.0.0.1:{}", tunnel.port),
+                    &machine.token,
+                    Some(&machine.environment_id),
+                    "environment.describe",
+                    json!({}),
+                )
+            };
+            let mut tunnel = Tunnel::start(&target, Some(&job), ask)?;
+            let descriptor = match describe(&tunnel, &machine) {
+                Ok(descriptor) => descriptor,
+                // SSH got in and nothing answered behind it: the engine is not running, as
+                // after a restart of a machine that does not start it by itself.
+                Err(failure) if restartable && failure.status.is_none() => {
+                    drop(tunnel);
+                    let platform = remote_ssh::detect_platform(&target, &job, &askpass)?;
+                    job.message("Starting MonoCode Host on the machine…");
+                    let output = remote_ssh::run_script(
+                        &target,
+                        platform,
+                        remote_ssh::start_script(platform, target.remote_port),
+                        &job,
+                        &askpass,
+                    )?;
+                    target.remote_port = reported_port(&output, "Host start")?;
+                    machine.ssh = Some(target.clone());
+                    job.message("Opening the secure connection…");
+                    tunnel = Tunnel::start(&target, Some(&job), ask)?;
+                    describe(&tunnel, &machine).map_err(|failure| failure.message)?
+                }
+                Err(failure) => return Err(failure.message),
+            };
             if descriptor.get("protocolVersion").and_then(Value::as_u64) != Some(1) {
                 return Err("This host uses an incompatible protocol version".into());
             }
@@ -1100,6 +1169,8 @@ pub fn remote_ssh_begin(
         name.trim().chars().take(100).collect(),
         None,
         false,
+        Job::new(),
+        None,
     )
 }
 
@@ -1109,21 +1180,27 @@ pub fn remote_ssh_reconnect(
     state: State<'_, RemoteConnections>,
     machine_id: String,
     upgrade: Option<bool>,
+    quiet: Option<bool>,
 ) -> Result<String, String> {
     let machine = state.machine(&app, &machine_id)?;
     let target = machine
         .ssh
         .clone()
         .ok_or("This connection does not use SSH")?;
-    if !upgrade.unwrap_or(false) && predates_own_identity(&target) {
+    let (upgrade, quiet) = (upgrade.unwrap_or(false), quiet.unwrap_or(false));
+    // Moving to the new engine pairs the machine again, which a person has to choose.
+    if (quiet || !upgrade) && predates_own_identity(&target) {
         return Err(remote_ssh::MOVE_TO_NEXT_ENGINE.into());
     }
+    let job = if quiet { Job::quiet() } else { Job::new() };
     start_ssh_job(
         app,
         target,
         machine.name.clone(),
         Some(machine),
-        upgrade.unwrap_or(false),
+        upgrade,
+        job,
+        None,
     )
 }
 
@@ -1156,6 +1233,40 @@ pub fn remote_ssh_cancel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upkeep_and_a_setup_someone_started_do_not_hold_each_other_up() {
+        let state = super::RemoteConnections::default();
+        let add = |job: std::sync::Arc<super::Job>| {
+            state
+                .jobs
+                .lock()
+                .unwrap()
+                .insert(job.view().id, job.clone());
+            job
+        };
+        let upkeep = add(super::Job::quiet());
+        assert!(state.slot(false).is_ok());
+        assert!(state.slot(true).unwrap_err().contains("looked after"));
+        let own = add(super::Job::new());
+        assert!(state.slot(false).unwrap_err().contains("Finish or cancel"));
+        upkeep.fail("over".into());
+        assert!(state.slot(true).is_ok());
+        assert!(state.slot(false).is_err());
+        own.fail("over".into());
+        assert!(state.setup_slot().is_ok());
+    }
+
+    #[test]
+    fn a_busy_machine_is_reported_without_what_else_it_printed() {
+        let busy = super::left_busy(
+            "SSH setup failed: Welcome to Ubuntu\nMONOCODE_HOST_BUSY: chats are running".into(),
+        );
+        assert!(busy.starts_with(super::remote_ssh::HOST_BUSY));
+        assert!(!busy.contains("Ubuntu"));
+        let other = "SSH setup failed: no route to host";
+        assert_eq!(super::left_busy(other.into()), other);
+    }
+
     #[test]
     fn only_connections_paired_with_next_skip_the_move() {
         let target = |remote_port, engine: Option<&str>| super::SshTarget {

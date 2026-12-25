@@ -6,6 +6,8 @@ ENTRY="$BASE/bin/monocode-host"
 VERSION=@@VERSION@@
 PAYLOAD_SHA256=@@PAYLOAD_SHA256@@
 FORCE_UPGRADE=${MONOCODE_HOST_FORCE_UPGRADE:-0}
+# Set by updates nobody asked for: they wait instead of cutting off running turns.
+ONLY_IF_IDLE=${MONOCODE_HOST_ONLY_IF_IDLE:-0}
 HOST_PORT=${MONOCODE_HOST_PORT:-@@DEFAULT_PORT@@}
 HEALTH_TIMEOUT=${MONOCODE_HOST_HEALTH_TIMEOUT:-30}
 
@@ -120,8 +122,8 @@ prune() {
 }
 
 # macOS lacks GNU timeout. Bound even a hung CLI, targeting only our own probe.
-probe() {
-  "$ENTRY" "$@" > "$TMP/probe" 2>/dev/null &
+bounded() {
+  "$@" > "$TMP/probe" 2>/dev/null &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -132,6 +134,23 @@ probe() {
     sleep 0.1
   done
   wait "$pid"
+}
+
+probe() {
+  bounded "$ENTRY" "$@"
+}
+
+# True when the running engine reports turns in flight. The new runtime's CLI
+# asks, because an older one may not know the question. An engine that cannot
+# answer counts as idle: the desktop looked at its chats before starting.
+busy_turns() {
+  deadline=$(( $(date +%s) + 10 ))
+  bounded "$DEST/monocode-host" busy || return 1
+  case "$(cat "$TMP/probe")" in
+    '{"busy":0}') return 1 ;;
+    '{"busy":'[1-9]*) return 0 ;;
+  esac
+  return 1
 }
 
 healthy() {
@@ -418,6 +437,12 @@ mv -f "$TMP/launcher" "$ENTRY"
 # Parse the entire switch before changing anything: a truncated SSH stream
 # must not leave the machine halfway through a restart.
 activate() {
+  if [ "$ONLY_IF_IDLE" = 1 ] && [ -n "$PREVIOUS" ] && [ "$FORCE_UPGRADE" = 1 ] && busy_turns; then
+    # The unpacked runtime stays for the next try; nothing else has changed.
+    prune || :
+    echo 'MONOCODE_HOST_BUSY: chats are running on this machine, so it was not updated.' >&2
+    exit 75
+  fi
   : > "$TMP/backups-before"
   for path in "$BASE"/backups/host-v*.db; do
     if [ -f "$path" ]; then printf '%s\n' "${path##*/}" >> "$TMP/backups-before"; fi

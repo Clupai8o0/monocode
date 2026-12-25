@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   connectionInfo,
+  enableLinger,
   launchAgent,
   startDetached,
   systemdBooted,
@@ -130,6 +131,31 @@ it.skipIf(process.platform === "win32").each(["darwin", "linux"] as const)(
     }
   },
 );
+
+it.each([
+  { name: "is already on", works: [] as string[], on: true, expected: true },
+  { name: "systemd allows it", works: ["loginctl"], on: false, expected: true },
+  { name: "needs sudo", works: ["sudo"], on: false, expected: true },
+  { name: "nobody allows it", works: [], on: false, expected: false },
+])("turns on lingering when it $name", async ({ works, on, expected }) => {
+  let lingering = on;
+  const calls: string[][] = [];
+  const result = await enableLinger("sam", async (command, args) => {
+    if (args.includes("show-user"))
+      return { stdout: lingering ? "yes\n" : "no\n" };
+    calls.push([command, ...args]);
+    if (!works.includes(command)) throw new Error("Interactive authentication required.");
+    lingering = true;
+    return { stdout: "" };
+  });
+  expect(result).toBe(expected);
+  // Nothing is asked of an administrator when a plain call was enough.
+  expect(calls.map(([command]) => command)).toEqual(
+    on ? [] : works[0] === "loginctl" ? ["loginctl"] : ["loginctl", "sudo"],
+  );
+  if (calls[1])
+    expect(calls[1]).toEqual(["sudo", "-n", "loginctl", "enable-linger", "sam"]);
+});
 
 it("detects whether systemd is the init system", () => {
   const root = mkdtempSync(join(tmpdir(), "monocode-systemd-test-"));

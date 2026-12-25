@@ -36,7 +36,7 @@ import { connectionInfo, installService, uninstallService } from "./service";
 import { version } from "../package.json";
 import { protectWindowsDirectory } from "./windows";
 import { recordHostBoot, recordHostStop } from "./boot";
-import { engineIdentity, parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
+import { askHost, engineIdentity, parseStopReason, requestLifecycle, waitForHostStop, type StopReason } from "./lifecycle";
 import { startControlServer } from "./control-server";
 
 process.umask(0o077);
@@ -113,6 +113,7 @@ async function main() {
   service uninstall     Stop the host and remove its service; keeps data
   connection-info       Print the running host's port (JSON, --require-current checks the build)
   status                Check the running host
+  busy                  Print how many turns are running (JSON); exits 2 if the host cannot say
   stop                  Stop the host and interrupt its running turns
   pair --name <device>  Issue a device credential (shown once)
   devices               List paired devices and phones
@@ -212,6 +213,24 @@ Connect another computer using an SSH forward to the loopback port.`);
         ? "Host is stopping"
         : `Host is running (PID ${state.pid}, port ${state.port})`,
     );
+    return;
+  }
+  if (command === "busy") {
+    const state = readRunning();
+    let busy: unknown = 0;
+    if (state) {
+      // An engine from before this question refuses it; so does one that died.
+      busy = await askHost(state, { action: "busy" }).then(
+        (answer) => (JSON.parse(answer) as { busy?: unknown }).busy,
+        () => undefined,
+      );
+    }
+    if (typeof busy !== "number" || !Number.isInteger(busy) || busy < 0) {
+      console.error("The host did not say whether it is busy.");
+      process.exitCode = 2;
+      return;
+    }
+    console.log(JSON.stringify({ busy }));
     return;
   }
   if (command === "relay") {
@@ -464,6 +483,10 @@ Connect another computer using an SSH forward to the loopback port.`);
               answer = { error: error instanceof Error ? error.message : String(error) };
             }
             response.end(JSON.stringify(answer));
+            return;
+          }
+          if (action === "busy") {
+            response.end(JSON.stringify({ busy: engine?.busyCount ?? 0 }));
             return;
           }
           if (action !== "status" && action !== "stop") {

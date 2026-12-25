@@ -119,6 +119,10 @@ case "$1" in
     if [ "$2" = --require-current ] && [ -f "$HOME/stuck" ]; then exit 1; fi
     case "$id" in unhealthy|migrates|drops) exit 1 ;; esac
     echo '{"port":3775,"pid":123}' ;;
+  busy)
+    echo "$id busy" >> "$MONOCODE_TEST_EVENTS"
+    # No file: an engine from before this question, which the CLI reports as 2.
+    if [ -f "$HOME/busy" ]; then cat "$HOME/busy"; else exit 2; fi ;;
   *) exit 1 ;;
 esac
 `,
@@ -133,7 +137,12 @@ esac
     ]);
   }
 
-  function run(data: Buffer, upgrade = false, digest = sha256(data)) {
+  function run(
+    data: Buffer,
+    upgrade = false,
+    digest = sha256(data),
+    onlyIfIdle = false,
+  ) {
     // Only this test's rendered copy accepts a different pin or shorter deadline.
     const input = template
       .replaceAll("@@HOST_DIR_NAME@@", HOST_DIR_NAME)
@@ -178,6 +187,7 @@ if (process.argv[2] === "drops") db.exec("DROP TABLE devices");
 process.exit(0);
 `,
         MONOCODE_HOST_FORCE_UPGRADE: upgrade ? "1" : "0",
+        MONOCODE_HOST_ONLY_IF_IDLE: onlyIfIdle ? "1" : "0",
       },
     });
   }
@@ -234,6 +244,47 @@ unix(
     );
   },
 );
+
+unix("an update nobody asked for waits while turns are running", () => {
+  const { home, active, payload, run, log } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  const second = payload("second");
+  const quiet = () => run(second, true, sha256(second), true);
+
+  writeFileSync(join(home, "busy"), '{"busy":2}\n');
+  const waiting = quiet();
+  expect(waiting.status).toBe(75);
+  expect(waiting.stderr).toContain("MONOCODE_HOST_BUSY");
+  expect(waiting.stdout).toBe("");
+  expect(active()).toBe(original);
+  // The new build asked, as the running one may be too old to know how.
+  expect(log().at(-1)).toBe("second busy");
+  expect(log().join("\n")).not.toContain("uninstall");
+
+  // Once the turns are over, the same request goes through.
+  writeFileSync(join(home, "busy"), '{"busy":0}\n');
+  expect(quiet().status).toBe(0);
+  expect(active()).not.toBe(original);
+  expect(log().slice(-2)).toEqual([
+    "second service uninstall --reason update",
+    "second service install --port 3775 --no-wait",
+  ]);
+});
+
+unix.each([
+  { name: "a person asked", file: '{"busy":2}\n', onlyIfIdle: false },
+  { name: "the engine cannot say", file: undefined, onlyIfIdle: true },
+  { name: "the answer is not a count", file: "busy\n", onlyIfIdle: true },
+])("updates a machine when $name", ({ file, onlyIfIdle }) => {
+  const { home, active, payload, run } = fixture();
+  expect(run(payload("first")).status).toBe(0);
+  const original = active();
+  if (file) writeFileSync(join(home, "busy"), file);
+  const second = payload("second");
+  expect(run(second, true, sha256(second), onlyIfIdle).status).toBe(0);
+  expect(active()).not.toBe(original);
+});
 
 unix.each(["unhealthy", "wrong", "broken", "hung"])(
   "restores the pointer and restarts the previous service after upgrade failure (%s)",

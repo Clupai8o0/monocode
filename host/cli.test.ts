@@ -88,6 +88,7 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
       writeFileSync(join(directory, "owner.lock"), String(process.pid));
       expect((await run("start")).stdout).toContain("Host started");
       expect((await run("status")).stdout).toContain("Host is running");
+      expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });
       await expect(run("serve")).rejects.toThrow("A host already owns");
       const before = JSON.parse((await run("connection-info")).stdout);
       expect(
@@ -131,6 +132,8 @@ it.each([undefined, `${version}-3f4d0ee9f873`])(
         expect(existsSync(join(directory, "running.json"))).toBe(false),
       );
       expect((await run("status")).stdout).toContain("Host is stopped");
+      // Nothing can be cut off on a machine whose engine isn't running.
+      expect(JSON.parse((await run("busy")).stdout)).toEqual({ busy: 0 });
     } finally {
       if (existsSync(join(directory, "running.json"))) {
         const state = JSON.parse(

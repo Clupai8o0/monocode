@@ -546,6 +546,11 @@ export class HostEngine {
     return this.watches.size;
   }
 
+  /** Turns a stop would cut off. An automatic update waits until this is zero. */
+  get busyCount(): number {
+    return this.running.size;
+  }
+
   /** Where the next watch continues from. */
   listPosition(): { bootId: string; listRevision: number } {
     return { bootId: this.boot.bootId, listRevision: this.listRevision };

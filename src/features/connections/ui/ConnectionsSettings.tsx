@@ -20,6 +20,14 @@ import {
   useRemoteMachines,
 } from "../model/connections";
 import {
+  compareVersions,
+  holdMachineUpkeep,
+  setMachineUpdates,
+  upkeepLine,
+  useMachineUpdatesOn,
+  useUpkeepNotes,
+} from "../model/machineUpkeep";
+import {
   REMOTE_PROVIDERS,
   onOldEngine,
   type HostDescriptor,
@@ -43,19 +51,6 @@ type MachineStatus = {
   build?: HostDescriptor["build"] | null;
   platform?: HostDescriptor["platform"];
 };
-
-// Compares dotted release numbers; a pre-release tag counts as the same release.
-function compareVersions(a: string, b: string) {
-  const parts = (value: string) =>
-    value.split(/[-+]/)[0].split(".").map((part) => Number(part) || 0);
-  const left = parts(a);
-  const right = parts(b);
-  for (let index = 0; index < Math.max(left.length, right.length); index++) {
-    const diff = (left[index] ?? 0) - (right[index] ?? 0);
-    if (diff) return Math.sign(diff);
-  }
-  return 0;
-}
 
 class JobStillRunning extends Error {}
 
@@ -290,6 +285,8 @@ export function ConnectionsSettings() {
   const hasNextSsh = machines.some(
     (machine) => machine.ssh && !onOldEngine(machine),
   );
+  const upkeep = useUpkeepNotes();
+  const updatesOn = useMachineUpdatesOn();
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");
@@ -463,8 +460,12 @@ export function ConnectionsSettings() {
               : " · up to date";
       }
     }
+    const note = next ? upkeep[machine.id] : undefined;
     return {
       machine,
+      upkeep: upkeepLine(note),
+      // Its own update or restart is under way: a second one would cross it.
+      tended: note?.kind === "updating" || note?.kind === "starting",
       engine: next && build !== undefined ? engine : undefined,
       seen: next ? lastSeen[machine.id] : undefined,
       needsUpdate: check?.needsUpdate || behind,
@@ -473,7 +474,8 @@ export function ConnectionsSettings() {
         machine.ssh?.remotePort !== 3774 &&
         check?.online &&
         check.secrets,
-      updateAll: next && behind && check?.online,
+      updateAll:
+        next && behind && check?.online && note?.kind !== "updating" && note?.kind !== "starting",
     };
   });
   const behind = rows.filter((row) => row.updateAll).map((row) => row.machine);
@@ -540,6 +542,8 @@ export function ConnectionsSettings() {
     setNotice("");
     const batch = Array.isArray(target);
     const targets = batch ? target : [target];
+    // What a person starts comes first: nothing is begun by itself meanwhile.
+    const release = holdMachineUpkeep();
     try {
       for (const [index, machine] of targets.entries()) {
         if (!alive.current || cancelled.current) break;
@@ -585,6 +589,7 @@ export function ConnectionsSettings() {
         }
       }
     } finally {
+      release();
       submitting.current = false;
       if (alive.current) {
         setBatchProgress("");
@@ -662,6 +667,36 @@ export function ConnectionsSettings() {
           </button>
         )}
       </div>
+      {hasNextSsh && (
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[13px] text-content">
+              Automatic updates
+            </div>
+            <p className="mt-1 text-[12px] leading-relaxed text-content/45">
+              A machine gets this app's engine by itself once no chat is running
+              on it. One that stops answering is started again either way.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Automatic updates"
+            aria-checked={updatesOn}
+            data-machine-updates-switch=""
+            onClick={() => setMachineUpdates(!updatesOn)}
+            className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${
+              updatesOn ? "bg-accent" : "bg-content/20"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 size-4 rounded-full bg-white transition-[left] ${
+                updatesOn ? "left-4.5" : "left-0.5"
+              }`}
+            />
+          </button>
+        </div>
+      )}
       {(batchProgress || behind.length > 0) && (
         <button
           className={`${button} max-w-full self-start break-words`}
@@ -683,7 +718,7 @@ export function ConnectionsSettings() {
       )}
       {machines.length > 0 ? (
         <div className="divide-y divide-stroke overflow-hidden rounded-xl border border-stroke">
-          {rows.map(({ machine, engine, seen, needsUpdate, secrets }) => (
+          {rows.map(({ machine, engine, seen, needsUpdate, secrets, ...row }) => (
             <div key={machine.id}>
               <div className="flex items-center gap-3 px-4 py-4">
                 <Internet className="size-5 shrink-0 text-content/45" />
@@ -704,6 +739,14 @@ export function ConnectionsSettings() {
                   {engine && (
                     <div className="mt-1 text-[12px] text-content/60">
                       {engine}
+                    </div>
+                  )}
+                  {row.upkeep && (
+                    <div
+                      className="mt-1 break-words text-[12px] text-content/60"
+                      aria-live="polite"
+                    >
+                      {row.upkeep}
                     </div>
                   )}
                   {seen !== undefined && (
@@ -738,7 +781,7 @@ export function ConnectionsSettings() {
                     {needsUpdate ? (
                       <button
                         className={button}
-                        disabled={busy}
+                        disabled={busy || row.tended}
                         title="Installs the matching host and restarts it. Active agent turns will be interrupted."
                         onClick={() => void run(machine, true)}
                       >
@@ -747,7 +790,7 @@ export function ConnectionsSettings() {
                     ) : null}
                     <button
                       className={button}
-                      disabled={busy}
+                      disabled={busy || row.tended}
                       onClick={() => void run(machine)}
                     >
                       Reconnect

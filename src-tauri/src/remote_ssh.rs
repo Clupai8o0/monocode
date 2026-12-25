@@ -96,10 +96,20 @@ struct JobData {
 pub struct Job {
     inner: Mutex<JobData>,
     pub cancelled: AtomicBool,
+    /// Started by the app, not by a person: nobody is there to answer a
+    /// question, so SSH must get in with what it has or give up at once.
+    pub quiet: bool,
 }
 impl Job {
     pub fn new() -> Arc<Self> {
+        Self::with(false)
+    }
+    pub fn quiet() -> Arc<Self> {
+        Self::with(true)
+    }
+    fn with(quiet: bool) -> Arc<Self> {
         Arc::new(Self {
+            quiet,
             inner: Mutex::new(JobData {
                 view: JobView {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -171,6 +181,9 @@ impl Job {
         Ok(())
     }
     fn prompt(&self, message: String, confirm: bool) -> Option<String> {
+        if self.quiet {
+            return None;
+        }
         let deadline = Instant::now() + Duration::from_secs(120);
         {
             let mut inner = self.inner.lock().unwrap();
@@ -390,7 +403,7 @@ pub fn detect_platform(
         String::new(),
         job,
         askpass,
-        command(target, true),
+        command(target, !job.quiet),
         PLATFORM_PROBE,
     )?;
     parse_platform(&output)
@@ -423,7 +436,7 @@ pub fn run_script(
             script,
             job,
             askpass,
-            command(target, true),
+            command(target, !job.quiet),
             &[
                 "powershell.exe",
                 "-NoLogo",
@@ -434,7 +447,7 @@ pub fn run_script(
             ],
         )
     } else {
-        run_script_with_command(target, script, job, askpass, command(target, true))
+        run_script_with_command(target, script, job, askpass, command(target, !job.quiet))
     }
 }
 
@@ -602,20 +615,43 @@ fn bootstrap_script_from_template(
     }
 }
 
+/// The installer prints this when `only_if_idle` kept it from updating.
+pub const HOST_BUSY: &str = "MONOCODE_HOST_BUSY";
+
+/// With `only_if_idle` the machine is left as it is while turns are running there, and the
+/// script fails with `HOST_BUSY`. Only the Unix installer can do that.
 pub fn upgrade_script(
     platform: HostPlatform,
     port: u16,
     resource_dir: Option<&Path>,
+    only_if_idle: bool,
 ) -> Result<String, String> {
+    if only_if_idle && platform == HostPlatform::Windows {
+        return Err("Windows machines are not updated automatically yet. In Settings › Connections, choose Update.".into());
+    }
     let script = bootstrap_script(platform, resource_dir)?;
     Ok(match platform {
         HostPlatform::Unix => {
-            format!("MONOCODE_HOST_FORCE_UPGRADE=1\nMONOCODE_HOST_PORT={port}\n{script}")
+            let idle = if only_if_idle {
+                "MONOCODE_HOST_ONLY_IF_IDLE=1\n"
+            } else {
+                ""
+            };
+            format!("MONOCODE_HOST_FORCE_UPGRADE=1\n{idle}MONOCODE_HOST_PORT={port}\n{script}")
         }
         HostPlatform::Windows => format!(
             "$env:MONOCODE_HOST_FORCE_UPGRADE = '1'\n$env:MONOCODE_HOST_PORT = '{port}'\n{script}"
         ),
     })
+}
+
+/// Starts the installed engine if it is not running and prints its port, as the installer does.
+/// The service is registered again where it was lost, so the engine is back after a restart too.
+pub fn start_script(platform: HostPlatform, port: u16) -> String {
+    match platform {
+        HostPlatform::Unix => format!("set -eu\nENTRY=\"$HOME/{HOST_DIR_NAME}/bin/monocode-host\"\n\"$ENTRY\" service install --port {port} >/dev/null\n\"$ENTRY\" connection-info\n"),
+        HostPlatform::Windows => format!("$ErrorActionPreference = 'Stop'\n$base = Join-Path ([Environment]::GetFolderPath('UserProfile')) '{HOST_DIR_NAME}'\n$runtime = [IO.File]::ReadAllText((Join-Path $base 'runtime-path')).Trim()\n$node = Join-Path $runtime 'node.exe'\n$entry = Join-Path $runtime 'host.mjs'\n& $node $entry service install --port {port} | Out-Null\nif ($LASTEXITCODE -ne 0) {{ throw 'The host could not be started.' }}\n& $node $entry connection-info\nif ($LASTEXITCODE -ne 0) {{ throw 'The host did not start.' }}\n"),
+    }
 }
 
 pub fn pairing_script(platform: HostPlatform, name: &str) -> String {
@@ -1126,6 +1162,196 @@ mod tests {
             assert!(TcpStream::connect(("127.0.0.1", target.remote_port)).is_ok());
         }
     }
+    // scripts/machine-setup-e2e-local.sh makes a throwaway Linux machine and runs the two tests
+    // below against it, with the scripts the app itself sends.
+    fn e2e_env(key: &str) -> String {
+        std::env::var(key).expect("Run scripts/machine-setup-e2e-local.sh")
+    }
+
+    fn e2e_target(remote_port: u16) -> SshTarget {
+        SshTarget {
+            target: e2e_env("MONOCODE_SETUP_E2E_TARGET"),
+            port: None,
+            remote_port,
+            engine: Some(NEXT_ENGINE.into()),
+            identity: Some(SshIdentity {
+                key_file: e2e_env("MONOCODE_SETUP_E2E_KEY"),
+                known_hosts_file: e2e_env("MONOCODE_SETUP_E2E_KNOWN_HOSTS"),
+            }),
+        }
+    }
+
+    fn e2e_port(output: &str) -> u16 {
+        let info: serde_json::Value =
+            serde_json::from_str(output.lines().last().unwrap_or("")).unwrap();
+        u16::try_from(info["port"].as_u64().expect("host port")).unwrap()
+    }
+
+    // Only `environment.describe` is answered without the machine's own id.
+    fn e2e_rpc(
+        target: &SshTarget,
+        token: &str,
+        environment: Option<&str>,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let tunnel = Tunnel::start(target, None, None)?;
+        let mut body = serde_json::json!({ "version": 1, "method": method, "params": params });
+        if let Some(environment) = environment {
+            body["environmentId"] = serde_json::json!(environment);
+        }
+        let response = ureq::post(&format!("http://127.0.0.1:{}/rpc", tunnel.port))
+            .set("Authorization", &format!("Bearer {token}"))
+            .send_string(&body.to_string());
+        let response = match response {
+            Ok(response) => response,
+            // The engine says why in the body.
+            Err(ureq::Error::Status(code, refused)) => {
+                let why = refused.into_string().unwrap_or_default();
+                return Err(format!("{method}: {code} {why}"));
+            }
+            Err(error) => return Err(format!("{method}: {error}")),
+        };
+        let value: serde_json::Value =
+            serde_json::from_reader(response.into_reader()).map_err(|error| error.to_string())?;
+        Ok(value["result"].clone())
+    }
+
+    fn e2e_describe(target: &SshTarget, token: &str) -> Result<serde_json::Value, String> {
+        let nothing = serde_json::json!({});
+        e2e_rpc(target, token, None, "environment.describe", nothing)
+    }
+
+    fn e2e_wait(what: &str, seconds: u64, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while !done() {
+            assert!(Instant::now() < deadline, "Waited {seconds}s for {what}");
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the throwaway machine from scripts/machine-setup-e2e-local.sh"]
+    fn e2e_machine_is_set_up_updated_only_when_idle_and_started_again() {
+        let unix = HostPlatform::Unix;
+        // Nobody is there to answer a prompt, as when the app looks after a machine by itself.
+        let job = Job::quiet();
+        let askpass = job.askpass().unwrap();
+        let fresh = e2e_target(DEFAULT_PORT);
+        let run = |script: String| run_script(&fresh, unix, script, &job, &askpass);
+        assert!(detect_platform(&fresh, &job, &askpass).unwrap() == unix);
+
+        // A machine with nothing on it gets Node, the engine and a service that outlives the login.
+        let started = Instant::now();
+        let port = e2e_port(&run(bootstrap_script(unix, None).unwrap()).unwrap());
+        eprintln!("set up in {:?}, port {port}", started.elapsed());
+        let service = run(format!(
+            "set -eu\n\
+export XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n\
+printf 'service=%s\\n' \"$(systemctl --user is-active {unit} || :)\"\n\
+printf 'boot=%s\\n' \"$(systemctl --user is-enabled {unit} || :)\"\n\
+loginctl show-user \"$(id -un)\" -p Linger\n",
+            unit = "monocode-next-host.service"
+        ))
+        .unwrap();
+        for line in ["service=active", "boot=enabled", "Linger=yes"] {
+            assert!(service.lines().any(|found| found == line), "{service}");
+        }
+
+        let target = e2e_target(port);
+        let pair = run(pairing_script(unix, "setup e2e")).unwrap();
+        let pair: serde_json::Value =
+            serde_json::from_str(pair.lines().last().unwrap_or("")).unwrap();
+        let token = pair["token"].as_str().expect("pairing token").to_string();
+        let saved = format!("{port} {token}");
+        std::fs::write(e2e_env("MONOCODE_SETUP_E2E_PAIRING"), saved).unwrap();
+        let describe = || e2e_describe(&target, &token).unwrap();
+        let first = describe();
+        let environment = first["environmentId"].as_str().expect("machine id");
+        let rpc = |method: &str, params: serde_json::Value| {
+            e2e_rpc(&target, &token, Some(environment), method, params).unwrap()
+        };
+        // A phone can only be paired with a machine that says it takes phones.
+        let has = |list: &serde_json::Value, name: &str| {
+            list.as_array()
+                .is_some_and(|all| all.iter().any(|entry| entry == name))
+        };
+        assert!(has(&first["capabilities"], "phones"), "{first}");
+        assert!(has(&first["providers"], "claude"), "{first}");
+        assert_eq!(
+            first["build"]["id"],
+            serde_json::json!(unix_host_build(None).id)
+        );
+
+        // A chat is running: an update nobody asked for leaves the machine as it is.
+        let project = rpc(
+            "projects.open",
+            serde_json::json!({ "cwd": e2e_env("MONOCODE_SETUP_E2E_PROJECT") }),
+        );
+        let session = rpc(
+            "commands.dispatch",
+            serde_json::json!({
+                "type": "create", "commandId": "e2e-create", "projectId": project["id"],
+                "harness": "claude", "model": "claude:sonnet-5", "runtimeMode": "full-access",
+            }),
+        );
+        rpc(
+            "commands.dispatch",
+            serde_json::json!({
+                "type": "send", "commandId": "e2e-send", "sessionId": session["sessionId"],
+                "text": "[[fake:tool secs=75]]",
+            }),
+        );
+        let ask = format!("\"$HOME/{HOST_DIR_NAME}/bin/monocode-host\" busy\n");
+        let busy = || run(ask.clone()).unwrap();
+        e2e_wait("the chat to start", 30, || busy().contains("\"busy\":1"));
+        let newer = e2e_env("MONOCODE_SETUP_E2E_NEWER");
+        let newer = Path::new(&newer);
+        let update = || run(upgrade_script(unix, port, Some(newer), true).unwrap());
+        let refused = update().unwrap_err();
+        assert!(refused.contains(HOST_BUSY), "{refused}");
+        assert_eq!(describe()["build"], first["build"]);
+        assert!(
+            busy().contains("\"busy\":1"),
+            "the refused update cut the chat off"
+        );
+
+        // The chat is over: now the same update goes in, on the same port, with the pairing kept.
+        e2e_wait("the chat to end", 150, || busy().contains("\"busy\":0"));
+        assert_eq!(e2e_port(&update().unwrap()), port);
+        let second = describe();
+        assert_eq!(
+            second["build"]["id"],
+            serde_json::json!(unix_host_build(Some(newer)).id)
+        );
+        assert_ne!(second["build"]["id"], first["build"]["id"]);
+        assert_eq!(second["environmentId"], first["environmentId"]);
+
+        // The engine has stopped: starting it again installs nothing and changes nothing.
+        let stop = "set -eu\n\
+export XDG_RUNTIME_DIR=\"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\"\n\
+systemctl --user stop monocode-next-host.service\n";
+        run(stop.into()).unwrap();
+        assert!(e2e_describe(&target, &token).is_err());
+        assert_eq!(e2e_port(&run(start_script(unix, port)).unwrap()), port);
+        assert_eq!(describe()["build"], second["build"]);
+    }
+
+    #[test]
+    #[ignore = "requires the throwaway machine from scripts/machine-setup-e2e-local.sh"]
+    fn e2e_machine_answers_again_after_a_restart() {
+        let saved = std::fs::read_to_string(e2e_env("MONOCODE_SETUP_E2E_PAIRING")).unwrap();
+        let (port, token) = saved.split_once(' ').unwrap();
+        let target = e2e_target(port.parse().unwrap());
+        // Nothing is run on the machine first: the engine has to be up by itself.
+        let described = e2e_describe(&target, token);
+        let newer = e2e_env("MONOCODE_SETUP_E2E_NEWER");
+        assert_eq!(
+            described.unwrap()["build"]["id"],
+            serde_json::json!(unix_host_build(Some(Path::new(&newer))).id)
+        );
+    }
+
     #[test]
     fn ssh_targets_cannot_inject_options_or_shell_commands() {
         for target in [
@@ -1398,7 +1624,7 @@ esac
         let result = run_unix_script(home, &bin, &bootstrap, "30");
         assert!(!result.status.success());
 
-        let script = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home)).unwrap();
+        let script = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home), false).unwrap();
         let result = run_unix_script(home, &bin, &script, "30");
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(result.status.success(), "{stderr}");
@@ -1407,6 +1633,80 @@ esac
         let pointer = fs::read_to_string(base.join("runtime-path")).unwrap();
         assert_ne!(pointer.trim(), damaged.display().to_string());
         assert!(Path::new(pointer.trim()).join("monocode-host").exists());
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn an_update_nobody_asked_for_waits_for_turns_and_a_stopped_engine_is_started() {
+        use std::fs;
+        let host = |build: &str| {
+            format!(
+                r#"# {build}
+case "$1" in
+  --help) echo 'default ~/.monocode-next-host' ;;
+  --version) echo "$APP_VERSION" ;;
+  service) echo "$*" >> "$HOME/calls" ;;
+  connection-info) echo '{{"port":4000,"pid":123}}' ;;
+  busy) cat "$HOME/busy" ;;
+  *) exit 1 ;;
+esac
+"#
+            )
+        };
+        let (resources, bin) = fake_unix_machine(&host("first"));
+        let home = resources.path();
+        let pointer = || fs::read_to_string(home.join(HOST_DIR_NAME).join("runtime-path")).unwrap();
+        let install = bootstrap_script(HostPlatform::Unix, Some(home)).unwrap();
+        assert!(run_unix_script(home, &bin, &install, "30").status.success());
+        let first = pointer();
+
+        fs::write(home.join("host/monocode-host.mjs"), host("second")).unwrap();
+        let quiet = upgrade_script(HostPlatform::Unix, DEFAULT_PORT, Some(home), true).unwrap();
+        fs::write(home.join("busy"), "{\"busy\":1}\n").unwrap();
+        let result = run_unix_script(home, &bin, &quiet, "30");
+        assert_eq!(result.status.code(), Some(75));
+        assert!(String::from_utf8_lossy(&result.stderr).contains(HOST_BUSY));
+        assert_eq!(pointer(), first);
+        assert!(!fs::read_to_string(home.join("calls"))
+            .unwrap()
+            .contains("uninstall"));
+
+        fs::write(home.join("busy"), "{\"busy\":0}\n").unwrap();
+        let result = run_unix_script(home, &bin, &quiet, "30");
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert_ne!(pointer(), first);
+
+        let result = run_unix_script(home, &bin, &start_script(HostPlatform::Unix, 4321), "30");
+        assert_eq!(result.stdout, b"{\"port\":4000,\"pid\":123}\n");
+        assert!(fs::read_to_string(home.join("calls"))
+            .unwrap()
+            .ends_with("service install --port 4321\n"));
+    }
+
+    #[test]
+    fn a_job_nobody_started_never_waits_for_an_answer() {
+        let job = Job::quiet();
+        assert_eq!(job.prompt("Password:".into(), false), None);
+        assert!(job.view().prompt.is_none());
+        let target = SshTarget {
+            target: "user@example.com".into(),
+            port: None,
+            remote_port: DEFAULT_PORT,
+            engine: None,
+            identity: None,
+        };
+        let args = |interactive| {
+            command(&target, interactive)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert!(args(!job.quiet).contains(&"BatchMode=yes".to_string()));
+        assert!(args(!Job::new().quiet).contains(&"BatchMode=no".to_string()));
     }
 
     #[test]
@@ -1418,9 +1718,10 @@ esac
         assert!(identity.contains(&format!("DEFAULT_PORT = {DEFAULT_PORT};")));
         for platform in [HostPlatform::Unix, HostPlatform::Windows] {
             let bootstrap = bootstrap_script(platform, dir).unwrap();
-            let upgrade = upgrade_script(platform, DEFAULT_PORT, dir).unwrap();
+            let upgrade = upgrade_script(platform, DEFAULT_PORT, dir, false).unwrap();
             let pairing = pairing_script(platform, "Test desktop");
-            for script in [&bootstrap, &upgrade, &pairing] {
+            let start = start_script(platform, DEFAULT_PORT);
+            for script in [&bootstrap, &upgrade, &pairing, &start] {
                 assert!(script.contains(".monocode-next-host"));
                 assert!(!script.contains(".monocode-host"));
                 assert!(!script.contains("monocode-host.service"));
@@ -1444,12 +1745,21 @@ esac
         assert!(script.contains("checksum mismatch"));
         assert!(script.contains("\"$FORCE_UPGRADE\" = 1"));
         assert!(script.contains("service uninstall"));
-        let upgrade = upgrade_script(HostPlatform::Unix, 4321, dir).unwrap();
+        let upgrade = upgrade_script(HostPlatform::Unix, 4321, dir, false).unwrap();
         assert!(upgrade.starts_with("MONOCODE_HOST_FORCE_UPGRADE=1\nMONOCODE_HOST_PORT=4321\n"));
         assert!(!upgrade.contains('\r'));
-        assert!(upgrade_script(HostPlatform::Windows, DEFAULT_PORT, None)
+        assert!(upgrade_script(HostPlatform::Unix, 4321, dir, true)
             .unwrap()
-            .starts_with("$env:MONOCODE_HOST_FORCE_UPGRADE = '1'"));
+            .starts_with(
+                "MONOCODE_HOST_FORCE_UPGRADE=1\nMONOCODE_HOST_ONLY_IF_IDLE=1\nMONOCODE_HOST_PORT=4321\n"
+            ));
+        assert!(
+            upgrade_script(HostPlatform::Windows, DEFAULT_PORT, None, false)
+                .unwrap()
+                .starts_with("$env:MONOCODE_HOST_FORCE_UPGRADE = '1'")
+        );
+        // Its installer cannot wait for turns, so it never runs unasked.
+        assert!(upgrade_script(HostPlatform::Windows, DEFAULT_PORT, None, true).is_err());
     }
     #[test]
     fn remote_platform_probe_handles_cmd_powershell_and_unix() {
