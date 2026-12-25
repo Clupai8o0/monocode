@@ -25,11 +25,18 @@ export function parseStopReason(reason: unknown = "stopped"): StopReason {
   return reason;
 }
 
+type RunningHost = { port: number; secret: string; enginePublicKey?: string };
+
 export async function requestLifecycle(
-  state: { port: number; secret: string; enginePublicKey?: string },
+  state: RunningHost,
   action: "status" | "stop",
   reason: StopReason = "stopped",
 ): Promise<void> {
+  await askHost(state, { action, ...(action === "stop" ? { reason } : {}) });
+}
+
+/** Asks the running engine something only this user's own commands may ask. */
+export async function askHost(state: RunningHost, body: { action: string } & Record<string, unknown>): Promise<string> {
   const invalid = new Error("Could not verify the running host");
   if (!state.enginePublicKey || !/^[\w-]{43}$/.test(state.enginePublicKey) ||
     !Number.isInteger(state.port) || state.port < 1 || state.port > 65535) throw invalid;
@@ -56,11 +63,18 @@ export async function requestLifecycle(
       throw invalid;
     }
     // A reconnect could reach a different listener. Only write on the socket that proved its identity.
-    await new Promise<void>((resolve, reject) => {
+    return await new Promise<string>((resolve, reject) => {
       const post = request({ ...options, method: "POST" }, (response) => {
-        response.resume();
-        if (response.statusCode === 200) resolve();
-        else reject(invalid);
+        let answer = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => {
+          answer += chunk;
+        });
+        response.on("error", reject);
+        response.on("end", () => {
+          if (response.statusCode === 200) resolve(answer);
+          else reject(invalid);
+        });
       });
       post.on("error", reject);
       post.once("socket", (assigned) => {
@@ -70,7 +84,7 @@ export async function requestLifecycle(
         }
         post.setHeader("Authorization", `Bearer ${state.secret}`);
         post.setHeader("Content-Type", "application/json");
-        post.end(JSON.stringify({ action, ...(action === "stop" ? { reason } : {}) }));
+        post.end(JSON.stringify(body));
       });
     });
   } finally {

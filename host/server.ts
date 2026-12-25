@@ -17,7 +17,9 @@ import {
   type RemoteProvider,
   type SessionWatchParams,
 } from "../src/features/connections/model/protocol";
+import { NotAllowed, PhoneAccess } from "./access";
 import { HostEngine } from "./engine";
+import type { HostDevice } from "./store";
 import { MAX_PUBLISH_BODY } from "../src/features/phoneHub/model/limits";
 import { readCliSettings, requireCliSettingKey, writeCliSetting } from "./cli-settings";
 import { listAccounts } from "./accounts";
@@ -144,16 +146,26 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
   return binaries.join("\n");
 }
 
-export function createHostServer(
+type HostRpcOptions = {
+  prewarmModels?: boolean;
+  unavailableProviders?: Partial<Record<RemoteProvider, string>>;
+  build?: HostDescriptor["build"];
+};
+/** Who is asking. It is looked up again while a request runs, because the
+ * device may be revoked in the meantime. */
+export type HostCaller = { device(): HostDevice | undefined };
+/** Answers one request, whichever way it came in: local HTTP or the relay. */
+export type HostRpc = (
+  input: Record<string, unknown>,
+  caller: HostCaller,
+  signal: AbortSignal,
+) => Promise<{ status: number; body: string }>;
+
+export function createHostRpc(
   engine: HostEngine,
   providers: RemoteProvider[],
-  lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
-  options: {
-    prewarmModels?: boolean;
-    unavailableProviders?: Partial<Record<RemoteProvider, string>>;
-    build?: HostDescriptor["build"];
-  } = {},
-) {
+  options: HostRpcOptions = {},
+): HostRpc {
   const catalogs = new Map<
     string,
     { binaries: string; probed: number; catalog: Promise<HostModelCatalog> }
@@ -286,6 +298,548 @@ export function createHostServer(
       }
     })(), 0).unref?.();
   }
+  const dispatch = async (
+    method: unknown,
+    params: Record<string, unknown>,
+    device: HostDevice,
+    caller: HostCaller,
+    signal: AbortSignal,
+  ): Promise<unknown> => {
+    let result: unknown;
+    switch (method) {
+      case "secrets.list":
+        result = engine.store.listSecretRefs();
+        break;
+      case "secrets.set":
+      case "secrets.remove": {
+        if (!isSecretName(params.name)) throw new Error("Invalid or reserved secret name");
+        if (method === "secrets.set") {
+          if (!isSecretRef(params.ref)) throw new Error("Invalid 1Password reference");
+          engine.store.setSecretRef(params.name, params.ref);
+        } else {
+          engine.store.removeSecretRef(params.name);
+        }
+        engine.secrets.clear();
+        result = { ok: true };
+        break;
+      }
+      case "secrets.check":
+        result = await engine.secrets.check(engine.store.listSecretRefs());
+        break;
+      case "sync.get":
+      case "sync.put": {
+        const { name, body, baseRev } = params;
+        if (typeof name !== "string" || !/^[a-z0-9-]{1,40}$/.test(name)) {
+          throw new Error("Invalid sync document name");
+        }
+        if (method === "sync.get") {
+          result = engine.store.syncGet(name);
+          break;
+        }
+        if (typeof baseRev !== "number" || !Number.isSafeInteger(baseRev) || baseRev < 0) {
+          throw new Error("Invalid sync revision");
+        }
+        if (typeof body !== "string" || Buffer.byteLength(body) > 2 * 1024 * 1024) {
+          throw new Error("Sync document must be JSON text up to 2 MB");
+        }
+        try {
+          JSON.parse(body);
+        } catch {
+          throw new Error("Invalid sync document JSON");
+        }
+        result = engine.store.syncPut(name, body, baseRev, device.id);
+        break;
+      }
+      case "environment.describe":
+        result = {
+          protocolVersion: HOST_PROTOCOL_VERSION,
+          environmentId: engine.store.environmentId,
+          name: hostname(),
+          platform: process.platform,
+          build: options.build ?? { version },
+          boot: engine.boot,
+          // Older clients validate this list against Codex and Claude only.
+          providers: providers.filter((provider) =>
+            Array.isArray(params.supportedProviders)
+              ? params.supportedProviders.includes(provider)
+              : provider === "codex" || provider === "claude"
+          ),
+          capabilities: [
+            "sessions",
+            "accounts",
+            "secrets",
+            "sessions.watch",
+            "projects.browse",
+            "projects.origin",
+            "settings",
+            "models.list",
+            "approvals",
+            "questions",
+            "diff",
+            "git.branches",
+            "git.switch",
+            "git.createBranch",
+            "git.worktrees",
+            "git.worktreeCreate",
+            "files.read",
+            "files.list",
+            "files.index",
+            "workspace.run",
+            "files.search",
+            "files.searchContent",
+            "files.create",
+            "files.write",
+            "git.index",
+            "git.fileDiff",
+            "git.action",
+            "attachments.upload",
+            "attachments.read",
+            "sessions.draft",
+            "sessions.plan",
+            "sessions.queue",
+            // Leads call back through the app's CLI, so only an engine
+            // started with --cli-path (the app's own) can run them.
+            ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
+          ],
+        };
+        break;
+      case "accounts.list": {
+        try {
+          result = listAccounts(engine.store.directory).map(({ id, provider, label }) => ({ id, provider, label }));
+        } catch (error) {
+          console.error("Could not list host accounts:", error);
+          throw new Error("Could not read accounts.json on this host; check its format and permissions");
+        }
+        break;
+      }
+      // Any full device may publish: pairings have no trusted device role.
+      case "node.publish":
+        result = engine.mirror.publish(params);
+        break;
+      case "node.ack":
+        result = engine.mirror.ack(params);
+        break;
+      case "projects.list": {
+        const machine = {
+          id: engine.store.environmentId, name: hostname(), online: true, lastSeenAt: Date.now(),
+        };
+        result = [
+          ...engine.store.projects().map((project) => ({ ...project, machine })),
+          ...engine.mirror.projects(),
+        ];
+        break;
+      }
+      case "projects.browse":
+        result = await browseHostDirectories(params.path);
+        break;
+      case "projects.open":
+        if (params.origin !== undefined && params.origin !== "cli") {
+          throw new Error("Invalid project origin");
+        }
+        result = await engine.openProject(String(params.cwd ?? ""), params.origin);
+        break;
+      case "settings.get": {
+        const settings = readCliSettings(engine.store);
+        if (params.key === undefined) {
+          result = settings;
+        } else {
+          const key = requireCliSettingKey(params.key);
+          result = { key, value: settings[key] };
+        }
+        break;
+      }
+      case "settings.set": {
+        const key = requireCliSettingKey(params.key);
+        result = { key, value: writeCliSetting(engine.store, key, params.value) };
+        break;
+      }
+      case "models.list":
+        if (params.harness !== undefined) {
+          if (!isRemoteProvider(params.harness) ||
+            (!providers.includes(params.harness) && options.unavailableProviders?.[params.harness] === undefined))
+            throw new Error("Unknown harness for models.list");
+          result = await harnessModels(params.projectId, params.harness as RemoteProvider);
+        } else {
+          result = await models(params.projectId);
+        }
+        break;
+      case "sessions.list": {
+        const projectId = String(params.projectId ?? "");
+        if (projectId.startsWith("node:")) {
+          result = engine.mirror.summaries(projectId);
+          break;
+        }
+        const project = engine.store.project(projectId);
+        const summaries = engine.store.summaries(projectId);
+        const paths = [...new Set(summaries.map((session) => session.cwd ?? project.cwd))];
+        const branches = new Map(await Promise.all(paths.map(async (cwd) => {
+          const branch = await exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+            cwd, timeout: 2_000,
+          }).then(({ stdout }) => stdout.trim()).catch(() => "");
+          return [cwd, branch] as const;
+        })));
+        result = summaries.map((session) => ({
+          ...session,
+          repo: project.name,
+          branch: branches.get(session.cwd ?? project.cwd) || undefined,
+          worktreeCwd: session.cwd && session.cwd !== project.cwd
+            ? session.cwd : undefined,
+        }));
+        break;
+      }
+      case "sessions.update": {
+        const sessionId = String(params.sessionId ?? "");
+        const current = engine.store.session(sessionId);
+        if (current.projectId !== params.projectId)
+          throw new Error("Session does not belong to this project");
+        const patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null } = {};
+        if (params.title !== undefined) {
+          if (typeof params.title !== "string") throw new Error("Invalid session title");
+          patch.title = params.title;
+        }
+        if (params.archived !== undefined) {
+          if (typeof params.archived !== "boolean") throw new Error("Invalid archive value");
+          patch.archived = params.archived;
+        }
+        if (params.pinned !== undefined) {
+          if (typeof params.pinned !== "boolean") throw new Error("Invalid pin value");
+          patch.pinned = params.pinned;
+        }
+        if (params.linkedWorkItem !== undefined) {
+          const item = params.linkedWorkItem;
+          const parsed = item && typeof item === "object" && !Array.isArray(item)
+            ? parseGithubWorkItemUrl(String((item as LinkedWorkItem).url ?? ""))
+            : null;
+          if (item !== null && (
+            typeof item !== "object" || Array.isArray(item) ||
+            !parsed ||
+            parsed.kind !== (item as LinkedWorkItem).kind ||
+            parsed.repo !== (item as LinkedWorkItem).repo ||
+            parsed.number !== (item as LinkedWorkItem).number ||
+            parsed.url !== (item as LinkedWorkItem).url
+          )) throw new Error("Invalid linked work item");
+          patch.linkedWorkItem = item as LinkedWorkItem | null;
+        }
+        if (Object.keys(patch).length === 0) throw new Error("No session changes supplied");
+        result = engine.updateSession(sessionId, patch);
+        break;
+      }
+      case "sessions.delete": {
+        const sessionId = String(params.sessionId ?? "");
+        const current = engine.store.session(sessionId);
+        if (current.projectId !== params.projectId)
+          throw new Error("Session does not belong to this project");
+        engine.deleteSession(sessionId);
+        result = { deleted: true };
+        break;
+      }
+      case "sessions.sync": {
+        const sessionId = String(params.sessionId ?? "");
+        const revision = Number.isSafeInteger(params.revision) ? Number(params.revision) : undefined;
+        result = transfers.respond(
+          sessionId,
+          sessionId.startsWith("node:")
+            ? engine.mirror.sync(sessionId, revision)
+            : engine.store.sync(sessionId, revision),
+        );
+        break;
+      }
+      case "node.commands":
+        result = await engine.mirror.commands(params, signal, () => !!caller.device());
+        break;
+      case "sessions.watch":
+        result = await engine.watch(params as SessionWatchParams, signal);
+        break;
+      case "sessions.syncChunk":
+        result = transfers.chunk(
+          String(params.sessionId ?? ""),
+          String(params.transfer ?? ""),
+          Number(params.offset),
+        );
+        break;
+      case "sessions.get": {
+        const value = engine.store.session(String(params.sessionId ?? ""));
+        result = value.revision === params.revision ? null : value;
+        break;
+      }
+      case "events.read": {
+        if (!Number.isSafeInteger(params.after) || Number(params.after) < 0)
+          throw new Error("Invalid event cursor");
+        result = engine.store.events(
+          String(params.sessionId ?? ""),
+          Number(params.after),
+        );
+        break;
+      }
+      case "commands.dispatch":
+        if ((typeof params.sessionId === "string" && params.sessionId.startsWith("node:")) ||
+          (params.type === "create" && typeof params.projectId === "string" && params.projectId.startsWith("node:"))) {
+          result = await engine.mirror.dispatch(params);
+          break;
+        }
+        // A new chat may only use a harness this host found at startup;
+        // others would start and fail at once (seen in the s7 smoke run).
+        if (
+          params.type === "create" &&
+          !providers.includes(params.harness as RemoteProvider)
+        )
+          throw new Error(
+            `${String(params.harness)} is not available on this host; choose ${providers.join(" or ") || "another harness"}`,
+          );
+        result = engine.command(params);
+        break;
+      case "attachments.upload":
+        result = writeAttachmentChunk(engine.store, params);
+        break;
+      case "attachments.read":
+        result = readAttachmentChunk(engine.store, params);
+        break;
+      case "devices.revokeSelf":
+        // Only the caller's own credential. Sessions and other devices
+        // are unaffected; the host keeps running.
+        result = { revoked: engine.store.revokeDevice(device.id) };
+        break;
+      case "git.diff": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        const diff = await exec(
+          "git",
+          [
+            "-c",
+            "core.pager=cat",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+            "--",
+          ],
+          {
+            cwd: await resolveHostWorktreeAsync(project.cwd, params.cwd),
+            timeout: 10_000,
+            maxBuffer: 2 * 1024 * 1024,
+          },
+        );
+        result = diff.stdout;
+        break;
+      }
+      case "git.branches": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await hostBranches(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+        );
+        break;
+      }
+      case "git.switch": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+        result = await engine.withIdleProject(project.id, () =>
+          switchHostBranch(cwd, params.branch, params.remote),
+        );
+        break;
+      }
+      case "git.createBranch": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+        result = await engine.withIdleProject(project.id, () =>
+          createHostBranch(cwd, params.branch),
+        );
+        break;
+      }
+      case "git.worktrees": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await hostWorktrees(project.cwd);
+        break;
+      }
+      case "git.worktreeCreate": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+        result = await engine.withIdleProject(project.id, () =>
+          createHostWorktree(
+            project.cwd,
+            params.branch,
+            params.base,
+            params.existing,
+            cwd,
+          ),
+        );
+        workspace.invalidateRoots();
+        break;
+      }
+      case "files.read": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await readHostFile(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+          params.path,
+        );
+        break;
+      }
+      case "files.list": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await listHostFiles(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+          params.path,
+        );
+        break;
+      }
+      case "files.index": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await indexHostFiles(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+        );
+        break;
+      }
+      case "workspace.run":
+        result = (await workspace.run(params.command, params.args)) ?? null;
+        break;
+      case "files.search": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await searchHostFiles(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+          params.query,
+        );
+        break;
+      }
+      case "files.searchContent": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await searchHostContent(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+          params,
+        );
+        break;
+      }
+      case "files.create": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await createHostPath(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+          params.parent,
+          params.name,
+          params.isDir,
+        );
+        break;
+      }
+      case "files.write": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result =
+          (await writeHostFile(
+            await resolveHostWorktreeAsync(project.cwd, params.cwd),
+            params.path,
+            params.expected,
+            params.content,
+          )) ?? null;
+        break;
+      }
+      case "git.index": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await hostGitIndex(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+        );
+        break;
+      }
+      case "git.fileDiff": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        result = await hostFileDiff(
+          await resolveHostWorktreeAsync(project.cwd, params.cwd),
+          params.path,
+          params.staged === true,
+        );
+        break;
+      }
+      case "git.action": {
+        const project = engine.store.project(
+          String(params.projectId ?? ""),
+        );
+        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+        result =
+          (await engine.withIdleProject(project.id, () =>
+            hostGitAction(
+              cwd,
+              params.action,
+              params.path,
+              params.message,
+              params.content,
+            ),
+          )) ?? null;
+        break;
+      }
+      default:
+        throw new Error("Unsupported host method");
+    }
+    return result;
+  };
+  return async (input, caller, signal) => {
+    const refused = { status: 401, body: JSON.stringify({ error: "Device credential is invalid or revoked" }) };
+    const device = caller.device();
+    if (!device) return refused;
+    try {
+      if (input.version !== HOST_PROTOCOL_VERSION)
+        throw new Error("Incompatible protocol version");
+      if (
+        input.method !== "environment.describe" &&
+        input.environmentId !== engine.store.environmentId
+      )
+        throw new Error(
+          "Host identity changed; reconnect this machine explicitly",
+        );
+      const params =
+        input.params &&
+        typeof input.params === "object" &&
+        !Array.isArray(input.params)
+          ? (input.params as Record<string, unknown>)
+          : {};
+      const access = device.rights && new PhoneAccess(engine.store, device.rights);
+      access?.check(input.method, params);
+      let result = await dispatch(input.method, params, device, caller, signal);
+      if (access) {
+        // A phone can be removed while its request runs, for 25 seconds in a watch.
+        if (input.method !== "devices.revokeSelf" && !caller.device()) return refused;
+        result = access.trim(input.method, result);
+      }
+      return { status: 200, body: JSON.stringify({ result }) };
+    } catch (error) {
+      return {
+        status: error instanceof NotAllowed ? 403 : 400,
+        body: JSON.stringify({ error: error instanceof Error ? error.message : "Host request failed" }),
+      };
+    }
+  };
+}
+
+export function createHostServer(
+  engine: HostEngine,
+  providers: RemoteProvider[],
+  lifecycle?: (request: IncomingMessage, response: ServerResponse) => void,
+  options: HostRpcOptions = {},
+  rpc = createHostRpc(engine, providers, options),
+) {
   return createServer(
     // requestTimeout bounds request input; keepAliveTimeout applies only after
     // a response. Neither should cut short an active 25-second watch response.
@@ -296,6 +850,10 @@ export function createHostServer(
         lifecycle(request, response);
         return;
       }
+      // IncomingMessage.close also fires when its body finishes normally.
+      // ServerResponse.close tracks the lifetime of this response/socket.
+      const controller = new AbortController();
+      response.once("close", () => controller.abort());
       response.setHeader("Content-Type", "application/json");
       response.setHeader("Cache-Control", "no-store");
       response.setHeader("X-Content-Type-Options", "nosniff");
@@ -317,7 +875,8 @@ export function createHostServer(
         const token = request.headers.authorization?.match(
           /^Bearer ([A-Za-z0-9_-]{43})$/,
         )?.[1];
-        if (!token || !engine.store.authenticated(token)) {
+        const caller = { device: () => (token ? engine.store.deviceOf(token) : undefined) };
+        if (!caller.device()) {
           response.writeHead(401).end(
             JSON.stringify({
               error: "Device credential is invalid or revoked",
@@ -325,532 +884,8 @@ export function createHostServer(
           );
           return;
         }
-        const input = await body(request);
-        // Reading a request body yields: a device may have been revoked since
-        // the headers arrived. Reject it before dispatching any operation.
-        if (!engine.store.authenticated(token)) {
-          response.writeHead(401).end(JSON.stringify({
-            error: "Device credential is invalid or revoked",
-          }));
-          return;
-        }
-        if (input.version !== HOST_PROTOCOL_VERSION)
-          throw new Error("Incompatible protocol version");
-        if (
-          input.method !== "environment.describe" &&
-          input.environmentId !== engine.store.environmentId
-        )
-          throw new Error(
-            "Host identity changed; reconnect this machine explicitly",
-          );
-        const params =
-          input.params &&
-          typeof input.params === "object" &&
-          !Array.isArray(input.params)
-            ? (input.params as Record<string, unknown>)
-            : {};
-        let result: unknown;
-        switch (input.method) {
-          case "secrets.list":
-            result = engine.store.listSecretRefs();
-            break;
-          case "secrets.set":
-          case "secrets.remove": {
-            if (!isSecretName(params.name)) throw new Error("Invalid or reserved secret name");
-            if (input.method === "secrets.set") {
-              if (!isSecretRef(params.ref)) throw new Error("Invalid 1Password reference");
-              engine.store.setSecretRef(params.name, params.ref);
-            } else {
-              engine.store.removeSecretRef(params.name);
-            }
-            engine.secrets.clear();
-            result = { ok: true };
-            break;
-          }
-          case "secrets.check":
-            result = await engine.secrets.check(engine.store.listSecretRefs());
-            break;
-          case "sync.get":
-          case "sync.put": {
-            const { name, body, baseRev } = params;
-            if (typeof name !== "string" || !/^[a-z0-9-]{1,40}$/.test(name)) {
-              throw new Error("Invalid sync document name");
-            }
-            if (input.method === "sync.get") {
-              result = engine.store.syncGet(name);
-              break;
-            }
-            if (typeof baseRev !== "number" || !Number.isSafeInteger(baseRev) || baseRev < 0) {
-              throw new Error("Invalid sync revision");
-            }
-            if (typeof body !== "string" || Buffer.byteLength(body) > 2 * 1024 * 1024) {
-              throw new Error("Sync document must be JSON text up to 2 MB");
-            }
-            try {
-              JSON.parse(body);
-            } catch {
-              throw new Error("Invalid sync document JSON");
-            }
-            result = engine.store.syncPut(name, body, baseRev, token);
-            break;
-          }
-          case "environment.describe":
-            result = {
-              protocolVersion: HOST_PROTOCOL_VERSION,
-              environmentId: engine.store.environmentId,
-              name: hostname(),
-              platform: process.platform,
-              build: options.build ?? { version },
-              boot: engine.boot,
-              // Older clients validate this list against Codex and Claude only.
-              providers: providers.filter((provider) =>
-                Array.isArray(params.supportedProviders)
-                  ? params.supportedProviders.includes(provider)
-                  : provider === "codex" || provider === "claude"
-              ),
-              capabilities: [
-                "sessions",
-                "accounts",
-                "secrets",
-                "sessions.watch",
-                "projects.browse",
-                "projects.origin",
-                "settings",
-                "models.list",
-                "approvals",
-                "questions",
-                "diff",
-                "git.branches",
-                "git.switch",
-                "git.createBranch",
-                "git.worktrees",
-                "git.worktreeCreate",
-                "files.read",
-                "files.list",
-                "files.index",
-                "workspace.run",
-                "files.search",
-                "files.searchContent",
-                "files.create",
-                "files.write",
-                "git.index",
-                "git.fileDiff",
-                "git.action",
-                "attachments.upload",
-                "attachments.read",
-                "sessions.draft",
-                "sessions.plan",
-                "sessions.queue",
-                // Leads call back through the app's CLI, so only an engine
-                // started with --cli-path (the app's own) can run them.
-                ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
-              ],
-            };
-            break;
-          case "accounts.list": {
-            try {
-              result = listAccounts(engine.store.directory).map(({ id, provider, label }) => ({ id, provider, label }));
-            } catch (error) {
-              console.error("Could not list host accounts:", error);
-              throw new Error("Could not read accounts.json on this host; check its format and permissions");
-            }
-            break;
-          }
-          // Pairings store a name and token hash, with no trusted device role.
-          case "node.publish":
-            result = engine.mirror.publish(params);
-            break;
-          case "node.ack":
-            result = engine.mirror.ack(params);
-            break;
-          case "projects.list": {
-            const machine = {
-              id: engine.store.environmentId, name: hostname(), online: true, lastSeenAt: Date.now(),
-            };
-            result = [
-              ...engine.store.projects().map((project) => ({ ...project, machine })),
-              ...engine.mirror.projects(),
-            ];
-            break;
-          }
-          case "projects.browse":
-            result = await browseHostDirectories(params.path);
-            break;
-          case "projects.open":
-            if (params.origin !== undefined && params.origin !== "cli") {
-              throw new Error("Invalid project origin");
-            }
-            result = await engine.openProject(String(params.cwd ?? ""), params.origin);
-            break;
-          case "settings.get": {
-            const settings = readCliSettings(engine.store);
-            if (params.key === undefined) {
-              result = settings;
-            } else {
-              const key = requireCliSettingKey(params.key);
-              result = { key, value: settings[key] };
-            }
-            break;
-          }
-          case "settings.set": {
-            const key = requireCliSettingKey(params.key);
-            result = { key, value: writeCliSetting(engine.store, key, params.value) };
-            break;
-          }
-          case "models.list":
-            if (params.harness !== undefined) {
-              if (!isRemoteProvider(params.harness) ||
-                (!providers.includes(params.harness) && options.unavailableProviders?.[params.harness] === undefined))
-                throw new Error("Unknown harness for models.list");
-              result = await harnessModels(params.projectId, params.harness as RemoteProvider);
-            } else {
-              result = await models(params.projectId);
-            }
-            break;
-          case "sessions.list": {
-            const projectId = String(params.projectId ?? "");
-            if (projectId.startsWith("node:")) {
-              result = engine.mirror.summaries(projectId);
-              break;
-            }
-            const project = engine.store.project(projectId);
-            const summaries = engine.store.summaries(projectId);
-            const paths = [...new Set(summaries.map((session) => session.cwd ?? project.cwd))];
-            const branches = new Map(await Promise.all(paths.map(async (cwd) => {
-              const branch = await exec("git", ["symbolic-ref", "--quiet", "--short", "HEAD"], {
-                cwd, timeout: 2_000,
-              }).then(({ stdout }) => stdout.trim()).catch(() => "");
-              return [cwd, branch] as const;
-            })));
-            result = summaries.map((session) => ({
-              ...session,
-              repo: project.name,
-              branch: branches.get(session.cwd ?? project.cwd) || undefined,
-              worktreeCwd: session.cwd && session.cwd !== project.cwd
-                ? session.cwd : undefined,
-            }));
-            break;
-          }
-          case "sessions.update": {
-            const sessionId = String(params.sessionId ?? "");
-            const current = engine.store.session(sessionId);
-            if (current.projectId !== params.projectId)
-              throw new Error("Session does not belong to this project");
-            const patch: { title?: string; archived?: boolean; pinned?: boolean; linkedWorkItem?: LinkedWorkItem | null } = {};
-            if (params.title !== undefined) {
-              if (typeof params.title !== "string") throw new Error("Invalid session title");
-              patch.title = params.title;
-            }
-            if (params.archived !== undefined) {
-              if (typeof params.archived !== "boolean") throw new Error("Invalid archive value");
-              patch.archived = params.archived;
-            }
-            if (params.pinned !== undefined) {
-              if (typeof params.pinned !== "boolean") throw new Error("Invalid pin value");
-              patch.pinned = params.pinned;
-            }
-            if (params.linkedWorkItem !== undefined) {
-              const item = params.linkedWorkItem;
-              const parsed = item && typeof item === "object" && !Array.isArray(item)
-                ? parseGithubWorkItemUrl(String((item as LinkedWorkItem).url ?? ""))
-                : null;
-              if (item !== null && (
-                typeof item !== "object" || Array.isArray(item) ||
-                !parsed ||
-                parsed.kind !== (item as LinkedWorkItem).kind ||
-                parsed.repo !== (item as LinkedWorkItem).repo ||
-                parsed.number !== (item as LinkedWorkItem).number ||
-                parsed.url !== (item as LinkedWorkItem).url
-              )) throw new Error("Invalid linked work item");
-              patch.linkedWorkItem = item as LinkedWorkItem | null;
-            }
-            if (Object.keys(patch).length === 0) throw new Error("No session changes supplied");
-            result = engine.updateSession(sessionId, patch);
-            break;
-          }
-          case "sessions.delete": {
-            const sessionId = String(params.sessionId ?? "");
-            const current = engine.store.session(sessionId);
-            if (current.projectId !== params.projectId)
-              throw new Error("Session does not belong to this project");
-            engine.deleteSession(sessionId);
-            result = { deleted: true };
-            break;
-          }
-          case "sessions.sync": {
-            const sessionId = String(params.sessionId ?? "");
-            const revision = Number.isSafeInteger(params.revision) ? Number(params.revision) : undefined;
-            result = transfers.respond(
-              sessionId,
-              sessionId.startsWith("node:")
-                ? engine.mirror.sync(sessionId, revision)
-                : engine.store.sync(sessionId, revision),
-            );
-            break;
-          }
-          case "node.commands":
-          case "sessions.watch": {
-            const controller = new AbortController();
-            const disconnected = () => controller.abort();
-            // IncomingMessage.close also fires when its body finishes normally.
-            // ServerResponse.close tracks the lifetime of this response/socket.
-            response.once("close", disconnected);
-            try {
-              if (response.destroyed) {
-                controller.abort();
-              }
-              result = input.method === "node.commands"
-                ? await engine.mirror.commands(params, controller.signal, () => engine.store.authenticated(token))
-                : await engine.watch(params as SessionWatchParams, controller.signal);
-            } finally {
-              response.off("close", disconnected);
-            }
-            break;
-          }
-          case "sessions.syncChunk":
-            result = transfers.chunk(
-              String(params.sessionId ?? ""),
-              String(params.transfer ?? ""),
-              Number(params.offset),
-            );
-            break;
-          case "sessions.get": {
-            const value = engine.store.session(String(params.sessionId ?? ""));
-            result = value.revision === params.revision ? null : value;
-            break;
-          }
-          case "events.read": {
-            if (!Number.isSafeInteger(params.after) || Number(params.after) < 0)
-              throw new Error("Invalid event cursor");
-            result = engine.store.events(
-              String(params.sessionId ?? ""),
-              Number(params.after),
-            );
-            break;
-          }
-          case "commands.dispatch":
-            if ((typeof params.sessionId === "string" && params.sessionId.startsWith("node:")) ||
-              (params.type === "create" && typeof params.projectId === "string" && params.projectId.startsWith("node:"))) {
-              result = await engine.mirror.dispatch(params);
-              break;
-            }
-            // A new chat may only use a harness this host found at startup;
-            // others would start and fail at once (seen in the s7 smoke run).
-            if (
-              params.type === "create" &&
-              !providers.includes(params.harness as RemoteProvider)
-            )
-              throw new Error(
-                `${String(params.harness)} is not available on this host; choose ${providers.join(" or ") || "another harness"}`,
-              );
-            result = engine.command(params);
-            break;
-          case "attachments.upload":
-            result = writeAttachmentChunk(engine.store, params);
-            break;
-          case "attachments.read":
-            result = readAttachmentChunk(engine.store, params);
-            break;
-          case "devices.revokeSelf":
-            // Only the caller's own credential. Sessions and other devices
-            // are unaffected; the host keeps running.
-            result = { revoked: engine.store.revokeToken(token) };
-            break;
-          case "git.diff": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            const diff = await exec(
-              "git",
-              [
-                "-c",
-                "core.pager=cat",
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "HEAD",
-                "--",
-              ],
-              {
-                cwd: await resolveHostWorktreeAsync(project.cwd, params.cwd),
-                timeout: 10_000,
-                maxBuffer: 2 * 1024 * 1024,
-              },
-            );
-            result = diff.stdout;
-            break;
-          }
-          case "git.branches": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await hostBranches(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-            );
-            break;
-          }
-          case "git.switch": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              switchHostBranch(cwd, params.branch, params.remote),
-            );
-            break;
-          }
-          case "git.createBranch": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              createHostBranch(cwd, params.branch),
-            );
-            break;
-          }
-          case "git.worktrees": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await hostWorktrees(project.cwd);
-            break;
-          }
-          case "git.worktreeCreate": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result = await engine.withIdleProject(project.id, () =>
-              createHostWorktree(
-                project.cwd,
-                params.branch,
-                params.base,
-                params.existing,
-                cwd,
-              ),
-            );
-            workspace.invalidateRoots();
-            break;
-          }
-          case "files.read": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await readHostFile(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-              params.path,
-            );
-            break;
-          }
-          case "files.list": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await listHostFiles(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-              params.path,
-            );
-            break;
-          }
-          case "files.index": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await indexHostFiles(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-            );
-            break;
-          }
-          case "workspace.run":
-            result = (await workspace.run(params.command, params.args)) ?? null;
-            break;
-          case "files.search": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await searchHostFiles(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-              params.query,
-            );
-            break;
-          }
-          case "files.searchContent": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await searchHostContent(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-              params,
-            );
-            break;
-          }
-          case "files.create": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await createHostPath(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-              params.parent,
-              params.name,
-              params.isDir,
-            );
-            break;
-          }
-          case "files.write": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result =
-              (await writeHostFile(
-                await resolveHostWorktreeAsync(project.cwd, params.cwd),
-                params.path,
-                params.expected,
-                params.content,
-              )) ?? null;
-            break;
-          }
-          case "git.index": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await hostGitIndex(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-            );
-            break;
-          }
-          case "git.fileDiff": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            result = await hostFileDiff(
-              await resolveHostWorktreeAsync(project.cwd, params.cwd),
-              params.path,
-              params.staged === true,
-            );
-            break;
-          }
-          case "git.action": {
-            const project = engine.store.project(
-              String(params.projectId ?? ""),
-            );
-            const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
-            result =
-              (await engine.withIdleProject(project.id, () =>
-                hostGitAction(
-                  cwd,
-                  params.action,
-                  params.path,
-                  params.message,
-                  params.content,
-                ),
-              )) ?? null;
-            break;
-          }
-          default:
-            throw new Error("Unsupported host method");
-        }
-        response.end(JSON.stringify({ result }));
+        const { status, body: answer } = await rpc(await body(request), caller, controller.signal);
+        if (!response.destroyed) response.writeHead(status).end(answer);
       } catch (error) {
         if (!response.destroyed)
           response.writeHead(400).end(

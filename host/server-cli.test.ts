@@ -38,6 +38,7 @@ function setup() {
     let status = 200;
     const response = {
       destroyed: false,
+      once() {},
       setHeader() {},
       writeHead(code: number) { status = code; return response; },
       end(text: string) { resolve({ status, value: JSON.parse(text) }); },

@@ -1,0 +1,27 @@
+{
+  // JOIN_KEY is a secret: `wrangler secret put JOIN_KEY`. Never put a value here.
+  // Unset or empty means a machine does not have to send X-MonoCode-Join.
+  // CONNECTS is applied in the worker with the key CF-Connecting-IP.
+  "name": "monocode-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-23",
+  "workers_dev": true,
+  "observability": {
+    "enabled": false
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOMS", "class_name": "Room" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Room"] }
+  ],
+  "ratelimits": [
+    {
+      "name": "CONNECTS",
+      "namespace_id": "1",
+      "simple": { "limit": 60, "period": 60 }
+    }
+  ]
+}

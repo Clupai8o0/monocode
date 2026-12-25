@@ -376,7 +376,7 @@ describe("phone hub mirror", () => {
     const device = store.issueDevice("Temporary");
     const revoked = rpc("node.commands", { nodeId }, device.token);
     await setImmediate();
-    store.revokeToken(device.token);
+    store.revokeDevice(device.id);
     const pending = rpc("commands.dispatch", approve);
     await setImmediate();
     expect(await revoked).toEqual({ commands: [] });

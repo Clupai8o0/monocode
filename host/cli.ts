@@ -25,7 +25,9 @@ import { addAccount, listAccounts, removeAccount } from "./accounts";
 import { acquireHostOwner, holdMaintenanceLock } from "./owner";
 import { HostEngine } from "./engine";
 import { hostProviders } from "./providers";
-import { createHostServer } from "./server";
+import { createHostRpc, createHostServer } from "./server";
+import { answerRelayCommand, runConnect, runRelay } from "./relay/commands";
+import { RelayLink } from "./relay/link";
 import {
   REMOTE_PROVIDERS,
   type RemoteProvider,
@@ -113,8 +115,12 @@ async function main() {
   status                Check the running host
   stop                  Stop the host and interrupt its running turns
   pair --name <device>  Issue a device credential (shown once)
-  devices               List paired devices
-  revoke <device-id>    Revoke a device credential
+  devices               List paired devices and phones
+  revoke <device-id>    Revoke a device credential, or remove a phone
+  connect --relay <address>  Show a code that connects a phone from anywhere
+    [--join <key>] [--name <this computer>] [--allow read,chat,files,edit] [--json]
+  relay status|on|off   Show or switch the connection phones use
+  hide <folder>         Keep a folder off every phone (hidden, unhide <folder>)
   accounts list         Print named host accounts (JSON)
   accounts add <id> --provider claude|codex --home <dir> [--label <text>]
   accounts remove <id>  Remove a named account; keeps its home
@@ -208,6 +214,22 @@ Connect another computer using an SSH forward to the loopback port.`);
     );
     return;
   }
+  if (command === "relay") {
+    await runRelay(readRunning(), directory, args[1]);
+    return;
+  }
+  if (command === "connect") {
+    const state = readRunning();
+    if (!state) throw new Error("Start the host first");
+    await runConnect(state, directory, {
+      relay: option("relay", "") || undefined,
+      join: args.includes("--join") ? option("join", "") : undefined,
+      name: option("name", "") || undefined,
+      allow: option("allow", "chat,files,edit"),
+      json: args.includes("--json"),
+    });
+    return;
+  }
   if (command === "start") {
     const log = openSync(join(directory, "host.log"), "a", 0o600);
     const child = spawn(
@@ -247,15 +269,13 @@ Connect another computer using an SSH forward to the loopback port.`);
   // A serving engine owns the data folder before it opens (and may migrate) the
   // database. A failed update's rollback (remote_bootstrap.sh) puts the old
   // database back only while it can take this same lock.
-  if (!["serve", "pair", "devices", "revoke"].includes(command))
+  const edits = ["pair", "devices", "revoke", "hide", "unhide", "hidden"].includes(command);
+  if (command !== "serve" && !edits)
     throw new Error("Unknown command; run with --help");
   const ownsDirectory =
     command === "serve" ? await acquireHostOwner(directory) : undefined;
   // Command-line changes to the database wait out a failed update's restore.
-  const maintenance =
-    command === "pair" || command === "devices" || command === "revoke"
-      ? holdMaintenanceLock(directory)
-      : undefined;
+  const maintenance = edits ? holdMaintenanceLock(directory) : undefined;
   let store: HostStore;
   try {
     if (ownsDirectory || maintenance) assertActiveBuild();
@@ -277,13 +297,17 @@ Connect another computer using an SSH forward to the loopback port.`);
           ),
         );
       } else if (command === "devices") {
-        console.log(
-          JSON.stringify(
-            store.db.prepare("SELECT id, name FROM devices").all(),
-            null,
-            2,
-          ),
-        );
+        console.log(JSON.stringify(store.devices(), null, 2));
+      } else if (command !== "revoke") {
+        const folder = args[1] && !args[1].startsWith("--") ? resolve(args[1]) : undefined;
+        const hidden = store.hiddenFolders();
+        if (command !== "hidden") {
+          if (!folder) throw new Error(`Give a folder to ${command}`);
+          if (command === "hide" && !real(folder)) throw new Error("Folder not found");
+          if (command === "unhide" && !hidden.includes(folder)) throw new Error("This folder is not hidden");
+          store.setHiddenFolders(command === "hide" ? [...hidden, folder] : hidden.filter((path) => path !== folder));
+        }
+        console.log(JSON.stringify(store.hiddenFolders(), null, 2));
       } else {
         if (!args[1] || args[1].startsWith("--"))
           throw new Error("Provide a device ID to revoke");
@@ -309,6 +333,7 @@ Connect another computer using an SSH forward to the loopback port.`);
   let ready = false;
   let engine: HostEngine | undefined;
   let server: ReturnType<typeof createHostServer> | undefined;
+  let relay: RelayLink | undefined;
   let controlServer: Awaited<ReturnType<typeof startControlServer>> | undefined;
   let release = () => {};
   const onSignal = () => {
@@ -334,6 +359,7 @@ Connect another computer using an SSH forward to the loopback port.`);
     }
     stopping = true;
     try {
+      relay?.stop();
       server?.close();
       server?.closeAllConnections();
       await controlServer?.close();
@@ -393,6 +419,14 @@ Connect another computer using an SSH forward to the loopback port.`);
       /^[0-9a-f]{12}$/.test(runtime.slice(build.version.length + 1))
         ? runtime
         : undefined;
+    const options = {
+      prewarmModels: true,
+      unavailableProviders,
+      build: { version: build.version, id: buildId },
+    };
+    // Phones and local clients share it: one model list, one set of transfers.
+    const rpc = createHostRpc(engine, available, options);
+    const link = relay = new RelayLink(store, rpc);
     // A separate local administrative credential cannot be used as a paired
     // client credential, and is never sent to the desktop.
     server = createHostServer(engine, available, (request, response) => {
@@ -415,11 +449,22 @@ Connect another computer using an SSH forward to the loopback port.`);
       let body = "";
       request.on("data", (chunk) => {
         body += String(chunk);
-        if (body.length > 128) request.destroy();
+        if (body.length > 1024) request.destroy();
       });
       request.on("end", () => {
         try {
-          const { action, reason } = JSON.parse(body);
+          const command = JSON.parse(body) as Record<string, unknown>;
+          const { action, reason } = command;
+          if (typeof action === "string" && action.startsWith("relay.")) {
+            let answer: { result?: unknown; error?: string };
+            try {
+              answer = { result: answerRelayCommand(link, (secret) => store.phoneCodeUse(secret), command) };
+            } catch (error) {
+              answer = { error: error instanceof Error ? error.message : String(error) };
+            }
+            response.end(JSON.stringify(answer));
+            return;
+          }
           if (action !== "status" && action !== "stop") {
             response.writeHead(400).end();
             return;
@@ -432,11 +477,7 @@ Connect another computer using an SSH forward to the loopback port.`);
           response.writeHead(400).end();
         }
       });
-    }, {
-      prewarmModels: true,
-      unavailableProviders,
-      build: { version: build.version, id: buildId },
-    });
+    }, options, rpc);
     const listeningServer = server;
     await new Promise<void>((resolve, reject) => {
       listeningServer.once("error", reject);
@@ -452,6 +493,7 @@ Connect another computer using an SSH forward to the loopback port.`);
       { mode: 0o600 },
     );
     ready = true;
+    link.reload();
     console.log(
       `MonoCode Host ${store.environmentId} listening on 127.0.0.1:${port}`,
     );

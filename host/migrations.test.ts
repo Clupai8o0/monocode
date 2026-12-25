@@ -47,6 +47,8 @@ it("creates the complete schema without backing up a fresh database", () => {
     expect(columns(db, "receipts")).toEqual(["id", "signature", "receipt"]);
     expect(columns(db, "events")).toEqual(["session_id", "revision", "payload"]);
     expect(columns(db, "devices")).toEqual(["id", "name", "hash"]);
+    expect(columns(db, "phones")).toEqual(["device", "key", "rights", "created_at", "last_seen"]);
+    expect(columns(db, "phone_codes")).toEqual(["secret", "rights", "expires_at", "device"]);
     expect(existsSync(backups)).toBe(false);
   } finally {
     store.close();

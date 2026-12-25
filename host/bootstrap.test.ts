@@ -169,6 +169,9 @@ db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0");
 db.prepare("UPDATE data SET v = ?").run("v2");
 db.prepare("DELETE FROM devices WHERE id = ?").run("gone");
 db.prepare("INSERT INTO devices VALUES (?, ?, ?)").run("added", "Added", "h-added");
+db.prepare("INSERT INTO devices VALUES (?, ?, ?)").run("handset", "Handset", "phone:handset");
+db.exec("CREATE TABLE IF NOT EXISTS phones (device TEXT, key TEXT, rights TEXT, created_at INTEGER, last_seen INTEGER)");
+db.prepare("INSERT INTO phones VALUES (?, ?, ?, ?, ?)").run("handset", "k", "[]", 1, null);
 if (process.argv[2] === "drops") db.exec("DROP TABLE devices");
 process.exit(0);
 `,
@@ -306,7 +309,7 @@ unix(
       (name) => name.endsWith(".db") && name.startsWith("failed-update-"),
     );
     expect(kept).toHaveLength(1);
-    expect(describeDb(join(base, "backups", kept[0]))).toBe("v2 added,keep");
+    expect(describeDb(join(base, "backups", kept[0]))).toBe("v2 added,handset,keep");
     // The previous engine started again on the restored database.
     expect(log().at(-1)).toBe("good service install --port 3775");
     expect(
@@ -314,6 +317,22 @@ unix(
     ).toBe("v1 added,keep");
   },
 );
+
+unix("carries phones over when the previous engine knows them too", () => {
+  const { base, payload, run } = migratedFixture();
+  const file = join(base, "host.db");
+  const before = new DatabaseSync(file);
+  before.exec(`
+    CREATE TABLE phones (device TEXT REFERENCES devices(id) ON DELETE CASCADE, key TEXT, rights TEXT, created_at INTEGER, last_seen INTEGER);
+    INSERT INTO phones VALUES ('gone', 'old', '[]', 1, NULL);
+  `);
+  before.close();
+  expect(run(payload("migrates"), true).status).toBe(1);
+  expect(describeDb(file)).toBe("v1 added,handset,keep");
+  const after = new DatabaseSync(file);
+  expect(after.prepare("SELECT device FROM phones").all()).toEqual([{ device: "handset" }]);
+  after.close();
+});
 
 unix(
   "leaves the database alone and does not restart while an engine still owns the folder",
@@ -352,7 +371,7 @@ setTimeout(() => {}, 300000);
         "An engine still owns the data folder.",
       );
       expect(failed.stderr).toContain("the previous engine was not started");
-      expect(describeDb(join(base, "host.db"))).toBe("v2 added,keep");
+      expect(describeDb(join(base, "host.db"))).toBe("v2 added,handset,keep");
       expect(active()).toBe(original);
       expect(log().at(-1)).toBe("good service uninstall --reason update");
     } finally {
@@ -375,7 +394,7 @@ unix(
     expect(failed.status).toBe(1);
     expect(failed.stderr).toContain("An engine still owns the data folder.");
     expect(failed.stderr).toContain("the previous engine was not started");
-    expect(describeDb(join(base, "host.db"))).toBe("v2 added,keep");
+    expect(describeDb(join(base, "host.db"))).toBe("v2 added,handset,keep");
     expect(active()).toBe(original);
     expect(log().at(-1)).toBe("good service uninstall --reason update");
   },

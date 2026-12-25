@@ -12,7 +12,7 @@ vi.mock("./child-backend", () => ({ HostChildBackend: class {
 } }));
 vi.mock("./owner", () => ({ acquireHostOwner: async () => mocks.release }));
 vi.mock("./providers", () => ({ hostProviders: {} }));
-vi.mock("./server", () => ({ createHostServer: mocks.server }));
+vi.mock("./server", () => ({ createHostServer: mocks.server, createHostRpc: () => async () => ({ status: 200, body: "{}" }) }));
 vi.mock("../src/integrations/harness/core/child", () => ({
   configureChildBackend: () => {}, acquireHarnessBridge: async () => () => {},
 }));

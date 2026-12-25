@@ -136,6 +136,7 @@ function syncFixture() {
       });
       server.emit("request", input, {
         status: 200,
+        once() {},
         setHeader() {},
         writeHead(status: number) { this.status = status; return this; },
         end(body: string) { resolve({ status: this.status, value: JSON.parse(body) }); },
@@ -362,7 +363,7 @@ describe("remote host API", () => {
 
   it("rejects a credential revoked while its request body is arriving", async () => {
     const s = await setup();
-    const authenticated = vi.spyOn(s.store, "authenticated");
+    const looked = vi.spyOn(s.store, "deviceOf");
     const body = JSON.stringify({ version: 1, environmentId: s.store.environmentId,
       method: "commands.dispatch", params: { type: "create", commandId: "revoked-create",
         projectId: s.project.id, harness: "codex", model: "codex:test", runtimeMode: "supervised" } });
@@ -374,8 +375,8 @@ describe("remote host API", () => {
       req.on("error", reject);
       req.write(body.slice(0, 1));
     });
-    await vi.waitFor(() => expect(authenticated).toHaveBeenCalledTimes(1));
-    s.store.revokeToken(s.first.token);
+    await vi.waitFor(() => expect(looked).toHaveBeenCalledTimes(1));
+    s.store.revokeDevice(s.first.id);
     req!.end(body.slice(1));
     expect(await response).toBe(401);
     expect(s.store.summaries(s.project.id)).toEqual([]);
@@ -542,6 +543,7 @@ describe("remote host API", () => {
       });
       const output = {
         status: 200,
+        once() {},
         setHeader() {},
         writeHead(status: number) { this.status = status; return this; },
         end(body: string) { resolve({ status: this.status, value: JSON.parse(body) }); },

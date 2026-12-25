@@ -43,6 +43,17 @@ const migrations: readonly Migration[] = [
   function schemaV2(db) {
     db.exec("CREATE TABLE IF NOT EXISTS secret_refs (name TEXT PRIMARY KEY, ref TEXT NOT NULL)");
   },
+  function schemaV3(db) {
+    // A phone is a device that connects through the relay: known by its key
+    // instead of a token, and limited to its rights.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS phones (
+        device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
+        key TEXT NOT NULL UNIQUE, rights TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER);
+      CREATE TABLE IF NOT EXISTS phone_codes (
+        secret TEXT PRIMARY KEY, rights TEXT NOT NULL, expires_at INTEGER NOT NULL,
+        device TEXT REFERENCES devices(id) ON DELETE CASCADE);`);
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = migrations.length;

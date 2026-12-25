@@ -14,6 +14,21 @@ import { sessionNeedsInput } from "../src/features/sessions/model/session";
 import { openHostDatabase } from "./migrations";
 
 const CACHED_SESSIONS = 32;
+const PHONE_CODE_MS = 5 * 60_000;
+
+/** What a phone may do besides reading its projects and chats. */
+export const PHONE_RIGHTS = ["chat", "files", "edit"] as const;
+export type PhoneRight = (typeof PHONE_RIGHTS)[number];
+/** Without `rights` it is a full device: another copy of the desktop app. */
+export type HostDevice = { id: string; name: string; rights?: readonly PhoneRight[] };
+
+function deviceFromRow(row: Record<string, unknown>): HostDevice {
+  const device = { id: String(row.id), name: String(row.name) };
+  if (row.rights == null) return device;
+  const rights: unknown = JSON.parse(String(row.rights));
+  // Unreadable rights are no rights, never full access.
+  return { ...device, rights: PHONE_RIGHTS.filter((right) => Array.isArray(rights) && rights.includes(right)) };
+}
 
 function projectFromRow(row: Record<string, unknown>): HostProject {
   return {
@@ -85,7 +100,7 @@ export class HostStore {
     return row ? { body: String(row.body), rev: Number(row.rev) } : { body: null, rev: 0 };
   }
 
-  syncPut(name: string, body: string, baseRev: number, token: string) {
+  syncPut(name: string, body: string, baseRev: number, deviceId: string) {
     return this.transaction(() => {
       const current = this.syncGet(name);
       if (baseRev !== current.rev) {
@@ -93,8 +108,8 @@ export class HostStore {
       }
       const rev = current.rev + 1;
       this.db.prepare(`INSERT OR REPLACE INTO sync_docs (name, body, rev, updated_at, device)
-        VALUES (?, ?, ?, ?, (SELECT id FROM devices WHERE hash=?))`)
-        .run(name, body, rev, Date.now(), this.hash(token));
+        VALUES (?, ?, ?, ?, ?)`)
+        .run(name, body, rev, Date.now(), deviceId);
       return { ok: true, rev };
     });
   }
@@ -151,6 +166,13 @@ export class HostStore {
     const value = this.find(id);
     if (!value) throw new Error("Session not found on this machine");
     return value;
+  }
+
+  /** The folders a session works in, without loading its transcript. */
+  sessionPlace(id: string): string[] | undefined {
+    const row = this.db.prepare(`SELECT projects.cwd AS project, json_extract(sessions.summary, '$.cwd') AS cwd
+      FROM sessions JOIN projects ON projects.id=sessions.project_id WHERE sessions.id=?`).get(id);
+    return row && [String(row.project), String(row.cwd ?? this.session(id).session.cwd)];
   }
 
   /** Account that owns the native conversation, independent of next-turn settings. */
@@ -334,7 +356,7 @@ export class HostStore {
     const id = randomUUID();
     const token = randomBytes(32).toString("base64url");
     this.db
-      .prepare("INSERT INTO devices VALUES (?, ?, ?)")
+      .prepare("INSERT INTO devices (id, name, hash) VALUES (?, ?, ?)")
       .run(id, name, this.hash(token));
     return { id, token };
   }
@@ -347,21 +369,94 @@ export class HostStore {
     );
   }
 
-  /** Lets a desktop revoke only the credential it is using. */
-  revokeToken(token: string): boolean {
-    return (
-      Number(
-        this.db
-          .prepare("DELETE FROM devices WHERE hash=?")
-          .run(this.hash(token)).changes,
-      ) > 0
-    );
+  /** The device a token belongs to. A phone has no token, so never a phone. */
+  deviceOf(token: string): HostDevice | undefined {
+    const row = this.db
+      .prepare("SELECT id, name FROM devices WHERE hash=?")
+      .get(this.hash(token));
+    return row && { id: String(row.id), name: String(row.name) };
   }
 
   authenticated(token: string): boolean {
-    return !!this.db
-      .prepare("SELECT id FROM devices WHERE hash=?")
-      .get(this.hash(token));
+    return !!this.deviceOf(token);
+  }
+
+  devices(): (HostDevice & { lastSeen?: number })[] {
+    return this.db
+      .prepare(`SELECT id, name, rights, last_seen FROM devices
+        LEFT JOIN phones ON phones.device=devices.id ORDER BY created_at, name`)
+      .all()
+      .map((row) => ({
+        ...deviceFromRow(row),
+        ...(row.last_seen == null ? {} : { lastSeen: Number(row.last_seen) }),
+      }));
+  }
+
+  /** A phone by its public key or its device id. */
+  phone(by: { key: string } | { id: string }): HostDevice | undefined {
+    const [column, value] = "key" in by ? ["key", by.key] : ["device", by.id];
+    const row = this.db
+      .prepare(`SELECT id, name, rights FROM phones JOIN devices ON devices.id=phones.device WHERE ${column}=?`)
+      .get(value);
+    return row && deviceFromRow(row);
+  }
+
+  phoneSeen(id: string): void {
+    this.db.prepare("UPDATE phones SET last_seen=? WHERE device=?").run(Date.now(), id);
+  }
+
+  /** A code to show as a QR. It works once and stops working after `lifetime`. */
+  addPhoneCode(rights: readonly PhoneRight[], lifetime = PHONE_CODE_MS): { secret: string; expiresAt: number } {
+    const secret = randomBytes(32).toString("base64url");
+    const expiresAt = Date.now() + lifetime;
+    this.db.prepare("DELETE FROM phone_codes WHERE expires_at<=?").run(Date.now());
+    this.db.prepare("INSERT INTO phone_codes (secret, rights, expires_at) VALUES (?, ?, ?)")
+      .run(secret, JSON.stringify(rights), expiresAt);
+    return { secret, expiresAt };
+  }
+
+  /** Codes that have not expired, newest first. Used ones too: see `usePhoneCode`. */
+  phoneCodes(): string[] {
+    return this.db.prepare("SELECT secret FROM phone_codes WHERE expires_at>? ORDER BY expires_at DESC LIMIT 8")
+      .all(Date.now()).map((row) => String(row.secret));
+  }
+
+  /** Who used a code; null while it waits, undefined once it is gone. */
+  phoneCodeUse(secret: string): HostDevice | null | undefined {
+    const row = this.db.prepare("SELECT device FROM phone_codes WHERE secret=? AND expires_at>?").get(secret, Date.now());
+    if (!row) return undefined;
+    return row.device == null ? null : this.phone({ id: String(row.device) }) ?? undefined;
+  }
+
+  /** Turns a code into a phone. The same phone may use it again before it
+   * expires, because the answer to the first try can get lost. */
+  usePhoneCode(secret: string, key: string, name: string): HostDevice | undefined {
+    return this.transaction(() => {
+      const row = this.db.prepare("SELECT rights, device FROM phone_codes WHERE secret=? AND expires_at>?")
+        .get(secret, Date.now());
+      if (!row) return undefined;
+      const known = this.phone({ key });
+      if (row.device != null) return known?.id === row.device ? known : undefined;
+      if (known) return undefined;
+      const id = randomUUID();
+      // No token hashes to this, so the phone's row can't be used over HTTP.
+      this.db.prepare("INSERT INTO devices (id, name, hash) VALUES (?, ?, ?)").run(id, name, `phone:${id}`);
+      this.db.prepare("INSERT INTO phones (device, key, rights, created_at) VALUES (?, ?, ?, ?)")
+        .run(id, key, String(row.rights), Date.now());
+      this.db.prepare("UPDATE phone_codes SET device=? WHERE secret=?").run(id, secret);
+      return this.phone({ key });
+    });
+  }
+
+  /** Folders no phone may see, on top of the client folder. */
+  hiddenFolders(): string[] {
+    const row = this.db.prepare("SELECT value FROM metadata WHERE key='phoneHidden'").get();
+    return row ? JSON.parse(String(row.value)) as string[] : [];
+  }
+
+  setHiddenFolders(paths: string[]): void {
+    this.db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('phoneHidden', ?)")
+      .run(JSON.stringify([...new Set(paths)]));
   }
 
   private hash(token: string): string {
