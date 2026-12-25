@@ -34,7 +34,7 @@ struct SymbolPicture: View {
             $0.legibilityWeight = key.bold ? .bold : .regular
         }
         let points = UIFont.preferredFont(forTextStyle: key.style, compatibleWith: traits).pointSize
-        let weight = key.bold && key.weight == .regular ? .semibold : key.weight
+        let weight: UIImage.SymbolWeight = !key.bold ? key.weight : key.weight == .regular ? .semibold : .heavy
         let setup = UIImage.SymbolConfiguration(pointSize: points, weight: weight)
         guard let symbol = UIImage(systemName: key.name, withConfiguration: setup) else { return UIImage() }
         let image = UIGraphicsImageRenderer(size: symbol.size).image { _ in

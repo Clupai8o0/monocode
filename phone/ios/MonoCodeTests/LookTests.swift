@@ -50,6 +50,13 @@ nonisolated final class LookTests: XCTestCase {
         XCTAssertGreaterThan(normal.size.width, 0)
         XCTAssertTrue(normal === SymbolPictures.image(key(.large)))
         XCTAssertGreaterThan(SymbolPictures.image(key(.accessibility3)).size.width, normal.size.width)
+        for weight in [UIImage.SymbolWeight.regular, .semibold] {
+            let drawn = [false, true].map { bold in
+                SymbolPictures.image(SymbolPicture.Key(name: "chevron.right", style: .caption1, weight: weight,
+                                                       size: .large, bold: bold)).pngData()
+            }
+            XCTAssertNotEqual(drawn[0], drawn[1], "Bold Text makes the symbol heavier")
+        }
     }
 
     @MainActor func testModelNameFromCatalog() throws
