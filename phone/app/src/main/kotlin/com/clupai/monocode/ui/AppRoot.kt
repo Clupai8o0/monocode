@@ -101,7 +101,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
         val notice by model.notice.collectAsState()
         val pages = rememberSaveableStateHolder()
         val visited = remember { mutableStateSetOf<Page>() }
-        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen, ui.folder)
+        val page = pageFor(screen, ui.machinesOpen, ui.coursesOpen, ui.folder, ui.terminal)
         val sheet = newSession.takeIf { screen !is Screen.Chat && screen != Screen.Pair }
         val covered = sheet != null || ui.addingMachine || ui.addingProject
 
@@ -139,7 +139,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                 val counts = {
                     backCounts(
                         shown.key,
-                        pageFor(model.screen.value, ui.machinesOpen, ui.coursesOpen, ui.folder).key,
+                        ui.page.key,
                         slide.currentState == EnterExitState.Visible && slide.targetState == EnterExitState.Visible,
                     )
                 }
@@ -154,6 +154,7 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                             is Page.Project -> ProjectScreen(ui, ui.opened(shown.project))
                             is Page.Chat -> ChatScreen(ui, shown.chat)
                             is Page.Folder -> FolderScreen(ui, shown.open.place, shown.open.part)
+                            is Page.Terminal -> TerminalPage(ui, shown.open.place)
                         }
                     }
                 }
@@ -173,7 +174,13 @@ fun AppRoot(model: PhoneModel, onExit: () -> Unit)
                     model,
                     Modifier.align(Alignment.BottomCenter)
                         .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                        .padding(bottom = if (covered || lowNotice(page)) 12.dp else 88.dp),
+                        .padding(
+                            bottom = when {
+                                covered || lowNotice(page) -> 12.dp
+                                page is Page.Terminal -> KEY_ROW + 12.dp
+                                else -> 88.dp
+                            },
+                        ),
                 )
             }
         }

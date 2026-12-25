@@ -31,9 +31,8 @@ class FolderPageTest
         assertNull(workPlace(listOf(looks), "m1", "p1", null))
         assertNull(workPlace(listOf(looks), "m2", "p1", ChatFolder(null)))
         assertNull(workPlace(listOf(looks), "m1", "p2", ChatFolder(null)))
-        // A terminal alone has no page here yet.
         val terminal = looks.copy(rights = ProjectRights(terminal = true))
-        assertNull(workPlace(listOf(terminal), "m1", "p1", ChatFolder(null)))
+        assertEquals(terminal.rights, workPlace(listOf(terminal), "m1", "p1", ChatFolder(null))?.rights)
         assertNull(workPlace(listOf(looks.copy(rights = ProjectRights())), "m1", "p1", ChatFolder(null)))
     }
 

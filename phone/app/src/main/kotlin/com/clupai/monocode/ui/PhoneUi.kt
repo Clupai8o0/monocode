@@ -43,11 +43,11 @@ data class WorkPlace(
     val rights: ProjectRights,
 )
 
-/** Where the chat works. Null until that is known, when the folder is gone, and when the phone may not look into it. */
+/** Where the chat works. Null until that is known, when the folder is gone, and when the phone may do nothing in it. */
 internal fun workPlace(projects: List<FeedProject>, machineId: String?, projectId: String, folder: ChatFolder?): WorkPlace?
 {
     val project = projects.firstOrNull { it.machineId == machineId && it.project.id == projectId }
-    if (folder == null || project == null || !project.rights.files) {
+    if (folder == null || project == null || !project.rights.files && !project.rights.terminal) {
         return null
     }
     return WorkPlace(project.machineId, project.machine, projectId, project.project.displayName, folder.cwd, project.rights)
@@ -55,6 +55,9 @@ internal fun workPlace(projects: List<FeedProject>, machineId: String?, projectI
 
 /** The folder page over the chat [sessionId]. It goes when that chat goes. */
 data class OpenFolder(val sessionId: String, val place: WorkPlace, val part: FolderPart)
+
+/** The terminal page over the page with the key [over]. It goes when that page goes. */
+data class ShellPlace(val over: String, val place: WorkPlace)
 
 /** One page of the app. [depth] says which way it slides in; [key] keeps its scroll position while it is covered. */
 internal sealed class Page(val depth: Int, val key: String)
@@ -67,6 +70,7 @@ internal sealed class Page(val depth: Int, val key: String)
     data class Project(val project: HostProject) : Page(1, "project/${project.id}")
     data class Chat(val chat: Screen.Chat) : Page(2, "chat/${chat.sessionId}")
     data class Folder(val open: OpenFolder) : Page(3, "folder/${open.sessionId}")
+    data class Terminal(val open: ShellPlace) : Page(4, "terminal/${open.over}")
 }
 
 internal fun pageFor(
@@ -74,6 +78,18 @@ internal fun pageFor(
     machinesOpen: Boolean,
     coursesOpen: Boolean,
     folder: OpenFolder? = null,
+    terminal: ShellPlace? = null,
+): Page
+{
+    val page = pageUnder(screen, machinesOpen, coursesOpen, folder)
+    return if (terminal?.over == page.key) Page.Terminal(terminal) else page
+}
+
+private fun pageUnder(
+    screen: Screen,
+    machinesOpen: Boolean,
+    coursesOpen: Boolean,
+    folder: OpenFolder?,
 ): Page = when (screen) {
     Screen.Pair -> Page.Pair
     Screen.Chats, Screen.Projects -> if (machinesOpen) Page.Machines else Page.Home
@@ -102,6 +118,7 @@ class PhoneUi(
     addingMachine: Boolean = false,
     addingProject: Boolean = false,
     folder: OpenFolder? = null,
+    terminal: ShellPlace? = null,
 )
 {
     var tab by mutableStateOf(tab)
@@ -118,6 +135,11 @@ class PhoneUi(
     /** The changes and files a chat works on, open over that chat. */
     var folder by mutableStateOf(folder)
         private set
+    /** A terminal, open over a project, a chat or a chat's folder. */
+    var terminal by mutableStateOf(terminal)
+        private set
+
+    internal val page: Page get() = pageFor(model.screen.value, machinesOpen, coursesOpen, folder, terminal)
 
     private var project: FeedProject? = null
 
@@ -183,6 +205,15 @@ class PhoneUi(
         }
     }
 
+    fun openTerminal(place: WorkPlace)
+    {
+        val under = page
+        // A second tap while the page slides in must not open another.
+        if (under is Page.Project || under is Page.Chat || under is Page.Folder) {
+            terminal = ShellPlace(under.key, place)
+        }
+    }
+
     fun openChat(chat: FeedChat)
     {
         if (mayOpenChat(model.screen.value)) {
@@ -210,6 +241,9 @@ class PhoneUi(
     {
         if ((screen as? Screen.Chat)?.sessionId != folder?.sessionId) {
             folder = null
+        }
+        if (pageFor(screen, machinesOpen, coursesOpen, folder, terminal) !is Page.Terminal) {
+            terminal = null
         }
         when (screen) {
             Screen.Pair -> {
@@ -254,6 +288,7 @@ class PhoneUi(
             }
             addingProject -> addingProject = false
             model.newSession.value != null -> model.closeNewSession()
+            terminal != null -> terminal = null
             folder != null -> folder = null
             coursesOpen && model.screen.value == Screen.Recall -> coursesOpen = false
             machinesOpen && atHome -> machinesOpen = false
@@ -275,31 +310,42 @@ class PhoneUi(
     private val atPair: Boolean get() = model.screen.value == Screen.Pair
 }
 
-internal fun OpenFolder?.saved(): List<Any?> = this?.run {
-    listOf(sessionId, part.name, place.machineId, place.machine, place.projectId, place.name, place.cwd,
-        place.rights.files, place.rights.edit, place.rights.terminal)
-}.orEmpty()
+private fun WorkPlace.saved(): List<Any?> =
+    listOf(machineId, machine, projectId, name, cwd, rights.files, rights.edit, rights.terminal)
 
-internal fun folderFrom(saved: List<Any?>): OpenFolder?
-{
-    if (saved.isEmpty()) {
-        return null
-    }
-    val rights = ProjectRights(saved[7] as Boolean, saved[8] as Boolean, saved[9] as Boolean)
-    val place = WorkPlace(saved[2] as String, saved[3] as String, saved[4] as String, saved[5] as String,
-        saved[6] as String?, rights)
-    return OpenFolder(saved[0] as String, place, FolderPart.valueOf(saved[1] as String))
-}
+private fun placeFrom(saved: List<Any?>): WorkPlace = WorkPlace(
+    saved[0] as String,
+    saved[1] as String,
+    saved[2] as String,
+    saved[3] as String,
+    saved[4] as String?,
+    ProjectRights(saved[5] as Boolean, saved[6] as Boolean, saved[7] as Boolean),
+)
+
+internal fun OpenFolder?.saved(): List<Any?> = this?.run { listOf(sessionId, part.name) + place.saved() }.orEmpty()
+
+internal fun folderFrom(saved: List<Any?>): OpenFolder? =
+    if (saved.isEmpty()) null
+    else OpenFolder(saved[0] as String, placeFrom(saved.drop(2)), FolderPart.valueOf(saved[1] as String))
+
+internal fun ShellPlace?.saved(): List<Any?> = this?.run { listOf(over) + place.saved() }.orEmpty()
+
+internal fun terminalFrom(saved: List<Any?>): ShellPlace? =
+    if (saved.isEmpty()) null else ShellPlace(saved[0] as String, placeFrom(saved.drop(1)))
 
 @Composable
 fun rememberPhoneUi(model: PhoneModel): PhoneUi = rememberSaveable(
     model,
-    saver = listSaver(
-        save = { listOf<Any?>(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine, it.addingProject) + it.folder.saved() },
+    saver = listSaver<PhoneUi, Any?>(
+        save = {
+            listOf(it.tab.name, it.machinesOpen, it.coursesOpen, it.addingMachine, it.addingProject, it.folder.saved(),
+                it.terminal.saved())
+        },
         restore = {
             PhoneUi(model, HomeTab.valueOf(it[0] as String), it[1] as Boolean, it[2] as Boolean, it[3] as Boolean,
                 // An app that was closed for memory comes back on Chats, where this page doesn't belong.
-                it[4] as Boolean && model.screen.value == Screen.Projects, folderFrom(it.drop(5)))
+                it[4] as Boolean && model.screen.value == Screen.Projects, folderFrom(it[5] as List<Any?>),
+                terminalFrom(it[6] as List<Any?>))
         },
     ),
 ) { PhoneUi(model) }

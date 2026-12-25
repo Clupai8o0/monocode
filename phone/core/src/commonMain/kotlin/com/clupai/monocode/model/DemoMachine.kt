@@ -37,9 +37,8 @@ private class DemoMachine : HubTransport
     private var changed = true
     private var ahead = 0
     private var copying = -1
-    private val output = StringBuilder("sam@demo monocode % ")
-    private val typed = Channel<Unit>(Channel.CONFLATED)
-    private var line = ""
+    private val shells = mutableListOf<DemoShell>()
+    private var opened = 0
 
     override suspend fun post(url: String, token: String, body: String): HubAnswer
     {
@@ -80,14 +79,19 @@ private class DemoMachine : HubTransport
                 copying = -1
                 "[]"
             }
-            "terminal.open" -> terminal()
-            "terminal.list" -> "[${terminal()}]"
-            "terminal.read" -> read(params.getValue("from").jsonPrimitive.long.toInt())
+            "terminal.open" -> terminal(new = "commandId" in params)
+            "terminal.list" -> shells.joinToString(",", "[", "]") { it.described() }
+            "terminal.read" -> shells.find { it.id == text("id") }
+                ?.read(params.getValue("from").jsonPrimitive.long.toInt())
             "terminal.write" -> {
-                type(text("data"))
+                shells.find { it.id == text("id") }?.type(text("data"))
                 "null"
             }
-            "terminal.resize", "terminal.close" -> "null"
+            "terminal.resize" -> "null"
+            "terminal.close" -> {
+                shells.removeAll { it.id == text("id") }
+                "null"
+            }
             else -> null
         }
     }
@@ -146,10 +150,36 @@ private class DemoMachine : HubTransport
             "projectId":"demo-new"}"""
     }
 
-    private fun terminal(): String =
-        """{"id":"terminal-1","projectId":"demo","cwd":"/Users/sam/projects/monocode","startedAt":1,"ended":false,"length":0}"""
+    private fun terminal(new: Boolean): String
+    {
+        if (new || shells.isEmpty()) {
+            opened++
+            shells += DemoShell("terminal-$opened", opened)
+        }
+        return shells.last().described()
+    }
 
-    private suspend fun read(from: Int): String
+    private companion object
+    {
+        const val SAMPLE = "# MonoCode\n\nAll your coding agents in one window.\n\n## Start\n\n    npm install\n    npm run dev\n"
+        const val SOURCES = """{"folder":"/Users/sam/projects","github":"ready","repos":[
+            {"name":"sam/weather","description":"The week's weather on one page","private":false},
+            {"name":"sam/recall","description":"Flash cards","private":true},
+            {"name":"sam/dotfiles","private":true}]}"""
+    }
+}
+
+/** A terminal that repeats what is typed. */
+private class DemoShell(val id: String, private val startedAt: Int)
+{
+    private val output = StringBuilder("sam@demo monocode % ")
+    private val typed = Channel<Unit>(Channel.CONFLATED)
+    private var line = ""
+
+    fun described(): String = """{"id":"$id","projectId":"demo","cwd":"/Users/sam/projects/monocode",
+        "startedAt":$startedAt,"ended":false,"length":${output.length}}"""
+
+    suspend fun read(from: Int): String
     {
         if (from >= output.length) {
             withTimeoutOrNull(20_000) { typed.receive() }
@@ -161,7 +191,7 @@ private class DemoMachine : HubTransport
         }.toString()
     }
 
-    private fun type(data: String)
+    fun type(data: String)
     {
         for (letter in data) {
             when (letter) {
@@ -185,14 +215,5 @@ private class DemoMachine : HubTransport
             }
         }
         typed.trySend(Unit)
-    }
-
-    private companion object
-    {
-        const val SAMPLE = "# MonoCode\n\nAll your coding agents in one window.\n\n## Start\n\n    npm install\n    npm run dev\n"
-        const val SOURCES = """{"folder":"/Users/sam/projects","github":"ready","repos":[
-            {"name":"sam/weather","description":"The week's weather on one page","private":false},
-            {"name":"sam/recall","description":"Flash cards","private":true},
-            {"name":"sam/dotfiles","private":true}]}"""
     }
 }

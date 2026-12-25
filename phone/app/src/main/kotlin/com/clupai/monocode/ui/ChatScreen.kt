@@ -57,6 +57,7 @@ import com.clupai.monocode.core.Block
 import com.clupai.monocode.core.HostSession
 import com.clupai.monocode.core.Link
 import com.clupai.monocode.model.PhoneModel
+import com.clupai.monocode.model.ProjectRights
 import com.clupai.monocode.model.ReplyKey
 import com.clupai.monocode.model.Screen
 import com.clupai.monocode.model.sessionDisplayTitle
@@ -134,7 +135,11 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
             val folder = session?.let { open -> project?.let(open.meta::folder) }
             val place = workPlace(feed.projects, machines.firstOrNull { it.current }?.id, chat.projectId, folder)
             if (place != null) {
-                FolderMenu { part -> ui.openFolder(chat, place, part) }
+                FolderMenu(place.rights, terminal = {
+                    if (model.shows(chat)) {
+                        ui.openTerminal(place)
+                    }
+                }) { part -> ui.openFolder(chat, place, part) }
             }
         }
         if (link == Link.Unauthorized) {
@@ -200,9 +205,18 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
 
 /** What the chat works on. */
 @Composable
-private fun FolderMenu(open: (FolderPart) -> Unit)
+private fun FolderMenu(rights: ProjectRights, terminal: () -> Unit, open: (FolderPart) -> Unit)
 {
     var menu by remember { mutableStateOf(false) }
+    val rows = buildList {
+        if (rights.files) {
+            add(Triple("Changes", R.drawable.ic_changes, { open(FolderPart.Changes) }))
+            add(Triple("Files", R.drawable.ic_folder, { open(FolderPart.Files) }))
+        }
+        if (rights.terminal) {
+            add(Triple("Terminal", R.drawable.ic_terminal, terminal))
+        }
+    }
     Box {
         IconTap(R.drawable.ic_more, "More", "chat-more", { menu = true })
         DropdownMenu(
@@ -212,12 +226,12 @@ private fun FolderMenu(open: (FolderPart) -> Unit)
             shape = Mono.FieldShape,
             containerColor = Mono.SurfaceRaised,
         ) {
-            for ((part, icon) in listOf(FolderPart.Changes to R.drawable.ic_changes, FolderPart.Files to R.drawable.ic_folder)) {
+            for ((name, icon, go) in rows) {
                 DropdownMenuItem(
-                    text = { Text(part.name, style = Type.Subheadline) },
+                    text = { Text(name, style = Type.Subheadline) },
                     onClick = {
                         menu = false
-                        open(part)
+                        go()
                     },
                     leadingIcon = { MonoIcon(icon, 20.dp) },
                 )

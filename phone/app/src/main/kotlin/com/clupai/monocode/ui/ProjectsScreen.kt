@@ -219,7 +219,16 @@ fun ProjectScreen(ui: PhoneUi, opened: FeedProject)
         working = project.working,
         tag = "project-chats",
         bottom = if (part == FolderPart.Chats) 112.dp else 24.dp,
-        bar = { PageBar("", ui::back) },
+        bar = {
+            PageBar("", ui::back) {
+                if (project.rights.terminal) {
+                    TerminalButton {
+                        ui.openTerminal(WorkPlace(project.machineId, project.machine, project.project.id,
+                            project.project.displayName, null, project.rights))
+                    }
+                }
+            }
+        },
         floating = {
             if (part == FolderPart.Chats) {
                 NewChatButton(Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 8.dp)) {

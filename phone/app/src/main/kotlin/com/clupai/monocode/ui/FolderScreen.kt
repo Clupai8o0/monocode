@@ -158,7 +158,11 @@ internal fun FolderScreen(ui: PhoneUi, place: WorkPlace, first: FolderPart)
         tag = "folder-page",
         bottom = 24.dp,
         bar = {
-            PageBar(place.name, ui::back, listOfNotNull(place.machine, changes?.index?.branch).joinToString(" · "))
+            PageBar(place.name, ui::back, listOfNotNull(place.machine, changes?.index?.branch).joinToString(" · ")) {
+                if (place.rights.terminal) {
+                    TerminalButton { ui.openTerminal(place) }
+                }
+            }
         },
     ) {
         stickyHeader("parts") { PartPicker(listOf(FolderPart.Changes, FolderPart.Files), part) { part = it } }
