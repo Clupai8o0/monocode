@@ -55,6 +55,8 @@ test("the bell's list stays open at rest and closes when the inset rail slides t
   for (let i = 0; i < 2; i++) {
     const before = (await bell.boundingBox())!.x;
     await bell.click();
+    // Tidy's count widens the row without moving the bell.
+    if (i === 0) await page.evaluate(() => document.getElementById("grow")!.click());
     await page.waitForTimeout(200);
     await expect(bell).toHaveAttribute("aria-expanded", "true");
     // A shortcut slides it, so no pointer press outside closes the list.

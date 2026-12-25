@@ -17,13 +17,13 @@ export function watchControlsMove(
   const row =
     host.closest("[data-needs-controls]")?.parentElement ??
     host.parentElement?.parentElement;
-  let width: number | undefined;
-  const sizes = new ResizeObserver(([entry]) => {
-    // The first report is the size the row already had.
-    if (width !== undefined && entry.contentRect.width !== width) onMove();
-    width = entry.contentRect.width;
+  const left = element.getBoundingClientRect().left;
+  const sizes = new ResizeObserver(() => {
+    // The row also grows when a count does, which moves nothing here.
+    if (Math.abs(element.getBoundingClientRect().left - left) > 1) onMove();
   });
-  if (row) sizes.observe(row);
+  // Border box, because fullscreen only changes a row's padding.
+  if (row) sizes.observe(row, { box: "border-box" });
   return () => {
     host.removeEventListener(LEAVE_EVENT, onMove);
     sizes.disconnect();

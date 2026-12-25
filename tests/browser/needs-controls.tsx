@@ -58,17 +58,21 @@ const lookup = () => undefined;
 function InsetFixture() {
   const needs = useMovableControls();
   const [rail, setRail] = useState(0);
+  const [ready, setReady] = useState(0);
   const style = { "--inset-rail-width": `${rail}px` } as React.CSSProperties;
   return (
     <div style={style} className="h-screen bg-background-base text-content">
       {needs.mount(
-        <NeedsYouControl
-          items={[]}
-          count={0}
-          doneIds={doneIds}
-          lookup={lookup}
-          onOpenSession={noop}
-        />,
+        <>
+          <NeedsYouControl
+            items={[]}
+            count={0}
+            doneIds={doneIds}
+            lookup={lookup}
+            onOpenSession={noop}
+          />
+          <TidyButton ready={ready} onClick={noop} />
+        </>,
       )}
       <TitleBar
         tabs={[]}
@@ -83,6 +87,7 @@ function InsetFixture() {
         onReorder={noop}
       />
       <button id="slide" onClick={() => setRail(rail ? 0 : 300)}>slide</button>
+      <button id="grow" onClick={() => setReady(120)}>grow</button>
     </div>
   );
 }
