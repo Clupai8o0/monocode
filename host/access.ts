@@ -1,9 +1,9 @@
-import { readFileSync, realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { isClientPath } from "../src/features/sync/model/projectKeys";
+import { isClientPath, projectKey } from "../src/features/sync/model/projectKeys";
 import { checkWatch } from "./session-watch";
-import type { HostChats, SessionWatchResult } from "../src/features/connections/model/protocol";
+import type { HostChats, HostDirectory, SessionWatchResult } from "../src/features/connections/model/protocol";
 import type { NodeMirror } from "./node-mirror";
 import type { HostStore, PhoneRight } from "./store";
 
@@ -51,7 +51,21 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "git.action": "edit",
   "sessions.delete": "edit",
 
-  // The computer itself: its keys, settings, folders and terminal.
+  "projects.browse": "full",
+  "projects.open": "full",
+  "projects.sources": "full",
+  "projects.clone": "full",
+  "projects.clones": "full",
+  "projects.cloneStop": "full",
+  "projects.create": "full",
+  "terminal.open": "full",
+  "terminal.list": "full",
+  "terminal.read": "full",
+  "terminal.write": "full",
+  "terminal.resize": "full",
+  "terminal.close": "full",
+
+  // The computer itself: its keys, settings and phones.
   "secrets.list": "never",
   "secrets.set": "never",
   "secrets.remove": "never",
@@ -59,8 +73,6 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "accounts.list": "never",
   "settings.get": "never",
   "settings.set": "never",
-  "projects.browse": "never",
-  "projects.open": "never",
   "workspace.run": "never",
   "node.publish": "never",
   "node.ack": "never",
@@ -74,6 +86,7 @@ export const PHONE_NEEDS: Readonly<Record<string, "read" | PhoneRight | "never">
   "phones.removed": "never",
   "phones.cancel": "never",
   "phones.remove": "never",
+  "phones.allow": "never",
   "phones.hide": "never",
 };
 
@@ -81,10 +94,15 @@ const WHAT: Record<PhoneRight, string> = {
   chat: "send messages",
   files: "open files",
   edit: "change files",
+  full: "add projects or use the terminal",
 };
 
 /** Capabilities a phone would only be refused. */
-const COMPUTER_ONLY = new Set(["accounts", "secrets", "settings", "projects.browse", "workspace.run", "phones"]);
+const COMPUTER_ONLY = new Set(["accounts", "secrets", "settings", "workspace.run", "phones"]);
+/** And these unless it has full control. */
+const FULL_ONLY = new Set(["projects.browse", "projects.clone", "terminal"]);
+/** Also the answer for a hidden one, so guessing doesn't show where those are. */
+const NO_FOLDER = "Folder not found on this machine";
 
 export class NotAllowed extends Error {}
 
@@ -154,11 +172,24 @@ function sharedBy(home: string): string {
   }
 }
 
+/** "owner/name" of the repository a checkout was copied from. */
+function originOf(shared: string): string | undefined {
+  try {
+    const section = readFileSync(join(shared, "config"), "utf8").match(/^\[remote "origin"\]\n((?:[^[].*\n?)*)/m)?.[1];
+    const url = section?.match(/^\s*url\s*=\s*(\S+)/m)?.[1];
+    const parts = url && projectKey(shared, url).split("/");
+    return parts && parts.length > 2 ? parts.slice(-2).join("/") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What one phone may do and see. Made for each request, so a right or folder
  * taken away counts from the next one. It limits what the phone can ask for. An
  * agent that a phone may talk to can still read whatever this user can. */
 export class PhoneAccess {
   private readonly folders: string[];
+  private readonly roots: string[];
   /** Hidden folders inside a repository. Every checkout of it has the same one. */
   private readonly parts: { shared: string; inside: string }[] = [];
   private readonly known = new Map<string, boolean>();
@@ -168,7 +199,8 @@ export class PhoneAccess {
     private readonly nodes: Pick<NodeMirror, "folders" | "windowSummaries">,
     private readonly rights: readonly PhoneRight[],
   ) {
-    this.folders = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()].flatMap((folder) => {
+    this.roots = [join(homedir(), "Documents/projects/upwork"), ...store.hiddenFolders()];
+    this.folders = this.roots.flatMap((folder) => {
       const actual = real(folder);
       const around = checkout(actual);
       const inside = around && spelling(relative(around.root, actual));
@@ -190,6 +222,37 @@ export class PhoneAccess {
       this.known.set(folder, hidden);
     }
     return hidden;
+  }
+
+  /** Whether a repository, as "owner/name", is one of those kept in a hidden folder. */
+  hidesRepo(name: string): boolean {
+    const path = name.toLowerCase();
+    return isClientPath(`/${name}`) || this.repos().has(path) || this.repos().has(path.split("/").at(-1)!);
+  }
+
+  private hiddenRepos?: Set<string>;
+
+  /** "owner/name" of each checkout in a hidden folder, up to two folders deep, or its folder's name without a remote. */
+  private repos(): Set<string> {
+    if (this.hiddenRepos) return this.hiddenRepos;
+    const found = this.hiddenRepos = new Set<string>();
+    const look = (folder: string, depth: number) => {
+      const own = checkout(folder);
+      if (own?.root === folder && own.shared) {
+        found.add((originOf(own.shared) ?? basename(folder)).toLowerCase());
+        return;
+      }
+      if (!depth) return;
+      try {
+        for (const entry of readdirSync(folder, { withFileTypes: true })) {
+          if (entry.isDirectory()) look(join(folder, entry.name), depth - 1);
+        }
+      } catch {
+        // Gone, or not a folder.
+      }
+    };
+    for (const root of this.roots) look(real(root), 2);
+    return found;
   }
 
   /** Git and search look at the whole repository, so a hidden folder anywhere in it counts. */
@@ -218,14 +281,19 @@ export class PhoneAccess {
     const { projectId, sessionId } = params;
     // The methods turn these into text, so a list with one id would slip past
     // the checks below.
-    for (const value of [projectId, sessionId, params.cwd, params.worktreeCwd]) {
+    for (const value of [projectId, sessionId, params.cwd, params.worktreeCwd, params.path, params.folder]) {
       if (value != null && (typeof value !== "string" || value.length > MAX_PATH)) throw new Error("Invalid request");
     }
     const readsFolder = /^(?:files|git)\./.test(String(method));
     // Only these use a folder. Looking at another one anyway would tell which ones are hidden.
     const { cwd: folder, worktreeCwd, ...rest } = params;
     params = rest;
-    if (typeof projectId === "string" && folder != null && readsFolder) params.cwd = folder;
+    if (method === "projects.open" || method === "projects.browse") {
+      const place = method === "projects.open" ? folder : params.path;
+      if (typeof place === "string" && this.hides(resolve(place))) throw new Error(NO_FOLDER);
+      return method === "projects.open" ? { cwd: place, origin: "cli" } : { path: place };
+    }
+    if (typeof projectId === "string" && folder != null && (readsFolder || method === "terminal.open")) params.cwd = folder;
     if (typeof projectId === "string" && worktreeCwd != null && method === "commands.dispatch") params.worktreeCwd = worktreeCwd;
     const places = [params.cwd, params.worktreeCwd].filter((cwd): cwd is string => typeof cwd === "string" && !!cwd);
     let own: string | undefined;
@@ -289,12 +357,24 @@ export class PhoneAccess {
         const host = result as { capabilities: string[] };
         return {
           ...host,
-          capabilities: host.capabilities.filter((name) => !COMPUTER_ONLY.has(name)),
+          capabilities: host.capabilities.filter((name) =>
+            !COMPUTER_ONLY.has(name) && (this.rights.includes("full") || !FULL_ONLY.has(name))),
           rights: this.rights,
         };
       }
       case "projects.list":
         return (result as { cwd: string }[]).filter((project) => !this.hides(project.cwd));
+      case "projects.browse": {
+        const list = result as HostDirectory;
+        return {
+          ...list,
+          parent: list.parent !== null && this.hides(list.parent) ? null : list.parent,
+          entries: list.entries.filter((entry) => !this.hides(entry.path)),
+        };
+      }
+      case "projects.clones":
+      case "terminal.list":
+        return (result as { cwd: string }[]).filter(({ cwd }) => !this.hides(cwd));
       case "sessions.list":
         return (result as { id: string; cwd?: string; worktreeCwd?: string }[]).filter((session) =>
           ![session.cwd, session.worktreeCwd].some((cwd) => cwd && this.hides(cwd)) && !this.hidesSession(session.id));
@@ -311,7 +391,7 @@ export class PhoneAccess {
         const shown = new Set(projects.map((project) => project.id));
         const lost = new Set(list.chats.filter((chat) => !shown.has(chat.projectId)).map((chat) => chat.id));
         const ids = list.ids.filter((id) => !lost.has(id) && this.sees(id));
-        return { ...list, projects, ids, chats: list.chats.filter((chat) => ids.includes(chat.id)) };
+        return { ...list, projects, ids, chats: list.chats.filter((chat) => ids.includes(chat.id)), rights: this.rights };
       }
       case "git.worktrees": {
         const list = result as { worktrees: { path: string }[] };

@@ -645,6 +645,7 @@ fn supported_remote_method(method: &str) -> bool {
             | "phones.used"
             | "phones.cancel"
             | "phones.remove"
+            | "phones.allow"
             | "phones.offer"
             | "phones.checked"
             | "phones.removed"
@@ -1485,6 +1486,7 @@ mod tests {
             "phones.used",
             "phones.cancel",
             "phones.remove",
+            "phones.allow",
             "phones.offer",
             "phones.checked",
             "phones.removed",

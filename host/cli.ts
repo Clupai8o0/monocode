@@ -118,7 +118,7 @@ async function main() {
   devices               List paired devices and phones
   revoke <device-id>    Revoke a device credential, or remove a phone
   connect --relay <address>  Show a code that connects a phone from anywhere
-    [--join <key>] [--name <this computer>] [--allow read,chat,files,edit] [--json]
+    [--join <key>] [--name <this computer>] [--allow read,chat,files,edit,full] [--json]
   relay status|on|off   Show or switch the connection phones use
   hide <folder>         Keep a folder off every phone (hidden, unhide <folder>)
   accounts list         Print named host accounts (JSON)

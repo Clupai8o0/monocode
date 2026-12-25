@@ -91,11 +91,19 @@ export function answerPhones(
       link.offers.forget(id);
       break;
     }
+    case "phones.allow": {
+      const id = String(params.id);
+      if (!Array.isArray(params.allow)) throw new Error("Invalid rights");
+      if (!store.phone({ id })) throw new Error("This phone is already gone");
+      store.setPhoneRights(id, parseRights(params.allow.join(",")));
+      break;
+    }
     case "phones.offer":
       link.offers.add(String(params.id), params.link, params.lasts);
       break;
     case "phones.checked":
-      link.offers.checked(String(params.id), clueIn(params.clue), text(params.device, "device"));
+      link.offers.checked(String(params.id), clueIn(params.clue), text(params.device, "device"),
+        params.guess === true);
       break;
     case "phones.removed": {
       const done = clueIn(params.clue);

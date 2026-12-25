@@ -100,6 +100,102 @@ it("tells a phone what it may do", async () => {
   expect(result.capabilities).not.toContain("workspace.run");
 });
 
+it("lets a phone with full control add projects, but shows no hidden folder", async () => {
+  const { store, engine, folder, repo, phone, directory } = setup();
+  const secret = repo("work", "private", "secret");
+  secret.git("remote", "add", "origin", "git@github.com:Client/Shop.git");
+  repo("work", "private", "group", "tools");
+  const open = folder("work", "open");
+  symlinkSync(secret.path, join(directory, "work", "link"));
+  store.setHiddenFolders([join(directory, "work", "private")]);
+  const { call } = phone();
+  expect((await call("environment.describe")).result.capabilities).toEqual(
+    expect.arrayContaining(["projects.browse", "projects.clone", "terminal"]));
+  const less = (await phone(["edit"]).call("environment.describe")).result.capabilities;
+  for (const name of ["projects.browse", "projects.clone", "terminal"]) expect(less).not.toContain(name);
+  expect(await phone(["edit"]).call("terminal.list")).toEqual({
+    status: 403, error: "This phone is not allowed to add projects or use the terminal",
+  });
+
+  const work = join(directory, "work");
+  expect((await call("projects.browse", { path: work })).result).toEqual({
+    path: work, parent: directory, entries: [{ name: "open", path: open }],
+  });
+  // The same words for a hidden folder as for one that isn't there.
+  const missing = { status: 400, error: "Folder not found on this machine" };
+  for (const path of [secret.path, join(work, "private"), join(work, "link"), join(work, "private", "nothing"), join(work, "nothing")]) {
+    expect(await call("projects.browse", { path }), path).toEqual(missing);
+    expect(await call("projects.open", { cwd: path }), path).toEqual(missing);
+    expect(await call("projects.create", { folder: path, name: "new" }), path).toEqual(missing);
+    expect(await call("projects.clone", { folder: path, from: "me/app" }), path).toEqual(missing);
+  }
+  for (const from of ["client/shop", "https://github.com/Client/Shop.git", "me/tools"]) {
+    expect((await call("projects.clone", { folder: work, from })).error, from).toContain("can't open that repository");
+  }
+  expect(await call("projects.create", { folder: work, name: "private" })).toMatchObject({ status: 400 });
+  expect((await call("projects.open", { cwd: ["x"] })).error).toBe("Invalid request");
+
+  // What it adds shows up in the window here too.
+  const opened = (await call("projects.open", { cwd: open })).result;
+  const made = (await call("projects.create", { folder: work, name: "fresh" })).result;
+  expect(engine.store.projects()).toMatchObject([
+    { id: made.id, cwd: join(work, "fresh"), origin: "cli" }, { id: opened.id, cwd: open, origin: "cli" },
+  ]);
+  expect((await call("projects.clones")).result).toEqual([]);
+});
+
+it("keeps a terminal to its phone, for as long as that one may have it", async () => {
+  const { store, engine, folder, phone } = setup();
+  const project = await engine.openProject(folder("app"));
+  const { call, device, key } = phone();
+  const other = phone();
+  const size = { cols: 80, rows: 24 };
+  const start = async () => (await call("terminal.open", { projectId: project.id, ...size })).result.id as string;
+  const closed = { status: 400, error: "This terminal is closed" };
+  const id = await start();
+  expect(await call("terminal.write", { id, data: "echo it-$((40+2))\n" })).toEqual({ status: 200, result: {} });
+  let text = "";
+  for (let from = 0; !text.includes("it-42");) {
+    const { result } = await call("terminal.read", { id, from, timeoutMs: 5_000 });
+    text += result.data;
+    from = result.next;
+  }
+  expect((await call("terminal.list")).result).toMatchObject([{ id, projectId: project.id, cwd: project.cwd }]);
+  expect((await other.call("terminal.list")).result).toEqual([]);
+  expect(await other.call("terminal.read", { id, from: 0, timeoutMs: 0 })).toEqual(closed);
+  expect((await call("terminal.open", { projectId: project.id, cwd: folder("elsewhere"), ...size })).error)
+    .toBe("Choose an available worktree of this project");
+
+  // Hidden since: gone from the phone, and ended.
+  store.setHiddenFolders([project.cwd]);
+  expect((await call("terminal.list")).result).toEqual([]);
+  expect(await call("terminal.write", { id, data: "x" })).toEqual(closed);
+  store.setHiddenFolders([]);
+  expect((await call("terminal.list")).result).toEqual([]);
+
+  // The right was taken away while the phone waits for output.
+  const second = await start();
+  let from = 0;
+  for (let quiet = false; !quiet;) {
+    const { result } = await call("terminal.read", { id: second, from, timeoutMs: 700 });
+    quiet = result.next === from;
+    from = result.next;
+  }
+  const waiting = call("terminal.read", { id: second, from, timeoutMs: 20_000 });
+  store.setPhoneRights(device.id, ["chat"]);
+  engine.endUnallowed();
+  expect((await waiting).result).toMatchObject({ data: "", ended: true });
+  expect((await call("terminal.read", { id: second, from, timeoutMs: 0 })).status).toBe(403);
+
+  // The command line only changes the database.
+  store.setPhoneRights(device.id, PHONE_RIGHTS);
+  await start();
+  store.revokeDevice(device.id);
+  engine.endUnallowed();
+  expect(engine.terminals.devices()).toEqual([]);
+  expect(store.phone({ key })).toBeUndefined();
+}, 30_000);
+
 it("never shows a hidden folder, however it is reached", async () => {
   const { store, engine, folder, repo, phone, chat, directory } = setup();
   const secret = repo("private", "secret");
@@ -127,6 +223,8 @@ it("never shows a hidden folder, however it is reached", async () => {
   for (const { id, name } of hidden) {
     for (const [method, need] of Object.entries(PHONE_NEEDS)) {
       if (need === "never" || ["environment.describe", "projects.list", "sync.get", "sync.put", "devices.revokeSelf"].includes(method)) continue;
+      // These name a folder or a terminal instead.
+      if (need === "full" && method !== "terminal.open") continue;
       const answer = await call(method, { projectId: id, sessionId: visible, path: "note.txt" });
       expect(answer, `${name}: ${method}`).toMatchObject({ status: 400, error: "Project is not registered on this machine" });
     }
@@ -331,6 +429,11 @@ it("keeps one unused code, and stops it when asked", () => {
   store.removePhone(phone.id);
   store.addPhoneCode(["chat"]);
   expect(store.phoneCodeUse(used.secret)).toBeUndefined();
+  // Whoever passed it on may only ask now, and has to hear that the phone left again.
+  expect(store.cancelPhoneCode(used.secret)).toEqual({ id: phone.id, name: "" });
+  vi.setSystemTime(start + 100 * 24 * 3_600_000);
+  store.addPhoneCode(["chat"]);
+  expect(store.cancelPhoneCode(used.secret)).toBeNull();
   vi.useRealTimers();
 });
 
@@ -356,6 +459,19 @@ it("lets a code add one phone, and that phone again while the code lasts", () =>
   expect(store.revokeDevice(first.id)).toBe(true);
   expect(store.phone({ key: "a" })).toBeUndefined();
   expect(store.usePhoneCode(secret, "a", "One")).toBeUndefined();
+});
+
+it("keeps one entry for a phone that scans again, with the new code's rights", () => {
+  const { store } = setup();
+  const first = store.usePhoneCode(store.addPhoneCode(["chat"]).secret, "a", "One")!;
+  const second = store.addPhoneCode(["chat", "files"]);
+  expect(store.usePhoneCode(second.secret, "a", "New name")).toEqual({ id: first.id, name: "New name", rights: ["chat", "files"] });
+  expect(store.phoneCodeUse(second.secret)?.id).toBe(first.id);
+  expect(store.devices()).toHaveLength(1);
+  // Other machines remember it by its id, so it is the same one after it left too.
+  store.removePhone(first.id);
+  expect(store.usePhoneCode(store.addPhoneCode(["chat"]).secret, "a", "One")!.id).toBe(first.id);
+  expect(store.usePhoneCode(store.addPhoneCode(["chat"]).secret, "b", "Two")!.id).not.toBe(first.id);
 });
 
 it("stops a phone at once, also in the middle of a request", async () => {

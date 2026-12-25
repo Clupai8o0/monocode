@@ -38,7 +38,7 @@ async function ask<T>(id: string, method: string, params: object): Promise<T> {
   calls.push(`${id} ${method}`);
   const own = engines[id];
   if (down.has(id)) throw new Error("No answer");
-  const given = params as Record<string, string> & { clue: HostPhoneClue; lasts: number };
+  const given = params as Record<string, string> & { clue: HostPhoneClue; lasts: number; guess?: true };
   const made = codes[id] ??= [];
   switch (method) {
     case "environment.describe":
@@ -57,7 +57,7 @@ async function ask<T>(id: string, method: string, params: object): Promise<T> {
     case "phones.cancel": {
       const used = made.find(code => code.secret === given.secret)?.used;
       codes[id] = made.filter(code => code.used || code.secret !== given.secret);
-      return (own.phones.some(item => item.id === used) ? { id: used, name: used } : null) as T;
+      return (used ? { id: used, name: own.phones.some(item => item.id === used) ? used : "" } : null) as T;
     }
     case "phones.offer": {
       const target = own.phones.find(item => item.id === given.id);
@@ -71,12 +71,17 @@ async function ask<T>(id: string, method: string, params: object): Promise<T> {
       const target = own.phones.find(item => item.id === given.id);
       if (!target) break;
       target.unsure = target.unsure?.filter(clue => !same(clue, given.clue));
-      if (given.device && !target.machines?.some(({ device }) => device === given.device)) {
-        target.machines = [...target.machines ?? [], { room: given.clue.room, device: given.device }];
+      if (given.device) {
+        const known = target.machines?.find(({ device }) => device === given.device);
+        if (known && (given.guess || !known.guess)) break;
+        const guess = given.guess ? { guess: true as const } : {};
+        target.machines = [...target.machines?.filter(place => place !== known) ?? [],
+          { room: given.clue.room, device: given.device, ...guess }];
       }
       break;
     }
     case "phones.remove":
+      if (!own.phones.some(item => item.id === given.id)) throw new Error("This phone is already gone");
       own.phones = own.phones.filter(item => item.id !== given.id);
       break;
     case "phones.removed":
@@ -172,12 +177,49 @@ it("goes on where it was after the window was closed", async () => {
   looks = new PhoneMachines(ask);
   await round();
   expect(offers).toHaveLength(1);
-  join("pi", "on-pi", null);
+  join("pi", "on-pi", iphone());
   await vi.advanceTimersByTimeAsync(300_000);
   looks = new PhoneMachines(ask);
   await round();
   expect(iphone().machines).toEqual([{ room: "pi-room", device: "on-pi" }]);
   expect(offers).toHaveLength(1);
+});
+
+it("gives another code to a phone that was stopped halfway and doesn't know it is there", async () => {
+  await round();
+  join("pi", "halfway", null);
+  await round();
+  expect(calls).toEqual(["local-engine phones.get"]);
+  await vi.advanceTimersByTimeAsync(300_000);
+  await round();
+  expect(iphone().machines).toEqual([{ room: "pi-room", device: "halfway", guess: true }]);
+  expect(offers).toHaveLength(2);
+  // It was there all along, and says so now.
+  iphone().unsure!.push({ room: "pi-room", device: "halfway" });
+  await round();
+  expect(iphone()).toMatchObject({ machines: [{ room: "pi-room", device: "halfway" }], unsure: [] });
+  expect(iphone().machines![0]).not.toHaveProperty("guess");
+  await vi.advanceTimersByTimeAsync(900_000);
+  await round();
+  expect(offers).toHaveLength(2);
+});
+
+it("doesn't take a phone back to a computer it left before anyone looked", async () => {
+  await round();
+  join("pi", "on-pi", null);
+  engines.pi.phones = [];
+  await vi.advanceTimersByTimeAsync(300_000);
+  await round();
+  expect(iphone().machines).toEqual([{ room: "pi-room", device: "on-pi" }]);
+  await vi.advanceTimersByTimeAsync(900_000);
+  await round();
+  expect(offers).toHaveLength(1);
+
+  // Removed here then: there is nothing left to take off there.
+  remove("iphone");
+  await round();
+  expect(here().removals).toEqual([]);
+  expect(asked("phones.remove")).toEqual([]);
 });
 
 it("gives a second phone its code once the first one has used its own, and takes turns after that", async () => {
@@ -304,6 +346,16 @@ it("removes a phone everywhere that never said it used its code", async () => {
   expect(calls).toEqual(["local-engine phones.get"]);
 });
 
+it("clears up after a phone that used its code, left there, and was then removed here", async () => {
+  await round();
+  join("pi", "on-pi", null);
+  engines.pi.phones = [];
+  remove("iphone");
+  await round();
+  expect(here().removals).toEqual([]);
+  expect(asked("phones.remove")).toEqual([]);
+});
+
 it("stops the waiting code of a phone that was removed", async () => {
   await round();
   remove("iphone");
@@ -341,6 +393,17 @@ it("stops what was passed on when the person switches it off", async () => {
   await vi.advanceTimersByTimeAsync(5_000);
   await looking;
   expect(offers).toHaveLength(1);
+});
+
+it("sets no computer up once the person switched it off", async () => {
+  engines.pi = unset();
+  looks = new PhoneMachines(async (id, method, params) => {
+    if (method === "environment.describe") sharing = false;
+    return await ask(id, method, params);
+  });
+  await round();
+  expect(asked("phones.setup")).toEqual([]);
+  expect(engines.pi.state).toBe("off");
 });
 
 it("does not stop a code that is on the screen, and waits for what its dialog still does", async () => {

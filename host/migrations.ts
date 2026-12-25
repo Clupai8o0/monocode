@@ -58,6 +58,12 @@ const migrations: readonly Migration[] = [
     // The other machines a phone was connected to from here.
     const columns = db.prepare("PRAGMA table_info(phones)").all().map((row) => row.name);
     if (!columns.includes("machines")) db.exec("ALTER TABLE phones ADD COLUMN machines TEXT");
+    // A used code outlives its phone: the machine that made it may ask late who used it.
+    db.exec(`
+      CREATE TABLE used_codes (secret TEXT PRIMARY KEY, rights TEXT NOT NULL, expires_at INTEGER NOT NULL, device TEXT);
+      INSERT INTO used_codes SELECT secret, rights, expires_at, device FROM phone_codes;
+      DROP TABLE phone_codes;
+      ALTER TABLE used_codes RENAME TO phone_codes;`);
   },
 ];
 

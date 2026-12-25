@@ -13,8 +13,9 @@ export function parseRights(value: string): PhoneRight[] {
   const names = value.split(",").map((name) => name.trim()).filter((name) => name && name !== "read");
   const unknown = names.find((name) => !PHONE_RIGHTS.includes(name as PhoneRight));
   if (unknown) throw new Error(`Unknown right "${unknown}"; use read, ${PHONE_RIGHTS.join(", ")}`);
-  // Changing a file you can't open makes no sense in the app.
-  return PHONE_RIGHTS.filter((right) => names.includes(right) || (right === "files" && names.includes("edit")));
+  // Changing a file you can't open makes no sense in the app, and a terminal can do all of it anyway.
+  return PHONE_RIGHTS.filter((right) =>
+    names.includes(right) || names.includes("full") || (right === "files" && names.includes("edit")));
 }
 
 /** The engine's side of the commands below. */

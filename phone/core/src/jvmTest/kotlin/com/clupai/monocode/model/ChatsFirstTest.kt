@@ -658,6 +658,35 @@ class ChatsFirstTest
         awaitIo { first.asked.any { it.first == "phones.machines" } }
     }
 
+    @Test fun aMachineScannedAgainKnowsThePhoneByTheSameKey() = withTwo { phone, first, _ ->
+        val passed = CopyOnWriteArrayList<String>()
+        val scanned = CopyOnWriteArrayList<String>()
+        phone.meet = { code, key ->
+            passed += key
+            Pairing(code.relay, "", code.name, RelayPairing(code.relay, code.room, code.machineKey, key, "there", "env-there")) to
+                HostJson.decodeFromString<HostDescriptor>(DESCRIPTOR.replace("Mac.local", code.name))
+        }
+        phone.enter = { _, key ->
+            scanned += key
+            throw HostError.Remote("That code was used")
+        }
+        val scan = { letter: Char, secret: Char ->
+            val (key, _) = code(letter, "")
+            phone.connectFromLink("1", "https://relay.example", key, key, code(secret, "").first, "Pi")
+            checkNotNull(phone.pairingConfirmation.value).respond(true)
+        }
+        first.codes += code('p', "Pi")
+        first.revision++
+        phone.refresh()
+        awaitIo { first.codes.isEmpty() }
+        scan('p', 'x')
+        awaitIo { scanned.size == 1 && !phone.pairingBusy.value }
+        assertEquals(passed.toList(), scanned.toList())
+        scan('q', 'x')
+        awaitIo { scanned.size == 2 && !phone.pairingBusy.value }
+        assertFalse("another machine gets its own key", scanned[1] in passed)
+    }
+
     @Test fun aCodeIsNotLostWhenTheMachineCantBeSaved() = withTwo { phone, first, _ ->
         val keys = CopyOnWriteArrayList<String>()
         phone.meet = { code, key ->

@@ -88,7 +88,7 @@ export class PhoneMachines {
     if (!waits) return !!there.room;
 
     // Only one that was never set up: switched off is the person's choice, and a join key is never sent around.
-    if (there.state === "off" && !there.relay && !here.join) {
+    if (there.state === "off" && !there.relay && !here.join && sharing()) {
       there = await this.ask<HostPhones>(id, "phones.setup", { relay: here.relay, off: false });
     }
     for (let i = 0; there.state === "connecting" && i < TRIES; i++) {
@@ -106,11 +106,16 @@ export class PhoneMachines {
   private async follow(id: string, room: string, there: HostPhones, here: HostPhones, sharing: boolean) {
     const isThere = (device: string) => there.phones.some(phone => phone.id === device);
     // Also stops the code, if it still waits.
-    const usedBy = (secret: string) => this.ask<HostPhoneUse>(id, "phones.cancel", { secret });
+    const usedBy = async (secret: string) => {
+      const device = (await this.ask<HostPhoneUse>(id, "phones.cancel", { secret }))?.id;
+      // Asked again: it may have joined with its code just now.
+      if (device && !isThere(device)) there = await this.ask<HostPhones>(id, "phones.get", {});
+      return device;
+    };
     for (const phone of here.phones) {
       const clues = phone.unsure?.filter(clue => clue.room === room) ?? [];
-      const checked = (clue: HostPhoneClue, device?: string) =>
-        this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue, device });
+      const checked = (clue: HostPhoneClue, device?: string, guess?: true) =>
+        this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.checked", { id: phone.id, clue, device, guess });
       let on = lives(phone, room);
       for (const clue of clues) {
         if ("code" in clue) continue;
@@ -121,15 +126,16 @@ export class PhoneMachines {
       for (const clue of clues) {
         // A code that still counts is left alone, unless the phone needs it no more.
         if ("code" in clue && (on || !sharing || clue.until <= Date.now())) {
-          await checked(clue, (await usedBy(clue.code))?.id);
+          const device = await usedBy(clue.code);
+          // It may have stopped halfway and not know, so it gets another code. One that left there again doesn't.
+          await checked(clue, device, device && isThere(device) ? true : undefined);
         }
       }
     }
     for (const clue of here.removals ?? []) {
       if (clue.room !== room) continue;
-      const device = "code" in clue ? (await usedBy(clue.code))?.id : clue.device;
-      // Asked again: it may have joined with its code just now.
-      if (device && ("code" in clue || isThere(device))) {
+      const device = "code" in clue ? await usedBy(clue.code) : clue.device;
+      if (device && isThere(device)) {
         there = await this.ask<HostPhones>(id, "phones.remove", { id: device });
       }
       await this.ask(LOCAL_ENGINE_MACHINE_ID, "phones.removed", { clue });
@@ -168,7 +174,7 @@ export class PhoneMachines {
   }
 }
 
-const lives = (phone: Phone, room: string) => !!phone.machines?.some(place => place.room === room);
+const lives = (phone: Phone, room: string) => !!phone.machines?.some(place => place.room === room && !place.guess);
 
 /** It can still use the code of that computer it was given. One that left gets another when it is back. */
 const waiting = (phone: Phone, room: string) =>

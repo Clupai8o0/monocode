@@ -187,9 +187,12 @@ class RealPhoneModel(
     private val passedKeys = LinkedHashMap<ConnectCode, String>()
     /** Replaced in tests. */
     internal var codeRetryMs = 20_000L
-    internal var meet: suspend (ConnectCode, String) -> SavedPairing = { code, key ->
+    internal var enter: suspend (ConnectCode, String) -> Pairing = { code, key ->
         val joined = retrying { join(code, phoneName, key) }
-        val pairing = Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
+        Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
+    }
+    internal var meet: suspend (ConnectCode, String) -> SavedPairing = { code, key ->
+        val pairing = enter(code, key)
         pairing to retrying { HostClient(pairing).describe() }
     }
     /** Whether a machine no longer knows this phone: removed there, or along with the one that passes its code on. */
@@ -401,12 +404,10 @@ class RealPhoneModel(
     private fun connect(code: ConnectCode)
     {
         // One key for every try of a code: the machine then knows a retry by it, and doesn't call the code used.
-        val key = codeKey?.takeIf { it.first == code }?.second ?: newPhoneKey()
+        // And one key per machine: the others know this phone there by it, and remove it there too.
+        val key = codeKey?.takeIf { it.first == code }?.second ?: saved(code)?.pairing?.relay?.phoneKey ?: newPhoneKey()
         codeKey = code to key
-        attempt({ it }) {
-            val joined = retrying { join(code, phoneName, key) }
-            Pairing(joined.pairing.relay, "", joined.name, joined.pairing)
-        }
+        attempt({ it }) { enter(code, key) }
     }
 
     /**

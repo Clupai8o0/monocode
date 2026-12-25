@@ -19,7 +19,10 @@ export async function browseHostDirectories(
   if (!isAbsolute(requested))
     throw new Error("Choose an absolute directory path");
   const path = resolve(requested);
-  if (!(await stat(path)).isDirectory())
+  const place = await stat(path).catch(() => {
+    throw new Error("Folder not found on this machine");
+  });
+  if (!place.isDirectory())
     throw new Error("Path is not a directory");
   const entries = (await readdir(path, { withFileTypes: true }))
     .filter((entry) => entry.isDirectory())

@@ -37,6 +37,7 @@ function listed(parts: readonly string[]) {
 
 function rightsText(rights: readonly HostPhoneRight[]) {
   const has = (right: HostPhoneRight) => rights.includes(right);
+  if (has("full")) return "full control";
   const parts = ["can read"];
   if (has("chat")) parts.push("chat", "answer approvals");
   if (has("files") && has("edit")) parts.push("open", "change files");
@@ -292,6 +293,31 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
     }
   };
 
+  /** Full control goes with the phone, so it changes on the person's other computers too. */
+  const allowFull = async (phone: HostPhones["phones"][number], full: boolean) => {
+    const machineId = chosen;
+    const allow: HostPhoneRight[] = full ? ["chat", "files", "edit", "full"] : ["chat", "files", "edit"];
+    setBusy(true);
+    setActionError("");
+    try {
+      await change(machineId, "phones.allow", { id: phone.id, allow });
+      const missed = unheardFrom(phone);
+      await Promise.all(placesOf(phone).map(async ({ item, device }) => {
+        await remoteRequest<HostPhones>(item.id, "phones.allow", { id: device, allow }).catch(reason => {
+          console.warn("[phones] Could not change the phone on", item.name, reason);
+          missed.push(item.name);
+        });
+      }));
+      if (missed.length && current(machineId)) {
+        setActionError(`Couldn't change it on ${listed(missed)}. Try again when ${missed.length > 1 ? "they are" : "it is"} on.`);
+      }
+    } catch (reason) {
+      failed(machineId, reason);
+    } finally {
+      if (alive.current) setBusy(false);
+    }
+  };
+
   /** A phone just joined, so lists read before now are out of date. */
   const refresh = (machineId: string) => {
     changes.current++;
@@ -321,11 +347,19 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
 
   const others = machines.filter(item => item.id !== LOCAL_ENGINE_MACHINE_ID);
   const fromHere = chosen === LOCAL_ENGINE_MACHINE_ID && others.length > 0;
-  const alsoOn = (phone: HostPhones["phones"][number]) => others.filter(item => {
+  /** Where else a phone is, on the computers that answered. */
+  const placesOf = (phone: HostPhones["phones"][number]) => !fromHere ? [] : others.flatMap(item => {
     const there = elsewhere.get(item.id);
-    return phone.machines?.some(({ room, device }) =>
+    const place = phone.machines?.find(({ room, device }) =>
       room === there?.room && there.phones.some(({ id }) => id === device));
-  }).map(item => item.name);
+    return place ? [{ item, device: place.device }] : [];
+  });
+  /** The computers a phone may be on that haven't said what they call it. */
+  const unheardFrom = (phone: HostPhones["phones"][number]) =>
+    fromHere && phone.machines?.some(({ room }) => !others.some(item => elsewhere.get(item.id)?.room === room))
+      ? others.filter(item => !onOldEngine(item) && !elsewhere.has(item.id) && answers.get(item.id) !== false)
+        .map(item => item.name)
+      : [];
   /** A join key is never passed on, so the person has to give it to these. */
   const keyless = phones?.join ? others.filter(item => elsewhere.get(item.id)?.relay === undefined && elsewhere.has(item.id))
     .map(item => item.name) : [];
@@ -410,9 +444,21 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                   <div className="mt-1 text-[12px] text-content/50">
                     {seenText(phone)} · {rightsText(phone.rights)}
                   </div>
-                  {fromHere && alsoOn(phone).length > 0 ? (
-                    <div className="mt-1 text-[12px] text-content/50">Also on {listed(alsoOn(phone))}</div>
+                  {placesOf(phone).length > 0 ? (
+                    <div className="mt-1 text-[12px] text-content/50">
+                      Also on {listed(placesOf(phone).map(({ item }) => item.name))}
+                    </div>
                   ) : null}
+                  <label className="mt-2 flex w-fit items-start gap-2 text-[12px] text-content/70">
+                    <input
+                      type="checkbox"
+                      aria-label={`Full control for ${phone.name}`}
+                      checked={phone.rights.includes("full")}
+                      disabled={busy}
+                      onChange={event => void allowFull(phone, event.target.checked)}
+                    />
+                    Full control: add projects and use the terminal
+                  </label>
                 </div>
                 <button
                   type="button"
@@ -433,7 +479,7 @@ export function PhonesSettings({ machines, loaded }: { machines: RemoteMachine[]
                   <p className="text-[13px] font-medium text-content">Remove {phone.name}?</p>
                   <p>
                     It disconnects right away and needs a new code to connect again.
-                    {fromHere && (phone.machines || phone.unsure) ? " It is removed from your other computers too." : null}
+                    {phone.machines || phone.unsure ? " It is removed from your other computers too." : null}
                   </p>
                   <div className="flex gap-2">
                     <button type="button" className={button} disabled={busy} onClick={() => void remove(phone.id)}>

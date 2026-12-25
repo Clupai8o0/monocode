@@ -67,7 +67,7 @@ export class PhoneOffers {
     this.change(phone, ({ machines, unsure }) => {
       for (const place of said) {
         if (![...machines, ...unsure].some(({ room }) => room === place.room)) continue;
-        if (machines.some((known) => sameClue(known, place))) continue;
+        if (machines.some((known) => sameClue(known, place) && !known.guess)) continue;
         // What it says now replaces what it said before. A code stays: that one is not the phone's word.
         unsure = [...unsure.filter((clue) => "code" in clue || clue.room !== place.room), place];
       }
@@ -76,7 +76,7 @@ export class PhoneOffers {
   }
 
   /** A window asked the other machine: the clue led to this device there, or to nothing. */
-  checked(phone: string, clue: HostPhoneClue, device?: string): void {
+  checked(phone: string, clue: HostPhoneClue, device?: string, guess = false): void {
     if (device !== undefined && !DEVICE.test(device)) throw new Error("Invalid device");
     // Only now, and not on the phone's word: it may not have heard yet that it was removed there, and then needs the code.
     const own = this.offers.get(phone);
@@ -84,11 +84,17 @@ export class PhoneOffers {
     // Removed in the meantime: then the clue is among the removals, and is followed from there.
     if (!this.store.phone({ id: phone })) return;
     this.change(phone, ({ machines, unsure }) => {
-      const place = device === undefined ? undefined : { room: clue.room, device };
-      return {
-        machines: place && !machines.some((known) => sameClue(known, place)) ? [...machines, place] : machines,
-        unsure: unsure.filter((other) => !sameClue(other, clue)),
-      };
+      unsure = unsure.filter((other) => !sameClue(other, clue));
+      if (device === undefined) return { machines, unsure };
+      const place: HostPhonePlace = { room: clue.room, device };
+      const known = machines.find((other) => sameClue(other, place));
+      if (known && (guess || !known.guess)) return { machines, unsure };
+      machines = [...machines.filter((other) => other !== known), guess ? { ...place, guess } : place];
+      // It got there another way: what it left behind on the first try is nobody's.
+      const sure = machines.some((other) => other.room === place.room && !other.guess);
+      const left = sure ? machines.filter((other) => other.room === place.room && other.guess) : [];
+      if (left.length) this.store.setPhoneRemovals([...this.store.phoneRemovals(), ...left]);
+      return { machines: machines.filter((other) => !left.includes(other)), unsure };
     });
   }
 

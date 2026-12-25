@@ -146,6 +146,17 @@ A record's plaintext is `kind (1) | stream (4) | payload`, payload up to 32,768 
 The machine decides, per phone, on each request. See `host/access.ts`. Over the relay there is no bearer token: the phone's key
 is its identity.
 
+Every phone can read chats. The rest are rights, set when the code is made and changed later with `phones.allow` on the machine:
+
+| Right | Adds |
+|---|---|
+| `chat` | send messages, answer approvals, start chats |
+| `files` | open files |
+| `edit` | change files, commit, push, delete chats |
+| `full` | all of the above, plus add, clone and create projects, and terminals |
+
+Taking `full` away, or removing the phone, ends its terminals and running copies.
+
 ## 8. One scan for several machines
 
 A phone that is connected to one machine can get codes of the person's other machines through it, sealed like everything else.
@@ -162,6 +173,10 @@ The relay has no part in this. A MonoCode window that manages the machines carri
 4. When the phone is removed on the first machine, that one lists in `phones.get` each device and each code that may lead to the
    phone elsewhere, until the window has followed them (`phones.remove` there, `phones.removed` here). So a phone that never said
    where it went is removed there too.
+
+A phone keeps one key per machine and uses it again when it scans that machine's code once more, and a machine's name for a phone
+comes from that key. So the phone stays the same device there, with the new code's name and rights, also after it left. An answer
+that rests on the code alone, before the phone said where it went, is a guess (`phones.checked {guess: true}`) until it does.
 
 A phone never calls `phones.offer`, `phones.checked` or `phones.removed`. A machine that phones were switched off on is left
 alone, and a relay's join key is never passed on.

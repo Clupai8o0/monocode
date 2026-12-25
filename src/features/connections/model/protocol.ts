@@ -100,13 +100,15 @@ export const SESSION_WATCH_MAX_MS = 25_000;
 export type HostProject = { id: string; cwd: string; name: string; origin?: "cli"; createdAt?: number };
 
 /** What a phone connected through a relay may do besides reading. */
-export type HostPhoneRight = "chat" | "files" | "edit";
-/** A phone on another machine: that machine's room (relay/PROTOCOL.md) and the id the phone has there. */
-export type HostPhonePlace = { room: string; device: string };
+/** `full`: also add projects and use the terminal. */
+export type HostPhoneRight = "chat" | "files" | "edit" | "full";
+/** A phone on another machine: that machine's room (relay/PROTOCOL.md) and the id the phone has there. `guess`: a code
+ * led there, but the phone hasn't said it arrived. */
+export type HostPhonePlace = { room: string; device: string; guess?: true };
 /** What may lead to a phone on another machine: a code of that machine that was passed on, until it stops working, or
  * a place the phone named itself. Only that machine knows. */
 export type HostPhoneClue = HostPhonePlace | { room: string; code: string; until: number };
-/** Answers `phones.get`, `phones.setup`, `phones.offer`, `phones.checked`, `phones.remove`, `phones.removed` and
+/** Answers `phones.get`, `phones.setup`, `phones.allow`, `phones.offer`, `phones.checked`, `phones.remove`, `phones.removed` and
  * `phones.hide`. */
 export type HostPhones = {
   state: "off" | "connecting" | "connected";
@@ -139,13 +141,40 @@ export type HostPhones = {
 /** Answers `phones.code`: the link a QR holds. It works once, for `lasts` milliseconds. The time left is given too
  * because two computers' clocks differ. */
 export type HostPhoneCode = { link: string; secret: string; expiresAt: number; lasts: number };
-/** Answers `phones.used`: null while the code still waits for a phone. `phones.cancel`: null if no phone used it. */
+/** Answers `phones.used`: null while the code still waits for a phone. `phones.cancel`: null if no phone used it,
+ * and a phone without a name if that one is gone again. */
 export type HostPhoneUse = { id: string; name: string } | null;
 export type HostDirectory = {
   path: string;
   parent: string | null;
   entries: { name: string; path: string }[];
 };
+/** Answers `projects.sources`: where a new project can come from on this machine. */
+export type HostProjectSources = {
+  /** Where the person's other projects are. */
+  folder: string;
+  /** Whether this machine can list the person's own repositories. */
+  github: "ready" | "signedOut" | "missing" | "failed";
+  /** Newest first. */
+  repos: { name: string; description?: string; private: boolean; pushedAt?: string }[];
+};
+/** One copy of a repository on its way to this machine. Answers `projects.clone`. */
+export type HostProjectClone = {
+  id: string;
+  /** The folder's name. */
+  name: string;
+  cwd: string;
+  state: "running" | "done" | "failed";
+  /** How much has arrived, once that is known. */
+  percent?: number;
+  error?: string;
+  /** Once it is done. */
+  projectId?: string;
+};
+/** Answers `terminal.open` and `terminal.list`. */
+export type HostTerminal = { id: string; projectId: string; cwd: string; startedAt: number; ended: boolean };
+/** Answers `terminal.read`. `skipped`: output was lost before this, so the screen has to start again. */
+export type HostTerminalOutput = { data: string; next: number; ended: boolean; skipped?: true };
 export type HostModelCatalog = {
   models: Partial<Record<RemoteProvider, AgentModel[]>>;
   errors: Partial<Record<RemoteProvider, string>>;
@@ -247,6 +276,8 @@ export type HostChats = {
   chats: HostChat[];
   /** Only for a phone: `phones.machines` has codes of other machines for it. */
   offers?: true;
+  /** Only for a phone: what it may do now. */
+  rights?: HostPhoneRight[];
 };
 
 export type RemoteAttachment = {

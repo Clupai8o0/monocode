@@ -11,11 +11,14 @@ const iconButton =
 const button =
   "rounded-lg bg-selection px-3 py-2 text-[13px] font-medium hover:bg-selection-hover disabled:opacity-40";
 
-const RIGHTS: HostPhoneRight[] = ["chat", "files", "edit"];
+const RIGHTS: HostPhoneRight[] = ["chat", "files", "edit", "full"];
+/** Full control is a choice the person makes, never the start. */
+const USUAL: HostPhoneRight[] = ["chat", "files", "edit"];
 const CHOICES: { right: HostPhoneRight; label: string }[] = [
   { right: "chat", label: "Send messages and answer approvals" },
   { right: "files", label: "Open files" },
   { right: "edit", label: "Change files and delete chats" },
+  { right: "full", label: "Full control: add projects and use the terminal" },
 ];
 
 function errorText(reason: unknown) {
@@ -28,19 +31,16 @@ function clock(seconds: number) {
 
 function withRight(current: HostPhoneRight[], right: HostPhoneRight, on: boolean) {
   const next = new Set(current);
-  if (right === "files") {
-    if (on) next.add("files");
-    else {
-      next.delete("files");
-      next.delete("edit");
-    }
-  } else if (right === "edit") {
-    if (on) {
-      next.add("edit");
-      next.add("files");
-    } else next.delete("edit");
-  } else if (on) next.add(right);
-  else next.delete(right);
+  if (on) {
+    next.add(right);
+    if (right === "edit") next.add("files");
+    if (right === "full") return RIGHTS;
+  } else {
+    next.delete(right);
+    // Full control is all of them, and changing files starts with opening them.
+    next.delete("full");
+    if (right === "files") next.delete("edit");
+  }
   return RIGHTS.filter(item => next.has(item));
 }
 
@@ -77,7 +77,7 @@ export function ConnectPhoneDialog({
   onClose: () => void;
   onConnected: () => void;
 }) {
-  const [rights, setRights] = useState<HostPhoneRight[]>(RIGHTS);
+  const [rights, setRights] = useState<HostPhoneRight[]>(USUAL);
   const [code, setCode] = useState<Code | null>(null);
   const [image, setImage] = useState("");
   const [paired, setPaired] = useState<HostPhoneUse>(null);
@@ -374,7 +374,9 @@ export function ConnectPhoneDialog({
               ))}
             </div>
             <p className="mt-4 text-center text-[12px] leading-relaxed text-content/45">
-              Anyone who opens this code can use this computer's chats. It works once.
+              {rights.includes("full")
+                ? "Anyone who opens this code can control this computer. It works once."
+                : "Anyone who opens this code can use this computer's chats. It works once."}
             </p>
           </>
         )}

@@ -53,6 +53,8 @@ import { NodeMirror } from "./node-mirror";
 import { accountEnv } from "./accounts";
 import { checkout, fromHome, real } from "./access";
 import { EngineControl, type EngineControlOptions } from "./orchestration";
+import { ProjectSources } from "./project-sources";
+import { Terminals } from "./terminals";
 import { runReviewText } from "./orchestration-review";
 import type { TextPromptInput } from "../src/integrations/harness/core/registry";
 import { isClientPath } from "../src/features/sync/model/projectKeys";
@@ -355,6 +357,11 @@ export class HostEngine {
   private listRevision = 1;
   private revisions = new Map<string, number>();
   private watches = new SessionWatches();
+  readonly terminals = new Terminals();
+  /** Shown in the window here too, like a project the command line opened. */
+  readonly sources = new ProjectSources((cwd) => this.openProject(cwd, "cli"));
+  /** The command line removes a phone in the database only. */
+  private readonly rightsTimer = setInterval(() => this.endUnallowed(), 15_000).unref();
 
   constructor(
     readonly store: HostStore,
@@ -431,7 +438,9 @@ export class HostEngine {
   async openProject(path: string, origin?: HostProject["origin"]) {
     if (!isAbsolute(path) || path.includes("\0"))
       throw new Error("Choose an absolute directory path on the host");
-    const cwd = await realpath(path);
+    const cwd = await realpath(path).catch(() => {
+      throw new Error("Folder not found on this machine");
+    });
     if (!(await stat(cwd)).isDirectory())
       throw new Error("Project path is not a directory");
     const { project, added } = this.store.addProjectWithStatus(cwd, basename(cwd), origin);
@@ -440,6 +449,19 @@ export class HostEngine {
       this.watches.notify();
     }
     return project;
+  }
+
+  /** Ends the terminals and copies of devices that are gone, or may not have them any more. */
+  endUnallowed(): void {
+    const having = new Set([...this.terminals.devices(), ...this.sources.devices()]);
+    if (!having.size) return;
+    const allowed = new Set(this.store.devices()
+      .filter(({ rights }) => !rights || rights.includes("full")).map(({ id }) => id));
+    for (const device of having) {
+      if (allowed.has(device)) continue;
+      this.terminals.closeAll(device);
+      void this.sources.stopAll(device);
+    }
   }
 
   /** What phones may see changed, so each has to ask for its lists again. */
@@ -1406,6 +1428,9 @@ export class HostEngine {
     this.secrets.clear();
     this.watches.close();
     this.mirror.close();
+    clearInterval(this.rightsTimer);
+    this.terminals.closeAll();
+    const copies = this.sources.stopAll();
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     await Promise.all(
@@ -1415,6 +1440,7 @@ export class HostEngine {
     );
     await Promise.all([...this.running.values()].map((active) => active.done));
     await this.control.close();
+    await copies;
     // Title and branch helpers run outside a turn; a pending one would keep
     // the host process alive until its own timeout (monocode-bugs#3).
     await Promise.all(

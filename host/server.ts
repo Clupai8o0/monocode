@@ -33,6 +33,8 @@ import type { LinkedWorkItem } from "../src/features/sessions/model/session";
 import { parseGithubWorkItemUrl } from "../src/features/sessions/model/sessionWorkItem";
 import { SyncTransfers } from "./sync-transfer";
 import { browseHostDirectories } from "./browse";
+import type { SourceLimits } from "./project-sources";
+import { TERMINALS_WORK } from "./terminals";
 import {
   createHostBranch,
   hostBranches,
@@ -149,6 +151,8 @@ async function providerBinaries(providers: RemoteProvider[]): Promise<string> {
   );
   return binaries.join("\n");
 }
+
+const NO_LIMITS: SourceLimits = { hides: () => false, hidesRepo: () => false };
 
 type HostRpcOptions = {
   prewarmModels?: boolean;
@@ -424,6 +428,8 @@ export function createHostRpc(
             // started with --cli-path (the app's own) can run them.
             ...(engine.control.options.cliPath ? ["sessions.orchestrate"] : []),
             ...(options.phones ? ["phones"] : []),
+            "projects.clone",
+            ...(TERMINALS_WORK ? ["terminal"] : []),
           ],
         };
         break;
@@ -494,12 +500,14 @@ export function createHostRpc(
       case "phones.used":
       case "phones.cancel":
       case "phones.remove":
+      case "phones.allow":
       case "phones.offer":
       case "phones.checked":
       case "phones.removed":
       case "phones.hide":
         result = answerPhones(engine.store, options.phones?.(), method, params);
-        if (method === "phones.hide" || method === "phones.offer") engine.listsChanged();
+        if (method === "phones.remove" || method === "phones.allow") engine.endUnallowed();
+        if (method === "phones.hide" || method === "phones.offer" || method === "phones.allow") engine.listsChanged();
         break;
       case "phones.machines": {
         const offers = options.phones?.()?.offers;
@@ -516,6 +524,51 @@ export function createHostRpc(
           throw new Error("Invalid project origin");
         }
         result = await engine.openProject(String(params.cwd ?? ""), params.origin);
+        break;
+      case "projects.sources":
+        result = await engine.sources.sources(
+          [...engine.store.projects(), ...engine.store.windowProjects()].map(({ cwd }) => cwd), access ?? NO_LIMITS);
+        break;
+      case "projects.clone":
+        result = await engine.sources.clone(
+          device.id, { from: params.from, folder: params.folder, name: params.name }, access ?? NO_LIMITS);
+        break;
+      case "projects.clones":
+        result = engine.sources.clones(device.id);
+        break;
+      case "projects.cloneStop":
+        await engine.sources.stop(device.id, params.id);
+        result = engine.sources.clones(device.id);
+        break;
+      case "projects.create":
+        result = await engine.sources.create({ folder: params.folder, name: params.name }, access ?? NO_LIMITS);
+        break;
+      case "terminal.open": {
+        const project = engine.store.project(String(params.projectId ?? ""));
+        const cwd = await resolveHostWorktreeAsync(project.cwd, params.cwd);
+        result = engine.terminals.open(device.id, { projectId: project.id, cwd }, params.cols, params.rows);
+        break;
+      }
+      case "terminal.list":
+        result = engine.terminals.list(device.id);
+        break;
+      case "terminal.read":
+      case "terminal.write":
+      case "terminal.resize":
+      case "terminal.close":
+        // Its folder may have been hidden since.
+        if (access?.hides(engine.terminals.find(device.id, params.id).cwd)) {
+          engine.terminals.close(device.id, params.id);
+          throw new Error("This terminal is closed");
+        }
+        if (method === "terminal.read") {
+          result = await engine.terminals.read(device.id, params.id, params.from, params.timeoutMs, signal);
+          break;
+        }
+        if (method === "terminal.write") engine.terminals.write(device.id, params.id, params.data);
+        else if (method === "terminal.resize") await engine.terminals.resize(device.id, params.id, params.cols, params.rows);
+        else engine.terminals.close(device.id, params.id);
+        result = {};
         break;
       case "settings.get": {
         const settings = readCliSettings(engine.store);
@@ -682,6 +735,7 @@ export function createHostRpc(
         // are unaffected; the host keeps running. A phone that leaves this
         // machine keeps the others it is on: only `phones.remove` ends those.
         result = { revoked: engine.store.revokeDevice(device.id) };
+        engine.endUnallowed();
         break;
       case "git.diff": {
         const project = engine.store.project(

@@ -368,7 +368,46 @@ it("stops passing on a code whose time is over, and still hears who used it", as
   store.addPhoneCode(["chat"]);
   expect(await window("phones.cancel", { secret: own.secret })).toEqual({ id: used.id, name: "Phone" });
   await window("phones.remove", { id: used.id });
-  expect(await window("phones.cancel", { secret: own.secret })).toBeNull();
+  expect(await window("phones.cancel", { secret: own.secret })).toEqual({ id: used.id, name: "" });
+});
+
+it("tells where a phone said it is from where only its code led", async () => {
+  const { window, phone, store } = setup();
+  const [{ id }] = store.devices();
+  const [room, code] = ["r".repeat(43), "s".repeat(43)];
+  const [first, second] = ["1", "2"].map((digit) => `${digit.repeat(8)}-1111-4111-8111-111111111111`);
+  const mine = async () => (await window("phones.get")).phones.find((one: { id: string }) => one.id === id).machines;
+  await window("phones.checked", { id, clue: { room, code }, device: first, guess: true });
+  expect(await mine()).toEqual([{ room, device: first, guess: true }]);
+  // Its own word for the same place makes it sure.
+  await phone("phones.machines", { have: [{ room, device: first }] });
+  await window("phones.checked", { id, clue: { room, device: first }, device: first });
+  await window("phones.checked", { id, clue: { room, code }, device: first, guess: true });
+  expect(await mine()).toEqual([{ room, device: first }]);
+
+  // It got there with another code: what the first one left there has to go.
+  store.setPhonePlaces(id, { machines: [{ room, device: first, guess: true }], unsure: [{ room, device: second }] });
+  await window("phones.checked", { id, clue: { room, device: second }, device: second });
+  expect(await mine()).toEqual([{ room, device: second }]);
+  expect((await window("phones.get")).removals).toMatchObject([{ room, device: first }]);
+});
+
+it("changes what a phone may do", async () => {
+  const { window, phone, store } = setup();
+  const [{ id }] = store.devices();
+  const before = await phone("chats.list");
+  expect(before.rights).toEqual(["chat", "files"]);
+  expect(await window("chats.list")).not.toHaveProperty("rights");
+  expect((await window("phones.allow", { id, allow: ["full"] })).phones[0].rights).toEqual(["chat", "files", "edit", "full"]);
+  // Its list moved, so a phone that is waiting for news hears it.
+  const after = await phone("chats.list");
+  expect(after.rights).toEqual(["chat", "files", "edit", "full"]);
+  expect(after.listRevision).toBeGreaterThan(before.listRevision);
+  await expect(phone("phones.allow", { id, allow: ["full"] })).rejects.toThrow("only be done on the computer");
+  await expect(window("phones.allow", { id, allow: "full" })).rejects.toThrow("Invalid rights");
+  await expect(window("phones.allow", { id, allow: ["admin"] })).rejects.toThrow('Unknown right "admin"');
+  await expect(window("phones.allow", { id: "gone", allow: [] })).rejects.toThrow("already gone");
+  expect((await window("phones.allow", { id, allow: [] })).phones[0].rights).toEqual([]);
 });
 
 it("keeps a machine for a phone that was connected here twice", async () => {

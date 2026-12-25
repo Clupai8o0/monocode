@@ -19,6 +19,9 @@ const mac: RemoteMachine = {
 const vivo: RemoteMachine = {
   id: "vivo", name: "Vivobook", endpoint: "", environmentId: "vivo",
 };
+const pi: RemoteMachine = {
+  id: "pi", name: "Pi", endpoint: "", environmentId: "pi",
+};
 const old: RemoteMachine = {
   id: "old", name: "Old", endpoint: "", environmentId: "old",
   ssh: { target: "legacy", remotePort: 3774 },
@@ -127,6 +130,7 @@ beforeEach(() => {
       return { name: machineId, capabilities: able.has(machineId) ? ["phones"] : ["workspace.run"] };
     }
     if (method === "phones.get") {
+      if (down.has(machineId)) throw new Error("Offline");
       if (getError) throw new Error(getError);
       if (holdGets) {
         return await new Promise<HostPhones>(resolve => held.push({ machineId, resolve }));
@@ -160,6 +164,14 @@ beforeEach(() => {
       const secret = String(params.secret);
       if (secret === openCode) openCode = "";
       return spent.get(secret) ?? null;
+    }
+    if (method === "phones.allow") {
+      const next = structuredClone(store[machineId] ?? blank());
+      const phone = next.phones.find(item => item.id === params.id);
+      if (!phone) throw new Error("This phone is already gone");
+      phone.rights = params.allow as HostPhoneRight[];
+      store[machineId] = next;
+      return structuredClone(next);
     }
     if (method === "phones.remove") {
       const next = store[machineId] ?? blank();
@@ -236,9 +248,10 @@ async function pick(name: string) {
   await settle();
 }
 
-function checkbox(name: string) {
-  const label = [...document.querySelectorAll("label")].find(item => item.textContent?.includes(name));
-  return label?.querySelector("input") ?? undefined;
+function checkbox(name: string, within: ParentNode = document) {
+  const named = [...within.querySelectorAll("input")].find(item => item.getAttribute("aria-label") === name);
+  const label = [...within.querySelectorAll("label")].find(item => item.textContent?.includes(name));
+  return named ?? label?.querySelector("input") ?? undefined;
 }
 
 async function connect() {
@@ -418,6 +431,64 @@ it("removes a phone after confirm", async () => {
   await settle();
   expect(sent("phones.remove", mac.id)[0]?.params).toEqual({ id: "pixel" });
   expect(container.textContent).not.toContain("Pixel");
+});
+
+it("gives a phone full control, and takes it away on every computer it is on", async () => {
+  list = [mac, vivo, pi];
+  able = new Set([mac.id, vivo.id]);
+  down = new Set([pi.id]);
+  const rights: HostPhoneRight[] = ["chat"];
+  store[mac.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example", room: "mac-room",
+    phones: [
+      {
+        id: "pixel", name: "Pixel", rights, online: true,
+        machines: [{ room: "vivo-room", device: "there" }, { room: "pi-room", device: "p" }],
+      },
+      { id: "iphone", name: "iPhone", rights, online: true },
+    ],
+  };
+  store[vivo.id] = {
+    ...blank(), state: "connected", relay: "https://relay.example", room: "vivo-room",
+    phones: [{ id: "there", name: "Pixel", rights, online: true }],
+  };
+  await render();
+  await settle();
+  await act(async () => checkbox("Full control for Pixel")!.click());
+  await settle();
+  const all = ["chat", "files", "edit", "full"];
+  expect(sent("phones.allow", mac.id).map(call => call.params)).toEqual([{ id: "pixel", allow: all }]);
+  expect(sent("phones.allow", vivo.id).map(call => call.params)).toEqual([{ id: "there", allow: all }]);
+  expect(container.textContent).toContain("Connected now · full control");
+  expect(container.textContent).toContain("Couldn't change it on Pi. Try again when it is on.");
+
+  await act(async () => checkbox("Full control for Pixel")!.click());
+  await settle();
+  expect(sent("phones.allow", vivo.id)[1]?.params).toEqual({ id: "there", allow: ["chat", "files", "edit"] });
+  expect(container.textContent).not.toContain("Connected now · full control");
+
+  // A phone that is only here changes only here.
+  await act(async () => checkbox("Full control for iPhone")!.click());
+  await settle();
+  expect(sent("phones.allow", vivo.id)).toHaveLength(2);
+  expect(container.textContent).not.toContain("Couldn't change it");
+});
+
+it("makes a code for full control only when asked, and says what that means", async () => {
+  able.add(mac.id);
+  store[mac.id] = { ...blank(), state: "connected", relay: "https://relay.example" };
+  await render();
+  await connect();
+  const box = checkbox("Full control: add projects and use the terminal", document.querySelector('[role="dialog"]')!)!;
+  expect(box.checked).toBe(false);
+  await act(async () => box.click());
+  await settle();
+  const codes = () => sent("phones.code");
+  expect(codes()[codes().length - 1]?.params).toEqual({ allow: ["chat", "files", "edit", "full"] });
+  expect(document.body.textContent).toContain("Anyone who opens this code can control this computer.");
+  await act(async () => checkbox("Open files")!.click());
+  await settle();
+  expect(codes()[codes().length - 1]?.params).toEqual({ allow: ["chat"] });
 });
 
 it("asks for a server, saves it, then shows a code", async () => {

@@ -18,9 +18,10 @@ import { openHostDatabase } from "./migrations";
 
 const CACHED_SESSIONS = 32;
 const PHONE_CODE_MS = 5 * 60_000;
+const KEEP_CODES_MS = 90 * 24 * 60 * 60_000;
 
 /** What a phone may do besides reading its projects and chats. */
-export const PHONE_RIGHTS = ["chat", "files", "edit"] as const;
+export const PHONE_RIGHTS = ["chat", "files", "edit", "full"] as const;
 export type PhoneRight = (typeof PHONE_RIGHTS)[number];
 /** `unsure` holds what a window still has to check on the other machine. */
 export type PhonePlaces = { machines: HostPhonePlace[]; unsure: HostPhoneClue[] };
@@ -466,17 +467,21 @@ export class HostStore {
   addPhoneCode(rights: readonly PhoneRight[], lifetime = PHONE_CODE_MS): { secret: string; expiresAt: number; lasts: number } {
     const secret = randomBytes(32).toString("base64url");
     const expiresAt = Date.now() + lifetime;
-    // A used one stays as long as its phone: whoever made it may ask much later who used it.
-    this.db.exec("DELETE FROM phone_codes WHERE device IS NULL OR device NOT IN (SELECT device FROM phones)");
+    // A used one stays as long as its phone, and a season longer: whoever made it may ask much later who used it.
+    this.db.prepare(`DELETE FROM phone_codes WHERE device IS NULL
+      OR (expires_at<? AND device NOT IN (SELECT device FROM phones))`).run(Date.now() - KEEP_CODES_MS);
     this.db.prepare("INSERT INTO phone_codes (secret, rights, expires_at) VALUES (?, ?, ?)")
       .run(secret, JSON.stringify(rights), expiresAt);
     return { secret, expiresAt, lasts: lifetime };
   }
 
-  /** Stops a code, unless a phone was first: then says which. */
-  cancelPhoneCode(secret: string): HostDevice | null {
+  /** Stops a code, unless a phone was first: then says which, also when that one is gone again. */
+  cancelPhoneCode(secret: string): { id: string; name: string } | null {
     this.db.prepare("DELETE FROM phone_codes WHERE secret=? AND device IS NULL").run(secret);
-    return this.phoneCodeUse(secret) ?? null;
+    const row = this.db.prepare("SELECT device FROM phone_codes WHERE secret=?").get(secret);
+    if (!row) return null;
+    const id = String(row.device);
+    return this.phone({ id }) ?? { id, name: "" };
   }
 
   /** Codes that have not expired, newest first. Used ones too: see `usePhoneCode`. */
@@ -493,8 +498,9 @@ export class HostStore {
     return row.device == null ? null : this.phone({ id: String(row.device) }) ?? undefined;
   }
 
-  /** Turns a code into a phone. The same phone may use it again before it
-   * expires, because the answer to the first try can get lost. */
+  /** Turns a code into a phone, or gives one that is here the code's rights.
+   * The same phone may use it again before it expires, because the answer to
+   * the first try can get lost. */
   usePhoneCode(secret: string, key: string, name: string): HostDevice | undefined {
     return this.transaction(() => {
       const row = this.db.prepare("SELECT rights, device FROM phone_codes WHERE secret=? AND expires_at>?")
@@ -502,8 +508,14 @@ export class HostStore {
       if (!row) return undefined;
       const known = this.phone({ key });
       if (row.device != null) return known?.id === row.device ? known : undefined;
-      if (known) return undefined;
-      const id = randomUUID();
+      if (known) {
+        this.db.prepare("UPDATE phones SET rights=? WHERE device=?").run(String(row.rights), known.id);
+        this.db.prepare("UPDATE devices SET name=? WHERE id=?").run(name, known.id);
+        this.db.prepare("UPDATE phone_codes SET device=? WHERE secret=?").run(known.id, secret);
+        return this.phone({ key });
+      }
+      // From its key: other machines know the phone here by this id, also when it left and is back.
+      const id = this.hash(`phone:${key}`).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*$/, "$1-$2-$3-$4-$5");
       // No token hashes to this, so the phone's row can't be used over HTTP.
       this.db.prepare("INSERT INTO devices (id, name, hash) VALUES (?, ?, ?)").run(id, name, `phone:${id}`);
       this.db.prepare("INSERT INTO phones (device, key, rights, created_at) VALUES (?, ?, ?, ?)")
@@ -522,6 +534,10 @@ export class HostStore {
 
   setPhonePlaces(id: string, places: PhonePlaces): void {
     this.db.prepare("UPDATE phones SET machines=? WHERE device=?").run(JSON.stringify(places), id);
+  }
+
+  setPhoneRights(id: string, rights: readonly PhoneRight[]): void {
+    this.db.prepare("UPDATE phones SET rights=? WHERE device=?").run(JSON.stringify(rights), id);
   }
 
   /** Removes a phone here, and notes where else it has to go. A place that another
