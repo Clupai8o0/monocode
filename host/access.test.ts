@@ -173,6 +173,7 @@ it("knows a hidden repository however its address is written", async () => {
     ["C:/mirrors/acme.git", "me/copy12"],
     ["https://dev.example.com/org/Maps/_git/maps", "https://dev.example.com/org/_GIT/maps"],
     ["https://dev.example.com/org/_git/bills", "git@ssh.dev.example.com:v3/org/bills/bills"],
+    ["https://git.example.com/tfs/All/_git/desk", "https://git.example.com/tfs/All/desk/_git/desk"],
     ["https://org.example.com/_git/plans", "https://org.example.com/plans/_git/plans"],
     ["git@git.example.com:alone.git", "https://git.example.com/alone"],
     ["https://someone@git.example.com/Quoted/one;two", "https://git.example.com/quoted/one;two"],

@@ -205,12 +205,12 @@ function originOf(shared: string): string[] | undefined {
 }
 
 /** "owner/name" in one spelling. Azure puts a "_git" between them in a web address, and can leave the owner out when it
- * is called the same. The address alone doesn't tell whether it did, so both readings are given then. */
+ * is called the same. The address alone doesn't tell whether it did, so both readings are given. */
 function repoNames(path: string): string[] {
   const parts = path.normalize("NFC").toLowerCase().split("/").filter(Boolean);
   const [owner, between, name] = [parts.at(-3), parts.at(-2), parts.at(-1)];
   if (between !== "_git") return [parts.slice(-2).join("/")];
-  return [...(owner ? [`${owner}/${name}`] : []), ...(parts.length < 4 ? [`${name}/${name}`] : [])];
+  return [`${name}/${name}`, ...(owner ? [`${owner}/${name}`] : [])];
 }
 
 /** What one phone may do and see. Made for each request, so a right or folder

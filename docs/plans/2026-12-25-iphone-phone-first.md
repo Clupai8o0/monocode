@@ -2,7 +2,7 @@
 
 **In one line:** the phone gets its own design for one hand, does what the Mac does, and reaches each machine from anywhere through one small server.
 
-Tappable drawing: [2026-12-25-iphone-phone-screens.html](2026-12-25-iphone-phone-screens.html). Status: layout picked by the owner (buttons at the bottom, less like the Mac). Steps 1 and 2 are built and tested on this Mac and the simulator. They still need the server online and a try on the real iPhone.
+Tappable drawing: [2026-12-25-iphone-phone-screens.html](2026-12-25-iphone-phone-screens.html). Status: layout picked by the owner (buttons at the bottom, less like the Mac). Steps 1 to 3 are built and tested on this Mac and the simulator. They still need the server online and a try on the real iPhone.
 
 ## Decisions
 1. **First screen:** picked by the owner: cards you can answer right there.
@@ -68,7 +68,7 @@ Until its step is done, a button is left out, not shown dead.
 
 ## Needed from the owner
 - Step 1: a free Cloudflare account when it goes live. Vivobook and Pi switched on for the last test.
-- Always: the Mac plugged in with its lid open while you're out, or it falls asleep.
+- Always: the Mac plugged in with its lid open while you're out, or it falls asleep. A keep-awake app's timer must not run out either: some put the Mac to sleep when it does.
 - Step 5: an OK to set up push with the Apple developer account.
 - Step 6: a Hetzner token and an OK to spend.
 - Step 8: Vercel and Neon projects.
