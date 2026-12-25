@@ -2,6 +2,12 @@ name: MonoCode
 options:
   deploymentTarget:
     iOS: "18.0"
+packages:
+  # Draws the terminal. Pinned to the commit of v1.18.0; building it needs Xcode's Metal Toolchain once:
+  # xcodebuild -downloadComponent MetalToolchain
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    revision: 7691f85b222a67a66b58499e1b2647443cf0dda7
 targets:
   MonoCode:
     type: application
@@ -11,6 +17,7 @@ targets:
     dependencies:
       - framework: Frameworks/MonoCore.xcframework
         embed: false
+      - package: SwiftTerm
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.clupai.monocode.next

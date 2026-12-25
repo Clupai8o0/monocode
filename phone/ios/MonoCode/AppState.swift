@@ -8,6 +8,8 @@ enum Route: Hashable {
     case machines
     case recall
     case courses
+    case folder(WorkPlace, FolderPart)
+    case terminal(WorkPlace)
 }
 
 enum HomeTab: CaseIterable {
@@ -38,13 +40,19 @@ final class AppState: ObservableObject {
     @Published private(set) var machines: [PhoneMachine]
     /// The sheet that connects one more machine is up.
     @Published var addingMachine = false
+    /// The sheet that adds a project is up.
+    @Published var addingProject = false
+    /// A file's text covers the page.
+    @Published var reading = false
+    /// Every project on this phone, with what it may do there.
+    @Published private(set) var places: [WorkPlace]
     @Published private(set) var link: any MonoCore.Link
     @Published private(set) var pairingBusy: Bool
     @Published private(set) var newSession: NewSessionState?
     @Published private(set) var recall: RecallState
     @Published private(set) var tab = HomeTab.chats
-    @Published private var machinesOpen = false
-    @Published private var coursesOpen = false
+    /// Pages the model doesn't know of, on top of the one it shows.
+    @Published private(set) var extra: [Route] = []
     private var sheetVisible = false
     @Published private(set) var notice: String?
     @Published private(set) var confirmation: PhonePrompt? {
@@ -57,6 +65,7 @@ final class AppState: ObservableObject {
     /// The project page that is open, also while a chat covers it.
     private(set) var project: FeedProject?
     private var chatFromProject = false
+    private var newProject: FeedProject?
     private var poppingFrom: Int?
     private var visibleDepth = 0
     private var running = false
@@ -104,6 +113,7 @@ final class AppState: ObservableObject {
         projects = model.projects.value
         hostName = model.host.value?.name.nonBlank ?? "MonoCode"
         machines = model.machines.value
+        places = model.feed.value.projects.map(WorkPlace.init)
         link = model.link.value
         pairingBusy = model.pairingBusy.value.boolValue
         recall = model.recall.value
@@ -114,7 +124,11 @@ final class AppState: ObservableObject {
         if let list = screen as? ScreenSessions { project = known(list.project) }
 
         observe(model.screen) { $0.show($1) }
-        observe(model.feed) { $0.board.feed = $1 }
+        observe(model.feed) { state, feed in
+            state.board.feed = feed
+            let places = feed.projects.map(WorkPlace.init)
+            if state.places != places { state.places = places }
+        }
         observe(model.projects) { $0.projects = $1 }
         observe(model.host) { $0.hostName = $1?.name.nonBlank ?? "MonoCode" }
         observe(model.machines) { $0.machines = $1 }
@@ -203,8 +217,28 @@ final class AppState: ObservableObject {
 
     func openMachines()
     {
-        guard path.isEmpty, poppingFrom == nil else { return }
-        machinesOpen = true
+        guard path.isEmpty else { return }
+        open(.machines)
+    }
+
+    func open(_ page: Route)
+    {
+        guard poppingFrom == nil, path == path(for: model.screen.value), path.last != page else { return }
+        extra.append(page)
+    }
+
+    /// The sheet has to be gone before its project can open.
+    func added(_ project: FeedProject)
+    {
+        newProject = project
+        addingProject = false
+    }
+
+    func openAdded()
+    {
+        guard let project = newProject else { return }
+        newProject = nil
+        open(project)
     }
 
     func remove(machine id: String)
@@ -234,7 +268,7 @@ final class AppState: ObservableObject {
         // The model closes the sheet and starts a chat together. Let UIKit finish
         // dismissal before asking the same navigation controller to push.
         if next is ScreenChat && sheetVisible { return }
-        if !(next is ScreenRecall) && coursesOpen { coursesOpen = false }
+        let before = page(for: screen)
         if !(next is ScreenChat), screen is ScreenChat {
             chatTap?.finish(drawn: false)
             chatTap = nil
@@ -258,12 +292,14 @@ final class AppState: ObservableObject {
             poppingFrom = nil
             sessions = nil
             project = nil
-            machinesOpen = false
+            extra = []
+            addingProject = false
             tab = .chats
         case .recall:
             break
         }
         screen = next
+        if !extra.isEmpty && page(for: next) != before { extra = [] }
         finishPop()
     }
 
@@ -272,7 +308,8 @@ final class AppState: ObservableObject {
         let machine = model.machines.value.first { $0.current }
         return model.feed.value.projects.first { $0.project.id == project.id && $0.machineId == machine?.id }
             ?? FeedProject(machineId: machine?.id ?? "", machine: machine?.name ?? hostName, project: project,
-                           offline: false, needsYou: 0, working: 0)
+                           offline: false, needsYou: 0, working: 0,
+                           rights: ProjectRights(files: false, edit: false, terminal: false))
     }
 
     var path: [Route] {
@@ -283,13 +320,16 @@ final class AppState: ObservableObject {
 
     private func path(for screen: any Screen) -> [Route]
     {
+        page(for: screen) + extra
+    }
+
+    private func page(for screen: any Screen) -> [Route]
+    {
         switch onEnum(of: screen) {
-        case .pair:
+        case .pair, .chats, .projects:
             return []
-        case .chats, .projects:
-            return machinesOpen ? [.machines] : []
         case .recall:
-            return coursesOpen ? [.recall, .courses] : [.recall]
+            return [.recall]
         case .sessions(let list):
             return [.project(project ?? known(list.project))]
         case .chat(let chat):
@@ -306,13 +346,8 @@ final class AppState: ObservableObject {
             return
         }
         poppingFrom = depth
-        if coursesOpen && screen is ScreenRecall {
-            coursesOpen = false
-            finishPop()
-            return
-        }
-        if machinesOpen && (screen is ScreenChats || screen is ScreenProjects) {
-            machinesOpen = false
+        if !extra.isEmpty {
+            extra.removeLast()
             finishPop()
             return
         }
@@ -325,8 +360,8 @@ final class AppState: ObservableObject {
 
     func openCourses()
     {
-        guard poppingFrom == nil, model.screen.value is ScreenRecall else { return }
-        coursesOpen = true
+        guard model.screen.value is ScreenRecall else { return }
+        open(.courses)
     }
 
     func sheetAppeared()

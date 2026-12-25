@@ -254,7 +254,7 @@ struct CloseButton: View {
     }
 }
 
-private struct Chip<Icon: View>: View {
+struct Chip<Icon: View>: View {
     let title: String
     @ViewBuilder let icon: () -> Icon
 

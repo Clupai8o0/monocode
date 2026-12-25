@@ -61,6 +61,8 @@ struct PhoneMessages: ViewModifier {
     @LocalState private var presented: PhonePrompt?
     let visible: Bool
     var bottom: CGFloat = 12
+    /// A chat shows notices itself, unless another page is on top of it.
+    var coversChat = false
 
     private var prompt: PhonePrompt? {
         visible ? state.discardRecall ?? state.confirmation : nil
@@ -70,7 +72,7 @@ struct PhoneMessages: ViewModifier {
     {
         content
             .overlay(alignment: .bottom) {
-                if visible && !(state.screen is ScreenChat) {
+                if visible && (coversChat || !(state.screen is ScreenChat)) {
                     NoticeBubble(bottom: bottom)
                 }
             }

@@ -17,7 +17,14 @@ struct ProjectsScreen: View {
         let shown = machine == nil ? all : all.filter { $0.machine == machine }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(text: "Projects") {}
+                PageTitle(text: "Projects") {
+                    if mayAdd {
+                        Button { state.addingProject = true } label: { RoundIcon(symbol: "plus", size: 44) }
+                            .buttonStyle(ChatButtonStyle())
+                            .accessibilityLabel("New project")
+                            .accessibilityIdentifier("new-project")
+                    }
+                }
                 if machines.count > 1 {
                     filter(machines, picked: machine)
                 }
@@ -41,6 +48,8 @@ struct ProjectsScreen: View {
         .refreshable { [state] in await state.refresh() }
         .accessibilityIdentifier("projects-list")
     }
+
+    private var mayAdd: Bool { board.feed.machines.contains(where: \.full) }
 
     private func filter(_ machines: [String], picked: String?) -> some View
     {
@@ -77,7 +86,7 @@ struct ProjectsScreen: View {
             VStack(spacing: 6) {
                 Text("No projects yet")
                     .font(.title3.weight(.semibold))
-                Text("Add one in MonoCode on your computer.")
+                Text(mayAdd ? "Add one with the plus button." : "Add one in MonoCode on your computer.")
                     .font(.subheadline)
                     .foregroundStyle(Mono.textMuted)
             }
@@ -143,7 +152,20 @@ private struct MachineName: View {
 struct ProjectScreen: View {
     @EnvironmentObject private var state: AppState
     @EnvironmentObject private var board: FeedState
+    @Environment(\.scenePhase) private var phase
     let opened: FeedProject
+    @StateObject private var changes: Held<ChangesModel, ChangesState>
+    @StateObject private var files: Held<FilesModel, FilesState>
+    @StateObject private var message = CommitMessage()
+    @LocalState private var wanted = FolderPart.chats
+
+    init(opened: FeedProject, model: any PhoneModel)
+    {
+        self.opened = opened
+        let id = opened.project.id
+        _changes = StateObject(wrappedValue: Held(model.changes(machineId: opened.machineId, projectId: id, cwd: nil)))
+        _files = StateObject(wrappedValue: Held(model.files(machineId: opened.machineId, projectId: id, cwd: nil)))
+    }
 
     private func isHere(_ chat: FeedChat) -> Bool
     {
@@ -153,38 +175,85 @@ struct ProjectScreen: View {
     var body: some View {
         let feed = board.feed
         let project = feed.projects.first { $0.id == opened.id } ?? opened
+        let part = project.rights.files ? wanted : .chats
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: .sectionHeaders) {
+                    header(project)
+                    Section {
+                        switch part {
+                        case .chats: chatRows(feed, project, now: timeline.date)
+                        case .changes: ChangesRows(changes: changes, machine: opened.machine)
+                        case .files: FilesRows(files: files, machine: opened.machine)
+                        }
+                    } header: {
+                        if project.rights.files {
+                            PartPicker(parts: FolderPart.allCases, picked: $wanted)
+                        }
+                    }
+                }
+                .padding(.bottom, part == .chats ? 96 : 24)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { [state] in
+            await state.refresh()
+            load(part)
+        }
+        .accessibilityIdentifier("project-chats")
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Mono.background)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if part == .changes && project.rights.edit {
+                ChangesDock(changes: changes, message: message)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if part == .chats {
+                NewChatButton { state.model.openNewChat(project: project) }
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 4)
+            }
+        }
+        .sheet(isPresented: files.showsFile) { FileSheet(files: files) }
+        .pageBar(title: "") {
+            if project.rights.terminal {
+                TerminalButton(place: WorkPlace(project))
+            }
+        }
+        .onAppear { load(part) }
+        .onChange(of: part) { _, part in load(part) }
+        .onChange(of: project.rights.files) { _, _ in load(part) }
+        // An agent that starts or stops leaves other changes behind.
+        .onChange(of: project.working) { _, _ in load(part) }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { load(part) }
+        }
+    }
+
+    private func load(_ part: FolderPart)
+    {
+        guard board.feed.projects.first(where: { $0.id == opened.id })?.rights.files == true else { return }
+        changes.model?.load()
+        if part == .files { files.model?.load() }
+    }
+
+    @ViewBuilder private func chatRows(_ feed: Feed, _ project: FeedProject, now: Date) -> some View
+    {
         let chats = (feed.needsYou + feed.working + feed.earlier).filter(isHere)
         let known = Set(chats.map(\.row.id))
         // The feed only carries each machine's newest chats. Its older ones come from the project itself.
         let older = (state.sessions ?? []).filter { !known.contains($0.id) && !$0.archived }
-        TimelineView(.periodic(from: .now, by: 60)) { timeline in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    header(project)
-                    ForEach(chats, id: \.id) { chat in
-                        FeedChatRow(chat: chat, now: timeline.date, showsProject: false) { state.open(chat) }
-                    }
-                    ForEach(older, id: \.id) { summary in
-                        olderRow(summary, now: timeline.date)
-                    }
-                    if chats.isEmpty && older.isEmpty {
-                        nothing(project)
-                    }
-                }
-                .padding(.bottom, 96)
-            }
+        ForEach(chats, id: \.id) { chat in
+            FeedChatRow(chat: chat, now: now, showsProject: false) { state.open(chat) }
         }
-        .scrollIndicators(.hidden)
-        .refreshable { [state] in await state.refresh() }
-        .accessibilityIdentifier("project-chats")
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Mono.background)
-        .overlay(alignment: .bottomTrailing) {
-            NewChatButton { state.model.openNewChat(project: project) }
-                .padding(.trailing, 16)
-                .padding(.bottom, 4)
+        ForEach(older, id: \.id) { summary in
+            olderRow(summary, now: now)
         }
-        .pageBar(title: "")
+        if chats.isEmpty && older.isEmpty {
+            nothing(project)
+        }
     }
 
     private func header(_ project: FeedProject) -> some View
@@ -197,7 +266,7 @@ struct ProjectScreen: View {
                     .foregroundStyle(Mono.text)
                     .lineLimit(2)
                     .minimumScaleFactor(0.8)
-                MachineName(name: project.machine, on: !project.offline)
+                MachineName(name: [project.machine, branch].compactMap { $0 }.joined(separator: " · "), on: !project.offline)
                     .font(.subheadline)
             }
             Spacer(minLength: 0)
@@ -207,9 +276,11 @@ struct ProjectScreen: View {
         .padding(.bottom, 20)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(project.project.displayName)
-        .accessibilityValue("\(project.machine)\(project.offline ? ", off" : "")")
+        .accessibilityValue("\(project.machine)\(project.offline ? ", off" : "")\(branch.map { ", branch \($0)" } ?? "")")
         .accessibilityAddTraits(.isHeader)
     }
+
+    private var branch: String? { changes.value?.index?.branch }
 
     private func olderRow(_ summary: SessionSummary, now: Date) -> some View
     {

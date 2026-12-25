@@ -15,6 +15,8 @@ struct RootView: View {
         }
     }
 
+    private var onExtraPage: Bool { state.extra.last.map { $0 != .machines } ?? false }
+
     // One id for as long as the sheet is up: it stays the same sheet when another project is picked in it.
     private struct Sheet: Identifiable {
         let value: NewSessionState
@@ -41,7 +43,7 @@ struct RootView: View {
                         .navigationDestination(for: Route.self) { route in
                             switch route {
                             case .project(let project):
-                                ProjectScreen(opened: project)
+                                ProjectScreen(opened: project, model: state.model)
                             case .machines:
                                 MachinesScreen()
                             case .chat(let chat):
@@ -50,16 +52,26 @@ struct RootView: View {
                                 RecallScreen()
                             case .courses:
                                 Courses()
+                            case .folder(let place, let part):
+                                FolderScreen(place: place, part: part, model: state.model)
+                            case .terminal(let place):
+                                TerminalPage(place: place, model: state.model)
                             }
                         }
                 }
             }
         }
         .environmentObject(state.board)
-        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil && !state.addingMachine,
-                                bottom: state.screen is ScreenPair || state.screen is ScreenRecall ? 12 : 88))
+        .modifier(PhoneMessages(visible: sheet.wrappedValue == nil && !state.addingMachine && !state.addingProject && !state.reading,
+                                bottom: state.screen is ScreenPair || state.screen is ScreenRecall || onExtraPage ? 12 : 88,
+                                coversChat: onExtraPage))
         .sheet(isPresented: $state.addingMachine) {
             PairScreen(adding: true)
+                .modifier(PhoneMessages(visible: true))
+        }
+        .sheet(isPresented: $state.addingProject, onDismiss: state.openAdded) {
+            NewProjectSheet()
+                .environmentObject(state.board)
                 .modifier(PhoneMessages(visible: true))
         }
         .sheet(item: sheet, onDismiss: state.sheetDismissed) { item in

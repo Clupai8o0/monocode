@@ -64,6 +64,8 @@ struct ChatScreen: View {
 private final class ChatHeader: ObservableObject {
     @Published var title: String
     @Published var working = false
+    /// The copy of the project that the chat works in. Nil is the project's own folder.
+    @Published var folder: String?
 
     init(title: String)
     {
@@ -81,7 +83,42 @@ private struct ChatBar: ViewModifier {
         let project = state.projects?.first { $0.id == projectID }
         let place = [project?.displayName, project?.machine?.name ?? state.hostName].compactMap { $0 }
         content.pageBar(title: header.title, subtitle: place.joined(separator: " · "), running: header.working,
-                        depth: state.chatDepth)
+                        depth: state.chatDepth) {
+            if let folder = folder(project) {
+                menu(folder)
+            }
+        }
+    }
+
+    /// Nil when there is nothing the phone may do in it.
+    private func folder(_ project: HostProject?) -> WorkPlace?
+    {
+        guard let machine = state.machines.first(where: { $0.current })?.id,
+              var place = state.places.first(where: { $0.projectId == projectID && $0.machineId == machine }),
+              place.rights.files || place.rights.terminal else { return nil }
+        place.cwd = header.folder
+        return place
+    }
+
+    private func menu(_ place: WorkPlace) -> some View
+    {
+        Menu {
+            if place.rights.files {
+                Button("Changes", systemImage: "plusminus") { state.open(.folder(place, .changes)) }
+                Button("Files", systemImage: "folder") { state.open(.folder(place, .files)) }
+            }
+            if place.rights.terminal {
+                Button("Terminal", systemImage: "terminal") { state.open(.terminal(place)) }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 20, weight: .medium))
+                .foregroundStyle(Mono.text)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More")
+        .accessibilityIdentifier("chat-more")
     }
 }
 
@@ -144,6 +181,8 @@ private final class ChatState: ObservableObject {
             let working = session?.status == "running" || session?.meta.busy == true
             if header.title != title { header.title = title }
             if header.working != working { header.working = working }
+            let folder = model.projects.value?.first { $0.id == chat.projectId }.flatMap { session?.meta.ownFolder(project: $0) }
+            if header.folder != folder { header.folder = folder }
             composer.update(session: session?.meta, modelName: modelName, working: working, runID: session?.runId)
             question.update(prompt: session?.meta.pendingQuestion, runID: session?.runId)
         }

@@ -83,13 +83,7 @@ private struct HomeBar: View {
         .padding(.horizontal, 14)
         .padding(.top, 24)
         .padding(.bottom, 4)
-        .background {
-            LinearGradient(stops: [.init(color: Mono.background.opacity(0), location: 0),
-                                   .init(color: Mono.background.opacity(0.94), location: 0.5)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
+        .background { FloorFade() }
     }
 
     private func button(_ tab: HomeTab) -> some View

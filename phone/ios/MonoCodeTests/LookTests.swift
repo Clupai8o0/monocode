@@ -51,7 +51,7 @@ nonisolated final class LookTests: XCTestCase {
     {
         func machine(_ name: String, _ link: any MonoCore.Link, outdated: Bool = false) -> FeedMachine
         {
-            FeedMachine(id: name, name: name, link: link, outdated: outdated, loaded: true)
+            FeedMachine(id: name, name: name, link: link, outdated: outdated, loaded: true, full: false)
         }
         let off = LinkOffline(message: "timeout")
         XCTAssertEqual(MachineNote.notes(for: []), [])
