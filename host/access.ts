@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { isClientPath, projectKey } from "../src/features/sync/model/projectKeys";
+import { isClientPath } from "../src/features/sync/model/projectKeys";
 import { checkWatch } from "./session-watch";
 import type { HostChats, HostDirectory, SessionWatchResult } from "../src/features/connections/model/protocol";
 import type { NodeMirror } from "./node-mirror";
@@ -188,17 +188,21 @@ function sharedBy(home: string): string {
   }
 }
 
-/** "owner/name" of the repository a checkout was copied from. */
+/** "owner/name" of the repository a checkout was copied from, as a person reads it: a space, not "%20". */
 function originOf(shared: string): string | undefined {
   try {
-    const section = readFileSync(join(shared, "config"), "utf8").match(/^\[remote "origin"\]\n((?:[^[].*\n?)*)/m)?.[1];
-    const url = section?.match(/^\s*url\s*=\s*(\S+)/m)?.[1];
-    const parts = url && projectKey(shared, url).split("/");
-    return parts && parts.length > 2 ? parts.slice(-2).join("/") : undefined;
+    const section = readFileSync(join(shared, "config"), "utf8").match(/^\[remote "origin"\]\r?\n((?:[^[].*\n?)*)/m)?.[1];
+    // git puts quotes around an address with a "#" or ";" in it.
+    const url = section?.match(/^\s*url\s*=\s*("[^"\n]*"|[^\n#;]*)/mi)?.[1].replaceAll('"', "").trim() ?? "";
+    const path = url.match(/^[a-z+]+:\/\/[^/]+\/([^?#]+)/i)?.[1] ?? url.match(/^[^/:]+:(?!\/\/)(.+)$/)?.[1] ?? "";
+    const parts = decodeURIComponent(path).replace(/\/+$/, "").replace(/\.git$/i, "").split("/").filter(Boolean);
+    return parts.slice(-2).join("/") || undefined;
   } catch {
     return undefined;
   }
 }
+
+const repoSpelling = (name: string) => name.normalize("NFC").toLowerCase();
 
 /** What one phone may do and see. Made for each request, so a right or folder
  * taken away counts from the next one. It limits what the phone can ask for. An
@@ -262,7 +266,7 @@ export class PhoneAccess {
 
   /** Whether a repository, as "owner/name", is one of those kept in a hidden folder. */
   hidesRepo(name: string): boolean {
-    const path = name.toLowerCase();
+    const path = repoSpelling(name);
     return isClientPath(`/${name}`) || this.repos().has(path) || this.repos().has(path.split("/").at(-1)!);
   }
 
@@ -275,7 +279,7 @@ export class PhoneAccess {
     const look = (folder: string, depth: number) => {
       const own = checkout(folder);
       if (own?.root === folder && own.shared) {
-        found.add((originOf(own.shared) ?? basename(folder)).toLowerCase());
+        found.add(repoSpelling(originOf(own.shared) ?? basename(folder)));
         return;
       }
       if (!depth) return;

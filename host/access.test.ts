@@ -155,6 +155,45 @@ it("lets a phone with full control add projects, but shows no hidden folder", as
   }
 });
 
+it("knows a hidden repository however its address is written", async () => {
+  const { store, engine, folder, repo, phone, directory } = setup();
+  const written = [
+    ["https://git.example.com/Our Team/web app.git", "https://git.example.com/our%20team/web%20app"],
+    ["https://git.example.com/Plain%20Team/api", "git@git.example.com:plain%20team/api.git"],
+    ["git@git.example.com:Third Team/api.git", "https://git.example.com/third%20team/api"],
+    ["https://git.example.com/Büro/app", "https://git.example.com/bu\u0308ro/app"],
+    ["https://git.example.com/B%C3%A4r/app", "https://git.example.com/bär/app"],
+    ["https://git.example.com//Double//slash", "https://git.example.com/double/slash"],
+    ["ssh://git@git.example.com:7999/~me/tool.git/", "git@git.example.com:~me/tool"],
+    ["https://git.example.com/@scope/kit", "https://git.example.com/@scope/kit"],
+    ["git@git.example.com:alone.git", "https://git.example.com/alone"],
+    ["https://someone@git.example.com/Quoted/one;two", "https://git.example.com/quoted/one;two"],
+  ];
+  written.forEach(([origin], at) => repo("private", `copy${at}`).git("remote", "add", "origin", origin));
+  store.setHiddenFolders([join(directory, "private")]);
+  const work = folder("work");
+  const clone = vi.spyOn(engine.sources, "running" as never);
+  const { call } = phone();
+  for (const [origin, from] of written) {
+    expect((await call("projects.clone", { folder: work, from, name: "here" })).error, origin).toContain("can't open that repository");
+  }
+  expect(clone).toHaveBeenCalledTimes(written.length);
+});
+
+it("starts one copy for one tap, also when it is asked again", async () => {
+  const { engine, folder, phone } = setup();
+  const work = folder("work");
+  const clone = vi.spyOn(engine.sources, "clone").mockImplementation(async () => (
+    { id: `copy-${clone.mock.calls.length}`, name: "app", cwd: join(work, "app"), state: "running" }));
+  const { call } = phone();
+  const tap = { folder: work, from: "me/app", commandId: "tap-1" };
+  const answers = [...await Promise.all([call("projects.clone", tap), call("projects.clone", tap)]), await call("projects.clone", tap)];
+  expect(answers.map(({ result }) => result.id)).toEqual(["copy-1", "copy-1", "copy-1"]);
+  expect((await call("projects.clone", { ...tap, commandId: "tap-2" })).result.id).toBe("copy-2");
+  // Another phone's ids are its own.
+  expect((await phone().call("projects.clone", tap)).result.id).toBe("copy-3");
+});
+
 it("knows a hidden folder by every path that leads to it", async () => {
   const { store, engine, folder, repo, phone, directory } = setup();
   const secret = repo("private", "acme");

@@ -157,6 +157,12 @@ Every phone can read chats. The rest are rights, set when the code is made and c
 
 Taking `full` away, or removing the phone, ends its terminals and running copies.
 
+A phone loses answers often. `git.action`, `projects.clone`, `projects.create` and a new `terminal.open` take a `commandId`:
+asked again with the same one within a day, the machine doesn't do it again but gives the same answer.
+
+`git.index` answers a `stamp`, and `git.action` with `commitAll` takes it as `stamp`. If the branch or a file changed in
+between, nothing is committed.
+
 ## 8. One scan for several machines
 
 A phone that is connected to one machine can get codes of the person's other machines through it, sealed like everything else.

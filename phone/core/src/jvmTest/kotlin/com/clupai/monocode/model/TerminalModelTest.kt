@@ -30,6 +30,7 @@ class TerminalModelTest
         @Volatile var hold: CompletableDeferred<Unit>? = null
         @Volatile var refuseOpen = false
         @Volatile var busyWrites = false
+        @Volatile var busyClose = false
         val terminals = CopyOnWriteArrayList<OpenTerminal>()
         /** By command id: asked for again, it is the same one. */
         val opened = ConcurrentHashMap<String, OpenTerminal>()
@@ -65,6 +66,7 @@ class TerminalModelTest
                     }
                     "null"
                 }
+                "terminal.close" -> if (busyClose) throw Busy() else "null"
                 else -> "null"
             }
         }
@@ -286,6 +288,18 @@ class TerminalModelTest
         assertEquals("t1", machine.hub.calls("terminal.write").single().text("id"))
     }
 
+    @Test fun whatWasTypedBeforeThePageClosedTooEarlyIsNotLostInSilence() = modelTest { scope ->
+        val machine = Machine()
+        val model = model(machine, scope)
+        model.type("ls\r")
+        model.close()
+        assertEquals(1, failures.size)
+        assertTrue("didn't arrive" in failures.single())
+        model(machine, scope).close()
+        assertEquals(1, failures.size)
+        assertTrue(machine.written().isEmpty())
+    }
+
     @Test fun whatWasTypedForOneThatDidNotOpenIsForgotten() = modelTest { scope ->
         val machine = Machine()
         machine.refuseOpen = true
@@ -358,6 +372,16 @@ class TerminalModelTest
         model.end()
         until { machine.hub.calls("terminal.close").isNotEmpty() }
         assertEquals("t1", machine.hub.calls("terminal.close").single().text("id"))
+        assertTrue(failures.isEmpty())
+    }
+
+    @Test fun aShellThatCouldNotBeEndedIsSaid() = modelTest { scope ->
+        val machine = Machine()
+        val model = opened(machine, scope)
+        machine.busyClose = true
+        model.end()
+        until { failures.isNotEmpty() }
+        assertTrue(failures.single().startsWith("Couldn't end the terminal"))
     }
 
     @Test fun pickingAShellWhileTheMachineDropsOutDoesNotCrash()

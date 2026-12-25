@@ -363,7 +363,7 @@ describe("SessionRuntime with the real Codex adapter and host children", () => {
     },
   );
 
-  it("restores a quit during a hang with the queued message intact and paused", async () => {
+  it("restores a quit during a hang and sends the queued message after what comes first", async () => {
     const h = make();
     h.send("[[fake:hang]] interrupted");
     await wait(h.runtime, (s) => s.phase === "running");
@@ -380,9 +380,10 @@ describe("SessionRuntime with the real Codex adapter and host children", () => {
       lastEnding: { status: "interrupted", reason: "app-quit" },
     });
     restored.send("[[fake:reply]] after-quit");
-    await wait(restored.runtime, (s) => s.phase === "idle");
-    expect(restored.runtime.snapshot().queue).toHaveLength(1);
-    expect(restored.text()).toContain("after-quit");
+    await wait(restored.runtime, (s) => s.phase === "idle" && !s.queue.length);
+    const text = restored.text();
+    expect(text).toContain("retained-queue");
+    expect(text.indexOf("after-quit")).toBeLessThan(text.indexOf("retained-queue"));
   });
 
   it("full access never exposes approval; changing the getter to supervised asks next turn", async () => {

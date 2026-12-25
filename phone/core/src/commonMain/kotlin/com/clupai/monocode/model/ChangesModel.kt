@@ -75,8 +75,8 @@ internal interface ChangesKeeper
     /** What was written for the next commit. */
     var message: String
 
-    /** While a step runs, coming back shows [model] again, not a button to start it once more. */
-    fun busy(model: ChangesModel, busy: Boolean)
+    /** No page shows [model] and no step of it runs. Until then every page on this folder shows this one. */
+    fun over(model: ChangesModel)
 
     /** A step went wrong and no page is there to say so. */
     fun failed(said: String)
@@ -84,7 +84,7 @@ internal interface ChangesKeeper
 
 /** What changed in a project's folder or in a chat's own copy of it, and the way from there to GitHub. Main thread only. */
 class ChangesModel internal constructor(
-    private val host: HostClient,
+    internal val host: HostClient,
     private val parent: CoroutineScope,
     private val folder: WorkFolder,
     private val keeper: ChangesKeeper,
@@ -166,6 +166,9 @@ class ChangesModel internal constructor(
         pages--
         if (pages == 0) {
             page.cancel()
+            if (current.value.busy == null) {
+                keeper.over(this)
+            }
         }
     }
 
@@ -176,7 +179,6 @@ class ChangesModel internal constructor(
         }
         reading?.cancel()
         current.update { it.copy(busy = step, error = null) }
-        keeper.busy(this, true)
         parent.launch {
             var error: String? = null
             try {
@@ -192,13 +194,13 @@ class ChangesModel internal constructor(
                 }
             }
             current.update { it.copy(busy = null, error = error) }
-            keeper.busy(this@ChangesModel, false)
-            if (error != null) {
-                if (pages == 0) {
+            if (pages == 0) {
+                keeper.over(this@ChangesModel)
+                if (error != null) {
                     keeper.failed("${step.failure}: $error")
-                } else {
-                    read()
                 }
+            } else if (error != null) {
+                read()
             }
         }
     }

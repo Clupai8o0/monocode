@@ -443,6 +443,49 @@ it("commits only the changes that somebody looked at", async () => {
     .rejects.toThrow("There is nothing to commit");
 });
 
+it("notices other words, another branch and another commit of a repository inside", async () => {
+  const { root, git } = projectInRepository();
+  const edited = join(root, "app.ts");
+  const fresh = join(root, "new.ts");
+  writeFileSync(edited, "one\n2\n");
+  writeFileSync(fresh, "new\n");
+  const inner = join(root, "inner");
+  mkdirSync(inner);
+  const inside = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.test", ...args], { cwd: inner });
+  inside("init", "-q");
+  inside("commit", "-q", "--allow-empty", "-m", "first");
+  const changes: [string, () => void][] = [
+    ["a changed file, as long as before", () => writeFileSync(edited, "one\n3\n")],
+    ["a new file, as long as before", () => writeFileSync(fresh, "NEW\n")],
+    ["a branch", () => git("switch", "-qc", "other")],
+    ["a repository inside", () => inside("commit", "-q", "--allow-empty", "-m", "second")],
+  ];
+  for (const [what, change] of changes) {
+    const seen = await hostGitIndex(root);
+    change();
+    const now = await hostGitIndex(root);
+    expect(now.files, what).toEqual(seen.files);
+    await expect(hostGitAction(root, "commitAll", undefined, "x", seen.stamp), what).rejects.toThrow("changed since you looked");
+  }
+  expect(git("log", "--format=%s").trim()).toBe("initial");
+});
+
+it("counts the lines of files with any name", async () => {
+  const { root, git } = projectInRepository();
+  writeFileSync(join(root, "grüße 你好.ts"), "one\ntwo\nthree\nfour\nfive\n");
+  writeFileSync(join(root, "old name.ts"), "1\n2\n3\n4\n5\n6\n7\n8\n");
+  git("add", "-A");
+  git("commit", "-qm", "names");
+  writeFileSync(join(root, "grüße 你好.ts"), "one\n2\n3\nfour\nfive\n");
+  git("mv", "apps/web/old name.ts", "apps/web/new name.ts");
+  writeFileSync(join(root, "new name.ts"), "1\n2\n3\n4\n5\n6\n7\neight\nnine\n");
+  git("add", "-A");
+  const { files } = await hostGitIndex(root);
+  expect(files.map(({ relative, additions, deletions }) => [relative.normalize("NFC"), additions, deletions]).sort()).toEqual([
+    ["grüße 你好.ts", 2, 2], ["new name.ts", 2, 1],
+  ]);
+});
+
 it("says why a commit or a push failed, without the message it was given", async () => {
   const { top, root, git } = projectInRepository();
   const message = "A title\n\nand a longer story";

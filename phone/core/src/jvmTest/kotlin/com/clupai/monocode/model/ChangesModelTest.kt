@@ -118,12 +118,12 @@ class ChangesModelTest
     private class Kept : ChangesKeeper
     {
         override var message = ""
-        var busy: ChangesModel? = null
+        val over = mutableListOf<ChangesModel>()
         val failures = mutableListOf<String>()
 
-        override fun busy(model: ChangesModel, busy: Boolean)
+        override fun over(model: ChangesModel)
         {
-            this.busy = model.takeIf { busy }
+            over += model
         }
 
         override fun failed(said: String)
@@ -247,12 +247,12 @@ class ChangesModelTest
         val model = model(repo, scope)
         model.commit("x")
         until { repo.actions().isNotEmpty() }
-        assertSame(model, kept.busy)
         model.close()
+        assertTrue(kept.over.isEmpty())
         gate.complete(Unit)
         until { model.state.value.busy == null }
         assertEquals(listOf("Couldn't commit: tests failed"), kept.failures)
-        assertNull(kept.busy)
+        assertEquals(listOf(model), kept.over)
         assertEquals("x", kept.message)
     }
 
@@ -276,6 +276,15 @@ class ChangesModelTest
         repo.index = clean.copy(head = "h9")
         model.load()
         until { model.state.value.index?.head == "h9" }
+        // A second page on it goes. The first one stays as it was.
+        model.open()
+        model.close()
+        assertTrue(kept.over.isEmpty())
+        repo.index = clean.copy(head = "h10")
+        model.load()
+        until { model.state.value.index?.head == "h10" }
+        model.close()
+        assertEquals(listOf(model), kept.over)
     }
 
     @Test fun anErrorStaysUntilTheFolderIsAnotherOne() = modelTest { scope ->

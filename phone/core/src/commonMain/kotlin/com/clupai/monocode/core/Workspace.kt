@@ -1,6 +1,7 @@
 package com.clupai.monocode.core
 
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
 import kotlinx.serialization.KSerializer
@@ -157,33 +158,43 @@ internal suspend fun HostClient.gitPatch(folder: WorkFolder, path: String): GitP
  * Asks again when the answer got lost or the machine was busy, until it says how it went, or for [giveUp] says nothing
  * at all. [heard] looks for another sign of it. Only for what the machine does once, however often it is asked: that
  * is what a command id is for.
+ *
+ * Time also passes while the phone is in a pocket and the app stands still. So it is never given up before one more try
+ * after the time was over, and a break longer than any try starts the time anew.
  */
 internal suspend fun <T> untilAnswered(
     giveUp: Duration,
     heard: suspend () -> Boolean = { false },
+    clock: TimeSource = TimeSource.Monotonic,
     ask: suspend () -> T,
 ): T
 {
-    var last = TimeSource.Monotonic.markNow()
+    var silent = Duration.ZERO
     var failures = 0
     while (true) {
+        val began = clock.markNow()
         try {
             return ask()
         } catch (error: HostError) {
-            if (!error.unsure) {
-                throw error
-            }
-            if (heard()) {
-                last = TimeSource.Monotonic.markNow()
-                failures = 0
-            } else if (last.elapsedNow() > giveUp) {
+            if (!error.unsure || silent >= giveUp && began.elapsedNow() < STOOD_STILL) {
                 throw error
             }
         }
+        if (began.elapsedNow() >= STOOD_STILL || heard()) {
+            silent = Duration.ZERO
+            failures = 0
+            delay(retryDelay(0))
+            continue
+        }
         delay(retryDelay(failures))
         failures = (failures + 1).coerceAtMost(4)
+        val round = began.elapsedNow()
+        silent = if (round < STOOD_STILL) silent + round else Duration.ZERO
     }
 }
+
+/** Longer than one try can take, with all of its waiting. */
+private val STOOD_STILL = 3.minutes
 
 /** One thing to do with git. Asked for again with the same [id], it isn't done again but answers how it went. */
 internal data class GitCommand(

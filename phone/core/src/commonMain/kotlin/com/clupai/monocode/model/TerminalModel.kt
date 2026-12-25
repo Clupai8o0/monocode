@@ -171,10 +171,11 @@ class TerminalModel internal constructor(
         parent.launch {
             try {
                 host.closeTerminal(id)
-            } catch (error: HostError.Network) {
-                failed("Couldn't end the terminal: ${inWords(error)}")
-            } catch (_: HostError) {
-                // It is gone already.
+            } catch (error: HostError) {
+                // Any other answer means that it is gone already.
+                if (error.unsure) {
+                    failed("Couldn't end the terminal: ${inWords(error)}")
+                }
             }
         }
         close()
@@ -183,6 +184,10 @@ class TerminalModel internal constructor(
     /** The screen is gone. The shell goes on. */
     fun close()
     {
+        if (early.isNotEmpty()) {
+            early.clear()
+            failed("The terminal didn't open in time, so what you typed didn't arrive.")
+        }
         screen = null
         typed.close()
         job.cancel()

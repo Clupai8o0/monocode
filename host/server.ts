@@ -103,8 +103,9 @@ const resolveBinary: Record<RemoteProvider, () => Promise<{ path: string }>> = {
 // A 1 MiB text file can expand to 6 MiB when JSON escapes control characters.
 // Existing files.write sends both the original and replacement contents.
 const MAX_BODY = 16 * 1024 * 1024;
-/** For how long a phone can ask again for an answer that got lost. */
-const KEEP_ANSWER_MS = 10 * 60_000;
+/** For how long a phone can ask again for an answer that got lost. It can be in a pocket for most of a day. */
+const KEEP_ANSWER_MS = 24 * 3600_000;
+const KEEP_ANSWERS = 200;
 const discoverModels: Record<RemoteProvider, (cwd: string) => Promise<AgentModel[]>> = {
   codex: discoverCodexModels,
   claude: discoverClaudeModels,
@@ -327,19 +328,23 @@ export function createHostRpc(
     ].map((project) => ({ ...project, machine })).concat(engine.mirror.projects(phone));
   };
   /** Slow steps by the id their asker gave them. One whose answer got lost is asked for again, and must not run twice. */
-  const steps = new Map<string, Promise<unknown>>();
+  const steps = new Map<string, { device: string; over?: true; answer: Promise<unknown> }>();
   const once = (device: string, id: unknown, run: () => Promise<unknown>): Promise<unknown> => {
     if (id === undefined) return run();
     if (typeof id !== "string" || !id || id.length > 64) throw new Error("Invalid request");
     const key = `${device} ${id}`;
-    let step = steps.get(key);
-    if (!step) {
-      step = run();
-      steps.set(key, step);
-      const forget = () => void setTimeout(() => steps.delete(key), KEEP_ANSWER_MS).unref();
-      step.then(forget, forget);
-    }
-    return step;
+    const known = steps.get(key);
+    if (known) return known.answer;
+    const step: { device: string; over?: true; answer: Promise<unknown> } = { device, answer: run() };
+    steps.set(key, step);
+    const over = () => {
+      step.over = true;
+      setTimeout(() => steps.delete(key), KEEP_ANSWER_MS).unref();
+      const old = [...steps].filter(([, one]) => one.over && one.device === device);
+      for (const [one] of old.slice(0, -KEEP_ANSWERS)) steps.delete(one);
+    };
+    step.answer.then(over, over);
+    return step.answer;
   };
 
   const dispatch = async (

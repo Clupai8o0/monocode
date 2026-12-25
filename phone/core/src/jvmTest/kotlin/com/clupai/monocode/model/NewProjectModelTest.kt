@@ -23,6 +23,7 @@ class NewProjectModelTest
         @Volatile var copies = emptyList<ProjectCopy>()
         @Volatile var started: ProjectCopy? = null
         @Volatile var loseClone = false
+        @Volatile var busyLooks = 0
         @Volatile var loseCreate = false
         val names = mutableSetOf<String>()
         /** By command id: asked for again, it is the same answer. */
@@ -31,7 +32,13 @@ class NewProjectModelTest
         val hub = FakeHub { method, params ->
             when (method) {
                 "projects.sources" -> HostJson.encodeToString(ProjectSources("/code", "ready"))
-                "projects.clones" -> HostJson.encodeToString(copies)
+                "projects.clones" -> {
+                    if (busyLooks > 0) {
+                        busyLooks--
+                        throw Busy()
+                    }
+                    HostJson.encodeToString(copies)
+                }
                 "projects.clone" -> answers.getOrPut(params.text("commandId")) {
                     val copy = started ?: throw Refused("No such repository")
                     copies = listOf(copy)
@@ -146,6 +153,18 @@ class NewProjectModelTest
         until { !model.state.value.busy }
         assertNull(model.state.value.error)
         assertEquals(listOf(running), model.state.value.copies)
+        machine.copies = listOf(done)
+        until { model.state.value.made != null }
+    }
+
+    @Test fun aCopyIsStillFollowedAfterTheMachineWasTooBusy() = modelTest { scope ->
+        val machine = Machine()
+        machine.started = running
+        val model = loaded(machine, scope)
+        model.copy("a/b")
+        until { !model.state.value.busy }
+        machine.busyLooks = 1
+        until { machine.busyLooks == 0 }
         machine.copies = listOf(done)
         until { model.state.value.made != null }
     }

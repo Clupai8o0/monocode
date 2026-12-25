@@ -137,6 +137,29 @@ class SeveralMachinesTest
         assertEquals(phone.machines.value.map { it.id }.toSet(), cached())
     }
 
+    @Test fun everyPageOnOneFolderShowsTheSameChanges() = withTwo { phone, first, _ ->
+        val (anvil, birch) = phone.machines.value.map { it.id }
+        val project = phone.changes(anvil, "p", null)!!
+        val chat = phone.changes(anvil, "p", null)!!
+        assertSame(project, chat)
+        val other = phone.changes(birch, "p", null)!!
+        assertNotSame(project, other)
+        assertNotSame(project, phone.changes(anvil, "p", "/copy"))
+        chat.close()
+        assertSame(project, phone.changes(anvil, "p", null))
+        project.close()
+        project.close()
+        val later = phone.changes(anvil, "p", null)!!
+        assertNotSame(project, later)
+        // Connected anew, it has a new key. A page from before keeps to its own.
+        phone.pair(first.url, "b".repeat(43), "Phone")
+        awaitIo { !phone.pairingBusy.value }
+        val anew = phone.changes(anvil, "p", null)!!
+        assertNotSame(later, anew)
+        later.close()
+        assertSame(anew, phone.changes(anvil, "p", null))
+    }
+
     @Test fun bothComeBackAfterARestart() = withTwo { phone, first, _ ->
         phone.openMachine(phone.machines.value.first().id)
         pauseAndWait(phone)

@@ -559,10 +559,20 @@ function statusName(code: string): string {
   return "modified";
 }
 
-/** Says whether a list of changes is still the one somebody looked at. */
-function changesStamp(head: string | null, files: GitChangedFile[]): string {
-  const seen = files.map((file) => [file.relative, file.status, file.additions, file.deletions]);
-  return createHash("sha256").update(JSON.stringify([head, seen])).digest("hex").slice(0, 16);
+/** Says whether the changes are still those somebody looked at, on the same branch and with the same words in them. */
+async function changesStamp(
+  root: string, branch: string | null, head: string | null, files: GitChangedFile[],
+): Promise<string> {
+  const seen = await Promise.all(files.map(async ({ relative: path, status, additions, deletions }) => {
+    const place = resolve(root, path);
+    const info = await lstat(place).catch(() => null);
+    // Writing to a file moves its times, so there is no need to read it. A repository in this one is known by its commit.
+    const now = info?.isDirectory()
+      ? await git(place, ["rev-parse", "HEAD"]).catch(() => "")
+      : info && [info.size, info.mtimeMs, info.ctimeMs];
+    return [path, status, additions, deletions, now];
+  }));
+  return createHash("sha256").update(JSON.stringify([branch, head, seen])).digest("hex").slice(0, 16);
 }
 
 export async function hostGitIndex(root: string): Promise<GitDiffIndex & { stamp?: string }> {
@@ -612,6 +622,7 @@ export async function hostGitIndex(root: string): Promise<GitDiffIndex & { stamp
       "--no-ext-diff",
       "--no-textconv",
       "--numstat",
+      "-z",
       "--relative",
       "HEAD",
       "--",
@@ -675,13 +686,16 @@ export async function hostGitIndex(root: string): Promise<GitDiffIndex & { stamp
       ) || 0
     : 0;
   const counts = new Map<string, { additions: number; deletions: number }>();
-  for (const line of numstat.split("\n")) {
-    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(line);
-    if (match)
-      counts.set(match[3], {
-        additions: Number(match[1]) || 0,
-        deletions: Number(match[2]) || 0,
-      });
+  const counted = numstat.split("\0");
+  for (let index = 0; index < counted.length; index++) {
+    const match = /^(\d+|-)\t(\d+|-)\t([^]*)$/.exec(counted[index]);
+    if (!match) continue;
+    // A moved file has its two names after this, the new one last.
+    const path = match[3] || counted[index += 2];
+    counts.set(path, {
+      additions: Number(match[1]) || 0,
+      deletions: Number(match[2]) || 0,
+    });
   }
   const parts = statusText.split("\0");
   const files: GitChangedFile[] = [];
@@ -717,11 +731,12 @@ export async function hostGitIndex(root: string): Promise<GitDiffIndex & { stamp
   }
   files.sort((a, b) => a.relative.localeCompare(b.relative));
   const head = headText.trim() || null;
+  const branch = branchText.trim() || null;
   return {
-    branch: branchText.trim() || null,
+    branch,
     head,
     files,
-    stamp: changesStamp(head, files),
+    stamp: await changesStamp(root, branch, head, files),
     additions: files.reduce((sum, file) => sum + file.additions, 0),
     deletions: files.reduce((sum, file) => sum + file.deletions, 0),
     remote: remoteText.trim() ? "origin" : null,

@@ -801,7 +801,7 @@ class FakePhoneModel(
     {
         override var message = ""
 
-        override fun busy(model: ChangesModel, busy: Boolean) = Unit
+        override fun over(model: ChangesModel) = Unit
 
         override fun failed(said: String) = showNotice(said)
     }

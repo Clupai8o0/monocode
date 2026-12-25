@@ -171,8 +171,8 @@ class RealPhoneModel(
 
     private var sheet: SheetTarget? = null
     /** The first message typed for no project in particular. It belongs to no machine, so it has a folder of its own. */
-    /** Those with a step under way, by machine and folder. */
-    private val runningChanges = mutableMapOf<Pair<String, WorkFolder>, ChangesModel>()
+    /** Those on a page or with a step under way, by machine and folder. */
+    private val openChanges = mutableMapOf<Pair<String, WorkFolder>, ChangesModel>()
     /** What isn't about one chat: a new one's first message, and what is written for commits. */
     private val newChatDraft = lazy { Drafts(scope, cacheThread, Path(cacheRoot, NEW_CHAT)) {} }
     /**
@@ -1307,11 +1307,12 @@ class RealPhoneModel(
     {
         val client = clients[machineId] ?: return null
         val folder = WorkFolder(projectId, cwd)
-        runningChanges[machineId to folder]?.let {
+        openChanges[machineId to folder]?.takeIf { it.host === client }?.let {
             it.open()
             return it
         }
         return ChangesModel(client, scope, folder, ChangesKept(machineId, folder))
+            .also { openChanges[machineId to folder] = it }
     }
 
     private inner class ChangesKept(private val machineId: String, private val folder: WorkFolder) : ChangesKeeper
@@ -1322,12 +1323,11 @@ class RealPhoneModel(
             get() = newChatDraft.value.draft(draft)
             set(text) = newChatDraft.value.save(draft, text)
 
-        override fun busy(model: ChangesModel, busy: Boolean)
+        override fun over(model: ChangesModel)
         {
-            if (busy) {
-                runningChanges[machineId to folder] = model
-            } else {
-                runningChanges.remove(machineId to folder)
+            // The machine may have been connected anew since, with another one in this place.
+            if (openChanges[machineId to folder] === model) {
+                openChanges.remove(machineId to folder)
             }
         }
 

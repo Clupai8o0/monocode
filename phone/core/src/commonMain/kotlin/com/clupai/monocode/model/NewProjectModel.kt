@@ -176,11 +176,12 @@ class NewProjectModel internal constructor(
                     take(host.projectCopies())
                     failures = 0
                     delay(LOOK_MS)
-                } catch (_: HostError.Network) {
+                } catch (error: HostError) {
+                    if (!error.unsure) {
+                        return@launch
+                    }
                     delay(retryDelay(failures))
                     failures = (failures + 1).coerceAtMost(4)
-                } catch (_: HostError) {
-                    return@launch
                 }
             } while (failures > 0 || current.value.copies.any { it.running })
         }
