@@ -7,13 +7,14 @@ import {
   MONO_ASK_LENGTH,
   MONO_ASKS_MAX,
   saveMonoAsks,
+  saveMonoJob,
   updateMono,
 } from "../model/mono";
 import { floatingMonoRoster, withMonoAsks } from "../model/floatingMono";
 import { STARTER_MONOS } from "../starters/allStarterMonos";
 import { FIXER_MONO } from "../starters/fixerMono";
 import { ensureStarterMono } from "../starters/starterMono";
-import { monoAsks, monoRested } from "./monoAsks";
+import { monoAsks, monoRestsAt } from "./monoAsks";
 
 beforeEach(() => {
   const stored = new Map<string, string>();
@@ -79,18 +80,37 @@ it("hands the floating chat the job and the suggestions", () => {
   expect(entry.asks?.[0].label).toBe("Fix a bug");
 });
 
+it("never keeps half an emoji when it cuts a line", () => {
+  const id = ensureStarterMono(FIXER_MONO)!;
+  saveMonoAsks(id, ["x".repeat(79) + "😀"]);
+  saveMonoJob(id, "y".repeat(59) + "😀");
+  expect(findMono(id)!.asks).toEqual(["x".repeat(79)]);
+  expect(findMono(id)!.job).toBe("y".repeat(59));
+});
+
 it("waits until the user's last turn is half an hour old", () => {
+  const rested = (blocks: Block[], at: number) => at >= monoRestsAt(blocks);
   const minute = 60_000;
   const now = 100 * minute;
   const user = (extra: Partial<Block>): Block[] => [
     { id: "u", role: "user", text: "hi", ...extra },
     { id: "a", role: "assistant", text: "hello" },
   ];
-  expect(monoRested([], now)).toBe(true);
-  expect(monoRested([{ id: "a", role: "assistant", text: "habit" }], now)).toBe(true);
-  expect(monoRested(user({ startedAt: now - 5 * minute }), now)).toBe(false);
-  expect(monoRested(user({ startedAt: now - 31 * minute }), now)).toBe(true);
+  expect(rested([], now)).toBe(true);
+  expect(rested([{ id: "a", role: "assistant", text: "habit" }], now)).toBe(true);
+  expect(rested(user({ startedAt: now - 5 * minute }), now)).toBe(false);
+  expect(rested(user({ startedAt: now - 31 * minute }), now)).toBe(true);
   expect(
-    monoRested(user({ startedAt: now - 60 * minute, durationMs: 40 * minute }), now),
+    rested(user({ startedAt: now - 60 * minute, durationMs: 40 * minute }), now),
   ).toBe(false);
+  // A turn the app started for a finished session is not the user talking.
+  expect(
+    rested(
+      [
+        ...user({ startedAt: now - 60 * minute }),
+        { id: "i", role: "user", text: "", internal: true, startedAt: now },
+      ],
+      now,
+    ),
+  ).toBe(true);
 });

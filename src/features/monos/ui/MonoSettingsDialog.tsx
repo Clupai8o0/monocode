@@ -512,15 +512,25 @@ function AsksField({ monoId }: { monoId: string }) {
   const latest = useRef(read);
   latest.current = read;
   const [draft, setDraft] = useState(read);
-  const editing = useRef(false);
+  // What was typed and not saved yet.
+  const typed = useRef<string | null>(null);
+  const save = () => {
+    const text = typed.current;
+    typed.current = null;
+    if (text != null) saveMonoAsks(monoId, text.split("\n"));
+  };
+  const saveLatest = useRef(save);
+  saveLatest.current = save;
   // An agent may set them while this dialog is open.
   useEffect(
     () =>
       subscribeMonos(() => {
-        if (!editing.current) setDraft(latest.current());
+        if (typed.current == null) setDraft(latest.current());
       }),
     [],
   );
+  // Closing the dialog removes the field before it can lose focus.
+  useEffect(() => () => saveLatest.current(), []);
   const mono = findMono(monoId);
   const usual = mono ? monoAsks({ ...mono, asks: undefined }) : [];
   return (
@@ -529,11 +539,12 @@ function AsksField({ monoId }: { monoId: string }) {
       rows={MONO_ASKS_MAX}
       value={draft}
       placeholder={usual.map((ask) => ask.label).join("\n")}
-      onChange={(event) => setDraft(event.target.value)}
-      onFocus={() => (editing.current = true)}
+      onChange={(event) => {
+        typed.current = event.target.value;
+        setDraft(event.target.value);
+      }}
       onBlur={() => {
-        editing.current = false;
-        if (draft !== read()) saveMonoAsks(monoId, draft.split("\n"));
+        save();
         setDraft(read());
       }}
       className="block w-full resize-none rounded-lg bg-transparent px-2.5 py-2 text-[13px] leading-5 text-content outline-none placeholder:text-content/40 hover:bg-content/5 focus:bg-content/5"

@@ -8,6 +8,9 @@ import {
   type RuntimeMode,
 } from "../../sessions/model/session";
 import { rememberPastChat, type PastChat } from "../model/monoPastChats";
+import { findMono, saveMonoAsks } from "../model/mono";
+import { ensureStarterMono } from "../starters/starterMono";
+import { FIXER_MONO } from "../starters/fixerMono";
 import { MonoSettingsDialog } from "./MonoSettingsDialog";
 
 vi.mock("../../sessions/ui/ModelPicker", () => ({
@@ -69,6 +72,7 @@ async function render(
     onNewChat?: () => Promise<void>;
     pastChats?: readonly PastChat[];
     onOpenPastChat?: (sessionId: string) => void;
+    monoId?: string;
   } = {},
 ) {
   await act(async () =>
@@ -275,4 +279,39 @@ it("re-renders past conversations when the store changes", async () => {
   expect(row?.textContent).toContain("Saved thread");
   act(() => row!.click());
   expect(onOpenPastChat).toHaveBeenCalledWith("chat-live");
+});
+
+function suggestions() {
+  return dialog().querySelector<HTMLTextAreaElement>(
+    'textarea[aria-label="Suggestions"]',
+  )!;
+}
+
+function typeSuggestions(text: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(suggestions(), text);
+    suggestions().dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+it("keeps typed suggestions when the dialog closes around the field", async () => {
+  const monoId = ensureStarterMono(FIXER_MONO)!;
+  await render("auto", false, undefined, { monoId });
+  act(() => suggestions().focus());
+  typeSuggestions("My ask\nAnother");
+  act(() => root.render(null));
+  expect(findMono(monoId)!.asks).toEqual(["My ask", "Another"]);
+});
+
+it("leaves suggestions an agent set alone when nothing was typed", async () => {
+  const monoId = ensureStarterMono(FIXER_MONO)!;
+  await render("auto", false, undefined, { monoId });
+  act(() => suggestions().focus());
+  act(() => saveMonoAsks(monoId, ["From the agent"]));
+  expect(suggestions().value).toBe("From the agent");
+  act(() => suggestions().blur());
+  expect(findMono(monoId)!.asks).toEqual(["From the agent"]);
 });

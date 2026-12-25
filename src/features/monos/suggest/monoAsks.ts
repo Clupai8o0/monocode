@@ -119,13 +119,14 @@ export function monoAsks(mono: Mono): MonoAsk[] {
 /** How long after the user's last message a chat counts as set aside. */
 const RESTED_MS = 30 * 60_000;
 
-/** Whether to offer suggestions: not in the middle of a back and forth. */
-export function monoRested(blocks: readonly Block[], now = Date.now()): boolean {
+/** When suggestions may show again: not in the middle of a back and forth. */
+export function monoRestsAt(blocks: readonly Block[]): number {
   for (let i = blocks.length - 1; i >= 0; i--) {
-    const { role, startedAt = 0, sentAt = 0, durationMs = 0 } = blocks[i];
-    if (role === "user") {
-      return now - Math.max(startedAt + durationMs, sentAt) >= RESTED_MS;
-    }
+    const block = blocks[i];
+    // Turns the app starts itself are not the user talking.
+    if (block.role !== "user" || block.internal || block.draft) continue;
+    const { startedAt = 0, sentAt = 0, durationMs = 0 } = block;
+    return Math.max(startedAt + durationMs, sentAt) + RESTED_MS;
   }
-  return true;
+  return 0;
 }

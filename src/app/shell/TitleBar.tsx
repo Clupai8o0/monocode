@@ -1478,8 +1478,8 @@ function MonoTitle({ look, state }: { look: MonoLook; state: MonoState }) {
         <span
           data-mono-job
           title={look.job}
-          // Gives way before the name does when the window is narrow.
-          className="min-w-0 shrink-[99] truncate text-[12px] text-content/45"
+          // Takes only the room the name leaves, so the name is cut last.
+          className="min-w-0 flex-1 basis-0 truncate text-[12px] text-content/45"
         >
           {look.job}
         </span>

@@ -357,13 +357,18 @@ export function saveMonoName(monoId: string, name: string): void {
   updateMono(monoId, (mono) => ({ ...mono, name }));
 }
 
+/** Cuts text to a length without leaving half an emoji, which Rust rejects. */
+function clip(text: string, max: number): string {
+  return text.slice(0, max).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 /** The longest job line the rail has room for. */
 export const MONO_JOB_MAX = 60;
 
 export function saveMonoJob(monoId: string, job: string): void {
   updateMono(monoId, (mono) => ({
     ...mono,
-    job: job.replace(/\s+/g, " ").trim().slice(0, MONO_JOB_MAX),
+    job: clip(job.replace(/\s+/g, " ").trim(), MONO_JOB_MAX),
   }));
 }
 
@@ -375,7 +380,7 @@ export const MONO_ASK_LENGTH = 80;
 export function cleanMonoAsks(asks: readonly unknown[]): string[] {
   const lines = asks.flatMap((ask) =>
     typeof ask === "string"
-      ? ask.replace(/\s+/g, " ").trim().slice(0, MONO_ASK_LENGTH).trim() || []
+      ? clip(ask.replace(/\s+/g, " ").trim(), MONO_ASK_LENGTH).trim() || []
       : [],
   );
   return [...new Set(lines)].slice(0, MONO_ASKS_MAX);

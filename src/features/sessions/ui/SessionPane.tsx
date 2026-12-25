@@ -74,7 +74,8 @@ import {
 } from "../../monos/model/mono";
 import { MonoHeader } from "../../monos/ui/MonoHeader";
 import { MonoComposer } from "../../monos/ui/MonoComposer";
-import { monoAsks, monoRested } from "../../monos/suggest/monoAsks";
+import { monoAsks } from "../../monos/suggest/monoAsks";
+import { useMonoRested } from "../../monos/suggest/useMonoRested";
 import { MonoSuggestionChip } from "../../monos/suggest/MonoSuggestionChip";
 import {
   useMonoSuggestion,
@@ -493,6 +494,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
   // Renames, instructions and mascot picks re-render the agent's look.
   useSyncExternalStore(subscribeMonos, monosSnapshot);
   const mono = monoForSession(session.id);
+  const monoRested = useMonoRested(mono ? session.blocks : undefined);
   const agent = mono ? monoLook(mono) : undefined;
   // Slot 3: turn chips and code rewind, for this computer's own chats.
   const turnToolsEnabled =
@@ -1405,7 +1407,7 @@ const LocalSessionPane = memo(function LocalSessionPane({
                     asks={
                       mono &&
                       monoDisplayState(session).status === "idle" &&
-                      monoRested(session.blocks)
+                      monoRested
                         ? monoAsks(mono)
                         : undefined
                     }

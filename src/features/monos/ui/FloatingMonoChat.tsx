@@ -15,7 +15,7 @@ import { QuestionForm } from "../../sessions/ui/QuestionForm";
 import { revokeAttachment } from "../../sessions/model/attachments";
 import { useMonoTranscript } from "../hooks/useMonoTranscript";
 import { monoDisplayState } from "../model/mono";
-import { monoRested } from "../suggest/monoAsks";
+import { useMonoRested } from "../suggest/useMonoRested";
 import {
   monoMessageDeliveries,
   monoPendingTranscriptBlocks,
@@ -393,6 +393,7 @@ function FloatingConversation({
   onOpenArtifact: (id: string) => void;
 }) {
   const transcript = useMonoTranscript(session, true);
+  const rested = useMonoRested(session.blocks);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -501,7 +502,7 @@ function FloatingConversation({
           focusToken={focus}
           asks={
             monoDisplayState(session).status === "idle" &&
-            monoRested(session.blocks)
+            rested
               ? mono.asks
               : undefined
           }
