@@ -188,13 +188,22 @@ fun ChatScreen(ui: PhoneUi, chat: Screen.Chat)
     }
 }
 
+/** About what fits on one line of a phone: less text than this does not move a card. */
+private const val LINE_CHARS = 30
+
 /** The requests waiting for an answer in a chat, as [CardGuard] sees them. */
 internal fun standingRequests(blocks: List<Block>, run: String?, question: Int?): List<String>
 {
     val waits = { block: Block -> block.approval?.let { it.decided == null } == true }
     val first = blocks.indexOfFirst(waits)
-    // What arrives under a waiting card pushes its buttons up the page.
-    val below = if (first < 0) emptyList() else listOf("below ${blocks.size - first - 1}")
+    // What arrives under a waiting card pushes its buttons up the page: a new block, or another line of one still
+    // being written.
+    val below = if (first < 0) {
+        emptyList()
+    } else {
+        val under = blocks.subList(first + 1, blocks.size)
+        listOf("below ${under.size}/${under.sumOf { it.text.length } / LINE_CHARS}")
+    }
     return blocks.filter(waits).map { "$run/${it.approval?.requestId}" } + below +
         listOfNotNull(question?.let { "question $run/$it" })
 }

@@ -63,20 +63,25 @@ class ReviewFixesTest
         val first = Block("b", "tool", approval = Approval(1))
         val second = Block("c", "tool", approval = Approval(2))
         val done = Block("d", "tool", approval = Approval(3, decided = "allow"))
-        assertEquals(listOf("run/1", "run/2", "below 1"), standingRequests(listOf(said, first, second), "run", null))
+        assertEquals(listOf("run/1", "run/2", "below 1/0"), standingRequests(listOf(said, first, second), "run", null))
         // The same two requests, pushed up by a block that came in under them.
         assertEquals(
-            listOf("run/1", "run/2", "below 2", "question run/7"),
+            listOf("run/1", "run/2", "below 2/0", "question run/7"),
             standingRequests(listOf(said, first, second, done), "run", 7),
         )
+        // A block still being written under them grows by a line: that moves them as well. A few letters do not.
+        val writing = { letters: Int -> Block("e", "assistant", "x".repeat(letters), streaming = true) }
+        val short = standingRequests(listOf(said, first, second, writing(10)), "run", null)
+        assertEquals(short, standingRequests(listOf(said, first, second, writing(20)), "run", null))
+        assertTrue(short != standingRequests(listOf(said, first, second, writing(70)), "run", null))
         // With nothing waiting, new blocks move no buttons.
         assertEquals(emptyList<String>(), standingRequests(listOf(said, done), "run", null))
     }
 
     @Test
-    fun aTappedLinkMeetsTheSameRuleAsAScannedOne()
+    fun plainHttpToAPublicNameIsRefused()
     {
-        // MainActivity hands every link to receive(), which refuses plain http to a public name before anything is asked.
+        // That a tapped link really comes this way is checked on a device: maestro/link-refused.yaml.
         assertFalse(permitsAddress("http://example.com"))
         assertFalse(permitsAddress("http://192.168.1.1.example.com"))
         assertFalse(permitsAddress("http://local@example.com"))

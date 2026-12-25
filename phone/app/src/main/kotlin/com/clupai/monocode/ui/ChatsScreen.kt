@@ -90,7 +90,8 @@ fun ChatsScreen(ui: PhoneUi, bottom: Dp)
     val model = ui.model
     val feed by model.feed.collectAsState()
     val now = rememberMinute()
-    val cards = remember { CardGuard() }
+    // Coming back from a chat slides this page in too.
+    val cards = remember { CardGuard(opening = true) }
     val standing = machineNotes(feed.machines) + feed.needsYou.map { it.standing }
     SideEffect { cards.seen(standing) }
     Refreshable(model, Modifier.fillMaxSize()) {
