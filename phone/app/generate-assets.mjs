@@ -81,10 +81,17 @@ const names = {
     web: "Globe02Icon",
     tool: "Wrench01Icon",
     terminal: "ComputerTerminal01Icon",
+    hand: "HandIcon",
+    bolt: "FlashIcon",
+    wand: "MagicWand01Icon",
+    lock: "SquareLock02Icon",
+    outside: "ArrowUpRight01Icon",
+    copy: "Download04Icon",
+    changes: "PlusMinusIcon",
 };
 const mirrored = new Set(["forward", "back"]);
 // Drawn small, these need a line that is a little heavier than the rest.
-const heavy = { more: "3", back: "2", forward: "2", down: "2", send: "2", check: "2", close: "2", plus: "1.75" };
+const heavy = { more: "3", back: "2", forward: "2", down: "2", send: "2", check: "2", close: "2", outside: "2", lock: "2", plus: "1.75" };
 
 for (const [name, source] of Object.entries(names)) {
     const paths = icons[source].map(([tag, a]) => {
