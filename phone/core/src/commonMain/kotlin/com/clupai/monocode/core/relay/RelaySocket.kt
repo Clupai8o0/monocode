@@ -34,7 +34,7 @@ internal fun phoneSocketUrl(relay: String, room: String): String
 
 internal fun checkPhoneSocketUrl(url: String)
 {
-    val match = Regex("^(wss|ws)://([^/?#]+)/v1/phone/([A-Za-z0-9_-]{43})$").matchEntire(url)
+    val match = Regex("^(wss|ws)://([A-Za-z0-9.:\\[\\]-]+)/v1/phone/([A-Za-z0-9_-]{43})$").matchEntire(url)
         ?: throw IOException("Invalid relay address")
     if (match.groupValues[1] == "ws") {
         val host = hostOnly(match.groupValues[2])

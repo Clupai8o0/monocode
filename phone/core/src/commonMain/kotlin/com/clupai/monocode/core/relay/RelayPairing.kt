@@ -142,7 +142,8 @@ data class ConnectCode(
                 val kind = ch.category
                 val drop = ch.isISOControl() ||
                     kind == CharCategory.CONTROL ||
-                    kind == CharCategory.FORMAT ||
+                    // The rest of these can turn text around. This one only joins emoji.
+                    (kind == CharCategory.FORMAT && ch != '\u200D') ||
                     kind == CharCategory.PRIVATE_USE ||
                     kind == CharCategory.UNASSIGNED ||
                     kind == CharCategory.LINE_SEPARATOR ||

@@ -123,6 +123,11 @@ private class JvmRelaySocket : WebSocketListener(), RelaySocket
     override fun close(code: Int)
     {
         finish(code, "", null)
+        if (!opened) {
+            // Before the upgrade a close would only be queued, for a server that may never answer.
+            webSocket?.cancel()
+            return
+        }
         try {
             webSocket?.close(wireCode(code), "")
         } catch (_: IllegalArgumentException) {
